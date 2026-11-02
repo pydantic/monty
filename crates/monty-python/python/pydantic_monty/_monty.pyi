@@ -1123,6 +1123,11 @@ class AsyncMonty:
     The async counterpart of `Monty`: worker I/O is non-blocking, and
     external functions may be coroutines.
 
+    Once interpreter shutdown starts draining pending operations, new async work
+    raises `RuntimeError("Monty async runtime is shutting down")`.
+    Starting or awaiting a Monty operation in a fork child also raises `RuntimeError`.
+    Let feeds finish and exit pool and session contexts before interpreter shutdown.
+
     ```python
     async with AsyncMonty() as pool:
         async with pool.checkout() as session:
@@ -1198,6 +1203,7 @@ class AsyncMontyRemote:
     opens a stream to the configured URL. There is no sync counterpart — remote
     turns are network-bound. `checkout()` yields the same `AsyncMontySession`.
     `AsyncMontyWebsocket` is the same class under its former name.
+    The interpreter-shutdown and post-fork rules are the same as for `AsyncMonty`.
 
     A `monty-server` enforces its own policy on top of the pool's. On SIGTERM
     drain it answers the session's next request with `MontyShutdown`, whose
@@ -1376,6 +1382,7 @@ class AsyncMontySession:
     Obtained from `AsyncMonty.checkout()` or `AsyncMontyRemote.checkout()`
     and used as an async context manager. Session state (globals, functions) persists across
     `feed_run` calls within the session.
+    Async operations follow the shutdown and post-fork rules on `AsyncMonty`.
     """
 
     async def __aenter__(self) -> Self: ...
@@ -1752,7 +1759,10 @@ class FutureSnapshot:
 
 @final
 class AsyncFunctionSnapshot:
-    """Async sibling of `FunctionSnapshot`; a resume claims it when the coroutine starts."""
+    """Async sibling of `FunctionSnapshot`. A resume claims it when the coroutine starts.
+
+    Async operations follow the shutdown and post-fork rules on `AsyncMonty`.
+    """
 
     @property
     def allow_eager_await(self) -> bool:
@@ -1791,7 +1801,10 @@ class AsyncFunctionSnapshot:
 
 @final
 class AsyncNameLookupSnapshot:
-    """Async sibling of `NameLookupSnapshot`; a resume claims it when the coroutine starts."""
+    """Async sibling of `NameLookupSnapshot`. A resume claims it when the coroutine starts.
+
+    Async operations follow the shutdown and post-fork rules on `AsyncMonty`.
+    """
 
     @property
     def script_name(self) -> str: ...
@@ -1816,7 +1829,10 @@ class AsyncNameLookupSnapshot:
 
 @final
 class AsyncFutureSnapshot:
-    """Async sibling of `FutureSnapshot`; a resume claims it when the coroutine starts."""
+    """Async sibling of `FutureSnapshot`. A resume claims it when the coroutine starts.
+
+    Async operations follow the shutdown and post-fork rules on `AsyncMonty`.
+    """
 
     @property
     def script_name(self) -> str: ...

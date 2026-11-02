@@ -75,6 +75,13 @@ Operations under `AsyncMonty` or `AsyncMontyRemote` return coroutines, not eager
 Await them directly or schedule them with `asyncio.create_task()` if you need a task to cancel.
 Blocking callbacks block the event loop; see [async host functions](https://pydantic.dev/docs/monty/concepts/host-functions/#async-host-functions).
 
+## Python async shutdown
+
+Tokio can wake a PyO3 coroutine from a background thread.
+The exit hook waits for in-flight wakes with the GIL released, then drops pending protocol futures on the exit thread.
+It also drains when CPython releases the hook after a first import from an exit callback.
+See [interpreter shutdown](https://pydantic.dev/docs/monty/quickstart/python/#interpreter-shutdown) for the application contract.
+
 ## Host decode budget
 
 `AsyncMontyRemote(max_decode_bytes=...)` can lower the default 1 GiB allocation budget for each decoded protocol frame.

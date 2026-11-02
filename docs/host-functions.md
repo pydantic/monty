@@ -248,6 +248,8 @@ Print callbacks must be synchronous.
 Blocking work in a callback blocks the loop; use `asyncio.to_thread()` in coroutine functions for blocking I/O.
 Worker I/O and the default writes to stdout/stderr run without blocking the event loop.
 A full pipe can still delay turns that write to that stream, even after an earlier turn was cancelled.
+Cancelling the Monty operation can leave its host coroutine tasks pending.
+Complete your host work before closing the event loop. See [interpreter shutdown](quickstart/python.md#interpreter-shutdown).
 In JavaScript every host function may be async, and there is no separate pool class.
 `asyncio.gather` inside the sandbox lets several run concurrently:
 
