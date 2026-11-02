@@ -3,16 +3,31 @@
 //! Python owns execution, callback context and cancellation. Tokio supplies I/O
 //! readiness, timers and a cooperative budget for each protocol poll.
 
+mod shutdown;
+
 use std::{
     future::Future,
     pin::Pin,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
 use pyo3::{IntoPyObjectExt, exceptions::PyRuntimeError, prelude::*};
 use pyo3_async_runtimes::tokio::get_runtime;
 use tokio::{runtime::Handle, task::block_in_place};
+
+use self::shutdown::{CoroutineWaker, SHUTDOWN, check_process, closing_error, original_process};
+use crate::pool::lock;
+
+pub(crate) fn register_shutdown(py: Python<'_>) -> PyResult<()> {
+    shutdown::register(py)
+}
+
+/// Rejects work before its synchronous prologue can touch inherited pool state.
+pub(crate) fn check_async_admission() -> PyResult<()> {
+    check_process()?;
+    SHUTDOWN.check_open()
+}
 
 /// Returns a coroutine which drives `future` in its awaiting task, without a Tokio task hop.
 pub(crate) fn future_into_py<T>(
@@ -22,13 +37,22 @@ pub(crate) fn future_into_py<T>(
 where
     T: for<'py> IntoPyObject<'py> + Send + 'static,
 {
-    let future = RuntimeFuture(Some(Box::pin(async move {
-        let result = future.await?;
-        Python::attach(|py| result.into_py_any(py))
-    })));
-    Py::new(py, PythonFuture(Mutex::new(Some(future))))?
+    check_process()?;
+    let active = SHUTDOWN.begin().ok_or_else(closing_error)?;
+    let operation = Arc::new(Operation {
+        future: Mutex::new(Some(Box::pin(async move {
+            let result = future.await?;
+            Python::attach(|py| result.into_py_any(py))
+        }))),
+        waker: Arc::default(),
+    });
+    active.register(&operation);
+    let future = RuntimeFuture(operation);
+    let coroutine = Py::new(py, PythonFuture(Mutex::new(Some(future))))?
         .into_bound(py)
-        .call_method0("run")
+        .call_method0("run")?;
+    SHUTDOWN.check_open()?;
+    Ok(coroutine)
 }
 
 /// An owned protocol operation whose coroutine is created by a PyO3 async method.
@@ -39,6 +63,7 @@ struct PythonFuture(Mutex<Option<RuntimeFuture>>);
 impl PythonFuture {
     /// Transfers the operation into its coroutine so cancellation drops it synchronously.
     async fn run(&self) -> PyResult<Py<PyAny>> {
+        check_process()?;
         let future = self
             .0
             .try_lock()
@@ -52,21 +77,44 @@ impl PythonFuture {
 /// An owned future whose result has already been converted for Python.
 type ProtocolFuture = Pin<Box<dyn Future<Output = PyResult<Py<PyAny>>> + Send>>;
 
+struct Operation {
+    future: Mutex<Option<ProtocolFuture>>,
+    waker: Arc<CoroutineWaker>,
+}
+
+impl Operation {
+    fn cancel(&self) {
+        self.waker.set(None);
+        let future = lock(&self.future).take();
+        if future.is_some() {
+            let _runtime = get_runtime().enter();
+            drop(future);
+        }
+    }
+}
+
 /// Detaches during protocol polling and retains Tokio context during cancellation cleanup.
-struct RuntimeFuture(Option<ProtocolFuture>);
+struct RuntimeFuture(Arc<Operation>);
 
 impl Future for RuntimeFuture {
     type Output = PyResult<Py<PyAny>>;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let future = self.0.as_mut().expect("protocol future is present until dropped");
-        let waker = cx.waker();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        check_process()?;
+        let Some(_active) = SHUTDOWN.begin() else {
+            return Poll::Ready(Err(closing_error()));
+        };
+        let operation = &self.0;
+        operation.waker.set(Some(cx.waker().clone()));
+        let mut future = lock(&operation.future);
+        let future = future.as_mut().expect("an admitted operation has its future");
+        let waker = Arc::clone(&operation.waker).into();
         Python::attach(|py| {
             py.detach(|| {
                 let runtime = get_runtime();
                 // One poll without parking, with a fresh Tokio cooperative budget.
                 let poll =
-                    move || runtime.block_on(async move { future.as_mut().poll(&mut Context::from_waker(waker)) });
+                    move || runtime.block_on(async move { future.as_mut().poll(&mut Context::from_waker(&waker)) });
                 match Handle::try_current() {
                     Err(_) => poll(),
                     // A synchronous Monty print callback can start its own asyncio loop.
@@ -82,7 +130,11 @@ impl Future for RuntimeFuture {
 
 impl Drop for RuntimeFuture {
     fn drop(&mut self) {
-        let _runtime = get_runtime().enter();
-        drop(self.0.take());
+        if original_process()
+            && let Some(active) = SHUTDOWN.begin()
+        {
+            active.unregister(&self.0);
+            self.0.cancel();
+        }
     }
 }

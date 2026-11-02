@@ -1,0 +1,227 @@
+//! Stops Tokio wakes from attaching to Python after interpreter shutdown.
+
+use std::{
+    collections::HashMap,
+    mem, process,
+    sync::{
+        Arc, Condvar, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
+    task::{Wake, Waker},
+};
+
+use pyo3::{exceptions::PyRuntimeError, prelude::*};
+
+use super::Operation;
+use crate::pool::lock;
+
+static OWNER_PID: AtomicU32 = AtomicU32::new(0);
+pub(super) static SHUTDOWN: LazyLock<Shutdown> = LazyLock::new(Shutdown::default);
+
+pub(super) fn original_process() -> bool {
+    OWNER_PID.load(Ordering::Relaxed) == process::id()
+}
+
+pub(super) fn closing_error() -> PyErr {
+    PyRuntimeError::new_err("Monty async runtime is shutting down")
+}
+
+pub(super) fn check_process() -> PyResult<()> {
+    if original_process() {
+        Ok(())
+    } else {
+        Err(PyRuntimeError::new_err(
+            "Monty async runtime cannot be reused after fork",
+        ))
+    }
+}
+
+pub(super) fn register(py: Python<'_>) -> PyResult<()> {
+    let pid = process::id();
+    let _ = OWNER_PID.compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed);
+    check_process()?;
+    LazyLock::force(&SHUTDOWN);
+    py.import("atexit")?
+        .call_method1("register", (Py::new(py, ShutdownHook)?,))?;
+    Ok(())
+}
+
+#[pyclass(frozen)]
+struct ShutdownHook;
+
+#[pymethods]
+impl ShutdownHook {
+    #[expect(clippy::unused_self, reason = "a Python callable must take &self")]
+    fn __call__(&self, py: Python<'_>) {
+        drain(py);
+    }
+}
+
+impl Drop for ShutdownHook {
+    fn drop(&mut self) {
+        if original_process() {
+            // An exit callback can import Monty after CPython has started running
+            // its atexit registry. CPython drops that new hook without calling it.
+            Python::try_attach(drain);
+        }
+    }
+}
+
+fn drain(py: Python<'_>) {
+    if !original_process() {
+        return;
+    }
+    // A Tokio wake may be inside call_soon_threadsafe and need the GIL to return.
+    for operation in py.detach(|| SHUTDOWN.close()).into_values() {
+        operation.cancel();
+    }
+}
+
+pub(super) struct Shutdown {
+    owner: u32,
+    state: Mutex<State>,
+    idle: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    closing: bool,
+    active: usize,
+    operations: HashMap<usize, Arc<Operation>>,
+}
+
+impl Default for Shutdown {
+    fn default() -> Self {
+        Self {
+            owner: process::id(),
+            state: Mutex::default(),
+            idle: Condvar::new(),
+        }
+    }
+}
+
+impl Shutdown {
+    pub(super) fn check_open(&self) -> PyResult<()> {
+        if lock(&self.state).closing {
+            Err(closing_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn begin(&self) -> Option<Active<'_>> {
+        let mut state = lock(&self.state);
+        if state.closing {
+            return None;
+        }
+        state.active += 1;
+        Some(Active(self))
+    }
+
+    fn close(&self) -> HashMap<usize, Arc<Operation>> {
+        let mut state = lock(&self.state);
+        state.closing = true;
+        while state.active != 0 {
+            state = self.idle.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        mem::take(&mut state.operations)
+    }
+}
+
+pub(super) struct Active<'a>(&'a Shutdown);
+
+impl Active<'_> {
+    pub(super) fn register(&self, operation: &Arc<Operation>) {
+        lock(&self.0.state)
+            .operations
+            .insert(Arc::as_ptr(operation) as usize, Arc::clone(operation));
+    }
+
+    pub(super) fn unregister(&self, operation: &Arc<Operation>) {
+        lock(&self.0.state)
+            .operations
+            .remove(&(Arc::as_ptr(operation) as usize));
+    }
+}
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        if self.0.owner != process::id() {
+            return;
+        }
+        let mut state = lock(&self.0.state);
+        state.active -= 1;
+        if state.closing && state.active == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+/// Keeps Tokio's copies of the waker from retaining Python objects after cancellation.
+#[derive(Default)]
+pub(super) struct CoroutineWaker(Mutex<Option<Waker>>);
+
+impl CoroutineWaker {
+    pub(super) fn set(&self, waker: Option<Waker>) {
+        let old = mem::replace(&mut *lock(&self.0), waker);
+        drop(old);
+    }
+}
+
+impl Wake for CoroutineWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !original_process() {
+            return;
+        }
+        let Some(_active) = SHUTDOWN.begin() else {
+            return;
+        };
+        let waker = lock(&self.0).clone();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        panic::{catch_unwind, resume_unwind},
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use super::Shutdown;
+
+    #[test]
+    fn closing_waits_for_an_active_wake_even_during_unwind() {
+        let shutdown = Shutdown::default();
+        let (done, finished) = mpsc::channel();
+        thread::scope(|scope| {
+            let result = catch_unwind(|| {
+                let _wake = shutdown.begin().unwrap();
+                scope.spawn(|| {
+                    assert!(shutdown.close().is_empty());
+                    done.send(()).unwrap();
+                });
+
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while shutdown.begin().is_some() {
+                    assert!(Instant::now() < deadline, "shutdown did not close admission");
+                    thread::yield_now();
+                }
+                assert!(matches!(finished.try_recv(), Err(mpsc::TryRecvError::Empty)));
+                resume_unwind(Box::new("wake panicked"));
+            });
+            let panic = result.unwrap_err();
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"wake panicked"));
+            finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        assert!(shutdown.begin().is_none());
+    }
+}

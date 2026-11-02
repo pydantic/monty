@@ -73,7 +73,7 @@ use crate::{
         AnswerFuture, CoroutineMode, Dispatched, PendingCalls, coroutine_answer, dispatch_coroutine,
         dispatch_system_sleep, pending_module, wait_for_futures,
     },
-    async_driver::future_into_py,
+    async_driver::{check_async_admission, future_into_py},
     build::{extract_metadata, extract_repl_inputs, extract_source_code, extract_type_check_stubs},
     callback_context,
     exceptions::{
@@ -604,6 +604,7 @@ impl PyAsyncMonty {
     /// still checked out keep their workers until they exit.
     #[pyo3(signature = (*_args))]
     fn __aexit__<'py>(&self, py: Python<'py>, _args: &Bound<'_, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
+        check_async_admission()?;
         let pool = lock(&self.pool).take();
         future_into_py(py, async move {
             close_pool(pool).await;
@@ -813,6 +814,7 @@ impl PyAsyncMontyRemote {
     /// connections until finished.
     #[pyo3(signature = (*_args))]
     fn __aexit__<'py>(&self, py: Python<'py>, _args: &Bound<'_, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
+        check_async_admission()?;
         let pool = lock(&self.pool).take();
         future_into_py(py, async move {
             close_pool(pool).await;
@@ -923,6 +925,7 @@ impl PyAsyncMontySession {
     /// is captured here, on the caller's task with the GIL held, before the
     /// first protocol operation begins.
     fn __aenter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        check_async_admission()?;
         let this = slf.get();
         let pool = active_pool(&this.pool)?;
         let repl_config = this.repl_config.clone();
@@ -983,6 +986,7 @@ impl PyAsyncMontySession {
         os: Option<Py<PyAny>>,
         skip_type_check: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        check_async_admission()?;
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
             py,
@@ -1020,6 +1024,7 @@ impl PyAsyncMontySession {
         os: Option<Py<PyAny>>,
         skip_type_check: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        check_async_admission()?;
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
             py,
@@ -1041,6 +1046,7 @@ impl PyAsyncMontySession {
     /// restores a dumped idle session, resolving to `None`. Valid only on a
     /// fresh session; raises if the dump is actually a suspended snapshot.
     fn load_session<'py>(&self, py: Python<'py>, state: Vec<u8>) -> PyResult<Bound<'py, PyAny>> {
+        check_async_admission()?;
         // claim the session in the synchronous prologue (which completes before
         // the future), so a concurrent call is rejected at call time and the
         // off-thread restore can't race onto a fresh session
@@ -1081,6 +1087,7 @@ impl PyAsyncMontySession {
         external_lookup: Option<&Bound<'_, PyDict>>,
         os: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        check_async_admission()?;
         // extract args before committing the session (a bad-args error leaves
         // it loadable), then claim it in the synchronous prologue
         check_callable(py, os.as_ref())?;
@@ -1134,6 +1141,7 @@ impl PyAsyncMontySession {
     /// Raises `MontyRuntimeError` against the `monty` sandbox worker or on a uv
     /// install failure; the session stays usable.
     fn install_dependencies<'py>(&self, py: Python<'py>, requirements: Vec<String>) -> PyResult<Bound<'py, PyAny>> {
+        check_async_admission()?;
         self.used.store(true, Ordering::Relaxed);
         let checkout = Arc::clone(&self.checkout);
         future_into_py(py, async move {
