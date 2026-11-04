@@ -91,7 +91,7 @@ use crate::{
     resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        Slice, Tuple,
+        List, bytearray,
         iter::checked_preallocation_hint,
         list::ListBuilder,
         py_trait::PyObjectIdentity,
@@ -270,7 +270,7 @@ impl Bytes {
                     data
                 } else {
                     if let Some(data) = source_val.get_as::<super::ByteArray>(vm.heap) {
-                        check_repeat_size(data.as_slice().len(), 1, &vm.heap.tracker)?;
+                        vm.heap.tracker.check_allocation(data.as_slice().len())?;
                         return Ok(allocate_bytes(data.as_slice().to_vec(), vm.heap));
                     }
                     let iterator = match source_val.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
@@ -604,7 +604,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
 
 /// Concatenation shared by logical bytes views and concrete heap dispatch.
 fn bytes_add(bytes: &[u8], other: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
-    match super::bytearray::read_buffer(other, vm) {
+    match bytearray::read_buffer(other, vm) {
         Some(other) => Ok(Some(concat_bytes(bytes, other, vm.heap)?)),
         None => Ok(None),
     }
