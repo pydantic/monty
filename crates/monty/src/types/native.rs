@@ -31,8 +31,8 @@ use crate::{
     modules::{collections, csv, hashlib, itertools, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
-        Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
-        TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
+        ByteArray, Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
+        builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
         iter::IteratorMethods,
         long_int, numeric,
@@ -474,11 +474,9 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
-            Self::TypeAdapter => 174,
-            Self::ValidationError => 175,
-            Self::PydanticSerializationError => 176,
-            Self::PydanticUserError => 177,
-            Self::PydanticSchemaGenerationError => 178,
+            Self::ByteArray => 174,
+            Self::ByteArrayIterator => 175,
+            Self::BufferError => 176,
         }
     }
 
@@ -1352,33 +1350,13 @@ native_types! {
     /// `asyncio.InvalidStateError`, raised by `Task.result()` / `Task.exception()` on a pending task.
     InvalidStateError("asyncio.exceptions.InvalidStateError", Exception)
         .exc(ExcType::InvalidStateError),
-    ClassMethod("classmethod")
-        .builtin()
-        .basetype()
-        .ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
-    StaticMethod("staticmethod")
-        .builtin()
-        .basetype()
-        .ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
-    MethodDescriptor("method_descriptor")
-        .attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
-    Super("super")
-        .builtin()
-        .basetype()
-        .ctor(Constructor::Value(super_new)),
-    /// `pydantic_core.ValidationError`, carrying its line errors as plain data.
-    ValidationError("pydantic_core._pydantic_core.ValidationError", ValueError)
-        .exc(ExcType::ValidationError)
-        .attrs(<pydantic::errors::ValidationMethods as PyAttrs<'static>>::TABLE),
-    /// `pydantic_core.PydanticSerializationError`, for a value with no JSON form.
-    PydanticSerializationError("pydantic_core._pydantic_core.PydanticSerializationError", ValueError)
-        .exc(ExcType::PydanticSerializationError),
-    /// `pydantic.errors.PydanticUserError`, the base of pydantic's API-misuse errors.
-    PydanticUserError("pydantic.errors.PydanticUserError", RuntimeError)
-        .exc(ExcType::PydanticUserError),
-    /// `pydantic.errors.PydanticSchemaGenerationError`, for a type with no schema.
-    PydanticSchemaGenerationError("pydantic.errors.PydanticSchemaGenerationError", PydanticUserError)
-        .exc(ExcType::PydanticSchemaGenerationError),
+    ClassMethod("classmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
+    StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
+    MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
+    Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
+    ByteArray("bytearray").builtin().sequence_repeat().ctor(Constructor::Value(ByteArray::init)),
+    ByteArrayIterator("bytearray_iterator").iterator(),
+    BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
 }
 
 #[cfg(test)]

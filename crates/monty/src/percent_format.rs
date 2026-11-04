@@ -273,18 +273,14 @@ impl Target for BytesTarget {
         Text { len: body.len(), body }
     }
 
-    /// Only `bytes` values; Monty has no `bytearray`, `memoryview` or `__bytes__`.
-    fn text_operand(
-        value: &Value,
-        spec: &Directive,
-        argument: &FormatArgument,
-        vm: &mut VM<'_>,
-    ) -> RunResult<Text<Self>> {
-        let bytes = value.as_bytes(vm).ok_or_else(|| {
-            argument.error(
-                ExcType::TypeError,
-                format_args!(
-                    "%b requires a bytes-like object, or an object that implements __bytes__, not {}",
+    /// Buffer providers support `%b`; custom `__bytes__` hooks are not implemented.
+    fn text_operand(value: &Value, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
+        value
+            .as_bytes(vm)
+            .map(|bytes| Self::from_bytes(bytes, spec.precision))
+            .ok_or_else(|| {
+                ExcType::type_error(format!(
+                    "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'",
                     value.py_type_name(vm)
                 ),
                 vm,

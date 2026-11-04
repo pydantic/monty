@@ -2,6 +2,7 @@
 
 mod bound_method;
 pub(crate) mod builtin_descriptor;
+pub mod bytearray;
 pub mod bytes;
 pub mod callable_iterator;
 pub mod class;
@@ -64,6 +65,7 @@ pub mod union;
 
 pub(crate) use bound_method::{BoundMethod, bind_method};
 pub(crate) use builtin_descriptor::BuiltinDescriptor;
+pub(crate) use bytearray::ByteArray;
 pub(crate) use bytes::{Bytes, BytesIterator};
 pub(crate) use class::Class;
 pub(crate) use complex::Complex;

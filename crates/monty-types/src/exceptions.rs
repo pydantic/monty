@@ -455,23 +455,8 @@ pub enum ExcType {
     /// `Task.exception()` while the task is still pending.
     #[strum(serialize = "asyncio.exceptions.InvalidStateError")]
     InvalidStateError = 56,
-
-    /// Subclass of ValueError: `pydantic_core.ValidationError`, carrying its line
-    /// errors as [`ValidationErrorData`].
-    #[strum(serialize = "pydantic_core._pydantic_core.ValidationError")]
-    ValidationError = 58,
-    /// Subclass of ValueError: `pydantic_core.PydanticSerializationError`, raised
-    /// by `dump_json` / `dump_python(mode='json')` for a value with no JSON form.
-    #[strum(serialize = "pydantic_core._pydantic_core.PydanticSerializationError")]
-    PydanticSerializationError = 59,
-    /// Subclass of RuntimeError: `pydantic.errors.PydanticUserError`, the base of
-    /// the errors pydantic raises for misuse of its own API.
-    #[strum(serialize = "pydantic.errors.PydanticUserError")]
-    PydanticUserError = 60,
-    /// Subclass of PydanticUserError: raised for a type pydantic cannot build a
-    /// schema for.
-    #[strum(serialize = "pydantic.errors.PydanticSchemaGenerationError")]
-    PydanticSchemaGenerationError = 61,
+    /// A buffer operation would invalidate exported storage.
+    BufferError = 57,
 }
 /// Structured payload attached to exception types that carry more than a
 /// message: CPython's unicode and json decode errors, and pydantic's

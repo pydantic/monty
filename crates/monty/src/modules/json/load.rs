@@ -172,6 +172,7 @@ fn json_input_bytes<'a, 'h: 'a>(value: &'a Value, vm: &VM<'h>) -> RunResult<Cow<
         Value::Ref(heap_id) => match vm.heap.get(*heap_id) {
             HeapData::Str(s) => (Cow::Owned(s.as_str().as_bytes().to_vec()), true),
             HeapData::Bytes(b) => (Cow::Owned(b.as_slice().to_vec()), false),
+            HeapData::ByteArray(b) => (Cow::Owned(b.as_slice().to_vec()), false),
             _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
         },
         _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),

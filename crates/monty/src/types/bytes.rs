@@ -263,25 +263,28 @@ impl Bytes {
             (PyValue::Str(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
-            (_, None, None) => {}
-        }
-
-        if let Some(data) = try_bytes_from_size(source, vm)? {
-            return Ok(Some(Self::allocate(data, vm.heap)));
-        }
-        if source.py_type(vm).is_sync_iterable() {
-            return Self::init_sync(vm, source).map(Some);
-        }
-        if !source.py_is_iterable(vm) {
-            return Err(ExcType::type_error_bytes_init(&source.py_type_name(vm)));
-        }
-        Ok(None)
-    }
-
-    fn init_sync(vm: &mut VM<'_>, source: &Value) -> RunResult<Value> {
-        let iterator = source.py_iter(vm)?.require_synchronous(vm)?;
-        let data = collect_bytes_from_iterator(iterator, vm)?;
-        Ok(Self::allocate(data, vm.heap))
+            (Some(py_val), None, None) => {
+                drop(py_val);
+                let source_val = source.as_ref().unwrap();
+                if let Some(data) = try_bytes_from_size(source_val, vm)? {
+                    data
+                } else {
+                    if let Some(data) = source_val.get_as::<super::ByteArray>(vm.heap) {
+                        check_repeat_size(data.as_slice().len(), 1, &vm.heap.tracker)?;
+                        return Ok(allocate_bytes(data.as_slice().to_vec(), vm.heap));
+                    }
+                    let iterator = match source_val.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
+                        Ok(iter) => iter,
+                        Err(e) if e.is_catchable(ExcType::TypeError) => {
+                            return Err(ExcType::type_error_bytes_init(&source_val.py_type_name(vm)));
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    collect_bytes_from_iterator(iterator, vm)?
+                }
+            }
+        };
+        Ok(Value::allocate(Self::new(new_data), vm.heap))
     }
 }
 
@@ -413,15 +416,6 @@ pub(crate) enum PyBytes<'h> {
 }
 
 impl<'h> PyBytes<'h> {
-    /// Extracts bytes without copying their contents.
-    pub(crate) fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        match value {
-            Value::InternBytes(id) => Some(Self::Interned(*id)),
-            Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
-            _ => None,
-        }
-    }
-
     /// Borrows the buffer only for the duration of the heap borrow.
     pub(crate) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {
@@ -610,14 +604,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
 
 /// Concatenation shared by logical bytes views and concrete heap dispatch.
 fn bytes_add(bytes: &[u8], other: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
-    match PyBytes::from_value(other, vm) {
-        Some(other) => Ok(Some(concat_bytes(bytes, other.as_slice(vm), vm.heap)?)),
+    match super::bytearray::read_buffer(other, vm) {
+        Some(other) => Ok(Some(concat_bytes(bytes, other, vm.heap)?)),
         None => Ok(None),
     }
 }
 
 /// Indexes a protected buffer, allowing `__index__` to run before borrowing it.
-fn bytes_getitem<'h>(bytes: &impl HeapView<'h, [u8]>, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+pub(crate) fn bytes_getitem<'h>(bytes: &impl HeapView<'h, [u8]>, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
     if let Some(slice) = key.get_as::<Slice>(vm.heap) {
         let result = slice_collect_iterator(vm, slice, bytes.get(vm.heap).iter(), |b| *b)?;
         Ok(Bytes::allocate(result, vm.heap))
@@ -632,6 +626,136 @@ impl HeapItem for Bytes {
     fn py_dec_ref_ids(&mut self, _stack: &mut Vec<HeapId>) {
         // No-op: bytes don't hold Value references
     }
+}
+
+/// Calls a bytes method on a byte slice.
+///
+/// This is the unified implementation for bytes method calls, used by both
+/// heap-allocated `Bytes` (via `py_call_attr`) and interned bytes literals
+/// (`Value::InternBytes`).
+pub(crate) fn call_bytes_method_impl<'h>(
+    bytes: &impl HeapView<'h, [u8]>,
+    method: StaticStrings,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    match method {
+        // Decode method
+        StaticStrings::Decode => bytes_decode(bytes, args, vm),
+        // Simple transformations (no arguments)
+        StaticStrings::Lower => {
+            args.check_zero_args("bytes.lower", vm.heap)?;
+            Ok(bytes_lower(bytes, vm))
+        }
+        StaticStrings::Upper => {
+            args.check_zero_args("bytes.upper", vm.heap)?;
+            Ok(bytes_upper(bytes, vm))
+        }
+        StaticStrings::Capitalize => {
+            args.check_zero_args("bytes.capitalize", vm.heap)?;
+            Ok(bytes_capitalize(bytes, vm))
+        }
+        StaticStrings::Title => {
+            args.check_zero_args("bytes.title", vm.heap)?;
+            Ok(bytes_title(bytes, vm))
+        }
+        StaticStrings::Swapcase => {
+            args.check_zero_args("bytes.swapcase", vm.heap)?;
+            Ok(bytes_swapcase(bytes, vm))
+        }
+        // Predicate methods (no arguments, return bool)
+        StaticStrings::Isalpha => {
+            args.check_zero_args("bytes.isalpha", vm.heap)?;
+            Ok(Value::Bool(bytes_isalpha(bytes.get(vm.heap))))
+        }
+        StaticStrings::Isdigit => {
+            args.check_zero_args("bytes.isdigit", vm.heap)?;
+            Ok(Value::Bool(bytes_isdigit(bytes.get(vm.heap))))
+        }
+        StaticStrings::Isalnum => {
+            args.check_zero_args("bytes.isalnum", vm.heap)?;
+            Ok(Value::Bool(bytes_isalnum(bytes.get(vm.heap))))
+        }
+        StaticStrings::Isspace => {
+            args.check_zero_args("bytes.isspace", vm.heap)?;
+            Ok(Value::Bool(bytes_isspace(bytes.get(vm.heap))))
+        }
+        StaticStrings::Islower => {
+            args.check_zero_args("bytes.islower", vm.heap)?;
+            Ok(Value::Bool(bytes_islower(bytes.get(vm.heap))))
+        }
+        StaticStrings::Isupper => {
+            args.check_zero_args("bytes.isupper", vm.heap)?;
+            Ok(Value::Bool(bytes_isupper(bytes.get(vm.heap))))
+        }
+        StaticStrings::Isascii => {
+            args.check_zero_args("bytes.isascii", vm.heap)?;
+            Ok(Value::Bool(bytes.get(vm.heap).iter().all(|&b| b <= 127)))
+        }
+        StaticStrings::Istitle => {
+            args.check_zero_args("bytes.istitle", vm.heap)?;
+            Ok(Value::Bool(bytes_istitle(bytes.get(vm.heap))))
+        }
+        // Search methods
+        StaticStrings::Count => bytes_count(bytes, args, vm),
+        StaticStrings::Find => bytes_find(bytes, args, vm),
+        StaticStrings::Rfind => bytes_rfind(bytes, args, vm),
+        StaticStrings::Index => bytes_index(bytes, args, vm),
+        StaticStrings::Rindex => bytes_rindex(bytes, args, vm),
+        StaticStrings::Startswith => bytes_startswith(bytes, args, vm),
+        StaticStrings::Endswith => bytes_endswith(bytes, args, vm),
+        // Strip/trim methods
+        StaticStrings::Strip => bytes_strip(bytes, args, vm),
+        StaticStrings::Lstrip => bytes_lstrip(bytes, args, vm),
+        StaticStrings::Rstrip => bytes_rstrip(bytes, args, vm),
+        StaticStrings::Removeprefix => bytes_removeprefix(bytes, args, vm),
+        StaticStrings::Removesuffix => bytes_removesuffix(bytes, args, vm),
+        // Split methods
+        StaticStrings::Split => bytes_split(bytes, args, vm),
+        StaticStrings::Rsplit => bytes_rsplit(bytes, args, vm),
+        StaticStrings::Splitlines => bytes_splitlines(bytes, args, vm),
+        StaticStrings::Partition => bytes_partition(bytes, args, vm),
+        StaticStrings::Rpartition => bytes_rpartition(bytes, args, vm),
+        // Replace/padding methods
+        StaticStrings::Replace => bytes_replace(bytes, args, vm),
+        StaticStrings::Center => bytes_center(bytes, args, vm),
+        StaticStrings::Ljust => bytes_ljust(bytes, args, vm),
+        StaticStrings::Rjust => bytes_rjust(bytes, args, vm),
+        StaticStrings::Zfill => bytes_zfill(bytes, args, vm),
+        // Join method
+        StaticStrings::Join => {
+            let iterable = args.get_one_arg("bytes.join", vm.heap)?;
+            bytes_join(bytes, iterable, vm)
+        }
+        // Hex method
+        StaticStrings::Hex => bytes_hex(bytes, args, vm),
+        // fromhex is a classmethod but also accessible on instances
+        StaticStrings::Fromhex => bytes_fromhex(args, vm),
+        _ => {
+            args.drop_with(vm.heap);
+            Err(ExcType::attribute_error(Type::Bytes, method.into()))
+        }
+    }
+}
+
+/// Implements Python's `bytes.decode([encoding[, errors]])` method.
+///
+/// Converts bytes to a string. Encoding-name resolution and the codec
+/// implementations (UTF-8, ASCII, UTF-16/32 families) live in
+/// [`crate::codecs`]. Like CPython, the error handler name is only looked up
+/// (and validated) when a byte actually needs handling — see
+/// `limitations/encoding.md` for the handful of decode divergences (the
+/// surrogate-producing handlers raise `NotImplementedError`).
+fn bytes_decode<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    let BytesDecodeArgs { encoding, errors } = BytesDecodeArgs::from_args(args, vm)?;
+    defer_drop!(errors, vm);
+    defer_drop!(encoding, vm);
+    let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
+    let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
+
+    let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
+    let s = codec.decode(bytes.get(vm.heap), errors)?;
+    Ok(Value::from_string(s, vm.heap))
 }
 
 /// Argument shape for `bytes.decode(encoding='utf-8', errors='strict')`.
@@ -986,15 +1110,18 @@ fn extract_single_bytes_for_prefix_suffix(value: &Value, vm: &VM<'_>) -> RunResu
 /// CPython raises `TypeError: a bytes-like object is required, not 'str'` when
 /// a str is passed to bytes methods like find, count, index, startswith, endswith.
 fn extract_bytes_only<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
-    value.as_bytes(vm).ok_or_else(|| bytes_only_error(value, vm))
-}
-
-/// The bytes-only argument error used by the native bytes methods.
-fn bytes_only_error(value: &Value, vm: &VM<'_>) -> RunError {
-    if value.is_str(vm.heap) {
-        ExcType::type_error("a bytes-like object is required, not 'str'")
-    } else {
-        ExcType::type_error("a bytes-like object is required")
+    match value {
+        Value::InternBytes(id) => Ok(vm.interns.get_bytes(*id)),
+        Value::InternString(_) | Value::InlineString(_) => {
+            Err(ExcType::type_error("a bytes-like object is required, not 'str'"))
+        }
+        Value::Ref(id) => match vm.heap.get(*id) {
+            HeapData::Bytes(b) => Ok(b.as_slice()),
+            HeapData::ByteArray(b) => Ok(b.as_slice()),
+            HeapData::Str(_) => Err(ExcType::type_error("a bytes-like object is required, not 'str'")),
+            _ => Err(ExcType::type_error("a bytes-like object is required")),
+        },
+        _ => Err(ExcType::type_error("a bytes-like object is required")),
     }
 }
 
@@ -1958,14 +2085,15 @@ pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(hex_value, vm);
 
     let hex_value_py = hex_value.py_value(vm);
-    let hex_str = match &hex_value_py {
-        PyValue::Str(value) => value.as_str(vm),
-        PyValue::Bytes(_) => {
-            return Err(ExcType::type_error("fromhex() argument must be str, not bytes"));
-        }
+    let hex_chars: Box<dyn Iterator<Item = char> + '_> = match &hex_value_py {
+        PyValue::Str(value) => Box::new(value.as_str(vm).chars()),
+        PyValue::Bytes(value) => Box::new(value.as_slice(vm).iter().copied().map(char::from)),
+        PyValue::ByteArray(value) => Box::new(value.get(vm.heap).as_slice().iter().copied().map(char::from)),
         _ => {
             let t = hex_value.py_type_name(vm);
-            return Err(ExcType::type_error(format!("fromhex() argument must be str, not {t}")));
+            return Err(ExcType::type_error(format!(
+                "fromhex() argument must be str or bytes-like, not {t}"
+            )));
         }
     };
 
@@ -1979,11 +2107,14 @@ pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     // - Odd number of valid hex digits: "must contain an even number of hexadecimal digits"
 
     let mut result = Vec::new();
-    let mut chars = hex_str.chars().enumerate().peekable();
+    let mut chars = hex_chars.enumerate().peekable();
 
     loop {
         // Skip whitespace BETWEEN byte pairs (before the high nibble)
-        while chars.peek().is_some_and(|(_, c)| c.is_whitespace()) {
+        while chars
+            .peek()
+            .is_some_and(|(_, c)| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'))
+        {
             chars.next();
         }
 
@@ -2047,16 +2178,26 @@ enum BytesIteratorSource {
 pub(crate) struct BytesIterator {
     source: BytesIteratorSource,
     index: usize,
+    #[serde(default)]
+    bytearray: bool,
 }
 
 impl BytesIterator {
+    pub(crate) fn py_type(&self) -> Type {
+        if self.bytearray {
+            Type::ByteArrayIterator
+        } else {
+            Type::BytesIterator
+        }
+    }
+
     /// Allocates an iterator over interned bytes.
     pub(crate) fn from_intern(id: BytesId, vm: &mut VM<'_>) -> Value {
         Self::allocate(BytesIteratorSource::Intern(id), vm)
     }
 
     /// Allocates an iterator retaining heap bytes.
-    fn from_heap(id: HeapId, vm: &mut VM<'_>) -> Value {
+    pub(crate) fn from_heap(id: HeapId, vm: &mut VM<'_>) -> Value {
         Self::allocate(BytesIteratorSource::Heap(id), vm)
     }
 
@@ -2079,6 +2220,7 @@ impl BytesIterator {
             BytesIteratorSource::Intern(id) => vm.interns.get_bytes(id),
             BytesIteratorSource::Heap(id) => match vm.heap.get(id) {
                 HeapData::Bytes(bytes) => bytes.as_slice(),
+                HeapData::ByteArray(bytes) => bytes.as_slice(),
                 _ => unreachable!("bytes iterator must retain bytes"),
             },
         }
@@ -2090,7 +2232,8 @@ impl BytesIterator {
             BytesIteratorSource::Heap(id) => Some(id),
             BytesIteratorSource::Intern(_) => None,
         };
-        let iterator = Value::allocate(Self { source, index: 0 }, vm.heap);
+        let bytearray = source_id.is_some_and(|id| matches!(vm.heap.get(id), HeapData::ByteArray(_)));
+        let iterator = Value::allocate(Self { source, index: 0, bytearray }, vm.heap);
         if let Some(source_id) = source_id {
             vm.heap.inc_ref(source_id);
         }
@@ -2111,8 +2254,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIterator> {
         true
     }
 
-    fn py_type(&self, _: &VM<'h>) -> TypeRef {
-        Type::BytesIterator.into()
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).py_type().into()
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -2132,6 +2275,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIterator> {
             self.get_mut(vm.heap).index += 1;
             Ok(Some(CallResult::Value(Value::Int(i64::from(byte)))))
         } else {
+            self.get_mut(vm.heap).index = usize::MAX;
             Ok(None)
         }
     }
