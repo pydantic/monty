@@ -140,6 +140,15 @@ impl Type {
     /// Class methods receive this class. Other attributes are read and then called.
     /// Generic classes also support a direct call to `__class_getitem__`.
     pub(crate) fn call_on_class(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        if self == Self::ByteArray {
+            if attr.as_str(vm.interns) == "maketrans" {
+                return super::bytearray::maketrans(args, vm).map(CallResult::Value);
+            }
+            if attr.static_string(vm.interns) == Some(StaticStrings::Fromhex) {
+                let value = super::bytes::bytes_fromhex(args, vm)?;
+                return Ok(CallResult::Value(super::bytearray::convert_result(value, vm)));
+            }
+        }
         match self.lookup_attr(attr, vm.interns) {
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
@@ -236,7 +245,7 @@ pub(crate) fn bind_init_subclass(class: Value, hook: Value, heap: &Heap) -> Valu
 /// The types the `CallBuiltinType` opcode can name, indexed by operand.
 ///
 /// Append-only: the index is a bytecode operand persisted in dumps.
-const CALLABLE_TYPES: [Type; 17] = [
+const CALLABLE_TYPES: [Type; 18] = [
     Type::Bool,
     Type::Int,
     Type::Float,
@@ -254,6 +263,7 @@ const CALLABLE_TYPES: [Type; 17] = [
     Type::Complex,
     Type::Map,
     Type::Filter,
+    Type::ByteArray,
 ];
 
 /// `float(x=0.0, /)`: numeric coercion, then str/bytes parsing.

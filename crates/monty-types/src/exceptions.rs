@@ -454,6 +454,8 @@ pub enum ExcType {
     /// `Task.exception()` while the task is still pending.
     #[strum(serialize = "asyncio.exceptions.InvalidStateError")]
     InvalidStateError = 56,
+    /// A buffer operation would invalidate exported storage.
+    BufferError = 57,
 }
 /// Structured payload attached to exception types whose CPython counterparts
 /// carry more than a message. Currently unicode and json decode errors have

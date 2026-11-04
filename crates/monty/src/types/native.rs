@@ -31,7 +31,7 @@ use crate::{
     modules::{collections, csv, hashlib, itertools},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
-        Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
+        ByteArray, Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
         builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
         long_int, numeric,
@@ -448,6 +448,9 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
+            Self::ByteArray => 174,
+            Self::ByteArrayIterator => 175,
+            Self::BufferError => 176,
         }
     }
 
@@ -1228,6 +1231,9 @@ native_types! {
     StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
     MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
     Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
+    ByteArray("bytearray").builtin().sequence_repeat().ctor(Constructor::Value(ByteArray::init)),
+    ByteArrayIterator("bytearray_iterator").iterator(),
+    BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
 }
 
 #[cfg(test)]

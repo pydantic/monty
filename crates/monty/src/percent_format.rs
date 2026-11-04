@@ -248,7 +248,7 @@ impl Target for BytesTarget {
         Self::from_bytes(text.as_bytes(), spec.precision)
     }
 
-    /// Only `bytes` values; Monty has no `bytearray`, `memoryview` or `__bytes__`.
+    /// Buffer providers support `%b`; custom `__bytes__` hooks are not implemented.
     fn text_operand(value: &Value, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
         value
             .as_bytes(vm)
