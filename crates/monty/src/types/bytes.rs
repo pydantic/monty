@@ -645,23 +645,23 @@ pub(crate) fn call_bytes_method_impl<'h>(
         // Simple transformations (no arguments)
         StaticStrings::Lower => {
             args.check_zero_args("bytes.lower", vm.heap)?;
-            Ok(bytes_lower(bytes, vm))
+            bytes_lower(bytes, vm)
         }
         StaticStrings::Upper => {
             args.check_zero_args("bytes.upper", vm.heap)?;
-            Ok(bytes_upper(bytes, vm))
+            bytes_upper(bytes, vm)
         }
         StaticStrings::Capitalize => {
             args.check_zero_args("bytes.capitalize", vm.heap)?;
-            Ok(bytes_capitalize(bytes, vm))
+            bytes_capitalize(bytes, vm)
         }
         StaticStrings::Title => {
             args.check_zero_args("bytes.title", vm.heap)?;
-            Ok(bytes_title(bytes, vm))
+            bytes_title(bytes, vm)
         }
         StaticStrings::Swapcase => {
             args.check_zero_args("bytes.swapcase", vm.heap)?;
-            Ok(bytes_swapcase(bytes, vm))
+            bytes_swapcase(bytes, vm)
         }
         // Predicate methods (no arguments, return bool)
         StaticStrings::Isalpha => {
@@ -1153,6 +1153,188 @@ fn parse_bytes_sub_args<'h>(
     };
     let sub = copy_bytes_argument(sub_value, vm)?;
     Ok((sub, range))
+}
+
+// =============================================================================
+// Simple transformations (no arguments)
+// =============================================================================
+
+/// Implements Python's `bytes.lower()` method.
+///
+/// Returns a copy of the bytes with all ASCII uppercase characters converted to lowercase.
+fn bytes_lower<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> RunResult<Value> {
+    let bytes = bytes.get(vm.heap);
+    vm.heap.tracker.check_allocation(bytes.len())?;
+    let result: Vec<u8> = bytes.iter().map(|&b| b.to_ascii_lowercase()).collect();
+    Ok(allocate_bytes(result, vm.heap))
+}
+
+/// Implements Python's `bytes.upper()` method.
+///
+/// Returns a copy of the bytes with all ASCII lowercase characters converted to uppercase.
+fn bytes_upper<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> RunResult<Value> {
+    let bytes = bytes.get(vm.heap);
+    vm.heap.tracker.check_allocation(bytes.len())?;
+    let result: Vec<u8> = bytes.iter().map(|&b| b.to_ascii_uppercase()).collect();
+    Ok(allocate_bytes(result, vm.heap))
+}
+
+/// Implements Python's `bytes.capitalize()` method.
+///
+/// Returns a copy of the bytes with the first byte capitalized (if ASCII) and
+/// the rest lowercased.
+fn bytes_capitalize<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> RunResult<Value> {
+    let bytes = bytes.get(vm.heap);
+    vm.heap.tracker.check_allocation(bytes.len())?;
+    let mut result = Vec::with_capacity(bytes.len());
+    if let Some((&first, rest)) = bytes.split_first() {
+        result.push(first.to_ascii_uppercase());
+        for &b in rest {
+            result.push(b.to_ascii_lowercase());
+        }
+    }
+    Ok(allocate_bytes(result, vm.heap))
+}
+
+/// Implements Python's `bytes.title()` method.
+///
+/// Returns a titlecased version of the bytes where words start with an uppercase
+/// ASCII character and the remaining characters are lowercase.
+fn bytes_title<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> RunResult<Value> {
+    let bytes = bytes.get(vm.heap);
+    vm.heap.tracker.check_allocation(bytes.len())?;
+    let mut result = Vec::with_capacity(bytes.len());
+    let mut prev_is_cased = false;
+
+    for &b in bytes {
+        if prev_is_cased {
+            result.push(b.to_ascii_lowercase());
+        } else {
+            result.push(b.to_ascii_uppercase());
+        }
+        prev_is_cased = b.is_ascii_alphabetic();
+    }
+
+    Ok(allocate_bytes(result, vm.heap))
+}
+
+/// Implements Python's `bytes.swapcase()` method.
+///
+/// Returns a copy of the bytes with ASCII uppercase characters converted to
+/// lowercase and vice versa.
+fn bytes_swapcase<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> RunResult<Value> {
+    let bytes = bytes.get(vm.heap);
+    vm.heap.tracker.check_allocation(bytes.len())?;
+    let result: Vec<u8> = bytes
+        .iter()
+        .map(|&b| {
+            if b.is_ascii_uppercase() {
+                b.to_ascii_lowercase()
+            } else if b.is_ascii_lowercase() {
+                b.to_ascii_uppercase()
+            } else {
+                b
+            }
+        })
+        .collect();
+    Ok(allocate_bytes(result, vm.heap))
+}
+
+// =============================================================================
+// Predicate methods (no arguments, return bool)
+// =============================================================================
+
+/// Implements Python's `bytes.isalpha()` method.
+///
+/// Returns True if all bytes in the bytes are ASCII letters and there is at least one byte.
+fn bytes_isalpha(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphabetic())
+}
+
+/// Implements Python's `bytes.isdigit()` method.
+///
+/// Returns True if all bytes in the bytes are ASCII digits and there is at least one byte.
+fn bytes_isdigit(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_digit())
+}
+
+/// Implements Python's `bytes.isalnum()` method.
+///
+/// Returns True if all bytes in the bytes are ASCII alphanumeric and there is at least one byte.
+fn bytes_isalnum(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphanumeric())
+}
+
+/// Implements Python's `bytes.isspace()` method.
+///
+/// Returns True if all bytes in the bytes are ASCII whitespace and there is at least one byte.
+fn bytes_isspace(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(|&b| is_py_whitespace(b))
+}
+
+/// Implements Python's `bytes.islower()` method.
+///
+/// Returns True if all cased bytes are lowercase and there is at least one cased byte.
+fn bytes_islower(bytes: &[u8]) -> bool {
+    let mut has_cased = false;
+    for &b in bytes {
+        if b.is_ascii_uppercase() {
+            return false;
+        }
+        if b.is_ascii_lowercase() {
+            has_cased = true;
+        }
+    }
+    has_cased
+}
+
+/// Implements Python's `bytes.isupper()` method.
+///
+/// Returns True if all cased bytes are uppercase and there is at least one cased byte.
+fn bytes_isupper(bytes: &[u8]) -> bool {
+    let mut has_cased = false;
+    for &b in bytes {
+        if b.is_ascii_lowercase() {
+            return false;
+        }
+        if b.is_ascii_uppercase() {
+            has_cased = true;
+        }
+    }
+    has_cased
+}
+
+/// Implements Python's `bytes.istitle()` method.
+///
+/// Returns True if the bytes are titlecased: uppercase characters follow
+/// uncased characters and lowercase characters follow cased characters.
+fn bytes_istitle(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+
+    let mut prev_cased = false;
+    let mut has_cased = false;
+
+    for &b in bytes {
+        if b.is_ascii_uppercase() {
+            if prev_cased {
+                return false;
+            }
+            prev_cased = true;
+            has_cased = true;
+        } else if b.is_ascii_lowercase() {
+            if !prev_cased {
+                return false;
+            }
+            prev_cased = true;
+            has_cased = true;
+        } else {
+            prev_cased = false;
+        }
+    }
+
+    has_cased
 }
 
 // =============================================================================
