@@ -1120,6 +1120,13 @@ fn extract_bytes_only<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> 
     }
 }
 
+/// Snapshots a bytes-like argument while its owner remains live, budgeting the extra buffer first.
+fn copy_bytes_argument(value: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
+    let bytes = extract_bytes_only(value, vm)?;
+    vm.heap.tracker.check_allocation(bytes.len())?;
+    Ok(bytes.to_vec())
+}
+
 /// Parses arguments for bytes.find/count/index methods.
 ///
 /// Returns the subsequence and the `(start, end)` range to search, or `None`
@@ -1144,7 +1151,7 @@ fn parse_bytes_sub_args<'h>(
         [] => return Err(ExcType::type_error_at_least(method, 1, 0)),
         _ => return Err(ExcType::type_error_at_most(method, 3, pos.len())),
     };
-    let sub = extract_bytes_only(sub_value, vm)?.to_owned();
+    let sub = copy_bytes_argument(sub_value, vm)?;
     Ok((sub, range))
 }
 
@@ -1366,7 +1373,7 @@ fn coerce_bytes_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunR
     let maxsplit_int = maxsplit.as_int(vm)?;
     let sep = match sep {
         Value::None => None,
-        _ => Some(extract_bytes_only(sep, vm)?.to_owned()),
+        _ => Some(copy_bytes_argument(sep, vm)?),
     };
     Ok((sep, maxsplit_int))
 }
@@ -1648,33 +1655,10 @@ fn bytes_replace<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut 
     let new = PyBytes::from_value(new, vm).ok_or_else(|| bytes_only_error(new, vm))?;
     let limit = usize::try_from(count.as_int(vm)?).unwrap_or(usize::MAX);
 
-    let old = old.as_slice(vm);
-    let new = new.as_slice(vm);
-    let bytes = bytes.get(vm.heap);
-    let tracker = vm.heap.tracker();
-    let result = if old.is_empty() {
-        insert_between_bytes(bytes, new, limit, tracker)?
-    } else {
-        let mut result = BytesBuilder::new(tracker);
-        let mut tail = bytes;
-        tracker.check_time()?;
-        if limit != 0
-            && let Some(finder) = finder_for(old, tail)
-        {
-            for index in 0..limit {
-                tracker.check_time_every(index)?;
-                let Some(pos) = find_with(&finder, tail, tracker)? else {
-                    break;
-                };
-                result.push_slice(&tail[..pos])?;
-                result.push_slice(new)?;
-                tail = &tail[pos + old.len()..];
-            }
-        }
-        result.push_slice(tail)?;
-        result.finish()
-    };
-    Ok(Bytes::allocate(result, vm.heap))
+    let old_b = copy_bytes_argument(old, vm)?;
+    let new_b = copy_bytes_argument(new, vm)?;
+    let count_i = count.as_int(vm)?;
+    Ok((old_b, new_b, count_i))
 }
 
 /// Argument shape for `bytes.replace(old, new, count=-1)`.
