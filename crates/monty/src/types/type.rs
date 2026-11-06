@@ -153,7 +153,7 @@ impl Type {
     /// Generic classes also support a direct call to `__class_getitem__`.
     pub(crate) fn call_on_class(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         if self == Self::ByteArray {
-            if attr.as_str(vm.interns) == "maketrans" {
+            if attr.static_string(vm.interns) == Some(StaticStrings::Maketrans) {
                 return super::bytearray::maketrans(args, vm).map(CallResult::Value);
             }
             if attr.static_string(vm.interns) == Some(StaticStrings::Fromhex) {

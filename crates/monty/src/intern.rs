@@ -2315,7 +2315,7 @@ pub enum StaticStrings {
     Major,
     /// `os.makedirs()` function.
     Makedirs,
-    /// `bytes.maketrans()` and `str.maketrans()` static methods.
+    /// `bytes.maketrans()`, `bytearray.maketrans()` and `str.maketrans()` static methods.
     Maketrans,
     /// `sys.float_info.mant_dig` field.
     MantDig,
@@ -2834,6 +2834,8 @@ pub enum StaticStrings {
     Replace,
     /// `@dataclass(repr=...)`.
     Repr,
+    /// `bytearray.resize()` method.
+    Resize,
     /// `resolution` class constant of the `datetime` classes.
     Resolution,
     /// `Path.resolve()` method — yields a host call.
