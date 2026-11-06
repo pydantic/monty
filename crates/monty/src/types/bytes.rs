@@ -91,7 +91,7 @@ use crate::{
     resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        List, bytearray,
+        List,
         iter::checked_preallocation_hint,
         list::ListBuilder,
         py_trait::PyObjectIdentity,
@@ -604,7 +604,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
 
 /// Concatenation shared by logical bytes views and concrete heap dispatch.
 fn bytes_add(bytes: &[u8], other: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
-    match bytearray::read_buffer(other, vm) {
+    match other.as_buffer(vm) {
         Some(other) => Ok(Some(concat_bytes(bytes, other, vm.heap)?)),
         None => Ok(None),
     }

@@ -275,25 +275,13 @@ impl Target for BytesTarget {
 
     /// Buffer providers support `%b`; custom `__bytes__` hooks are not implemented.
     fn text_operand(value: &Value, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
-        value
-            .as_bytes(vm)
-            .map(|bytes| Self::from_bytes(bytes, spec.precision))
-            .ok_or_else(|| {
-                ExcType::type_error(format!(
-                    "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'",
-                    value.py_type_name(vm)
-                ),
-                vm,
-            )
+        let bytes = value.as_buffer(vm).ok_or_else(|| {
+            ExcType::type_error(format!(
+                "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'",
+                value.py_type_name(vm)
+            ))
         })?;
-        let len = spec
-            .precision
-            .map_or(bytes.len(), |precision| precision.min(bytes.len()));
-        check_estimated_size(len, vm.heap.tracker())?;
-        Ok(Text {
-            body: bytes[..len].to_vec(),
-            len,
-        })
+        Ok(Self::from_bytes(bytes, spec.precision))
     }
 
     fn char_operand(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
