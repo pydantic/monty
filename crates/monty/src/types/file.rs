@@ -671,21 +671,20 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     /// itself, delivered to the host as a `MontyNode::FileHandle`.
     fn write(&mut self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<CallResult> {
         let data = args.get_one_arg("write", vm.heap)?;
-        let payload = {
-            defer_drop!(data, vm);
-            let binary = self.get(vm.heap).mode.is_binary();
-            validate_write_data(data, binary, vm)?;
-            self.check_writable(vm)?;
-            let tracker = vm.heap.tracker();
-            if binary {
-                let bytes = data.as_bytes(vm).expect("validated bytes");
-                check_estimated_size(bytes.len(), tracker)?;
-                WritePayload::Bytes(bytes.to_vec())
-            } else {
-                let text = data.as_str(vm).expect("validated str");
-                check_estimated_size(text.len(), tracker)?;
-                WritePayload::Text(text.to_owned())
-            }
+        defer_drop!(data, vm);
+        let binary = self.get(vm.heap).mode.is_binary();
+        validate_write_data(data, binary, vm)?;
+        self.check_writable(vm)?;
+        // Extract the data payload into an owned `String` / `Vec<u8>` so the
+        // OS-call args struct can own it across the snapshot/resume boundary.
+        // `validate_write_data` already gated the variant — `binary` selects
+        // bytes vs str.
+        let payload = if binary {
+            let bytes = extract_bytes_payload(data, vm)?;
+            WritePayload::Bytes(bytes)
+        } else {
+            let text = extract_str_payload(data, vm).expect("validate_write_data accepted a str-shaped value");
+            WritePayload::Text(text)
         };
         self.dispatch_write(vm, payload, false)
     }
@@ -1674,10 +1673,10 @@ fn empty_result(binary: bool, vm: &VM<'_>) -> Value {
     }
 }
 
-/// Validates that `write()` receives text for text files and bytes for binary files.
+/// Validates that `write()` receives text for text files and buffers for binary files.
 fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()> {
     if binary {
-        if is_bytes(data, vm.heap) {
+        if data.as_buffer(vm).is_some() {
             Ok(())
         } else {
             Err(ExcType::type_error(format!(
@@ -1703,13 +1702,11 @@ pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
     }
 }
 
-/// Returns whether a value is a Python `bytes` object.
-fn is_bytes(data: &Value, heap: &Heap) -> bool {
-    match data {
-        Value::InternBytes(_) => true,
-        Value::Ref(id) => matches!(heap.get(*id), HeapData::Bytes(_)),
-        _ => false,
-    }
+/// Copies a validated buffer for an OS call that outlives the borrow.
+fn extract_bytes_payload(data: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
+    let bytes = data.as_buffer(vm).expect("validated binary write data");
+    vm.heap.tracker.check_allocation(bytes.len())?;
+    Ok(bytes.to_vec())
 }
 
 pub(crate) struct PyFileImpl;

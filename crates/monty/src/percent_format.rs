@@ -30,20 +30,25 @@ use crate::{
     py_value::PyValue,
     resource_checks::{check_estimated_size, check_repeat_size},
     string_builder::{BytesBuilder, StringBuilder},
-    types::{
-        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
-    },
+    types::{LongInt, PyTrait, Type, bytes::{BytesOutput, allocate_bytes}, long_int::check_bits_str_digits_limit},
     value::{VALUE_SIZE, Value},
 };
 
 /// Renders `template % args` for a `str` template.
 pub(crate) fn percent_format(template: &str, args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    format_template::<StrTarget>(template, args, vm)
+    let output = format_template::<StrTarget>(template, args, vm)?;
+    Ok(Value::from_str(output, vm.heap))
 }
 
 /// Renders `template % args` for a `bytes` template.
-pub(crate) fn percent_format_bytes(template: &[u8], args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    format_template::<BytesTarget>(template, args, vm)
+pub(crate) fn percent_format_bytes(
+    template: &[u8],
+    args: &Value,
+    output: BytesOutput,
+    vm: &mut VM<'_>,
+) -> RunResult<Value> {
+    let bytes = format_template::<BytesTarget>(template, args, vm)?;
+    Ok(output.allocate(bytes, vm.heap))
 }
 
 /// Copies a `bytes` template through the tracker, so a template near the
@@ -99,9 +104,7 @@ trait Target: Sized {
     /// Converts a byte position in the template into its Python index.
     fn position(template: &Self::Template, index: usize) -> usize;
     /// The error for an unknown conversion at byte `index`.
-    fn unsupported(template: &Self::Template, start: usize, index: usize) -> RunError;
-    /// The finished output as a heap value.
-    fn allocate(output: Self::Output, heap: &Heap) -> Value;
+    fn unsupported(template: &Self::Template, index: usize) -> RunError;
 }
 
 /// The tracked builder a [`Target`] assembles its output with.
@@ -212,10 +215,6 @@ impl Target for StrTarget {
         };
         unexpected_conversion(start, index, &description)
     }
-
-    fn allocate(output: String, heap: &Heap) -> Value {
-        Value::from_str(output, heap)
-    }
 }
 
 /// Cuts text to the directive's precision and counts characters for padding.
@@ -316,9 +315,16 @@ impl Target for BytesTarget {
         };
         unexpected_conversion(start, index, &description)
     }
+}
 
-    fn allocate(output: Vec<u8>, heap: &Heap) -> Value {
-        Bytes::allocate(output, heap)
+impl BytesTarget {
+    /// A `bytes` fragment, copying only the first `precision` bytes.
+    fn from_bytes(bytes: &[u8], precision: Option<usize>) -> Text<Self> {
+        let len = precision.map_or(bytes.len(), |precision| precision.min(bytes.len()));
+        Text {
+            body: bytes[..len].to_vec(),
+            len,
+        }
     }
 }
 
@@ -387,7 +393,7 @@ impl<'t> OutputBuilder<'t> for BytesBuilder<'t> {
 }
 
 /// Walks the template, copying literal runs and rendering each `%` directive.
-fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<'_>) -> RunResult<T::Output> {
     let bytes = T::as_bytes(template);
     let arguments = Arguments::new(args, T::IS_BYTES, vm)?;
     defer_drop!(arguments, vm);
@@ -433,7 +439,7 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
             arguments.positional.len()
         )))
     } else {
-        Ok(T::allocate(output.finish()?, vm.heap))
+        Ok(output)
     }
 }
 
