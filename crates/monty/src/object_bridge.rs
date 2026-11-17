@@ -452,10 +452,9 @@ impl GraphExporter {
             HeapReadOutput::StringIterator(iter) => {
                 MontyNode::Repr(format!("<{} object>", iter.py_type(vm).name(vm.heap, vm.interns)))
             }
-            HeapReadOutput::BytesIterator(iterator) => MontyNode::Repr(format!(
-                "<{} object>",
-                iterator.get(vm.heap).py_type().name(vm.heap, vm.interns)
-            )),
+            HeapReadOutput::BytesIterator(iterator) => {
+                MontyNode::Repr(format!("<{} object>", iterator.get(vm.heap).py_type().name()))
+            }
             HeapReadOutput::RangeIterator(_) => MontyNode::Repr("<range_iterator object>".to_owned()),
             HeapReadOutput::DictKeyIterator(_) => MontyNode::Repr("<dict_keyiterator object>".to_owned()),
             HeapReadOutput::DictItemIterator(_) => MontyNode::Repr("<dict_itemiterator object>".to_owned()),

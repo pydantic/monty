@@ -29,7 +29,8 @@ use crate::{
     py_attrs::{self, NativeMethod},
     py_value::PyValue,
     types::{
-        ByteArray, Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef,
+        ByteArray, Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type,
+        TypeRef,
         bytes::PyBytes,
         decimal,
         instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
@@ -488,7 +489,10 @@ impl<'h> PyTrait<'h> for Value {
         // sequence in-place concatenation. A user operand can therefore replace
         // the assigned value even if it is iterable; aliases keep the original container.
         // Only an absent or declined `__radd__` permits native extension; errors propagate.
-        let sequence = matches!(self.py_type_heap(vm.heap).native(), Some(Type::List | Type::Deque | Type::ByteArray));
+        let sequence = matches!(
+            self.py_type_heap(vm.heap).native(),
+            Some(Type::List | Type::Deque | Type::ByteArray)
+        );
         if sequence
             && other.is_instance(vm.heap)
             && let Some(result) = other.py_radd_impl(self, vm)?
@@ -512,7 +516,10 @@ impl<'h> PyTrait<'h> for Value {
         // sequence in-place repetition. A user operand can therefore replace
         // the assigned value even if it implements `__index__`; aliases keep the original container.
         // Only an absent or declined `__rmul__` permits native repetition; errors propagate.
-        let sequence = matches!(self.py_type_heap(vm.heap).native(), Some(Type::List | Type::Deque | Type::ByteArray));
+        let sequence = matches!(
+            self.py_type_heap(vm.heap).native(),
+            Some(Type::List | Type::Deque | Type::ByteArray)
+        );
         if sequence
             && other.is_instance(vm.heap)
             && let Some(result) = other.py_rmul_impl(self, vm)?
@@ -2000,9 +2007,10 @@ impl Value {
         }
     }
 
-    /// Borrows the contents of bytes or bytearray without converting the value.
+    /// Borrows bytes or bytearray contents without invoking Python conversion hooks.
     pub(crate) fn as_buffer<'a>(&self, vm: &'a VM<'_>) -> Option<&'a [u8]> {
         self.as_bytes(vm)
+            .or_else(|| self.get_as::<ByteArray>(vm.heap).map(ByteArray::as_slice))
     }
 
     /// Borrows the contents of interned or heap-allocated bytes.
@@ -2014,16 +2022,13 @@ impl Value {
     pub(crate) fn as_bytes_heap<'a>(&self, heap: &'a Heap, interns: &'a Interns) -> Option<&'a [u8]> {
         match self {
             Self::InternBytes(id) => Some(interns.get_bytes(*id)),
-            _ => self
-                .get_as::<Bytes>(heap)
-                .map(Bytes::as_slice)
-                .or_else(|| self.get_as::<ByteArray>(heap).map(ByteArray::as_slice)),
+            _ => self.get_as::<Bytes>(heap).map(Bytes::as_slice),
         }
     }
 
     /// Borrows a bytes argument or raises the buffer protocol's type error.
     pub(crate) fn try_as_bytes<'a>(&self, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
-        self.as_bytes(vm)
+        self.as_buffer(vm)
             .ok_or_else(|| ExcType::type_error_bytes_like(self.py_type_name(vm)))
     }
 
@@ -2038,20 +2043,6 @@ impl Value {
             Self::InternString(string_id) => Some(interns.get_str(*string_id)),
             Self::InlineString(text) => Some(text.as_str()),
             _ => self.get_as::<HeapStr>(heap).map(HeapStr::as_str),
-        }
-    }
-
-    /// Borrows `bytes` or `bytearray` contents without copying or invoking Python conversion hooks.
-    /// The borrow is scoped to the VM, preventing buffer resize or release while it is in use.
-    pub(crate) fn as_buffer<'a>(&self, vm: &'a VM<'_>) -> Option<&'a [u8]> {
-        match self {
-            Self::InternBytes(id) => Some(vm.interns.get_bytes(*id)),
-            Self::Ref(id) => match vm.heap.get(*id) {
-                HeapData::Bytes(bytes) => Some(bytes.as_slice()),
-                HeapData::ByteArray(bytes) => Some(bytes.as_slice()),
-                _ => None,
-            },
-            _ => None,
         }
     }
 
@@ -2155,7 +2146,7 @@ pub(crate) fn eq_str(s: &str, other: &Value, vm: &VM<'_>) -> Option<bool> {
 
 /// `b == other`, resolving the other operand from interned or heap bytes.
 pub(crate) fn eq_bytes(b: &[u8], other: &Value, vm: &VM<'_>) -> Option<bool> {
-    other.as_bytes(vm).map(|bytes| b == bytes)
+    other.as_buffer(vm).map(|bytes| b == bytes)
 }
 
 /// A string name that can outlive a heap borrow.

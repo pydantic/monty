@@ -424,16 +424,16 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(adobe, vm);
 
     // Coerce the input before testing flags. CPython only tests `pad` for a partial group.
-    let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
+    b.try_as_bytes(vm)?;
     let fold = foldspaces.py_bool(vm)?;
-    let keep_padding = input.as_slice(vm).len() % 4 != 0 && pad.py_bool(vm)?;
+    let keep_padding = b.try_as_bytes(vm)?.len() % 4 != 0 && pad.py_bool(vm)?;
     let adobe = adobe.py_bool(vm)?;
     let framing = if adobe {
         A85_ADOBE_START.len() + A85_ADOBE_END.len()
     } else {
         0
     };
-    let mut encoded = a85_encode(input.as_slice(vm), keep_padding, fold, framing, &vm.heap.tracker)?;
+    let mut encoded = a85_encode(b.try_as_bytes(vm)?, keep_padding, fold, framing, &vm.heap.tracker)?;
 
     if adobe {
         encoded.splice(0..0, *A85_ADOBE_START);
@@ -1249,7 +1249,9 @@ pub(super) fn decode_input_described<'a>(value: &'a Value, vm: &'a VM<'_>, expec
     if let Some(text) = value.as_str(vm) {
         ascii_bytes(text)
     } else {
-        value.as_bytes(vm).ok_or_else(|| decode_type_error(value, vm, expected))
+        value
+            .as_buffer(vm)
+            .ok_or_else(|| decode_type_error(value, vm, expected))
     }
 }
 
@@ -1278,7 +1280,7 @@ fn decode_type_error(value: &Value, vm: &VM<'_>, expected: &str) -> RunError {
 /// both other paths.
 fn input_type_check<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
     value
-        .as_bytes(vm)
+        .as_buffer(vm)
         .ok_or_else(|| ExcType::type_error(format!("expected bytes-like object, not {}", value.py_type_name(vm))))
 }
 

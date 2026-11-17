@@ -79,18 +79,21 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::{HashValue, hash_python_bytes},
-    heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView, heap_read_ref_as_field},
+    heap::{
+        DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView,
+        heap_read_ref_as_field,
+    },
     identity::Identity,
     intern::{BytesId, StaticStrings},
-    percent_format::{copy_bytes_template, percent_format_bytes},
+    percent_format::percent_format_bytes,
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{
         check_estimated_size, check_repeat_size, check_replace_size, push_checked, repeated_len, try_vec_with_capacity,
     },
-    string_builder::StringBuilder,
+    string_builder::{BytesBuilder, StringBuilder},
     types::{
         List,
         iter::{checked_preallocation_hint, collect_owned_iterable},
@@ -403,7 +406,10 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
     }
 
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        bytes_contains(self.as_slice(vm), item, vm).map(Some)
+        match self {
+            Self::Interned(id) => bytes_contains(&*vm.heap.protect(vm.interns.get_bytes(*id)), item, vm).map(Some),
+            Self::Heap(value) => value.py_contains_impl(item, vm),
+        }
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -434,8 +440,16 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let template = copy_bytes_template(self.as_slice(vm), &vm.heap.tracker)?;
-        percent_format_bytes(&template, other, BytesOutput::Bytes, vm).map(Some)
+        match self {
+            Self::Interned(id) => percent_format_bytes(
+                &*vm.heap.protect(vm.interns.get_bytes(*id)),
+                other,
+                BytesOutput::Bytes,
+                vm,
+            )
+            .map(Some),
+            Self::Heap(value) => value.py_mod_impl(other, vm),
+        }
     }
 }
 
@@ -468,7 +482,8 @@ impl ops::Deref for Bytes {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
     /// One-sided implementation of Python membership (`__contains__`).
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        bytes_contains(self.get(vm.heap).as_slice(), item, vm).map(Some)
+        let field = heap_read_ref_as_field!(self, Bytes, 0);
+        bytes_contains(&field.as_slice(), item, vm).map(Some)
     }
 
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
@@ -528,8 +543,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
 
     /// `bytes % args` is printf-style formatting, see `percent_format`.
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let template = copy_bytes_template(self.get(vm.heap).as_slice(), &vm.heap.tracker)?;
-        percent_format_bytes(&template, other, BytesOutput::Bytes, vm).map(Some)
+        let field = heap_read_ref_as_field!(self, Bytes, 0);
+        percent_format_bytes(&field.as_slice(), other, BytesOutput::Bytes, vm).map(Some)
     }
 }
 
@@ -597,9 +612,6 @@ impl BytesOutput {
 
 /// Calls a bytes method on a byte slice.
 ///
-/// This is the unified implementation for bytes method calls, used by both
-/// heap-allocated `Bytes` (via `py_call_attr`) and interned bytes literals
-/// (`Value::InternBytes`).
 pub(crate) fn call_bytes_method_impl<'h>(
     bytes: &impl HeapView<'h, [u8]>,
     method: StaticStrings,
@@ -2474,88 +2486,53 @@ struct BytesHexArgs {
 ///
 /// Creates bytes from a hexadecimal string. Whitespace is allowed between byte pairs,
 /// but not between the two digits of a byte.
-pub fn bytes_fromhex(args: ArgValues, output: BytesOutput, vm: &mut VM<'_>) -> RunResult<Value> {
+pub(super) fn bytes_fromhex(args: ArgValues, output: BytesOutput, vm: &mut VM<'_>) -> RunResult<Value> {
     let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
     defer_drop!(hex_value, vm);
 
-    let hex_value_py = hex_value.py_value(vm);
-    let hex_chars: Box<dyn Iterator<Item = char> + '_> = match &hex_value_py {
-        PyValue::Str(value) => Box::new(value.as_str(vm).chars()),
-        PyValue::Bytes(value) => Box::new(value.as_slice(vm).iter().copied().map(char::from)),
-        PyValue::ByteArray(value) => Box::new(value.get(vm.heap).as_slice().iter().copied().map(char::from)),
-        _ => {
-            let t = hex_value.py_type_name(vm);
-            return Err(ExcType::type_error(format!(
-                "fromhex() argument must be str or bytes-like, not {t}"
-            )));
+    let input = hex_value
+        .as_str(vm)
+        .map(str::as_bytes)
+        .or_else(|| hex_value.as_buffer(vm))
+        .ok_or_else(|| {
+            ExcType::type_error(format!(
+                "fromhex() argument must be str or bytes-like, not {}",
+                hex_value.py_type_name(vm)
+            ))
+        })?;
+    let mut result = BytesBuilder::with_capacity(0, &vm.heap.tracker)?;
+    let mut high = None;
+    for (index, &byte) in input.iter().enumerate() {
+        vm.heap.tracker.check_time_every(index)?;
+        if high.is_none() && is_py_whitespace(byte) {
+            continue;
         }
-    };
-
-    // CPython allows whitespace BETWEEN byte pairs, but NOT within a pair.
-    // - "de ad" is valid (whitespace between pairs)
-    // - "d e" or "0 1" are NOT valid (whitespace within a pair)
-    // - " 01 " is valid (whitespace before/after)
-    //
-    // Error messages:
-    // - Invalid char (including whitespace in wrong place): "non-hexadecimal number found ... at position X"
-    // - Odd number of valid hex digits: "must contain an even number of hexadecimal digits"
-
-    let mut result = Vec::new();
-    let mut chars = hex_chars.enumerate().peekable();
-
-    loop {
-        // Skip whitespace BETWEEN byte pairs (before the high nibble)
-        while chars
-            .peek()
-            .is_some_and(|(_, c)| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'))
-        {
-            chars.next();
+        let digit = hex_digit_value(byte).ok_or_else(|| {
+            SimpleException::new_msg(
+                ExcType::ValueError,
+                format!("non-hexadecimal number found in fromhex() arg at position {index}"),
+            )
+        })?;
+        if let Some(hi) = high.take() {
+            result.push_slice(&[(hi << 4) | digit])?;
+        } else {
+            high = Some(digit);
         }
-
-        // Get high nibble
-        let Some((hi_pos, hi_char)) = chars.next() else {
-            break; // End of string - we're done
-        };
-
-        let Some(hi_val) = hex_char_to_value(hi_char) else {
-            return Err(SimpleException::new_msg(
-                ExcType::ValueError,
-                format!("non-hexadecimal number found in fromhex() arg at position {hi_pos}"),
-            )
-            .into());
-        };
-
-        // Get low nibble - must be IMMEDIATELY after high nibble (no whitespace)
-        let Some((lo_pos, lo_char)) = chars.next() else {
-            // End of string after high nibble = odd number of hex digits
-            return Err(SimpleException::new_msg(
-                ExcType::ValueError,
-                "fromhex() arg must contain an even number of hexadecimal digits",
-            )
-            .into());
-        };
-
-        let Some(lo_val) = hex_char_to_value(lo_char) else {
-            // Invalid character (including whitespace) in low nibble position
-            return Err(SimpleException::new_msg(
-                ExcType::ValueError,
-                format!("non-hexadecimal number found in fromhex() arg at position {lo_pos}"),
-            )
-            .into());
-        };
-
-        result.push((hi_val << 4) | lo_val);
     }
-
-    Ok(output.allocate(result, vm.heap))
+    if high.is_some() {
+        return Err(ExcType::value_error(
+            "fromhex() arg must contain an even number of hexadecimal digits",
+        ));
+    }
+    Ok(output.allocate(result.finish(), vm.heap))
 }
 
 /// Converts a hex character to its numeric value.
-fn hex_char_to_value(c: char) -> Option<u8> {
-    match c {
-        '0'..='9' => Some(c as u8 - b'0'),
-        'a'..='f' => Some(c as u8 - b'a' + 10),
-        'A'..='F' => Some(c as u8 - b'A' + 10),
+fn hex_digit_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
 }
@@ -2635,7 +2612,14 @@ impl BytesIterator {
             BytesIteratorSource::Intern(_) => None,
         };
         let bytearray = source_id.is_some_and(|id| matches!(vm.heap.get(id), HeapData::ByteArray(_)));
-        let iterator = Value::allocate(Self { source, index: 0, bytearray }, vm.heap);
+        let iterator = Value::allocate(
+            Self {
+                source,
+                index: 0,
+                bytearray,
+            },
+            vm.heap,
+        );
         if let Some(source_id) = source_id {
             vm.heap.inc_ref(source_id);
         }
@@ -2687,31 +2671,29 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIterator> {
 ///
 /// CPython accepts a bytes-like probe (substring) or an integer (byte value);
 /// an integer outside `range(0, 256)` is a `ValueError`, anything else a `TypeError`.
-pub(crate) fn bytes_contains(container: &[u8], item: &Value, vm: &VM<'_>) -> RunResult<bool> {
-    // `None` marks an integer probe that cannot be a byte, keeping the range
-    // error in one place. A `LongInt` never fits in a `u8` by construction — it
-    // exists precisely because the value overflowed `i64`.
-    let byte = match item {
-        Value::Int(i) => Some(*i),
-        Value::Bool(b) => Some(i64::from(*b)),
-        Value::InternLongInt(_) => None,
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)) => None,
-        // A bytes-like probe is a substring test.
-        Value::InternBytes(_) | Value::Ref(_) => {
-            let needle = extract_bytes_only(item, vm)?;
-            // An empty needle is in everything, and `find_subsequence` rejects it.
-            return Ok(needle.is_empty() || find_subsequence(container, needle, vm.heap)?.is_some());
+pub(crate) fn bytes_contains<'h>(
+    container: &impl HeapView<'h, [u8]>,
+    item: &Value,
+    vm: &mut VM<'h>,
+) -> RunResult<bool> {
+    match item.py_index_impl(vm) {
+        Ok(Some(index)) => {
+            defer_drop!(index, vm);
+            let byte = u8::try_from(index.saturating_index(vm)?)
+                .map_err(|_| ExcType::value_error("byte must be in range(0, 256)"))?;
+            Ok(container.get(vm.heap).contains(&byte))
         }
-        other => {
-            return Err(ExcType::type_error(format!(
-                "a bytes-like object is required, not '{}'",
-                other.py_type_name(vm)
-            )));
+        // CPython falls back to a buffer probe when integer conversion raises.
+        Ok(None) | Err(RunError::Exc(_)) => {
+            let needle = item.as_buffer(vm).ok_or_else(|| {
+                ExcType::type_error(format!(
+                    "a bytes-like object is required, not '{}'",
+                    item.py_type_name(vm)
+                ))
+            })?;
+            Ok(needle.is_empty() || find_subsequence(container.get(vm.heap), needle, vm.heap)?.is_some())
         }
-    };
-    match byte.and_then(|b| u8::try_from(b).ok()) {
-        Some(b) => Ok(container.contains(&b)),
-        None => Err(ExcType::value_error("byte must be in range(0, 256)")),
+        Err(err) => Err(err),
     }
 }
 
@@ -2740,361 +2722,209 @@ impl<'h> PyBytes<'h> {
 impl<'h> PyAttrs<'h> for PyBytes<'h> {
     type Receiver = PyBytes<'h>;
 
-    /// Resolves the error handler only if the codec encounters an invalid byte sequence.
     #[pymethod(Decode)]
     fn decode(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let BytesDecodeArgs { encoding, errors } = BytesDecodeArgs::from_args(args, vm)?;
-        defer_drop!(errors, vm);
-        defer_drop!(encoding, vm);
-        let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
-        let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
-
-        let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let s = codec.decode(bytes.get(vm.heap), errors)?;
-        Ok(Value::from_str(s, vm.heap))
+        bytes_decode(&this.view(vm), args, vm)
     }
 
     #[pymethod(Lower)]
     fn lower(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.lower", vm.heap)?;
-        let result = bytes.get(vm.heap).iter().map(|&b| b.to_ascii_lowercase()).collect();
-        Ok(allocate_bytes(result, vm.heap))
+        bytes_lower(&this.view(vm), BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Upper)]
     fn upper(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.upper", vm.heap)?;
-        let result = bytes.get(vm.heap).iter().map(|&b| b.to_ascii_uppercase()).collect();
-        Ok(allocate_bytes(result, vm.heap))
+        bytes_upper(&this.view(vm), BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Capitalize)]
     fn capitalize(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.capitalize", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        let mut result = Vec::with_capacity(bytes.len());
-        if let Some((&first, rest)) = bytes.split_first() {
-            result.push(first.to_ascii_uppercase());
-            for &b in rest {
-                result.push(b.to_ascii_lowercase());
-            }
-        }
-        Ok(allocate_bytes(result, vm.heap))
+        bytes_capitalize(&this.view(vm), BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Title)]
     fn title(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.title", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        let mut result = Vec::with_capacity(bytes.len());
-        let mut prev_is_cased = false;
-
-        for &b in bytes {
-            if prev_is_cased {
-                result.push(b.to_ascii_lowercase());
-            } else {
-                result.push(b.to_ascii_uppercase());
-            }
-            prev_is_cased = b.is_ascii_alphabetic();
-        }
-
-        Ok(allocate_bytes(result, vm.heap))
+        bytes_title(&this.view(vm), BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Swapcase)]
     fn swapcase(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.swapcase", vm.heap)?;
-        let result: Vec<u8> = bytes
-            .get(vm.heap)
-            .iter()
-            .map(|&b| {
-                if b.is_ascii_uppercase() {
-                    b.to_ascii_lowercase()
-                } else if b.is_ascii_lowercase() {
-                    b.to_ascii_uppercase()
-                } else {
-                    b
-                }
-            })
-            .collect();
-        Ok(allocate_bytes(result, vm.heap))
+        bytes_swapcase(&this.view(vm), BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Isalpha)]
     fn isalpha(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.isalpha", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        Ok(Value::Bool(
-            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphabetic()),
-        ))
+        Ok(Value::Bool(bytes_isalpha(this.as_slice(vm))))
     }
 
     #[pymethod(Isdigit)]
     fn isdigit(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.isdigit", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        Ok(Value::Bool(
-            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_digit()),
-        ))
+        Ok(Value::Bool(bytes_isdigit(this.as_slice(vm))))
     }
 
     #[pymethod(Isalnum)]
     fn isalnum(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.isalnum", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        Ok(Value::Bool(
-            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphanumeric()),
-        ))
+        Ok(Value::Bool(bytes_isalnum(this.as_slice(vm))))
     }
 
     #[pymethod(Isspace)]
     fn isspace(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.isspace", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        Ok(Value::Bool(
-            !bytes.is_empty() && bytes.iter().all(|&b| is_py_whitespace(b)),
-        ))
+        Ok(Value::Bool(bytes_isspace(this.as_slice(vm))))
     }
 
     #[pymethod(Islower)]
     fn islower(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.islower", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        let mut has_cased = false;
-        for &b in bytes {
-            if b.is_ascii_uppercase() {
-                return Ok(Value::Bool(false));
-            }
-            if b.is_ascii_lowercase() {
-                has_cased = true;
-            }
-        }
-        Ok(Value::Bool(has_cased))
+        Ok(Value::Bool(bytes_islower(this.as_slice(vm))))
     }
 
     #[pymethod(Isupper)]
     fn isupper(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.isupper", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        let mut has_cased = false;
-        for &b in bytes {
-            if b.is_ascii_lowercase() {
-                return Ok(Value::Bool(false));
-            }
-            if b.is_ascii_uppercase() {
-                has_cased = true;
-            }
-        }
-        Ok(Value::Bool(has_cased))
+        Ok(Value::Bool(bytes_isupper(this.as_slice(vm))))
     }
 
     #[pymethod(Isascii)]
     fn isascii(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.isascii", vm.heap)?;
-            Ok(Value::Bool(bytes.get(vm.heap).iter().all(|&b| b <= 127)))
-        }
+        args.check_zero_args("bytes.isascii", vm.heap)?;
+        Ok(Value::Bool(this.as_slice(vm).is_ascii()))
     }
 
     #[pymethod(Istitle)]
     fn istitle(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
         args.check_zero_args("bytes.istitle", vm.heap)?;
-        let bytes = bytes.get(vm.heap);
-        if bytes.is_empty() {
-            return Ok(Value::Bool(false));
-        }
-
-        let mut prev_cased = false;
-        let mut has_cased = false;
-
-        for &b in bytes {
-            if b.is_ascii_uppercase() {
-                if prev_cased {
-                    return Ok(Value::Bool(false));
-                }
-                prev_cased = true;
-                has_cased = true;
-            } else if b.is_ascii_lowercase() {
-                if !prev_cased {
-                    return Ok(Value::Bool(false));
-                }
-                prev_cased = true;
-                has_cased = true;
-            } else {
-                prev_cased = false;
-            }
-        }
-
-        Ok(Value::Bool(has_cased))
+        Ok(Value::Bool(bytes_istitle(this.as_slice(vm))))
     }
 
     #[pymethod(Count)]
     fn count(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_count(bytes, args, vm)
+        bytes_count(&this.view(vm), args, vm)
     }
 
     #[pymethod(Find)]
     fn find(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_find(bytes, args, vm)
+        bytes_find(&this.view(vm), args, vm)
     }
 
     #[pymethod(Rfind)]
     fn rfind(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_rfind(bytes, args, vm)
+        bytes_rfind(&this.view(vm), args, vm)
     }
 
     #[pymethod(Index)]
     fn index(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_index(bytes, args, vm)
+        bytes_index(&this.view(vm), args, vm)
     }
 
     #[pymethod(Rindex)]
     fn rindex(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_rindex(bytes, args, vm)
+        bytes_rindex(&this.view(vm), args, vm)
     }
 
     #[pymethod(Startswith)]
     fn startswith(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_startswith(bytes, args, vm)
+        bytes_startswith(&this.view(vm), args, vm)
     }
 
     #[pymethod(Endswith)]
     fn endswith(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_endswith(bytes, args, vm)
+        bytes_endswith(&this.view(vm), args, vm)
     }
 
     #[pymethod(Strip)]
     fn strip(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_strip(bytes, args, vm)
+        bytes_strip(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Lstrip)]
     fn lstrip(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_lstrip(bytes, args, vm)
+        bytes_lstrip(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Rstrip)]
     fn rstrip(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_rstrip(bytes, args, vm)
+        bytes_rstrip(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Removeprefix)]
     fn removeprefix(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_removeprefix(bytes, args, vm)
+        call_bytes_method_impl(
+            &this.view(vm),
+            StaticStrings::Removeprefix,
+            args,
+            BytesOutput::Bytes,
+            vm,
+        )
     }
 
     #[pymethod(Removesuffix)]
     fn removesuffix(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_removesuffix(bytes, args, vm)
+        call_bytes_method_impl(
+            &this.view(vm),
+            StaticStrings::Removesuffix,
+            args,
+            BytesOutput::Bytes,
+            vm,
+        )
     }
 
     #[pymethod(Split)]
     fn split(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_split(bytes, args, vm)
+        bytes_split(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Rsplit)]
     fn rsplit(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_rsplit(bytes, args, vm)
+        bytes_rsplit(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Splitlines)]
     fn splitlines(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_splitlines(bytes, args, vm)
+        bytes_splitlines(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Partition)]
     fn partition(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_partition(bytes, args, vm)
+        bytes_partition(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Rpartition)]
     fn rpartition(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_rpartition(bytes, args, vm)
+        bytes_rpartition(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Replace)]
     fn replace(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_replace(bytes, args, vm)
+        bytes_replace(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Center)]
     fn center(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_center(bytes, args, vm)
+        bytes_center(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Ljust)]
     fn ljust(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_ljust(bytes, args, vm)
+        bytes_ljust(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Rjust)]
     fn rjust(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_rjust(bytes, args, vm)
+        bytes_rjust(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Zfill)]
     fn zfill(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_zfill(bytes, args, vm)
+        bytes_zfill(&this.view(vm), args, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Expandtabs)]
@@ -3106,10 +2936,8 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
     fn join(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
         let bytes = &bytes;
-        {
-            let iterable = args.get_one_arg("bytes.join", vm.heap)?;
-            bytes_join(bytes, iterable, vm)
-        }
+        let iterable = args.get_one_arg("bytes.join", vm.heap)?;
+        bytes_join(bytes, iterable, BytesOutput::Bytes, vm)
     }
 
     #[pymethod(Hex)]
@@ -3207,7 +3035,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 
     #[pyclassmethod(Fromhex)]
     fn fromhex(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_fromhex(args, vm).map(CallResult::Value)
+        bytes_fromhex(args, BytesOutput::Bytes, vm).map(CallResult::Value)
     }
 }
 

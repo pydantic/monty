@@ -184,10 +184,6 @@ The reverse mappings follow CPython on Linux, including `EDEADLOCK` for 35 and `
 - [`monty-typeshed`](https://crates.io/crates/monty-typeshed) — the trimmed typeshed stubs describing the stdlib subset Monty implements.
 - [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing.
 
-## License
-
-MIT
-
 ### Mutable byte buffers
 
 `bytearray` owns a native contiguous byte buffer and uses heap capabilities for scoped reads and writes.
@@ -202,3 +198,7 @@ Search methods convert bounds before exporting the receiver for a needle's `__in
 by one of those arguments.
 See [the builtin limitations](../../limitations/builtins.md#bytearray) and
 [host conversion rules](../../limitations/host-values.md#mutable-byte-buffers).
+
+## License
+
+MIT

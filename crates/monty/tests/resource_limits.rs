@@ -2706,6 +2706,7 @@ fn timeout_in_to_bytes_and_bool_from_bytes() {
 #[test]
 fn timeout_in_bytearray_native_scans() {
     for (setup, operation) in [
+        ("a = b' ' * (4 * 1024 * 1024)", "bytearray.fromhex(a)"),
         ("a = bytearray(b'x' * (16 * 1024 * 1024))", "a.expandtabs()"),
         ("a = bytearray(b'\\t')", "a.expandtabs(64 * 1024 * 1024)"),
         ("a = bytearray(b'x' * (16 * 1024 * 1024))", "a.translate(None)"),
