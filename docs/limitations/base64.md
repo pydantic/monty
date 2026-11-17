@@ -23,9 +23,7 @@ The base64, base32, base16, base85 and ascii85 codecs plus the MIME helpers
 
 ## Input types
 
-Encoders take `bytes`; decoders take `bytes` or an ASCII-only `str`. Monty has
-no `bytearray`, `memoryview` or `array`, so the "bytes-like object" the CPython
-docs describe is always `bytes` here.
+Encoders and decoders accept `bytes` and `bytearray`. Decoders also accept ASCII-only strings where CPython does.
 
 ## Module attributes
 

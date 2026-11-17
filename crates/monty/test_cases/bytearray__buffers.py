@@ -1,3 +1,5 @@
+from io import BytesIO
+
 # Join cases adapted from CPython 3.14 Lib/test/test_bytes.py, BaseBytesTest.test_join.
 # https://github.com/python/cpython/blob/3.14/Lib/test/test_bytes.py
 for constructor in [bytes, bytearray]:
@@ -27,6 +29,15 @@ for value in [b'1.5', b' -1.2e3 ', b'1_234.5', b'inf']:
     assert float(bytearray(value)) == float(value)
 assert str(bytearray('café', 'utf-8'), 'utf-8') == 'café'
 assert str(bytearray(b'\xffok'), 'ascii', 'ignore') == 'ok'
+assert int.from_bytes(bytearray(b'\x01\x02'), 'big') == 258
+
+initial = bytearray(b'abc')
+with BytesIO(initial) as stream:
+    initial[0] = 0
+    assert stream.getvalue() == b'abc'
+    assert stream.write(bytearray(b'x')) == 1
+    stream.writelines([bytearray(b'y'), b'z'])
+    assert stream.getvalue() == b'xyz'
 
 
 class Base:

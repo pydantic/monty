@@ -157,7 +157,8 @@ impl Type {
                 return super::bytearray::maketrans(args, vm).map(CallResult::Value);
             }
             if attr.static_string(vm.interns) == Some(StaticStrings::Fromhex) {
-                return super::bytes::bytes_fromhex(args, super::bytes::BytesOutput::ByteArray, vm).map(CallResult::Value);
+                return super::bytes::bytes_fromhex(args, super::bytes::BytesOutput::ByteArray, vm)
+                    .map(CallResult::Value);
             }
         }
         match self.lookup_attr(attr, vm.interns) {
@@ -416,7 +417,6 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
                 PyValue::Str(value) => parse_int_from_str(value.as_str(vm), base, vm.heap),
                 PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), base, vm.heap),
                 PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), base, vm.heap),
-                PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), base, vm.heap),
                 _ => Err(ExcType::type_error_int_non_string_with_base()),
             }
         }
@@ -433,7 +433,6 @@ fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
         match x.py_value(vm) {
             PyValue::Str(value) => parse_int_from_str(value.as_str(vm), 10, vm.heap),
             PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
-            PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), 10, vm.heap),
             PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), 10, vm.heap),
             _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
         }
