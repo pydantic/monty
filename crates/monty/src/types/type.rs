@@ -145,8 +145,7 @@ impl Type {
                 return super::bytearray::maketrans(args, vm).map(CallResult::Value);
             }
             if attr.static_string(vm.interns) == Some(StaticStrings::Fromhex) {
-                let value = super::bytes::bytes_fromhex(args, vm)?;
-                return Ok(CallResult::Value(super::bytearray::convert_result(value, vm)?));
+                return super::bytes::bytes_fromhex(args, super::bytes::BytesOutput::ByteArray, vm).map(CallResult::Value);
             }
         }
         match self.lookup_attr(attr, vm.interns) {
