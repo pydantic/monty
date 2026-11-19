@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import os
 import stat as stat_module
+import sys
+import types
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,10 +48,14 @@ def raise_error(exc_type: str, message: str) -> None:
     raise exc_types[exc_type](message)
 
 
-@dataclass(frozen=True)
+@dataclass
 class Point:
     x: int
     y: int
+
+    # Class attribute (not a field): CPython resolves it via class lookup,
+    # Monty via a lazy instance NameLookup answered by the Rust runner.
+    dimensions = 2
 
     def sum(self) -> int:
         return self.x + self.y
@@ -73,6 +79,9 @@ class MutablePoint:
     x: int
     y: int
 
+    # Class attribute (not a field), see Point.dimensions.
+    dimensions = 2
+
     def sum(self) -> int:
         return self.x + self.y
 
@@ -80,12 +89,17 @@ class MutablePoint:
         self.x += dx
         self.y += dy
 
+    @property
+    def boom(self) -> int:
+        """Lazy attribute whose host-side read raises (not AttributeError)."""
+        raise KeyError('boom')
+
 
 def make_mutable_point() -> MutablePoint:
     return MutablePoint(x=1, y=2)
 
 
-@dataclass(frozen=True)
+@dataclass
 class User:
     name: str
     active: bool = True
@@ -560,6 +574,20 @@ class VirtualEnviron:
 # Monkey-patch os.environ to use virtual environment for test keys
 os.environ = VirtualEnviron()
 
+
+# Register the Rust runner's host-module fixtures for CPython's `import tools`.
+tools = types.ModuleType('tools')
+for _fixture in (add_ints, concat_strings, return_value, get_list, raise_error, async_call, async_fail):
+    setattr(tools, _fixture.__name__, _fixture)
+# Mark tools as a package so `import tools.nested` resolves.
+tools.__path__ = []
+nested = types.ModuleType('tools.nested')
+nested.__path__ = []  # a package too, so a missing submodule of it is named plainly
+nested.return_value = return_value  # type: ignore[attr-defined]
+nested.VERSION = 7  # type: ignore[attr-defined]
+tools.nested = nested  # type: ignore[attr-defined]
+sys.modules['tools'] = tools
+sys.modules['tools.nested'] = nested
 
 # =============================================================================
 # Names exported into every CPython test's globals.

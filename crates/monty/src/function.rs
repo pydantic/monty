@@ -1,16 +1,29 @@
 use std::{
+    cell::OnceCell,
     fmt::{self, Write},
-    sync::Arc,
 };
 
-use crate::{args::Signature, bytecode::Code, expressions::Identifier, intern::Interns, namespace::NamespaceId};
+use crate::{
+    args::Signature,
+    bytecode::Code,
+    expressions::Identifier,
+    intern::{FunctionId, Interns},
+    namespace::NamespaceId,
+};
+
+/// How an exact positional call can bypass argument binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExactPositionalCall {
+    /// Arguments can remain on the VM stack as synchronous frame locals.
+    Sync(usize),
+    /// Arguments can move directly from the VM stack into a coroutine namespace.
+    Async(usize),
+}
 
 /// A defined function once compiled and ready for execution.
 ///
-/// This is created during the compilation phase from a `PreparedFunctionDef`.
-/// Contains everything needed to execute a user-defined function: compiled bytecode,
-/// metadata, and closure information. Functions are stored on the heap and
-/// referenced via HeapId.
+/// Contains compiled code, parameter metadata and closure layout.
+/// Committed functions have stable addresses in `Interns` and are referenced by `FunctionId`.
 ///
 /// # Namespace Layout
 ///
@@ -25,8 +38,8 @@ use crate::{args::Signature, bytecode::Code, expressions::Identifier, intern::In
 ///
 /// # Closure Support
 ///
-/// - `free_var_enclosing_slots[i]`: slot in the *enclosing* frame to read cell
-///   `i` from when building a `Closure` at definition time.
+/// - `free_var_enclosing_slots[i]`: legacy compiler record of the enclosing
+///   slot for captured cell `i`; runtime closure creation uses bytecode.
 /// - `free_var_slots[i]`: slot in *this* frame where that captured cell is
 ///   installed at call time (parallel to `free_var_enclosing_slots`).
 /// - `cell_var_slots[i]`: slot in this frame for an owned cell (a local captured
@@ -34,41 +47,61 @@ use crate::{args::Signature, bytecode::Code, expressions::Identifier, intern::In
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Function {
     /// The function name (used for error messages and repr).
+    #[serde(rename = "N")]
     pub name: Identifier,
     /// The function signature.
+    #[serde(rename = "S")]
     pub signature: Signature,
     /// Size of the initial namespace (number of local variable slots).
+    #[serde(rename = "Z")]
     pub namespace_size: usize,
-    /// Enclosing namespace slots for variables captured from enclosing scopes.
-    ///
-    /// At definition time the enclosing frame reads the cell `HeapId` at each
-    /// slot to build a `Closure`. Parallel to [`Self::free_var_slots`].
+    /// Legacy compiler record of enclosing slots; closure creation uses bytecode.
+    #[serde(rename = "E")]
     pub free_var_enclosing_slots: Vec<NamespaceId>,
     /// This frame's slots that receive the captured free-var cells, parallel to
     /// [`Self::free_var_enclosing_slots`]. Explicit (not positional) so
     /// late-allocated pass-through slots land correctly.
+    #[serde(rename = "F")]
     pub free_var_slots: Vec<NamespaceId>,
     /// This frame's slots for owned cell variables (locals captured by nested
     /// functions); a fresh cell is created for each at call time. Parallel to
     /// [`Self::cell_param_indices`].
+    #[serde(rename = "C")]
     pub cell_var_slots: Vec<NamespaceId>,
     /// Maps each cell variable (parallel to [`Self::cell_var_slots`]) to its
     /// parameter index when the cell is for a captured parameter, so the bound
     /// value can be copied in; `None` means the cell starts `Undefined`.
+    #[serde(rename = "P")]
     pub cell_param_indices: Vec<Option<usize>>,
     /// Number of default parameter values.
     ///
     /// At function definition time, this many default values are evaluated and stored
     /// in a separate defaults array. The signature indicates how these map to parameters.
+    #[serde(rename = "D")]
     pub defaults_count: usize,
     /// Whether this is an async function (`async def`).
     ///
     /// When true, calling this function creates a `Coroutine` object instead of
     /// immediately pushing a frame. The coroutine captures the bound arguments
     /// and starts execution only when awaited.
+    #[serde(rename = "A")]
     pub is_async: bool,
-    /// Compiled bytecode for this function body. Wrapped in `Arc` to avoid deep clone.
-    pub code: Arc<Code>,
+    /// Cached binder-free call plan, derived from the fields above and cached
+    /// via [`Self::exact_positional_call`].
+    ///
+    /// Never serialized: a function loaded from a REPL dump starts with this
+    /// empty and derives it fresh on first call, so staleness with respect to
+    /// an older binary's derivation logic is structurally impossible rather
+    /// than merely checked.
+    #[serde(skip)]
+    exact_positional_call: OnceCell<Option<ExactPositionalCall>>,
+    /// The compiled `__annotate__(format)` of an annotated `def` (PEP 649), run
+    /// for `f.__annotations__` and `typing.get_type_hints()`; `None` when unannotated.
+    #[serde(rename = "T", default, skip_serializing_if = "Option::is_none")]
+    pub annotate: Option<FunctionId>,
+    /// Compiled body borrowed by active frames, which track body-relative instruction offsets.
+    #[serde(rename = "B")]
+    pub code: Code,
 }
 
 impl Function {
@@ -110,17 +143,45 @@ impl Function {
             cell_param_indices,
             defaults_count,
             is_async,
-            code: Arc::new(code),
+            exact_positional_call: OnceCell::new(),
+            annotate: None,
+            code,
         }
     }
 
-    /// Writes the Python repr() string for this function to a formatter.
+    /// Attaches the compiled `__annotate__` function.
+    #[must_use]
+    pub fn with_annotate(mut self, annotate: Option<FunctionId>) -> Self {
+        self.annotate = annotate;
+        self
+    }
+
+    /// Returns the binder-free call plan for this function, deriving and
+    /// caching it on first use.
+    pub(crate) fn exact_positional_call(&self) -> Option<ExactPositionalCall> {
+        *self
+            .exact_positional_call
+            .get_or_init(|| self.derive_exact_positional_call())
+    }
+
+    /// Derives the binder-free call plan from authoritative function metadata.
+    fn derive_exact_positional_call(&self) -> Option<ExactPositionalCall> {
+        if self.cell_var_slots.is_empty() && self.free_var_slots.is_empty() {
+            self.signature.exact_positional_count().map(|count| {
+                if self.is_async {
+                    ExactPositionalCall::Async(count)
+                } else {
+                    ExactPositionalCall::Sync(count)
+                }
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Writes the Python repr() string for this function to a formatter, as
+    /// CPython does: `<function name at 0x...>`, with the name unquoted.
     pub fn py_repr_fmt<W: Write>(&self, f: &mut W, interns: &Interns, py_id: impl fmt::LowerHex) -> fmt::Result {
-        write!(
-            f,
-            "<function '{}' at 0x{:x}>",
-            interns.get_str(self.name.name_id),
-            py_id
-        )
+        write!(f, "<function {} at 0x{:x}>", interns.get_str(self.name.name_id), py_id)
     }
 }

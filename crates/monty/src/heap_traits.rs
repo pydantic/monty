@@ -38,7 +38,7 @@ pub(crate) trait ContainsHeap {
 /// Cleanup for types holding heap (and possibly VM-side) references that must be
 /// released explicitly — Rust's `Drop` cannot, since it has no heap access.
 ///
-/// `C` is whatever cleanup context the caller has on hand: a [`Heap`], a
+/// `C` is whatever cleanup context the caller has on hand: a
 /// [`HeapReader`](crate::heap::HeapReader), the [`VM`](crate::bytecode::VM), or the
 /// json `Encoder`. The bound on each impl states the capability the value needs:
 /// heap-only values bound `C` by [`ContainsHeap`] (satisfied by all of those),
@@ -53,7 +53,7 @@ pub(crate) trait ContainsHeap {
 pub(crate) trait DropWithContext<C: ?Sized> {
     /// Consume `self`, releasing every heap/VM reference it owns through `ctx`.
     ///
-    /// Implementations owning raw `HeapId`s may call `Heap::dec_ref` here. Callers
+    /// Implementations owning raw `HeapId`s may call [`ContainsHeap::dec_ref`] here. Callers
     /// should prefer a guard unless this is a simple, linear cleanup path.
     fn drop_with(self, ctx: &mut C);
 }
@@ -130,7 +130,7 @@ impl<C, U: DropWithContext<C>, V: DropWithContext<C>> DropWithContext<C> for (U,
 /// or any other branch. This eliminates the need to manually insert `drop_with`
 /// calls in every branch.
 ///
-/// `C` is the cleanup context (`Heap` / `HeapReader` / `VM` / `Encoder`); it is *not*
+/// `C` is the cleanup context (`HeapReader` / `VM` / `Encoder`); it is *not*
 /// bounded here, so a single guard type serves both heap-only values and
 /// recursion-token holders — the `V: DropWithContext<C>` bound is what constrains the
 /// pairing, exactly as on a bare `drop_with` call.
@@ -229,7 +229,7 @@ impl<C, V: DropWithContext<C>> Drop for DropGuard<'_, C, V> {
 ///
 /// Beyond safety, this is often much more concise than inserting `drop_with` calls
 /// in every branch of complex control flow. For mutable access to the value, use
-/// [`defer_drop_mut!`].
+/// [`defer_drop_mut!`](crate::defer_drop_mut).
 ///
 /// # Limitation
 ///
@@ -248,7 +248,7 @@ macro_rules! defer_drop {
     };
 }
 
-/// Like [`defer_drop!`], but rebinds `$value` as `&mut V` via [`DropGuard::as_parts_mut`].
+/// Like [`defer_drop!`](crate::defer_drop), but rebinds `$value` as `&mut V` via [`DropGuard::as_parts_mut`].
 ///
 /// Use this when the value needs to be mutated in place — for example, advancing an
 /// iterator with `for_next()`, or swapping values during a min/max comparison.

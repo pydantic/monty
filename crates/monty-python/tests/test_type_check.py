@@ -8,12 +8,21 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, get_args
 
 import pytest
 from inline_snapshot import snapshot
 
-from pydantic_monty import Monty, MontyError, MontyRuntimeError, MontySession, MontyTypingError, TypeCheckFormat
+from pydantic_monty import (
+    Monty,
+    MontyError,
+    MontyRuntimeError,
+    MontySession,
+    MontyTypingError,
+    MountDir,
+    TypeCheckFormat,
+)
 
 
 @pytest.fixture
@@ -31,6 +40,16 @@ def test_type_check_no_errors(tc_session: MontySession):
     assert tc_session.feed_run('1 + 2') == 3
 
 
+def test_type_check_complex(tc_session: MontySession):
+    """The bundled builtins stubs include `complex`, so its constructor and members type-check."""
+    assert tc_session.feed_run('z: complex = complex(1, 2) * 2j\n[z.real, z.imag, abs(z), z.conjugate() == z]') == [
+        -4.0,
+        2.0,
+        snapshot(4.47213595499958),
+        False,
+    ]
+
+
 def test_type_check_with_errors(tc_session: MontySession):
     """Code with type errors raises MontyTypingError."""
     with pytest.raises(MontyTypingError) as exc_info:
@@ -44,7 +63,6 @@ error[unsupported-operator]: Unsupported `+` operation
   | |         |
   | |         Has type `Literal[1]`
   | Has type `Literal["hello"]`
-  |
 
 """)
 
@@ -85,7 +103,7 @@ def test_type_check_module_not_leaked_to_later_session():
             with pytest.raises(MontyTypingError) as exc_info:
                 session.feed_run('from a import SECRET')
             assert str(exc_info.value) == snapshot(
-                'b.py:1:6: error[unresolved-import] Cannot resolve imported module `a`\n'
+                'b.py:1:6: error[import-not-found] Cannot resolve imported module `a`\n'
             )
 
 
@@ -104,7 +122,7 @@ def test_type_check_stubs_not_leaked_to_later_session():
             with pytest.raises(MontyTypingError) as exc_info:
                 session.feed_run('from repl_type_stubs import call1_stub_var')
             assert str(exc_info.value) == snapshot(
-                'main.py:1:6: error[unresolved-import] Cannot resolve imported module `repl_type_stubs`\n'
+                'main.py:1:6: error[import-not-found] Cannot resolve imported module `repl_type_stubs`\n'
             )
 
 
@@ -118,13 +136,12 @@ def foo() -> int:
         tc_session.feed_run(code)
     assert str(exc_info.value) == snapshot("""\
 error[invalid-return-type]: Return type does not match returned value
- --> main.py:2:14
+ --> main.py:3:12
   |
 2 | def foo() -> int:
   |              --- Expected `int` because of return type
 3 |     return "not an int"
   |            ^^^^^^^^^^^^ expected `int`, found `Literal["not an int"]`
-  |
 
 """)
 
@@ -139,7 +156,6 @@ error[unresolved-reference]: Name `undefined_var` used when not defined
   |
 1 | print(undefined_var)
   |       ^^^^^^^^^^^^^
-  |
 
 """)
 
@@ -166,6 +182,20 @@ def test_type_check_default_allows_run_with_inputs(pool: Monty):
     """Default (type_check=False) allows running code that would fail type checking."""
     with pool.checkout() as session:
         assert session.feed_run('x + 1', inputs={'x': 5}) == 6
+
+
+def test_type_check_open_and_run(tc_session: MontySession, tmp_path: Path):
+    """Builtin open has type information and writes through a mounted directory."""
+    code = """\
+with open('/work/example.txt', 'w') as output:
+    output.write('hello')
+"""
+    mount = MountDir(host_path=tmp_path, virtual_path='/work', mode='read-write')
+
+    result = tc_session.feed_run(code, mount=mount)
+
+    assert result == snapshot(None)
+    assert (tmp_path / 'example.txt').read_text() == snapshot('hello')
 
 
 # === MontyTypingError shape ===
@@ -198,7 +228,6 @@ MontyTypingError(error[unsupported-operator]: Unsupported `+` operation
   | |         |
   | |         Has type `Literal[1]`
   | Has type `Literal["hello"]`
-  |
 
 )\
 """)
@@ -330,7 +359,6 @@ error[invalid-argument-type]: Argument to function `fetch` is incorrect
   |
 1 | fetch(123)
   |       ^^^ Expected `str`, found `Literal[123]`
-  |
 info: Function defined here
  --> repl_type_stubs.pyi:1:5
   |
@@ -356,7 +384,6 @@ error[unsupported-operator]: Unsupported `+` operation
   |               |   |
   |               |   Has type `Literal[1]`
   |               Has type `Literal["hello"]`
-  |
 
 """)
 
@@ -426,7 +453,6 @@ error[invalid-argument-type]: Argument to function `call_llm` is incorrect
   |
 1 | await call_llm(prompt, 42)
   |                        ^^ Expected `list[dict[str, Any]]`, found `Literal[42]`
-  |
 info: Function defined here
  --> repl_type_stubs.pyi:5:11
   |
@@ -465,13 +491,12 @@ def test_type_check_accumulated_catches_type_mismatch(tc_session: MontySession):
         tc_session.feed_run('y: str = x')
     assert str(exc_info.value) == snapshot("""\
 error[invalid-assignment]: Object of type `int` is not assignable to `str`
- --> main.py:1:4
+ --> main.py:1:10
   |
 1 | y: str = x
   |    ---   ^ Incompatible value of type `int`
   |    |
   |    Declared type
-  |
 
 """)
 
@@ -491,7 +516,6 @@ error[unsupported-operator]: Unsupported `+` operation
   | |         |
   | |         Has type `Literal[1]`
   | Has type `Literal["hello"]`
-  |
 
 """)
 
@@ -513,7 +537,6 @@ error[unsupported-operator]: Unsupported `+` operation
   |     |      |
   |     |      Has type `Literal[1]`
   |     Has type `Literal["hi"]`
-  |
 
 """)
 
@@ -549,7 +572,6 @@ error[invalid-argument-type]: Argument to function `greet` is incorrect
   |
 1 | greet(42)
   |       ^^ Expected `str`, found `Literal[42]`
-  |
 info: Function defined here
  --> repl_type_stubs.pyi:2:5
   |
@@ -574,13 +596,12 @@ def get_count() -> int:
         tc_session.feed_run('y: str = get_count()')
     assert str(exc_info.value) == snapshot("""\
 error[invalid-assignment]: Object of type `int` is not assignable to `str`
- --> main.py:1:4
+ --> main.py:1:10
   |
 1 | y: str = get_count()
   |    ---   ^^^^^^^^^^^ Incompatible value of type `int`
   |    |
   |    Declared type
-  |
 
 """)
 
@@ -626,7 +647,6 @@ error[invalid-argument-type]: Argument to function `transform` is incorrect
   |
 1 | transform(42)
   |           ^^ Expected `str`, found `Literal[42]`
-  |
 info: Function defined here
  --> repl_type_stubs.pyi:6:5
   |
@@ -724,7 +744,6 @@ error[unsupported-operator]: Unsupported `+` operation
   | |         |
   | |         Has type `Literal[1]`
   | Has type `Literal["hello"]`
-  |
 
 """)
 
@@ -755,7 +774,6 @@ error[unresolved-reference]: Name `x` used when not defined
   |
 1 | x + 1
   | ^
-  |
 
 """)
 
@@ -777,6 +795,5 @@ error[unresolved-reference]: Name `foo` used when not defined
   |
 1 | foo("x")
   | ^^^
-  |
 
 """)

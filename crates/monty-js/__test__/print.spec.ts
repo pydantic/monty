@@ -1,4 +1,4 @@
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { t } from './assertions.js'
 
 import { CollectString, CollectStreams, MontyRuntimeError } from '@pydantic/monty'
@@ -10,9 +10,9 @@ const { run, pool } = setupPool()
 // Print tests
 // =============================================================================
 
-// Collects printCallback invocations. Output is line-buffered: each callback
-// call receives one whole line including its trailing '\n' (or the unflushed
-// tail of the stream at the end of the turn).
+// Collects printCallback invocations. The worker batches output, so a call
+// receives whatever was buffered — not one line and not one print(). Tests
+// that care about the split pin `printFlushInterval: 0`.
 function makePrintCollector() {
   const output: string[] = []
 
@@ -24,6 +24,25 @@ function makePrintCollector() {
   return { callback, output }
 }
 
+test('omitted printCallback uses the host output sink', async () => {
+  const stdout =
+    typeof process !== 'undefined' && process.stdout
+      ? vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+      : vi.spyOn(console, 'log').mockImplementation(() => {})
+  const stderr =
+    typeof process !== 'undefined' && process.stderr
+      ? vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+      : vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    t.is(await run("import sys\nprint('hello')\nprint('error', file=sys.stderr)\n42"), 42)
+    t.is(stdout.mock.calls.map(([text]) => text).join(''), 'hello\n')
+    t.is(stderr.mock.calls.map(([text]) => text).join(''), 'error\n')
+  } finally {
+    stdout.mockRestore()
+    stderr.mockRestore()
+  }
+})
+
 test('basic', async () => {
   const { output, callback } = makePrintCollector()
   await run('print("hello")', { printCallback: callback })
@@ -33,7 +52,56 @@ test('basic', async () => {
 test('multiple', async () => {
   const { output, callback } = makePrintCollector()
   await run('print("hello")\nprint("world")', { printCallback: callback })
-  t.deepEqual(output, ['hello\n', 'world\n'])
+  t.is(output.join(''), 'hello\nworld\n')
+})
+
+test('batched into fewer callbacks than prints', async () => {
+  const { output, callback } = makePrintCollector()
+  await run('for i in range(500):\n    print(i)', { printCallback: callback })
+  t.is(output.join(''), Array.from({ length: 500 }, (_, i) => `${i}\n`).join(''))
+  t.true(output.length < 100, `expected far fewer callbacks than prints, got ${output.length}`)
+})
+
+test('stderr is labelled, and keeps its place in the output', async () => {
+  const received: [string, string][] = []
+  await run("import sys\nprint('a')\nprint('b', file=sys.stderr)\nprint('c')", {
+    printCallback: (stream, text) => received.push([stream, text]),
+  })
+  t.deepEqual(received, [
+    ['stdout', 'a\n'],
+    ['stderr', 'b\n'],
+    ['stdout', 'c\n'],
+  ])
+})
+
+test('a zero flush interval delivers one callback per line', async () => {
+  const { output, callback } = makePrintCollector()
+  await run('for i in range(20):\n    print(i)', { printCallback: callback, printFlushInterval: 0 })
+  t.deepEqual(
+    output,
+    Array.from({ length: 20 }, (_, i) => `${i}\n`),
+  )
+})
+
+test('a negative or non-finite flush interval is rejected', async () => {
+  // The wasm component encodes the interval as `val >>> 0`, which would wrap a
+  // negative into a ~50-day timer, so both backends reject it at checkout.
+  for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const thrown = await t.throwsAsync(() => run('print(1)', { printFlushInterval: bad }))
+    t.true(
+      thrown.message.startsWith('invalid printFlushInterval'),
+      `expected a named rejection for ${bad}, got ${thrown.message}`,
+    )
+  }
+})
+
+test('a sub-millisecond flush interval does not become line buffering', async () => {
+  // Zero is the line-buffering sentinel, so a positive interval must not round
+  // down into it: 100 prints would arrive as 100 callbacks if it had.
+  const { output, callback } = makePrintCollector()
+  await run('for i in range(100):\n    print(i)', { printCallback: callback, printFlushInterval: 0.0004 })
+  t.is(output.join(''), Array.from({ length: 100 }, (_, i) => `${i}\n`).join(''))
+  t.true(output.length < 100, `expected batching, got one callback per line (${output.length})`)
 })
 
 test('with values', async () => {
@@ -55,7 +123,7 @@ test('with end', async () => {
   t.deepEqual(output, ['hello!'])
 })
 
-test('partial lines are buffered until a newline', async () => {
+test('a print with end="" joins the next print', async () => {
   const { output, callback } = makePrintCollector()
   await run('print("a", end="")\nprint("b")', { printCallback: callback })
   t.deepEqual(output, ['ab\n'])
@@ -75,7 +143,7 @@ test('empty', async () => {
 
 test('with limits', async () => {
   const { output, callback } = makePrintCollector()
-  await run('print("with limits")', { printCallback: callback, limits: { maxDurationSecs: 5.0 } })
+  await run('print("with limits")', { printCallback: callback, limits: { maxFeedDurationSecs: 5.0 } })
   t.deepEqual(output, ['with limits\n'])
 })
 
@@ -92,18 +160,71 @@ for i in range(3):
 `
   const { output, callback } = makePrintCollector()
   await run(code, { printCallback: callback })
-  t.deepEqual(output, ['Count 0\n', 'Count 1\n', 'Count 2\n'])
+  t.is(output.join(''), 'Count 0\nCount 1\nCount 2\n')
 })
 
 test('print mixed types', async () => {
   const { output, callback } = makePrintCollector()
   await run('print("Value:", 3.14, True, None, [1, 2, 3])', { printCallback: callback })
-  t.deepEqual(output, ['Value: 3.14 True None [1, 2, 3]\n'])
+  t.is(output.join(''), 'Value: 3.14 True None [1, 2, 3]\n')
 })
 
 // =============================================================================
 // Throwing print callbacks: the feed rejects with the callback's error
 // =============================================================================
+
+test.each([null, undefined, false, 0, 'stopped', new Error('stopped')])(
+  'preserves a thrown print callback value: %s',
+  async (error) => {
+    let calls = 0
+    let rejected = false
+    let thrown: unknown
+    try {
+      await run('print(1); print(2); 42', {
+        printFlushInterval: 0,
+        printCallback: () => {
+          calls++
+          throw error
+        },
+      })
+    } catch (caught) {
+      rejected = true
+      thrown = caught
+    }
+    t.true(rejected)
+    t.is(thrown, error)
+    t.is(calls, 1)
+  },
+)
+
+test.each(['feedRun', 'feedStart'] as const)('rejects a null print failure before %s suspends', async (method) => {
+  const session = await pool().checkout({ printFlushInterval: 0 })
+  let hostCalls = 0
+  let calls = 0
+  try {
+    const thrown = await t.throwsAsync(() =>
+      session[method]('print(1); print(2); fetch()', {
+        printCallback: () => {
+          calls++
+          throw null
+        },
+        externalLookup: {
+          fetch: () => {
+            hostCalls++
+            return 7
+          },
+        },
+      }),
+    )
+    t.is(thrown.message, 'null')
+    t.is(calls, 1)
+    t.is(hostCalls, 0)
+    const next = await t.throwsAsync(() => session.feedRun('1 + 1'))
+    t.is(next, thrown)
+  } finally {
+    await session.close()
+  }
+})
 
 function makeErrorCallback(error: Error) {
   const callback = (stream: 'stdout' | 'stderr', _text: string) => {
@@ -189,7 +310,9 @@ test('CollectString accumulates', async () => {
 
 test('CollectStreams accumulates with labels', async () => {
   const collector = new CollectStreams()
-  const result = await run('print("a"); print("b", 1); 123', { printCallback: collector })
+  // pinned to line buffering: entries follow chunk boundaries, and this test
+  // is about the labels on them, not about how the worker batched them
+  const result = await run('print("a"); print("b", 1); 123', { printCallback: collector, printFlushInterval: 0 })
   t.is(result, 123)
   t.deepEqual(collector.output, [
     { stream: 'stdout', text: 'a\n' },
@@ -225,9 +348,11 @@ test('CollectStreams maxBytes first write fails with overhead', async () => {
 
 test('CollectString partial success keeps prior buffer', async () => {
   // First print('a') → 'a\n' = 2 bytes; second print('x'*20) → 21 bytes; total 23 > 10.
+  // Line-buffered so the two writes reach the collector separately, which is
+  // what makes the first one's output survive the second one's failure.
   const collector = new CollectString(10)
   const thrown = await t.throwsAsync<MontyRuntimeError>(() =>
-    run("print('a'); print('x' * 20)", { printCallback: collector }),
+    run("print('a'); print('x' * 20)", { printCallback: collector, printFlushInterval: 0 }),
   )
   t.true(thrown instanceof MontyRuntimeError)
   t.is(thrown.exception.typeName, 'MemoryError')
@@ -237,9 +362,10 @@ test('CollectString partial success keeps prior buffer', async () => {
 
 test('CollectStreams partial success keeps prior entries', async () => {
   // First entry: 2 + 64 = 66; second: 21 + 64 = 85; total 151 > 100.
+  // Line-buffered for the same reason as the CollectString case above.
   const collector = new CollectStreams(100)
   const thrown = await t.throwsAsync<MontyRuntimeError>(() =>
-    run("print('a'); print('x' * 20)", { printCallback: collector }),
+    run("print('a'); print('x' * 20)", { printCallback: collector, printFlushInterval: 0 }),
   )
   t.true(thrown instanceof MontyRuntimeError)
   t.is(thrown.exception.typeName, 'MemoryError')

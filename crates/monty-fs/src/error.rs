@@ -4,6 +4,7 @@ use std::{
     error::Error,
     fmt,
     io::{self, ErrorKind},
+    path::PathBuf,
 };
 
 use monty_types::{ExcData, ExcType, MontyException, StringRepr, unicode_decode_error_msg};
@@ -41,6 +42,9 @@ pub enum MountError {
         dst: String,
     },
 
+    /// Malformed filesystem operation arguments, reported as `ValueError`.
+    InvalidArgument(String),
+
     /// An I/O error from the host filesystem.
     Io(io::Error, String),
 
@@ -66,6 +70,23 @@ pub enum MountError {
     /// Invalid mount configuration (e.g., host path doesn't exist or isn't a directory).
     InvalidMount(String),
 
+    /// Two mounts overlap: their host directories are equal or nested, or they
+    /// share a virtual path. Refused at registration: access is checked against
+    /// whichever mount the *virtual* path selects, so a file reachable through
+    /// two mounts would get the weaker mount's mode — a read-write mount over a
+    /// read-only one silently defeats the protection the caller thought they
+    /// had configured — and a second mount on one virtual path is unreachable.
+    OverlappingMounts {
+        /// Virtual path of the mount being added.
+        virtual_path: String,
+        /// Canonical host path of the mount being added.
+        host_path: PathBuf,
+        /// Virtual path of the already-registered mount it overlaps.
+        existing_virtual_path: String,
+        /// Canonical host path of that existing mount.
+        existing_host_path: PathBuf,
+    },
+
     /// Cumulative write bytes exceeded the configured per-mount limit.
     /// The configured byte limit that was exceeded.
     WriteLimitExceeded(u64),
@@ -73,6 +94,10 @@ pub enum MountError {
     /// An operation would exceed the mount's aggregate memory budget.
     /// The configured byte limit that was exceeded.
     MemoryUsageLimitExceeded(u64),
+
+    /// A directory scan examined more entries than its cap (the payload),
+    /// which a glob pattern can multiply far beyond the size of the tree.
+    ScanLimitExceeded(u64),
 }
 
 impl MountError {
@@ -92,6 +117,7 @@ impl MountError {
             // argument, not a denied path, and answering `PermissionError`
             // implied the sandbox had refused something it could have allowed.
             Self::EmbeddedNullByte(message) => MontyException::new(ExcType::ValueError, Some(message.to_owned())),
+            Self::InvalidArgument(message) => MontyException::new(ExcType::ValueError, Some(message)),
             Self::ReadOnly(path) => MontyException::new(
                 ExcType::PermissionError,
                 Some(format!("[Errno 30] Read-only file system: {}", StringRepr(&path))),
@@ -151,6 +177,25 @@ impl MountError {
             )
             .with_data(data),
             Self::InvalidMount(msg) => MontyException::new(ExcType::TypeError, Some(msg)),
+            // The caller's intent (e.g. "keep this subdirectory read-only") is
+            // reasonable, so the message must state the rule the configuration
+            // breaks. This error reaches the host configuring the mounts, never
+            // sandboxed code, so naming host paths is fine.
+            Self::OverlappingMounts {
+                virtual_path,
+                host_path,
+                existing_virtual_path,
+                existing_host_path,
+            } => MontyException::new(
+                ExcType::ValueError,
+                Some(format!(
+                    "cannot mount '{}' at '{virtual_path}': it overlaps the mount of '{}' at \
+                     '{existing_virtual_path}'; mounts must have distinct virtual paths and disjoint host \
+                     directories",
+                    host_path.display(),
+                    existing_host_path.display(),
+                )),
+            ),
             Self::WriteLimitExceeded(limit) => MontyException::new(
                 ExcType::OSError,
                 Some(format!("disk write limit of {} exceeded", format_bytes_pretty(limit))),
@@ -161,6 +206,12 @@ impl MountError {
                     "mount memory usage limit of {} exceeded",
                     format_bytes_pretty(limit)
                 )),
+            ),
+            // Not an `OSError`: glob swallows those, and the caller must learn
+            // that the result was cut short rather than see an empty match.
+            Self::ScanLimitExceeded(limit) => MontyException::new(
+                ExcType::RuntimeError,
+                Some(format!("directory scan examined more than {limit} entries")),
             ),
         }
     }
@@ -188,7 +239,19 @@ impl fmt::Display for MountError {
             Self::InvalidUtf8 { start, first_byte, .. } => {
                 write!(f, "invalid UTF-8 byte 0x{first_byte:02x} at position {start}")
             }
+            Self::InvalidArgument(message) => write!(f, "{message}"),
             Self::InvalidMount(msg) => write!(f, "invalid mount: {msg}"),
+            Self::OverlappingMounts {
+                virtual_path,
+                host_path,
+                existing_virtual_path,
+                existing_host_path,
+            } => write!(
+                f,
+                "overlapping mounts: '{virtual_path}' ('{}') and '{existing_virtual_path}' ('{}')",
+                host_path.display(),
+                existing_host_path.display()
+            ),
             Self::WriteLimitExceeded(limit) => {
                 write!(f, "disk write limit of {} exceeded", format_bytes_pretty(*limit))
             }
@@ -199,6 +262,7 @@ impl fmt::Display for MountError {
                     format_bytes_pretty(*limit)
                 )
             }
+            Self::ScanLimitExceeded(limit) => write!(f, "directory scan examined more than {limit} entries"),
         }
     }
 }

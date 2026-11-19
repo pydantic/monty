@@ -1,4 +1,4 @@
-// The worker pool: `Monty` owns a set of `monty subprocess` children and
+// The worker pool: `Monty` owns a set of `monty subprocess` workers and
 // hands them out one-per-session via `checkout()`. The pool, watchdogs and
 // crash recovery live in the native `monty-pool` crate (shared with
 // pydantic_monty); this class normalises options, resolves the worker
@@ -7,15 +7,31 @@
 import { availableParallelism } from 'node:os'
 import { NativePool } from '../native-addon.js'
 import { findMontyBinary } from './binary.js'
-import { type AssertMessageAnnotations, type TypeCheckFormat, encodeAssertMessageAnnotations } from './options.js'
-import { MontySession } from './session.js'
+import { MontyConfigurationError, MontyConnectError } from './errors.js'
+import type { StartTurn } from './native.js'
+import {
+  type AssertMessageAnnotations,
+  type OsPolicy,
+  type EncodedOsPolicy,
+  type TypeCheckFormat,
+  encodeAssertMessageAnnotations,
+  encodeOsPolicy,
+  resolveMaxCheckouts,
+} from './options.js'
+import { enterSession, type ExternalModules, HostModules, MontySession } from './session.js'
 import { captureTelemetryContext } from './telemetry.js'
 
 /** Options for [`Monty`]. */
 export interface MontyOptions {
+  /** Clock for every session (default `'wall'`). CPU mode is Linux-only and requires a finite `requestTimeout`. */
+  executionClock?: 'wall' | 'cpu'
   /** Path to the `monty` binary; resolved automatically when omitted. */
   binaryPath?: string
-  /** Workers spawned up front by `create()` (default 1). */
+  /**
+   * Workers spawned up front by `create()`, kept as a floor on live workers
+   * by background refills while the pool is open (default 1). The wasm pool
+   * only prewarms: it replaces a departed worker only for a waiting checkout.
+   */
   minProcesses?: number
   /** Worker cap; checkouts beyond it wait (default: CPU count). */
   maxProcesses?: number
@@ -25,38 +41,59 @@ export interface MontyOptions {
    */
   checkoutTimeout?: number
   /**
-   * Hard per-turn deadline in seconds: a worker that does not answer a
-   * protocol request in time is killed and the session fails with
-   * `MontyCrashedError` (`timedOut: true`). Off by default — prefer the
-   * in-sandbox `maxDurationSecs` limit; this is the backstop for code that
-   * wedges the interpreter itself.
+   * Wall deadline in seconds for each protocol turn (default off).
+   * Expiry kills the worker and raises `MontyCrashedError` (`timedOut: true`).
+   * CPU mode requires a finite value. `maxFeedDurationSecs` bounds execution across repeated suspensions.
    */
   requestTimeout?: number
   /**
-   * Grace period in seconds for the automatic `maxDurationSecs` backstop
-   * (default 1, `null` disables). For sessions with a `maxDurationSecs`
-   * limit, the worker reports cumulative execution time each turn (the
-   * sandbox clock runs only while the interpreter executes, never while
-   * suspended on the host) and the host kills the worker this long after the
-   * budget expires — covering cases the in-sandbox limit cannot catch (its
-   * check only runs at interpreter checkpoints). Surfaces as `MontyCrashedError`
-   * (`timedOut: true`), losing the session. `requestTimeout` is independent.
+   * Seconds beyond `maxFeedDurationSecs` on the selected clock (default 1, `null` disables).
+   * CPU mode uses an independent OS process counter. Resuming does not renew feed grace.
+   * Exhaustion kills the worker and raises `MontyCrashedError` with `timedOut: true`.
+   * `requestTimeout` remains independent.
    */
-  durationLimitGrace?: number | null
-  /** Recycle a worker (kill and replace) after serving this many sessions. */
-  maxCheckoutsPerWorker?: number
+  feedDurationLimitGrace?: number | null
+  /**
+   * As `feedDurationLimitGrace`, but for `maxTurnDurationSecs`: the host kills the
+   * worker this long after the current turn's budget expires (default 1,
+   * `null` disables).
+   */
+  turnDurationLimitGrace?: number | null
+  /** Recycle a worker after this many sessions: an integer from 0 to 4294967295.
+   *  Both 0 and 1 retire after each checkout; omitted means 1000, `null` never recycles. */
+  maxCheckoutsPerWorker?: number | null
+  /**
+   * Let a call to an `async` host function that the sandbox does not await at
+   * once go to the host without suspending the worker, saving a round trip per
+   * call; errors from such calls are raised at the `await`. Off by default,
+   * unlike `MontyRemote`. See [starting calls without waiting](https://pydantic.dev/docs/monty/host-functions#starting-calls-without-waiting).
+   */
+  streamAsyncCalls?: boolean
 }
 
 /** Options for [`Monty.checkout`], mirroring `pydantic_monty`. */
 export interface CheckoutOptions {
-  /** Name used in type-checking diagnostics (default `'main.py'`). */
+  /**
+   * Name used in tracebacks and type-checking diagnostics (default
+   * `'main.py'`), and the basis of the sandbox's `__file__`: its final path
+   * component placed under the working directory a feed starts in
+   * (`/main.py` at the root).
+   */
   scriptName?: string
   /** Resource limits enforced inside the worker for the whole session. */
   limits?: ResourceLimits
   /** Type-check each fed snippet before executing it (default false). */
   typeCheck?: boolean
-  /** Stub file contents used by type checking. */
+  /** Global type-checking stubs. Supply module stubs through `ExternalModule.stubs` in `externalModules`. */
   typeCheckStubs?: string
+  /**
+   * Importable host modules for every feed of the session (see [`ExternalModules`]); non-bundled
+   * names the record lacks read the package `<cwd>/name/__init__.py`, else `<cwd>/name.py`, through
+   * the `os` handler and then the mounts, and run the file as sandbox code, raising
+   * `ModuleNotFoundError` when neither exists. The record is read live, each entry validated when a snippet first imports it,
+   * so modules may be added later; a factory runs once per session.
+   */
+  externalModules?: ExternalModules
   /**
    * How `MontyTypingError` diagnostics are rendered (default `'full'`).
    * Chosen here rather than on the thrown error because the checker's
@@ -76,14 +113,54 @@ export interface CheckoutOptions {
    * per-operand repr truncation length (default 120 bytes).
    */
   assertMessageAnnotations?: AssertMessageAnnotations
+  /**
+   * How long, in seconds, the worker may hold buffered `print()` output before
+   * sending it, so a burst of prints costs one `printCallback` call rather
+   * than one each (default 0.005). `0` restores line buffering, delivering
+   * each completed line on its own. Output is always flushed before a host
+   * call and before a feed ends, so this only sets how far live output may
+   * lag — never what arrives, or in what order.
+   */
+  printFlushInterval?: number
+  /**
+   * Session clock, sleep, process-clock and random initialization policies; see `OsPolicy`.
+   * Defaults to the worker's clock in UTC and its entropy, with pool-managed sleeps capped at ten seconds.
+   * Sleeps count toward suspensions and `maxTotalSleepSecs`, but not execution duration limits.
+   */
+  osPolicy?: OsPolicy
 }
 
-/** Sandbox resource limits. Omitted fields mean "unlimited". */
+/**
+ * Sandbox resource limits. Omitted fields are unlimited except
+ * `maxRecursionDepth` and `maxSuspensions`, which keep their 1000 defaults.
+ * The pool counts `maxSuspensions` per checkout and aborts an over-budget
+ * feed with an uncatchable `RuntimeError`.
+ *
+ * Duration limits use the pool's clock (default wall time), paused on the host.
+ * The feed budget resets at each feed; the turn budget resets at each host answer.
+ * Exceeding either raises `TimeoutError` in the sandbox.
+ */
 export interface ResourceLimits {
-  maxDurationSecs?: number
+  /**
+   * @deprecated Removed: it capped a whole session, which neither replacement
+   * does, so there is no value to carry over. Pick `maxFeedDurationSecs` or
+   * `maxTurnDurationSecs`. Declared `never` so a stale key still fails to
+   * compile rather than being silently dropped at the boundary.
+   */
+  maxDurationSecs?: never
+  /** Maximum execution time for a single feed (`feedRun` or `feedStart`). */
+  maxFeedDurationSecs?: number
+  /** Maximum execution time between host round trips. */
+  maxTurnDurationSecs?: number
   maxMemory?: number
   gcInterval?: number
   maxRecursionDepth?: number
+  maxSuspensions?: number
+  /**
+   * Maximum cumulative seconds of `'system'` sleep, excluded from execution duration limits.
+   * The pool charges each sleep before waiting; exceeding the limit raises an uncatchable `TimeoutError`.
+   */
+  maxTotalSleepSecs?: number
 }
 
 /**
@@ -107,19 +184,21 @@ export class Monty {
 
   /** Creates the pool and prewarms `minProcesses` workers. */
   static async create(options: MontyOptions = {}): Promise<Monty> {
+    const maxCheckoutsPerWorker = resolveMaxCheckouts(options.maxCheckoutsPerWorker)
     const native = new NativePool({
       binaryPath: findMontyBinary(options.binaryPath),
       minProcesses: options.minProcesses ?? 1,
       maxProcesses: options.maxProcesses ?? availableParallelism(),
+      executionClock: options.executionClock,
       ...(options.checkoutTimeout !== undefined ? { checkoutTimeoutMs: options.checkoutTimeout * 1000 } : {}),
       ...(options.requestTimeout !== undefined ? { requestTimeoutMs: options.requestTimeout * 1000 } : {}),
-      // `null` disables the backstop; omitted means the 1s default
-      ...(options.durationLimitGrace !== null
-        ? { durationLimitGraceMs: (options.durationLimitGrace ?? 1) * 1000 }
-        : {}),
-      ...(options.maxCheckoutsPerWorker !== undefined ? { maxCheckoutsPerWorker: options.maxCheckoutsPerWorker } : {}),
+      // `null` disables a backstop; omitted means the 1s default
+      ...graceMs('feedDurationLimitGraceMs', options.feedDurationLimitGrace),
+      ...graceMs('turnDurationLimitGraceMs', options.turnDurationLimitGrace),
+      ...(maxCheckoutsPerWorker !== undefined ? { maxCheckoutsPerWorker } : {}),
+      streamAsyncCalls: options.streamAsyncCalls ?? false,
     })
-    await native.start()
+    await startPool(native)
     return new Monty(native)
   }
 
@@ -132,24 +211,16 @@ export class Monty {
     if (this.closed) {
       throw new Error('the pool is closed — create a new Monty pool')
     }
-    const assertAnnotations = encodeAssertMessageAnnotations(options.assertMessageAnnotations)
-    const native = this.native.checkout({
-      scriptName: options.scriptName ?? 'main.py',
-      ...(options.limits !== undefined ? { limits: options.limits } : {}),
-      typeCheck: options.typeCheck ?? false,
-      ...(options.typeCheckStubs !== undefined ? { typeCheckStubs: options.typeCheckStubs } : {}),
-      ...(options.typeCheckFormat !== undefined ? { typeCheckFormat: options.typeCheckFormat } : {}),
-      ...(options.typeCheckColor !== undefined ? { typeCheckColor: options.typeCheckColor } : {}),
-      ...(assertAnnotations !== undefined ? { assertMessageAnnotations: assertAnnotations } : {}),
-    })
+    const modules = new HostModules(options.externalModules)
+    const native = this.native.checkout(nativeCheckoutOptions(options))
     const telemetryContext = captureTelemetryContext()
-    await native.enter(telemetryContext)
-    return new MontySession(native)
+    await enterSession(native, telemetryContext)
+    return new MontySession(native, modules)
   }
 
   /**
-   * Shuts the pool down: idle workers exit and no new checkouts are
-   * accepted. Sessions still checked out keep their workers until closed.
+   * Shuts the pool down: idle workers exit and pending/new checkouts reject.
+   * Sessions already checked out keep their workers until closed.
    */
   async close(): Promise<void> {
     if (this.closed) {
@@ -162,4 +233,86 @@ export class Monty {
   async [Symbol.asyncDispose](): Promise<void> {
     await this.close()
   }
+}
+
+/**
+ * Starts a native pool: `MontyConnectError` when a remote URL cannot be used,
+ * `MontyConfigurationError` for invalid pool settings, and a plain `Error`
+ * when a worker cannot be spawned.
+ */
+export async function startPool(native: NativePool): Promise<void> {
+  const turn = (await native.start()) as StartTurn
+  switch (turn.kind) {
+    case 'ok':
+      return
+    case 'connect':
+      throw new MontyConnectError(turn.message, turn)
+    case 'configuration':
+      throw new MontyConfigurationError(turn.message)
+    case 'protocol':
+      throw new Error(turn.message)
+  }
+}
+
+/**
+ * Encodes checkout options as the native binding's fields; shared by `Monty`
+ * and `MontyRemote`, which add their own transport-specific fields.
+ */
+export function nativeCheckoutOptions(options: CheckoutOptions): Record<string, unknown> {
+  const assertAnnotations = encodeAssertMessageAnnotations(options.assertMessageAnnotations)
+  return {
+    scriptName: options.scriptName ?? 'main.py',
+    ...(options.limits !== undefined ? { limits: options.limits } : {}),
+    typeCheck: options.typeCheck ?? false,
+    ...(options.typeCheckStubs !== undefined ? { typeCheckStubs: options.typeCheckStubs } : {}),
+    ...(options.typeCheckFormat !== undefined ? { typeCheckFormat: options.typeCheckFormat } : {}),
+    ...(options.typeCheckColor !== undefined ? { typeCheckColor: options.typeCheckColor } : {}),
+    ...(assertAnnotations !== undefined ? { assertMessageAnnotations: assertAnnotations } : {}),
+    ...(options.printFlushInterval !== undefined ? { printFlushIntervalMs: options.printFlushInterval * 1000 } : {}),
+    ...nativeOsPolicy(encodeOsPolicy(options.osPolicy ?? {})),
+  }
+}
+
+/**
+ * Renders one duration-backstop grace as the native option the pool takes:
+ * `null` yields no key at all, and an absent grace falls back to 1s.
+ */
+export function graceMs(key: string, seconds: number | null | undefined): Record<string, number> {
+  return seconds === null ? {} : { [key]: (seconds ?? 1) * 1000 }
+}
+
+/** Flattens normalized options into native binding fields. */
+function nativeOsPolicy(calls: EncodedOsPolicy): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
+  if (typeof calls.datetime === 'string') {
+    fields.datetimeKind = calls.datetime
+  } else if (calls.datetime !== undefined) {
+    fields.datetimeKind = 'fixed'
+    fields.datetimeUnixSeconds = calls.datetime.unixSeconds
+    fields.datetimeMicrosecond = calls.datetime.microsecond
+  }
+  if (calls.timezone === 'utc') {
+    fields.timezoneKind = 'utc'
+  } else if (typeof calls.timezone === 'string') {
+    fields.timezoneKind = 'named'
+    fields.timezoneName = calls.timezone
+  } else if (calls.timezone !== undefined) {
+    fields.timezoneKind = 'fixed'
+    fields.timezoneOffsetSeconds = calls.timezone.offsetSeconds
+    if (calls.timezone.name !== undefined) fields.timezoneName = calls.timezone.name
+  }
+  if (calls.sleep !== undefined) fields.sleep = calls.sleep
+  if (calls.sleepSystemMaxSecs !== undefined) fields.sleepSystemMaxSecs = calls.sleepSystemMaxSecs
+  if (calls.randomStart === 'call_host') {
+    fields.randomStartKind = 'call_host'
+  } else if (calls.randomStart !== undefined) {
+    fields.randomStartKind = 'seed'
+    const seed = calls.randomStart.seed
+    if ('int' in seed) fields.randomSeedInt = Buffer.from(seed.int)
+    else if ('float' in seed) fields.randomSeedFloat = seed.float
+    else if ('str' in seed) fields.randomSeedStr = seed.str
+    else fields.randomSeedBytes = Buffer.from(seed.bytes)
+  }
+  if (calls.processTime !== undefined) fields.processTime = calls.processTime
+  return fields
 }

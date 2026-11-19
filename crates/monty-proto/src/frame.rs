@@ -17,7 +17,7 @@ use std::{
 
 use prost::Message;
 
-use crate::wire::reset_decode_budget;
+use crate::decode_budget::with_decode_budget;
 
 /// Default maximum frame length (256 MiB).
 ///
@@ -25,23 +25,11 @@ use crate::wire::reset_decode_budget;
 /// prefix cannot trigger a multi-gigabyte allocation in the receiver.
 pub const MAX_FRAME_LEN: u32 = 256 * 1024 * 1024;
 
-/// Hard, fixed per-frame budget for *resident* decoded value bytes (1 GiB = 4×
-/// the frame cap).
-///
-/// `MAX_FRAME_LEN` bounds the *wire* size, but the cheapest elements (`None` in a
-/// list ≈ 4 wire bytes) decode into 88-byte `MontyObject`s — a ~22× blow-up that
-/// could turn a ≤256 MiB frame into multiple GiB on the host. The budget caps
-/// decoded size so amplification is bounded regardless of frame contents.
-///
-/// The budget bounds bytes *resident* at once. The decoder materializes every
-/// payload straight into its final type — containers via `ObjectList`/
-/// `PairList`/`NamedTupleBody`/`DataclassBody`, and function-call args &
-/// kwargs via `WireFunctionCall` — so no path builds an
-/// intermediate `Vec<WireObject>`/`Vec<Pair>` and then converts it; only a
-/// single per-element value is transient at any moment. The host *peak* is
-/// therefore ~1× the budget plus the ≤256 MiB frame buffer (~1.25 GiB); the 4×
-/// multiplier keeps the hard 1 GiB ceiling comfortably below host limits.
-/// Multiplies per concurrent worker.
+/// Per-frame ceiling on cumulative decoded allocation requests (1 GiB).
+/// Generated protocol messages and hand-written values budget vectors, buffers
+/// and boxes before allocating, including full replacement buffers on growth.
+/// Freed payloads are not refunded. Excludes the wire buffer, bounded decode
+/// stack/error overhead and allocator metadata; multiplies per concurrent decode.
 pub const DEFAULT_MAX_DECODE_BYTES: usize = 4 * MAX_FRAME_LEN as usize;
 
 /// Framing or decoding failure while reading or writing protocol messages.
@@ -86,8 +74,8 @@ impl From<io::Error> for FrameError {
 ///
 /// [`write_frame`] rejects an oversize frame anyway, but only once the caller
 /// is committed to sending. Peers that must not mutate their own state until
-/// the frame is known sendable — a parent about to mark a suspension answered,
-/// a child about to enter one — check it with this first.
+/// the frame is known sendable — a client about to mark a suspension answered,
+/// a worker about to enter one — check it with this first.
 pub fn exceeds_max_frame_len(msg: &impl Message) -> Option<u32> {
     let len = u32::try_from(msg.encoded_len()).unwrap_or(u32::MAX);
     (len > MAX_FRAME_LEN).then_some(len)
@@ -111,7 +99,7 @@ pub fn write_frame(writer: &mut impl Write, msg: &impl Message) -> Result<(), Fr
 /// Encodes `msg` to a `Vec<u8>`, enforcing [`MAX_FRAME_LEN`] *before* encoding
 /// (so a >256 MiB message is rejected without allocating it).
 ///
-/// Message-oriented transports (e.g. a WebSocket, where the message boundary is
+/// Message-oriented transports (e.g. a gRPC stream, where the message boundary is
 /// the frame) use this directly instead of [`write_frame`]: they send the bytes
 /// with no length prefix but still need the same oversize guard so the wire size
 /// cap is identical across transports.
@@ -159,19 +147,25 @@ pub fn encode_framed_into(msg: &impl Message, buf: &mut Vec<u8>) -> Result<(), F
 /// Decodes one already-deframed message from `bytes`.
 ///
 /// The message-oriented counterpart to one [`FrameReader::read`]: a transport
-/// whose boundary *is* the frame (a WebSocket) hands the payload straight here.
-/// Resets the per-frame decode budget first so an untrusted peer gets the same
-/// host-memory bound as the length-prefixed reader, and rejects payloads over
-/// [`MAX_FRAME_LEN`].
+/// whose boundary *is* the frame (a gRPC message) hands the payload straight here.
+/// Rejects payloads over [`MAX_FRAME_LEN`] and scopes the decode allocation
+/// budget, restoring any enclosing budget on return or unwind. The budget
+/// applies to this crate's protocol types, not arbitrary third-party messages.
 pub fn decode_frame<M: Message + Default>(bytes: &[u8]) -> Result<M, FrameError> {
+    decode_frame_with_budget(bytes, DEFAULT_MAX_DECODE_BYTES)
+}
+
+/// Decodes a frame with a host-selected allocation ceiling, capped at
+/// [`DEFAULT_MAX_DECODE_BYTES`]. This excludes the wire buffer and subsequent
+/// host-language conversion. Each payload allocation is charged before reservation.
+pub fn decode_frame_with_budget<M: Message + Default>(bytes: &[u8], max_decode_bytes: usize) -> Result<M, FrameError> {
     if bytes.len() > MAX_FRAME_LEN as usize {
         return Err(FrameError::FrameTooLarge {
             len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
             max: MAX_FRAME_LEN,
         });
     }
-    reset_decode_budget();
-    M::decode(bytes).map_err(FrameError::Decode)
+    with_decode_budget(max_decode_bytes, || M::decode(bytes)).map_err(FrameError::Decode)
 }
 
 /// Reads length-prefixed protobuf frames from a byte stream.
@@ -224,10 +218,9 @@ impl<R: Read> FrameReader<R> {
             // EOF after a length prefix is always mid-frame.
             ReadOutcome::CleanEof | ReadOutcome::Truncated => return Err(FrameError::Truncated),
         }
-        // Bound host memory for this decode: the wire size is capped, but cheap
-        // elements amplify ~22× into `MontyObject`s. Reset the per-frame budget.
-        reset_decode_budget();
-        M::decode(body.as_slice()).map(Some).map_err(FrameError::Decode)
+        with_decode_budget(DEFAULT_MAX_DECODE_BYTES, || M::decode(body.as_slice()))
+            .map(Some)
+            .map_err(FrameError::Decode)
     }
 }
 

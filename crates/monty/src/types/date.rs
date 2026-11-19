@@ -4,13 +4,14 @@
 //! constructor validation and arithmetic behavior.
 
 use std::{
+    borrow::Cow,
     collections::hash_map::DefaultHasher,
     fmt::{self, Write},
     hash::{Hash, Hasher},
 };
 
-use chrono::{Datelike, NaiveDate, format::StrftimeItems};
-use monty_types::OsFunctionCall;
+use chrono::{Datelike, NaiveDate, NaiveTime, format::StrftimeItems};
+use monty_types::{OsFunctionCall, ResourceTracker};
 
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
@@ -20,10 +21,13 @@ use crate::{
     hash::HashValue,
     heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
+    string_builder::StringBuilder,
     types::{
-        AttrCallResult, CmpOrder, LazyHeapSet, PyTrait, TimeDelta, Type,
+        CmpOrder, LazyHeapSet, PyTrait, TimeDelta, Type, TypeRef, datetime,
         str::{allocate_string, allocate_string_no_interning},
         timedelta,
+        timedelta::DAY_MICROSECONDS,
+        timezone::{format_offset_compact, format_offset_hms, tzname_string},
     },
     value::{EitherStr, Value},
 };
@@ -39,9 +43,7 @@ pub(crate) struct Date(pub(crate) NaiveDate);
 /// Error messages match CPython 3.14 format exactly.
 pub(crate) fn from_ymd(year: i32, month: i32, day: i32) -> RunResult<Date> {
     if !(1..=9999).contains(&year) {
-        return Err(
-            SimpleException::new_msg(ExcType::ValueError, format!("year must be in 1..9999, not {year}")).into(),
-        );
+        return Err(year_out_of_range(year));
     }
     if !(1..=12).contains(&month) {
         return Err(
@@ -61,6 +63,13 @@ pub(crate) fn from_ymd(year: i32, month: i32, day: i32) -> RunResult<Date> {
         return Err(day_out_of_range_error(day, month, year));
     };
     Ok(Date(date))
+}
+
+/// `date`'s year-range error, raised both by construction and by the probe
+/// [`datetime.astimezone`](super::datetime) makes a day either side of a value.
+pub(crate) fn year_out_of_range(year: impl Into<i64>) -> RunError {
+    let year = year.into();
+    SimpleException::new_msg(ExcType::ValueError, format!("year must be in 1..9999, not {year}")).into()
 }
 
 /// Produces a CPython-compatible error for an invalid day value.
@@ -92,12 +101,17 @@ fn max_day_for_month(year: i32, month: i32) -> u32 {
 /// Creates a date from a proleptic Gregorian ordinal value.
 pub(crate) fn from_ordinal(ordinal: i32) -> RunResult<Date> {
     let Some(date) = NaiveDate::from_num_days_from_ce_opt(ordinal) else {
-        return Err(SimpleException::new_msg(ExcType::OverflowError, "date value out of range").into());
+        return Err(date_value_out_of_range());
     };
     if !(1..=9999).contains(&date.year()) {
-        return Err(SimpleException::new_msg(ExcType::OverflowError, "date value out of range").into());
+        return Err(date_value_out_of_range());
     }
     Ok(Date(date))
+}
+
+/// CPython's `OverflowError` for arithmetic that leaves years 1 to 9999.
+pub(crate) fn date_value_out_of_range() -> RunError {
+    ExcType::overflow_error("date value out of range")
 }
 
 /// Returns the proleptic Gregorian ordinal (`1 == 0001-01-01`) for a date.
@@ -134,13 +148,57 @@ struct DateInitArgs {
     day: i32,
 }
 
-/// Classmethod implementation for `date.today()`.
-///
-/// Issues a `DateToday` OS call with no arguments. The host should return
-/// `MontyObject::Date` directly.
-pub(crate) fn class_today(heap: &mut HeapReader<'_>, args: ArgValues) -> RunResult<AttrCallResult> {
-    args.check_zero_args("date.today", heap)?;
-    Ok(AttrCallResult::OsCall(OsFunctionCall::DateToday))
+/// `date.min`, `date.max` and `date.resolution`.
+pub(crate) fn class_attr(attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
+    Some(match attr.static_string(vm.interns)? {
+        StaticStrings::Min => allocate_ymd(1, 1, 1, vm.heap),
+        StaticStrings::Max => allocate_ymd(9999, 12, 31, vm.heap),
+        StaticStrings::Resolution => timedelta::allocate_micros(DAY_MICROSECONDS, vm.heap),
+        _ => return None,
+    })
+}
+
+/// `date.today()`, `date.fromtimestamp()` and `date.fromisoformat()`.
+pub(crate) fn class_method(
+    attr: &EitherStr,
+    args: ArgValues,
+    vm: &mut VM<'_>,
+) -> Result<RunResult<CallResult>, ArgValues> {
+    Ok(match attr.static_string(vm.interns) {
+        Some(StaticStrings::Today) => class_today(vm, args),
+        Some(StaticStrings::Fromisoformat) => class_fromisoformat(vm.heap, args, vm.interns).map(CallResult::Value),
+        Some(StaticStrings::Fromtimestamp) => class_fromtimestamp(vm, args).map(CallResult::Value),
+        _ => return Err(args),
+    })
+}
+
+/// Reads `date.today()` from the session's clock in the session zone. A `CallHost`
+/// clock requests a `DateToday` answer constructed with `MontyObject::date`.
+pub(crate) fn class_today(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    args.check_zero_args("date.today", vm.heap)?;
+    Ok(match datetime::sandbox_instant(vm)? {
+        None => CallResult::OsCall(OsFunctionCall::DateToday),
+        Some(utc) => {
+            let local = datetime::sandbox_local_wall_clock(vm, utc)?;
+            CallResult::Value(Value::Ref(vm.heap.allocate(HeapData::Date(Date(local.date())))))
+        }
+    })
+}
+
+/// Classmethod `date.fromtimestamp(timestamp)`: the session-local date of a Unix
+/// timestamp, read in the session zone as CPython reads it in the host's.
+pub(crate) fn class_fromtimestamp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let value = args
+        .reject_kwargs("date.fromtimestamp", vm.heap)?
+        .get_one_arg("date.fromtimestamp", vm.heap)?;
+    defer_drop!(value, vm);
+    // `date` floors to whole seconds and uses `__index__`-style wording, where
+    // `datetime` rounds to microseconds and names both numeric types.
+    let utc = datetime::timestamp_to_utc(value, datetime::TimestampRounding::Floor, vm)?
+        .ok_or_else(|| ExcType::type_error_not_integer(&value.py_type_name(vm)))?;
+    let offset = vm.env.os_policy.timezone.at(utc).offset_seconds;
+    let local = datetime::wall_clock_at(utc, offset)?;
+    Ok(Value::Ref(vm.heap.allocate(HeapData::Date(Date(local.date())))))
 }
 
 /// Classmethod `date.fromisoformat(date_string)`.
@@ -148,7 +206,9 @@ pub(crate) fn class_today(heap: &mut HeapReader<'_>, args: ArgValues) -> RunResu
 /// Parses ISO 8601 date strings in the formats `YYYY-MM-DD` and `YYYYMMDD`,
 /// matching CPython 3.11+ behavior.
 pub(crate) fn class_fromisoformat(heap: &mut HeapReader<'_>, args: ArgValues, interns: &Interns) -> RunResult<Value> {
-    let value = args.get_one_arg("date.fromisoformat", heap)?;
+    let value = args
+        .reject_kwargs("date.fromisoformat", heap)?
+        .get_one_arg("date.fromisoformat", heap)?;
     let s = extract_str_arg(&value, "fromisoformat", heap, interns);
     value.drop_with(heap);
     let s = s?;
@@ -166,16 +226,22 @@ fn parse_iso_date(s: &str) -> Option<Date> {
     from_ymd(i32::from(parsed.year), i32::from(parsed.month), i32::from(parsed.day)).ok()
 }
 
+/// Allocates a `date` from already-in-range components.
+///
+/// For Rust-side construction where the values are known good (the `date.min` /
+/// `date.max` class constants); anything derived from user input must go
+/// through [`from_ymd`] so the components are validated.
+pub(crate) fn allocate_ymd(year: i32, month: i32, day: i32, heap: &Heap) -> Value {
+    let date = from_ymd(year, month, day).expect("caller guarantees in-range date components");
+    Value::Ref(heap.allocate(HeapData::Date(date)))
+}
+
 /// Extracts a string from a `Value` for use by classmethods.
 pub(crate) fn extract_str_arg(value: &Value, method_name: &str, heap: &Heap, interns: &Interns) -> RunResult<String> {
-    match value {
-        Value::InternString(string_id) => Ok(interns.get_str(*string_id).to_owned()),
-        Value::Ref(heap_id) => match heap.get(*heap_id) {
-            HeapData::Str(s) => Ok(s.as_str().to_owned()),
-            _ => Err(ExcType::type_error(format!("{method_name}: argument must be str"))),
-        },
-        _ => Err(ExcType::type_error(format!("{method_name}: argument must be str"))),
-    }
+    value
+        .as_str_heap(heap, interns)
+        .map(str::to_owned)
+        .ok_or_else(|| ExcType::type_error(format!("{method_name}: argument must be str")))
 }
 
 impl HeapItem for Date {
@@ -185,8 +251,8 @@ impl HeapItem for Date {
 /// `HeapRead`-based dispatch for `Date`, enabling the `HeapReadOutput` enum to
 /// delegate `PyTrait` calls to heap-resident dates.
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::Date
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::Date.into()
     }
 
     fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
@@ -229,14 +295,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
         let Some(HeapReadOutput::TimeDelta(other)) = other.read_heap(vm) else {
             return Ok(None);
         };
-        Ok(py_add(*self.get(vm.heap), *other.get(vm.heap), vm.heap))
+        py_add(*self.get(vm.heap), *other.get(vm.heap), vm.heap).map(Some)
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         match other.read_heap(vm) {
             Some(HeapReadOutput::Date(other)) => Ok(py_sub_date(*self.get(vm.heap), *other.get(vm.heap), vm.heap)),
             Some(HeapReadOutput::TimeDelta(other)) => {
-                Ok(py_sub_timedelta(*self.get(vm.heap), *other.get(vm.heap), vm.heap))
+                py_sub_timedelta(*self.get(vm.heap), *other.get(vm.heap), vm.heap).map(Some)
             }
             _ => Ok(None),
         }
@@ -244,8 +310,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
         let date = *self.get(vm.heap);
-        match attr.string_id() {
-            Some(id) if id == StaticStrings::Isoformat => {
+        match attr.static_string(vm.interns) {
+            Some(StaticStrings::Isoformat) => {
                 args.check_zero_args("date.isoformat", vm.heap)?;
                 let (year, month, day) = to_ymd(date);
                 Ok(CallResult::Value(allocate_string_no_interning(
@@ -253,13 +319,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
                     vm.heap,
                 )))
             }
-            Some(id) if id == StaticStrings::Strftime => {
+            Some(StaticStrings::Strftime) => {
                 let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
                 defer_drop!(format, vm);
-                let formatted = format_date_strftime(date, format.as_str(vm))?;
+                let formatted = format_date_strftime(date, format.as_str(vm), vm.heap.tracker())?;
                 Ok(CallResult::Value(allocate_string(formatted, vm.heap)))
             }
-            Some(id) if id == StaticStrings::Replace => {
+            Some(StaticStrings::Replace) => {
                 let (year, month, day) = to_ymd(date);
                 let DateReplaceArgs {
                     year: new_year,
@@ -275,56 +341,60 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
                     vm.heap.allocate(HeapData::Date(new_date)),
                 )))
             }
-            Some(id) if id == StaticStrings::Weekday => {
+            Some(StaticStrings::Weekday) => {
                 args.check_zero_args("date.weekday", vm.heap)?;
                 Ok(CallResult::Value(Value::Int(i64::from(
                     date.0.weekday().num_days_from_monday(),
                 ))))
             }
-            Some(id) if id == StaticStrings::Isoweekday => {
+            Some(StaticStrings::Isoweekday) => {
                 args.check_zero_args("date.isoweekday", vm.heap)?;
                 Ok(CallResult::Value(Value::Int(i64::from(
                     date.0.weekday().number_from_monday(),
                 ))))
             }
-            _ => Err(ExcType::attribute_error(Type::Date, attr.as_str(vm.interns))),
+            // A classmethod, so CPython also reaches it through an instance.
+            Some(StaticStrings::Fromtimestamp) => class_fromtimestamp(vm, args).map(CallResult::Value),
+            _ => Err(ExcType::attribute_error_method(Type::Date, attr, args, vm)),
         }
     }
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let (year, month, day) = to_ymd(*self.get(vm.heap));
-        match attr.string_id() {
-            Some(id) if id == StaticStrings::Year => Ok(Some(CallResult::Value(Value::Int(i64::from(year))))),
-            Some(id) if id == StaticStrings::Month => Ok(Some(CallResult::Value(Value::Int(i64::from(month))))),
-            Some(id) if id == StaticStrings::Day => Ok(Some(CallResult::Value(Value::Int(i64::from(day))))),
+        match attr.static_string(vm.interns) {
+            Some(StaticStrings::Year) => Ok(Some(CallResult::Value(Value::Int(i64::from(year))))),
+            Some(StaticStrings::Month) => Ok(Some(CallResult::Value(Value::Int(i64::from(month))))),
+            Some(StaticStrings::Day) => Ok(Some(CallResult::Value(Value::Int(i64::from(day))))),
             _ => Ok(None),
         }
     }
 }
 
 /// `date - date` returns a timedelta with the difference in days.
-pub(crate) fn py_sub_date(a: Date, b: Date, heap: &HeapReader<'_>) -> Option<Value> {
+pub(crate) fn py_sub_date(a: Date, b: Date, heap: &mut Heap) -> Option<Value> {
     let diff_days = i64::from(to_ordinal(a)) - i64::from(to_ordinal(b));
     let delta = timedelta::from_total_microseconds(i128::from(diff_days) * MICROSECONDS_PER_DAY).ok()?;
     Some(Value::Ref(heap.allocate(HeapData::TimeDelta(delta))))
 }
 
 /// `date + timedelta` helper.
-pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &HeapReader<'_>) -> Option<Value> {
+pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
-    let new_ordinal = i64::from(to_ordinal(date)).checked_add(i64::from(days))?;
-    let new_ordinal = i32::try_from(new_ordinal).ok()?;
-    let value = from_ordinal(new_ordinal).ok()?;
-    Some(Value::Ref(heap.allocate(HeapData::Date(value))))
+    let value = offset_days(date, days)?;
+    Ok(Value::Ref(heap.allocate(HeapData::Date(value))))
 }
 
 /// `date - timedelta` helper.
-pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &HeapReader<'_>) -> Option<Value> {
+pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
-    let new_ordinal = i64::from(to_ordinal(date)).checked_sub(i64::from(days))?;
-    let new_ordinal = i32::try_from(new_ordinal).ok()?;
-    let value = from_ordinal(new_ordinal).ok()?;
-    Some(Value::Ref(heap.allocate(HeapData::Date(value))))
+    let value = offset_days(date, -days)?;
+    Ok(Value::Ref(heap.allocate(HeapData::Date(value))))
+}
+
+/// The date `days` after `date`, or CPython's `OverflowError` outside years 1 to 9999.
+fn offset_days(date: Date, days: i32) -> RunResult<Date> {
+    // A timedelta has at most 999999999 days, so this cannot overflow `i32`
+    from_ordinal(to_ordinal(date) + days)
 }
 
 /// Formats a [`Date`] with a `strftime` directive string, shared by the
@@ -335,8 +405,111 @@ pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &HeapReader<'
 /// [`invalid_strftime_error`] for why that platform is the target. The
 /// `ValueError` path remains for the rare directive that parses but can't be
 /// rendered (so [`render_strftime`] never has to panic).
-pub(crate) fn format_date_strftime(date: Date, format: &str) -> RunResult<String> {
-    render_strftime(date.0.format_with_items(StrftimeItems::new_lenient(format))).ok_or_else(invalid_strftime_error)
+pub(crate) fn format_date_strftime(date: Date, format: &str, tracker: &ResourceTracker) -> RunResult<String> {
+    // Anchored at midnight so time directives render CPython's zeros
+    // (`date(2024, 6, 15).strftime('%H:%M')` is `'00:00'` on both) rather than
+    // failing for want of a time component.
+    let anchored = date.0.and_time(NaiveTime::MIN);
+    let format = rewrite_zone_directives(format, None, None, tracker)?;
+    render_strftime(anchored.format_with_items(StrftimeItems::new_lenient(&rewrite_microsecond_directive(&format))))
+        .ok_or_else(invalid_strftime_error)
+}
+
+/// Substitutes the zone directives CPython fills from `utcoffset()` and
+/// `tzname()`: `%z` (`±HHMM[SS]`), `%:z` (`±HH:MM[:SS]`) and `%Z` (the zone
+/// name), all empty for a naive value. chrono renders the naive components
+/// and cannot supply them. A `%` in the name is doubled to stay literal.
+/// Every `%Z` copies the name, so the output is built against the tracker.
+pub(crate) fn rewrite_zone_directives<'f>(
+    format: &'f str,
+    offset_seconds: Option<i32>,
+    name: Option<&str>,
+    tracker: &ResourceTracker,
+) -> RunResult<Cow<'f, str>> {
+    // One byte-pair pass: three `str::contains` calls cost more than the whole
+    // chrono render on a short format. `%%z` and `%:` without `z` pass here
+    // and are handled by the loop below.
+    let may_have_zone = format
+        .as_bytes()
+        .windows(2)
+        .any(|pair| pair[0] == b'%' && matches!(pair[1], b'z' | b'Z' | b':'));
+    if !may_have_zone {
+        return Ok(Cow::Borrowed(format));
+    }
+    let zone_name = offset_seconds.map(|offset| tzname_string(offset, name).replace('%', "%%"));
+    let mut out = StringBuilder::with_capacity(format.len(), tracker)?;
+    let mut rest = format;
+    while let Some(percent) = rest.find('%') {
+        let (before, from_percent) = rest.split_at(percent);
+        out.push_str(before)?;
+        let directive = &from_percent[1..];
+        let consumed = if let Some(after) = directive.strip_prefix('z') {
+            if let Some(offset) = offset_seconds {
+                out.push_str(&format_offset_compact(offset))?;
+            }
+            directive.len() - after.len() + 1
+        } else if let Some(after) = directive.strip_prefix(":z") {
+            if let Some(offset) = offset_seconds {
+                out.push_str(&format_offset_hms(offset))?;
+            }
+            directive.len() - after.len() + 1
+        } else if let Some(after) = directive.strip_prefix('Z') {
+            if let Some(zone_name) = &zone_name {
+                out.push_str(zone_name)?;
+            }
+            directive.len() - after.len() + 1
+        } else {
+            // Copy the directive whole, so `%%z` consumes `%%` and leaves `z` as text.
+            out.push('%')?;
+            match directive.chars().next() {
+                Some(c) => {
+                    out.push(c)?;
+                    1 + c.len_utf8()
+                }
+                None => 1,
+            }
+        };
+        rest = &from_percent[consumed..];
+    }
+    out.push_str(rest)?;
+    out.finish_raw().map(Cow::Owned)
+}
+
+/// Rewrites CPython's `%f` to chrono's `%6f` in a strftime format string.
+///
+/// Both mean "fractional seconds", but chrono's bare `%f` is 9-digit
+/// nanoseconds where CPython's is 6-digit microseconds; `%6f` is chrono's
+/// spelling for the latter. `%%` is an escaped percent, so the `f` after it is
+/// a literal and must not be rewritten.
+pub(crate) fn rewrite_microsecond_directive(format: &str) -> Cow<'_, str> {
+    if !format.contains("%f") {
+        return Cow::Borrowed(format);
+    }
+    let mut out = String::with_capacity(format.len() + 1);
+    let mut rest = format;
+    while let Some(percent) = rest.find('%') {
+        let (before, from_percent) = rest.split_at(percent);
+        out.push_str(before);
+        // Take the directive whole, so `%%f` consumes `%%` and leaves `f` as text.
+        let mut chars = from_percent.char_indices().skip(1);
+        match chars.next() {
+            Some((_, 'f')) => {
+                out.push_str("%6f");
+                rest = &from_percent[2..];
+            }
+            Some((_, c)) => {
+                out.push('%');
+                out.push(c);
+                rest = &from_percent[1 + c.len_utf8()..];
+            }
+            None => {
+                out.push('%');
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 /// Renders a `chrono` strftime result without the panic that `.to_string()`

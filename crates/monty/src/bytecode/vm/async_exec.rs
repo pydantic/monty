@@ -6,22 +6,27 @@
 //! - Task completion and failure handling
 //! - External future resolution
 
-use std::{collections::hash_map::Entry, mem, task::Poll};
+use std::{mem, task::Poll};
 
-use ahash::AHashMap;
-use monty_types::MontyException;
+use monty_types::{InvalidInputError, MontyException, ResourceError, ResourceTracker};
 use smallvec::{SmallVec, smallvec};
 
-use super::{AwaitResult, CallFrame, FrameExit, VM};
+use super::{
+    AwaitResult, CallFrame, FrameExit, Opcode, VM, frame_code, function_namespace, recursion::frame_recursion_depth,
+    stack_index,
+};
 use crate::{
     asyncio::{
         AwaitedGather, Awaiter, CallId, Coroutine, CoroutineState, ExternalFuture, ExternalFutureState, GatherFuture,
-        GatherState, TaskId,
+        GatherState, PendingChildren, TaskId,
     },
-    bytecode::vm::scheduler::{Scheduler, SerializedTaskFrame, TaskState},
+    bytecode::vm::scheduler::SerializedTaskFrame,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadOutput, HeapReader},
+    heap::{
+        ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut,
+        HeapReadOutput, HeapReader,
+    },
     intern::FunctionId,
     object_bridge::MontyObjectExt,
     run_progress::{ExtFunctionResult, ExtFunctionResultExt},
@@ -30,6 +35,12 @@ use crate::{
 };
 
 impl<'h> VM<'h> {
+    /// Allows eager host resolution only for an immediate await with no competing work.
+    pub(crate) fn allow_eager_await(&self) -> bool {
+        let next = self.current_frame.bytecode.get(self.current_frame.ip);
+        next == Some(&(Opcode::Await as u8)) && self.scheduler.can_await_eagerly()
+    }
+
     /// Executes the Await opcode.
     ///
     /// Pops the awaitable from the stack and handles it based on its type:
@@ -53,9 +64,9 @@ impl<'h> VM<'h> {
             Value::Ref(heap_id) => {
                 let heap_id = *heap_id;
                 let poll = match this.heap.read(heap_id) {
-                    HeapReadOutput::Coroutine(coro) => return this.await_coroutine(coro),
+                    HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro),
                     HeapReadOutput::GatherFuture(gather) => this.await_gather_future(gather, awaiter)?,
-                    HeapReadOutput::ExternalFuture(mut fut) => this.await_external_future(&mut fut, awaiter)?,
+                    HeapReadOutput::ExternalFuture(fut) => this.await_external_future(&fut, awaiter)?,
                     _ => return Err(ExcType::object_not_awaitable(&awaitable.py_type_name(this))),
                 };
                 match poll {
@@ -74,7 +85,7 @@ impl<'h> VM<'h> {
     ///
     /// Validates the coroutine is in `New` state, extracts its captured namespace
     /// and cells, marks it as `Running`, and pushes a frame to execute the coroutine body.
-    fn await_coroutine(&mut self, mut coro: HeapObjectRead<'h, Coroutine>) -> Result<AwaitResult, RunError> {
+    fn await_coroutine(&mut self, coro: &HeapObjectRead<'h, Coroutine>) -> Result<AwaitResult, RunError> {
         // Check if coroutine can be awaited (must be New)
         if coro.get(self.heap).state != CoroutineState::New {
             return Err(ExcType::cannot_reuse_already_awaited_coroutine());
@@ -82,6 +93,7 @@ impl<'h> VM<'h> {
 
         // Extract coroutine data before mutating
         let func_id = coro.get(self.heap).func_id;
+        let globals = coro.get(self.heap).globals;
         let namespace_values: Vec<Value> = coro
             .get(self.heap)
             .namespace
@@ -93,110 +105,138 @@ impl<'h> VM<'h> {
         coro.get_mut(self.heap).state = CoroutineState::Running;
 
         // Create namespace and push frame (guard drops awaitable at scope exit)
-        self.start_coroutine_frame(func_id, namespace_values)?;
+        self.start_coroutine_frame(func_id, namespace_values, globals)?;
 
         Ok(AwaitResult::FramePushed)
     }
 
     /// Awaits a gather future from the user's `await gather` site.
+    ///
+    /// A settled gather replays its cached result; a `Pending` one is handed to
+    /// [`Self::commit_gather_tree`], which commits it along with every gather
+    /// nested inside it.
     fn await_gather_future(
         &mut self,
-        mut gather: HeapObjectRead<'h, GatherFuture>,
+        gather: HeapObjectRead<'h, GatherFuture>,
         awaiter: Awaiter,
     ) -> Result<Poll<Value>, RunError> {
         let mut awaiter_guard = DropGuard::new(awaiter, self);
         let this = awaiter_guard.ctx();
-        match &gather.get(this.heap).state {
-            GatherState::Pending => {}
-            GatherState::Completed(value) => {
-                return Ok(Poll::Ready(value.clone_with_heap(this.heap)));
-            }
-            GatherState::Failed(err) => {
-                return Err(err.clone());
-            }
-            // TODO: support concurrent re-await (CPython does).
-            GatherState::Awaited(_) => {
-                return Err(SimpleException::new_msg(
-                    ExcType::RuntimeError,
-                    "cannot reuse gather that is currently being awaited",
-                )
-                .into());
-            }
+        if let Some(value) = poll_settled_gather(&gather, this.heap)? {
+            Ok(Poll::Ready(value))
+        } else {
+            // The walk re-reads each gather by id, so hand the handle back
+            // before it starts.
+            let gather_id = gather.id();
+            drop(gather);
+            let (awaiter, this) = awaiter_guard.into_parts();
+            this.commit_gather_tree(gather_id, awaiter)
         }
-
-        // Empty gather shortcut. Allocate the empty list, store it as the
-        // cached `Completed` result, and return an inc_ref'd reference.
-        let item_count = gather.get(this.heap).item_count();
-        if item_count == 0 {
-            let list_id = this.heap.allocate(HeapData::List(List::new(vec![])));
-            gather.cache_result(this.heap, list_id);
-            return Ok(Poll::Ready(Value::Ref(list_id)));
-        }
-
-        // Await all items, storing already resolved state and tracking the rest in `pending_children`.
-
-        let mut pending_children: AHashMap<HeapId, SmallVec<[usize; 1]>> = AHashMap::new();
-        let results: Vec<Option<Value>> = (0..item_count).map(|_| None).collect();
-        let mut results_guard = DropGuard::new(results, this);
-        let (results, this) = results_guard.as_parts_mut();
-
-        // Roll back already-committed siblings if a later child fails during
-        // this commit pass; otherwise spawned tasks or awaiters can outlive a
-        // gather that never reached `Awaited`.
-        if let Err(err) = this.commit_gather_items(&gather, &mut pending_children, results) {
-            gather.get_mut(this.heap).state = GatherState::Failed(err.clone());
-            drop_committed_children(pending_children, &mut this.scheduler, this.heap, &err);
-            return Err(err);
-        }
-
-        if pending_children.is_empty() {
-            // All items resolved synchronously — skip straight to Completed with the result list.
-            let (results, this) = results_guard.into_parts();
-            let results: Vec<Value> = results
-                .into_iter()
-                .map(|r| r.expect("all results filled for synchronous gather completion"))
-                .collect();
-            let list_id = this.heap.allocate(HeapData::List(List::new(results)));
-            gather.cache_result(this.heap, list_id);
-            return Ok(Poll::Ready(Value::Ref(list_id)));
-        }
-
-        let results = results_guard.into_inner();
-        let (awaiter, this) = awaiter_guard.into_parts();
-        gather.get_mut(this.heap).state = GatherState::Awaited(AwaitedGather {
-            awaiter,
-            pending_children,
-            results,
-        });
-
-        Ok(Poll::Pending)
     }
 
-    /// Commits `gather`'s items left-to-right into result slots or pending children.
+    /// Commits `root` and every gather nested inside it, reporting whether the
+    /// root settled synchronously.
     ///
-    /// Spawns coroutine children, installs awaiters on external futures, and
-    /// recursively awaits nested gathers. Any error leaves already-committed
-    /// entries in `pending_children`; the caller must pass them to
-    /// [`drop_committed_children`] before propagating the error.
-    fn commit_gather_items(
-        &mut self,
-        gather: &HeapObjectRead<'h, GatherFuture>,
-        pending_children: &mut AHashMap<HeapId, SmallVec<[usize; 1]>>,
-        results: &mut [Option<Value>],
-    ) -> Result<(), RunError> {
-        let gather_id = gather.id();
-        for (idx, result) in results.iter_mut().enumerate() {
-            let item_id = gather.get(self.heap).items[idx];
-            let vacant_entry = match pending_children.entry(item_id) {
-                Entry::Occupied(occ) => {
-                    // Dedup: We've already registered this item in this commit pass —
-                    // this is a duplicate item (e.g. `gather(coro, coro)`). Just
-                    // append the new slot index to the existing entry.
-                    occ.into_mut().push(idx);
-                    continue;
+    /// Nesting a gather costs no Python frames (`g = asyncio.gather(g)` in a
+    /// loop), so the recursion limit never saw the commit walk that descends
+    /// through it — a recursive walk turned heap-held nesting back into native
+    /// frames and aborted the process. The frames it needed now live in
+    /// `stack`, one [`GatherCommit`] per level, which makes nesting depth a
+    /// matter of memory rather than of native stack, as it is for CPython's
+    /// loop-driven futures.
+    fn commit_gather_tree(&mut self, root: HeapId, awaiter: Awaiter) -> Result<Poll<Value>, RunError> {
+        let mut stack = vec![self.open_gather_commit(root, awaiter, None)];
+        let mut steps = 0;
+        let outcome = loop {
+            // Each level costs a frame on the way down and a result list on the
+            // way back up, and the whole walk runs no bytecode, so
+            // `dispatch_checkpoint` never sees how far it has grown. Without
+            // this check a nest that fits under `max_memory` commits its way
+            // past the allocator's hard ceiling, taking the worker down instead
+            // of ending the run.
+            if let Err(err) = self.heap.tracker().check_memory_time_every(steps) {
+                break Err(err.into());
+            }
+            steps += 1;
+
+            let frame = stack.last_mut().expect("the commit stack is emptied only by returning");
+            match self.step_gather_commit(frame) {
+                // Descend: the nested gather's own items must be committed
+                // before the frame that owns its result slot can continue.
+                Ok(Some(nested)) => {
+                    if let Err(err) = check_commit_stack_growth(stack.len(), stack.capacity(), self.heap.tracker()) {
+                        nested.drop_with(self.heap);
+                        break Err(err.into());
+                    }
+                    stack.push(nested);
                 }
-                Entry::Vacant(vacant) => vacant,
-            };
+                Ok(None) => {
+                    let frame = stack.pop().expect("the frame just stepped is still on the stack");
+                    let (child_id, slot) = (frame.gather, frame.parent_slot);
+                    let poll = self.settle_gather_commit(frame);
+                    match stack.last_mut() {
+                        // The root settled: `poll` is what the `await` site sees.
+                        None => break Ok(poll),
+                        Some(parent) => {
+                            let slot = slot.expect("only the root commit frame has no parent slot");
+                            parent.resume_after_child(child_id, slot, poll);
+                        }
+                    }
+                }
+                Err(err) => break Err(err),
+            }
+        };
+
+        match outcome {
+            Ok(poll) => Ok(poll),
+            Err(err) => {
+                self.unwind_gather_commits(stack, &err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Opens a commit frame for the `Pending` gather `gather`, sized to its items.
+    fn open_gather_commit(&mut self, gather: HeapId, awaiter: Awaiter, parent_slot: Option<usize>) -> GatherCommit {
+        let HeapReadOutput::GatherFuture(item_source) = self.heap.read(gather) else {
+            panic!("gather commit frame id is not a GatherFuture")
+        };
+        let item_count = item_source.get(self.heap).item_count();
+        GatherCommit {
+            gather,
+            awaiter,
+            parent_slot,
+            next: 0,
+            results: (0..item_count).map(|_| None).collect(),
+            pending_children: PendingChildren::new(),
+        }
+    }
+
+    /// Commits `frame`'s items left-to-right into result slots or pending
+    /// children, spawning coroutine children and installing awaiters on
+    /// external futures as it goes.
+    ///
+    /// Stops early at a `Pending` nested gather, returning the frame the caller
+    /// must commit before this one can continue; `Ok(None)` means every item is
+    /// committed. Any error leaves the items handled so far in `frame`, which
+    /// [`Self::unwind_gather_commits`] settles.
+    fn step_gather_commit(&mut self, frame: &mut GatherCommit) -> Result<Option<GatherCommit>, RunError> {
+        let HeapReadOutput::GatherFuture(gather) = self.heap.read(frame.gather) else {
+            panic!("gather commit frame id is not a GatherFuture")
+        };
+        let gather_id = frame.gather;
+
+        while frame.next < frame.results.len() {
+            let idx = frame.next;
+            let item_id = gather.get(self.heap).items[idx];
+            if let Some(slots) = frame.pending_children.get_mut(&item_id) {
+                // Dedup: We've already registered this item in this commit pass —
+                // this is a duplicate item (e.g. `gather(coro, coro)`). Just
+                // append the new slot index to the existing entry.
+                slots.push(idx);
+                frame.next += 1;
+                continue;
+            }
 
             let poll = match self.heap.read(item_id) {
                 HeapReadOutput::Coroutine(coro) => {
@@ -210,35 +250,94 @@ impl<'h> VM<'h> {
                     }
                     Poll::Pending
                 }
-                HeapReadOutput::ExternalFuture(mut fut) => {
+                HeapReadOutput::ExternalFuture(fut) => {
                     self.heap.inc_ref(gather_id);
                     let sub_awaiter = Awaiter::GatherSlot {
                         gather: gather_id,
                         source: item_id,
                     };
-                    self.await_external_future(&mut fut, sub_awaiter)?
+                    self.await_external_future(&fut, sub_awaiter)?
                 }
                 HeapReadOutput::GatherFuture(child_gather) => {
-                    self.heap.inc_ref(gather_id);
-                    let sub_awaiter = Awaiter::GatherSlot {
-                        gather: gather_id,
-                        source: item_id,
-                    };
-                    self.await_gather_future(child_gather, sub_awaiter)?
+                    if let Some(value) = poll_settled_gather(&child_gather, self.heap)? {
+                        Poll::Ready(value)
+                    } else {
+                        drop(child_gather);
+                        // Both the inc_ref and the awaiter that owns it are
+                        // handed to the nested frame, which releases them when
+                        // it settles; until then nothing is committed for this
+                        // slot, so an error above needs no cleanup here.
+                        self.heap.inc_ref(gather_id);
+                        let sub_awaiter = Awaiter::GatherSlot {
+                            gather: gather_id,
+                            source: item_id,
+                        };
+                        return Ok(Some(self.open_gather_commit(item_id, sub_awaiter, Some(idx))));
+                    }
                 }
                 _ => panic!("gather item is not a Coroutine, ExternalFuture, or GatherFuture"),
             };
 
             match poll {
-                Poll::Ready(value) => {
-                    *result = Some(value);
-                }
+                Poll::Ready(value) => frame.results[idx] = Some(value),
                 Poll::Pending => {
-                    vacant_entry.insert(smallvec![idx]);
+                    frame.pending_children.insert(item_id, smallvec![idx]);
                 }
             }
+            frame.next += 1;
         }
-        Ok(())
+
+        Ok(None)
+    }
+
+    /// Settles a fully-committed frame.
+    ///
+    /// With nothing left in flight the gather goes straight to `Completed` with
+    /// its result list (this covers the empty `gather()` too); otherwise it
+    /// parks in `Awaited`, taking over the frame's bookkeeping, and later
+    /// resolutions drive it from there.
+    fn settle_gather_commit(&mut self, frame: GatherCommit) -> Poll<Value> {
+        let HeapReadOutput::GatherFuture(gather) = self.heap.read(frame.gather) else {
+            panic!("gather commit frame id is not a GatherFuture")
+        };
+
+        if frame.pending_children.is_empty() {
+            let results: Vec<Value> = frame
+                .results
+                .into_iter()
+                .map(|r| r.expect("all results filled for synchronous gather completion"))
+                .collect();
+            let list_id = self.heap.allocate(HeapData::List(List::new(results)));
+            gather.cache_result(self.heap, list_id);
+            frame.awaiter.drop_with(self.heap);
+            Poll::Ready(Value::Ref(list_id))
+        } else {
+            gather.get_mut(self.heap).state = GatherState::Awaited(AwaitedGather {
+                awaiter: frame.awaiter,
+                pending_children: frame.pending_children,
+                results: frame.results,
+            });
+            Poll::Pending
+        }
+    }
+
+    /// Fails every frame left on the commit stack with `err`, innermost first.
+    ///
+    /// This is the unwind the recursive walk got from `?`: each level caches the
+    /// error so re-awaits replay it, and drops the result slots and awaiter the
+    /// frame was holding. The children it had already committed keep running and
+    /// keep pointing at their now-`Failed` gather, as they do for a failure that
+    /// arrives after the commit pass (see [`HeapReadMut::fail`]).
+    fn unwind_gather_commits(&mut self, stack: Vec<GatherCommit>, err: &RunError) {
+        for frame in stack.into_iter().rev() {
+            let HeapReadOutput::GatherFuture(gather) = self.heap.read(frame.gather) else {
+                panic!("gather commit frame id is not a GatherFuture")
+            };
+            gather.get_mut(self.heap).state = GatherState::Failed(err.clone());
+            drop(gather);
+
+            frame.drop_with(self.heap);
+        }
     }
 
     /// Awaits an external future by inspecting its heap state.
@@ -252,7 +351,7 @@ impl<'h> VM<'h> {
     ///   plumbing lands.
     fn await_external_future(
         &mut self,
-        fut: &mut HeapRead<'h, ExternalFuture>,
+        fut: &HeapReadMut<'h, ExternalFuture>,
         awaiter: Awaiter,
     ) -> Result<Poll<Value>, RunError> {
         let mut awaiter_guard = DropGuard::new(awaiter, self);
@@ -278,9 +377,14 @@ impl<'h> VM<'h> {
     ///
     /// Extends the VM stack with the coroutine's pre-bound namespace values
     /// and pushes a new frame to execute the coroutine's function body.
-    fn start_coroutine_frame(&mut self, func_id: FunctionId, namespace_values: Vec<Value>) -> Result<(), RunError> {
+    fn start_coroutine_frame(
+        &mut self,
+        func_id: FunctionId,
+        namespace_values: Vec<Value>,
+        globals: Option<HeapId>,
+    ) -> Result<(), RunError> {
         let call_offset = self.current_offset();
-        let func = self.interns.get_function(func_id);
+        let code = &self.interns.get_function(func_id).code;
         let locals_count = u16::try_from(namespace_values.len()).expect("coroutine namespace size exceeds u16");
 
         // Extend the stack with the coroutine's pre-bound locals.
@@ -289,127 +393,63 @@ impl<'h> VM<'h> {
 
         // Push frame to execute the coroutine
         let exc_stack_base = self.exception_stack.len();
+        let namespace = function_namespace(globals, &*self.heap);
         self.push_frame(CallFrame::new_function(
-            &func.code,
+            code,
             stack_base,
             locals_count,
             exc_stack_base,
             func_id,
             call_offset,
+            namespace,
         ))?;
 
         Ok(())
     }
 
-    /// Attempts to switch to the next ready task or yields if all tasks are blocked.
-    ///
-    /// This method is called when the current task blocks (e.g., awaiting an unresolved
-    /// future or gather). It performs task context switching:
-    /// 1. Saves current VM context to the current task in the scheduler
-    /// 2. Gets the next ready task from the scheduler
-    /// 3. Loads that task's context into the VM (or initializes a new task from its coroutine)
-    ///
-    /// Returns `Yield(pending_calls)` if no ready tasks (all blocked), or continues
-    /// the run loop if a task was switched to.
+    /// Selects another task after blocking, or yields to the host with the current context intact.
     fn switch_or_yield(&mut self) -> Result<AwaitResult, RunError> {
         if let Some(next_task_id) = self.scheduler.next_ready_task() {
-            // Save current task context ONLY when switching to another task.
-            // This is critical: if we're about to yield (no ready tasks), the main task's
-            // frames must stay in the VM so they're included in the snapshot.
-            self.save_current_context();
-            self.scheduler.set_current_task(Some(next_task_id));
-
-            // Load or initialize the next task's context
-            self.load_or_init_task(next_task_id)?;
-
-            // Continue execution - return FramePushed to reload cache and continue run loop
+            self.activate_task(next_task_id)?;
             Ok(AwaitResult::FramePushed)
         } else {
-            // No ready tasks - yield control to host.
-            // Don't save the main task's context - frames stay in VM for the snapshot.
             Ok(AwaitResult::Yield(self.scheduler.pending_call_ids()))
         }
     }
 
-    /// Saves the current task's context before switching tasks.
-    fn save_current_context(&mut self) {
-        if let Some(current_task_id) = self.scheduler.current_task_id() {
-            self.save_task_context(current_task_id);
-        }
-    }
-
-    /// Handles completion of a spawned task.
-    ///
-    /// Called when a spawned task's coroutine returns. This:
-    /// 1. Marks the task as completed in the scheduler
-    /// 2. If the task belongs to a gather, stores the result and checks if gather is complete
-    /// 3. If gather is complete, unblocks the waiter and provides the collected results
-    /// 4. Otherwise, switches to the next ready task
+    /// Removes a completed child and delivers its result, discarding it if its gather already settled.
+    /// Resumes the gather's waiter when available, otherwise the next queued task.
     pub(super) fn handle_task_completion(&mut self, result: Value) -> Result<AwaitResult, RunError> {
-        // Get task info. Every spawned task belongs to a gather (the only
-        // call site of `Scheduler::spawn` is `await_gather_future`), so
-        // `gather_id` is unconditionally `Some`.
         let task_id = self
             .scheduler
             .current_task_id()
             .expect("handle_task_completion called without current task");
-        let task = self.scheduler.get_task(task_id);
-        let gid = task
-            .gather_id
-            .expect("handle_task_completion: spawned task without a gather");
+        // The awaiter keeps the gather alive across task teardown.
+        let task = self.scheduler.get_task_mut(task_id);
+        let awaiter = task.awaiter.take();
         let coroutine_id = task
             .coroutine_id
             .expect("handle_task_completion: spawned task without a coroutine");
 
-        // Mark the coroutine as Completed before the task is cancelled —
-        // direct `await` of this coroutine elsewhere needs to see the new
-        // state, not the `Running` it had until now.
-        let HeapReadOutput::Coroutine(mut coro) = self.heap.read(coroutine_id) else {
+        // Re-awaiting the coroutine must see that its execution has ended.
+        let HeapReadOutput::Coroutine(coro) = self.heap.read(coroutine_id) else {
             panic!("task coroutine_id doesn't point to a Coroutine")
         };
         coro.get_mut(self.heap).state = CoroutineState::Completed;
         drop(coro);
 
-        // Record the result on the gather and check whether it's now complete.
-        // `resolve_child` does the fan-out for duplicate slots (`gather(c, c)`)
-        // and the final state transition; it must run BEFORE we release any
-        // inc_refs the gather is holding (cancelling children, dropping the
-        // waiter's `Blocked` ref) — otherwise the gather can be freed while
-        // we're still about to write its cached state. The gather keys by
-        // item HeapId, so we pass the coroutine's id rather than the
-        // (kind-specific) task id.
-        let HeapReadOutput::GatherFuture(mut gather) = self.heap.read(gid) else {
-            panic!("task gather_id doesn't point to a GatherFuture")
-        };
-        let resolution = gather.resolve_child(self, coroutine_id, result);
-        drop(gather);
-
-        // The just-completed task is no longer in the gather's
-        // `pending_tasks` map. Cancel it now to release its inc_refs on the
-        // coroutine and gather; otherwise it would linger in the scheduler.
         self.scheduler.cancel_task(task_id, self.heap);
 
-        let delivery = match resolution {
-            Some(success) => self.deliver_awaiter_success(success.awaiter, Value::Ref(success.list_id)),
-            None => None,
-        };
-
-        let next_task_id = if let Some(waiter_id) = delivery {
-            // `deliver_awaiter_success` already pushed the result onto the
-            // waiter's stack and queued it Ready. Switch directly into the
-            // waiter — `remove_from_ready_queue` cancels the queue entry
-            // since we're not going through the run loop's scheduler pop.
-            self.scheduler.remove_from_ready_queue(waiter_id);
-            Some(waiter_id)
+        let delivery = if let Some(awaiter) = awaiter {
+            self.deliver_awaiter_success(awaiter, result)
         } else {
-            self.scheduler.next_ready_task()
+            result.drop_with(self);
+            None
         };
 
         self.cleanup_current_task();
 
-        if let Some(next_id) = next_task_id {
-            self.scheduler.set_current_task(Some(next_id));
-            self.load_or_init_task(next_id)?;
+        if self.resume_after_task_exit(delivery)? {
             Ok(AwaitResult::FramePushed)
         } else {
             Ok(AwaitResult::Yield(self.scheduler.pending_call_ids()))
@@ -425,65 +465,39 @@ impl<'h> VM<'h> {
         self.scheduler.current_task_id().is_some_and(|id| !id.is_main())
     }
 
-    /// Handles failure of a spawned task due to an unhandled exception.
-    ///
-    /// Called when an exception escapes all frames in a spawned task. This:
-    /// 1. Marks the task as failed in the scheduler
-    /// 2. If the task belongs to a gather, cleans up and propagates to waiter
-    /// 3. Otherwise, switches to the next ready task
-    ///
-    /// # Returns
-    /// - `Ok(())` - Switched to next task, continue execution
-    /// - `Err(error)` - Switched to waiter, handle error in waiter's context
-    ///
-    /// # Panics
-    /// Panics if called for the main task.
+    /// Removes a child whose exception escaped its frames and notifies its gather.
+    /// A settled gather discards the error. Any returned error belongs to the newly active task
+    /// and must go through exception handling before that task executes bytecode.
     pub(super) fn handle_task_failure(&mut self, error: RunError) -> Result<(), RunError> {
-        // Get task info
         let task_id = self
             .scheduler
             .current_task_id()
             .expect("handle_task_failure called without current task");
         debug_assert!(!task_id.is_main(), "handle_task_failure called for main task");
 
-        // Get task's gather_id before marking failed
-        let gather_id = self.scheduler.get_task(task_id).gather_id;
-
-        // If part of a gather, tear the gather down (caches the error,
-        // cancels siblings, clears pending external routing) and walk the
-        // awaiter chain (which may go through outer nested gathers) to reach
-        // the task that should resume with the exception.
-        if let Some(gid) = gather_id {
-            let HeapReadOutput::GatherFuture(mut gather) = self.heap.read(gid) else {
-                panic!("task gather_id doesn't point to a GatherFuture")
-            };
-            let awaiter = gather.fail(&mut self.scheduler, self.heap, &error);
-            drop(gather);
-            if let Some(waiter_id) = self.deliver_awaiter_failure(awaiter, error.clone()) {
-                // `deliver_awaiter_failure` set the waiter to `Failed`, but
-                // we propagate the exception via `Err` (the run loop's
-                // `handle_exception` raises in the waiter's frame), so the
-                // task should be running. Override to `Ready` before
-                // switching in.
-                self.scheduler.set_state(waiter_id, TaskState::Ready, self.heap);
-                self.cleanup_current_task();
-                self.scheduler.set_current_task(Some(waiter_id));
-                self.load_or_init_task(waiter_id)?;
-            }
-            return Err(error);
-        }
-
-        // No gather - just mark task as failed, switch to next task
-        self.scheduler.fail_task(task_id, error, self.heap);
+        let awaiter = self.scheduler.get_task_mut(task_id).awaiter.take();
+        let delivery = awaiter.and_then(|awaiter| self.deliver_awaiter_failure(awaiter, error));
         self.cleanup_current_task();
-        self.scheduler.set_current_task(None);
-        if let Some(next_task_id) = self.scheduler.next_ready_task() {
-            self.scheduler.set_current_task(Some(next_task_id));
-            self.load_or_init_task(next_task_id)?;
-        }
-        // If no ready tasks, frames will be empty and run loop will yield
-
+        self.scheduler.cancel_task(task_id, self.heap);
+        self.resume_after_task_exit(delivery)?;
         Ok(())
+    }
+
+    /// Selects the task awakened by a child's exit, or the next queued task if none was awakened.
+    /// The exiting task and its VM context must already be discarded. Returns false if all tasks block.
+    fn resume_after_task_exit(&mut self, waiter: Option<TaskId>) -> RunResult<bool> {
+        let next = if let Some(waiter) = waiter {
+            self.scheduler.remove_from_ready_queue(waiter);
+            Some(waiter)
+        } else {
+            self.scheduler.next_ready_task()
+        };
+        if let Some(task_id) = next {
+            self.activate_task(task_id)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Saves the current VM context into the given task in the scheduler.
@@ -491,23 +505,38 @@ impl<'h> VM<'h> {
     /// Serializes frames, moves stack/exception_stack, stores instruction_ip,
     /// and adjusts the global recursion depth counter.
     fn save_task_context(&mut self, task_id: TaskId) {
-        let frames: Vec<SerializedTaskFrame> = self
-            .frames
+        let mut frames: Vec<SerializedTaskFrame> = self
+            .suspended_frames
             .drain(..)
             .map(|f| SerializedTaskFrame {
                 function_id: f.function_id,
                 ip: f.ip,
-                stack_base: f.stack_base,
+                stack_base: f.stack_base(),
                 locals_count: f.locals_count,
-                exception_stack_base: f.exception_stack_base,
+                exception_stack_base: f.exception_stack_base(),
                 call_offset: f.call_offset,
                 is_initializer: f.is_initializer,
+                namespace: f.namespace,
+                import_from_module: f.import_from_module,
             })
             .collect();
+        // The namespace moves across so the frame left behind releases nothing.
+        let current = &mut self.current_frame;
+        frames.push(SerializedTaskFrame {
+            function_id: current.function_id,
+            ip: current.ip,
+            stack_base: current.stack_base(),
+            locals_count: current.locals_count,
+            exception_stack_base: current.exception_stack_base(),
+            call_offset: current.call_offset,
+            is_initializer: current.is_initializer,
+            namespace: mem::take(&mut current.namespace),
+            import_from_module: current.import_from_module,
+        });
 
         // Count this task's recursion depth contribution and subtract it from
         // the global counter so the next task gets a clean budget.
-        let task_depth = frames.len().saturating_sub(1); // root frame doesn't contribute to recursion depth
+        let task_depth = frame_recursion_depth(frames.iter().map(|f| f.function_id), self.interns);
         self.recursion_depth -= task_depth;
 
         // Save VM state into the task
@@ -518,15 +547,22 @@ impl<'h> VM<'h> {
         task.instruction_ip = self.instruction_ip;
     }
 
-    /// Loads an existing task's context or initializes a new task from its coroutine.
-    ///
-    /// If the task has stored frames, restores them into the VM. If the task was
-    /// unblocked by an external future resolution, pushes the resolved value onto
-    /// the restored stack so execution can continue past the AWAIT opcode.
-    /// If the task has a coroutine_id but no frames, starts the coroutine.
-    ///
-    /// Restores the task's recursion depth contribution to the global counter
-    /// (balances the subtraction in `save_task_context`).
+    /// Activates a task whose queue entry was removed, taking its resume result exactly once.
+    /// Any returned error must be raised in the loaded context before executing bytecode.
+    fn activate_task(&mut self, task_id: TaskId) -> RunResult<()> {
+        let result = self.scheduler.take_resume_result(task_id);
+        if self.scheduler.current_task_id() != Some(task_id) {
+            if let Some(current) = self.scheduler.current_task_id() {
+                self.save_task_context(current);
+            }
+            self.scheduler.set_current_task(Some(task_id));
+            self.load_or_init_task(task_id)?;
+        }
+        result
+    }
+
+    /// Restores a task's saved context and recursion depth, or starts its coroutine on first use.
+    /// Resolved values are already on the saved stack. Pending exceptions are handled by `activate_task`.
     fn load_or_init_task(&mut self, task_id: TaskId) -> Result<(), RunError> {
         let task = self.scheduler.get_task_mut(task_id);
         let frames = mem::take(&mut task.frames);
@@ -536,7 +572,7 @@ impl<'h> VM<'h> {
         let coroutine_id = task.coroutine_id;
 
         // Restore this task's recursion depth contribution to the global counter
-        let task_depth = frames.len().saturating_sub(1); // root frame doesn't contribute to recursion depth
+        let task_depth = frame_recursion_depth(frames.iter().map(|f| f.function_id), self.interns);
         self.recursion_depth += task_depth;
 
         if !frames.is_empty() {
@@ -545,42 +581,43 @@ impl<'h> VM<'h> {
             self.exception_stack = exception_stack;
             self.instruction_ip = instruction_ip;
 
-            // Reconstruct CallFrames from serialized form
-            self.frames = frames
+            // Reconstruct the suspended callers and current frame.
+            let mut frames: Vec<_> = frames
                 .into_iter()
                 .map(|sf| {
-                    let code = match sf.function_id {
-                        Some(func_id) => &self.interns.get_function(func_id).code,
-                        None => {
-                            // This happens for the main task's module-level code
-                            self.module_code.expect("module_code not set for main task frame")
-                        }
-                    };
+                    let code = frame_code(self.interns, self.module_code, sf.function_id);
                     CallFrame {
                         code,
+                        bytecode: code.bytecode(),
                         ip: sf.ip,
-                        stack_base: sf.stack_base,
+                        stack_base: stack_index(sf.stack_base),
                         locals_count: sf.locals_count,
-                        exception_stack_base: sf.exception_stack_base,
+                        exception_stack_base: stack_index(sf.exception_stack_base),
                         function_id: sf.function_id,
                         call_offset: sf.call_offset,
                         should_return: false,
+                        is_parked: false,
+                        namespace: sf.namespace,
                         is_initializer: sf.is_initializer,
+                        import_from_module: sf.import_from_module,
                     }
                 })
                 .collect();
+            self.current_frame = frames.pop().expect("task context contains no active frame");
+            self.suspended_frames = frames;
         } else if let Some(coro_id) = coroutine_id {
-            // New task: pre-check the coroutine state here rather than letting
-            // `init_task_from_coroutine` raise. By this point the calling task's
-            // frames have already been saved away, so any error raised from
-            // inside `init_task_from_coroutine` would reach `handle_exception`
-            // with no active frame and panic. Instead, route already-awaited
-            // failures through `handle_task_failure`, which restores the waiter's
-            // (or next task's) frames before the error propagates.
+            // The previous task's frames are already saved. A reused coroutine
+            // must fail this new task and select its successor before the
+            // exception can propagate.
             let HeapReadOutput::Coroutine(coro) = self.heap.read(coro_id) else {
                 panic!("task coroutine_id doesn't point to a Coroutine")
             };
-            if coro.get(self.heap).state == CoroutineState::New {
+            let is_new = coro.get(self.heap).state == CoroutineState::New;
+            // Release the handle before either branch: both go on to drop
+            // references to this coroutine, and freeing it under a live
+            // reader panics.
+            drop(coro);
+            if is_new {
                 self.init_task_from_coroutine(coro_id)?;
             } else {
                 return self.handle_task_failure(ExcType::cannot_reuse_already_awaited_coroutine());
@@ -590,11 +627,6 @@ impl<'h> VM<'h> {
             panic!("task has no frames and no coroutine_id");
         }
 
-        // Resolutions that landed while this task was parked already pushed
-        // their value onto `task.stack` (via `deliver_value_to_task` or
-        // `handle_task_completion`'s waiter-handoff branch), so the restored
-        // stack above is already in the post-AWAIT shape.
-
         Ok(())
     }
 
@@ -602,7 +634,7 @@ impl<'h> VM<'h> {
     ///
     /// Similar to exec_get_awaitable's coroutine handling, but for task initialization.
     fn init_task_from_coroutine(&mut self, coroutine_id: HeapId) -> Result<(), RunError> {
-        let HeapReadOutput::Coroutine(mut coro) = self.heap.read(coroutine_id) else {
+        let HeapReadOutput::Coroutine(coro) = self.heap.read(coroutine_id) else {
             panic!("task coroutine_id doesn't point to a Coroutine")
         };
 
@@ -613,6 +645,7 @@ impl<'h> VM<'h> {
 
         // Extract coroutine data
         let func_id = coro.get(self.heap).func_id;
+        let globals = coro.get(self.heap).globals;
         let namespace_values: Vec<Value> = coro
             .get(self.heap)
             .namespace
@@ -626,21 +659,24 @@ impl<'h> VM<'h> {
         // Push locals onto stack and push frame directly (can't use start_coroutine_frame
         // because that needs a current frame for call_offset, but spawned tasks
         // don't have a parent frame — the coroutine is the root)
-        let func = self.interns.get_function(func_id);
+        let code = &self.interns.get_function(func_id).code;
         let locals_count = u16::try_from(namespace_values.len()).expect("coroutine namespace size exceeds u16");
 
         let stack_base = self.stack.len();
         self.stack.extend(namespace_values);
 
         let exc_stack_base = self.exception_stack.len();
-        self.push_frame(CallFrame::new_function(
-            &func.code,
+        let namespace = function_namespace(globals, &*self.heap);
+        self.current_frame = CallFrame::new_function(
+            code,
             stack_base,
             locals_count,
             exc_stack_base,
             func_id,
             None, // No call position — this is the root frame for a spawned task
-        ))?;
+            namespace,
+        );
+        self.suspended_frames.clear();
 
         Ok(())
     }
@@ -663,12 +699,21 @@ impl<'h> VM<'h> {
         let this = self;
         defer_drop!(fut_val, this);
 
-        let mut value_guard = DropGuard::new(value, this);
-        let (value, this) = value_guard.as_parts_mut();
-
-        let HeapReadOutput::ExternalFuture(mut fut) = this.heap.read(future_id) else {
+        let HeapReadOutput::ExternalFuture(fut) = this.heap.read(future_id) else {
             panic!("pending_externals entry doesn't point to an ExternalFuture")
         };
+
+        // `asyncio.sleep(delay, result)`: the host's value was only the
+        // wake-up signal, `result` is what the await produces.
+        let value = match fut.get_mut(this.heap).sleep_result.take() {
+            Some(result) => {
+                value.drop_with(this);
+                result
+            }
+            None => value,
+        };
+        let mut value_guard = DropGuard::new(value, this);
+        let (value, this) = value_guard.as_parts_mut();
 
         let awaiter_and_value = match &mut fut.get_mut(this.heap).state {
             ExternalFutureState::Pending { awaiter } => awaiter.take().map(|a| (a, value.clone_with_heap(this.heap))),
@@ -685,55 +730,36 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Pushes `value` onto `task_id`'s stack and marks it ready. If the task
-    /// has already been cancelled (no longer in the scheduler) or failed,
-    /// drops `value` instead — the resolution still gets cached on the future,
-    /// but the (now-gone) awaiter doesn't receive it.
-    ///
-    fn deliver_value_to_task(&mut self, task_id: TaskId, value: Value) {
-        if !self.scheduler.has_task(task_id) || self.scheduler.is_task_failed(task_id) {
+    /// Pushes `value` onto a blocked task's stack and queues it, returning the awakened task.
+    /// Drops the value if the task is gone or its awaitable has already settled.
+    fn deliver_value_to_task(&mut self, task_id: TaskId, value: Value) -> Option<TaskId> {
+        if !self.scheduler.is_blocked(task_id) {
             value.drop_with(self);
-            return;
+            return None;
         }
 
-        let task_is_current = self.scheduler.current_task_id() == Some(task_id) && !self.frames.is_empty();
+        let task_is_current = self.scheduler.current_task_id() == Some(task_id) && !self.current_frame.is_parked;
         if task_is_current {
             self.stack.push(value);
         } else {
             self.scheduler.get_task_mut(task_id).stack.push(value);
         }
-        self.scheduler.make_ready(task_id, self.heap);
+        self.scheduler.make_ready(task_id, Ok(()), self.heap);
+        Some(task_id)
     }
 
-    /// Delivers `value` along the awaiter chain starting at `awaiter`.
-    ///
-    /// At each `Awaiter::GatherSlot` link, the value is fanned into the
-    /// outer gather via [`HeapRead::resolve_child`]; if that completes the
-    /// outer, the chain continues with the outer's own awaiter and result
-    /// list. At an `Awaiter::Task` terminal, the value is delivered via
-    /// [`Self::deliver_value_to_task`] (push to the task's stack, transition
-    /// to `Ready`, push to ready-queue).
-    ///
-    /// Returns:
-    /// - `Some(task_id)` if delivery reached a live task — the caller may
-    ///   optionally switch VM context into `task_id` (calling
-    ///   `remove_from_ready_queue` first since `deliver_value_to_task`
-    ///   already queued it).
-    /// - `None` if the chain was consumed by an intermediate gather that's
-    ///   still in flight, or if the terminal task is gone (in which case
-    ///   the value is dropped).
+    /// Delivers a value through nested gathers, queueing the terminal task if the chain completes.
+    /// Returns the awakened task, or `None` if a gather is pending, a gather already settled,
+    /// or the terminal task no longer awaits a result.
     fn deliver_awaiter_success(&mut self, mut awaiter: Awaiter, mut value: Value) -> Option<TaskId> {
         let this = self;
         loop {
             match awaiter {
-                Awaiter::Task(t) => {
-                    this.deliver_value_to_task(t, value);
-                    return Some(t);
-                }
+                Awaiter::Task(t) => return this.deliver_value_to_task(t, value),
                 Awaiter::GatherSlot { gather, source } => {
                     let gather_val = Value::Ref(gather);
                     defer_drop!(gather_val, this);
-                    let HeapReadOutput::GatherFuture(mut outer) = this.heap.read(gather) else {
+                    let HeapReadOutput::GatherFuture(outer) = this.heap.read(gather) else {
                         panic!("Awaiter::GatherSlot gather id is not a GatherFuture")
                     };
                     let success = outer.resolve_child(this, source, value)?;
@@ -744,18 +770,9 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Walks the awaiter chain starting at `awaiter`, tearing each
-    /// intermediate gather down with `error`, and fails the terminal task.
-    ///
-    /// Returns:
-    /// - `Some(task_id)` if failure reached a live task — the caller may
-    ///   optionally switch VM context into it; the task's state is already
-    ///   `Failed(error)` so `resume_with_resolved_futures`'s post-loop check
-    ///   will raise the exception when control returns. (Callers that need
-    ///   the task in `Ready` instead — `handle_task_failure` — should
-    ///   `set_state(t, Ready)` before switching, since the exception is
-    ///   propagated by the `Err` return rather than the state check.)
-    /// - `None` if the terminal task is gone.
+    /// Fails each gather in the awaiter chain and queues its terminal task to raise `error`.
+    /// Returns that task's ID, or `None` if the task is gone or a gather already settled.
+    /// The task raises the exception on activation; its own gather is notified only if it escapes.
     fn deliver_awaiter_failure(&mut self, awaiter: Awaiter, error: RunError) -> Option<TaskId> {
         let this = self;
         defer_drop_mut!(awaiter, this);
@@ -763,41 +780,52 @@ impl<'h> VM<'h> {
             let next = match awaiter {
                 Awaiter::Task(t) => break *t,
                 Awaiter::GatherSlot { gather, .. } => {
-                    let HeapReadOutput::GatherFuture(mut gather) = this.heap.read(*gather) else {
+                    let HeapReadOutput::GatherFuture(gather) = this.heap.read(*gather) else {
                         panic!("Awaiter::GatherSlot gather id is not a GatherFuture")
                     };
-                    gather.fail(&mut this.scheduler, this.heap, &error)
+                    // A gather that already settled has handed its waiter on;
+                    // this failure arrives after the fact and stops here.
+                    gather.fail(this.heap, &error)?
                 }
             };
             mem::replace(awaiter, next).drop_with(this);
         };
-        if !this.scheduler.has_task(target) {
+        if !this.scheduler.is_blocked(target) {
             return None;
         }
-        this.scheduler.fail_task(target, error, this.heap);
+        this.scheduler.make_ready(target, Err(error), this.heap);
         Some(target)
     }
 
-    /// Fails an external future with an error.
-    ///
-    /// Called by the host when an async external call fails with an
-    /// exception. Asks the scheduler for the awaiter that should receive
-    /// the failure (see `Scheduler::fail_for_call`), walks it via
-    /// [`Self::deliver_awaiter_failure`] (which fails the terminal task),
-    /// and switches VM context into that task if it isn't already current —
-    /// `resume_with_resolved_futures`'s post-loop check then surfaces the
-    /// error through its frame.
-    pub fn fail_future(&mut self, call_id: u32, error: RunError) -> RunResult<()> {
-        let call_id = CallId::new(call_id);
-        if let Some(awaiter) = self.scheduler.fail_for_call(call_id, &error, self.heap)
-            && let Some(waiter_id) = self.deliver_awaiter_failure(awaiter, error)
-            && self.scheduler.current_task_id() != Some(waiter_id)
-        {
-            self.cleanup_current_task();
-            self.scheduler.set_current_task(Some(waiter_id));
-            self.load_or_init_task(waiter_id)?;
+    /// Records a host rejection and queues the task that must raise it.
+    /// Task selection waits until the whole batch has been ingested.
+    pub fn fail_future(&mut self, call_id: u32, error: RunError) {
+        let Some(future_id) = self.scheduler.take_pending_external(CallId::new(call_id)) else {
+            return;
+        };
+        let fut_val = Value::Ref(future_id);
+        let this = self;
+        defer_drop!(fut_val, this);
+
+        let HeapReadOutput::ExternalFuture(fut) = this.heap.read(future_id) else {
+            panic!("pending_externals entry doesn't point to an ExternalFuture")
+        };
+        let awaiter = match mem::replace(
+            &mut fut.get_mut(this.heap).state,
+            ExternalFutureState::Failed(error.clone()),
+        ) {
+            ExternalFutureState::Pending { awaiter } => awaiter,
+            ExternalFutureState::Resolved(_) | ExternalFutureState::Failed(_) => {
+                panic!("fail_future: future was already resolved")
+            }
+        };
+        // A failed sleep never produces its result.
+        let sleep_result = fut.get_mut(this.heap).sleep_result.take();
+        drop(fut);
+        sleep_result.drop_with(this);
+        if let Some(awaiter) = awaiter {
+            this.deliver_awaiter_failure(awaiter, error);
         }
-        Ok(())
     }
 
     /// Allocates an `ExternalFuture` for `call_id` and pushes a `Value::Ref`
@@ -808,87 +836,105 @@ impl<'h> VM<'h> {
     /// the stack is the user's reference, which travels with the value until
     /// it's awaited or dropped.
     pub fn add_pending_call(&mut self, call_id: CallId) {
+        self.push_pending_future(call_id, None);
+    }
+
+    /// Like [`Self::add_pending_call`], for a host answering `asyncio.sleep`
+    /// with a future: the awaitable resolves with `result`, the value the
+    /// call was given, rather than with whatever the host resolves it with.
+    pub(crate) fn add_pending_sleep(&mut self, call_id: CallId, result: Value) {
+        self.push_pending_future(call_id, Some(result));
+    }
+
+    /// Allocates the pending `ExternalFuture`, indexes it for the host's
+    /// resolution and pushes it as the call's value.
+    fn push_pending_future(&mut self, call_id: CallId, sleep_result: Option<Value>) {
         let future_id = self
             .heap
-            .allocate(HeapData::ExternalFuture(Box::new(ExternalFuture::new_pending(call_id))));
+            .allocate(HeapData::ExternalFuture(Box::new(ExternalFuture::new_pending(
+                call_id,
+                sleep_result,
+            ))));
         self.scheduler.add_pending_external(call_id, future_id, self.heap);
         self.push(Value::Ref(future_id));
     }
 
-    /// Gets the pending call IDs from the scheduler.
-    pub fn get_pending_call_ids(&self) -> Vec<CallId> {
-        self.scheduler.pending_call_ids()
+    /// Allocates an `ExternalFuture` already resolved with `value`, for an OS
+    /// call whose result the sandbox awaits (`asyncio.sleep`).
+    ///
+    /// The host answered immediately, so nothing is registered with the
+    /// scheduler — awaiting the future hands the value straight back, and
+    /// dropping it unawaited releases the value like any other awaitable. The
+    /// call id is allocated rather than reused so it stays unique if the
+    /// future is ever inspected.
+    pub(crate) fn settled_awaitable(&mut self, value: Value) -> Value {
+        let call_id = self.allocate_call_id();
+        let future = ExternalFuture {
+            call_id,
+            state: ExternalFutureState::Resolved(value),
+            sleep_result: None,
+        };
+        Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
     }
 
-    /// Resolves external futures and resumes execution.
+    /// Raises `exc` uncatchably at the suspension point, for hosts enforcing
+    /// a limit while execution is suspended.
     ///
-    /// This is the standard sequence for resuming after a `FrameExit::ResolveFutures`:
-    /// 1. Resolve or fail each future from the provided results
-    /// 2. Attempt to resume the current task (or fail it if any future resolution caused it to fail)
-    /// 3. Load a ready task if needed (current task still blocked)
-    /// 4. If no task is ready, return `ResolveFutures` with remaining pending call IDs
-    ///
-    /// # Errors
-    /// Returns [`RunError::Internal`] if nothing is ready to run and nothing is
-    /// pending: unreachable by design, but ends the turn rather than the worker.
-    pub fn resume_with_resolved_futures(&mut self, results: Vec<(u32, ExtFunctionResult)>) -> RunResult<FrameExit> {
+    /// A `ResolveFutures` snapshot is parked when the last runnable task
+    /// finished with the rest still blocked, so the VM holds a placeholder
+    /// frame and every real frame lives in the scheduler. Raising there would
+    /// point the traceback at line 1, so the main task is reloaded first: it
+    /// is always alive while futures are pending, and its `await` is the
+    /// suspension the user sees.
+    pub fn abort(&mut self, exc: MontyException) -> RunResult<FrameExit> {
+        let main = TaskId::default();
+        if self.current_frame.is_parked && self.scheduler.main_task().is_some_and(|task| !task.frames.is_empty()) {
+            self.scheduler.set_current_task(Some(main));
+            self.load_or_init_task(main)?;
+        }
+        self.resume_with_exception(RunError::uncatchable(exc))
+    }
+
+    /// Caches host results and wakes their awaiters without executing bytecode.
+    /// Eager results have no awaiter yet; their following `await` reads the cached result.
+    pub fn apply_future_results(&mut self, results: Vec<(u32, ExtFunctionResult)>) -> RunResult<()> {
         for (call_id, ext_result) in results {
             match ext_result {
                 ExtFunctionResult::Return(obj) => {
-                    let value = obj.to_value(self).map_err(|e| {
-                        RunError::from(MontyException::runtime_error(format!(
-                            "Invalid return value for call {call_id}: {e}"
-                        )))
+                    // A resource error is a `MemoryError` here as in `resume`,
+                    // so a large host value is not misreported as a bad type.
+                    let value = obj.to_value(self).map_err(|e| match e {
+                        InvalidInputError::Resource(err) => RunError::from(err),
+                        other @ InvalidInputError::InvalidType(_) => RunError::from(MontyException::runtime_error(
+                            format!("Invalid return value for call {call_id}: {other}"),
+                        )),
                     })?;
                     self.resolve_future(call_id, value);
                 }
-                ExtFunctionResult::Error(exc) => self.fail_future(call_id, RunError::from(exc))?,
+                ExtFunctionResult::Error(exc) => self.fail_future(call_id, RunError::from(exc)),
                 ExtFunctionResult::Future(_) => {}
                 ExtFunctionResult::NotFound(function_name) => {
-                    self.fail_future(call_id, ExtFunctionResult::not_found_exc(&function_name))?;
+                    self.fail_future(call_id, ExtFunctionResult::not_found_exc(&function_name));
                 }
+                ExtFunctionResult::ModuleFile(_) => self.fail_future(call_id, ExcType::module_file_for_non_import()),
             }
         }
+        Ok(())
+    }
 
-        if let Some(current_task_id) = self.scheduler.current_task_id() {
-            let task = self.scheduler.get_task_mut(current_task_id);
-
-            match task.state {
-                TaskState::Failed(_) => {
-                    // Current task failed - resume with exception so it can be caught by
-                    // surrounding `try/except`.
-                    let TaskState::Failed(err) = mem::replace(&mut task.state, TaskState::Ready) else {
-                        unreachable!();
-                    };
-                    return self.resume_with_exception(err);
-                }
-                TaskState::Blocked(_) => {
-                    // Current task is still blocked on unresolved futures.
-                }
-                TaskState::Ready => {
-                    self.scheduler.remove_from_ready_queue(current_task_id);
-                    return self.run_external();
-                }
-                TaskState::Completed(_) => {
-                    // Should never have suspended if the task was completed
-                    panic!(
-                        "current task is in unexpected Completed state after resolving futures: {:?}",
-                        task.state
-                    );
-                }
-            }
-        }
-
-        // Current task was not able to resume, but there might be other ready tasks which can make
-        // progress
+    /// Ingests a host batch, then resumes tasks in resolution order for both values and errors.
+    /// With no runnable task, yields the remaining pending call IDs to the host.
+    /// Returns an internal error if neither runnable tasks nor pending calls remain.
+    pub fn resume_with_resolved_futures(&mut self, results: Vec<(u32, ExtFunctionResult)>) -> RunResult<FrameExit> {
+        self.apply_future_results(results)?;
         if let Some(next_task_id) = self.scheduler.next_ready_task() {
-            self.save_current_context();
-            self.scheduler.set_current_task(Some(next_task_id));
-            self.load_or_init_task(next_task_id)?;
+            if let Err(error) = self.activate_task(next_task_id) {
+                return self.resume_with_exception(error);
+            }
             return self.run_external();
         }
 
-        let pending_call_ids = self.get_pending_call_ids();
+        let pending_call_ids = self.scheduler.pending_call_ids();
 
         if pending_call_ids.is_empty() {
             // A stalled turn loses one `feed_run`, aborting loses the session.
@@ -901,7 +947,94 @@ impl<'h> VM<'h> {
     }
 }
 
-/// Outcome of [`HeapRead::resolve_child`] when a gather has finished driving
+/// One gather part-way through being committed — a frame of the walk in
+/// [`VM::commit_gather_tree`], and the reason that walk needs no native stack.
+///
+/// Everything the recursive commit held in local variables lives here instead:
+/// the items handled so far, and where in `items` to resume once the nested
+/// gather this frame descended into has settled.
+struct GatherCommit {
+    /// The gather being committed. Borrowed — the reference is owned by the
+    /// parent gather's `items`, or for the root by the awaited value itself.
+    gather: HeapId,
+    /// Owned awaiter, installed on the gather when it parks in `Awaited` and
+    /// dropped when it settles synchronously. `Awaiter::GatherSlot` carries an
+    /// inc_ref on the parent gather (see [`Awaiter`]).
+    awaiter: Awaiter,
+    /// Slot in the parent frame's `results` that this gather fills; `None` for
+    /// the root, whose result goes to the `await` site instead.
+    parent_slot: Option<usize>,
+    /// Next index into the gather's `items` to commit.
+    next: usize,
+    /// Result slots, one per item, in `items` order. Owned values.
+    results: Vec<Option<Value>>,
+    /// Children committed but not yet settled → the slots they fill.
+    pending_children: PendingChildren,
+}
+
+impl GatherCommit {
+    /// Records the outcome of the nested gather this frame descended into and
+    /// resumes at the following item.
+    ///
+    /// A nested gather that settled synchronously fills its slot like any other
+    /// ready item; one that parked joins `pending_children`, so a later
+    /// resolution reaches this gather through [`HeapReadMut::resolve_child`].
+    fn resume_after_child(&mut self, child: HeapId, slot: usize, poll: Poll<Value>) {
+        match poll {
+            Poll::Ready(value) => self.results[slot] = Some(value),
+            Poll::Pending => {
+                self.pending_children.insert(child, smallvec![slot]);
+            }
+        }
+        self.next = slot + 1;
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for GatherCommit {
+    fn drop_with(self, heap: &mut C) {
+        self.results.drop_with(heap);
+        self.awaiter.drop_with(heap);
+    }
+}
+
+/// Preflights the commit stack's next reallocation against `max_memory`.
+///
+/// A `Vec` grows by allocating the new buffer while the old one is still live,
+/// so one growth part-way through a deep walk can add several MiB at once —
+/// enough to clear the allocator's hard ceiling between two periodic checks,
+/// which kills the worker rather than ending the run.
+fn check_commit_stack_growth(len: usize, capacity: usize, tracker: &ResourceTracker) -> Result<(), ResourceError> {
+    if len == capacity {
+        tracker.check_allocation(2 * capacity * size_of::<GatherCommit>())
+    } else {
+        Ok(())
+    }
+}
+
+/// Polls a gather that may already have settled, returning `None` when it is
+/// still `Pending` and so needs committing.
+///
+/// Shared by the `await` site and the commit walk, which face the same four
+/// states: a cached result to replay, a cached error to re-raise, an in-flight
+/// gather someone else owns, or work to do.
+fn poll_settled_gather<'h>(
+    gather: &HeapRead<'h, GatherFuture>,
+    heap: &HeapReader<'h>,
+) -> Result<Option<Value>, RunError> {
+    match &gather.get(heap).state {
+        GatherState::Pending => Ok(None),
+        GatherState::Completed(value) => Ok(Some(value.clone_with_heap(heap))),
+        GatherState::Failed(err) => Err(err.clone()),
+        // TODO: support concurrent re-await (CPython does).
+        GatherState::Awaited(_) => Err(SimpleException::new_msg(
+            ExcType::RuntimeError,
+            "cannot reuse gather that is currently being awaited",
+        )
+        .into()),
+    }
+}
+
+/// Outcome of [`HeapReadMut::resolve_child`] when a gather has finished driving
 /// its children successfully.
 ///
 /// `list_id` is the cached result list to hand back; `waiter` is the
@@ -911,7 +1044,7 @@ pub(crate) struct GatherSuccess {
     pub awaiter: Awaiter,
 }
 
-impl<'h> HeapRead<'h, GatherFuture> {
+impl<'h> HeapReadMut<'h, GatherFuture> {
     /// Caches `list_id` as the gather's successful result.
     ///
     /// Inc_refs `list_id` so the cached state and the caller both own a ref
@@ -920,27 +1053,27 @@ impl<'h> HeapRead<'h, GatherFuture> {
     /// [`VM::await_gather_future`] for the synchronous-completion paths
     /// (empty gather, all externals already resolved); on the async path the
     /// transition happens inside [`Self::resolve_child`].
-    pub(crate) fn cache_result(&mut self, heap: &mut HeapReader<'h>, list_id: HeapId) {
+    pub(crate) fn cache_result(&self, heap: &mut HeapReader<'h>, list_id: HeapId) {
         heap.inc_ref(list_id);
         self.get_mut(heap).state = GatherState::Completed(Value::Ref(list_id));
     }
 
-    /// Records one child's resolution on this gather and, if everything has
-    /// now settled, transitions the gather to `Completed`.
-    ///
-    /// The child's slot-index mapping is removed from the gather's
-    /// `pending_children` map. Membership in that map is the "still in
-    /// flight" signal.
-    ///
-    /// Failure cases never reach this method — sibling failures are routed
-    /// through [`HeapRead::fail`] at the failure site
-    /// (`Scheduler::fail_for_call` for external rejections,
-    /// `VM::handle_task_failure` for in-frame exceptions). Both eagerly tear
-    /// the gather down before any other sibling has a chance to resolve.
-    ///
-    /// Returns `None` while children are still in flight; otherwise
-    /// `Some(GatherResolution::Success)` with the cached result list.
-    fn resolve_child(&mut self, vm: &mut VM<'h>, child_id: HeapId, value: Value) -> Option<GatherSuccess> {
+    /// Records a child's value in its result slots, completing the gather when no children remain.
+    /// Returns the completed result and awaiter, or `None` while other children are pending.
+    /// A gather that already failed discards later values while its siblings continue running.
+    fn resolve_child(&self, vm: &mut VM<'h>, child_id: HeapId, value: Value) -> Option<GatherSuccess> {
+        // A sibling failed (or the commit pass rolled back) while this child
+        // was still running: it has a result, and nowhere for it to go.
+        // `Pending` is not reachable — a child only exists once awaited.
+        match &self.get(vm.heap).state {
+            GatherState::Awaited(_) => {}
+            GatherState::Completed(_) | GatherState::Failed(_) => {
+                value.drop_with(vm.heap);
+                return None;
+            }
+            GatherState::Pending => panic!("resolve_child called on a gather that was never awaited"),
+        }
+
         // Remove this child's slot-index mapping.
         let indices: SmallVec<[usize; 1]> = self
             .get_mut(vm.heap)
@@ -998,25 +1131,20 @@ impl<'h> HeapRead<'h, GatherFuture> {
         Some(GatherSuccess { list_id, awaiter })
     }
 
-    /// Tear the gather down with `error` and return its waiter.
-    ///
-    /// Takes `&mut Scheduler` + `&mut HeapReader` rather than `&mut VM` so
-    /// this works from both `VM::handle_task_failure` (has a VM, splits
-    /// borrows on its fields) and `Scheduler::fail_for_call` (only has a
-    /// scheduler + heap reader).
-    pub(crate) fn fail(&mut self, scheduler: &mut Scheduler, heap: &mut HeapReader<'h>, error: &RunError) -> Awaiter {
+    /// Caches the first failure and transfers the gather's waiter to the caller.
+    /// Returns `None` if already settled. Children keep running and retain their references
+    /// to this gather, so none can free it while the caller holds this heap reader.
+    pub(crate) fn fail(&self, heap: &mut HeapReader<'h>, error: &RunError) -> Option<Awaiter> {
         // Take the Awaited bookkeeping. The state stays `Awaited` (with
         // placeholder fields) until the state replace below commits the
         // transition. The extracted `awaiter` is transferred to the caller
-        // — it owns any `GatherSlot` inc_ref it carried.
-        let (waiter, pending_children, results) = {
-            let awaited = self
-                .get_mut(heap)
-                .as_awaited_mut()
-                .expect("fail called on non-Awaited gather");
+        // — it owns any `GatherSlot` inc_ref it carried. Already settled means
+        // a chain that ends here: an earlier failure cached its error and
+        // handed the waiter on.
+        let (waiter, results) = {
+            let awaited = self.get_mut(heap).as_awaited_mut()?;
             (
                 mem::replace(&mut awaited.awaiter, Awaiter::Task(TaskId::default())),
-                mem::take(&mut awaited.pending_children),
                 mem::take(&mut awaited.results),
             )
         };
@@ -1024,55 +1152,11 @@ impl<'h> HeapRead<'h, GatherFuture> {
         // Cache a clone so re-awaits replay the same exception.
         self.get_mut(heap).state = GatherState::Failed(error.clone());
 
-        // Drop fanned-out result Values that won't reach the waiter.
+        // Drop fanned-out result Values that won't reach the waiter. The
+        // `pending_children` map goes with the `Awaited` payload; its keys are
+        // borrowed ids, owned by `items`.
         results.drop_with(heap);
 
-        // Skip nested gathers that already failed while propagating this same
-        // error up the awaiter chain.
-        drop_committed_children(pending_children, scheduler, heap, error);
-
-        waiter
-    }
-}
-
-/// Tears down children of a failed gather commit.
-///
-/// Coroutine children are cancelled through the scheduler, external futures
-/// have their gather awaiter removed, and nested gathers are failed
-/// recursively while they are still `Awaited`. Nested gathers already in a
-/// terminal state were cleaned up by the error path that reached them first.
-fn drop_committed_children(
-    pending_children: AHashMap<HeapId, SmallVec<[usize; 1]>>,
-    scheduler: &mut Scheduler,
-    heap: &mut HeapReader<'_>,
-    error: &RunError,
-) {
-    for child_id in pending_children.into_keys() {
-        match heap.read(child_id) {
-            HeapReadOutput::Coroutine(_) => {
-                if let Some(tid) = scheduler.task_for_coroutine(child_id) {
-                    scheduler.cancel_task(tid, heap);
-                }
-            }
-            HeapReadOutput::ExternalFuture(mut fut) => {
-                if let ExternalFutureState::Pending { awaiter } = &mut fut.get_mut(heap).state
-                    && let Some(old) = awaiter.take()
-                {
-                    old.drop_with(heap);
-                }
-            }
-            HeapReadOutput::GatherFuture(mut nested) => {
-                if matches!(nested.get(heap).state, GatherState::Awaited(_)) {
-                    let nested_awaiter = nested.fail(scheduler, heap, error);
-                    nested_awaiter.drop_with(heap);
-                }
-                // Terminal or never-committed nested gathers have no active
-                // children left for this parent to tear down.
-            }
-            // `gather()` rejects anything other than these three types at
-            // construction (see `modules/asyncio.rs`), and heap entries don't
-            // change type — so keys here are always one of the above.
-            _ => unreachable!("gather pending_children key is not a Coroutine, ExternalFuture, or GatherFuture"),
-        }
+        Some(waiter)
     }
 }

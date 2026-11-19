@@ -6,9 +6,9 @@
 //!
 //! Functions are compiled recursively: when a `PreparedFunctionDef` is encountered,
 //! its body is compiled to bytecode and a `Function` struct is created. All compiled
-//! functions are collected and returned along with the module code.
+//! functions are appended to the session's intern table.
 
-use std::{borrow::Cow, mem};
+use std::borrow::Cow;
 
 use monty_types::{MontyException, StackFrame};
 
@@ -16,25 +16,29 @@ use super::{
     RESERVED_MODULE_DUNDERS,
     builder::{CodeBuilder, JumpLabel, JumpTarget, Offset},
     code::{Code, HandlerKind},
-    op::{FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, Opcode, assert_flags},
+    op::{
+        FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD, IMPORT_STAR_NAMES,
+        NAME_CALLABLE, NAME_GLOBAL_ONLY, Opcode, assert_flags,
+    },
 };
 use crate::{
     args::{ArgExprs, CallArg, CallKwarg, Kwarg},
     builtins::{Builtins, BuiltinsFunctions},
-    exception_private::ExcType,
+    exception_private::{ExcType, ExceptionRaise, RunError, SimpleException},
     expressions::{
         AssignTarget, Callable, CaptureSource, CmpOperator, Comprehension, DictItem, Expr, ExprLoc, Identifier,
-        Literal, NameScope, Node, Operator, PreparedFunctionDef, PreparedNode, SequenceItem, UnpackTarget,
+        ImportName, Literal, NameScope, Node, Operator, PreparedFunctionDef, PreparedNode, SequenceItem, Submodule,
+        UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec},
     function::Function,
-    intern::{Interns, StringId},
-    modules::StandardLib,
+    intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     name_map::NameMap,
     namespace::NamespaceId,
-    parse::{CodeRange, ExceptHandler, Try},
+    parse::{CodeRange, ExceptHandler, Try, syntax_error_in_snippet},
     run::CompileOptions,
     source_map::{SourceMap, StackFrameExt},
+    types::Type,
     value::{EitherStr, Value},
 };
 
@@ -128,13 +132,16 @@ fn check_comp_generators(count: usize, position: CodeRange) -> Result<(), Compil
 
 /// Returns a position that locates `target` in source for error reporting.
 ///
-/// `Name` / `Starred` carry the identifier's position; `Tuple` carries its
-/// own. Used by comp-target unpacking when the per-leaf position isn't
-/// available at the error point.
+/// `Name` carries the identifier's position, `Starred` its inner target's, and
+/// every other form its own. Used by comp-target unpacking when the per-leaf
+/// position isn't available at the error point.
 fn target_position(target: &UnpackTarget) -> CodeRange {
     match target {
-        UnpackTarget::Name(ident) | UnpackTarget::Starred(ident) => ident.position,
-        UnpackTarget::Tuple { position, .. } => *position,
+        UnpackTarget::Name(ident) => ident.position,
+        UnpackTarget::Starred(inner) => target_position(inner),
+        UnpackTarget::Tuple { position, .. }
+        | UnpackTarget::Attr { position, .. }
+        | UnpackTarget::Subscript { position, .. } => *position,
     }
 }
 
@@ -243,23 +250,15 @@ fn too_many_call_args(count: usize, kind: &'static str, position: CodeRange) -> 
 /// `CodeBuilder`. It handles variable scoping, control flow, and expression
 /// evaluation order following Python semantics.
 ///
-/// Functions are compiled recursively and collected in the `functions` vector.
-/// When a `PreparedFunctionDef` is encountered, its body is compiled first,
-/// creating a `Function` struct that is added to the vector. The index of the
-/// function in this vector becomes the operand for MakeFunction/MakeClosure opcodes.
-pub struct Compiler<'a> {
+/// Functions are compiled recursively through [`CompileInterns`].
+/// Each function's body is compiled before registering it, so nested functions
+/// receive lower IDs. Those IDs become MakeFunction/MakeClosure operands.
+pub struct Compiler<'a, 'i> {
     /// Current code being built.
-    code: CodeBuilder,
+    pub(super) code: CodeBuilder,
 
-    /// Reference to interns for string/function lookups.
-    interns: &'a Interns,
-
-    /// Compiled functions, indexed by their position in this vector.
-    ///
-    /// Functions are added in the order they are encountered during compilation.
-    /// Nested functions are compiled before their containing function's code
-    /// finishes, so inner functions have lower indices.
-    functions: Vec<Function>,
+    /// Compilation tables: private overlay for an existing session, direct insertion for a fresh program.
+    pub(super) interns: &'a mut CompileInterns<'i>,
 
     /// Enclosing control blocks whose cleanup is emitted by non-local exits.
     /// This mirrors CPython's compiler `fblockinfo` stack and keeps each
@@ -292,9 +291,29 @@ pub struct Compiler<'a> {
     /// cell-backed, together with its absolute frame-stack offset.
     comp_slots: Vec<Option<CompSlot>>,
 
+    /// Settings for this scope and its nested compilers.
+    flags: ScopeFlags,
+}
+
+/// Compiler settings inherited by nested scopes, with await restrictions reset for functions.
+#[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches copied into nested scopes"
+)]
+struct ScopeFlags {
     /// Whether to compile pytest-style assert failure annotations.
-    /// Propagated to nested function and class-body compilers.
     assert_message_annotations: bool,
+    /// Whether global-scope names compile to the `*Name` opcodes (with
+    /// `NAME_GLOBAL_ONLY`) because the running frame's globals are an explicit
+    /// `exec()` / `eval()` dict.
+    globals_by_name: bool,
+    /// Rejects `await` at snippet top level and in its class bodies.
+    /// Nested function bodies reset this restriction.
+    forbid_await: bool,
+    /// Whether the compile unit runs under `from __future__ import annotations`,
+    /// stamped on every `Code` it produces.
+    future_annotations: bool,
 }
 
 /// Jump targets needed to compile `break` and `continue`.
@@ -501,82 +520,81 @@ enum CompSlot {
     Cell(u16),
 }
 
-/// Result of module compilation: the module code and all compiled functions.
-pub struct CompileResult {
-    /// The compiled module code.
-    pub code: Code,
-    /// All functions compiled during module compilation, indexed by their function ID.
-    pub functions: Vec<Function>,
-}
-
-impl<'a> Compiler<'a> {
+impl<'a, 'i> Compiler<'a, 'i> {
     /// Creates a compiler for a module or function.
     /// `frame_locals` is zero at module scope or the function namespace size;
     /// comprehension slots follow it on the operand stack.
-    fn new(
-        interns: &'a Interns,
-        functions: Vec<Function>,
-        is_module_scope: bool,
-        frame_locals: u16,
-        assert_message_annotations: bool,
-    ) -> Self {
+    fn new(interns: &'a mut CompileInterns<'i>, is_module_scope: bool, frame_locals: u16, flags: ScopeFlags) -> Self {
         let mut code = CodeBuilder::new();
         code.new_code_region(0);
         Self {
             code,
             interns,
-            functions,
             fblocks: Vec::new(),
             finally_copies: 0,
             is_module_scope,
             frame_locals,
             comp_slots: Vec::new(),
-            assert_message_annotations,
+            flags,
         }
     }
 
-    /// Compiles module-level code (a sequence of statements).
-    ///
-    /// Returns the compiled module Code and all compiled Functions, or a compile
-    /// error if limits were exceeded. The module implicitly returns the value
-    /// of the last expression, or None if empty.
+    /// Compiles module-level statements, returning the last expression or None.
+    /// On failure the caller discards the overlay, or the whole interner in direct mode.
     pub fn compile_module(
         nodes: &[PreparedNode],
-        interns: &Interns,
+        interns: &mut CompileInterns<'_>,
         globals: &NameMap,
         options: CompileOptions,
-    ) -> Result<CompileResult, CompileError> {
-        Self::compile_module_with_functions(nodes, interns, globals, Vec::new(), options)
+        future_annotations: bool,
+    ) -> Result<Code, CompileError> {
+        Self::compile_module_inner(nodes, interns, globals, options, None, future_annotations)
     }
 
-    /// Compiles module-level code while preserving an existing function table prefix.
-    ///
-    /// This is used by incremental REPL compilation so previously created
-    /// `FunctionId`s remain stable: new function IDs are allocated after
-    /// `existing_functions.len()`.
-    pub fn compile_module_with_functions(
+    /// Compiles a prepared `eval()` / `exec()` snippet, rejecting top-level await.
+    /// `globals_by_name` selects name lookups for an explicit globals dict.
+    /// The caller must discard the private intern overlay on failure.
+    pub(crate) fn compile_snippet(
         nodes: &[PreparedNode],
-        interns: &Interns,
+        interns: &mut CompileInterns<'_>,
         globals: &NameMap,
-        existing_functions: Vec<Function>,
         options: CompileOptions,
-    ) -> Result<CompileResult, CompileError> {
-        let num_locals = check_namespace_size_u16(globals.len(), "module")?;
+        globals_by_name: bool,
+        future_annotations: bool,
+    ) -> Result<Code, CompileError> {
+        Self::compile_module_inner(
+            nodes,
+            interns,
+            globals,
+            options,
+            Some(globals_by_name),
+            future_annotations,
+        )
+    }
+
+    /// Shared module compiler; `snippet` is `Some(globals_by_name)` for eval/exec.
+    fn compile_module_inner(
+        nodes: &[PreparedNode],
+        interns: &mut CompileInterns<'_>,
+        globals: &NameMap,
+        options: CompileOptions,
+        snippet: Option<bool>,
+        future_annotations: bool,
+    ) -> Result<Code, CompileError> {
+        check_namespace_size_u16(globals.len(), "module")?;
         // Module frames have `locals_count = 0` at runtime (globals live in
         // `self.globals`), so comp-var offsets are emitted as plain operand-
         // stack indices.
-        let mut compiler = Compiler::new(
-            interns,
-            existing_functions,
-            true,
-            0,
-            options.assert_message_annotations.enabled(),
-        );
+        let flags = ScopeFlags {
+            assert_message_annotations: options.assert_message_annotations.enabled(),
+            globals_by_name: snippet.unwrap_or(false),
+            forbid_await: snippet.is_some(),
+            future_annotations,
+        };
+        let mut compiler = Compiler::new(interns, true, 0, flags);
 
         // All globals are "local names" in the module
-        for (slot, name_id) in globals.iter() {
-            compiler.code.register_local_name(slot.as_u16(), name_id);
-        }
+        compiler.code.register_local_names(globals.names());
 
         compiler.compile_block(nodes)?;
 
@@ -584,42 +602,57 @@ impl<'a> Compiler<'a> {
         compiler.code.emit(Opcode::LoadNone)?;
         compiler.code.emit(Opcode::ReturnValue)?;
 
-        Ok(CompileResult {
-            code: compiler.code.build(num_locals),
-            functions: compiler.functions,
-        })
+        Ok(compiler.finish())
     }
 
-    /// Compiles a function body to bytecode, returning the Code and any nested functions.
+    /// Builds the compiled `Code`, stamped with the unit's `__future__` state.
+    fn finish(self) -> Code {
+        self.code.build().with_future_annotations(self.flags.future_annotations)
+    }
+
+    /// Compiles a function body to bytecode, appending any nested functions to `interns`.
     ///
     /// Used internally when compiling function definitions. The function body is
     /// compiled to bytecode with an implicit `return None` at the end if there's
     /// no explicit return statement.
-    ///
-    /// The `functions` parameter receives any previously compiled functions, and
-    /// any nested functions found in the body will be added to it.
     fn compile_function_body(
-        body: &[PreparedNode],
-        interns: &Interns,
-        functions: Vec<Function>,
+        func_def: &PreparedFunctionDef,
+        interns: &mut CompileInterns<'_>,
         num_locals: u16,
-        assert_message_annotations: bool,
-    ) -> Result<(Code, Vec<Function>), CompileError> {
+        flags: ScopeFlags,
+    ) -> Result<Code, CompileError> {
         // Function frames have `locals_count = num_locals` at runtime, so
         // comp-var load/store opcodes use `num_locals + offset` to skip past
         // the locals region into the operand-stack region.
-        let mut compiler = Compiler::new(interns, functions, false, num_locals, assert_message_annotations);
-        compiler.compile_block(body)?;
+        let flags = ScopeFlags {
+            forbid_await: false,
+            ..flags
+        };
+        let mut compiler = Compiler::new(interns, false, num_locals, flags);
+        // Parameters, and the cells captured parameters live in, are named up
+        // front: a body that never mentions one still reports it from `locals()`.
+        let param_names: Vec<StringId> = func_def.signature.param_names().collect();
+        compiler.code.register_local_names(&param_names);
+        for (cell_slot, param_index) in func_def.cell_var_slots.iter().zip(&func_def.cell_param_indices) {
+            if let Some(name) = param_index.and_then(|index| param_names.get(index)) {
+                compiler.code.register_local_name(cell_slot.as_u16(), *name);
+            }
+        }
+        // A captured cell is a local even if this body only passes it to another closure.
+        for (slot, name) in func_def.free_var_slots.iter().zip(&func_def.free_var_names) {
+            compiler.code.register_local_name(slot.as_u16(), *name);
+        }
+        compiler.compile_block(&func_def.body)?;
 
         // Implicit return None if no explicit return
         compiler.code.emit(Opcode::LoadNone)?;
         compiler.code.emit(Opcode::ReturnValue)?;
 
-        Ok((compiler.code.build(num_locals), compiler.functions))
+        Ok(compiler.finish())
     }
 
     /// Compiles statements, retaining `finally` bodies for inline cleanup.
-    fn compile_block(&mut self, nodes: &'a [PreparedNode]) -> Result<(), CompileError> {
+    pub(super) fn compile_block(&mut self, nodes: &'a [PreparedNode]) -> Result<(), CompileError> {
         for node in nodes {
             if self.code.is_dead() {
                 // Don't bother compiling dead code
@@ -743,23 +776,13 @@ impl<'a> Compiler<'a> {
                 // and, for every target except the last, emit `Dup` to keep a copy
                 // underneath the target-specific store logic. The final target
                 // consumes the remaining copy, leaving the stack balanced.
-                //
-                // The parser only produces `ChainAssign` with `targets.len() >= 2`,
-                // but because `Node` derives `Deserialize`, untrusted snapshot input
-                // could otherwise reach here with 0 or 1 targets. `split_last()`
-                // handles both cases safely without an unsigned underflow, and the
-                // `is_empty` branch pops the leftover RHS value so the operand stack
-                // stays balanced.
                 self.compile_expr(object)?;
-                if let Some((last, rest)) = targets.split_last() {
-                    for target in rest {
-                        self.code.emit(Opcode::Dup)?;
-                        self.compile_assign_target(target)?;
-                    }
-                    self.compile_assign_target(last)?;
-                } else {
-                    self.code.emit(Opcode::Pop)?;
+                let (last, rest) = targets.split_last().expect("chained assignment has targets");
+                for target in rest {
+                    self.code.emit(Opcode::Dup)?;
+                    self.compile_assign_target(target)?;
                 }
+                self.compile_assign_target(last)?;
             }
             Node::If { test, body, or_else } => self.compile_if(test, body, or_else)?,
             Node::For {
@@ -770,36 +793,55 @@ impl<'a> Compiler<'a> {
             } => self.compile_for(target, iter, body, or_else)?,
             Node::While { test, body, or_else } => self.compile_while(test, body, or_else)?,
             Node::Assert { test, msg } => self.compile_assert(test, msg.as_ref())?,
-            Node::Raise(expr) => {
-                if let Some(exc) = expr {
+            Node::Raise { exc, cause } => match (exc, cause) {
+                (Some(exc), Some(cause)) => {
+                    self.compile_expr(exc)?;
+                    self.compile_expr(cause)?;
+                    self.code.emit(Opcode::RaiseFrom)?;
+                }
+                (Some(exc), None) => {
                     self.compile_expr(exc)?;
                     self.code.emit(Opcode::Raise)?;
-                } else {
-                    self.code.emit(Opcode::Reraise)?;
                 }
-            }
+                // The parser rejects `raise from cause` without an exception.
+                (None, _) => self.code.emit(Opcode::Reraise)?,
+            },
             Node::FunctionDef { def, decorators } => self.compile_function_def(def, decorators)?,
             Node::ClassDef {
                 name,
+                bases,
+                keywords,
                 body,
                 members,
                 decorators,
                 position,
-            } => self.compile_class_def(name, body, members, decorators, *position)?,
+            } => self.compile_class_def(name, bases, keywords, body, members, decorators, *position)?,
             Node::Try(try_block) => self.compile_try(try_block)?,
+            Node::Match {
+                subject,
+                cases,
+                position,
+            } => self.compile_match(subject, cases, *position)?,
             Node::With {
                 context, target, body, ..
             } => self.compile_with(context, target.as_ref(), body)?,
             Node::Import { names } => {
                 for import_name in names {
-                    self.compile_import(import_name.module_name, &import_name.binding)?;
+                    self.compile_import(import_name)?;
                 }
             }
             Node::ImportFrom {
                 module_name,
+                submodules,
                 names,
                 position,
-            } => self.compile_import_from(*module_name, names, *position)?,
+            } => self.compile_import_from(*module_name, submodules, names, *position)?,
+            Node::ImportStar {
+                module_name,
+                submodules,
+                position,
+                ..
+            } => self.compile_import_star(*module_name, submodules, *position)?,
             Node::Break { position } => self.compile_break(*position)?,
             Node::Continue { position } => self.compile_continue(*position)?,
             // These are handled during the prepare phase and produce no bytecode
@@ -813,7 +855,7 @@ impl<'a> Compiler<'a> {
     /// This involves:
     /// 1. Recursively compiling the function body to bytecode
     /// 2. Creating a Function struct with the compiled Code
-    /// 3. Adding the Function to the compiler's functions vector
+    /// 3. Adding the Function to the session's intern table
     /// 4. Emitting bytecode to evaluate defaults and create the function at runtime
     fn compile_function_def(
         &mut self,
@@ -861,15 +903,9 @@ impl<'a> Compiler<'a> {
     /// namespace-size error message. Net stack effect is `+1`: even when free
     /// variables are captured, the pushed cells are consumed by `MakeClosure`.
     fn emit_make_function(&mut self, func_def: &PreparedFunctionDef, what: &'static str) -> Result<(), CompileError> {
-        let assert_message_annotations = self.assert_message_annotations;
-        self.emit_make_callable(func_def, what, |interns, functions, namespace_size| {
-            Self::compile_function_body(
-                &func_def.body,
-                interns,
-                functions,
-                namespace_size,
-                assert_message_annotations,
-            )
+        let flags = self.flags;
+        self.emit_make_callable(func_def, what, |interns, namespace_size| {
+            Self::compile_function_body(func_def, interns, namespace_size, flags)
         })
     }
 
@@ -883,14 +919,14 @@ impl<'a> Compiler<'a> {
     /// use [`compile_function_body`](Self::compile_function_body) (implicit
     /// `return None` tail), while a class body uses
     /// [`compile_class_body`](Self::compile_class_body) (assemble-namespace +
-    /// return-class tail). It receives the interner, the moved-out `functions`
-    /// vector, and this body's namespace size; it returns the compiled body code
-    /// and the (possibly extended) `functions` vector.
+    /// return-class tail). It receives the intern tables (nested functions are
+    /// appended to them first, so they get lower ids) and this body's namespace
+    /// size; it returns the compiled body code.
     fn emit_make_callable(
         &mut self,
         func_def: &PreparedFunctionDef,
         what: &'static str,
-        compile_body: impl FnOnce(&Interns, Vec<Function>, u16) -> Result<(Code, Vec<Function>), CompileError>,
+        compile_body: impl FnOnce(&mut CompileInterns<'_>, u16) -> Result<Code, CompileError>,
     ) -> Result<(), CompileError> {
         let func_pos = func_def.name.position;
 
@@ -899,14 +935,17 @@ impl<'a> Compiler<'a> {
         let defaults_count = check_call_args_u8(func_def.default_exprs.len(), "default parameter values", func_pos)?;
         let cell_count = check_call_args_u8(func_def.free_var_enclosing_slots.len(), "closure variables", func_pos)?;
 
-        // 1. Compile the body recursively.
-        // Take ownership of functions for the recursive compile, then restore.
-        let functions = mem::take(&mut self.functions);
+        // 1. Compile the `__annotate__` function (PEP 649) and the body
+        //    recursively; nested functions are pushed first, so they get lower ids.
+        let annotate = func_def
+            .annotate
+            .as_deref()
+            .map(|annotate| self.compile_annotate(annotate))
+            .transpose()?;
         let namespace_size = check_namespace_size_u16(func_def.namespace_size, what)?;
-        let (body_code, mut functions) = compile_body(self.interns, functions, namespace_size)?;
+        let body_code = compile_body(self.interns, namespace_size)?;
 
-        // 2. Create the compiled Function and add to the vector
-        let func_id = functions.len();
+        // 2. Create the compiled Function and add it to the table
         // `Function` retains the legacy numeric source metadata for serialized-code
         // compatibility, although closure construction is fully emitted here.
         let enclosing_slot_metadata = func_def
@@ -920,7 +959,7 @@ impl<'a> Compiler<'a> {
             })
             .collect();
         let function = Function::new(
-            func_def.name,
+            self.function_name(func_def),
             func_def.signature.clone(),
             func_def.namespace_size,
             enclosing_slot_metadata,
@@ -930,11 +969,9 @@ impl<'a> Compiler<'a> {
             func_def.default_exprs.len(),
             func_def.is_async,
             body_code,
-        );
-        functions.push(function);
-
-        // Restore functions to self
-        self.functions = functions;
+        )
+        .with_annotate(annotate);
+        let func_id = self.interns.push_function(function);
 
         // 3. Compile and push default values (evaluated at definition time)
         for default_expr in &func_def.default_exprs {
@@ -969,17 +1006,61 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    /// Compiles a `def`'s `__annotate__(format)` body and interns it, returning
+    /// its id for the owning [`Function`]. No `MakeFunction` is emitted: the
+    /// function value is built on `f.__annotate__` access from the owner's
+    /// globals, since it has no defaults or captured cells of its own.
+    fn compile_annotate(&mut self, annotate: &PreparedFunctionDef) -> Result<FunctionId, CompileError> {
+        debug_assert!(
+            annotate.free_var_enclosing_slots.is_empty() && annotate.default_exprs.is_empty(),
+            "an annotate function captures nothing and has no defaults"
+        );
+        let namespace_size = check_namespace_size_u16(annotate.namespace_size, "annotate function")?;
+        let code = Self::compile_function_body(annotate, self.interns, namespace_size, self.flags)?;
+        let function = Function::new(
+            self.function_name(annotate),
+            annotate.signature.clone(),
+            annotate.namespace_size,
+            Vec::new(),
+            annotate.free_var_slots.clone(),
+            annotate.cell_var_slots.clone(),
+            annotate.cell_param_indices.clone(),
+            0,
+            false,
+            code,
+        );
+        let func_id = self.interns.push_function(function);
+        Ok(FunctionId::from_index(check_function_count_u16(
+            func_id,
+            annotate.name.position,
+        )?))
+    }
+
+    /// The name a function reports in tracebacks: a synthesized `__annotate__` is
+    /// called that, as in CPython, whatever a class body binds it as.
+    fn function_name(&mut self, func_def: &PreparedFunctionDef) -> Identifier {
+        let mut name = func_def.name;
+        if func_def.is_annotate {
+            name.name_id = self.interns.intern_static(StaticStrings::DunderAnnotate);
+        }
+        name
+    }
+
     /// Compiles a `class Foo: ...` definition.
     ///
     /// Modelled on CPython's class-body code object: the class body is compiled
     /// to a synthetic zero-arg function (via
     /// [`emit_make_class_body`](Self::emit_make_class_body)) that runs the class
-    /// statements in its own scope and returns the assembled `Class`. We emit
-    /// that function value, call it with zero args, and bind the result to the
-    /// class name.
+    /// statements in its own scope and returns the namespace `Dict`. We evaluate
+    /// decorator expressions, evaluate kwargs and bases, call the class body
+    /// function, build the `Class` object, invoke `__init_subclass__`, apply
+    /// decorators, and bind the result to the class name.
+    #[expect(clippy::too_many_arguments)]
     fn compile_class_def(
         &mut self,
         name: &Identifier,
+        bases: &[SequenceItem],
+        keywords: &[Kwarg],
         body: &PreparedFunctionDef,
         members: &[Identifier],
         decorators: &[ExprLoc],
@@ -990,14 +1071,57 @@ impl<'a> Compiler<'a> {
         for decorator in decorators {
             self.compile_expr(decorator)?;
         }
-        // Build the class-body function/closure value on the stack...
-        self.emit_make_class_body(body, members, name, position)?;
-        // ...call it with zero args — it runs the body and returns the `Class`.
-        // Record the class statement as the call site so a traceback from inside
-        // the class body attributes this frame to the `class` statement (like
-        // CPython) rather than falling back to `CodeRange::default()`.
-        self.code.set_location(position, None);
-        self.code.emit_u8(Opcode::CallFunction, 0)?;
+
+        if keywords.is_empty() {
+            // Fast path: Arguments for type(name, bases, dict):
+            let class_name_const = self.code.add_const(Value::InternString(name.name_id))?;
+            self.code.emit_u16(Opcode::LoadConst, class_name_const)?;
+
+            // Evaluate bases in the enclosing scope in source order
+            self.compile_tuple_sequence(bases, position)?;
+
+            // Build the class-body function/closure value on the stack...
+            self.emit_make_class_body(body, members, position)?;
+            // ...call it with zero args — it runs the body and returns the namespace Dict.
+            // Record the class statement as the call site so a traceback from inside
+            // the class body attributes this frame to the `class` statement (like
+            // CPython) rather than falling back to `CodeRange::default()`.
+            self.code.set_location(position, None);
+            self.code.emit_u8(Opcode::CallFunction, 0)?;
+
+            // Call the 3-arg type() builtin, which constructs the Class object.
+            self.code.set_location(position, None);
+            self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
+        } else {
+            // Stack layout for CallFunctionKw: [callable, pos_0, pos_1, pos_2, kw_val_0, kw_val_1, ...]
+            let type_const = self.code.add_const(Value::Builtin(Builtins::Type(Type::Type)))?;
+            self.code.emit_u16(Opcode::LoadConst, type_const)?;
+
+            let class_name_const = self.code.add_const(Value::InternString(name.name_id))?;
+            self.code.emit_u16(Opcode::LoadConst, class_name_const)?;
+
+            self.compile_tuple_sequence(bases, position)?;
+
+            // Evaluate keyword arguments in the enclosing scope in source order before class body
+            let mut kwname_ids = Vec::with_capacity(keywords.len());
+            for kw in keywords {
+                self.compile_expr(&kw.value)?;
+                kwname_ids.push(check_name_index_u16(kw.key.name_id, position)?);
+            }
+
+            self.emit_make_class_body(body, members, position)?;
+            self.code.set_location(position, None);
+            self.code.emit_u8(Opcode::CallFunction, 0)?;
+
+            // Move the class namespace dict beneath the keyword arguments on the stack
+            let kw_count = u8::try_from(keywords.len())
+                .map_err(|_| CompileError::new("too many keyword arguments in class definition", position))?;
+            self.code.emit_u8(Opcode::SinkTop, kw_count)?;
+
+            self.code.set_location(position, None);
+            self.code.emit_call_function_kw(3, &kwname_ids)?;
+        }
+
         // Each call consumes the callable below the current value: `deco(value)`.
         // Reversed so the bottom-most (last pushed) applies first, and located at
         // its own decorator so a traceback pins the one that raised, like CPython.
@@ -1016,145 +1140,197 @@ impl<'a> Compiler<'a> {
     /// Sibling of [`emit_make_function`](Self::emit_make_function): identical
     /// closure/cell handling, but compiles the body with
     /// [`compile_class_body`](Self::compile_class_body) so the emitted code ends
-    /// by assembling the namespace and returning the `Class`.
+    /// by assembling and returning the namespace `Dict`.
     fn emit_make_class_body(
         &mut self,
         body: &PreparedFunctionDef,
         members: &[Identifier],
-        class_name: &Identifier,
         position: CodeRange,
     ) -> Result<(), CompileError> {
-        let assert_message_annotations = self.assert_message_annotations;
-        self.emit_make_callable(body, "class body", |interns, functions, namespace_size| {
+        let flags = self.flags;
+        debug_assert!(
+            body.cell_var_slots.len() <= 1,
+            "class body owns at most the implicit __class__ cell"
+        );
+        let class_cell_slot = body.cell_var_slots.first().copied();
+        self.emit_make_callable(body, "class body", |interns, namespace_size| {
             Self::compile_class_body(
                 &body.body,
                 members,
-                class_name,
+                class_cell_slot,
                 position,
                 interns,
-                functions,
                 namespace_size,
-                assert_message_annotations,
+                flags,
             )
         })
     }
 
+    /// Compiles a sequence of elements into a tuple on top of the stack,
+    /// supporting `*unpack` elements via PEP 448 list conversion.
+    fn compile_tuple_sequence(&mut self, elements: &[SequenceItem], position: CodeRange) -> Result<(), CompileError> {
+        if has_unpack_seq(elements) {
+            // Generalized path: build via list then convert for PEP 448 *unpacks
+            self.code.emit_u16(Opcode::BuildList, 0)?;
+            for item in elements {
+                match item {
+                    SequenceItem::Value(e) => {
+                        self.compile_expr(e)?;
+                        self.code.emit_u8(Opcode::ListAppend, 0)?;
+                    }
+                    SequenceItem::Unpack(e) => {
+                        self.compile_expr(e)?;
+                        self.code.emit(Opcode::ListExtend)?;
+                    }
+                }
+            }
+            self.code.emit(Opcode::ListToTuple)?;
+        } else {
+            // Fast path: all values, single BuildTuple.
+            for item in elements {
+                if let SequenceItem::Value(e) = item {
+                    self.compile_expr(e)?;
+                }
+            }
+            let count = check_collection_size_u16(elements.len(), position)?;
+            self.code.emit_u16(Opcode::BuildTuple, count)?;
+        }
+        Ok(())
+    }
+
     /// Compiles a class body, mirroring
     /// [`compile_function_body`](Self::compile_function_body) but replacing the
-    /// implicit `LoadNone; ReturnValue` tail with a `type(name, (), {...})`
-    /// call: push the class name and an empty bases tuple, then for each
-    /// member (in source order) push `LoadConst <name>` and the member's value
-    /// from its class-body slot, build the namespace dict, and call the 3-arg
-    /// `type()` builtin (which builds the `Class`), then `ReturnValue`.
+    /// implicit `LoadNone; ReturnValue` tail with code that builds the namespace
+    /// `Dict` and returns it: for each member (in source order) push
+    /// `LoadConst <name>` and the member's value from its class-body slot, build
+    /// the namespace dict, then `ReturnValue`.
     ///
     /// Members are plain locals (the prepare phase forces class-body locals to
     /// never be cells — see `prepare_class_def`), so [`compile_name`](Self::compile_name)
     /// emits `LoadLocal`; it would transparently emit `LoadCell` if that ever
     /// changed, so no assumption is hard-coded here.
-    #[expect(clippy::too_many_arguments)]
     fn compile_class_body(
         body: &[PreparedNode],
         members: &[Identifier],
-        class_name: &Identifier,
+        class_cell_slot: Option<NamespaceId>,
         position: CodeRange,
-        interns: &Interns,
-        functions: Vec<Function>,
+        interns: &mut CompileInterns<'_>,
         num_locals: u16,
-        assert_message_annotations: bool,
-    ) -> Result<(Code, Vec<Function>), CompileError> {
-        let mut compiler = Compiler::new(interns, functions, false, num_locals, assert_message_annotations);
+        flags: ScopeFlags,
+    ) -> Result<Code, CompileError> {
+        let mut compiler = Compiler::new(interns, false, num_locals, flags);
         compiler.compile_block(body)?;
 
         // Assembly errors (e.g. resource limits while building the dict)
         // should point at the class statement, not the last member's line.
         compiler.code.set_location(position, None);
 
-        // type(name, (), {members...}): push the name and empty bases tuple...
-        let class_name_const = compiler.code.add_const(Value::InternString(class_name.name_id))?;
-        compiler.code.emit_u16(Opcode::LoadConst, class_name_const)?;
-        compiler.code.emit_u16(Opcode::BuildTuple, 0)?;
-
-        // ...then the namespace dict: (name, value) for each member in order.
+        // Build the namespace dict: (name, value) for each member in order.
         for member in members {
             let name_const = compiler.code.add_const(Value::InternString(member.name_id))?;
             compiler.code.emit_u16(Opcode::LoadConst, name_const)?;
             compiler.compile_name(member)?;
         }
-        let member_count = check_collection_size_u16(members.len(), position)?;
+        if let Some(cell_slot) = class_cell_slot {
+            let classcell_id = compiler.interns.intern_static(StaticStrings::DunderClasscell);
+            let name_const = compiler.code.add_const(Value::InternString(classcell_id))?;
+            compiler.code.emit_u16(Opcode::LoadConst, name_const)?;
+            compiler.code.emit_load_local(cell_slot.as_u16())?;
+        }
+        let dict_len = members.len() + usize::from(class_cell_slot.is_some());
+        let member_count = check_collection_size_u16(dict_len, position)?;
         compiler.code.emit_u16(Opcode::BuildDict, member_count)?;
-
-        // ...and call the 3-arg type() builtin, which builds the class object.
-        compiler
-            .code
-            .emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
         compiler.code.emit(Opcode::ReturnValue)?;
 
-        Ok((compiler.code.build(num_locals), compiler.functions))
+        Ok(compiler.finish())
     }
 
-    /// Compiles an import statement.
-    ///
-    /// Emits `LoadModule` to create the module, then stores it to the binding name.
-    /// If the module is unknown, emits `RaiseImportError` to defer the error to runtime.
-    /// This allows imports inside `if TYPE_CHECKING:` blocks to compile successfully.
-    fn compile_import(&mut self, module_name: StringId, binding: &Identifier) -> Result<(), CompileError> {
-        let position = binding.position;
+    /// Compiles an import, resolving the module only when execution reaches it.
+    /// Resolves every dotted component; binds the last if aliased, otherwise the top-level module.
+    fn compile_import(&mut self, import: &ImportName) -> Result<(), CompileError> {
+        let position = import.binding.position;
         self.code.set_location(position, None);
+        self.code
+            .emit_u16(Opcode::LoadModule, check_name_index_u16(import.module_name, position)?)?;
+        if import.binds_top_level {
+            self.code.emit(Opcode::Dup)?;
+        }
+        self.compile_submodules(&import.submodules, position)?;
+        if import.binds_top_level {
+            self.code.emit(Opcode::Pop)?;
+        }
+        self.compile_store(&import.binding)
+    }
 
-        // Look up the module by name
-        if let Some(builtin_module) = StandardLib::from_string_id(module_name) {
-            // Known module - emit LoadModule
-            self.code.emit_u8(Opcode::LoadModule, builtin_module as u8)?;
-            // Store to the binding (respects Local/Global/Cell scope)
-            self.compile_store(binding)?;
-        } else {
-            // Unknown module - defer error to runtime with RaiseImportError
-            // This allows TYPE_CHECKING imports to compile without error
-            let name_const = self.code.add_const(Value::InternString(module_name))?;
-            self.code.emit_u16(Opcode::RaiseImportError, name_const)?;
+    /// Replaces the stack top with each successive submodule of a dotted import.
+    fn compile_submodules(&mut self, submodules: &[Submodule], position: CodeRange) -> Result<(), CompileError> {
+        for submodule in submodules {
+            let name_idx = check_name_index_u16(submodule.name, position)?;
+            let path_idx = check_name_index_u16(submodule.path, position)?;
+            self.code.emit_u16_u16(Opcode::LoadSubmodule, name_idx, path_idx)?;
         }
         Ok(())
     }
 
-    /// Compiles a `from module import name, ...` statement.
-    ///
-    /// Creates the module once, then loads each attribute and stores to the binding.
-    /// Invalid attribute names will raise `AttributeError` at runtime.
-    /// If the module is unknown, emits `RaiseImportError` to defer the error to runtime.
-    /// This allows imports inside `if TYPE_CHECKING:` blocks to compile successfully.
+    /// Creates the module once, then loads and binds each imported attribute.
+    /// Missing modules and attributes raise only when execution reaches the import.
     fn compile_import_from(
         &mut self,
         module_name: StringId,
+        submodules: &[Submodule],
         names: &[(StringId, Identifier)],
         position: CodeRange,
     ) -> Result<(), CompileError> {
         self.code.set_location(position, None);
-
-        // Look up the module
-        if let Some(builtin_module) = StandardLib::from_string_id(module_name) {
-            // Known module - emit LoadModule
-            self.code.emit_u8(Opcode::LoadModule, builtin_module as u8)?;
-
-            // For each name to import
-            for (i, (import_name, binding)) in names.iter().enumerate() {
-                // Dup the module if this isn't the last import (last one consumes the module)
-                if i < names.len() - 1 {
-                    self.code.emit(Opcode::Dup)?;
-                }
-
-                // Load the attribute from the module (raises ImportError if not found)
-                let name_idx = check_name_index_u16(*import_name, position)?;
-                self.code.emit_u16(Opcode::LoadAttrImport, name_idx)?;
-
-                // Store to the binding
-                self.compile_store(binding)?;
+        let module_idx = check_name_index_u16(module_name, position)?;
+        self.code.emit_u16(Opcode::LoadModule, module_idx)?;
+        self.compile_submodules(submodules, position)?;
+        for (i, (import_name, binding)) in names.iter().enumerate() {
+            // Preserve the module for subsequent attributes; the last load consumes it.
+            if i < names.len() - 1 {
+                self.code.emit(Opcode::Dup)?;
             }
-        } else {
-            // Unknown module - defer error to runtime with RaiseImportError
-            // This allows TYPE_CHECKING imports to compile without error
-            let name_const = self.code.add_const(Value::InternString(module_name))?;
-            self.code.emit_u16(Opcode::RaiseImportError, name_const)?;
+            let name_idx = check_name_index_u16(*import_name, position)?;
+            // LoadModule or the last LoadSubmodule saved the error's module name on the frame.
+            self.code.emit_u16(Opcode::LoadAttrImport, name_idx)?;
+            self.compile_store(binding)?;
         }
+        Ok(())
+    }
+
+    /// Compiles `from m import *` as a loop over the names the module exports,
+    /// binding each by name since none is known at compile time:
+    ///
+    /// ```text
+    /// LoadModule m (+ LoadSubmodule ...)   [m]
+    /// ImportStar NAMES; GetIter            [m, iter]
+    /// loop: ForIter end                    [m, iter, name]
+    /// ImportStar LOAD                      [m, iter, name, value]  (may suspend)
+    /// ImportStar BIND; Jump loop           [m, iter]
+    /// end: Pop                             []
+    /// ```
+    ///
+    /// `LOAD` is separate from `BIND` so a property such as `os.environ` can
+    /// suspend for the host and resume with its value on the stack.
+    fn compile_import_star(
+        &mut self,
+        module_name: StringId,
+        submodules: &[Submodule],
+        position: CodeRange,
+    ) -> Result<(), CompileError> {
+        self.code.set_location(position, None);
+        let module_idx = check_name_index_u16(module_name, position)?;
+        self.code.emit_u16(Opcode::LoadModule, module_idx)?;
+        self.compile_submodules(submodules, position)?;
+        self.code.emit_u8(Opcode::ImportStar, IMPORT_STAR_NAMES)?;
+        self.code.emit(Opcode::GetIter)?;
+        let loop_start = self.code.current_jump_target();
+        let end_jump = self.code.emit_jump(Opcode::ForIter)?;
+        self.code.emit_u8(Opcode::ImportStar, IMPORT_STAR_LOAD)?;
+        self.code.emit_u8(Opcode::ImportStar, IMPORT_STAR_BIND)?;
+        self.code.emit_jump_to(Opcode::Jump, loop_start)?;
+        self.code.patch_jump(end_jump)?;
+        self.code.emit(Opcode::Pop)?;
         Ok(())
     }
 
@@ -1163,7 +1339,7 @@ impl<'a> Compiler<'a> {
     // ========================================================================
 
     /// Compiles an expression, leaving its value on the stack.
-    fn compile_expr(&mut self, expr_loc: &ExprLoc) -> Result<(), CompileError> {
+    pub(super) fn compile_expr(&mut self, expr_loc: &ExprLoc) -> Result<(), CompileError> {
         // Set source location for traceback info
         self.code.set_location(expr_loc.position, None);
 
@@ -1252,34 +1428,7 @@ impl<'a> Compiler<'a> {
             }
 
             Expr::Tuple(elements) => {
-                if has_unpack_seq(elements) {
-                    // Generalized path: build via list then convert for PEP 448 *unpacks
-                    self.code.emit_u16(Opcode::BuildList, 0)?;
-                    for item in elements {
-                        match item {
-                            SequenceItem::Value(e) => {
-                                self.compile_expr(e)?;
-                                self.code.emit_u8(Opcode::ListAppend, 0)?;
-                            }
-                            SequenceItem::Unpack(e) => {
-                                self.compile_expr(e)?;
-                                self.code.emit(Opcode::ListExtend)?;
-                            }
-                        }
-                    }
-                    self.code.emit(Opcode::ListToTuple)?;
-                } else {
-                    // Fast path: all values, single BuildTuple.
-                    // SAFETY: has_unpack_seq(elements) is false, so every item is Value.
-                    for item in elements {
-                        let SequenceItem::Value(e) = item else {
-                            unreachable!("tuple fast path: only Value items")
-                        };
-                        self.compile_expr(e)?;
-                    }
-                    let count = check_collection_size_u16(elements.len(), expr_loc.position)?;
-                    self.code.emit_u16(Opcode::BuildTuple, count)?;
-                }
+                self.compile_tuple_sequence(elements, expr_loc.position)?;
             }
 
             Expr::Dict(dict_items) => {
@@ -1428,6 +1577,9 @@ impl<'a> Compiler<'a> {
             }
 
             Expr::Await(value) => {
+                if self.flags.forbid_await {
+                    return Err(CompileError::new("'await' outside function", expr_loc.position));
+                }
                 // Await expressions: compile the inner expression, then emit Await
                 // Await handles ExternalFuture, Coroutine, and GatherFuture
                 self.compile_expr(value)?;
@@ -1473,26 +1625,40 @@ impl<'a> Compiler<'a> {
     // ========================================================================
 
     /// Compiles a literal value.
+    ///
+    /// This is where parse-time literals cross into runtime `Value`s: a few
+    /// have a dedicated opcode, a complex literal is built by a constructor
+    /// call, and everything else is loaded from the constant pool.
     fn compile_literal(&mut self, literal: &Literal) -> Result<(), CompileError> {
-        match literal {
-            Literal::None => self.code.emit(Opcode::LoadNone),
-            Literal::Bool(true) => self.code.emit(Opcode::LoadTrue),
-            Literal::Bool(false) => self.code.emit(Opcode::LoadFalse),
-            Literal::Int(n) => {
-                // Use LoadSmallInt for values that fit in i8
-                if let Ok(small) = i8::try_from(*n) {
-                    self.code.emit_i8(Opcode::LoadSmallInt, small)
-                } else {
-                    let idx = self.code.add_const(Value::from(*literal))?;
-                    self.code.emit_u16(Opcode::LoadConst, idx)
+        let value = match literal {
+            Literal::None => return self.code.emit(Opcode::LoadNone),
+            Literal::Bool(true) => return self.code.emit(Opcode::LoadTrue),
+            Literal::Bool(false) => return self.code.emit(Opcode::LoadFalse),
+            Literal::Int(n) if let Ok(small) = i8::try_from(*n) => {
+                return self.code.emit_i8(Opcode::LoadSmallInt, small);
+            }
+            // `Xj` is `complex(0.0, X)`: a complex value lives on the heap, so it
+            // is built by a constructor call rather than loaded from the pool.
+            Literal::Complex(imag) => {
+                for part in [0.0, *imag] {
+                    let idx = self.code.add_const(Value::Float(part))?;
+                    self.code.emit_u16(Opcode::LoadConst, idx)?;
                 }
+                let type_id = Type::Complex
+                    .callable_to_u8()
+                    .expect("complex is a callable builtin type");
+                return self.code.emit_call_builtin_type(type_id, 2);
             }
-            // For Float, Str, Bytes, Ellipsis - use LoadConst with Value::from
-            _ => {
-                let idx = self.code.add_const(Value::from(*literal))?;
-                self.code.emit_u16(Opcode::LoadConst, idx)
-            }
-        }
+            Literal::Ellipsis => Value::Ellipsis,
+            Literal::Int(n) => Value::Int(*n),
+            Literal::Float(v) => Value::Float(*v),
+            Literal::Str(string_id) => Value::InternString(*string_id),
+            Literal::Bytes(bytes_id) => Value::InternBytes(*bytes_id),
+            Literal::LongInt(long_int_id) => Value::InternLongInt(*long_int_id),
+            Literal::Marker(marker) => Value::Marker(*marker),
+        };
+        let idx = self.code.add_const(value)?;
+        self.code.emit_u16(Opcode::LoadConst, idx)
     }
 
     // ========================================================================
@@ -1515,12 +1681,20 @@ impl<'a> Compiler<'a> {
                     self.code.emit_load_local(slot)
                 }
             }
+            NameScope::Global if self.flags.globals_by_name => {
+                self.code
+                    .emit_name_op(Opcode::LoadName, slot, ident.name_id, NAME_GLOBAL_ONLY)
+            }
             NameScope::Global => {
                 // Global name - only a "local" name at module scope
                 if self.is_module_scope {
                     self.code.register_local_name(slot, ident.name_id);
                 }
                 self.code.emit_u16(Opcode::LoadGlobal, slot)
+            }
+            NameScope::Name => {
+                self.code.register_local_name(slot, ident.name_id);
+                self.code.emit_name_op(Opcode::LoadName, slot, ident.name_id, 0)
             }
             NameScope::Cell => {
                 // Register the name for NameError messages (unbound free variable)
@@ -1546,7 +1720,17 @@ impl<'a> Compiler<'a> {
     /// For `Local` and `Cell` scopes, delegates to `compile_name` since those can't
     /// be external functions (they're always defined locally or captured).
     fn compile_name_callable(&mut self, ident: &Identifier) -> Result<(), CompileError> {
+        let slot = ident.namespace_id().as_u16();
         match ident.scope {
+            NameScope::Global if self.flags.globals_by_name => {
+                self.code
+                    .emit_name_op(Opcode::LoadName, slot, ident.name_id, NAME_CALLABLE | NAME_GLOBAL_ONLY)
+            }
+            NameScope::Name => {
+                self.code.register_local_name(slot, ident.name_id);
+                self.code
+                    .emit_name_op(Opcode::LoadName, slot, ident.name_id, NAME_CALLABLE)
+            }
             NameScope::Global => {
                 // Global scope - name_id is encoded in the operand because global slot
                 // indices are in a different namespace from local slots, so looking up
@@ -1563,7 +1747,7 @@ impl<'a> Compiler<'a> {
     ///
     /// At module level, `Local` scope emits `StoreGlobal`
     /// because module-level locals live in the globals array.
-    fn compile_store(&mut self, target: &Identifier) -> Result<(), CompileError> {
+    pub(super) fn compile_store(&mut self, target: &Identifier) -> Result<(), CompileError> {
         let slot = target.namespace_id().as_u16();
         match target.scope {
             NameScope::Local => {
@@ -1580,10 +1764,23 @@ impl<'a> Compiler<'a> {
                 }
             }
             NameScope::Global => {
-                self.check_reserved_dunder_store(target)?;
-                self.code.emit_u16(Opcode::StoreGlobal, slot)
+                if self.flags.globals_by_name {
+                    self.code
+                        .emit_name_op(Opcode::StoreName, slot, target.name_id, NAME_GLOBAL_ONLY)
+                } else {
+                    self.check_reserved_dunder_store(target)?;
+                    self.code.emit_u16(Opcode::StoreGlobal, slot)
+                }
+            }
+            // A snippet namespace is a real dict, so it may bind any name,
+            // reserved module dunders included.
+            NameScope::Name => {
+                self.code.register_local_name(slot, target.name_id);
+                self.code.emit_name_op(Opcode::StoreName, slot, target.name_id, 0)
             }
             NameScope::Cell => {
+                // Named so `locals()` reports a cell the body only ever assigns.
+                self.code.register_local_name(slot, target.name_id);
                 // Emit local slot index — the VM reads the cell HeapId from the stack
                 self.code.emit_u16(Opcode::StoreCell, slot)
             }
@@ -1605,8 +1802,8 @@ impl<'a> Compiler<'a> {
     /// Monty exposes [`RESERVED_MODULE_DUNDERS`] with fixed values for CPython
     /// compatibility but, unlike CPython, has no module namespace to write into,
     /// so rebinding one is unsupported and surfaces as `NotImplementedError`.
-    /// Only callers that bind the global namespace (module-`Local` and `Global`
-    /// scopes) invoke this — function locals sharing these names are fine.
+    /// Only stores to slot-backed module globals invoke this; explicit globals
+    /// dicts and function locals may bind these names.
     fn check_reserved_dunder_store(&self, target: &Identifier) -> Result<(), CompileError> {
         let name = self.interns.get_str(target.name_id);
         if RESERVED_MODULE_DUNDERS.contains(&name) {
@@ -2266,11 +2463,7 @@ impl<'a> Compiler<'a> {
                 let name: &'static str = function.into();
                 self.interns.get_string_id_by_name(name)?
             }
-            Builtins::ExcType(exc_type) => self.interns.get_string_id_by_name(&exc_type.to_string())?,
-            Builtins::Type(type_) => {
-                let name = type_.builtin_name()?;
-                self.interns.get_string_id_by_name(name)?
-            }
+            Builtins::Type(type_) => self.interns.get_string_id_by_name(type_.builtin_name()?)?,
         };
 
         u16::try_from(name_id.index()).ok()
@@ -3218,8 +3411,20 @@ impl<'a> Compiler<'a> {
         };
 
         match target {
-            UnpackTarget::Name(ident) | UnpackTarget::Starred(ident) => {
+            UnpackTarget::Name(ident) => {
                 sim.push(SimItem::Leaf(ident.namespace_id().as_u16()));
+            }
+            UnpackTarget::Starred(inner) => {
+                sim.push(SimItem::Pending(inner));
+                self.process_unpack_sim(sim)?;
+            }
+            // `prepare` rejects these in a comprehension target, where a leaf
+            // has to be a comp-var slot rather than a store to an object.
+            UnpackTarget::Attr { position, .. } | UnpackTarget::Subscript { position, .. } => {
+                return Err(CompileError::new(
+                    "internal error: comprehension target must be a name",
+                    *position,
+                ));
             }
             UnpackTarget::Tuple { targets, position } => {
                 // Pick UNPACK_EX vs UNPACK_SEQUENCE based on whether a starred
@@ -3280,11 +3485,17 @@ impl<'a> Compiler<'a> {
                 // Single identifier - just store directly
                 self.compile_store(ident)?;
             }
-            UnpackTarget::Starred(ident) => {
-                // Starred target by itself (shouldn't happen at top level normally)
-                // Just store as if it were a name
-                self.compile_store(ident)?;
+            UnpackTarget::Starred(inner) => {
+                // `UnpackEx` has already built the list for this slot, so the
+                // captured value is stored like any other target.
+                self.compile_unpack_target(inner)?;
             }
+            UnpackTarget::Attr { object, attr, position } => self.emit_attr_store(object, attr, *position)?,
+            UnpackTarget::Subscript {
+                container,
+                index,
+                position,
+            } => self.emit_subscript_store(container, index, *position)?,
             UnpackTarget::Tuple { targets, position } => {
                 // Check if there's a starred target
                 let star_idx = targets.iter().position(|t| matches!(t, UnpackTarget::Starred(_)));
@@ -3363,24 +3574,13 @@ impl<'a> Compiler<'a> {
     /// `StoreAttr` expects `[.., value, object]` with `object` on top, so this evaluates
     /// `object` above the incoming value. Used by both `Node::AttrAssign` and chained-
     /// assignment attribute steps.
-    ///
-    /// The parser always stores attribute names as `EitherStr::Interned`, so the hot
-    /// path never hits the `Heap` branch. We still check it explicitly rather than
-    /// panicking because `Node` derives `Deserialize` — an untrusted snapshot could
-    /// carry a `Heap` attribute name, and defense-in-depth says the compiler should
-    /// surface that as a graceful `CompileError` instead of aborting the process.
     fn emit_attr_store(
         &mut self,
         object: &ExprLoc,
         attr: &EitherStr,
         target_position: CodeRange,
     ) -> Result<(), CompileError> {
-        let Some(name_id) = attr.string_id() else {
-            return Err(CompileError::new(
-                "internal error: attribute name in AST must be interned",
-                target_position,
-            ));
-        };
+        let name_id = attr.string_id().expect("attribute name in AST must be interned");
         let name_idx = check_name_index_u16(name_id, target_position)?;
         self.compile_expr(object)?;
         self.code.set_location(target_position, None);
@@ -3417,7 +3617,7 @@ impl<'a> Compiler<'a> {
 
     /// Compiles an assert statement.
     fn compile_assert(&mut self, test: &ExprLoc, msg: Option<&ExprLoc>) -> Result<(), CompileError> {
-        if self.assert_message_annotations {
+        if self.flags.assert_message_annotations {
             return self.compile_assert_with_message(test, msg);
         }
         // Without annotations, compile the ordinary `AssertionError` path.
@@ -3430,7 +3630,7 @@ impl<'a> Compiler<'a> {
         // Raise AssertionError
         let exc_idx = self
             .code
-            .add_const(Value::Builtin(Builtins::ExcType(ExcType::AssertionError)))?;
+            .add_const(Value::Builtin(Builtins::Type(Type::AssertionError)))?;
         self.code.emit_u16(Opcode::LoadConst, exc_idx)?;
 
         if let Some(msg_expr) = msg {
@@ -3898,8 +4098,15 @@ impl<'a> Compiler<'a> {
                     ));
                 }
             }
+            NameScope::Global if self.flags.globals_by_name => {
+                self.code
+                    .emit_name_op(Opcode::DeleteName, slot, target.name_id, NAME_GLOBAL_ONLY)?;
+            }
             NameScope::Global => {
                 self.code.emit_u16(Opcode::DeleteGlobal, slot)?;
+            }
+            NameScope::Name => {
+                self.code.emit_name_op(Opcode::DeleteName, slot, target.name_id, 0)?;
             }
             NameScope::Cell => {
                 // unbind the cell (CPython's DELETE_DEREF) so a captured
@@ -3952,12 +4159,39 @@ impl CompileError {
         }
     }
 
+    /// Converts to the exception an `eval()` / `exec()` call raises for its
+    /// snippet; see `ParseError::into_run_error`.
+    pub(crate) fn into_run_error(self, source: &str) -> RunError {
+        match self.exc_type {
+            ExcType::SyntaxError => syntax_error_in_snippet(&self.message, self.position, source),
+            exc_type => SimpleException::new_msg(exc_type, self.message)
+                .with_snippet_position(self.position, source)
+                .into(),
+        }
+    }
+
+    /// Converts an imported file's compile error; see `ParseError::into_file_run_error`.
+    pub(crate) fn into_file_run_error(self, path: &str, source: &str) -> RunError {
+        let (exc_type, msg, frame) = self.into_parts(path, source);
+        RunError::Exc(ExceptionRaise {
+            exc: SimpleException::new_msg(exc_type, msg),
+            frame: None,
+            snippet_frame: Some(Box::new(frame)),
+            hide_caret: true,
+        })
+    }
+
     /// Converts this compile error into a Python exception.
     ///
-    /// Uses the stored exception type (SyntaxError or ModuleNotFoundError).
-    /// - SyntaxError: hides the `, in <module>` part (CPython's format)
-    /// - ModuleNotFoundError: hides caret markers (CPython doesn't show them)
+    /// Syntax errors omit the frame name; unsupported constructs report a
+    /// runtime-style location with the stored exception type and message.
     pub fn into_python_exc(self, filename: &str, source: &str) -> MontyException {
+        let (exc_type, msg, frame) = self.into_parts(filename, source);
+        MontyException::with_traceback(exc_type, Some(msg), vec![frame])
+    }
+
+    /// The exception type, message and the frame locating the error in `filename`.
+    fn into_parts(self, filename: &str, source: &str) -> (ExcType, String, StackFrame) {
         let mut source_map = SourceMap::new(source);
         let mut frame = if self.exc_type == ExcType::SyntaxError {
             // SyntaxError uses different format: no `, in <module>`
@@ -3969,7 +4203,7 @@ impl CompileError {
         if self.exc_type == ExcType::ModuleNotFoundError {
             frame.hide_caret = true;
         }
-        MontyException::with_traceback(self.exc_type, Some(self.message.into_owned()), vec![frame])
+        (self.exc_type, self.message.into_owned(), frame)
     }
 }
 
@@ -4002,9 +4236,8 @@ fn operator_to_opcode(op: &Operator) -> Opcode {
 
 /// Maps an `Operator` to its in-place (augmented assignment) `Opcode`.
 ///
-/// Returns `None` for operators that don't have an in-place opcode (currently `MatMult`,
-/// since matrix multiplication is not yet supported). Returns `Some(opcode)` for all
-/// other valid augmented assignment operators.
+/// Returns `None` for `MatMult`: ordinary `@` supports user slots, but `@=` is
+/// still rejected. Returns `Some(opcode)` for all other valid augmented assignment operators.
 ///
 /// # Panics
 ///

@@ -1,7 +1,8 @@
 // Error classes thrown by the pool client, mirroring pydantic_monty's
 // exception hierarchy: MontyError is the base, with MontySyntaxError /
 // MontyRuntimeError / MontyTypingError for sandbox failures and
-// MontyCrashedError for worker death. The full Python traceback is rendered
+// MontyCrashedError for worker death (MontyDisconnectError / MontyShutdown
+// for a remote worker's stream). The full Python traceback is rendered
 // once, in the worker (monty's `MontyException` Display), and carried across
 // as a string — never re-implemented here. Structured frames travel alongside
 // it for programmatic access via `MontyRuntimeError.traceback()`.
@@ -17,6 +18,21 @@ export interface Frame {
   endColumn: number
   functionName?: string
   sourceLine?: string
+}
+
+/**
+ * Where the expression that suspended execution is in the source, as
+ * `snapshot.position`. `start` and `end` are UTF-8 byte offsets into the
+ * source, `end` exclusive: slice `new TextEncoder().encode(source)`, not the
+ * string. `filename` names the source as a traceback frame does:
+ * `<python-input-N>` for the session's N-th feed, or `<string>` inside an
+ * `eval()` / `exec()` string. A worker that predates the field reports none:
+ * `filename` is then empty and both offsets 0.
+ */
+export interface SourceRange {
+  filename: string
+  start: number
+  end: number
 }
 
 /** Inner Python exception summary. */
@@ -179,11 +195,9 @@ export class MontyTypingError extends MontyError {
 }
 
 /**
- * Raised when a worker process died: a hard crash (segfault, allocator abort
- * — the failure mode subprocess isolation exists to contain) or a watchdog
- * kill for exceeding `requestTimeout` / the `maxDurationSecs` backstop. The
- * session is lost; the pool replaces the worker, so other sessions and future
- * checkouts are unaffected.
+ * Raised when a worker fails to initialize or dies: a process crash, WASM
+ * trap, or watchdog kill for exceeding a request/duration deadline.
+ * If a session exists, it is lost; its pool can replace the worker on future checkouts.
  */
 export class MontyCrashedError extends MontyError {
   /** True when the worker was killed by a watchdog timeout. */
@@ -193,9 +207,172 @@ export class MontyCrashedError extends MontyError {
 
   constructor(message: string, options: { timedOut?: boolean; exitStatus?: string | null } = {}) {
     super('RuntimeError', message)
+    this.message = message
     this.name = 'MontyCrashedError'
     this.timedOut = options.timedOut ?? false
     this.exitStatus = options.exitStatus ?? null
+  }
+}
+
+/** The status or transport failure that ended a remote session's stream. */
+export interface DisconnectDetails {
+  /**
+   * The gRPC status code the server ended the stream with, by its canonical
+   * name (`DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, ...); `OK` when it simply
+   * finished the stream. Absent for a transport failure.
+   */
+  statusCode?: string
+  /** The message on that status. */
+  statusMessage?: string
+  /**
+   * The policy reason the server attached, in `snake_case` (`idle_timeout`,
+   * `session_timeout`, `turn_timeout`, `capacity`, ...), when it is one this
+   * client knows.
+   */
+  remoteCause?: string
+  /** The transport or protocol error, when the server sent no status. */
+  transportError?: string
+}
+
+/**
+ * Raised when a remote worker's stream ended mid-session (`MontyRemote` only;
+ * the local analogue is `MontyCrashedError`). The sandbox may have died, the
+ * connection may have dropped, or the server may have ended the session by
+ * policy — an idle, session or turn timeout, or being over capacity — which
+ * it says in `statusCode`, `statusMessage` and `remoteCause`. None of them says
+ * whether the in-flight request ran. The session is lost; check out a new one.
+ */
+export class MontyDisconnectError extends MontyError {
+  /** The status code the server ended the stream with, by name, or `null`. */
+  readonly statusCode: string | null
+  /** The message on that status, or `null`. */
+  readonly statusMessage: string | null
+  /** The policy reason the server named, in `snake_case`, or `null`. */
+  readonly remoteCause: string | null
+  /** The transport or protocol error when the server sent no status, or `null`. */
+  readonly transportError: string | null
+
+  constructor(message: string, details: DisconnectDetails = {}) {
+    super('RuntimeError', message)
+    this.message = message
+    this.name = 'MontyDisconnectError'
+    this.statusCode = details.statusCode ?? null
+    this.statusMessage = details.statusMessage ?? null
+    this.remoteCause = details.remoteCause ?? null
+    this.transportError = details.transportError ?? null
+  }
+}
+
+/** The status a server refused a session with. */
+export interface RefusalDetails {
+  /** The gRPC status code, by its canonical name (`RESOURCE_EXHAUSTED`, ...). */
+  statusCode?: string
+  /** The message on that status. */
+  statusMessage?: string
+  /** The policy reason the server named, in `snake_case`. */
+  remoteCause?: string
+  /** Suggested retry delay in seconds, parsed from `Retry-After`. */
+  retryAfter?: number
+  /** Whether the server returned `RESOURCE_EXHAUSTED` or `UNAVAILABLE`. */
+  retryable?: boolean
+}
+
+/**
+ * Raised when the remote server refused to open a session's stream
+ * (`MontyRemote` only): at capacity (`capacity`, or `caller_cap` for this
+ * caller's share), with no worker to serve it (`worker_unavailable`), or
+ * rejecting the caller's credentials (`unauthenticated`) or what a valid
+ * credential asked for (`permission_denied`), or returning `FAILED_PRECONDITION`.
+ * The server gives details in `statusCode`,
+ * `statusMessage` and `remoteCause`. No session existed, so
+ * nothing ran. `retryable` identifies temporary refusals; `retryAfter` is
+ * the server's suggested delay, not an automatic retry. A server that
+ * cannot be reached, that answers with any other status (such as
+ * `UNIMPLEMENTED` from a URL that is no Monty server), or that is no gRPC
+ * server at all (a web server's error page), rejects with `MontyConnectError`
+ * instead.
+ */
+export class MontyRefusedError extends MontyError {
+  /** The status code the server refused with, by name, or `null`. */
+  readonly statusCode: string | null
+  /** The message on that status, or `null`. */
+  readonly statusMessage: string | null
+  /** The policy reason the server named, in `snake_case`, or `null`. */
+  readonly remoteCause: string | null
+  /** True for `RESOURCE_EXHAUSTED` or `UNAVAILABLE`; credentials must be fixed separately. */
+  readonly retryable: boolean
+  /** Suggested delay in seconds, or `null` for absent or invalid `Retry-After`. */
+  readonly retryAfter: number | null
+
+  constructor(message: string, details: RefusalDetails = {}) {
+    super('RuntimeError', message)
+    this.message = message
+    this.name = 'MontyRefusedError'
+    this.statusCode = details.statusCode ?? null
+    this.statusMessage = details.statusMessage ?? null
+    this.remoteCause = details.remoteCause ?? null
+    this.retryable = details.retryable ?? ['RESOURCE_EXHAUSTED', 'UNAVAILABLE'].includes(this.statusCode ?? '')
+    this.retryAfter = details.retryAfter ?? null
+  }
+}
+
+/** Raised when a remote connection fails before a session opens. */
+export class MontyConnectError extends MontyError {
+  /** The gRPC status code, or `null` without a server status. */
+  readonly statusCode: string | null
+  /** The server's status message, or `null`. */
+  readonly statusMessage: string | null
+  /** The policy reason the server named, in `snake_case`, or `null`. */
+  readonly remoteCause: string | null
+  /** The underlying transport error, or `null` when the server sent a status. */
+  readonly transportError: string | null
+
+  constructor(message: string, details: DisconnectDetails = {}) {
+    super('RuntimeError', message)
+    this.message = message
+    this.name = 'MontyConnectError'
+    this.statusCode = details.statusCode ?? null
+    this.statusMessage = details.statusMessage ?? null
+    this.remoteCause = details.remoteCause ?? null
+    this.transportError = details.transportError ?? null
+  }
+}
+
+/**
+ * Raised for invalid pool settings, malformed request metadata, or settings incompatible with the remote server.
+ * A worker or server refusing the session's configuration (`session refused: …`) raises it from the session's first
+ * request, which did not run, or from `getSessionId()` when it opens the session alone, and the session is lost;
+ * the WASM worker raises it from `checkout()`.
+ */
+export class MontyConfigurationError extends MontyError {
+  constructor(message: string) {
+    super('ValueError', message)
+    this.message = message
+    this.name = 'MontyConfigurationError'
+  }
+}
+
+/**
+ * Raised when the remote server is shutting down (`MontyRemote` only). The
+ * request that raised it **did not run**, so re-running it is safe; the
+ * session is lost. Against a server that stores sessions the pool resumes the
+ * session itself first (see `MontyRemoteOptions.autoResume`), so this is
+ * raised only when that fails or is disabled.
+ *
+ * `dump` restores the session on a fresh one, with `loadSession` (idle) or
+ * `loadSnapshot` (suspended mid-feed); `null` when the server stored nothing.
+ * Restoring a suspended call re-announces it, so a host callback the
+ * interrupted request was answering runs again.
+ */
+export class MontyShutdown extends MontyError {
+  /** What `loadSession` / `loadSnapshot` restores, or `null` when there is nothing to load. */
+  readonly dump: Buffer | null
+
+  constructor(message: string, dump: Buffer | null = null) {
+    super('RuntimeError', message)
+    this.message = message
+    this.name = 'MontyShutdown'
+    this.dump = dump
   }
 }
 
@@ -213,7 +390,7 @@ export class ProtocolError extends Error {
 /**
  * Every exception type name monty's `ExcType` can parse (the native binding
  * parses the name; unknown names fall back to `RuntimeError`). Kept in
- * lockstep with `ExcType` in crates/monty/src/exception_private.rs.
+ * lockstep with `ExcType` in crates/monty-types/src/exceptions.rs.
  */
 export const PYTHON_EXC_NAMES: ReadonlySet<string> = new Set([
   'Exception',
@@ -237,6 +414,7 @@ export const PYTHON_EXC_NAMES: ReadonlySet<string> = new Set([
   'UnicodeDecodeError',
   'UnicodeEncodeError',
   'json.JSONDecodeError',
+  'tomllib.TOMLDecodeError',
   'ImportError',
   'ModuleNotFoundError',
   'OSError',
@@ -253,6 +431,24 @@ export const PYTHON_EXC_NAMES: ReadonlySet<string> = new Set([
   'TimeoutError',
   'TypeError',
   're.PatternError',
+  'binascii.Error',
+  'binascii.Incomplete',
+  'statistics.StatisticsError',
+  '_csv.Error',
+  'decimal.DecimalException',
+  'decimal.Clamped',
+  'decimal.InvalidOperation',
+  'decimal.ConversionSyntax',
+  'decimal.DivisionByZero',
+  'decimal.DivisionImpossible',
+  'decimal.DivisionUndefined',
+  'decimal.Inexact',
+  'decimal.InvalidContext',
+  'decimal.Rounded',
+  'decimal.Subnormal',
+  'decimal.Overflow',
+  'decimal.Underflow',
+  'decimal.FloatOperation',
 ])
 
 /**
@@ -277,20 +473,20 @@ export function notCallableMessage(value: unknown): string {
 }
 
 /**
- * `__monty_type__` marker → the Python type its conversion produces. `Type`
- * and `BuiltinFunction` cannot round-trip and convert to reprs; an unknown
- * marker converts as a plain dict.
+ * `__monty_type__` marker → the Python type its conversion produces. A
+ * `ClassInstance` marker is named by its class (see [`pyTypeName`]); an
+ * unknown marker converts as a plain dict.
  */
 const MARKED_TYPE_NAMES: Readonly<Record<string, string>> = {
   Ellipsis: 'ellipsis',
   Exception: 'Exception',
   Date: 'date',
   DateTime: 'datetime',
+  Time: 'time',
   TimeDelta: 'timedelta',
   TimeZone: 'timezone',
-  Type: 'repr',
-  BuiltinFunction: 'repr',
-  Dataclass: 'dataclass',
+  Type: 'type',
+  BuiltinFunction: 'builtin_function_or_method',
 }
 
 /** Python type name the JS value converts to (mirrors the Rust `js_to_monty`). */
@@ -317,6 +513,12 @@ function pyTypeName(value: unknown): string {
         return readMarker(value, '__tuple__') ? 'tuple' : 'list'
       }
       const marker = readMarker(value, '__monty_type__')
+      if (marker === 'ClassInstance') {
+        // named by its class, as `type(x).__name__` is for the converted instance
+        const classType = readMarker(value, 'type')
+        const name = typeof classType === 'object' && classType !== null ? readMarker(classType, 'name') : undefined
+        return typeof name === 'string' ? name : 'dict'
+      }
       return typeof marker === 'string' ? (MARKED_TYPE_NAMES[marker] ?? 'dict') : 'dict'
     }
     default:
@@ -333,7 +535,7 @@ function pyTypeName(value: unknown): string {
  * still degrade to a plain type rather than poison the turn — mirroring the Rust
  * `js_to_monty`, which falls back to `object`/`dict` on any conversion failure.
  */
-function readMarker(value: object, key: '__tuple__' | '__monty_type__'): unknown {
+function readMarker(value: object, key: string): unknown {
   try {
     return (value as Record<string, unknown>)[key]
   } catch {

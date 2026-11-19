@@ -1,571 +1,239 @@
-use std::{borrow::Cow, fmt};
+//! Behaviour shared by every native [`Type`]: naming, construction and
+//! class-level attribute access, driven by the [`TypeDef`](super::native::TypeDef) table.
+//!
+//! The enum itself and the per-type facts live in [`super::native`]; this
+//! module holds the generic code that reads them, plus the constructors of the
+//! primitive types that have no module of their own.
+
+use std::fmt;
 
 use num_bigint::BigInt;
 
+use super::native::Constructor;
+pub use super::native::Type;
 use crate::{
-    args::{ArgValues, FromArgs, is_long_int},
-    builtins::object_setattr::builtin_object_setattr,
-    bytecode::VM,
+    args::{ArgValues, FromArgs},
+    builtins::{Builtins, BuiltinsFunctions},
+    bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropWithContext, Heap, HeapData, HeapId, HeapReader},
-    intern::{Interns, StaticStrings, StringId},
-    modules::collections,
+    heap::{DropWithContext, Heap},
+    intern::StaticStrings,
+    py_value::PyValue,
     types::{
-        AttrCallResult, Bytes, Deque, Dict, FrozenSet, List, LongInt, Path, PyTrait, Range, Set, Slice, Str, TimeZone,
-        Tuple,
-        bytes::{bytes_fromhex, bytes_repr},
-        date, datetime,
-        dict::{DictKind, dict_fromkeys},
-        instance::class_name,
+        GenericAlias, LongInt, PyTrait, allocate_tuple,
+        bytes::bytes_repr,
+        instance::BoundMethod,
         long_int::INT_MAX_STR_DIGITS,
-        str::StringRepr,
-        timedelta,
+        str::{StringRepr, allocate_string},
     },
-    value::Value,
+    value::{EitherStr, Value},
 };
 
-/// Represents the Python type of a value.
-///
-/// This enum is used both for type checking and as a callable constructor.
-/// Some variants are Python builtins accessible by name (e.g., `int`, `list`),
-/// while others are internal types only available through imports or introspection
-/// (e.g., `TextIOWrapper`, `PosixPath`).
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
-    strum::EnumString,
-    strum::IntoStaticStr,
-)]
-#[strum(serialize_all = "lowercase")]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "`Type` and `NoneType` mirror the Python type names"
-)]
-pub enum Type {
-    Ellipsis,
-    #[strum(serialize = "NotImplementedType")]
-    NotImplementedType,
-    Type,
-    #[strum(serialize = "NoneType")]
-    NoneType,
-    Bool,
-    Int,
-    Float,
-    Range,
-    Slice,
-    Date,
-    #[strum(serialize = "datetime.datetime")]
-    DateTime,
-    TimeDelta,
-    TimeZone,
-    Str,
-    Bytes,
-    List,
-    Tuple,
-    NamedTuple,
-    Dict,
-    /// `collections.defaultdict` — a `dict` with a `default_factory` (stored as
-    /// a `DictKind` on the `Dict`, not a separate heap type).
-    #[strum(serialize = "collections.defaultdict")]
-    DefaultDict,
-    /// `collections.Counter` — a `dict` subclass (also a `DictKind`).
-    #[strum(serialize = "Counter")]
-    Counter,
-    #[strum(serialize = "dict_keys")]
-    DictKeys,
-    #[strum(serialize = "dict_items")]
-    DictItems,
-    #[strum(serialize = "dict_values")]
-    DictValues,
-    Set,
-    FrozenSet,
-    Dataclass,
-    /// An instance of a user-defined class (`class Foo: ...`), carrying the
-    /// `HeapId` of its class object so the real class name can be resolved
-    /// (via [`Type::name`]) for error messages and reprs. The class
-    /// object itself reports [`Type::Type`] (matching `type(Foo) is type`).
-    ///
-    /// **SAFETY/LIFETIME INVARIANT**: the id is a NON-OWNING, transient
-    /// reference — `Type` is `Copy`, untracked by refcounting, and has no
-    /// `Drop`. A `Type::Instance` is only valid while the value it was derived
-    /// from is alive (an instance holds a counted ref to its class, taken in
-    /// `VM::instantiate_class`). It must NEVER be stored long-lived,
-    /// serialized into snapshots/const pools, placed in `Builtins::Type` (the
-    /// `type()` builtin returns the class object itself for instances), or
-    /// converted to `MontyObject` without resolving the name first (the public
-    /// boundary enum `MontyType` carries the resolved name as a `String`).
-    #[strum(disabled)]
-    Instance(HeapId),
-    /// Exception types render/parse via `ExcType`'s own strum name
-    /// (`"ValueError"`, `"json.JSONDecodeError"`, ...), so this variant is
-    /// `#[strum(disabled)]`: every strum consumer (`Display`, [`Type::name`],
-    /// [`Type::from_type_name`]) peels `Exception` off explicitly, and
-    /// enabling it would make `EnumString` accept the meaningless
-    /// `"exception"`.
-    #[strum(disabled)]
-    Exception(ExcType),
-    Function,
-    #[strum(serialize = "builtin_function_or_method")]
-    BuiltinFunction,
-    Cell,
-    Iterator,
-    #[strum(serialize = "list_iterator")]
-    ListIterator,
-    #[strum(serialize = "callable_iterator")]
-    CallableIterator,
-    /// Coroutine type for async functions and external futures.
-    Coroutine,
-    Module,
-    /// Marker types like stdout/stderr - displays as "_io.TextIOWrapper"
-    #[strum(serialize = "_io.TextIOWrapper")]
-    TextIOWrapper,
-    /// Binary file object returned by `open(..., "rb")`.
-    #[strum(serialize = "_io.BufferedReader")]
-    BufferedReader,
-    /// Binary file object returned by write-only binary modes.
-    #[strum(serialize = "_io.BufferedWriter")]
-    BufferedWriter,
-    /// Binary file object returned by read/write binary modes.
-    #[strum(serialize = "_io.BufferedRandom")]
-    BufferedRandom,
-    /// typing module special forms (Any, Optional, Union, etc.) - displays as "typing._SpecialForm"
-    #[strum(serialize = "typing._SpecialForm")]
-    SpecialForm,
-    /// A filesystem path from `pathlib.Path` - displays as "PosixPath"
-    #[strum(serialize = "PosixPath")]
-    Path,
-    /// A property descriptor - displays as "property"
-    Property,
-    /// A compiled regex pattern from `re.compile()` - displays as "re.Pattern"
-    #[strum(serialize = "re.Pattern")]
-    RePattern,
-    /// A regex match result from `re.match()` / `re.search()` etc. - displays as "re.Match"
-    #[strum(serialize = "re.Match")]
-    ReMatch,
-    // Serialized enum variants are append-only to preserve postcard discriminants.
-    #[strum(serialize = "tuple_iterator")]
-    TupleIterator,
-    #[strum(serialize = "str_ascii_iterator")]
-    StrAsciiIterator,
-    #[strum(serialize = "str_iterator")]
-    StrIterator,
-    #[strum(serialize = "bytes_iterator")]
-    BytesIterator,
-    #[strum(serialize = "range_iterator")]
-    RangeIterator,
-    #[strum(serialize = "dict_keyiterator")]
-    DictKeyIterator,
-    #[strum(serialize = "dict_itemiterator")]
-    DictItemIterator,
-    #[strum(serialize = "dict_valueiterator")]
-    DictValueIterator,
-    #[strum(serialize = "set_iterator")]
-    SetIterator,
-    #[strum(serialize = "itertools.count")]
-    ItertoolsCount,
-    #[strum(serialize = "itertools.repeat")]
-    ItertoolsRepeat,
-    /// A `dataclasses.Field` from a class's `__dataclass_fields__` — displays
-    /// as "Field", the name CPython's `Field.__name__` reports.
-    #[strum(serialize = "Field")]
-    DataclassField,
-    /// `collections.deque` — qualified like `datetime.datetime`/`re.Pattern` so
-    /// the name matches CPython's `repr` and error messages; only `__name__`
-    /// diverges from CPython's bare `'deque'`. See `limitations/collections.md`.
-    #[strum(serialize = "collections.deque")]
-    Deque,
-    /// `iter(deque(...))` — CPython's `_collections._deque_iterator`.
-    #[strum(serialize = "_collections._deque_iterator")]
-    DequeIterator,
-    #[strum(serialize = "itertools.pairwise")]
-    ItertoolsPairwise,
-    #[strum(serialize = "itertools.compress")]
-    ItertoolsCompress,
-    #[strum(serialize = "itertools.islice")]
-    ItertoolsIslice,
-    #[strum(serialize = "itertools.chain")]
-    ItertoolsChain,
-    #[strum(serialize = "itertools.cycle")]
-    ItertoolsCycle,
-    /// The `__dataclass_params__` of a `@dataclass`, named as CPython's
-    /// private `dataclasses._DataclassParams` reports itself.
-    #[strum(serialize = "_DataclassParams")]
-    DataclassParams,
-    #[strum(serialize = "itertools.takewhile")]
-    ItertoolsTakeWhile,
-    #[strum(serialize = "itertools.dropwhile")]
-    ItertoolsDropWhile,
-    #[strum(serialize = "itertools.filterfalse")]
-    ItertoolsFilterFalse,
-    #[strum(serialize = "itertools.starmap")]
-    ItertoolsStarMap,
-    /// `object` — the builtin name only, not a base class: Monty has no
-    /// inheritance, so it exists to carry `object.__setattr__`, the write that
-    /// bypasses a class's attribute hooks. Constructing it is unsupported.
-    Object,
-}
-
-/// Writes the canonical static name of every non-[`Instance`](Type::Instance)
-/// variant — the single name table backing [`Type::name`] and `MontyType`'s
-/// `Display`.
-///
-/// The names live on the enum via the `IntoStaticStr` derive
-/// (`serialize_all = "lowercase"` plus per-variant `serialize` overrides);
-/// `Exception` delegates to `ExcType`'s own strum name.
-///
-/// # Panics
-/// On `Instance`, which has no static name — callers with heap access must
-/// resolve the real class name via [`Type::name`]. Well-formed data never
-/// puts an `Instance` where no heap exists (`Builtins::Type`, `MontyObject`,
-/// the wire protocol), so this is a programmer-error tripwire. A crafted
-/// snapshot payload *can* smuggle one in, but snapshot bytes are not a
-/// panic-free boundary anyway — any bogus `HeapId` in them panics on first
-/// heap access.
-impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match *self {
-            Self::Exception(exc_type) => exc_type.into(),
-            Self::Instance(_) => unreachable!("Type::Instance must be rendered via Type::name"),
-            other => other.into(),
-        })
-    }
-}
-
 impl Type {
-    /// The Python-visible name of this type: the real class name for
-    /// [`Instance`](Self::Instance), the static `Display` name otherwise —
-    /// the primary way to render a `Type` in error messages and reprs. The
-    /// result borrows only `interns` (never the heap — heap-owned dynamic
-    /// class names are cloned into `Cow::Owned`), so it can be captured
-    /// before heap-mutating cleanup (`drop_with`) at error sites and
-    /// formatted after.
-    pub(crate) fn name<'i>(self, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
-        match self {
-            Self::Instance(class_id) => class_name(class_id, heap, interns),
-            Self::Exception(exc_type) => Cow::Borrowed(exc_type.into()),
-            other => Cow::Borrowed(other.into()),
-        }
+    /// The name CPython's `__name__` reports: [`name`](Self::name) with any
+    /// module qualifier stripped (`datetime.date` → `date`). CPython keeps one
+    /// dotted `tp_name` per C type and derives the bare `__name__` from it, so
+    /// reprs and error messages qualify where `__name__` does not.
+    #[must_use]
+    pub(crate) fn dunder_name(self) -> &'static str {
+        let name = self.name();
+        name.rsplit_once('.').map_or(name, |(_, bare)| bare)
     }
 
     /// [`name`](Self::name) as rendered by CPython's `_PyArg_BadArgument`
     /// ("argument N must be X, not Y") error formatter: identical except that
-    /// `NoneType` renders as `"None"` — CPython special-cases
-    /// `arg == Py_None ? "None" : Py_TYPE(arg)->tp_name`, and since `NoneType`
-    /// is a singleton, branching on the type is equivalent to branching on the
-    /// value. Use for the "not Y" half of arg-type error messages only.
-    pub(crate) fn cpython_arg_name<'i>(self, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
-        match self {
-            Self::NoneType => Cow::Borrowed("None"),
-            other => other.name(heap, interns),
-        }
+    /// `NoneType` renders as `"None"`, since CPython special-cases `Py_None`.
+    /// Use for the "not Y" half of arg-type error messages only.
+    #[must_use]
+    pub(crate) fn cpython_arg_name(self) -> &'static str {
+        if self == Self::NoneType { "None" } else { self.name() }
     }
 
-    /// Returns the Python source-level name for builtin types that can be called directly.
-    ///
-    /// This differs from `Display` for internal representation-only names such as
-    /// `Type::Iterator`, which displays as `iterator` for repr/type output but is
-    /// exposed as the builtin constructor `iter` in Python source.
+    /// Whether subscripting this type builds a `types.GenericAlias` (`list[int]`).
     #[must_use]
-    pub const fn builtin_name(self) -> Option<&'static str> {
-        match self {
-            Self::Bool => Some("bool"),
-            Self::Int => Some("int"),
-            Self::Float => Some("float"),
-            Self::Str => Some("str"),
-            Self::Bytes => Some("bytes"),
-            Self::List => Some("list"),
-            Self::Tuple => Some("tuple"),
-            Self::Dict => Some("dict"),
-            Self::Set => Some("set"),
-            Self::FrozenSet => Some("frozenset"),
-            Self::Range => Some("range"),
-            Self::Slice => Some("slice"),
-            Self::Iterator => Some("iter"),
-            Self::Type => Some("type"),
-            Self::Property => Some("property"),
-            _ => None,
-        }
+    pub(crate) fn has_class_getitem(self) -> bool {
+        self.def().class_getitem
     }
 
-    /// Resolves a bare Python name to a builtin type, if it is one.
-    ///
-    /// Only matches names that are true Python builtins — accessible without any import.
-    /// Internal types like `TextIOWrapper`, `PosixPath`, `NoneType`, and `ellipsis` are
-    /// intentionally excluded because they require imports or are not directly nameable.
-    ///
-    /// This replaces the previous strum `FromStr` derive which matched ALL variants,
-    /// including internal types that shouldn't be resolvable from bare names.
+    /// Whether multiplication can fall back to CPython's sequence-repetition protocol.
     #[must_use]
-    pub fn from_builtin_name(name: &str) -> Option<Self> {
-        match name {
-            "bool" => Some(Self::Bool),
-            "int" => Some(Self::Int),
-            "float" => Some(Self::Float),
-            "str" => Some(Self::Str),
-            "bytes" => Some(Self::Bytes),
-            "list" => Some(Self::List),
-            "tuple" => Some(Self::Tuple),
-            "dict" => Some(Self::Dict),
-            "set" => Some(Self::Set),
-            "frozenset" => Some(Self::FrozenSet),
-            "range" => Some(Self::Range),
-            "slice" => Some(Self::Slice),
-            "iter" => Some(Self::Iterator),
-            "type" => Some(Self::Type),
-            "property" => Some(Self::Property),
-            "object" => Some(Self::Object),
-            _ => None,
-        }
+    pub(crate) fn has_sequence_repeat(self) -> bool {
+        self.def().sequence_repeat
     }
 
     /// Returns whether this is one of Python's concrete iterator types.
     #[must_use]
-    pub(crate) const fn is_iterator(self) -> bool {
-        matches!(
-            self,
-            Self::ListIterator
-                | Self::DequeIterator
-                | Self::TupleIterator
-                | Self::StrAsciiIterator
-                | Self::StrIterator
-                | Self::BytesIterator
-                | Self::RangeIterator
-                | Self::DictKeyIterator
-                | Self::DictItemIterator
-                | Self::DictValueIterator
-                | Self::SetIterator
-                | Self::CallableIterator
-                | Self::ItertoolsCount
-                | Self::ItertoolsRepeat
-                | Self::ItertoolsPairwise
-                | Self::ItertoolsCompress
-                | Self::ItertoolsIslice
-                | Self::ItertoolsChain
-                | Self::ItertoolsCycle
-                | Self::ItertoolsTakeWhile
-                | Self::ItertoolsDropWhile
-                | Self::ItertoolsFilterFalse
-                | Self::ItertoolsStarMap
-        )
-    }
-
-    /// Checks if a value of type `self` is an instance of `other`.
-    ///
-    /// This handles Python's subtype relationships:
-    /// - `bool` is a subtype of `int` (so `isinstance(True, int)` returns True)
-    /// - `datetime` is a subtype of `date` (so `isinstance(datetime_obj, date)` returns True)
-    #[must_use]
-    pub fn is_instance_of(self, other: Self) -> bool {
-        if self == other {
-            true
-        } else if other == Self::Object {
-            // `object` is the universal base: every value is an instance of it,
-            // even though Monty stores it in no MRO (see `types/class.rs`).
-            true
-        } else if self == Self::Bool && other == Self::Int {
-            // bool is a subtype of int in Python
-            true
-        } else if self == Self::DateTime && other == Self::Date {
-            // datetime is a subtype of date in Python
-            true
-        } else if (self == Self::DefaultDict || self == Self::Counter) && other == Self::Dict {
-            // collections.defaultdict and collections.Counter subclass dict
-            true
-        } else if self == Self::NamedTuple && other == Self::Tuple {
-            // a namedtuple class is generated as a tuple subclass
-            true
-        } else {
-            false
-        }
+    pub(crate) fn is_iterator(self) -> bool {
+        self.def().iterator
     }
 
     /// Converts a callable type to a u8 for the `CallBuiltinType` opcode.
     ///
-    /// Returns `Some(u8)` for types that can be called as constructors,
-    /// `None` for non-callable types.
+    /// The values are bytecode operands persisted in dumps, so this is an
+    /// explicit table rather than the discriminant; `None` for other types.
     #[must_use]
     pub fn callable_to_u8(self) -> Option<u8> {
-        match self {
-            Self::Bool => Some(0),
-            Self::Int => Some(1),
-            Self::Float => Some(2),
-            Self::Str => Some(3),
-            Self::Bytes => Some(4),
-            Self::List => Some(5),
-            Self::Tuple => Some(6),
-            Self::Dict => Some(7),
-            Self::Set => Some(8),
-            Self::FrozenSet => Some(9),
-            Self::Range => Some(10),
-            Self::Slice => Some(11),
-            Self::Iterator => Some(12),
-            Self::Path => Some(13),
-            _ => None,
-        }
+        CALLABLE_TYPES
+            .iter()
+            .position(|ty| *ty == self)
+            .map(|index| u8::try_from(index).expect("CALLABLE_TYPES fits in u8"))
     }
 
     /// Converts a u8 back to a callable `Type` for the `CallBuiltinType` opcode.
-    ///
-    /// Returns `Some(Type)` for valid callable type IDs, `None` otherwise.
     #[must_use]
     pub fn callable_from_u8(id: u8) -> Option<Self> {
-        match id {
-            0 => Some(Self::Bool),
-            1 => Some(Self::Int),
-            2 => Some(Self::Float),
-            3 => Some(Self::Str),
-            4 => Some(Self::Bytes),
-            5 => Some(Self::List),
-            6 => Some(Self::Tuple),
-            7 => Some(Self::Dict),
-            8 => Some(Self::Set),
-            9 => Some(Self::FrozenSet),
-            10 => Some(Self::Range),
-            11 => Some(Self::Slice),
-            12 => Some(Self::Iterator),
-            13 => Some(Self::Path),
-            _ => None,
+        CALLABLE_TYPES.get(usize::from(id)).copied()
+    }
+
+    /// Dispatches calls on a type object's attribute (`dict.fromkeys(...)`).
+    ///
+    /// A type's own class methods run first, then `__class_getitem__`; any
+    /// other name is looked up as a plain attribute and the result called, so
+    /// `list.__name__()` raises `'str' object is not callable`.
+    pub(crate) fn call_class_method(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let args = match self.def().class_method {
+            Some(class_method) => match class_method(attr, args, vm) {
+                Ok(result) => return result,
+                Err(args) => args,
+            },
+            None => args,
+        };
+        if self.has_class_getitem() && attr.static_string(vm.interns) == Some(StaticStrings::ClassGetitem) {
+            // `list.__class_getitem__(int)` is `list[int]`; the error names the
+            // bare type as CPython does (`deque.__class_getitem__()`).
+            let name = format!("{}.__class_getitem__", self.dunder_name());
+            let key = args.get_one_arg(&name, vm.heap)?;
+            Ok(CallResult::Value(GenericAlias::subscript(self, key, vm)))
+        } else if let Some(value) = self.class_getattr(attr, vm) {
+            defer_drop!(value, vm);
+            vm.call_function(value, args)
+        } else {
+            args.drop_with(vm.heap);
+            Err(self.attribute_error(attr, vm))
         }
     }
 
-    /// Dispatches classmethod calls on builtin type objects (e.g. `dict.fromkeys`).
-    ///
-    /// Keeps classmethod behavior centralized with type semantics instead of VM call plumbing.
-    pub(crate) fn call_class_method(
-        self,
-        method_id: StringId,
-        args: ArgValues,
-        vm: &mut VM<'_>,
-    ) -> RunResult<AttrCallResult> {
-        match (self, method_id) {
-            // Type-level `dict.fromkeys(...)`, so the result is a plain dict.
-            (Self::Dict, m) if m == StaticStrings::Fromkeys => {
-                dict_fromkeys(args, DictKind::plain(), vm).map(AttrCallResult::Value)
-            }
-            // `defaultdict.fromkeys(...)` builds `cls()`, i.e. a defaultdict with no
-            // factory — matching CPython's inherited `dict.fromkeys` classmethod.
-            (Self::DefaultDict, m) if m == StaticStrings::Fromkeys => {
-                dict_fromkeys(args, DictKind::defaultdict(None), vm).map(AttrCallResult::Value)
-            }
-            // Counter deliberately disables the inherited classmethod.
-            (Self::Counter, m) if m == StaticStrings::Fromkeys => {
-                args.drop_with(vm);
-                Err(ExcType::not_implemented("Counter.fromkeys() is undefined.  Use Counter(iterable) instead.").into())
-            }
-            (Self::Bytes, m) if m == StaticStrings::Fromhex => bytes_fromhex(args, vm).map(AttrCallResult::Value),
-            (Self::Date, m) if m == StaticStrings::Today => date::class_today(vm.heap, args),
-            (Self::Date, m) if m == StaticStrings::Fromisoformat => {
-                date::class_fromisoformat(vm.heap, args, vm.interns).map(AttrCallResult::Value)
-            }
-            (Self::DateTime, m) if m == StaticStrings::Now => datetime::class_now(vm, args),
-            (Self::DateTime, m) if m == StaticStrings::Strptime => {
-                datetime::class_strptime(vm.heap, args, vm.interns).map(AttrCallResult::Value)
-            }
-            (Self::DateTime, m) if m == StaticStrings::Fromisoformat => {
-                datetime::class_fromisoformat(vm.heap, args, vm.interns).map(AttrCallResult::Value)
-            }
-            // `object.__setattr__(obj, name, value)` called directly, which is
-            // how it is nearly always reached; `object.__setattr__` as a value
-            // is handled by `Value::py_getattr`.
-            (Self::Object, m) if vm.interns.get_str(m) == "__setattr__" => {
-                builtin_object_setattr(vm, args).map(AttrCallResult::Value)
-            }
-            _ => {
-                let method_name = vm.interns.get_str(method_id);
-                args.drop_with(vm.heap);
-                Err(ExcType::attribute_error(self, method_name))
-            }
+    /// Resolves an attribute read on a type object itself — `list.__name__`,
+    /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
+    /// there is no such member so the caller raises [`Self::attribute_error`].
+    pub(crate) fn class_getattr(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
+        let is_dunder_name = attr.static_string(vm.interns).map_or_else(
+            || attr.as_str(vm.interns) == "__name__",
+            |ss| ss == StaticStrings::DunderName,
+        );
+        if is_dunder_name {
+            return Some(allocate_string(self.dunder_name(), vm.heap));
         }
+        let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
+        Some(match attr.as_str(vm.interns) {
+            "__bases__" => allocate_tuple(self.def().bases.iter().copied().map(type_value).collect(), vm.heap),
+            "__mro__" => allocate_tuple(self.mro().map(type_value).collect(), vm.heap),
+            // `type.mro` is the method itself; any other type's is bound to that type.
+            "__class__" => type_value(Self::Type),
+            "mro" if self == Self::Type => Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
+            "mro" => BoundMethod::allocate(
+                type_value(self),
+                Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
+                vm.heap,
+            ),
+            "__init_subclass__" => bind_init_subclass(type_value(self), self.class_constant(attr, vm)?, vm.heap),
+            _ => self.class_constant(attr, vm)?,
+        })
+    }
+
+    /// The class-level members of the type or a native ancestor (`time.max`,
+    /// `timezone.utc`, `object.__init__`), which instances also see; `None`
+    /// when no such member exists.
+    ///
+    /// Every lookup allocates a fresh object, so `date.min is date.min` is
+    /// `False` where CPython caches (see limitations/datetime.md).
+    pub(crate) fn class_constant(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
+        // Native ancestors' members are inherited too: `int.__init__` is `object`'s.
+        self.mro()
+            .find_map(|ty| ty.def().class_attr.and_then(|class_attr| class_attr(attr, vm)))
+    }
+
+    /// The `AttributeError` for a name missing from this type object.
+    ///
+    /// CPython names the class rather than the metaclass here:
+    /// `type object 'list' has no attribute 'nonexistent'`.
+    pub(crate) fn attribute_error(self, attr: &EitherStr, vm: &VM<'_>) -> RunError {
+        ExcType::attribute_error_type(self.name(), attr.as_str(vm.interns))
     }
 
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).
     ///
-    /// Dispatches to the appropriate type's init method for container types,
-    /// or handles primitive type conversions inline.
-    pub(crate) fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        match self {
-            // Container types - delegate to init methods
-            Self::List => List::init(vm, args),
-            Self::Deque => Deque::init(vm, args),
-            Self::Tuple => Tuple::init(vm, args),
-            Self::Dict => Dict::init(vm, args),
-            Self::DefaultDict => collections::defaultdict_init(vm, args),
-            Self::Counter => collections::counter_init(vm, args),
-            Self::Set => Set::init(vm, args),
-            Self::FrozenSet => FrozenSet::init(vm, args),
-            Self::Str => Str::init(vm, args),
-            Self::Bytes => Bytes::init(vm, args),
-            Self::Range => Range::init(vm, args),
-            Self::Slice => Slice::init(vm, args),
-            Self::Date => date::init(vm, args),
-            Self::DateTime => datetime::init(vm, args),
-            Self::TimeDelta => timedelta::init(vm, args),
-            Self::TimeZone => TimeZone::init(vm, args),
-            Self::Iterator => super::iter::init(vm, args),
-            Self::Path => Path::init(vm, args),
-
-            // Primitive types - inline implementation
-            Self::Int => int_init(vm, args),
-            Self::Float => {
-                let interns = vm.interns;
-                let Some(v) = args.get_zero_one_arg("float", vm.heap)? else {
-                    return Ok(Value::Float(0.0));
-                };
-                defer_drop!(v, vm);
-                match v {
-                    Value::Float(f) => Ok(Value::Float(*f)),
-                    Value::Int(i) => Ok(Value::Float(*i as f64)),
-                    Value::Bool(b) => Ok(Value::Float(if *b { 1.0 } else { 0.0 })),
-                    Value::InternString(string_id) => {
-                        Ok(Value::Float(parse_f64_from_str(interns.get_str(*string_id))?))
-                    }
-                    Value::Ref(heap_id) => match vm.heap.get(*heap_id) {
-                        HeapData::Str(s) => Ok(Value::Float(parse_f64_from_str(s.as_str())?)),
-                        _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
-                    },
-                    _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
-                }
+    /// Iterator acquisition may suspend in user code; other constructors complete natively.
+    pub(crate) fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        match self.def().ctor {
+            Constructor::Value(new) => new(vm, args).map(CallResult::Value),
+            Constructor::Call(new) => new(vm, args),
+            Constructor::Typed(new) => new(self, vm, args).map(CallResult::Value),
+            Constructor::None => {
+                args.drop_with(vm.heap);
+                Err(ExcType::type_error_not_callable(self.name()))
             }
-            Self::Bool => {
-                let Some(v) = args.get_zero_one_arg("bool", vm.heap)? else {
-                    return Ok(Value::Bool(false));
-                };
-                defer_drop!(v, vm);
-                Ok(Value::Bool(v.py_bool(vm)?))
-            }
-
-            // Non-callable types - raise TypeError
-            _ => Err(ExcType::type_error_not_callable(&self.name(vm.heap, vm.interns))),
         }
     }
 }
 
-/// Truncates f64 to i64 with clamping for out-of-range values.
+/// `cls.__init_subclass__` is an implicit classmethod, so reading it binds the class.
+pub(crate) fn bind_init_subclass(class: Value, hook: Value, heap: &Heap) -> Value {
+    BoundMethod::allocate(class, hook, heap)
+}
+
+/// The types the `CallBuiltinType` opcode can name, indexed by operand.
 ///
-/// Python's `int(float)` truncates toward zero. For values outside i64 range,
-/// we clamp to i64::MAX/MIN (Python would use arbitrary precision ints, which
-/// we don't support).
-fn f64_to_i64_truncate(value: f64) -> i64 {
-    // trunc() rounds toward zero, matching Python's int(float) behavior
-    let truncated = value.trunc();
-    if truncated >= i64::MAX as f64 {
-        i64::MAX
-    } else if truncated <= i64::MIN as f64 {
-        i64::MIN
+/// Append-only: the index is a bytecode operand persisted in dumps.
+const CALLABLE_TYPES: [Type; 15] = [
+    Type::Bool,
+    Type::Int,
+    Type::Float,
+    Type::Str,
+    Type::Bytes,
+    Type::List,
+    Type::Tuple,
+    Type::Dict,
+    Type::Set,
+    Type::FrozenSet,
+    Type::Range,
+    Type::Slice,
+    Type::Iterator,
+    Type::Path,
+    Type::Complex,
+];
+
+/// `float(x=0.0, /)`: numeric coercion, then str/bytes parsing.
+pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let Some(v) = args.get_zero_one_arg("float", vm.heap)? else {
+        return Ok(Value::Float(0.0));
+    };
+    defer_drop!(v, vm);
+    if let Some(value) = v.py_float(vm)? {
+        Ok(Value::Float(value))
     } else {
-        // SAFETY for clippy: truncated is guaranteed to be in (i64::MIN, i64::MAX)
-        // after the bounds checks above, so truncation cannot overflow
-        #[expect(clippy::cast_possible_truncation, reason = "bounds checked above")]
-        let result = truncated as i64;
-        result
+        match v.py_value(vm) {
+            PyValue::Str(value) => Ok(Value::Float(parse_f64_from_str(value.as_str(vm))?)),
+            PyValue::Bytes(value) => Ok(Value::Float(parse_f64_from_bytes(value.as_slice(vm))?)),
+            _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
+        }
     }
+}
+
+/// `bool(x=False, /)`: the truth value of `x`.
+pub(crate) fn bool_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let Some(v) = args.get_zero_one_arg("bool", vm.heap)? else {
+        return Ok(Value::Bool(false));
+    };
+    defer_drop!(v, vm);
+    Ok(Value::Bool(v.py_bool(vm)?))
+}
+
+/// `typing.Union(...)`: CPython words this differently from other uncallable types.
+pub(crate) fn union_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    args.drop_with(vm);
+    Err(ExcType::type_error("cannot create 'typing.Union' instances"))
 }
 
 /// Parses a Python `float()` string argument into an `f64`.
@@ -573,13 +241,33 @@ fn f64_to_i64_truncate(value: f64) -> i64 {
 /// This supports:
 /// - Leading/trailing whitespace (e.g. `"  1.5  "`)
 /// - The special values `inf`, `-inf`, `infinity`, and `nan` (case-insensitive)
-///
-/// Underscore digit separators are not currently supported.
-fn parse_f64_from_str(value: &str) -> RunResult<f64> {
+/// - Underscore digit separators, strictly between two digits (`1_000.5`, `1e1_0`)
+pub(crate) fn parse_f64_from_str(value: &str) -> RunResult<f64> {
+    parse_f64(value).ok_or_else(|| value_error_could_not_convert_string_to_float(StringRepr(value)))
+}
+
+/// Parses ASCII bytes without accepting Unicode digits or whitespace encoded as UTF-8.
+fn parse_f64_from_bytes(value: &[u8]) -> RunResult<f64> {
+    str::from_utf8(value)
+        .ok()
+        .filter(|text| text.is_ascii())
+        .and_then(parse_f64)
+        .ok_or_else(|| value_error_could_not_convert_string_to_float(bytes_repr(value)))
+}
+
+/// Parses shared float syntax without constructing the caller-specific error.
+fn parse_f64(value: &str) -> Option<f64> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(value_error_could_not_convert_string_to_float(value));
+        return None;
     }
+    let stripped;
+    let trimmed = if trimmed.contains('_') {
+        stripped = strip_underscores(trimmed)?;
+        stripped.as_str()
+    } else {
+        trimmed
+    };
 
     let lower = trimmed.to_ascii_lowercase();
     let parsed = match lower.as_str() {
@@ -587,21 +275,36 @@ fn parse_f64_from_str(value: &str) -> RunResult<f64> {
         "-inf" | "-infinity" => f64::NEG_INFINITY,
         "nan" | "+nan" => f64::NAN,
         "-nan" => -f64::NAN,
-        _ => trimmed
-            .parse::<f64>()
-            .map_err(|_| value_error_could_not_convert_string_to_float(value))?,
+        _ => trimmed.parse::<f64>().ok()?,
     };
 
-    Ok(parsed)
+    Some(parsed)
 }
 
-/// Creates the `ValueError` raised by `float()` when a string cannot be parsed.
-///
-/// Matches CPython's message format: `could not convert string to float: '...'`.
-fn value_error_could_not_convert_string_to_float(value: &str) -> RunError {
+/// Removes digit-separator underscores, or returns `None` when one is not
+/// strictly between two digits (CPython's `_Py_string_to_number_with_underscores`).
+pub(crate) fn strip_underscores(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        if c == '_' {
+            let before = i.checked_sub(1).map(|j| bytes[j]);
+            let after = bytes.get(i + 1);
+            if !(before.is_some_and(|b| b.is_ascii_digit()) && after.is_some_and(u8::is_ascii_digit)) {
+                return None;
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// Creates a `float()` ValueError using the original str/bytes argument's Python representation.
+fn value_error_could_not_convert_string_to_float(value: impl fmt::Display) -> RunError {
     SimpleException::new_msg(
         ExcType::ValueError,
-        format!("could not convert string to float: {}", StringRepr(value)),
+        format!("could not convert string to float: {value}"),
     )
     .into()
 }
@@ -620,7 +323,7 @@ struct IntArgs {
 
 /// Implements the `int()` constructor: numeric coercion, and str/bytes
 /// parsing with an optional base (auto-detected when `base=0`).
-fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let IntArgs { x, base } = IntArgs::from_args(args, vm)?;
     let Some(x) = x else {
         // `int()` → 0; `int(base=N)` complains about the missing value even
@@ -638,15 +341,9 @@ fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         None => int_convert(x, vm),
         Some(base) => {
             let base = int_base(base, vm)?;
-            let interns = vm.interns;
-            match x {
-                Value::InternString(string_id) => parse_int_from_str(interns.get_str(*string_id), base, vm.heap),
-                Value::InternBytes(bytes_id) => parse_int_from_bytes(interns.get_bytes(*bytes_id), base, vm.heap),
-                Value::Ref(heap_id) => match vm.heap.get(*heap_id) {
-                    HeapData::Str(s) => parse_int_from_str(s.as_str(), base, vm.heap),
-                    HeapData::Bytes(b) => parse_int_from_bytes(b.as_slice(), base, vm.heap),
-                    _ => Err(ExcType::type_error_int_non_string_with_base()),
-                },
+            match x.py_value(vm) {
+                PyValue::Str(value) => parse_int_from_str(value.as_str(vm), base, vm.heap),
+                PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), base, vm.heap),
                 _ => Err(ExcType::type_error_int_non_string_with_base()),
             }
         }
@@ -655,20 +352,16 @@ fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `int(x)` with no base: numeric coercion plus base-10 str/bytes parsing.
 fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    let interns = vm.interns;
-    match x {
-        Value::Int(i) => Ok(Value::Int(*i)),
-        Value::Float(f) => Ok(Value::Int(f64_to_i64_truncate(*f))),
-        Value::Bool(b) => Ok(Value::Int(i64::from(*b))),
-        Value::InternString(string_id) => parse_int_from_str(interns.get_str(*string_id), 10, vm.heap),
-        Value::InternBytes(bytes_id) => parse_int_from_bytes(interns.get_bytes(*bytes_id), 10, vm.heap),
-        Value::Ref(heap_id) => match vm.heap.get(*heap_id) {
-            HeapData::Str(s) => parse_int_from_str(s.as_str(), 10, vm.heap),
-            HeapData::Bytes(b) => parse_int_from_bytes(b.as_slice(), 10, vm.heap),
-            HeapData::LongInt(_) => Ok(x.clone_with_heap(vm.heap)),
+    if let Some(value) = x.py_int_impl(vm)? {
+        Ok(value)
+    } else if let Some(value) = x.py_index_impl(vm)? {
+        Ok(value)
+    } else {
+        match x.py_value(vm) {
+            PyValue::Str(value) => parse_int_from_str(value.as_str(vm), 10, vm.heap),
+            PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
             _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
-        },
-        _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
+        }
     }
 }
 
@@ -680,13 +373,7 @@ fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// `TypeError` before the range is checked.
 fn int_base(base: Value, vm: &mut VM<'_>) -> RunResult<u32> {
     defer_drop!(base, vm);
-    let n = match base {
-        Value::Bool(b) => i64::from(*b),
-        Value::Int(i) => *i,
-        // Clamped by PyNumber_AsSsize_t: any i64-overflowing int is out of range.
-        _ if is_long_int(base, vm) => i64::MAX,
-        _ => return Err(ExcType::type_error_not_integer(&base.py_type_name(vm))),
-    };
+    let n = base.saturating_index(vm)?;
     match u32::try_from(n) {
         Ok(0) => Ok(0),
         Ok(b @ 2..=36) => Ok(b),
@@ -699,7 +386,7 @@ fn int_base(base: Value, vm: &mut VM<'_>) -> RunResult<u32> {
 /// `base` is `0` (auto-detect from a `0x`/`0o`/`0b` prefix) or `2..=36`.
 /// Returns `Value::Int` if the value fits in i64, otherwise allocates a
 /// `LongInt` on the heap. Returns `ValueError` on failure.
-fn parse_int_from_str(value: &str, base: u32, heap: &HeapReader<'_>) -> RunResult<Value> {
+fn parse_int_from_str(value: &str, base: u32, heap: &Heap) -> RunResult<Value> {
     // Fast path: plain base-10 literals parse directly (no whitespace,
     // underscores or prefix handling needed).
     if base == 10
@@ -725,7 +412,7 @@ fn parse_int_from_str(value: &str, base: u32, heap: &HeapReader<'_>) -> RunResul
 ///
 /// Unlike `str`, bytes must not treat UTF-8 encodings of Unicode whitespace as
 /// separators. Failures repr the input as a bytes literal, matching CPython.
-fn parse_int_from_bytes(bytes: &[u8], base: u32, heap: &HeapReader<'_>) -> RunResult<Value> {
+fn parse_int_from_bytes(bytes: &[u8], base: u32, heap: &Heap) -> RunResult<Value> {
     let invalid = || ExcType::value_error_invalid_literal_for_int(base, bytes_repr(bytes));
     match str::from_utf8(bytes.trim_ascii()) {
         Ok(s) => parse_int_digits(s, base, &invalid, heap),
@@ -745,12 +432,7 @@ enum IntScanState {
 
 /// Parses a whitespace-trimmed str/bytes int literal: sign, base prefix,
 /// underscore placement, digit limits, and BigInt promotion.
-fn parse_int_digits(
-    value: &str,
-    base: u32,
-    invalid: &impl Fn() -> RunError,
-    heap: &HeapReader<'_>,
-) -> RunResult<Value> {
+fn parse_int_digits(value: &str, base: u32, invalid: &impl Fn() -> RunError, heap: &Heap) -> RunResult<Value> {
     let (negative, body) = match value.strip_prefix(['+', '-']) {
         Some(rest) => (value.starts_with('-'), rest),
         None => (false, value),

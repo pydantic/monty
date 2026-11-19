@@ -12,15 +12,19 @@ use std::{
 };
 
 use chrono::TimeDelta as ChronoTimeDelta;
+use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, is_long_int},
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
-    types::{CmpOrder, LazyHeapSet, PyTrait, Type, date, datetime, str::allocate_string},
+    types::{
+        CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef, date, datetime, long_int, str::allocate_string,
+        tuple::allocate_tuple,
+    },
     value::{EitherStr, Value},
 };
 
@@ -34,7 +38,7 @@ pub(crate) const SECONDS_PER_HOUR: i32 = 3_600;
 pub(crate) const SECONDS_PER_MINUTE: i32 = 60;
 pub(crate) const MICROSECONDS_PER_SECOND: i128 = 1_000_000;
 const MILLISECONDS_PER_SECOND: i128 = 1_000;
-const DAY_MICROSECONDS: i128 = (DAY_SECONDS as i128) * MICROSECONDS_PER_SECOND;
+pub(crate) const DAY_MICROSECONDS: i128 = (DAY_SECONDS as i128) * MICROSECONDS_PER_SECOND;
 const HOUR_MICROSECONDS: i128 = (SECONDS_PER_HOUR as i128) * MICROSECONDS_PER_SECOND;
 const MINUTE_MICROSECONDS: i128 = (SECONDS_PER_MINUTE as i128) * MICROSECONDS_PER_SECOND;
 
@@ -171,6 +175,77 @@ pub(crate) fn from_total_microseconds(total_microseconds: i128) -> RunResult<Tim
     Ok(TimeDelta(delta))
 }
 
+/// Total microseconds of a `timedelta` divisor, or `None` if `other` is not one.
+///
+/// The zero check lives here so `/`, `//`, `%` and `divmod` all raise the same
+/// `ZeroDivisionError` rather than each repeating it.
+pub(crate) fn rhs_microseconds(other: &Value, vm: &VM<'_>) -> RunResult<Option<i128>> {
+    let Value::Ref(id) = other else {
+        return Ok(None);
+    };
+    let HeapData::TimeDelta(rhs) = vm.heap.get(*id) else {
+        return Ok(None);
+    };
+    let total = total_microseconds(rhs);
+    if total == 0 {
+        return Err(ExcType::zero_division().into());
+    }
+    Ok(Some(total))
+}
+
+/// Wraps a `td // td` quotient as a Python int.
+///
+/// Dividing by `timedelta.resolution` counts every microsecond in the range, so
+/// the quotient reaches ~8.6e19 and overflows `i64` — hence the `LongInt` arm.
+pub(crate) fn int_from_microseconds(quotient: i128, heap: &Heap) -> Value {
+    match i64::try_from(quotient) {
+        Ok(quotient) => Value::Int(quotient),
+        Err(_) => long_int::wide_i128_into_value(quotient, heap),
+    }
+}
+
+/// Python's floor division and remainder for `i128`.
+///
+/// Rust's `/` truncates toward zero and `div_euclid` forces a positive
+/// remainder; Python floors and gives the remainder the *divisor's* sign, so
+/// `3 // -2` is `-2` remainder `-1`. Callers must reject a zero divisor first;
+/// both operands are microsecond counts, far inside `i128`, so neither step
+/// can overflow.
+pub(crate) fn floor_div_rem(total: i128, divisor: i128) -> (i128, i128) {
+    let quotient = total / divisor;
+    let remainder = total % divisor;
+    if remainder != 0 && (remainder < 0) != (divisor < 0) {
+        (quotient - 1, remainder + divisor)
+    } else {
+        (quotient, remainder)
+    }
+}
+
+/// `timedelta.min`, `timedelta.max` and `timedelta.resolution`.
+pub(crate) fn class_attr(attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
+    // One microsecond short of `MAX_TIMEDELTA_DAYS + 1` days, which normalizes to
+    // CPython's `timedelta(days=999999999, seconds=86399, microseconds=999999)`.
+    const MAX_MICROS: i128 = ((MAX_TIMEDELTA_DAYS as i128) + 1) * DAY_MICROSECONDS - 1;
+    const MIN_MICROS: i128 = (MIN_TIMEDELTA_DAYS as i128) * DAY_MICROSECONDS;
+    let micros = match attr.static_string(vm.interns)? {
+        StaticStrings::Min => MIN_MICROS,
+        StaticStrings::Max => MAX_MICROS,
+        StaticStrings::Resolution => 1,
+        _ => return None,
+    };
+    Some(allocate_micros(micros, vm.heap))
+}
+
+/// Allocates a `timedelta` from a microsecond count known to be in range.
+///
+/// Used for the class constants (`resolution`, `min`, `max`) and by
+/// `utcoffset()`; anything derived from user input must go through [`new`] or
+/// [`from_total_microseconds`] so the overflow is reported rather than panicked.
+pub(crate) fn allocate_micros(total_microseconds: i128, heap: &Heap) -> Value {
+    let delta = from_total_microseconds(total_microseconds).expect("caller guarantees an in-range timedelta");
+    Value::Ref(heap.allocate(HeapData::TimeDelta(delta)))
+}
+
 /// Creates a `timedelta` from constructor arguments.
 ///
 /// Supports positional `(days, seconds, microseconds)` and keyword arguments
@@ -297,8 +372,8 @@ impl HeapItem for TimeDelta {
 /// `HeapRead`-based dispatch for `TimeDelta`, enabling the `HeapReadOutput` enum to
 /// delegate `PyTrait` calls to heap-resident timedeltas.
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::TimeDelta
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::TimeDelta.into()
     }
 
     fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
@@ -355,9 +430,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         Ok(allocate_string(s, vm.heap))
     }
 
-    /// `-delta` — `from_total_microseconds` is fallible, though no in-range
-    /// value can overflow it here: the bounds are `±999999999` days, so every
-    /// negation lands back inside them.
+    fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let delta = from_total_microseconds(total_microseconds(self.get(vm.heap)).abs())?;
+        Ok(Some(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(delta)))))
+    }
+
+    /// Negation can overflow because the upper bound includes a partial day
+    /// beyond `999999999` days, while the lower bound is exactly `-999999999` days.
     fn py_neg_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         let negated = from_total_microseconds(-total_microseconds(self.get(vm.heap)))?;
         Ok(Some(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(negated)))))
@@ -371,18 +450,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         match other.read_heap(vm) {
-            Some(HeapReadOutput::Date(other)) => Ok(date::py_add(*other.get(vm.heap), *self.get(vm.heap), vm.heap)),
+            Some(HeapReadOutput::Date(other)) => {
+                date::py_add(*other.get(vm.heap), *self.get(vm.heap), vm.heap).map(Some)
+            }
             Some(HeapReadOutput::DateTime(other)) => {
                 let other = other.get(vm.heap).clone();
                 let value = *self.get(vm.heap);
-                Ok(datetime::py_add(&other, &value, vm.heap))
+                datetime::py_add(&other, &value, vm.heap).map(Some)
             }
             Some(HeapReadOutput::TimeDelta(other)) => {
-                let total = total_microseconds(self.get(vm.heap)).checked_add(total_microseconds(other.get(vm.heap)));
-                let Some(total) = total else { return Ok(None) };
-                let Ok(result) = from_total_microseconds(total) else {
-                    return Ok(None);
-                };
+                let total = total_microseconds(self.get(vm.heap)) + total_microseconds(other.get(vm.heap));
+                let result = from_total_microseconds(total)?;
                 Ok(Some(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(result)))))
             }
             _ => Ok(None),
@@ -393,11 +471,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         let Some(HeapReadOutput::TimeDelta(other)) = other.read_heap(vm) else {
             return Ok(None);
         };
-        let total = total_microseconds(self.get(vm.heap)).checked_sub(total_microseconds(other.get(vm.heap)));
-        let Some(total) = total else { return Ok(None) };
-        let Ok(result) = from_total_microseconds(total) else {
-            return Ok(None);
-        };
+        let total = total_microseconds(self.get(vm.heap)) - total_microseconds(other.get(vm.heap));
+        let result = from_total_microseconds(total)?;
         Ok(Some(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(result)))))
     }
 
@@ -419,6 +494,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     }
 
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        // `td / td` is a plain ratio, so it yields a float rather than a duration.
+        if let Some(rhs) = rhs_microseconds(other, vm)? {
+            let ratio = total_microseconds(self.get(vm.heap)) as f64 / rhs as f64;
+            return Ok(Some(Value::Float(ratio)));
+        }
         let divisor = match other {
             Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
             Value::Int(value) => i128::from(*value),
@@ -432,6 +512,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     }
 
     fn py_floordiv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        // `td // td` counts whole divisors, so it yields an int.
+        if let Some(rhs) = rhs_microseconds(other, vm)? {
+            let (quotient, _) = floor_div_rem(total_microseconds(self.get(vm.heap)), rhs);
+            return Ok(Some(int_from_microseconds(quotient, vm.heap)));
+        }
         let divisor = match other {
             Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
             Value::Int(value) => i128::from(*value),
@@ -439,28 +524,50 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
             _ => return Ok(None),
         };
         let total = total_microseconds(self.get(vm.heap));
-        let result = from_total_microseconds(total.div_euclid(divisor))?;
+        let (quotient, _) = floor_div_rem(total, divisor);
+        let result = from_total_microseconds(quotient)?;
         Ok(Some(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(result)))))
     }
 
+    fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        // Only defined against another timedelta; `td % int` is a TypeError in
+        // CPython, so anything else falls through to the caller's error.
+        let Some(rhs) = rhs_microseconds(other, vm)? else {
+            return Ok(None);
+        };
+        let (_, remainder) = floor_div_rem(total_microseconds(self.get(vm.heap)), rhs);
+        let result = from_total_microseconds(remainder)?;
+        Ok(Some(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(result)))))
+    }
+
+    fn py_divmod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        // Like `%`, only defined against another timedelta. It pairs the whole
+        // count `//` yields with the duration `%` leaves over.
+        let Some(rhs) = rhs_microseconds(other, vm)? else {
+            return Ok(None);
+        };
+        let (quotient, remainder) = floor_div_rem(total_microseconds(self.get(vm.heap)), rhs);
+        let quotient = int_from_microseconds(quotient, vm.heap);
+        let remainder = allocate_micros(remainder, vm.heap);
+        Ok(Some(allocate_tuple(smallvec![quotient, remainder], vm.heap)))
+    }
+
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if attr.string_id() == Some(StaticStrings::TotalSeconds.into()) {
+        if attr.static_string(vm.interns) == Some(StaticStrings::TotalSeconds) {
             // Copy the TimeDelta to release the HeapRead borrow before checking args
             let td = *self.get(vm.heap);
             args.check_zero_args("timedelta.total_seconds", vm.heap)?;
             return Ok(CallResult::Value(Value::Float(total_seconds(&td))));
         }
-        Err(ExcType::attribute_error(Type::TimeDelta, attr.as_str(vm.interns)))
+        Err(ExcType::attribute_error_method(Type::TimeDelta, attr, args, vm))
     }
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let (days, seconds, microseconds) = components(self.get(vm.heap));
-        match attr.string_id() {
-            Some(id) if id == StaticStrings::Days => Ok(Some(CallResult::Value(Value::Int(i64::from(days))))),
-            Some(id) if id == StaticStrings::Seconds => Ok(Some(CallResult::Value(Value::Int(i64::from(seconds))))),
-            Some(id) if id == StaticStrings::Microseconds => {
-                Ok(Some(CallResult::Value(Value::Int(i64::from(microseconds)))))
-            }
+        match attr.static_string(vm.interns) {
+            Some(StaticStrings::Days) => Ok(Some(CallResult::Value(Value::Int(i64::from(days))))),
+            Some(StaticStrings::Seconds) => Ok(Some(CallResult::Value(Value::Int(i64::from(seconds))))),
+            Some(StaticStrings::Microseconds) => Ok(Some(CallResult::Value(Value::Int(i64::from(microseconds))))),
             _ => Ok(None),
         }
     }

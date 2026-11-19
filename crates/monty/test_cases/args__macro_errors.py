@@ -1,7 +1,7 @@
 # Argument-extraction errors emitted by the `#[derive(FromArgs)]` macro.
 #
 # This file is the source of truth for every error path the macro (and
-# the runtime binder in `crates/monty/src/args/binder.rs`) can produce,
+# the runtime binder in `crates/monty/src/args/bind_native.rs`) can produce,
 # exercising each across the style families (`def`, `clinic`, `c`,
 # `c_named`, `unpack`) and the `at_most_total` modifier.
 #
@@ -10,13 +10,70 @@
 # qualifies method names that CPython leaves bare (e.g. `str.expandtabs()`
 # vs `expandtabs()`).
 import asyncio
+import base64
+import binascii
+import bisect
+import copy
 import datetime
 import json
+import math
 import re
 import sys
 import unicodedata
 
 is_monty = sys.platform == 'monty'
+
+# === Static keyword matching: ASCII and multi-character names ===
+assert base64.b64encode(s=b'a') == b'YQ=='
+assert base64.a85encode(b=b'') == b''
+assert base64.b64decode(s='YQ==') == b'a'
+assert base64.b64decode(**{'S'.lower(): 'YQ=='}) == b'a'
+assert base64.b64decode(**{'s': '-w==', ''.join(['alt', 'chars']): b'-_'}) == b'\xfb'
+
+for key in ['s', 'S'.lower()]:
+    try:
+        base64.b64decode('YQ==', **{key: 'Yg=='})
+        assert False, 'expected duplicate keyword to fail'
+    except TypeError as e:
+        assert str(e) == "b64decode() got multiple values for argument 's'"
+
+for key in ['Z', 'z'.upper(), ''.join(['un', 'known'])]:
+    try:
+        base64.b64decode('YQ==', **{key: 'Yg=='})
+        assert False, 'expected unknown keyword to fail'
+    except TypeError as e:
+        assert str(e) == f"b64decode() got an unexpected keyword argument '{key}'"
+
+# === Math aggregations: positional-only calls and keyword-only start ===
+for function, args, kwargs, message in [
+    (math.hypot, (), {'x': 1}, 'math.hypot() takes no keyword arguments'),
+    (math.hypot, ('bad',), {'x': 1}, 'math.hypot() takes no keyword arguments'),
+    (math.fsum, (), {}, 'math.fsum() takes exactly one argument (0 given)'),
+    (math.fsum, ([], []), {}, 'math.fsum() takes exactly one argument (2 given)'),
+    (math.fsum, (), {'seq': []}, 'math.fsum() takes no keyword arguments'),
+    (math.dist, (), {}, 'dist expected 2 arguments, got 0'),
+    (math.dist, ([], [], []), {}, 'dist expected 2 arguments, got 3'),
+    (math.dist, (), {'p': [], 'q': []}, 'math.dist() takes no keyword arguments'),
+    (math.sumprod, ([],), {}, 'sumprod expected 2 arguments, got 1'),
+    (math.sumprod, ([], [], []), {}, 'sumprod expected 2 arguments, got 3'),
+    (math.sumprod, (), {'p': [], 'q': []}, 'math.sumprod() takes no keyword arguments'),
+    (math.prod, (), {}, 'prod() takes exactly 1 positional argument (0 given)'),
+    (math.prod, ([], 2), {}, 'prod() takes exactly 1 positional argument (2 given)'),
+    (math.prod, (), {'iterable': []}, 'prod() takes exactly 1 positional argument (0 given)'),
+    (math.prod, ([],), {'bogus': 1}, "prod() got an unexpected keyword argument 'bogus'"),
+    (math.prod, (1,), {'bogus': 1}, "prod() got an unexpected keyword argument 'bogus'"),
+    (math.prod, ([], 2), {'bogus': 1}, 'prod() takes at most 2 arguments (3 given)'),
+    (math.prod, ([],), {'start': 1, 'bogus': 1}, 'prod() takes at most 2 arguments (3 given)'),
+    (math.fma, (), {}, 'fma expected 3 arguments, got 0'),
+    (math.fma, (1, 2, 3, 4), {}, 'fma expected 3 arguments, got 4'),
+    (math.fma, (), {'x': 1, 'y': 2, 'z': 3}, 'math.fma() takes no keyword arguments'),
+    (math.fma, ('bad', 2, 3), {'x': 1}, 'math.fma() takes no keyword arguments'),
+]:
+    try:
+        function(*args, **kwargs)
+        assert False, 'invalid math arguments must fail'
+    except TypeError as e:
+        assert str(e) == message, (str(e), message)
 
 # =====================================================================
 # === Clinic style (the default — plus `def` for pure-Python targets) ===
@@ -89,6 +146,76 @@ except TypeError as e:
     assert str(e) == (
         'dumps() takes 1 positional argument but 2 positional arguments (and 1 keyword-only argument) were given'
     ), f'py-def-overflow-kwonly: {e}'
+
+# `json.load` / `json.dump` bind like `loads` / `dumps` with the file object
+# as an extra positional; unknown keywords name the CPython decoder / encoder
+# constructor that would have rejected them.
+try:
+    json.load()
+    assert False, 'json.load() should raise missing'
+except TypeError as e:
+    assert str(e) == "load() missing 1 required positional argument: 'fp'"
+
+try:
+    json.load(1, 2)
+    assert False, 'json.load(1, 2) should raise overflow'
+except TypeError as e:
+    assert str(e) == 'load() takes 1 positional argument but 2 were given'
+
+try:
+    json.load(1, fp=2)
+    assert False, 'json.load(1, fp=2) should raise multiple-values'
+except TypeError as e:
+    assert str(e) == "load() got multiple values for argument 'fp'"
+
+
+# CPython reads `fp` before `loads` rejects the keyword, so the object needs a `read`.
+class _JsonReader:
+    def read(self):
+        return '1'
+
+
+try:
+    json.load(_JsonReader(), bogus=2)
+    assert False, 'json.load(bogus=) should raise'
+except TypeError as e:
+    assert str(e) == "JSONDecoder.__init__() got an unexpected keyword argument 'bogus'"
+
+try:
+    json.loads('1', bogus=2)
+    assert False, 'json.loads(bogus=) should raise'
+except TypeError as e:
+    assert str(e) == "JSONDecoder.__init__() got an unexpected keyword argument 'bogus'"
+
+try:
+    json.dump()
+    assert False, 'json.dump() should raise missing'
+except TypeError as e:
+    assert str(e) == "dump() missing 2 required positional arguments: 'obj' and 'fp'"
+
+try:
+    json.dump(1)
+    assert False, 'json.dump(1) should raise missing'
+except TypeError as e:
+    assert str(e) == "dump() missing 1 required positional argument: 'fp'"
+
+try:
+    json.dump(1, 2, 3)
+    assert False, 'json.dump(1, 2, 3) should raise overflow'
+except TypeError as e:
+    assert str(e) == 'dump() takes 2 positional arguments but 3 were given'
+
+try:
+    json.dump(1, 2, obj=3)
+    assert False, 'json.dump(1, 2, obj=3) should raise multiple-values'
+except TypeError as e:
+    assert str(e) == "dump() got multiple values for argument 'obj'"
+
+try:
+    json.dump(1, 2, bogus=3)
+    assert False, 'json.dump(bogus=) should raise'
+except TypeError as e:
+    assert str(e) == "JSONEncoder.__init__() got an unexpected keyword argument 'bogus'"
 
 # === Python: missing required positional (PyArg_UnpackKeywords wording derived from `pos_only`) ===
 try:
@@ -216,6 +343,45 @@ try:
     assert False, 'map(fn) should require ≥2 args'
 except TypeError as e:
     assert str(e) == 'map() must have at least two arguments.', f'py-missing-1: {e}'
+
+# === def: copy() / deepcopy() arity and kwargs ===
+# Both are pure-Python `def`s in CPython, so binding names the missing
+# parameter and counts the optional ones in the too-many wording.
+try:
+    copy.copy()
+    assert False, 'copy() with no args should raise'
+except TypeError as e:
+    assert str(e) == "copy() missing 1 required positional argument: 'x'"
+
+try:
+    copy.deepcopy()
+    assert False, 'deepcopy() with no args should raise'
+except TypeError as e:
+    assert str(e) == "deepcopy() missing 1 required positional argument: 'x'"
+
+try:
+    copy.copy([], [])
+    assert False, 'copy() with 2 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'copy() takes 1 positional argument but 2 were given'
+
+try:
+    copy.deepcopy([], {}, None, 1)
+    assert False, 'deepcopy() with 4 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'deepcopy() takes from 1 to 3 positional arguments but 4 were given'
+
+try:
+    copy.copy(bogus=1)
+    assert False, 'copy() with an unknown kwarg should raise'
+except TypeError as e:
+    assert str(e) == "copy() got an unexpected keyword argument 'bogus'"
+
+try:
+    copy.deepcopy([1], memo={}, bogus=2)
+    assert False, 'deepcopy() with an unknown kwarg should raise'
+except TypeError as e:
+    assert str(e) == "deepcopy() got an unexpected keyword argument 'bogus'"
 
 # =====================================================================
 # === C style (`style = c` — anonymous "function" wording)           ===
@@ -697,3 +863,199 @@ try:
     assert False, 'enumerate lone non-string key should raise'
 except TypeError as e:
     assert str(e) == 'keywords must be strings'
+
+# =====================================================================
+# === def style: the base64 module (pure-Python defs in CPython) ===
+# =====================================================================
+
+try:
+    base64.b64encode()
+    assert False, 'b64encode() with no args should raise'
+except TypeError as e:
+    assert str(e) == "b64encode() missing 1 required positional argument: 's'"
+
+try:
+    base64.b64encode(b'a', b'-_', 1)
+    assert False, 'b64encode() with 3 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'b64encode() takes from 1 to 2 positional arguments but 3 were given'
+
+try:
+    base64.b64encode(b'a', bogus=1)
+    assert False, 'b64encode() with unknown kwarg should raise'
+except TypeError as e:
+    assert str(e) == "b64encode() got an unexpected keyword argument 'bogus'"
+
+try:
+    base64.b64decode(b'a', b'-_', True, 9)
+    assert False, 'b64decode() with 4 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'b64decode() takes from 1 to 3 positional arguments but 4 were given'
+
+try:
+    base64.b64decode(b'a', s=b'x')
+    assert False, 'b64decode() with a duplicated first argument should raise'
+except TypeError as e:
+    assert str(e) == "b64decode() got multiple values for argument 's'"
+
+# single-parameter functions report the fixed-arity form, not a range
+try:
+    base64.encodebytes(b'a', b'b')
+    assert False, 'encodebytes() with 2 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'encodebytes() takes 1 positional argument but 2 were given'
+
+try:
+    base64.b32decode()
+    assert False, 'b32decode() with no args should raise'
+except TypeError as e:
+    assert str(e) == "b32decode() missing 1 required positional argument: 's'"
+
+# keyword-only parameters do not widen the positional maximum, and supplying
+# any of them changes how the overflow counts what it was given
+try:
+    base64.a85encode(b'a', True)
+    assert False, 'a85encode() with 2 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'a85encode() takes 1 positional argument but 2 were given'
+
+try:
+    base64.a85encode(b'a', True, foldspaces=True)
+    assert False, 'a85encode() with 2 positionals and a keyword should raise'
+except TypeError as e:
+    assert str(e) == (
+        'a85encode() takes 1 positional argument but 2 positional arguments (and 1 keyword-only argument) were given'
+    )
+
+# =====================================================================
+# === binascii: the C parser families base64's pure Python delegates to ===
+# =====================================================================
+
+# === c_named + at_most_total: hexlify ===
+try:
+    binascii.hexlify()
+    assert False, 'hexlify() with no args should raise'
+except TypeError as e:
+    assert str(e) == "hexlify() missing required argument 'data' (pos 1)"
+
+try:
+    binascii.hexlify(b'a', b'-', 1, 2)
+    assert False, 'hexlify() with 4 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'hexlify() takes at most 3 arguments (4 given)'
+
+try:
+    binascii.hexlify(b'a', bogus=1)
+    assert False, 'hexlify() with unknown kwarg should raise'
+except TypeError as e:
+    assert str(e) == "hexlify() got an unexpected keyword argument 'bogus'"
+
+# === c_named: a required positional-only slot before keyword-only ones
+# reports the exact count in both directions, never a range ===
+try:
+    binascii.b2a_base64()
+    assert False, 'b2a_base64() with no args should raise'
+except TypeError as e:
+    assert str(e) == 'b2a_base64() takes exactly 1 positional argument (0 given)'
+
+try:
+    binascii.b2a_base64(b'a', False)
+    assert False, 'b2a_base64() with 2 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'b2a_base64() takes exactly 1 positional argument (2 given)'
+
+# `data` is positional-only, so naming it is an unfilled slot, not a conflict
+try:
+    binascii.b2a_base64(data=b'a')
+    assert False, 'b2a_base64() with data as a keyword should raise'
+except TypeError as e:
+    assert str(e) == 'b2a_base64() takes exactly 1 positional argument (0 given)'
+
+try:
+    binascii.a2b_base64(b'YWJj', True)
+    assert False, 'a2b_base64() with 2 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'a2b_base64() takes exactly 1 positional argument (2 given)'
+
+# === METH_O: unhexlify rejects keywords before counting positionals ===
+try:
+    binascii.unhexlify()
+    assert False, 'unhexlify() with no args should raise'
+except TypeError as e:
+    assert str(e) == 'binascii.unhexlify() takes exactly one argument (0 given)'
+
+try:
+    binascii.unhexlify(b'ab', 1)
+    assert False, 'unhexlify() with 2 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'binascii.unhexlify() takes exactly one argument (2 given)'
+
+try:
+    binascii.unhexlify(data=b'ab')
+    assert False, 'unhexlify() with a keyword should raise'
+except TypeError as e:
+    assert str(e) == 'binascii.unhexlify() takes no keyword arguments'
+
+# === unpack: crc32's `{name} expected …` arity, kwargs rejected wholesale ===
+try:
+    binascii.crc32()
+    assert False, 'crc32() with no args should raise'
+except TypeError as e:
+    assert str(e) == 'crc32 expected at least 1 argument, got 0'
+
+try:
+    binascii.crc32(b'a', 1, 2)
+    assert False, 'crc32() with 3 positionals should raise'
+except TypeError as e:
+    assert str(e) == 'crc32 expected at most 2 arguments, got 3'
+
+try:
+    binascii.crc32(data=b'a')
+    assert False, 'crc32() with a keyword should raise'
+except TypeError as e:
+    assert str(e) == 'binascii.crc32() takes no keyword arguments'
+
+# === check_zero_args: keywords are reported before the positional count ===
+# CPython's `PyArg_NoKeywords` runs first, so a lone keyword never reports
+# `(0 given)`, and a keyword alongside positionals still wins.
+try:
+    datetime.date(2020, 1, 1).isoformat(timespec='minutes')
+    assert False, 'isoformat(timespec=) should raise'
+except TypeError as e:
+    assert str(e) == 'date.isoformat() takes no keyword arguments'
+
+try:
+    datetime.date(2020, 1, 1).isoformat(1, bogus=2)
+    assert False, 'isoformat(1, bogus=) should raise'
+except TypeError as e:
+    assert str(e) == 'date.isoformat() takes no keyword arguments'
+
+try:
+    datetime.date(2020, 1, 1).isoformat(1)
+    assert False, 'isoformat(1) should raise'
+except TypeError as e:
+    assert str(e) == 'date.isoformat() takes no arguments (1 given)'
+
+
+# === bisect: Clinic keyword-capable arguments and a keyword-only key ===
+for f, name in [
+    (bisect.bisect_left, 'bisect_left'),
+    (bisect.bisect_right, 'bisect_right'),
+    (bisect.insort_left, 'insort_left'),
+    (bisect.insort_right, 'insort_right'),
+]:
+    cases = [
+        ((), {}, TypeError, name + "() missing required argument 'a' (pos 1)"),
+        (([],), {}, TypeError, name + "() missing required argument 'x' (pos 2)"),
+        (([], 1, 0, None, None), {}, TypeError, name + '() takes at most 4 positional arguments (5 given)'),
+        (([], 1), {'unknown': 1}, TypeError, name + "() got an unexpected keyword argument 'unknown'"),
+        (([], 1), {'a': []}, TypeError, 'argument for ' + name + "() given by name ('a') and position (1)"),
+        (([], 1), {'lo': 0.5, 'oops': 1}, TypeError, name + "() got an unexpected keyword argument 'oops'"),
+        (([], 1, 0.5), {'lo': 2}, TypeError, 'argument for ' + name + "() given by name ('lo') and position (3)"),
+    ]
+    for args, kwargs, error, message in cases:
+        try:
+            f(*args, **kwargs)
+            assert False, 'expected failure'
+        except error as exc:
+            assert str(exc) == message

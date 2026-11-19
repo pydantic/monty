@@ -22,32 +22,30 @@ pub(crate) mod defaultdict;
 
 use std::iter::once;
 
-use ruff_python_stdlib::identifiers::is_identifier;
+use ruff_python_stdlib::keyword::is_keyword;
 
 use self::counter::counter_update;
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::Builtins,
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap::{DropWithContext, HeapData, HeapReadOutput},
     intern::StaticStrings,
     types::{
         Dict, Module, NamedTupleClass, PyTrait, Type,
+        dict::{DictKind, dict_fromkeys},
         iter::collect_owned_iterable,
         str::{StringRepr, str_isidentifier},
     },
     value::{EitherStr, Value},
 };
 
-/// Creates the `collections` module and allocates it on the heap.
+/// Creates the `collections` module.
 ///
-/// # Panics
-///
-/// Panics if the required strings have not been pre-interned during prepare phase.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
-    let mut module = Module::new(StaticStrings::Collections);
+pub fn create_module(vm: &mut VM<'_>) -> Module {
+    let mut module = Module::new(StaticStrings::Collections, vm.interns);
 
     module.set_attr(StaticStrings::Deque, Value::Builtin(Builtins::Type(Type::Deque)), vm);
     module.set_attr(
@@ -68,20 +66,52 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         vm,
     );
 
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// The callable functions exposed by the `collections` module.
+#[monty_macros::explicit_discriminants(checksum = 0xdcd1_da27_4c85_d54e)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum CollectionsFunctions {
-    Namedtuple,
+    Namedtuple = 0,
 }
 
 /// Dispatches a `collections` module function call.
 pub(super) fn call(vm: &mut VM<'_>, function: CollectionsFunctions, args: ArgValues) -> RunResult<Value> {
     match function {
         CollectionsFunctions::Namedtuple => namedtuple(vm, args),
+    }
+}
+
+/// `Counter.fromkeys`, which CPython deliberately disables.
+pub(crate) fn counter_class_method(
+    attr: &EitherStr,
+    args: ArgValues,
+    vm: &mut VM<'_>,
+) -> Result<RunResult<CallResult>, ArgValues> {
+    if attr.static_string(vm.interns) == Some(StaticStrings::Fromkeys) {
+        args.drop_with(vm);
+        Ok(Err(ExcType::not_implemented(
+            "Counter.fromkeys() is undefined.  Use Counter(iterable) instead.",
+        )
+        .into()))
+    } else {
+        Err(args)
+    }
+}
+
+/// `defaultdict.fromkeys(...)` builds `cls()`, a defaultdict with no factory,
+/// matching CPython's inherited `dict.fromkeys` classmethod.
+pub(crate) fn defaultdict_class_method(
+    attr: &EitherStr,
+    args: ArgValues,
+    vm: &mut VM<'_>,
+) -> Result<RunResult<CallResult>, ArgValues> {
+    if attr.static_string(vm.interns) == Some(StaticStrings::Fromkeys) {
+        Ok(dict_fromkeys(args, DictKind::defaultdict(None), vm).map(CallResult::Value))
+    } else {
+        Err(args)
     }
 }
 
@@ -116,7 +146,13 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
     let Value::Ref(dict_id) = value else {
         unreachable!("just allocated a ref");
     };
-    if let Err(e) = counter_update(dict_id, source, kwargs, false, vm) {
+    let result = {
+        let HeapReadOutput::Dict(mut counter) = vm.heap.read(dict_id) else {
+            unreachable!("just allocated a Counter dict");
+        };
+        counter_update(&mut counter, source, kwargs, false, vm)
+    };
+    if let Err(e) = result {
         value.drop_with(vm);
         return Err(e);
     }
@@ -136,12 +172,12 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
 
     let factory = match factory_arg {
         None | Some(Value::None) => None,
-        Some(value) if value.is_callable(vm.heap) => Some(value),
+        Some(value) if value.is_callable(vm) => Some(value),
         Some(value) => {
             value.drop_with(vm);
             pos.drop_with(vm);
             kwargs.drop_with(vm);
-            return Err(ExcType::type_error("first argument must be callable or None"));
+            return Err(ExcType::defaultdict_factory_not_callable());
         }
     };
 
@@ -166,7 +202,7 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
     let Value::Ref(dict_id) = dict_value else {
         unreachable!("Dict::init returns a dict ref");
     };
-    let HeapReadOutput::Dict(mut dict) = vm.heap.read(dict_id) else {
+    let HeapReadOutput::Dict(dict) = vm.heap.read(dict_id) else {
         unreachable!("Dict::init returns a dict");
     };
     dict.get_mut(vm.heap).make_defaultdict(factory);
@@ -219,7 +255,7 @@ fn namedtuple(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         name
     } else {
         let as_str = typename.py_str(vm)?;
-        let owned = as_str.to_str(vm).map(str::to_owned);
+        let owned = as_str.try_to_str(vm).map(str::to_owned);
         as_str.drop_with(vm);
         EitherStr::from(owned?)
     };
@@ -242,7 +278,7 @@ fn namedtuple(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // CPython substitutes the calling module's `__name__` for a `None` module, and
     // otherwise stores the argument unvalidated (it need not be a string).
     let module = match module {
-        Value::None => Value::InternString(StaticStrings::DunderMain.into()),
+        Value::None => Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)),
         other => other.clone_with_heap(vm.heap),
     };
 
@@ -275,7 +311,7 @@ fn parse_field_names(field_names: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Stri
             defer_drop!(item, vm);
             let as_str = item.py_str(vm)?;
             defer_drop!(as_str, vm);
-            names.push(as_str.to_str(vm)?.to_owned());
+            names.push(as_str.as_str(vm).expect("py_str returns str").to_owned());
         }
         Ok(names)
     }
@@ -300,7 +336,7 @@ fn apply_rename(names: &mut [String]) {
     let mut seen: Vec<String> = Vec::with_capacity(names.len());
     for (index, name) in names.iter_mut().enumerate() {
         let invalid =
-            !str_isidentifier(name) || !is_identifier(name) || name.starts_with('_') || seen.iter().any(|s| s == name);
+            !str_isidentifier(name) || is_keyword(name) || name.starts_with('_') || seen.iter().any(|s| s == name);
         seen.push(name.clone());
         if invalid {
             *name = format!("_{index}");
@@ -322,9 +358,7 @@ fn validate_names(type_name: &str, field_names: &[String], rename: bool) -> RunR
                 repr_name(name)
             )));
         }
-        // `str.isidentifier()` accepts keywords, but ruff's `is_identifier`
-        // rejects them — so an identifier ruff rejects is exactly a keyword.
-        if !is_identifier(name) {
+        if is_keyword(name) {
             return Err(ExcType::value_error(format!(
                 "Type names and field names cannot be a keyword: {}",
                 repr_name(name)

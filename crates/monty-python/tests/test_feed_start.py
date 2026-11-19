@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +16,7 @@ from pydantic_monty import (
     AsyncFutureSnapshot,
     AsyncMonty,
     AsyncNameLookupSnapshot,
+    ClassInstance,
     FunctionSnapshot,
     FutureSnapshot,
     Monty,
@@ -22,7 +26,16 @@ from pydantic_monty import (
     MountDir,
     NameLookupSnapshot,
     OsFunction,
+    SourceRange,
 )
+
+
+@dataclass
+class _Counter:
+    value: int
+
+    def add(self, n: int) -> int:
+        return self.value + n
 
 
 def test_function_call_suspends_then_completes(session: MontySession):
@@ -32,7 +45,7 @@ def test_function_call_suspends_then_completes(session: MontySession):
     assert snap.args == snapshot((2, 3))
     assert snap.kwargs == snapshot({})
     assert snap.is_os_function == snapshot(False)
-    assert snap.is_method_call == snapshot(False)
+    assert snap.object_id == snapshot(None)
     done = snap.resume({'return_value': 5})
     assert isinstance(done, MontyComplete)
     assert done.output == snapshot(50)
@@ -42,6 +55,32 @@ def test_kwargs_surface(session: MontySession):
     snap = session.feed_start('greet(name="ada", times=2)')
     assert isinstance(snap, FunctionSnapshot)
     assert snap.kwargs == snapshot({'name': 'ada', 'times': 2})
+
+
+def test_method_call_snapshot_has_object_id(session: MontySession):
+    # a sandbox method call on a host instance surfaces as a FunctionSnapshot
+    # whose object_id is the receiver's session uuid (not included in args)
+    counter = _Counter(value=5)
+    snap = session.feed_start('c.add(3)', inputs={'c': ClassInstance(counter, allowed_methods='all')})
+    assert isinstance(snap, FunctionSnapshot)
+    assert snap.function_name == snapshot('add')
+    assert isinstance(snap.object_id, uuid.UUID)
+    assert snap.args == snapshot((3,))
+    done = snap.resume_auto()
+    assert isinstance(done, MontyComplete)
+    assert done.output == snapshot(8)
+
+
+def test_lazy_attr_name_lookup_snapshot_has_object_id(session: MontySession):
+    # a lazy attribute read surfaces as a NameLookupSnapshot scoped to the instance
+    counter = _Counter(value=7)
+    snap = session.feed_start('c.value', inputs={'c': ClassInstance(counter, lazy_attrs='all')})
+    assert isinstance(snap, NameLookupSnapshot)
+    assert snap.variable_name == snapshot('value')
+    assert isinstance(snap.object_id, uuid.UUID)
+    done = snap.resume_auto()
+    assert isinstance(done, MontyComplete)
+    assert done.output == snapshot(7)
 
 
 def test_resume_with_exception_instance(session: MontySession):
@@ -141,7 +180,7 @@ def test_os_call_surfaces_without_handler(session: MontySession):
 def test_os_handler_used_by_resume_auto(session: MontySession):
     """`feed_start` surfaces the OS call even with `os=`; `resume_auto` answers it."""
 
-    def handle_os(name: OsFunction, args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
+    def handle_os(*, name: OsFunction, args: tuple[Any, ...], **_: Any) -> str:
         assert name == 'Path.read_text'
         return 'file body'
 
@@ -168,6 +207,77 @@ def test_future_mechanism_sync(session: MontySession):
     done = nxt.resume({call_id: {'return_value': 99}})
     assert isinstance(done, MontyComplete)
     assert done.output == snapshot(99)
+
+
+def test_function_call_position(session: MontySession):
+    code = 'x = 1\ny = add(x, 2) + 1'
+    snap = session.feed_start(code)
+    assert isinstance(snap, FunctionSnapshot)
+    assert snap.position.dict() == snapshot({'filename': '<python-input-0>', 'start': 10, 'end': 19})
+    assert repr(snap.position) == snapshot("SourceRange(filename='<python-input-0>', start=10, end=19)")
+    assert snap.position == SourceRange(filename='<python-input-0>', start=10, end=19)
+    # offsets are UTF-8 bytes: slice the encoded source
+    assert code.encode()[snap.position.start : snap.position.end].decode() == snapshot('add(x, 2)')
+
+
+def test_position_counts_utf8_bytes(session: MontySession):
+    # the two-byte `é` puts the call at byte 13 but character 12
+    code = "x = 'é'\ny = add(x, 2)"
+    snap = session.feed_start(code)
+    assert isinstance(snap, FunctionSnapshot)
+    assert snap.position == SourceRange(filename='<python-input-0>', start=13, end=22)
+    assert code.encode()[snap.position.start : snap.position.end].decode() == snapshot('add(x, 2)')
+
+
+def test_position_inside_a_function_from_an_earlier_feed(session: MontySession):
+    session.feed_run('def helper(n):\n    return fetch(n)')
+    snap = session.feed_start('helper(3)')
+    assert isinstance(snap, FunctionSnapshot)
+    assert snap.position.dict() == snapshot({'filename': '<python-input-0>', 'start': 26, 'end': 34})
+
+
+def test_position_inside_eval_indexes_the_unstripped_string(session: MontySession):
+    snap = session.feed_start("eval('  1 + fetch()')")
+    assert isinstance(snap, FunctionSnapshot)
+    assert snap.position.dict() == snapshot({'filename': '<string>', 'start': 6, 'end': 13})
+
+
+def test_name_lookup_position(session: MontySession):
+    snap = session.feed_start('total = 1 + missing')
+    assert isinstance(snap, NameLookupSnapshot)
+    assert snap.position.dict() == snapshot({'filename': '<python-input-0>', 'start': 12, 'end': 19})
+
+
+def test_os_call_position(session: MontySession):
+    snap = session.feed_start("from pathlib import Path\nPath('/etc/x').read_text()")
+    assert isinstance(snap, FunctionSnapshot)
+    assert snap.is_os_function == snapshot(True)
+    assert snap.position.dict() == snapshot({'filename': '<python-input-0>', 'start': 25, 'end': 51})
+
+
+def test_future_snapshot_position_is_the_top_level_await(session: MontySession):
+    snap = session.feed_start(
+        'import asyncio\n\nasync def go():\n    return await fetch()\n\nawait asyncio.gather(go(), go())'
+    )
+    assert isinstance(snap, FunctionSnapshot)
+    assert snap.position.dict() == snapshot({'filename': '<python-input-0>', 'start': 49, 'end': 56})
+    second = snap.resume({'future': ...})
+    assert isinstance(second, FunctionSnapshot)
+    futures = second.resume({'future': ...})
+    assert isinstance(futures, FutureSnapshot)
+    assert futures.position.dict() == snapshot({'filename': '<python-input-0>', 'start': 58, 'end': 90})
+
+
+def test_position_survives_dump_and_load(pool: Monty):
+    with pool.checkout() as session:
+        snap = session.feed_start('y = fetch()\ny + 1')
+        assert isinstance(snap, FunctionSnapshot)
+        blob = snap.dump()
+
+    with pool.checkout() as session:
+        loaded_snap = session.load_snapshot(blob)
+        assert isinstance(loaded_snap, FunctionSnapshot)
+        assert loaded_snap.position.dict() == snapshot({'filename': '<python-input-0>', 'start': 4, 'end': 11})
 
 
 def test_future_cannot_resolve_to_future(session: MontySession):
@@ -208,6 +318,59 @@ def test_dump_at_suspension_then_load_and_resume(pool: Monty):
         done = loaded_snap.resume({'return_value': 41})
         assert isinstance(done, MontyComplete)
         assert done.output == snapshot(42)
+
+
+def test_dump_keeps_the_feeds_working_directory(pool: Monty):
+    # cwd is session state and travels inside a mid-feed dump, so the
+    # restoring session needs no `cwd=`
+    with pool.checkout() as session:
+        snap = session.feed_start('import os\nfetch()\nos.getcwd()', cwd='/work')
+        assert isinstance(snap, FunctionSnapshot)
+        blob = snap.dump()
+
+    with pool.checkout() as session:
+        loaded_snap = session.load_snapshot(blob)
+        assert isinstance(loaded_snap, FunctionSnapshot)
+        done = loaded_snap.resume({'return_value': None})
+        assert isinstance(done, MontyComplete)
+        assert done.output == snapshot('/work')
+
+
+@pytest.mark.parametrize(
+    'expression, expected',
+    [
+        ("open('./hello.txt').name", './hello.txt'),
+        ("open(b'./hello.txt').name", b'./hello.txt'),
+        ("[str(p) for p in Path('.').iterdir()]", ['hello.txt']),
+    ],
+)
+def test_dump_keeps_original_filesystem_paths(pool: Monty, tmp_path: Path, expression: str, expected: Any):
+    """Original path spelling survives suspension before the host returns a result."""
+    (tmp_path / 'hello.txt').write_text('hi')
+    with pool.checkout() as session:
+        snap = session.feed_start('from pathlib import Path\n' + expression, cwd='/data')
+        assert isinstance(snap, FunctionSnapshot)
+        blob = snap.dump()
+
+    with MountDir(host_path=tmp_path, virtual_path='/data') as mount:
+        with pool.checkout() as session:
+            loaded = session.load_snapshot(blob, mount=mount)
+            assert isinstance(loaded, FunctionSnapshot)
+            done = loaded.resume_auto()
+            assert isinstance(done, MontyComplete)
+            assert done.output == expected
+
+
+def test_dump_keeps_open_file_name_and_target(pool: Monty, tmp_path: Path):
+    """The display name and I/O target both survive dumping an already-open file."""
+    (tmp_path / 'hello.txt').write_text('hi')
+    with MountDir(host_path=tmp_path, virtual_path='/data') as mount:
+        with pool.checkout() as session:
+            session.feed_run("f = open('./hello.txt')", mount=mount)
+            blob = session.dump()
+        with pool.checkout() as session:
+            session.load_session(blob)
+            assert session.feed_run('(f.name, f.read())', cwd='/', mount=mount) == ('./hello.txt', 'hi')
 
 
 def test_loaded_snapshot_reports_the_dumps_script_name(pool: Monty):
@@ -294,7 +457,7 @@ def test_load_snapshot_mid_os_call_retains_payload(pool: Monty, tmp_path: Path):
 
 
 def test_load_without_resupplied_mount_degrades_to_os_calls(pool: Monty, tmp_path: Path):
-    # Mounts are host configuration serviced by the parent and never part of a
+    # Mounts are host configuration serviced by the client and never part of a
     # dump. A restore that omits them is not validated — the resumed feed's
     # filesystem calls simply surface as unhandled OS calls.
     (tmp_path / 'hello.txt').write_text('hi')
@@ -563,6 +726,22 @@ def test_sync_resume_auto_coroutine_external_raises(pool: Monty):
             session.feed_run('1 + 1')
 
 
+def test_sync_resume_auto_coroutine_os_callback_raises(pool: Monty):
+    # as for a coroutine external: the sync session has no event loop to run it on
+    async def handle_os(**_: Any) -> str:
+        return 'file body'
+
+    with pool.checkout() as session:
+        snap = session.feed_start("from pathlib import Path\nPath('/data/x').read_text()", os=handle_os)
+        assert isinstance(snap, FunctionSnapshot)
+        with pytest.raises(RuntimeError) as exc_info:
+            snap.resume_auto()
+        assert str(exc_info.value) == snapshot('async os callbacks require AsyncMonty')
+        # the discarded checkout is not reusable
+        with pytest.raises(RuntimeError):
+            session.feed_run('1 + 1')
+
+
 def test_load_snapshot_resume_auto_with_external_lookup(pool: Monty):
     with pool.checkout() as session:
         snap = session.feed_start('y = fetch()\ny + 1')
@@ -596,12 +775,107 @@ async def test_async_resume_auto_coroutine_external():
         async with pool.checkout() as session:
             snap = await session.feed_start(code, external_lookup={'go': go})
             assert isinstance(snap, AsyncFunctionSnapshot)
-            # the coroutine is spawned and answered with a pending future
-            fut = await snap.resume_auto()
-            assert isinstance(fut, AsyncFutureSnapshot)
-            done = await fut.resume_auto()
+            assert snap.allow_eager_await
+            done = await snap.resume_auto()
             assert isinstance(done, MontyComplete)
             assert done.output == snapshot(99)
+
+
+async def test_async_resume_auto_awaits_asyncio_sleep_eagerly():
+    """An `asyncio.sleep` awaited at once is settled in place, with no future snapshot."""
+    waited: list[float] = []
+
+    async def handle_os(*, name: OsFunction, args: tuple[Any, ...], **_: Any) -> None:
+        waited.append(args[0])
+        await asyncio.sleep(args[0])
+
+    async with AsyncMonty() as pool:
+        async with pool.checkout(os_policy={'sleep': 'call_host'}) as session:
+            snap = await session.feed_start("import asyncio\nawait asyncio.sleep(0.001, 'woken')", os=handle_os)
+            assert isinstance(snap, AsyncFunctionSnapshot)
+            assert snap.is_os_function
+            assert snap.allow_eager_await
+            done = await snap.resume_auto()
+            assert isinstance(done, MontyComplete)
+            assert done.output == snapshot('woken')
+            assert waited == snapshot([0.001])
+
+
+async def test_async_resume_auto_sync_os_callback():
+    def handle_os(*, name: OsFunction, **_: Any) -> str:
+        assert name == 'Path.read_text'
+        return 'file body'
+
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            snap = await session.feed_start("from pathlib import Path\nPath('/data/x').read_text()", os=handle_os)
+            assert isinstance(snap, AsyncFunctionSnapshot)
+            assert snap.is_os_function
+            done = await snap.resume_auto()
+            assert isinstance(done, MontyComplete)
+            assert done.output == snapshot('file body')
+
+
+async def test_async_resume_auto_coroutine_os_callback_is_awaited_as_a_value():
+    """The sandbox does not await `Path.read_text`, so the coroutine settles before it resumes."""
+
+    async def handle_os(*, name: OsFunction, **_: Any) -> str:
+        assert name == 'Path.read_text'
+        await asyncio.sleep(0.001)
+        return 'file body'
+
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            snap = await session.feed_start("from pathlib import Path\nPath('/data/x').read_text()", os=handle_os)
+            assert isinstance(snap, AsyncFunctionSnapshot)
+            assert not snap.allow_eager_await
+            done = await snap.resume_auto()
+            assert isinstance(done, MontyComplete)
+            assert done.output == snapshot('file body')
+
+
+async def test_async_resume_auto_gathered_asyncio_sleeps_are_futures():
+    """With sibling tasks to run, each sleep is spawned and delivered by the future snapshot."""
+    started: list[float] = []
+
+    async def handle_os(*, name: OsFunction, args: tuple[Any, ...], **_: Any) -> None:
+        assert name == 'asyncio.sleep'
+        started.append(args[0])
+        await asyncio.sleep(args[0])
+
+    code = "import asyncio\nawait asyncio.gather(asyncio.sleep(0.002, 'a'), asyncio.sleep(0.001, 'b'))"
+    async with AsyncMonty() as pool:
+        async with pool.checkout(os_policy={'sleep': 'call_host'}) as session:
+            snap: Any = await session.feed_start(code, os=handle_os)
+            kinds: list[str] = []
+            while not isinstance(snap, MontyComplete):
+                kinds.append(type(snap).__name__)
+                assert not getattr(snap, 'allow_eager_await', False)
+                snap = await snap.resume_auto()
+            assert snap.output == snapshot(['a', 'b'])
+            assert started == snapshot([0.002, 0.001])
+            # one or two future snapshots follow, depending on whether the sleeps finish together
+            assert kinds[:3] == snapshot(['AsyncFunctionSnapshot', 'AsyncFunctionSnapshot', 'AsyncFutureSnapshot'])
+
+
+async def test_async_allow_eager_await_survives_snapshot_restore():
+    """A restored call retains eager eligibility and finishes without a future suspension."""
+
+    async def go() -> list[int]:
+        return [42]
+
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            snap = await session.feed_start('await go()', external_lookup={'go': go})
+            assert isinstance(snap, AsyncFunctionSnapshot)
+            blob = snap.dump()
+        async with pool.checkout() as session:
+            restored = await session.load_snapshot(blob, external_lookup={'go': go})
+            assert isinstance(restored, AsyncFunctionSnapshot)
+            assert restored.allow_eager_await
+            done = await restored.resume_auto()
+            assert isinstance(done, MontyComplete)
+            assert done.output == [42]
 
 
 async def test_async_resume_auto_multiple_pending_coroutines():
@@ -627,7 +901,8 @@ async def test_async_resume_auto_name_lookup():
             assert done.output == snapshot(42)
 
 
-async def test_async_restored_future_snapshot_resume_auto_errors():
+@pytest.mark.parametrize('restore', [False, True])
+async def test_async_future_snapshot_resume_auto_rejection_preserves_manual_resume(restore: bool):
     # a restored FutureSnapshot's coroutines lived in the previous process, so
     # resume_auto has nothing to await and errors — resolve it manually instead
     code = 'import asyncio\nasync def main():\n    return await go()\nasyncio.run(main())'
@@ -640,8 +915,78 @@ async def test_async_restored_future_snapshot_resume_auto_errors():
             blob = fut.dump()
 
         async with pool.checkout() as session:
-            loaded = await session.load_snapshot(blob)
+            if restore:
+                loaded = await session.load_snapshot(blob)
+            else:
+                snap = await session.feed_start(code)
+                assert isinstance(snap, AsyncFunctionSnapshot)
+                loaded = await snap.resume({'future': ...})
             assert isinstance(loaded, AsyncFutureSnapshot)
+            (call_id,) = loaded.pending_call_ids
+            retry_blob = loaded.dump()
+            for _ in range(2):
+                with pytest.raises(RuntimeError) as exc_info:
+                    await loaded.resume_auto()
+                assert str(exc_info.value) == snapshot('No pending async tasks but ResolveFutures requested')
+                retry_blob = loaded.dump()
+
+            # Claiming manual resume takes effect before awaiting its result.
+            pending = loaded.resume({call_id: {'return_value': 40}})
             with pytest.raises(RuntimeError) as exc_info:
                 await loaded.resume_auto()
-            assert str(exc_info.value) == snapshot('No pending async tasks but ResolveFutures requested')
+            assert str(exc_info.value) == snapshot('snapshot has already been resumed')
+            done = await pending
+            assert isinstance(done, MontyComplete)
+            assert done.output == snapshot(40)
+            with pytest.raises(RuntimeError) as exc_info:
+                await loaded.resume({call_id: {'return_value': 41}})
+            assert str(exc_info.value) == snapshot('snapshot has already been resumed')
+            with pytest.raises(RuntimeError) as exc_info:
+                loaded.dump()
+            assert str(exc_info.value) == snapshot('cannot dump a snapshot that has already been resumed')
+            assert await session.feed_run('1 + 1') == snapshot(2)
+
+        async with pool.checkout() as session:
+            retry = await session.load_snapshot(retry_blob)
+            assert isinstance(retry, AsyncFutureSnapshot)
+            done = await retry.resume({call_id: {'return_value': 42}})
+            assert isinstance(done, MontyComplete)
+            assert done.output == snapshot(42)
+
+
+@pytest.mark.parametrize('competing_auto', [False, True])
+async def test_async_future_snapshot_resume_auto_claims_once(competing_auto: bool):
+    release = asyncio.Event()
+    calls: list[int] = []
+
+    async def go(n: int) -> int:
+        calls.append(n)
+        await release.wait()
+        return n * 10
+
+    code = 'import asyncio\nasync def main():\n    return await asyncio.gather(go(1), go(2))\nasyncio.run(main())'
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            snap: Any = await session.feed_start(code, external_lookup={'go': go})
+            while isinstance(snap, AsyncFunctionSnapshot):
+                snap = await asyncio.wait_for(snap.resume_auto(), timeout=10)
+            assert isinstance(snap, AsyncFutureSnapshot)
+            pending = snap.resume_auto()
+            try:
+                with pytest.raises(RuntimeError) as exc_info:
+                    if competing_auto:
+                        await asyncio.wait_for(snap.resume_auto(), timeout=10)
+                    else:
+                        await asyncio.wait_for(
+                            snap.resume({snap.pending_call_ids[0]: {'return_value': 99}}), timeout=10
+                        )
+                assert str(exc_info.value) == snapshot('snapshot has already been resumed')
+            finally:
+                release.set()
+            result = await asyncio.wait_for(pending, timeout=10)
+            while isinstance(result, AsyncFutureSnapshot):
+                result = await asyncio.wait_for(result.resume_auto(), timeout=10)
+            assert isinstance(result, MontyComplete)
+            assert result.output == snapshot([10, 20])
+            assert sorted(calls) == snapshot([1, 2])
+            assert await session.feed_run('1 + 1') == snapshot(2)

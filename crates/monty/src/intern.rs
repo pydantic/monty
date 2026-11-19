@@ -4,26 +4,42 @@
 //! and return indices (`StringId`, `BytesId`, `LongIntId`) for efficient storage and comparison.
 //! This avoids the overhead of cloning strings or using atomic reference counting.
 //!
-//! The interners are populated during parsing and preparation, then owned by the `Executor`.
-//! During execution, lookups are needed only for error messages and repr output.
+//! One table serves parsing, preparation, compilation and execution. Runtime paths
+//! can append static strings without invalidating existing borrows.
 //!
 //! StringIds are laid out as follows:
-//! * 0 to 128 - single character strings for all 128 ASCII characters
-//! * 1000 to count(StaticStrings) - strings StaticStrings
-//! * 10_000+ - strings interned per executor
+//! * 0 to 127 - single character strings for all 128 ASCII characters
+//! * 128 - the empty string
+//! * 129 to 2³¹-1 - strings interned per executor
+//! * 2³¹ and above - snippet filename identities, never Python string values
+//!
+//! Other static strings occupy ordinary executor-local slots. Their interner entries
+//! retain a [`StaticStrings`] tag for dispatch, while snapshots serialize only
+//! their text so another build can load an unknown static string as owned text.
 
-use std::{slice::from_ref, str::FromStr};
+mod compile;
+mod storage;
 
-use ahash::AHashMap;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    mem,
+    slice::from_ref,
+    str::FromStr,
+    sync::{Arc, LazyLock},
+};
+
+use ahash::{AHashMap, AHashSet};
+pub(crate) use compile::CompileInterns;
 use num_bigint::BigInt;
-#[cfg(test)]
-use strum::IntoEnumIterator;
-use strum::{EnumCount, EnumIter, EnumString, FromRepr, IntoStaticStr};
+use storage::Entries;
+use strum::{EnumString, FromRepr, IntoStaticStr};
 
 use crate::{
+    frozen::FrozenFunction,
     function::Function,
-    hash::{ASCII_HASHES, HashValue, STATIC_HASHES, WithHash, hash_python_str},
-    value::Value,
+    hash::{HashValue, RESERVED_STRING_HASHES, WithHash, hash_python_str},
+    prepare::SnippetNames,
 };
 
 /// Index into the string interner's storage.
@@ -34,6 +50,9 @@ use crate::{
 pub struct StringId(u32);
 
 impl StringId {
+    /// Executor-independent ID for the empty string, immediately after ASCII.
+    pub const EMPTY: Self = Self(128);
+
     /// Creates a StringId from a raw index value.
     ///
     /// Used by the bytecode VM to reconstruct StringIds from operands stored
@@ -49,30 +68,43 @@ impl StringId {
         self.0 as usize
     }
 
+    /// The raw ID, for compact encodings that persist it (the dumped location table).
+    #[inline]
+    pub(crate) fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// Rebuilds an ID persisted with [`Self::raw`].
+    #[inline]
+    pub(crate) fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
     /// Returns the StringId for an ASCII byte.
     #[must_use]
     pub const fn from_ascii(byte: u8) -> Self {
         Self(byte as u32)
     }
-
-    /// Const equivalent of `StringId::from(StaticStrings)`, for building
-    /// `static` tables (e.g. the `ParamSpec`s emitted by `derive(FromArgs)`)
-    /// where trait-based `From` conversions cannot be used.
-    #[must_use]
-    pub const fn from_static(value: StaticStrings) -> Self {
-        Self(value as u32)
-    }
 }
 
-/// StringId offsets
-const STATIC_STRING_ID_OFFSET: u16 = 1000;
-const INTERN_STRING_ID_OFFSET: usize = 10_000;
+/// Executor-local intern IDs follow ASCII and the empty string.
+const INTERN_STRING_ID_OFFSET: usize = RESERVED_STRS.len();
 
-/// Static strings for all 128 ASCII characters.
-///
-/// Exposed `pub(crate)` so the [`crate::hash::ASCII_HASHES`] table can hash
-/// them in lockstep — both tables must agree on the same `&str` per byte.
-pub(crate) static ASCII_STRS: [&str; 128] = const {
+/// Strings runtime paths can materialize without a corresponding source name.
+const CORE_STATIC_STRINGS: &[StaticStrings] = &[
+    StaticStrings::Module,
+    StaticStrings::NoneRepr,
+    StaticStrings::TrueRepr,
+    StaticStrings::FalseRepr,
+    StaticStrings::EllipsisRepr,
+    StaticStrings::NotImplementedRepr,
+    StaticStrings::DunderMain,
+    StaticStrings::DunderDoc,
+];
+
+/// Executor-independent text for ASCII IDs 0–127 and the empty-string ID 128.
+/// Hashes in [`crate::hash::RESERVED_STRING_HASHES`] use the same indices.
+pub(crate) static RESERVED_STRS: [&str; 129] = const {
     // Initialize array of 128 bytes which will be used as the raw storage
     const ASCII_BYTES: [u8; 128] = const {
         let mut bytes: [u8; 128] = [0; 128];
@@ -84,7 +116,7 @@ pub(crate) static ASCII_STRS: [&str; 128] = const {
         bytes
     };
     // Index into the above array to build the `&'static str` forms
-    let mut strs: [&str; 128] = [""; 128];
+    let mut strs: [&str; 129] = [""; 129];
     let mut i = 0;
     while i < 128 {
         strs[i] = match str::from_utf8(from_ref(&ASCII_BYTES[i])) {
@@ -96,953 +128,2690 @@ pub(crate) static ASCII_STRS: [&str; 128] = const {
     strs
 };
 
-/// Static string values which are known at compile time and don't need to be interned.
+/// Static string values known at compile time.
 ///
-/// Discriminant starts from STATIC_STRING_ID_OFFSET to make conversion to/from stringid
-/// cheap when within bounds.
+/// The `Ascii*` variants and [`Self::EmptyString`] pin the discriminants
+/// [`get_static_string`] reverses with [`FromRepr`](strum::FromRepr), so they
+/// stay in code-point order. Every variant after them is in alphabetical
+/// order by variant name, purely so that two branches adding a string rarely
+/// touch the same line; nothing reads those discriminants. Interner entries
+/// serialize as text and recover a tag only when the loading build recognizes
+/// that text, so reordering them does not invalidate a dump.
+///
+/// `use_phf` makes the derived `FromStr` (run for every string interned, compiled
+/// or loaded from a dump) a compile-time perfect-hash lookup. strum's default is
+/// a `match` that LLVM turns into a chain of comparisons per text length.
 #[repr(u16)]
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    FromRepr,
-    EnumCount,
-    EnumIter,
-    EnumString,
-    IntoStaticStr,
-    PartialEq,
-    Eq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[strum(serialize_all = "snake_case")]
+#[derive(Debug, Clone, Copy, EnumString, FromRepr, IntoStaticStr, PartialEq, Eq, Hash)]
+#[strum(serialize_all = "snake_case", use_phf)]
 pub enum StaticStrings {
+    /// ASCII character 0x00.
+    #[strum(serialize = "\x00")]
+    AsciiNull = 0,
+    /// ASCII character 0x01.
+    #[strum(serialize = "\x01")]
+    AsciiStartOfHeading = 1,
+    /// ASCII character 0x02.
+    #[strum(serialize = "\x02")]
+    AsciiStartOfText = 2,
+    /// ASCII character 0x03.
+    #[strum(serialize = "\x03")]
+    AsciiEndOfText = 3,
+    /// ASCII character 0x04.
+    #[strum(serialize = "\x04")]
+    AsciiEndOfTransmission = 4,
+    /// ASCII character 0x05.
+    #[strum(serialize = "\x05")]
+    AsciiEnquiry = 5,
+    /// ASCII character 0x06.
+    #[strum(serialize = "\x06")]
+    AsciiAcknowledge = 6,
+    /// ASCII character 0x07.
+    #[strum(serialize = "\x07")]
+    AsciiBell = 7,
+    /// ASCII character 0x08.
+    #[strum(serialize = "\x08")]
+    AsciiBackspace = 8,
+    /// ASCII character 0x09.
+    #[strum(serialize = "\x09")]
+    AsciiTab = 9,
+    /// ASCII character 0x0a.
+    #[strum(serialize = "\x0a")]
+    AsciiLineFeed = 10,
+    /// ASCII character 0x0b.
+    #[strum(serialize = "\x0b")]
+    AsciiVerticalTab = 11,
+    /// ASCII character 0x0c.
+    #[strum(serialize = "\x0c")]
+    AsciiFormFeed = 12,
+    /// ASCII character 0x0d.
+    #[strum(serialize = "\x0d")]
+    AsciiCarriageReturn = 13,
+    /// ASCII character 0x0e.
+    #[strum(serialize = "\x0e")]
+    AsciiShiftOut = 14,
+    /// ASCII character 0x0f.
+    #[strum(serialize = "\x0f")]
+    AsciiShiftIn = 15,
+    /// ASCII character 0x10.
+    #[strum(serialize = "\x10")]
+    AsciiDataLinkEscape = 16,
+    /// ASCII character 0x11.
+    #[strum(serialize = "\x11")]
+    AsciiDeviceControl1 = 17,
+    /// ASCII character 0x12.
+    #[strum(serialize = "\x12")]
+    AsciiDeviceControl2 = 18,
+    /// ASCII character 0x13.
+    #[strum(serialize = "\x13")]
+    AsciiDeviceControl3 = 19,
+    /// ASCII character 0x14.
+    #[strum(serialize = "\x14")]
+    AsciiDeviceControl4 = 20,
+    /// ASCII character 0x15.
+    #[strum(serialize = "\x15")]
+    AsciiNegativeAcknowledge = 21,
+    /// ASCII character 0x16.
+    #[strum(serialize = "\x16")]
+    AsciiSynchronousIdle = 22,
+    /// ASCII character 0x17.
+    #[strum(serialize = "\x17")]
+    AsciiEndOfTransmissionBlock = 23,
+    /// ASCII character 0x18.
+    #[strum(serialize = "\x18")]
+    AsciiCancel = 24,
+    /// ASCII character 0x19.
+    #[strum(serialize = "\x19")]
+    AsciiEndOfMedium = 25,
+    /// ASCII character 0x1a.
+    #[strum(serialize = "\x1a")]
+    AsciiSubstitute = 26,
+    /// ASCII character 0x1b.
+    #[strum(serialize = "\x1b")]
+    AsciiEscape = 27,
+    /// ASCII character 0x1c.
+    #[strum(serialize = "\x1c")]
+    AsciiFileSeparator = 28,
+    /// ASCII character 0x1d.
+    #[strum(serialize = "\x1d")]
+    AsciiGroupSeparator = 29,
+    /// ASCII character 0x1e.
+    #[strum(serialize = "\x1e")]
+    AsciiRecordSeparator = 30,
+    /// ASCII character 0x1f.
+    #[strum(serialize = "\x1f")]
+    AsciiUnitSeparator = 31,
+    /// ASCII character 0x20.
+    #[strum(serialize = "\x20")]
+    AsciiSpace = 32,
+    /// ASCII character 0x21.
+    #[strum(serialize = "\x21")]
+    AsciiExclamationMark = 33,
+    /// ASCII character 0x22.
+    #[strum(serialize = "\x22")]
+    AsciiDoubleQuote = 34,
+    /// ASCII character 0x23.
+    #[strum(serialize = "\x23")]
+    AsciiHash = 35,
+    /// ASCII character 0x24.
+    #[strum(serialize = "\x24")]
+    AsciiDollar = 36,
+    /// ASCII character 0x25.
+    #[strum(serialize = "\x25")]
+    AsciiPercent = 37,
+    /// ASCII character 0x26.
+    #[strum(serialize = "\x26")]
+    AsciiAmpersand = 38,
+    /// ASCII character 0x27.
+    #[strum(serialize = "\x27")]
+    AsciiSingleQuote = 39,
+    /// ASCII character 0x28.
+    #[strum(serialize = "\x28")]
+    AsciiLeftParen = 40,
+    /// ASCII character 0x29.
+    #[strum(serialize = "\x29")]
+    AsciiRightParen = 41,
+    /// ASCII character 0x2a.
+    #[strum(serialize = "\x2a")]
+    AsciiAsterisk = 42,
+    /// ASCII character 0x2b.
+    #[strum(serialize = "\x2b")]
+    AsciiPlus = 43,
+    /// ASCII character 0x2c.
+    #[strum(serialize = "\x2c")]
+    AsciiComma = 44,
+    /// ASCII character 0x2d.
+    #[strum(serialize = "\x2d")]
+    AsciiHyphen = 45,
+    /// ASCII character 0x2e.
+    #[strum(serialize = "\x2e")]
+    AsciiDot = 46,
+    /// ASCII character 0x2f.
+    #[strum(serialize = "\x2f")]
+    AsciiSlash = 47,
+    /// ASCII character 0x30.
+    #[strum(serialize = "\x30")]
+    AsciiDigit0 = 48,
+    /// ASCII character 0x31.
+    #[strum(serialize = "\x31")]
+    AsciiDigit1 = 49,
+    /// ASCII character 0x32.
+    #[strum(serialize = "\x32")]
+    AsciiDigit2 = 50,
+    /// ASCII character 0x33.
+    #[strum(serialize = "\x33")]
+    AsciiDigit3 = 51,
+    /// ASCII character 0x34.
+    #[strum(serialize = "\x34")]
+    AsciiDigit4 = 52,
+    /// ASCII character 0x35.
+    #[strum(serialize = "\x35")]
+    AsciiDigit5 = 53,
+    /// ASCII character 0x36.
+    #[strum(serialize = "\x36")]
+    AsciiDigit6 = 54,
+    /// ASCII character 0x37.
+    #[strum(serialize = "\x37")]
+    AsciiDigit7 = 55,
+    /// ASCII character 0x38.
+    #[strum(serialize = "\x38")]
+    AsciiDigit8 = 56,
+    /// ASCII character 0x39.
+    #[strum(serialize = "\x39")]
+    AsciiDigit9 = 57,
+    /// ASCII character 0x3a.
+    #[strum(serialize = "\x3a")]
+    AsciiColon = 58,
+    /// ASCII character 0x3b.
+    #[strum(serialize = "\x3b")]
+    AsciiSemicolon = 59,
+    /// ASCII character 0x3c.
+    #[strum(serialize = "\x3c")]
+    AsciiLessThan = 60,
+    /// ASCII character 0x3d.
+    #[strum(serialize = "\x3d")]
+    AsciiEquals = 61,
+    /// ASCII character 0x3e.
+    #[strum(serialize = "\x3e")]
+    AsciiGreaterThan = 62,
+    /// ASCII character 0x3f.
+    #[strum(serialize = "\x3f")]
+    AsciiQuestionMark = 63,
+    /// ASCII character 0x40.
+    #[strum(serialize = "\x40")]
+    AsciiAt = 64,
+    /// ASCII character 0x41.
+    #[strum(serialize = "\x41")]
+    AsciiA = 65,
+    /// ASCII character 0x42.
+    #[strum(serialize = "\x42")]
+    AsciiB = 66,
+    /// ASCII character 0x43.
+    #[strum(serialize = "\x43")]
+    AsciiC = 67,
+    /// ASCII character 0x44.
+    #[strum(serialize = "\x44")]
+    AsciiD = 68,
+    /// ASCII character 0x45.
+    #[strum(serialize = "\x45")]
+    AsciiE = 69,
+    /// ASCII character 0x46.
+    #[strum(serialize = "\x46")]
+    AsciiF = 70,
+    /// ASCII character 0x47.
+    #[strum(serialize = "\x47")]
+    AsciiG = 71,
+    /// ASCII character 0x48.
+    #[strum(serialize = "\x48")]
+    AsciiH = 72,
+    /// ASCII character 0x49.
+    #[strum(serialize = "\x49")]
+    AsciiI = 73,
+    /// ASCII character 0x4a.
+    #[strum(serialize = "\x4a")]
+    AsciiJ = 74,
+    /// ASCII character 0x4b.
+    #[strum(serialize = "\x4b")]
+    AsciiK = 75,
+    /// ASCII character 0x4c.
+    #[strum(serialize = "\x4c")]
+    AsciiL = 76,
+    /// ASCII character 0x4d.
+    #[strum(serialize = "\x4d")]
+    AsciiM = 77,
+    /// ASCII character 0x4e.
+    #[strum(serialize = "\x4e")]
+    AsciiN = 78,
+    /// ASCII character 0x4f.
+    #[strum(serialize = "\x4f")]
+    AsciiO = 79,
+    /// ASCII character 0x50.
+    #[strum(serialize = "\x50")]
+    AsciiP = 80,
+    /// ASCII character 0x51.
+    #[strum(serialize = "\x51")]
+    AsciiQ = 81,
+    /// ASCII character 0x52.
+    #[strum(serialize = "\x52")]
+    AsciiR = 82,
+    /// ASCII character 0x53.
+    #[strum(serialize = "\x53")]
+    AsciiS = 83,
+    /// ASCII character 0x54.
+    #[strum(serialize = "\x54")]
+    AsciiT = 84,
+    /// ASCII character 0x55.
+    #[strum(serialize = "\x55")]
+    AsciiU = 85,
+    /// ASCII character 0x56.
+    #[strum(serialize = "\x56")]
+    AsciiV = 86,
+    /// ASCII character 0x57.
+    #[strum(serialize = "\x57")]
+    AsciiW = 87,
+    /// ASCII character 0x58.
+    #[strum(serialize = "\x58")]
+    AsciiX = 88,
+    /// ASCII character 0x59.
+    #[strum(serialize = "\x59")]
+    AsciiY = 89,
+    /// ASCII character 0x5a.
+    #[strum(serialize = "\x5a")]
+    AsciiZ = 90,
+    /// ASCII character 0x5b.
+    #[strum(serialize = "\x5b")]
+    AsciiLeftBracket = 91,
+    /// ASCII character 0x5c.
+    #[strum(serialize = "\x5c")]
+    AsciiBackslash = 92,
+    /// ASCII character 0x5d.
+    #[strum(serialize = "\x5d")]
+    AsciiRightBracket = 93,
+    /// ASCII character 0x5e.
+    #[strum(serialize = "\x5e")]
+    AsciiCaret = 94,
+    /// ASCII character 0x5f.
+    #[strum(serialize = "\x5f")]
+    AsciiUnderscore = 95,
+    /// ASCII character 0x60.
+    #[strum(serialize = "\x60")]
+    AsciiBacktick = 96,
+    /// ASCII character 0x61.
+    #[strum(serialize = "\x61")]
+    AsciiLowerA = 97,
+    /// ASCII character 0x62.
+    #[strum(serialize = "\x62")]
+    AsciiLowerB = 98,
+    /// ASCII character 0x63.
+    #[strum(serialize = "\x63")]
+    AsciiLowerC = 99,
+    /// ASCII character 0x64.
+    #[strum(serialize = "\x64")]
+    AsciiLowerD = 100,
+    /// ASCII character 0x65.
+    #[strum(serialize = "\x65")]
+    AsciiLowerE = 101,
+    /// ASCII character 0x66.
+    #[strum(serialize = "\x66")]
+    AsciiLowerF = 102,
+    /// ASCII character 0x67.
+    #[strum(serialize = "\x67")]
+    AsciiLowerG = 103,
+    /// ASCII character 0x68.
+    #[strum(serialize = "\x68")]
+    AsciiLowerH = 104,
+    /// ASCII character 0x69.
+    #[strum(serialize = "\x69")]
+    AsciiLowerI = 105,
+    /// ASCII character 0x6a.
+    #[strum(serialize = "\x6a")]
+    AsciiLowerJ = 106,
+    /// ASCII character 0x6b.
+    #[strum(serialize = "\x6b")]
+    AsciiLowerK = 107,
+    /// ASCII character 0x6c.
+    #[strum(serialize = "\x6c")]
+    AsciiLowerL = 108,
+    /// ASCII character 0x6d.
+    #[strum(serialize = "\x6d")]
+    AsciiLowerM = 109,
+    /// ASCII character 0x6e.
+    #[strum(serialize = "\x6e")]
+    AsciiLowerN = 110,
+    /// ASCII character 0x6f.
+    #[strum(serialize = "\x6f")]
+    AsciiLowerO = 111,
+    /// ASCII character 0x70.
+    #[strum(serialize = "\x70")]
+    AsciiLowerP = 112,
+    /// ASCII character 0x71.
+    #[strum(serialize = "\x71")]
+    AsciiLowerQ = 113,
+    /// ASCII character 0x72.
+    #[strum(serialize = "\x72")]
+    AsciiLowerR = 114,
+    /// ASCII character 0x73.
+    #[strum(serialize = "\x73")]
+    AsciiLowerS = 115,
+    /// ASCII character 0x74.
+    #[strum(serialize = "\x74")]
+    AsciiLowerT = 116,
+    /// ASCII character 0x75.
+    #[strum(serialize = "\x75")]
+    AsciiLowerU = 117,
+    /// ASCII character 0x76.
+    #[strum(serialize = "\x76")]
+    AsciiLowerV = 118,
+    /// ASCII character 0x77.
+    #[strum(serialize = "\x77")]
+    AsciiLowerW = 119,
+    /// ASCII character 0x78.
+    #[strum(serialize = "\x78")]
+    AsciiLowerX = 120,
+    /// ASCII character 0x79.
+    #[strum(serialize = "\x79")]
+    AsciiLowerY = 121,
+    /// ASCII character 0x7a.
+    #[strum(serialize = "\x7a")]
+    AsciiLowerZ = 122,
+    /// ASCII character 0x7b.
+    #[strum(serialize = "\x7b")]
+    AsciiLeftBrace = 123,
+    /// ASCII character 0x7c.
+    #[strum(serialize = "\x7c")]
+    AsciiPipe = 124,
+    /// ASCII character 0x7d.
+    #[strum(serialize = "\x7d")]
+    AsciiRightBrace = 125,
+    /// ASCII character 0x7e.
+    #[strum(serialize = "\x7e")]
+    AsciiTilde = 126,
+    /// ASCII character 0x7f.
+    #[strum(serialize = "\x7f")]
+    AsciiDelete = 127,
+    /// The empty string, addressed by [`StringId::EMPTY`] immediately after ASCII.
     #[strum(serialize = "")]
-    EmptyString = STATIC_STRING_ID_OFFSET,
-    #[strum(serialize = "<module>")]
-    Module,
-    // ==========================
-    // List methods
-    // Also uses shared: POP, CLEAR, COPY, REMOVE
-    // Also uses string-shared: INDEX, COUNT
-    Append,
-    Insert,
-    Extend,
-    Reverse,
-    Sort,
-
-    // ==========================
-    // Dict methods
-    // Also uses shared: POP, CLEAR, COPY, UPDATE
-    Get,
-    Keys,
-    Values,
-    Items,
-    Setdefault,
-    Popitem,
-    Fromkeys,
-
-    // ==========================
-    // Shared methods
-    // Used by multiple container types: list, dict, set
-    Pop,
-    Clear,
-    Copy,
-
-    // ==========================
-    // Set methods
-    // Also uses shared: POP, CLEAR, COPY
-    Add,
-    Remove,
-    Discard,
-    Update,
-    Union,
-    Intersection,
-    Difference,
-    SymmetricDifference,
-    Issubset,
-    Issuperset,
-    Isdisjoint,
-
-    // ==========================
-    // String methods
-    // Some methods shared with bytes: FIND, INDEX, COUNT, STARTSWITH, ENDSWITH
-    // Some methods shared with list/tuple: INDEX, COUNT
-    Join,
-    // Simple transformations
-    Lower,
-    Upper,
-    Capitalize,
-    Title,
-    Swapcase,
-    Casefold,
-    // Predicate methods
-    Isalpha,
-    Isdigit,
-    Isalnum,
-    Isnumeric,
-    Isspace,
-    Islower,
-    Isupper,
-    Isascii,
-    Isdecimal,
-    // Search methods (some shared with bytes, list, tuple)
-    Find,
-    Rfind,
-    Index,
-    Rindex,
-    Count,
-    Startswith,
-    Endswith,
-    // Strip/trim methods
-    Strip,
-    Lstrip,
-    Rstrip,
-    Removeprefix,
-    Removesuffix,
-    // Split methods
-    Split,
-    Rsplit,
-    Splitlines,
-    Partition,
-    Rpartition,
-    // Replace/padding methods
-    Replace,
-    Center,
-    Ljust,
-    Rjust,
-    Zfill,
-    Expandtabs,
-    // Keyword argument names for string/bytes methods and constructors
-    Tabsize,
-    Keepends,
-    Obj,
-    Object,
-    Source,
-    Base,
-    // Additional string methods
-    Encode,
-    Isidentifier,
-    Istitle,
-
-    // ==========================
-    // Bytes methods
-    // Also uses string-shared: FIND, INDEX, COUNT, STARTSWITH, ENDSWITH
-    // Also uses most string methods: LOWER, UPPER, CAPITALIZE, TITLE, SWAPCASE,
-    // ISALPHA, ISDIGIT, ISALNUM, ISSPACE, ISLOWER, ISUPPER, ISASCII, ISTITLE,
-    // RFIND, RINDEX, STRIP, LSTRIP, RSTRIP, REMOVEPREFIX, REMOVESUFFIX,
-    // SPLIT, RSPLIT, SPLITLINES, PARTITION, RPARTITION, REPLACE,
-    // CENTER, LJUST, RJUST, ZFILL, JOIN
-    Decode,
-    Hex,
-    Fromhex,
-
-    // ==========================
-    // sys module strings
-    Sys,
-    #[strum(serialize = "sys.version_info")]
-    SysVersionInfo,
-    Version,
-    VersionInfo,
-    Platform,
-    Stdout,
-    Stderr,
-    Major,
-    Minor,
-    Micro,
-    Releaselevel,
-    Serial,
-    Final,
-    #[strum(serialize = "3.14.0 (Monty)")]
-    MontyVersionString,
-    Monty,
-
-    // ==========================
-    // os.stat_result fields
-    #[strum(serialize = "StatResult")]
-    OsStatResult,
-    StMode,
-    StIno,
-    StDev,
-    StNlink,
-    StUid,
-    StGid,
-    StSize,
-    StAtime,
-    StMtime,
-    StCtime,
-
-    // ==========================
-    // typing module strings
-    Typing,
-    #[strum(serialize = "TYPE_CHECKING")]
-    TypeChecking,
-    #[strum(serialize = "Any")]
-    Any,
-    #[strum(serialize = "Optional")]
-    Optional,
-    #[strum(serialize = "Union")]
-    UnionType,
-    #[strum(serialize = "List")]
-    ListType,
-    #[strum(serialize = "Dict")]
-    DictType,
-    #[strum(serialize = "Tuple")]
-    TupleType,
-    #[strum(serialize = "Set")]
-    SetType,
-    #[strum(serialize = "FrozenSet")]
-    FrozenSet,
-    #[strum(serialize = "Callable")]
-    Callable,
-    #[strum(serialize = "Type")]
-    Type,
-    #[strum(serialize = "Sequence")]
-    Sequence,
-    #[strum(serialize = "Mapping")]
-    Mapping,
-    #[strum(serialize = "Iterable")]
-    Iterable,
-    #[strum(serialize = "Iterator")]
-    IteratorType,
-    #[strum(serialize = "Generator")]
-    Generator,
-    #[strum(serialize = "ClassVar")]
-    ClassVar,
-    #[strum(serialize = "Final")]
-    FinalType,
-    #[strum(serialize = "Literal")]
-    Literal,
-    #[strum(serialize = "TypeVar")]
-    TypeVar,
-    #[strum(serialize = "Generic")]
-    Generic,
-    #[strum(serialize = "Protocol")]
-    Protocol,
-    #[strum(serialize = "Annotated")]
-    Annotated,
-    #[strum(serialize = "Self")]
-    SelfType,
-    #[strum(serialize = "Never")]
-    Never,
-    #[strum(serialize = "NoReturn")]
-    NoReturn,
-
-    // ==========================
-    // asyncio module strings
-    Asyncio,
-    Gather,
-    Run,
-
-    // ==========================
-    // os module strings
-    Os,
-    Getenv,
-    Environ,
-    Default,
-
-    // ==========================
-    // Exception attributes
-    Args,
-
-    // ==========================
-    // Type attributes
-    #[strum(serialize = "__name__")]
-    DunderName,
-    #[strum(serialize = "__enter__")]
-    Enter,
-    #[strum(serialize = "__exit__")]
-    Exit,
-
-    // ==========================
-    // pathlib module strings
-    Pathlib,
-    #[strum(serialize = "Path")]
-    PathClass,
-
-    // Path properties (pure - no I/O)
-    Name,
-    Parent,
-    Stem,
-    Suffix,
-    Suffixes,
-    Parts,
-
-    // Path pure methods (no I/O)
-    IsAbsolute,
-    Joinpath,
-    WithName,
-    WithStem,
-    WithSuffix,
-    AsPosix,
-    #[strum(serialize = "__fspath__")]
-    Fspath,
-
-    // Path filesystem methods (require OsAccess - yield external calls)
-    Exists,
-    IsFile,
-    IsDir,
-    IsSymlink,
-    #[strum(serialize = "stat")]
-    StatMethod,
-    ReadBytes,
-    ReadText,
-    Iterdir,
-    Resolve,
+    EmptyString = 128,
+    /// `binascii.a2b_base64()` function.
+    #[strum(serialize = "a2b_base64")]
+    A2bBase64,
+    /// `binascii.a2b_hex()` function, an alias of `unhexlify`.
+    #[strum(serialize = "a2b_hex")]
+    A2bHex,
+    /// `binascii.a2b_qp()` function.
+    #[strum(serialize = "a2b_qp")]
+    A2bQp,
+    /// `binascii.a2b_uu()` function.
+    #[strum(serialize = "a2b_uu")]
+    A2bUu,
+    /// `base64.a85decode()` function.
+    #[strum(serialize = "a85decode")]
+    A85Decode,
+    /// `base64.a85encode()` function.
+    #[strum(serialize = "a85encode")]
+    A85Encode,
+    /// `sys.abiflags` attribute.
+    Abiflags,
+    /// Kwarg name `abs_tol` — `math.isclose(abs_tol=...)`.
+    AbsTol,
+    /// `Path.absolute()` method — yields a host call.
     Absolute,
-
-    // Path write methods (require OsAccess - yield external calls)
-    WriteText,
-    WriteBytes,
-    AppendText,
-    AppendBytes,
-    Mkdir,
-    Unlink,
-    Rmdir,
-    Rename,
-
-    // Path.open(): wraps the same `OsFunction::Open` round-trip as the
-    // `open()` builtin. Handled in `Path::py_call_attr` with custom
-    // mode/kwarg validation (so it cannot go through the generic
-    // `OsFunction::try_from(StaticStrings)` short-circuit).
-    Open,
-
-    // ==========================
-    // File object methods and attributes
-    Read,
-    Write,
-    Close,
-    Flush,
-    Readable,
-    Writable,
-    Seekable,
-    Readline,
-    Readlines,
-    Tell,
-    Seek,
-    Closed,
-    Mode,
-    Encoding,
-    File,
-    Buffering,
-    Errors,
-    Newline,
-    Closefd,
-    Opener,
-    Repl,
-    Old,
-    New,
-
-    // Slice attributes
-    Start,
-    Stop,
-    Step,
-
-    // ==========================
-    // module strings
-    // ==========================
-
-    // math module strings
-    Math,
-    // Rounding
-    Floor,
-    Ceil,
-    Trunc,
-    // Roots & powers
-    Sqrt,
-    Isqrt,
-    Cbrt,
-    Pow,
-    Exp,
-    Exp2,
-    Expm1,
-    // Logarithms
-    Log,
-    Log1p,
-    Log2,
-    Log10,
-    // Float properties
-    Fabs,
-    Isnan,
-    Isinf,
-    Isfinite,
-    Copysign,
-    Isclose,
-    Nextafter,
-    Ulp,
-    // Trigonometric
-    Sin,
-    Cos,
-    Tan,
-    Asin,
+    /// `os.path.abspath()` function.
+    Abspath,
+    /// `itertools.accumulate()` function.
+    Accumulate,
+    /// `math.acos()` function.
     Acos,
-    Atan,
-    Atan2,
-    // Hyperbolic
-    Sinh,
-    Cosh,
-    Tanh,
-    Asinh,
+    /// `math.acosh()` function.
     Acosh,
-    Atanh,
-    // Angular conversion
-    Degrees,
-    Radians,
-    // Integer math
-    Factorial,
-    Gcd,
-    Lcm,
-    Comb,
-    Perm,
-    // Modular / decomposition
-    Fmod,
-    Remainder,
-    Modf,
-    Frexp,
-    Ldexp,
-    // Special functions
-    Gamma,
-    Lgamma,
-    Erf,
-    Erfc,
-    // Constants
-    /// `math.pi` constant
-    Pi,
-    /// `math.e` constant
-    #[strum(serialize = "e")]
-    MathE,
-    /// `math.tau` constant
-    Tau,
-    /// `math.inf` constant
-    #[strum(serialize = "inf")]
-    MathInf,
-    /// `math.nan` constant
-    #[strum(serialize = "nan")]
-    MathNan,
-
-    // ==========================
-    // json module strings
-    /// Module name for `import json`.
-    Json,
-    /// `json.loads()` function.
-    Loads,
-    /// `json.dumps()` function.
-    Dumps,
-    /// `json.JSONDecodeError` exception.
-    #[strum(serialize = "JSONDecodeError")]
-    JsonDecodeError,
-    /// `json.dumps(indent=...)` keyword.
-    Indent,
-    /// `json.dumps(sort_keys=...)` keyword.
-    #[strum(serialize = "sort_keys")]
-    SortKeys,
-    /// `json.dumps(ensure_ascii=...)` keyword.
-    #[strum(serialize = "ensure_ascii")]
-    EnsureAscii,
+    /// `set.add()` method.
+    Add,
+    /// `adobe` parameter of `base64.a85encode()` / `a85decode()`.
+    #[strum(serialize = "adobe")]
+    Adobe,
+    /// `hashlib.algorithms_available`, equal to `algorithms_guaranteed`.
+    AlgorithmsAvailable,
+    /// `hashlib.algorithms_guaranteed`.
+    AlgorithmsGuaranteed,
     /// `json.dumps(allow_nan=...)` keyword.
     #[strum(serialize = "allow_nan")]
     AllowNan,
-    /// `json.dumps(separators=...)` keyword.
-    Separators,
-    /// `json.dumps(skipkeys=...)` keyword.
-    Skipkeys,
-
-    // ==========================
-    // datetime module strings
-    Datetime,
-    Date,
-    Timedelta,
-    Timezone,
-    Today,
-    Now,
-    Utc,
-    TotalSeconds,
-    Tzinfo,
-    // date/datetime field attributes
-    Year,
-    Month,
-    Day,
-    Hour,
-    Minute,
-    Second,
-    Microsecond,
-    Fold,
-    // timedelta constructor/attribute names
-    Days,
-    Seconds,
-    Microseconds,
-    Milliseconds,
-    Minutes,
-    Hours,
-    Weeks,
-    // timezone constructor kwargs
-    Offset,
-    // datetime.now() kwarg
-    Tz,
-    // round() kwargs
-    Number,
-    Ndigits,
-    // date/datetime methods
-    Isoformat,
-    Strftime,
-    Weekday,
-    Isoweekday,
-    Timestamp,
-    Strptime,
-    Fromisoformat,
-
-    // re module strings
-    /// Module name for `import re`.
-    Re,
-    /// `re.compile()` function
-    Compile,
-    /// `re.match()` / `pattern.match()` method
-    Match,
-    /// `re.search()` / `pattern.search()` method
-    Search,
-    /// `re.fullmatch()` / `pattern.fullmatch()` method
-    Fullmatch,
-    /// `re.findall()` / `pattern.findall()` method
-    Findall,
-    /// `re.sub()` / `pattern.sub()` method
-    Sub,
-    /// `match.group()` method
-    Group,
-    /// `match.groups()` method
-    Groups,
-    /// `match.span()` method
-    Span,
-    /// `match.end()` method
-    End,
-    /// `re.Pattern`
-    #[strum(serialize = "Pattern")]
-    PatternClass,
-    /// `re.Match`
-    #[strum(serialize = "Match")]
-    MatchClass,
-    /// `pattern.pattern`
-    #[strum(serialize = "pattern")]
-    PatternAttr,
-    /// `match.string`
-    #[strum(serialize = "string")]
-    StringAttr,
-    /// `pattern.flags`
-    Flags,
-    /// `re.IGNORECASE` flag
-    #[strum(serialize = "IGNORECASE")]
-    Ignorecase,
-    /// `re.I` flag, alias
-    #[strum(serialize = "I")]
-    I,
-    /// `re.MULTILINE` flag
-    #[strum(serialize = "MULTILINE")]
-    MultilineFlag,
-    /// `re.M` flag, alias
-    #[strum(serialize = "M")]
-    M,
-    /// `re.DOTALL` flag
-    #[strum(serialize = "DOTALL")]
-    DotallFlag,
-    /// `re.S` flag, alias
-    #[strum(serialize = "S")]
-    S,
-    /// `re.NOFLAG` flag
-    #[strum(serialize = "NOFLAG")]
-    NoFlag,
+    /// `alpha` parameter of `random.gammavariate()` and the other shape variates.
+    Alpha,
+    /// `altchars` parameter of `base64.b64encode()` / `b64decode()`.
+    #[strum(serialize = "altchars")]
+    Altchars,
+    /// `os.altsep` constant name.
+    Altsep,
+    /// `time.altzone` constant.
+    Altzone,
+    /// `typing.Annotated` marker.
+    #[strum(serialize = "Annotated")]
+    Annotated,
+    /// The `annotationlib` module.
+    Annotationlib,
+    /// `typing.Any` marker.
+    #[strum(serialize = "Any")]
+    Any,
+    /// `sys.api_version` attribute.
+    ApiVersion,
+    /// `list.append()` method.
+    Append,
+    /// `Path.append_bytes()` method — yields a host call.
+    AppendBytes,
+    /// `Path.append_text()` method — yields a host call.
+    AppendText,
+    /// `deque.appendleft()` method.
+    Appendleft,
+    /// `arg` parameter of `annotationlib.ForwardRef()`.
+    Arg,
+    /// `BaseException.args` attribute.
+    Args,
+    /// `sys.argv` attribute.
+    Argv,
+    /// `Path.as_posix()` method, answered without host I/O.
+    AsPosix,
     /// `re.ASCII` flag
     #[strum(serialize = "ASCII")]
     AsciiFlag,
-    /// `re.A` flag, alias
-    #[strum(serialize = "A")]
-    A,
-    /// `re.PatternError` exception
-    #[strum(serialize = "PatternError")]
-    PatternError,
-    /// `re.error` exception alias (same as `re.PatternError`)
-    #[strum(serialize = "error")]
-    Error,
-    /// `re.escape()` function
-    Escape,
-    /// `re.finditer()` / `pattern.finditer()` method
-    Finditer,
-    /// `match.groupdict()` method
-    Groupdict,
-
-    // ==========================
-    // gc module strings (only reachable when the `test-hooks` feature is enabled,
-    // but interned unconditionally so the variant ordering — and therefore every
-    // `StringId` used elsewhere — stays stable across feature combinations).
-    /// Module name for `import gc`.
-    Gc,
-    /// `gc.collect()` function.
-    Collect,
-    /// `gc.disable()` function.
-    Disable,
-    /// `gc.enable()` function.
-    Enable,
-
-    // ==========================
-    // Kwarg names referenced by `#[derive(FromArgs)]` macros and the
-    // hand-written argument extractors they're gradually replacing.
-    // These exist purely as `StaticStrings` so the generated dispatch
-    // code can use `StringId` equality (O(1)) instead of string compare.
-    /// Kwarg name `key` — `sorted(key=...)`, `min(key=...)`, etc.
-    Key,
-    /// Kwarg name `sep` — `str.split(sep=...)`, `print(sep=...)`, etc.
-    Sep,
-    /// Kwarg name `maxsplit` — `str.split(maxsplit=...)`, `re.split(maxsplit=...)`.
-    Maxsplit,
-    /// Kwarg name `strict` — `zip(strict=...)`.
-    Strict,
-    /// Kwarg name `return_exceptions` — `asyncio.gather(return_exceptions=...)`.
-    ReturnExceptions,
-    /// Kwarg name `rel_tol` — `math.isclose(rel_tol=...)`.
-    RelTol,
-    /// Kwarg name `abs_tol` — `math.isclose(abs_tol=...)`.
-    AbsTol,
-    /// Kwarg name `format` — `date.strftime(format=...)`, `datetime.strftime(format=...)`.
-    Format,
-    /// Kwarg name `parents` — `Path.mkdir(parents=...)`.
-    Parents,
-    /// Kwarg name `exist_ok` — `Path.mkdir(exist_ok=...)`.
-    ExistOk,
-
-    // ==========================
-    // sys module test-hook strings (kept interned unconditionally for the
-    // same StringId-stability reason as the gc entries above).
-    /// `sys.setrecursionlimit()` function (only callable under `test-hooks`).
-    Setrecursionlimit,
-
-    // ==========================
-    // unicodedata module strings. The `name()` function reuses the existing
-    // `Name` variant (both intern to "name").
-    /// Module name for `import unicodedata`.
-    Unicodedata,
-    /// `unicodedata.normalize()` function.
-    Normalize,
-    /// `unicodedata.is_normalized()` function.
-    #[strum(serialize = "is_normalized")]
-    IsNormalized,
+    /// `time.asctime()` function.
+    Asctime,
+    /// `math.asin()` function.
+    Asin,
+    /// `math.asinh()` function.
+    Asinh,
+    /// `datetime.astimezone()` method.
+    Astimezone,
+    /// Module name for `import asyncio`.
+    Asyncio,
+    /// `math.atan()` function.
+    Atan,
+    /// `math.atan2()` function.
+    Atan2,
+    /// `math.atanh()` function.
+    Atanh,
+    /// `base64.b16decode()` function.
+    #[strum(serialize = "b16decode")]
+    B16Decode,
+    /// `base64.b16encode()` function.
+    #[strum(serialize = "b16encode")]
+    B16Encode,
+    /// `binascii.b2a_base64()` function.
+    #[strum(serialize = "b2a_base64")]
+    B2aBase64,
+    /// `binascii.b2a_hex()` function, an alias of `hexlify`.
+    #[strum(serialize = "b2a_hex")]
+    B2aHex,
+    /// `binascii.b2a_qp()` function.
+    #[strum(serialize = "b2a_qp")]
+    B2aQp,
+    /// `binascii.b2a_uu()` function.
+    #[strum(serialize = "b2a_uu")]
+    B2aUu,
+    /// `base64.b32decode()` function.
+    #[strum(serialize = "b32decode")]
+    B32Decode,
+    /// `base64.b32encode()` function.
+    #[strum(serialize = "b32encode")]
+    B32Encode,
+    /// `base64.b32hexdecode()` function.
+    #[strum(serialize = "b32hexdecode")]
+    B32HexDecode,
+    /// `base64.b32hexencode()` function.
+    #[strum(serialize = "b32hexencode")]
+    B32HexEncode,
+    /// `base64.b64decode()` function.
+    #[strum(serialize = "b64decode")]
+    B64Decode,
+    /// `base64.b64encode()` function.
+    #[strum(serialize = "b64encode")]
+    B64Encode,
+    /// `base64.b85decode()` function.
+    #[strum(serialize = "b85decode")]
+    B85Decode,
+    /// `base64.b85encode()` function.
+    #[strum(serialize = "b85encode")]
+    B85Encode,
+    /// `backtick` parameter of `binascii.b2a_uu()`.
+    #[strum(serialize = "backtick")]
+    Backtick,
+    /// Kwarg name `base` — `pow(base=...)`.
+    Base,
+    /// Module name for `import base64`.
+    #[strum(serialize = "base64")]
+    Base64,
+    /// `sys.base_exec_prefix` attribute.
+    BaseExecPrefix,
+    /// `sys.base_prefix` attribute.
+    BasePrefix,
+    /// `os.path.basename()` function.
+    Basename,
+    /// `decimal.BasicContext` template context.
+    #[strum(serialize = "BasicContext")]
+    BasicContext,
+    /// `itertools.batched()` function.
+    Batched,
+    /// `beta` parameter of `random.gammavariate()` and the other shape variates.
+    Beta,
+    /// `random.betavariate()` function.
+    Betavariate,
+    /// Module name for `import binascii`.
+    #[strum(serialize = "binascii")]
+    Binascii,
+    /// `random.binomialvariate()` function.
+    Binomialvariate,
+    /// `int.bit_count()` method.
+    BitCount,
+    /// `int.bit_length()` method.
+    BitLength,
+    /// `bisect` in the bisect module.
+    Bisect,
+    /// `bisect_left` in the bisect module.
+    BisectLeft,
+    /// `bisect_right` in the bisect module.
+    BisectRight,
+    /// `hashlib.blake2b` type and hash name.
+    Blake2b,
+    /// `hashlib.blake2s` type and hash name.
+    Blake2s,
+    /// `block_size` attribute of a hash object.
+    BlockSize,
+    /// Kwarg name `buffering` — `open(buffering=...)`.
+    Buffering,
+    /// `sys.builtin_module_names` attribute.
+    BuiltinModuleNames,
+    /// `sys.byteorder` attribute.
+    Byteorder,
+    /// `bytes_per_sep` parameter of `binascii.hexlify()`.
+    #[strum(serialize = "bytes_per_sep")]
+    BytesPerSep,
+    /// `sys.flags.bytes_warning` field.
+    BytesWarning,
+    /// `functools.cache()` function and private helper parameter.
+    Cache,
+    /// Cached callable's `cache_clear()` method.
+    CacheClear,
+    /// Cached callable's `cache_info()` method.
+    CacheInfo,
+    /// The named tuple returned by `cache_info()`.
+    #[strum(serialize = "CacheInfo")]
+    CacheInfoName,
+    /// Cached callable's `cache_parameters()` method.
+    CacheParameters,
+    /// `typing.Callable` marker.
+    #[strum(serialize = "Callable")]
+    Callable,
+    /// `capitalize()` method, shared by `str` and `bytes`.
+    Capitalize,
+    /// Kwarg name `capitals` — `decimal.Context()`.
+    Capitals,
+    /// Kwarg name `case_sensitive` — `Path.glob(case_sensitive=...)`.
+    CaseSensitive,
+    /// `str.casefold()` method.
+    Casefold,
     /// `unicodedata.category()` function.
     Category,
-    /// `unicodedata.lookup()` function.
-    Lookup,
-    /// `unicodedata.combining()` function.
-    Combining,
-    /// `unicodedata.unidata_version` constant.
-    #[strum(serialize = "unidata_version")]
-    UnidataVersion,
-
-    // ==========================
-    // Module dunder values.
-    #[strum(serialize = "__main__")]
-    DunderMain,
-
-    // ==========================
-    // Class dunder attributes.
-    /// `__doc__` — synthesized into the namespace of classes created by the
-    /// 3-arg `type()` builtin when the caller's dict omits it (compiled
-    /// `class` bodies get theirs from the parser). Appended at the enum end:
-    /// StaticStrings discriminants are serialized `StringId`s, so mid-enum
-    /// insertion would shift every later id.
-    #[strum(serialize = "__doc__")]
-    DunderDoc,
-
-    // ==========================
-    // Singleton `repr()`/`str()` values. Interned so `str(None)`, `repr(True)`,
-    // `f"{...}"`, `print(False)` etc. resolve to an existing `StringId` instead
-    // of allocating a fresh heap string each time — see `Value::py_repr`.
-    // Appended at the enum end: discriminants are serialized `StringId`s, so
-    // mid-enum insertion would shift every later id.
-    #[strum(serialize = "None")]
-    NoneRepr,
-    #[strum(serialize = "True")]
-    TrueRepr,
-    #[strum(serialize = "False")]
-    FalseRepr,
-    #[strum(serialize = "Ellipsis")]
-    EllipsisRepr,
-
-    // ==========================
-    // os module function/constant names. Appended at the enum end:
-    // discriminants are serialized `StringId`s, so mid-enum insertion would
-    // shift every later id. Constants reuse existing variants where the text
-    // already exists (`Sep` in the kwarg section, `Name`, single-char ASCII
-    // ids for `/`, `.`, `\n`).
-    /// `os.listdir()` function.
-    Listdir,
-    /// `os.makedirs()` function.
-    Makedirs,
-    /// `os.fspath()` function — distinct from `Fspath` (`__fspath__`).
-    #[strum(serialize = "fspath")]
-    OsFspath,
-    /// `os.altsep` constant name.
-    Altsep,
-    /// `os.extsep` constant name.
-    Extsep,
-    /// `os.curdir` constant name.
-    Curdir,
-    /// `os.pardir` constant name.
-    Pardir,
-    /// `os.linesep` constant name.
-    Linesep,
-    /// `os.devnull` constant name.
-    Devnull,
-    /// Value of `os.name`.
-    Posix,
-    /// Value of `os.pardir`.
-    #[strum(serialize = "..")]
-    ParentDirString,
-    /// Value of `os.devnull`.
-    #[strum(serialize = "/dev/null")]
-    DevNullString,
-    /// Kwarg name `path` — `os.listdir(path=...)`, `os.stat(path=...)`, etc.
-    Path,
-    /// Kwarg name `dir_fd` — `os.stat(dir_fd=...)`, `os.mkdir(dir_fd=...)`, etc.
-    DirFd,
-    /// Kwarg name `follow_symlinks` — `os.stat(follow_symlinks=...)`.
-    FollowSymlinks,
-    /// Kwarg name `src` — `os.rename(src=...)`, `os.replace(src=...)`.
-    Src,
-    /// Kwarg name `dst` — `os.rename(dst=...)`, `os.replace(dst=...)`.
-    Dst,
-    /// Kwarg name `src_dir_fd` — `os.rename(src_dir_fd=...)`.
-    SrcDirFd,
-    /// Kwarg name `dst_dir_fd` — `os.rename(dst_dir_fd=...)`.
-    DstDirFd,
-
-    // itertools module strings; `count`, `start`, `step` and `object` reuse the
-    // existing variants of the same name. Appended, per the rule above.
-    /// Module name for `import itertools`.
-    Itertools,
-    /// `itertools.repeat()` function.
-    Repeat,
-    /// `times` keyword argument of `itertools.repeat()`.
-    Times,
-
-    // ==========================
-    // dataclasses module strings. Appended at the enum end: discriminants are
-    // serialized `StringId`s, so mid-enum insertion would shift every later id.
-    /// Module name for `import dataclasses`.
-    Dataclasses,
-    /// `dataclasses.dataclass` decorator.
-    Dataclass,
-    /// `dataclasses.is_dataclass()` function.
-    IsDataclass,
-    /// The `__dataclass_fields__` class attribute `@dataclass` writes: the
-    /// name -> `Field` mapping that drives every synthesized dunder.
-    #[strum(serialize = "__dataclass_fields__")]
-    DataclassFields,
-
-    // ==========================
-    // collections module strings. Appended at the enum end: discriminants are
-    // serialized `StringId`s, so mid-enum insertion would shift every later id.
+    /// `math.cbrt()` function.
+    Cbrt,
+    /// `math.ceil()` function.
+    Ceil,
+    /// `center()` method, shared by `str` and `bytes`.
+    Center,
+    /// `itertools.chain()` function.
+    Chain,
+    /// `os.chdir()` function.
+    Chdir,
+    /// `random.choice()` function.
+    Choice,
+    /// `random.choices()` function.
+    Choices,
+    /// Kwarg name `clamp` — `decimal.Context()`.
+    Clamp,
+    /// `decimal.Clamped` signal.
+    #[strum(serialize = "Clamped")]
+    Clamped,
+    /// `__class_getitem__`, the classmethod behind `list[int]`.
+    #[strum(serialize = "__class_getitem__")]
+    ClassGetitem,
+    /// `typing.ClassVar` marker.
+    #[strum(serialize = "ClassVar")]
+    ClassVar,
+    /// `clear()` method, shared by `list`, `dict` and `set`.
+    Clear,
+    /// `file.close()` method.
+    Close,
+    /// `file.closed` attribute.
+    Closed,
+    /// Kwarg name `closefd` — `open(closefd=...)`.
+    Closefd,
+    /// `closure` parameter of exec.
+    Closure,
+    /// The class parameter of the decorator `@dataclass(...)` returns, which
+    /// CPython spells `def wrap(cls)` and so accepts by keyword.
+    Cls,
+    /// `gc.collect()` function.
+    Collect,
     /// Module name for `import collections`.
     Collections,
-    /// The `collections.deque` type.
-    Deque,
-    /// `deque.appendleft()` method.
-    Appendleft,
-    /// `deque.extendleft()` method.
-    Extendleft,
-    /// `deque.popleft()` method.
-    Popleft,
-    /// `deque.rotate()` method.
-    Rotate,
-    /// `deque.maxlen` attribute (also a constructor keyword argument).
-    Maxlen,
-    /// `deque(iterable=...)` — the constructor's first parameter, which CPython
-    /// also accepts by keyword. Distinct from [`Self::Iterable`], which is the
-    /// capitalized `typing.Iterable`.
-    #[strum(serialize = "iterable")]
-    IterableArg,
-    /// The `collections.namedtuple` factory function.
-    Namedtuple,
-    /// The `collections.defaultdict` factory function.
-    Defaultdict,
+    /// `math.comb()` function.
+    Comb,
+    /// `itertools.combinations()` function.
+    Combinations,
+    /// `itertools.combinations_with_replacement()` function.
+    #[strum(serialize = "combinations_with_replacement")]
+    CombinationsWithReplacement,
+    /// `datetime.combine()` class method.
+    Combine,
+    /// `unicodedata.combining()` function.
+    Combining,
+    /// `os.path.commonpath()` function.
+    Commonpath,
+    /// `os.path.commonprefix()` function.
+    Commonprefix,
+    /// `field(compare=...)`.
+    Compare,
+    /// `re.compile()` function
+    Compile,
+    /// `itertools.compress()` function.
+    Compress,
+    /// `complex.conjugate()` method.
+    Conjugate,
+    /// Kwarg name `context` — the `decimal` methods.
+    Context,
+    /// `decimal.Context` class.
+    #[strum(serialize = "Context")]
+    ContextType,
+    /// `decimal.ConversionSyntax` condition.
+    #[strum(serialize = "ConversionSyntax")]
+    ConversionSyntax,
+    /// `copy()` method, shared by `list`, `dict` and `set`; also the `copy` module and `copy.copy()`.
+    Copy,
+    /// `sys.copyright` attribute.
+    Copyright,
+    /// `math.copysign()` function.
+    Copysign,
+    /// `math.cos()` function.
+    Cos,
+    /// `math.cosh()` function.
+    Cosh,
+    /// `count()` method, shared by `str`, `bytes`, `list` and `tuple`; also `itertools.count()`.
+    Count,
     /// The `collections.Counter` type/factory.
     #[strum(serialize = "Counter")]
     Counter,
-    /// `Counter.most_common()` method.
-    #[strum(serialize = "most_common")]
-    MostCommon,
-    /// `Counter.elements()` method.
-    Elements,
-    /// `Counter.total()` method.
-    Total,
-    /// `Counter.subtract()` method.
-    Subtract,
-    /// `namedtuple(typename=...)` keyword argument.
-    Typename,
-    /// `namedtuple(field_names=...)` keyword argument.
-    #[strum(serialize = "field_names")]
-    FieldNames,
-    /// `NamedTuple._fields` — tuple of field names.
-    #[strum(serialize = "_fields")]
-    UnderFields,
-    /// `NamedTuple._field_defaults` — dict of defaulted field names to values.
-    #[strum(serialize = "_field_defaults")]
-    UnderFieldDefaults,
-    /// `NamedTuple._make(iterable)` classmethod.
-    #[strum(serialize = "_make")]
-    UnderMake,
-    /// `NamedTuple._replace(**kwargs)` method.
-    #[strum(serialize = "_replace")]
-    UnderReplace,
-    /// `NamedTuple._asdict()` method.
-    #[strum(serialize = "_asdict")]
-    UnderAsdict,
-    /// `namedtuple(..., defaults=...)` keyword argument.
-    Defaults,
-    /// `namedtuple(..., module=...)` keyword argument.
-    #[strum(serialize = "module")]
-    ModuleKwarg,
+    /// `counts` parameter of `random.sample()`.
+    Counts,
+    /// `crc` parameter of `binascii.crc32()`.
+    #[strum(serialize = "crc")]
+    Crc,
+    /// `binascii.crc32()` function.
+    #[strum(serialize = "crc32")]
+    Crc32,
+    /// `binascii.crc_hqx()` function.
+    #[strum(serialize = "crc_hqx")]
+    CrcHqx,
+    /// Module name for `import csv`.
+    Csv,
+    /// `time.ctime()` function.
+    Ctime,
+    /// Kwarg name `ctx` — `decimal.localcontext()`.
+    Ctx,
+    /// `cum_weights` parameter of `random.choices()`.
+    CumWeights,
+    /// `os.curdir` constant name.
+    Curdir,
+    /// `CacheInfo.currsize` field.
+    Currsize,
+    /// `Path.cwd()` classmethod: answered from the VM's working directory, no host call.
+    Cwd,
+    /// `itertools.cycle()` function.
+    Cycle,
+    /// `data` keyword argument of `itertools.compress()`.
+    Data,
+    /// `time.strptime()` parameter name `data_string`.
+    DataString,
+    /// `dataclasses.dataclass` decorator.
+    Dataclass,
+    /// The `__dataclass_fields__` class attribute `@dataclass` writes: the
+    /// name -> `Field` mapping the generated dunders were built from.
+    #[strum(serialize = "__dataclass_fields__")]
+    DataclassFields,
+    /// The `__dataclass_params__` class attribute `@dataclass` writes: the
+    /// options the class was decorated with.
+    #[strum(serialize = "__dataclass_params__")]
+    DataclassParams,
+    /// Module name for `import dataclasses`.
+    Dataclasses,
+    /// The `datetime.date` type.
+    Date,
+    /// Module name for `import datetime`, and the `datetime.datetime` type.
+    Datetime,
+    /// `date` / `datetime` `day` attribute and constructor kwarg.
+    Day,
+    /// `time.daylight` constant.
+    Daylight,
+    /// `timedelta.days` attribute and constructor kwarg.
+    Days,
+    /// `sys.flags.debug` field.
+    Debug,
+    /// `decimal.DecimalException` exception class.
+    #[strum(serialize = "DecimalException")]
+    DecimalException,
+    /// Module name for `import decimal`.
+    #[strum(serialize = "decimal")]
+    DecimalMod,
+    /// `decimal.DecimalTuple`, the named tuple `Decimal.as_tuple()` returns.
+    #[strum(serialize = "DecimalTuple")]
+    DecimalTuple,
+    /// `decimal.Decimal` class.
+    #[strum(serialize = "Decimal")]
+    DecimalType,
+    /// `bytes.decode()` method.
+    Decode,
+    /// `base64.decodebytes()` function.
+    #[strum(serialize = "decodebytes")]
+    Decodebytes,
+    /// `copy.deepcopy()`. The module name and `copy.copy()` reuse [`Self::Copy`].
+    Deepcopy,
+    /// Kwarg name `default` — `os.getenv(default=...)`.
+    Default,
+    /// `decimal.DefaultContext` template context.
+    #[strum(serialize = "DefaultContext")]
+    DefaultContext,
     /// `defaultdict.default_factory` attribute.
     #[strum(serialize = "default_factory")]
     DefaultFactory,
+    /// The `collections.defaultdict` factory function.
+    Defaultdict,
+    /// `namedtuple(..., defaults=...)` keyword argument.
+    Defaults,
+    /// `os.defpath` / `os.path.defpath` constant name.
+    Defpath,
+    /// Value of `os.defpath`.
+    #[strum(serialize = "/bin:/usr/bin")]
+    DefpathString,
+    /// `math.degrees()` function.
+    Degrees,
+    /// `delay` parameter of `asyncio.sleep()`.
+    Delay,
+    /// `delimiter` dialect attribute and `csv` format parameter.
+    Delimiter,
+    /// `depth` parameter of `hashlib.blake2b()`.
+    Depth,
+    /// The `collections.deque` type.
+    Deque,
+    /// `sys.flags.dev_mode` field.
+    DevMode,
+    /// Value of `os.devnull`.
+    #[strum(serialize = "/dev/null")]
+    DevNullString,
+    /// `os.devnull` constant name.
+    Devnull,
+    /// `dialect` parameter and attribute of the `csv` readers and writers.
+    Dialect,
+    /// `csv.Dialect`, the `_csv.Dialect` class.
+    #[strum(serialize = "Dialect")]
+    DialectClass,
+    /// `csv.DictReader` class.
+    #[strum(serialize = "DictReader")]
+    DictReader,
+    /// `typing.Dict` marker.
+    #[strum(serialize = "Dict")]
+    DictType,
+    /// `csv.DictWriter` class.
+    #[strum(serialize = "DictWriter")]
+    DictWriter,
+    /// `set.difference()` method.
+    Difference,
+    /// `sys.float_info.dig` field.
+    Dig,
+    /// `digest()` method of a hash object.
+    Digest,
+    /// `digest_size` attribute of a hash object, and the `blake2b()` parameter.
+    DigestSize,
+    /// `DecimalTuple.digits` field.
+    Digits,
+    /// Kwarg name `dir_fd` — `os.stat(dir_fd=...)`, `os.mkdir(dir_fd=...)`, etc.
+    DirFd,
+    /// `os.path.dirname()` function.
+    Dirname,
+    /// `gc.disable()` function.
+    Disable,
+    /// `set.discard()` method.
+    Discard,
+    /// `math.dist()` function.
+    Dist,
+    /// `decimal.DivisionByZero` signal.
+    #[strum(serialize = "DivisionByZero")]
+    DivisionByZero,
+    /// `decimal.DivisionImpossible` condition.
+    #[strum(serialize = "DivisionImpossible")]
+    DivisionImpossible,
+    /// `decimal.DivisionUndefined` condition.
+    #[strum(serialize = "DivisionUndefined")]
+    DivisionUndefined,
+    /// `dklen` parameter of `hashlib.pbkdf2_hmac()`.
+    Dklen,
+    /// `field(doc=...)`, CPython's per-field docstring.
+    Doc,
+    /// `sys.dont_write_bytecode` attribute.
+    DontWriteBytecode,
+    /// `re.DOTALL` flag
+    #[strum(serialize = "DOTALL")]
+    DotallFlag,
+    /// `doublequote` dialect attribute and `csv` format parameter.
+    Doublequote,
+    /// `itertools.dropwhile()` function.
+    Dropwhile,
+    /// Kwarg name `dst` — `os.rename(dst=...)`, `os.replace(dst=...)`.
+    Dst,
+    /// Kwarg name `dst_dir_fd` — `os.rename(dst_dir_fd=...)`.
+    DstDirFd,
+    /// `json.dump()` function.
+    Dump,
+    /// `json.dumps()` function.
+    Dumps,
+    /// `__all__` — the names `from m import *` binds from a module.
+    #[strum(serialize = "__all__")]
+    DunderAll,
+    /// `__annotate__` — a function's PEP 649 annotate function, and the key a
+    /// namespace handed to `type()` may store a class's under.
+    #[strum(serialize = "__annotate__")]
+    DunderAnnotate,
+    /// `__annotate_func__` — where a compiled class body stores its `__annotate__`.
+    #[strum(serialize = "__annotate_func__")]
+    DunderAnnotateFunc,
+    /// `__annotations__` — a class's stored annotations dict.
+    #[strum(serialize = "__annotations__")]
+    DunderAnnotations,
+    /// `__annotations_cache__` — a class's evaluated annotations, cached on first access.
+    #[strum(serialize = "__annotations_cache__")]
+    DunderAnnotationsCache,
+    /// `__args__` of a `types.GenericAlias`.
+    #[strum(serialize = "__args__")]
+    DunderArgs,
+    /// `__cause__` of an exception, set by `raise ... from`.
+    #[strum(serialize = "__cause__")]
+    DunderCause,
+    /// `__class__` — implicit closure cell synthesized in class bodies for methods using `super()` or `__class__`.
+    #[strum(serialize = "__class__")]
+    DunderClass,
+    /// `__classcell__` — class-namespace entry carrying the implicit `__class__` cell to `type.__new__`.
+    #[strum(serialize = "__classcell__")]
+    DunderClasscell,
+    /// `__context__` of an exception: the one being handled when it was raised.
+    #[strum(serialize = "__context__")]
+    DunderContext,
+    /// `__delattr__` — the frozen-dataclass hook `@dataclass` generates.
+    #[strum(serialize = "__delattr__")]
+    DunderDelattr,
+    /// `__doc__` — synthesized into the namespace of classes created by the
+    /// 3-arg `type()` builtin when the caller's dict omits it.
+    #[strum(serialize = "__doc__")]
+    DunderDoc,
+    /// `__eq__` — written into a class namespace by `@dataclass`.
+    #[strum(serialize = "__eq__")]
+    DunderEq,
+    /// `__forward_arg__` — the source text of an `annotationlib.ForwardRef`.
+    #[strum(serialize = "__forward_arg__")]
+    DunderForwardArg,
+    /// `__forward_is_argument__` attribute of `annotationlib.ForwardRef`.
+    #[strum(serialize = "__forward_is_argument__")]
+    DunderForwardIsArgument,
+    /// `__forward_is_class__` attribute of `annotationlib.ForwardRef`.
+    #[strum(serialize = "__forward_is_class__")]
+    DunderForwardIsClass,
+    /// `__forward_module__` attribute of `annotationlib.ForwardRef`.
+    #[strum(serialize = "__forward_module__")]
+    DunderForwardModule,
+    /// `__getnewargs__` — the copy/pickle hook on named tuples.
+    #[strum(serialize = "__getnewargs__")]
+    DunderGetnewargs,
+    /// `__hash__` — written into a class namespace by `@dataclass`, or synthesized for classes with `__eq__`.
+    #[strum(serialize = "__hash__")]
+    DunderHash,
+    /// `__init__` — written into a class namespace by `@dataclass`.
+    #[strum(serialize = "__init__")]
+    DunderInit,
+    /// `decimal.__libmpdec_version__` attribute.
+    #[strum(serialize = "__libmpdec_version__")]
+    DunderLibmpdecVersion,
+    /// `__main__`, the `__name__` of the module being run.
+    #[strum(serialize = "__main__")]
+    DunderMain,
+    /// `__metadata__` of `typing.Annotated[T, *metadata]`.
+    #[strum(serialize = "__metadata__")]
+    DunderMetadata,
     /// `defaultdict.__missing__` method.
     #[strum(serialize = "__missing__")]
     DunderMissing,
     /// `__module__` — the defining module name, exposed on namedtuple classes.
     #[strum(serialize = "__module__")]
     DunderModule,
-    /// `__getnewargs__` — the copy/pickle hook on named tuples.
-    #[strum(serialize = "__getnewargs__")]
-    DunderGetnewargs,
+    /// `__name__` attribute of a type.
+    #[strum(serialize = "__name__")]
+    DunderName,
+    /// `__origin__` of a `types.GenericAlias`.
+    #[strum(serialize = "__origin__")]
+    DunderOrigin,
+    /// `__owner__` attribute of `annotationlib.ForwardRef`.
+    #[strum(serialize = "__owner__")]
+    DunderOwner,
+    /// `__parameters__` of a `types.GenericAlias`.
+    #[strum(serialize = "__parameters__")]
+    DunderParameters,
     /// `__qualname__` — the qualified class name, exposed on namedtuple classes.
     #[strum(serialize = "__qualname__")]
     DunderQualname,
-
-    // ==========================
-    // More itertools module strings. Appended at the enum end rather than
-    // beside the earlier itertools block: discriminants are serialized
-    // `StringId`s, so inserting there would shift every later id.
-    /// `itertools.pairwise()` function.
-    Pairwise,
-    /// `itertools.compress()` function.
-    Compress,
-    /// `data` keyword argument of `itertools.compress()`.
-    Data,
-    /// `selectors` keyword argument of `itertools.compress()`.
-    Selectors,
-    /// `itertools.islice()` function.
-    Islice,
-    /// `itertools.chain()` function.
-    Chain,
-    /// `itertools.cycle()` function.
-    Cycle,
-    /// Python's `NotImplemented` singleton representation.
-    #[strum(serialize = "NotImplemented")]
-    NotImplementedRepr,
-    /// The `__dataclass_params__` class attribute `@dataclass` writes: the
-    /// options the class was decorated with.
-    #[strum(serialize = "__dataclass_params__")]
-    DataclassParams,
-    // `@dataclass(...)` keyword options. Recognised even where unimplemented,
-    // so an unsupported option reports itself rather than looking misspelled.
-    /// `@dataclass(init=...)`.
-    Init,
+    /// `__repr__` — written into a class namespace by `@dataclass`.
+    #[strum(serialize = "__repr__")]
+    DunderRepr,
+    /// `__resolved_str__` attribute of `annotationlib.ForwardRef`.
+    #[strum(serialize = "__resolved_str__")]
+    DunderResolvedStr,
+    /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
+    #[strum(serialize = "__setattr__")]
+    DunderSetattr,
+    /// `__suppress_context__` of an exception, set by `raise ... from`.
+    #[strum(serialize = "__suppress_context__")]
+    DunderSuppressContext,
+    /// `decimal.__version__` attribute.
+    #[strum(serialize = "__version__")]
+    DunderVersion,
+    /// The uncached callable.
+    #[strum(serialize = "__wrapped__")]
+    DunderWrapped,
+    /// `Counter.elements()` method.
+    Elements,
+    /// `repr()`/`str()` text of `Ellipsis`, interned so rendering allocates nothing.
+    #[strum(serialize = "Ellipsis")]
+    EllipsisRepr,
+    /// Kwarg name `Emax` — `decimal.Context()`.
+    #[strum(serialize = "Emax")]
+    Emax,
+    /// Kwarg name `Emin` — `decimal.Context()`.
+    #[strum(serialize = "Emin")]
+    Emin,
+    /// `gc.enable()` function.
+    Enable,
+    /// `str.encode()` method.
+    Encode,
+    /// `base64.encodebytes()` function.
+    #[strum(serialize = "encodebytes")]
+    Encodebytes,
+    /// `file.encoding` attribute and the `open(encoding=...)` kwarg.
+    Encoding,
+    /// `match.end()` method
+    End,
+    /// `endswith()` method, shared by `str` and `bytes`.
+    Endswith,
+    /// `json.dumps(ensure_ascii=...)` keyword.
+    #[strum(serialize = "ensure_ascii")]
+    EnsureAscii,
+    /// `__enter__`, the context-manager entry method.
+    #[strum(serialize = "__enter__")]
+    Enter,
+    /// `os.environ` attribute.
+    Environ,
+    /// `sys.float_info.epsilon` field.
+    Epsilon,
     /// `@dataclass(eq=...)`.
     Eq,
-    /// `@dataclass(repr=...)`.
-    Repr,
-    /// `@dataclass(order=...)`.
-    Order,
-    /// `@dataclass(unsafe_hash=...)`.
-    UnsafeHash,
+    /// `math.erf()` function.
+    Erf,
+    /// `math.erfc()` function.
+    Erfc,
+    /// `re.error` exception alias (same as `re.PatternError`)
+    #[strum(serialize = "error")]
+    Error,
+    /// `binascii.Error` exception class — distinct from [`Self::Error`], which
+    /// is the lowercase `re.error` alias.
+    #[strum(serialize = "Error")]
+    ErrorClass,
+    /// Kwarg name `errors` — `open(errors=...)`.
+    Errors,
+    /// `re.escape()` function
+    Escape,
+    /// `escapechar` dialect attribute and `csv` format parameter.
+    Escapechar,
+    /// `eval_str` parameter of `annotationlib.get_annotations()`.
+    EvalStr,
+    /// `ForwardRef.evaluate()` method.
+    Evaluate,
+    /// `csv.excel` dialect.
+    Excel,
+    /// `csv.excel_tab` dialect.
+    ExcelTab,
+    /// `sys.exec_prefix` attribute.
+    ExecPrefix,
+    /// `sys.executable` attribute.
+    Executable,
+    /// Kwarg name `exist_ok` — `Path.mkdir(exist_ok=...)`.
+    ExistOk,
+    /// `Path.exists()` method — yields a host call.
+    Exists,
+    /// `__exit__`, the context-manager exit method.
+    #[strum(serialize = "__exit__")]
+    Exit,
+    /// `math.exp()` function.
+    Exp,
+    /// `math.exp2()` function.
+    Exp2,
+    /// `str.expandtabs()` method.
+    Expandtabs,
+    /// `os.path.expanduser()` function.
+    Expanduser,
+    /// `os.path.expandvars()` function.
+    Expandvars,
+    /// `math.expm1()` function.
+    Expm1,
+    /// `DecimalTuple.exponent` field.
+    Exponent,
+    /// `random.expovariate()` function.
+    Expovariate,
+    /// `extend()` method, shared by `list` and `deque`.
+    Extend,
+    /// `decimal.ExtendedContext` template context.
+    #[strum(serialize = "ExtendedContext")]
+    ExtendedContext,
+    /// `deque.extendleft()` method.
+    Extendleft,
+    /// `extrasaction` parameter and attribute of `csv.DictWriter`.
+    Extrasaction,
+    /// `os.extsep` constant name.
+    Extsep,
+    /// Kwarg name `f1` — `os.path.samefile(f1=...)`.
+    F1,
+    /// Kwarg name `f2` — `os.path.samefile(f2=...)`.
+    F2,
+    /// `math.fabs()` function.
+    Fabs,
+    /// `math.factorial()` function.
+    Factorial,
+    /// `repr()`/`str()` text of `False`, interned so rendering allocates nothing.
+    #[strum(serialize = "False")]
+    FalseRepr,
+    /// `fanout` parameter of `hashlib.blake2b()`.
+    Fanout,
+    /// `dataclasses.field()` function, and the `Field` type name.
+    Field,
+    /// `namedtuple(field_names=...)` keyword argument.
+    #[strum(serialize = "field_names")]
+    FieldNames,
+    /// `csv.field_size_limit()` function.
+    FieldSizeLimit,
+    /// `fieldnames` parameter and attribute of `csv.DictReader` / `csv.DictWriter`.
+    Fieldnames,
+    /// Kwarg name `file` — `open(file=...)`.
+    File,
+    /// Kwarg name `filename` — `os.path.getsize(filename=...)`, `os.path.realpath(filename=...)`.
+    Filename,
+    /// `zip_longest(fillvalue=...)` keyword.
+    Fillvalue,
+    /// `fnmatch.filter()` function.
+    Filter,
+    /// `itertools.filterfalse()` function.
+    Filterfalse,
+    /// Value of `sys.version_info.releaselevel`.
+    Final,
+    /// `typing.Final` marker.
+    #[strum(serialize = "Final")]
+    FinalType,
+    /// `find()` method, shared by `str` and `bytes`.
+    Find,
+    /// `re.findall()` / `pattern.findall()` method
+    Findall,
+    /// `re.finditer()` / `pattern.finditer()` method
+    Finditer,
+    /// `pattern.flags`
+    Flags,
+    /// `sys.float_info` attribute.
+    FloatInfo,
+    /// `decimal.FloatOperation` signal.
+    #[strum(serialize = "FloatOperation")]
+    FloatOperation,
+    /// `sys.float_repr_style` attribute.
+    FloatReprStyle,
+    /// `math.floor()` function.
+    Floor,
+    /// `file.flush()` method.
+    Flush,
+    /// `math.fma()` function.
+    Fma,
+    /// `statistics.fmean()` function.
+    Fmean,
+    /// `math.fmod()` function.
+    Fmod,
+    /// Module name for `import fnmatch`, and its `fnmatch()` function.
+    Fnmatch,
+    /// `fnmatch.fnmatchcase()` function.
+    Fnmatchcase,
+    /// `datetime` / `time` `fold` attribute and constructor kwarg.
+    Fold,
+    /// `foldspaces` parameter of `base64.a85encode()` / `a85decode()`.
+    #[strum(serialize = "foldspaces")]
+    Foldspaces,
+    /// Kwarg name `follow_symlinks` — `os.stat(follow_symlinks=...)`.
+    FollowSymlinks,
+    /// Kwarg name `followlinks` — `os.walk(followlinks=...)`.
+    Followlinks,
+    /// Kwarg name `format` — `date.strftime(format=...)`, `datetime.strftime(format=...)`.
+    Format,
+    /// The `annotationlib.Format` class.
+    #[strum(serialize = "Format")]
+    FormatClass,
+    /// `annotationlib.ForwardRef`, also exported by `typing`.
+    #[strum(serialize = "ForwardRef")]
+    ForwardRef,
+    /// `annotationlib.Format.FORWARDREF` member.
+    #[strum(serialize = "FORWARDREF")]
+    Forwardref,
+    /// `fp` parameter of `json.load()` / `json.dump()`.
+    Fp,
+    /// `math.frexp()` function.
+    Frexp,
+    /// `chain.from_iterable` — the one attribute an `itertools` type carries.
+    #[strum(serialize = "from_iterable")]
+    FromIterable,
+    /// `complex.from_number()` classmethod.
+    FromNumber,
+    /// `bytes.fromhex()` classmethod.
+    Fromhex,
+    /// `date.fromisoformat()` / `datetime.fromisoformat()` classmethod.
+    Fromisoformat,
+    /// `dict.fromkeys()` classmethod.
+    Fromkeys,
+    /// `date.fromtimestamp()` / `datetime.fromtimestamp()` classmethod.
+    Fromtimestamp,
     /// `@dataclass(frozen=...)`.
     Frozen,
-    /// `@dataclass(match_args=...)`.
-    MatchArgs,
-    /// `@dataclass(kw_only=...)`.
-    KwOnly,
-    /// `@dataclass(slots=...)`.
-    Slots,
-    /// `@dataclass(weakref_slot=...)`.
-    WeakrefSlot,
     /// `dataclasses.FrozenInstanceError` exception.
     #[strum(serialize = "FrozenInstanceError")]
     FrozenInstanceError,
-    /// The class parameter of the decorator `@dataclass(...)` returns, which
-    /// CPython spells `def wrap(cls)` and so accepts by keyword.
-    Cls,
-    /// `itertools.takewhile()` function.
-    Takewhile,
-    /// `itertools.dropwhile()` function.
-    Dropwhile,
-    /// `itertools.filterfalse()` function.
-    Filterfalse,
+    /// `typing.FrozenSet` marker.
+    #[strum(serialize = "FrozenSet")]
+    FrozenSet,
+    /// `Path.__fspath__()` method, answered without host I/O.
+    #[strum(serialize = "__fspath__")]
+    Fspath,
+    /// `math.fsum()` function.
+    Fsum,
+    /// `re.fullmatch()` / `pattern.fullmatch()` method
+    Fullmatch,
+    /// `partial.func` attribute, and the `accumulate(func=...)` keyword.
+    Func,
+    /// Module name for `import functools`.
+    Functools,
+    /// `math.gamma()` function.
+    Gamma,
+    /// `random.gammavariate()` function.
+    Gammavariate,
+    /// `asyncio.gather()` function.
+    Gather,
+    /// `random.gauss()` function.
+    Gauss,
+    /// Module name for `import gc`.
+    Gc,
+    /// `math.gcd()` function.
+    Gcd,
+    /// `typing.Generator` marker.
+    #[strum(serialize = "Generator")]
+    Generator,
+    /// `typing.Generic` marker.
+    #[strum(serialize = "Generic")]
+    Generic,
+    /// `dict.get()` method.
+    Get,
+    /// `annotationlib.get_annotations()` function.
+    GetAnnotations,
+    /// `csv.get_dialect()` function.
+    GetDialect,
+    /// `typing.get_type_hints()` function.
+    GetTypeHints,
+    /// `os.path.getatime()` function.
+    Getatime,
+    /// `decimal.getcontext()` function.
+    Getcontext,
+    /// `os.path.getctime()` function.
+    Getctime,
+    /// `os.getcwd()` function.
+    Getcwd,
+    /// `os.getcwdb()` function.
+    Getcwdb,
+    /// `os.getenv()` function.
+    Getenv,
+    /// `os.path.getmtime()` function.
+    Getmtime,
+    /// `random.getrandbits()` function.
+    Getrandbits,
+    /// `os.path.getsize()` function.
+    Getsize,
+    /// `random.getstate()` function.
+    Getstate,
+    /// `Path.glob()` method — yields a host scan.
+    Glob,
+    /// `globalns` parameter of `typing.get_type_hints()`.
+    Globalns,
+    /// `globals` parameter of eval/exec.
+    Globals,
+    /// `time.gmtime()` function.
+    Gmtime,
+    /// `match.group()` method
+    Group,
+    /// `itertools.groupby()` function.
+    Groupby,
+    /// `match.groupdict()` method
+    Groupdict,
+    /// `itertools._grouper`, the sub-iterator `groupby` hands out.
+    #[strum(serialize = "_grouper")]
+    Grouper,
+    /// `match.groups()` method
+    Groups,
+    /// `field(hash=...)`.
+    Hash,
+    /// `hash_name` parameter of `hashlib.pbkdf2_hmac()`.
+    HashName,
+    /// `sys.flags.hash_randomization` field.
+    HashRandomization,
+    /// Module name for `import hashlib`.
+    Hashlib,
+    /// `decimal.HAVE_CONTEXTVAR` constant.
+    #[strum(serialize = "HAVE_CONTEXTVAR")]
+    HaveContextvar,
+    /// `decimal.HAVE_THREADS` constant.
+    #[strum(serialize = "HAVE_THREADS")]
+    HaveThreads,
+    /// `header` parameter of the `binascii` quoted-printable pair.
+    #[strum(serialize = "header")]
+    Header,
+    /// `bytes.hex()` method.
+    Hex,
+    /// `hexdigest()` method of a hash object.
+    Hexdigest,
+    /// `binascii.hexlify()` function.
+    #[strum(serialize = "hexlify")]
+    Hexlify,
+    /// `hexstr` parameter of `binascii.unhexlify()`.
+    #[strum(serialize = "hexstr")]
+    Hexstr,
+    /// `sys.hexversion` attribute.
+    Hexversion,
+    /// `hi` in the bisect module.
+    Hi,
+    /// `high` parameter of `random.triangular()`.
+    High,
+    /// `CacheInfo.hits` field.
+    Hits,
+    /// `datetime` / `time` `hour` attribute and constructor kwarg.
+    Hour,
+    /// `timedelta(hours=...)` constructor kwarg.
+    Hours,
+    /// `math.hypot()` function.
+    Hypot,
+    /// `decimal.IEEEContext()` function.
+    #[strum(serialize = "IEEEContext")]
+    IeeeContext,
+    /// `decimal.IEEE_CONTEXT_MAX_BITS` constant.
+    #[strum(serialize = "IEEE_CONTEXT_MAX_BITS")]
+    IeeeContextMaxBits,
+    /// `sys.flags.ignore_environment` field.
+    IgnoreEnvironment,
+    /// `re.IGNORECASE` flag
+    #[strum(serialize = "IGNORECASE")]
+    Ignorecase,
+    /// `ignorechars` parameter of `base64.a85decode()`.
+    #[strum(serialize = "ignorechars")]
+    Ignorechars,
+    /// `complex.imag` attribute.
+    Imag,
+    /// `include_extras` parameter of `typing.get_type_hints()`.
+    IncludeExtras,
+    /// `binascii.Incomplete` exception class.
+    #[strum(serialize = "Incomplete")]
+    IncompleteClass,
+    /// `json.dumps(indent=...)` keyword.
+    Indent,
+    /// `index()` method, shared by `str`, `bytes`, `list`, `tuple` and `deque`.
+    Index,
+    /// `slice.indices()` method.
+    Indices,
+    /// `decimal.Inexact` signal.
+    #[strum(serialize = "Inexact")]
+    Inexact,
+    /// `@dataclass(init=...)`.
+    Init,
+    /// `initial` keyword argument of `functools.reduce()` and
+    /// `itertools.accumulate()`.
+    Initial,
+    /// `inner_size` parameter of `hashlib.blake2b()`.
+    InnerSize,
+    /// `list.insert()` method.
+    Insert,
+    /// `insort` in the bisect module.
+    Insort,
+    /// `insort_left` in the bisect module.
+    InsortLeft,
+    /// `insort_right` in the bisect module.
+    InsortRight,
+    /// `sys.flags.inspect` field.
+    Inspect,
+    /// `sys.flags.int_max_str_digits` field.
+    IntMaxStrDigits,
+    /// `sys.flags.interactive` field.
+    Interactive,
+    /// `set.intersection()` method.
+    Intersection,
+    /// `decimal.InvalidContext` condition.
+    #[strum(serialize = "InvalidContext")]
+    InvalidContext,
+    /// `decimal.InvalidOperation` signal.
+    #[strum(serialize = "InvalidOperation")]
+    InvalidOperation,
+    /// `Path.is_absolute()` method, answered without host I/O.
+    IsAbsolute,
+    /// `is_argument` parameter of `annotationlib.ForwardRef()`.
+    IsArgument,
+    /// `is_class` parameter of `annotationlib.ForwardRef()`.
+    IsClass,
+    /// `dataclasses.is_dataclass()` function.
+    IsDataclass,
+    /// `Path.is_dir()` method — yields a host call.
+    IsDir,
+    /// `Path.is_file()` method — yields a host call.
+    IsFile,
+    /// `DirEntry.is_junction()` method.
+    IsJunction,
+    /// `unicodedata.is_normalized()` function.
+    #[strum(serialize = "is_normalized")]
+    IsNormalized,
+    /// `Path.is_symlink()` method — yields a host call.
+    IsSymlink,
+    /// `os.path.isabs()` function.
+    Isabs,
+    /// `isalnum()` method, shared by `str` and `bytes`.
+    Isalnum,
+    /// `isalpha()` method, shared by `str` and `bytes`.
+    Isalpha,
+    /// `isascii()` method, shared by `str` and `bytes`.
+    Isascii,
+    /// `math.isclose()` function.
+    Isclose,
+    /// `str.isdecimal()` method.
+    Isdecimal,
+    /// `os.path.isdevdrive()` function.
+    Isdevdrive,
+    /// `isdigit()` method, shared by `str` and `bytes`.
+    Isdigit,
+    /// `os.path.isdir()` function.
+    Isdir,
+    /// `set.isdisjoint()` method.
+    Isdisjoint,
+    /// `os.path.isfile()` function.
+    Isfile,
+    /// `math.isfinite()` function.
+    Isfinite,
+    /// `str.isidentifier()` method.
+    Isidentifier,
+    /// `math.isinf()` function.
+    Isinf,
+    /// `os.path.isjunction()` function.
+    Isjunction,
+    /// `itertools.islice()` function.
+    Islice,
+    /// `os.path.islink()` function.
+    Islink,
+    /// `islower()` method, shared by `str` and `bytes`.
+    Islower,
+    /// `os.path.ismount()` function.
+    Ismount,
+    /// `math.isnan()` function.
+    Isnan,
+    /// `str.isnumeric()` method.
+    Isnumeric,
+    /// `date.isoformat()` / `datetime.isoformat()` method.
+    Isoformat,
+    /// `sys.flags.isolated` field.
+    Isolated,
+    /// `date.isoweekday()` / `datetime.isoweekday()` method.
+    Isoweekday,
+    /// `str.isprintable()` method.
+    Isprintable,
+    /// `math.isqrt()` function.
+    Isqrt,
+    /// `isspace()` method, shared by `str` and `bytes`.
+    Isspace,
+    /// `set.issubset()` method.
+    Issubset,
+    /// `set.issuperset()` method.
+    Issuperset,
+    /// `istext` parameter of `binascii.b2a_qp()`.
+    #[strum(serialize = "istext")]
+    Istext,
+    /// `istitle()` method, shared by `str` and `bytes`.
+    Istitle,
+    /// `isupper()` method, shared by `str` and `bytes`.
+    Isupper,
+    /// `dict.items()` method.
+    Items,
+    /// `typing.Iterable` marker.
+    #[strum(serialize = "Iterable")]
+    Iterable,
+    /// `deque(iterable=...)` — the constructor's first parameter, which CPython
+    /// also accepts by keyword. Distinct from [`Self::Iterable`], which is the
+    /// capitalized `typing.Iterable`.
+    #[strum(serialize = "iterable")]
+    IterableArg,
+    /// `iterations` parameter of `hashlib.pbkdf2_hmac()`.
+    Iterations,
+    /// `typing.Iterator` marker.
+    #[strum(serialize = "Iterator")]
+    IteratorType,
+    /// `Path.iterdir()` method — yields a host call.
+    Iterdir,
+    /// Module name for `import itertools`.
+    Itertools,
+    /// `join()` method, shared by `str` and `bytes`.
+    Join,
+    /// `Path.joinpath()` method, answered without host I/O.
+    Joinpath,
+    /// Module name for `import json`.
+    Json,
+    /// `json.JSONDecodeError` exception.
+    #[strum(serialize = "JSONDecodeError")]
+    JsonDecodeError,
+    /// `kappa` parameter of `random.vonmisesvariate()`.
+    Kappa,
+    /// Kwarg name `keepends` — `str.splitlines(keepends=...)`.
+    Keepends,
+    /// Kwarg name `key` — `sorted(key=...)`, `min(key=...)`, etc.
+    Key,
+    /// `dict.keys()` method.
+    Keys,
+    /// `partial.keywords` attribute.
+    Keywords,
+    /// `@dataclass(kw_only=...)`.
+    KwOnly,
+    /// `lambd` parameter of `random.expovariate()`.
+    Lambd,
+    /// `last_node` parameter of `hashlib.blake2b()`.
+    LastNode,
+    /// `math.lcm()` function.
+    Lcm,
+    /// `math.ldexp()` function.
+    Ldexp,
+    /// `leaf_size` parameter of `hashlib.blake2b()`.
+    LeafSize,
+    /// `length` parameter of a SHAKE `digest()`.
+    Length,
+    /// `os.path.lexists()` function.
+    Lexists,
+    /// `math.lgamma()` function.
+    Lgamma,
+    /// The value of `sys.platlibdir`.
+    Lib,
+    /// `line_num` attribute of the `csv` readers.
+    LineNum,
+    /// `os.linesep` constant name.
+    Linesep,
+    /// `lineterminator` dialect attribute and `csv` format parameter.
+    Lineterminator,
+    /// `csv.list_dialects()` function.
+    ListDialects,
+    /// `typing.List` marker.
+    #[strum(serialize = "List")]
+    ListType,
+    /// `os.listdir()` function.
+    Listdir,
+    /// `typing.Literal` marker.
+    #[strum(serialize = "Literal")]
+    Literal,
+    /// The value of `sys.byteorder` on every target Monty builds for.
+    Little,
+    /// `ljust()` method, shared by `str` and `bytes`.
+    Ljust,
+    /// `lo` in the bisect module.
+    Lo,
+    /// `json.load()` and `tomllib.load()` functions.
+    Load,
+    /// `json.loads()` and `tomllib.loads()` functions.
+    Loads,
+    /// `decimal.localcontext()` function.
+    Localcontext,
+    /// `localns` parameter of `typing.get_type_hints()`.
+    Localns,
+    /// `locals` parameter of eval/exec.
+    Locals,
+    /// `time.localtime()` function.
+    Localtime,
+    /// `math.log()` function.
+    Log,
+    /// `math.log10()` function.
+    Log10,
+    /// `math.log1p()` function.
+    Log1p,
+    /// `math.log2()` function.
+    Log2,
+    /// `random.lognormvariate()` function.
+    Lognormvariate,
+    /// `unicodedata.lookup()` function.
+    Lookup,
+    /// `low` parameter of `random.triangular()`.
+    Low,
+    /// `lower()` method, shared by `str` and `bytes`.
+    Lower,
+    /// `functools.lru_cache()` function.
+    LruCache,
+    /// `lstrip()` method, shared by `str` and `bytes`.
+    Lstrip,
+    /// `sys.version_info.major` field.
+    Major,
+    /// `os.makedirs()` function.
+    Makedirs,
+    /// `sys.float_info.mant_dig` field.
+    MantDig,
+    /// `map01` parameter of `base64.b32decode()`.
+    #[strum(serialize = "map01")]
+    Map01,
+    /// `typing.Mapping` marker.
+    #[strum(serialize = "Mapping")]
+    Mapping,
+    /// `re.match()` / `pattern.match()` method
+    Match,
+    /// `@dataclass(match_args=...)`.
+    MatchArgs,
+    /// The `__match_args__` class attribute class patterns read and `@dataclass` writes.
+    #[strum(serialize = "__match_args__")]
+    MatchArgsDunder,
+    /// `re.Match`
+    #[strum(serialize = "Match")]
+    MatchClass,
+    /// Module name for `import math`.
+    Math,
+    /// `math.inf` constant
+    #[strum(serialize = "inf")]
+    MathInf,
+    /// `math.nan` constant
+    #[strum(serialize = "nan")]
+    MathNan,
+    /// `sys.float_info.max` field; also the `max` class constant of the `datetime` classes.
+    Max,
+    /// `sys.float_info.max_10_exp` field.
+    #[strum(serialize = "max_10_exp")]
+    Max10Exp,
+    /// `base64.MAXBINSIZE` module constant.
+    #[strum(serialize = "MAXBINSIZE")]
+    MaxBinSize,
+    /// `blake2b.MAX_DIGEST_SIZE` class constant.
+    #[strum(serialize = "MAX_DIGEST_SIZE")]
+    MaxDigestSize,
+    /// `decimal.MAX_EMAX` constant.
+    #[strum(serialize = "MAX_EMAX")]
+    MaxEmax,
+    /// `sys.float_info.max_exp` field.
+    MaxExp,
+    /// `blake2b.MAX_KEY_SIZE` class constant.
+    #[strum(serialize = "MAX_KEY_SIZE")]
+    MaxKeySize,
+    /// `base64.MAXLINESIZE` module constant.
+    #[strum(serialize = "MAXLINESIZE")]
+    MaxLineSize,
+    /// `decimal.MAX_PREC` constant.
+    #[strum(serialize = "MAX_PREC")]
+    MaxPrec,
+    /// `deque.maxlen` attribute (also a constructor keyword argument).
+    Maxlen,
+    /// `sys.maxsize` attribute.
+    Maxsize,
+    /// Kwarg name `maxsplit` — `str.split(maxsplit=...)`, `re.split(maxsplit=...)`.
+    Maxsplit,
+    /// `sys.maxunicode` attribute.
+    Maxunicode,
+    /// `hashlib.md5()` function and hash name.
+    Md5,
+    /// `statistics.mean()` function.
+    Mean,
+    /// `statistics.median()` function.
+    Median,
+    /// `statistics.median_high()` function.
+    MedianHigh,
+    /// `statistics.median_low()` function.
+    MedianLow,
+    /// `memo` parameter of `copy.deepcopy()`.
+    Memo,
+    /// `field(metadata=...)`.
+    Metadata,
+    /// `method` parameter of `statistics.quantiles()`.
+    Method,
+    /// `sys.version_info.micro` field.
+    Micro,
+    /// `datetime` / `time` `microsecond` attribute and constructor kwarg.
+    Microsecond,
+    /// `timedelta.microseconds` attribute and constructor kwarg.
+    Microseconds,
+    /// `timedelta(milliseconds=...)` constructor kwarg.
+    Milliseconds,
+    /// `sys.float_info.min` field; also the `min` class constant of the `datetime` classes.
+    Min,
+    /// `sys.float_info.min_10_exp` field.
+    #[strum(serialize = "min_10_exp")]
+    Min10Exp,
+    /// `decimal.MIN_EMIN` constant.
+    #[strum(serialize = "MIN_EMIN")]
+    MinEmin,
+    /// `decimal.MIN_ETINY` constant.
+    #[strum(serialize = "MIN_ETINY")]
+    MinEtiny,
+    /// `sys.float_info.min_exp` field.
+    MinExp,
+    /// `sys.version_info.minor` field.
+    Minor,
+    /// `datetime` / `time` `minute` attribute and constructor kwarg.
+    Minute,
+    /// `timedelta(minutes=...)` constructor kwarg.
+    Minutes,
+    /// `CacheInfo.misses` field.
+    Misses,
+    /// `dataclasses.MISSING` — the sentinel for an argument not given, since
+    /// `None` is a legitimate default.
+    #[strum(serialize = "MISSING")]
+    Missing,
+    /// Path.unlink missing-file option.
+    MissingOk,
+    /// `Path.mkdir()` and `os.mkdir()` — yields a host call.
+    Mkdir,
+    /// `time.mktime()` function.
+    Mktime,
+    /// `file.mode` attribute and the `open(mode=...)` kwarg.
+    Mode,
+    /// `math.modf()` function.
+    Modf,
+    /// `<module>`, the traceback frame name for top-level code.
+    #[strum(serialize = "<module>")]
+    Module,
+    /// `namedtuple(..., module=...)` keyword argument.
+    #[strum(serialize = "module")]
+    ModuleKwarg,
+    /// Kwarg name `modulo` — `Context.power()`.
+    Modulo,
+    /// `time.monotonic()` function.
+    Monotonic,
+    /// `time.monotonic_ns()` function.
+    MonotonicNs,
+    /// `date` / `datetime` `month` attribute and constructor kwarg.
+    Month,
+    /// Value of `sys.platform`.
+    Monty,
+    /// The value of `sys.copyright`.
+    #[strum(serialize = "Copyright (c) Pydantic Services Inc. 2026 to present")]
+    MontyCopyright,
+    /// Value of `sys.version`.
+    #[strum(serialize = "3.14.0 (Monty)")]
+    MontyVersionString,
+    /// `Counter.most_common()` method.
+    #[strum(serialize = "most_common")]
+    MostCommon,
+    /// `mu` parameter of `random.gauss()` and the other normal variates.
+    Mu,
+    /// `re.MULTILINE` flag
+    #[strum(serialize = "MULTILINE")]
+    MultilineFlag,
+    /// `statistics.multimode()` function.
+    Multimode,
+    /// `Path.name` property; also `file.name`, `os.name` and `unicodedata.name()`.
+    Name,
+    /// The `collections.namedtuple` factory function.
+    Namedtuple,
+    /// `names` parameter of `fnmatch.filter()`.
+    Names,
+    /// Kwarg name `ndigits` — `round(ndigits=...)`.
+    Ndigits,
+    /// `typing.Never` marker.
+    #[strum(serialize = "Never")]
+    Never,
+    /// Kwarg name `new` — `str.replace(new=...)`, `bytes.replace(new=...)`.
+    New,
+    /// `new_limit` parameter of `csv.field_size_limit()`.
+    NewLimit,
+    /// Kwarg name `newline` — `open(newline=...)`.
+    Newline,
+    /// `math.nextafter()` function.
+    Nextafter,
+    /// `_nil` parameter of `copy.deepcopy()`, CPython's private sentinel.
+    #[strum(serialize = "_nil")]
+    NilSentinel,
+    /// `re.NOFLAG` flag
+    #[strum(serialize = "NOFLAG")]
+    NoFlag,
+    /// `typing.NoReturn` marker.
+    #[strum(serialize = "NoReturn")]
+    NoReturn,
+    /// `sys.flags.no_site` field.
+    NoSite,
+    /// `sys.flags.no_user_site` field.
+    NoUserSite,
+    /// `node_depth` parameter of `hashlib.blake2b()`.
+    NodeDepth,
+    /// `node_offset` parameter of `hashlib.blake2b()`.
+    NodeOffset,
+    /// `repr()`/`str()` text of `None`, interned so rendering allocates nothing.
+    #[strum(serialize = "None")]
+    NoneRepr,
+    /// `unicodedata.normalize()` function.
+    Normalize,
+    /// `random.normalvariate()` function.
+    Normalvariate,
+    /// `os.path.normcase()` function.
+    Normcase,
+    /// `os.path.normpath()` function.
+    Normpath,
+    /// Python's `NotImplemented` singleton representation.
+    #[strum(serialize = "NotImplemented")]
+    NotImplementedRepr,
+    /// `datetime.now()` classmethod.
+    Now,
+    /// Kwarg name `num` — `Context.create_decimal()`.
+    Num,
+    /// Kwarg name `number` — `round(number=...)`.
+    Number,
+    /// Kwarg name `obj` — `json.dumps(obj=...)`.
+    Obj,
+    /// Kwarg name `object` — `str(object=...)`, `itertools.repeat(object=...)`.
+    Object,
+    /// `timezone(offset=...)` constructor kwarg.
+    Offset,
+    /// Kwarg name `old` — `str.replace(old=...)`, `bytes.replace(old=...)`.
+    Old,
+    /// Kwarg name `on_error` — `Path.walk(on_error=...)`.
+    OnError,
+    /// Kwarg name `onerror` — `os.walk(onerror=...)`.
+    Onerror,
+    /// `Path.open()` and the `open()` builtin, which share the `OsFunctionCall::Open`
+    /// round-trip. `Path::py_call_attr` delegates to `builtin_open` for mode/kwarg
+    /// validation rather than taking the generic `is_path_os_method` pre-flight.
+    Open,
+    /// Kwarg name `opener` — `open(opener=...)`.
+    Opener,
+    /// `sys.flags.optimize` field.
+    Optimize,
+    /// `typing.Optional` marker.
+    #[strum(serialize = "Optional")]
+    Optional,
+    /// `@dataclass(order=...)`.
+    Order,
+    /// Module name for `import os`.
+    Os,
+    /// `os.fspath()` function — distinct from `Fspath` (`__fspath__`).
+    #[strum(serialize = "fspath")]
+    OsFspath,
+    /// Module name for `import os.path`.
+    #[strum(serialize = "os.path")]
+    OsPath,
+    /// Named-tuple type name of the `os.stat()` result.
+    #[strum(serialize = "StatResult")]
+    OsStatResult,
+    /// Kwarg name `other` — the binary `Decimal` methods.
+    Other,
+    /// `decimal.Overflow` signal.
+    #[strum(serialize = "Overflow")]
+    Overflow,
+    /// Kwarg name `override` — `Decimal.__format__()`.
+    Override,
+    /// `owner` parameter of `annotationlib.ForwardRef()` and `ForwardRef.evaluate()`.
+    Owner,
+    /// `pad` parameter of `base64.b85encode()`.
+    #[strum(serialize = "pad")]
+    Pad,
+    /// `itertools.pairwise()` function.
+    Pairwise,
+    /// `os.pardir` constant name.
+    Pardir,
+    /// `Path.parent` property.
+    Parent,
+    /// Value of `os.pardir`.
+    #[strum(serialize = "..")]
+    ParentDirString,
+    /// Kwarg name `parents` — `Path.mkdir(parents=...)`.
+    Parents,
+    /// `random.paretovariate()` function.
+    Paretovariate,
+    /// Kwarg name `parse_float` — `json.loads()`.
+    ParseFloat,
+    /// Kwarg name `parse_int` — `json.loads()`.
+    ParseInt,
+    /// `functools.partial` type.
+    Partial,
+    /// `partition()` method, shared by `str` and `bytes`.
+    Partition,
+    /// `Path.parts` property.
+    Parts,
+    /// `pat` parameter of the `fnmatch` functions.
+    Pat,
+    /// `password` parameter of `hashlib.pbkdf2_hmac()`.
+    Password,
+    /// Kwarg name `path` — `os.listdir(path=...)`, `os.stat(path=...)`, etc.
+    Path,
+    /// The `pathlib.Path` type.
+    #[strum(serialize = "Path")]
+    PathClass,
+    /// Module name for `import pathlib`.
+    Pathlib,
+    /// Kwarg name `paths` — `os.path.commonpath(paths=...)`.
+    Paths,
+    /// `os.pathsep` / `os.path.pathsep` constant name.
+    Pathsep,
+    /// `pattern.pattern`
+    #[strum(serialize = "pattern")]
+    PatternAttr,
+    /// `re.Pattern`
+    #[strum(serialize = "Pattern")]
+    PatternClass,
+    /// `re.PatternError` exception
+    #[strum(serialize = "PatternError")]
+    PatternError,
+    /// `hashlib.pbkdf2_hmac()` function.
+    Pbkdf2Hmac,
+    /// `time.perf_counter()` function.
+    PerfCounter,
+    /// `time.perf_counter_ns()` function.
+    PerfCounterNs,
+    /// `math.perm()` function.
+    Perm,
+    /// `itertools.permutations()` function.
+    Permutations,
+    /// `person` parameter of `hashlib.blake2b()`.
+    Person,
+    /// `blake2b.PERSON_SIZE` class constant.
+    #[strum(serialize = "PERSON_SIZE")]
+    PersonSize,
+    /// `math.pi` constant
+    Pi,
+    /// `sys.platform` attribute.
+    Platform,
+    /// `sys.platlibdir` attribute.
+    Platlibdir,
+    /// `pop()` method, shared by `list`, `dict`, `set` and `deque`.
+    Pop,
+    /// `dict.popitem()` method.
+    Popitem,
+    /// `deque.popleft()` method.
+    Popleft,
+    /// `population` parameter of `random.choices()` and `random.sample()`.
+    Population,
+    /// Value of `os.name`.
+    Posix,
+    /// Module name for `import posixpath`, and the name `os.path` reports.
+    Posixpath,
+    /// `__post_init__` — the hook the generated `__init__` calls last.
+    #[strum(serialize = "__post_init__")]
+    PostInit,
+    /// `math.pow()` function.
+    Pow,
+    /// Kwarg name `prec` — `decimal.Context()`.
+    Prec,
+    /// `sys.prefix` attribute.
+    Prefix,
+    /// `time.process_time()` function.
+    ProcessTime,
+    /// `time.process_time_ns()` function.
+    ProcessTimeNs,
+    /// `math.prod()` function.
+    Prod,
+    /// `itertools.product()` function.
+    Product,
+    /// `typing.Protocol` marker.
+    #[strum(serialize = "Protocol")]
+    Protocol,
+    /// `statistics.pstdev()` function.
+    Pstdev,
+    /// `statistics.pvariance()` function.
+    Pvariance,
+    /// `sys.pycache_prefix` attribute.
+    PycachePrefix,
+    /// `statistics.quantiles()` function.
+    Quantiles,
+    /// `sys.flags.quiet` field.
+    Quiet,
+    /// `csv.QUOTE_ALL` constant.
+    #[strum(serialize = "QUOTE_ALL")]
+    QuoteAll,
+    /// `csv.QUOTE_MINIMAL` constant.
+    #[strum(serialize = "QUOTE_MINIMAL")]
+    QuoteMinimal,
+    /// `csv.QUOTE_NONE` constant.
+    #[strum(serialize = "QUOTE_NONE")]
+    QuoteNone,
+    /// `csv.QUOTE_NONNUMERIC` constant.
+    #[strum(serialize = "QUOTE_NONNUMERIC")]
+    QuoteNonnumeric,
+    /// `csv.QUOTE_NOTNULL` constant.
+    #[strum(serialize = "QUOTE_NOTNULL")]
+    QuoteNotnull,
+    /// `csv.QUOTE_STRINGS` constant.
+    #[strum(serialize = "QUOTE_STRINGS")]
+    QuoteStrings,
+    /// `quotechar` dialect attribute and `csv` format parameter.
+    Quotechar,
+    /// `quotetabs` parameter of `binascii.b2a_qp()`.
+    #[strum(serialize = "quotetabs")]
+    Quotetabs,
+    /// `quoting` dialect attribute and `csv` format parameter.
+    Quoting,
+    /// `math.radians()` function.
+    Radians,
+    /// `sys.float_info.radix` field.
+    Radix,
+    /// `extrasaction='raise'`, the `csv.DictWriter` default.
+    Raise,
+    /// `random.randbytes()` function.
+    Randbytes,
+    /// `random.randint()` function.
+    Randint,
+    /// Module name for `import random`, and the `random.random()` function.
+    Random,
+    /// The `random.Random` class.
+    #[strum(serialize = "Random")]
+    RandomClass,
+    /// `Random.VERSION`, the `getstate()` format number.
+    #[strum(serialize = "VERSION")]
+    RandomVersion,
+    /// `random.randrange()` function.
+    Randrange,
+    /// Module name for `import re`.
+    Re,
+    /// `file.read()` method.
+    Read,
+    /// `Path.read_bytes()` method — yields a host call.
+    ReadBytes,
+    /// `Path.read_text()` method — yields a host call.
+    ReadText,
+    /// `file.readable()` method.
+    Readable,
+    /// `csv.reader()` function and `csv.DictReader.reader` attribute.
+    Reader,
+    /// `file.readline()` method.
+    Readline,
+    /// `file.readlines()` method.
+    Readlines,
+    /// `complex.real` attribute.
+    Real,
+    /// `os.path.realpath()` function.
+    Realpath,
+    /// Kwarg name `recurse_symlinks` — `Path.glob(recurse_symlinks=...)`.
+    RecurseSymlinks,
+    /// `functools.reduce()` function.
+    Reduce,
+    /// Kwarg name `rel_tol` — `math.isclose(rel_tol=...)`.
+    RelTol,
+    /// `sys.version_info.releaselevel` field.
+    Releaselevel,
+    /// `os.path.relpath()` function.
+    Relpath,
+    /// `math.remainder()` function.
+    Remainder,
+    /// `remove()` method, shared by `set`, `list` and `deque`.
+    Remove,
+    /// `removeprefix()` method, shared by `str` and `bytes`.
+    Removeprefix,
+    /// `removesuffix()` method, shared by `str` and `bytes`.
+    Removesuffix,
+    /// `Path.rename()` and `os.rename()` — yields a host call.
+    Rename,
+    /// `itertools.repeat()` function.
+    Repeat,
+    /// Kwarg name `repl` — `re.sub(repl=...)`.
+    Repl,
+    /// `replace()` method, shared by `str` and `bytes`.
+    Replace,
+    /// `@dataclass(repr=...)`.
+    Repr,
+    /// `resolution` class constant of the `datetime` classes.
+    Resolution,
+    /// `Path.resolve()` method — yields a host call.
+    Resolve,
+    /// `restkey` parameter and attribute of `csv.DictReader`.
+    Restkey,
+    /// `restval` parameter and attribute of `csv.DictReader` / `csv.DictWriter`.
+    Restval,
+    /// `result` parameter of `asyncio.sleep()`.
+    #[strum(serialize = "result")]
+    ResultArg,
+    /// Kwarg name `return_exceptions` — `asyncio.gather(return_exceptions=...)`.
+    ReturnExceptions,
+    /// `list.reverse()` method.
+    Reverse,
+    /// `rfind()` method, shared by `str` and `bytes`.
+    Rfind,
+    /// `Path.rglob()` method — yields a host scan.
+    Rglob,
+    /// `rindex()` method, shared by `str` and `bytes`.
+    Rindex,
+    /// `rjust()` method, shared by `str` and `bytes`.
+    Rjust,
+    /// `Path.rmdir()` and `os.rmdir()` — yields a host call.
+    Rmdir,
+    /// `deque.rotate()` method.
+    Rotate,
+    /// `decimal.ROUND_05UP` rounding mode.
+    #[strum(serialize = "ROUND_05UP")]
+    Round05up,
+    /// `decimal.ROUND_CEILING` rounding mode.
+    #[strum(serialize = "ROUND_CEILING")]
+    RoundCeiling,
+    /// `decimal.ROUND_DOWN` rounding mode.
+    #[strum(serialize = "ROUND_DOWN")]
+    RoundDown,
+    /// `decimal.ROUND_FLOOR` rounding mode.
+    #[strum(serialize = "ROUND_FLOOR")]
+    RoundFloor,
+    /// `decimal.ROUND_HALF_DOWN` rounding mode.
+    #[strum(serialize = "ROUND_HALF_DOWN")]
+    RoundHalfDown,
+    /// `decimal.ROUND_HALF_EVEN` rounding mode.
+    #[strum(serialize = "ROUND_HALF_EVEN")]
+    RoundHalfEven,
+    /// `decimal.ROUND_HALF_UP` rounding mode.
+    #[strum(serialize = "ROUND_HALF_UP")]
+    RoundHalfUp,
+    /// `decimal.ROUND_UP` rounding mode.
+    #[strum(serialize = "ROUND_UP")]
+    RoundUp,
+    /// `decimal.Rounded` signal.
+    #[strum(serialize = "Rounded")]
+    Rounded,
+    /// Kwarg name `rounding` — `Decimal.quantize()` and friends.
+    Rounding,
+    /// `sys.float_info.rounds` field.
+    Rounds,
+    /// `rpartition()` method, shared by `str` and `bytes`.
+    Rpartition,
+    /// `rsplit()` method, shared by `str` and `bytes`.
+    Rsplit,
+    /// `rstrip()` method, shared by `str` and `bytes`.
+    Rstrip,
+    /// `asyncio.run()` function.
+    Run,
+    /// Kwarg name `s1` — `os.path.samestat(s1=...)`.
+    S1,
+    /// Kwarg name `s2` — `os.path.samestat(s2=...)`.
+    S2,
+    /// `sys.flags.safe_path` field.
+    SafePath,
+    /// `salt` parameter of `hashlib.blake2b()` and `pbkdf2_hmac()`.
+    Salt,
+    /// `blake2b.SALT_SIZE` class constant.
+    #[strum(serialize = "SALT_SIZE")]
+    SaltSize,
+    /// `os.path.samefile()` function.
+    Samefile,
+    /// `os.path.samestat()` function.
+    Samestat,
+    /// `random.sample()` function.
+    Sample,
+    /// `os.scandir()` function — yields a host scan.
+    Scandir,
+    /// `re.search()` / `pattern.search()` method
+    Search,
+    /// `datetime` / `time` `second` attribute and constructor kwarg.
+    Second,
+    /// `timedelta.seconds` attribute and constructor kwarg.
+    Seconds,
+    /// `random.seed()` function.
+    Seed,
+    /// `file.seek()` method.
+    Seek,
+    /// `file.seekable()` method.
+    Seekable,
+    /// `selectors` keyword argument of `itertools.compress()`.
+    Selectors,
+    /// `typing.Self` marker.
+    #[strum(serialize = "Self")]
+    SelfType,
+    /// Kwarg name `sep` — `str.split(sep=...)`, `print(sep=...)`, etc.
+    Sep,
+    /// `json.dumps(separators=...)` keyword.
+    Separators,
+    /// `seq` parameter of `random.choice()`.
+    Seq,
+    /// `typing.Sequence` marker.
+    #[strum(serialize = "Sequence")]
+    Sequence,
+    /// `sys.version_info.serial` field.
+    Serial,
+    /// `typing.Set` marker.
+    #[strum(serialize = "Set")]
+    SetType,
+    /// `decimal.setcontext()` function.
+    Setcontext,
+    /// `dict.setdefault()` method.
+    Setdefault,
+    /// `sys.setrecursionlimit()` function (only callable under `test-hooks`).
+    Setrecursionlimit,
+    /// `random.setstate()` function.
+    Setstate,
+    /// `hashlib.sha1()` function and hash name.
+    Sha1,
+    /// `hashlib.sha224()` function and hash name.
+    Sha224,
+    /// `hashlib.sha256()` function and hash name.
+    Sha256,
+    /// `hashlib.sha384()` function and hash name.
+    Sha384,
+    /// `hashlib.sha3_224()` function and hash name.
+    #[strum(serialize = "sha3_224")]
+    Sha3_224,
+    /// `hashlib.sha3_256()` function and hash name.
+    #[strum(serialize = "sha3_256")]
+    Sha3_256,
+    /// `hashlib.sha3_384()` function and hash name.
+    #[strum(serialize = "sha3_384")]
+    Sha3_384,
+    /// `hashlib.sha3_512()` function and hash name.
+    #[strum(serialize = "sha3_512")]
+    Sha3_512,
+    /// `hashlib.sha512()` function and hash name.
+    Sha512,
+    /// `hashlib.shake_128()` function and hash name.
+    #[strum(serialize = "shake_128")]
+    Shake128,
+    /// `hashlib.shake_256()` function and hash name.
+    #[strum(serialize = "shake_256")]
+    Shake256,
+    /// The value of `sys.float_repr_style`.
+    Short,
+    /// `random.shuffle()` function.
+    Shuffle,
+    /// `sigma` parameter of `random.gauss()` and the other normal variates.
+    Sigma,
+    /// `DecimalTuple.sign` field.
+    Sign,
+    /// `math.sin()` function.
+    Sin,
+    /// `math.sinh()` function.
+    Sinh,
+    /// `size` parameter of `os.urandom()`.
+    Size,
+    /// `skipinitialspace` dialect attribute and `csv` format parameter.
+    Skipinitialspace,
+    /// `json.dumps(skipkeys=...)` keyword.
+    Skipkeys,
+    /// `time.sleep()` and `asyncio.sleep()`.
+    Sleep,
+    /// `@dataclass(slots=...)`.
+    Slots,
+    /// `list.sort()` method.
+    Sort,
+    /// `json.dumps(sort_keys=...)` keyword.
+    #[strum(serialize = "sort_keys")]
+    SortKeys,
+    /// Kwarg name `source` — `bytes(source=...)`, `bytearray(source=...)`.
+    Source,
+    /// `match.span()` method
+    Span,
+    /// `split()` method, shared by `str` and `bytes`; also `re.split()`.
+    Split,
+    /// `os.path.splitdrive()` function.
+    Splitdrive,
+    /// `os.path.splitext()` function.
+    Splitext,
+    /// `splitlines()` method, shared by `str` and `bytes`.
+    Splitlines,
+    /// `os.path.splitroot()` function.
+    Splitroot,
+    /// `math.sqrt()` function.
+    Sqrt,
+    /// Kwarg name `src` — `os.rename(src=...)`, `os.replace(src=...)`.
+    Src,
+    /// Kwarg name `src_dir_fd` — `os.rename(src_dir_fd=...)`.
+    SrcDirFd,
+    /// `os.stat_result.st_atime` field.
+    StAtime,
+    /// `os.stat_result.st_ctime` field.
+    StCtime,
+    /// `os.stat_result.st_dev` field.
+    StDev,
+    /// `os.stat_result.st_gid` field.
+    StGid,
+    /// `os.stat_result.st_ino` field.
+    StIno,
+    /// `os.stat_result.st_mode` field.
+    StMode,
+    /// `os.stat_result.st_mtime` field.
+    StMtime,
+    /// `os.stat_result.st_nlink` field.
+    StNlink,
+    /// `os.stat_result.st_size` field.
+    StSize,
+    /// `os.stat_result.st_uid` field.
+    StUid,
+    /// `base64.standard_b64decode()` function.
+    #[strum(serialize = "standard_b64decode")]
+    StandardB64Decode,
+    /// `base64.standard_b64encode()` function.
+    #[strum(serialize = "standard_b64encode")]
+    StandardB64Encode,
     /// `itertools.starmap()` function.
     Starmap,
+    /// `slice.start` attribute; also the `start` kwarg of `itertools.count()`.
+    Start,
+    /// `startswith()` method, shared by `str` and `bytes`.
+    Startswith,
+    /// `Path.stat()` and `os.stat()` — yields a host call.
+    #[strum(serialize = "stat")]
+    StatMethod,
+    /// `state` parameter of `Random.setstate()`.
+    State,
+    /// Module name for `import statistics`.
+    Statistics,
+    /// `statistics.StatisticsError` exception class.
+    #[strum(serialize = "StatisticsError")]
+    StatisticsError,
+    /// `sys.stderr` attribute and the marker it holds.
+    Stderr,
+    /// `statistics.stdev()` function.
+    Stdev,
+    /// `sys.stdout` attribute and the marker it holds.
+    Stdout,
+    /// `Path.stem` property.
+    Stem,
+    /// `slice.step` attribute; also the `step` kwarg of `itertools.count()`.
+    Step,
+    /// `slice.stop` attribute.
+    Stop,
+    /// Private cache insertion primitive.
+    Store,
+    /// `date.strftime()` / `datetime.strftime()` method.
+    Strftime,
+    /// Kwarg name `strict` — `zip(strict=...)`.
+    Strict,
+    /// `strict_mode` parameter of `binascii.a2b_base64()`.
+    #[strum(serialize = "strict_mode")]
+    StrictMode,
+    /// `match.string`
+    #[strum(serialize = "string")]
+    StringAttr,
+    /// `annotationlib.Format.STRING` member.
+    #[strum(serialize = "STRING")]
+    StringFormat,
+    /// `strip()` method, shared by `str` and `bytes`.
+    Strip,
+    /// `datetime.strptime()` classmethod.
+    Strptime,
+    /// Named-tuple type name of a `time` module `struct_time`.
+    #[strum(serialize = "time.struct_time")]
+    StructTime,
+    /// `re.sub()` / `pattern.sub()` method
+    Sub,
+    /// `decimal.Subnormal` signal.
+    #[strum(serialize = "Subnormal")]
+    Subnormal,
+    /// `Counter.subtract()` method.
+    Subtract,
+    /// `Path.suffix` property.
+    Suffix,
+    /// `Path.suffixes` property.
+    Suffixes,
+    /// `math.sumprod()` function.
+    Sumprod,
+    /// `os.path.supports_unicode_filenames` constant name.
+    SupportsUnicodeFilenames,
+    /// `swapcase()` method, shared by `str` and `bytes`.
+    Swapcase,
+    /// `set.symmetric_difference()` method.
+    SymmetricDifference,
+    /// Module name for `import sys`.
+    Sys,
+    /// Named-tuple type name of `sys.flags`.
+    #[strum(serialize = "sys.flags")]
+    SysFlags,
+    /// Named-tuple type name of `sys.float_info`.
+    #[strum(serialize = "sys.float_info")]
+    SysFloatInfo,
+    /// Named-tuple type name of `sys.version_info`.
+    #[strum(serialize = "sys.version_info")]
+    SysVersionInfo,
+    /// Kwarg name `tabsize` — `str.expandtabs(tabsize=...)`.
+    Tabsize,
+    /// `itertools.takewhile()` function.
+    Takewhile,
+    /// `math.tan()` function.
+    Tan,
+    /// `math.tanh()` function.
+    Tanh,
+    /// Destination keyword for Path.rename and Path.replace.
+    Target,
+    /// `math.tau` constant
+    Tau,
+    /// `itertools.tee()` function.
+    Tee,
+    /// `itertools._tee_dataobject`, the buffer those iterators share.
+    #[strum(serialize = "_tee_dataobject")]
+    TeeDataObject,
+    /// `itertools._tee`, the iterator `tee()` hands out.
+    #[strum(serialize = "_tee")]
+    TeeType,
+    /// `file.tell()` method.
+    Tell,
+    /// Kwarg name `third` — `Decimal.fma()`.
+    Third,
+    /// `time.thread_time()` function.
+    ThreadTime,
+    /// `time.thread_time_ns()` function.
+    ThreadTimeNs,
+    /// `datetime.time` class name.
+    Time,
+    /// `time.time_ns()` function.
+    TimeNs,
+    /// The `datetime.timedelta` type.
+    Timedelta,
+    /// `times` keyword argument of `itertools.repeat()`.
+    Times,
+    /// `timespec` keyword of `time.isoformat()` and `datetime.isoformat()`.
+    Timespec,
+    /// `datetime.timestamp()` method.
+    Timestamp,
+    /// `datetime.timetz` method name.
+    Timetz,
+    /// The `datetime.timezone` type.
+    Timezone,
+    /// `title()` method, shared by `str` and `bytes`.
+    Title,
+    /// `struct_time.tm_gmtoff` field.
+    TmGmtoff,
+    /// `struct_time.tm_hour` field.
+    TmHour,
+    /// `struct_time.tm_isdst` field.
+    TmIsdst,
+    /// `struct_time.tm_mday` field.
+    TmMday,
+    /// `struct_time.tm_min` field.
+    TmMin,
+    /// `struct_time.tm_mon` field.
+    TmMon,
+    /// `struct_time.tm_sec` field.
+    TmSec,
+    /// `struct_time.tm_wday` field.
+    TmWday,
+    /// `struct_time.tm_yday` field.
+    TmYday,
+    /// `struct_time.tm_year` field.
+    TmYear,
+    /// `struct_time.tm_zone` field.
+    TmZone,
+    /// `date.today()` / `datetime.today()` classmethod.
+    Today,
+    /// `tomllib.TOMLDecodeError` exception.
+    #[strum(serialize = "TOMLDecodeError")]
+    TomlDecodeError,
+    /// Module name for `import tomllib`.
+    Tomllib,
+    /// Kwarg name `top` — `os.walk(top=...)`.
+    Top,
+    /// Kwarg name `top_down` — `Path.walk(top_down=...)`.
+    TopDown,
+    /// Kwarg name `topdown` — `os.walk(topdown=...)`.
+    Topdown,
+    /// `Counter.total()` method.
+    Total,
+    /// `timedelta.total_seconds()` method.
+    TotalSeconds,
+    /// `fnmatch.translate()` function.
+    Translate,
+    /// Kwarg name `traps` — `decimal.Context()`.
+    Traps,
+    /// `random.triangular()` function.
+    Triangular,
+    /// `repr()`/`str()` text of `True`, interned so rendering allocates nothing.
+    #[strum(serialize = "True")]
+    TrueRepr,
+    /// `math.trunc()` function.
+    Trunc,
+    /// `typing.Tuple` marker.
+    #[strum(serialize = "Tuple")]
+    TupleType,
+    /// `typing.Type` marker.
+    #[strum(serialize = "Type")]
+    Type,
+    /// `typing.TYPE_CHECKING` constant.
+    #[strum(serialize = "TYPE_CHECKING")]
+    TypeChecking,
+    /// `type_params` parameter of `ForwardRef.evaluate()`.
+    TypeParams,
+    /// `typing.TypeVar` marker.
+    #[strum(serialize = "TypeVar")]
+    TypeVar,
+    /// Whether argument types distinguish cache keys.
+    Typed,
+    /// `namedtuple(typename=...)` keyword argument.
+    Typename,
+    /// Module name for `import typing`.
+    Typing,
+    /// `datetime.now(tz=...)` kwarg.
+    Tz,
+    /// `datetime.tzinfo` attribute and constructor kwarg.
+    Tzinfo,
+    /// `tzname()` method of `time`, `datetime` and `timezone`. (`dst()` reuses
+    /// the `Dst` variant already interned for the `os` kwarg of the same name.)
+    Tzname,
+    /// `math.ulp()` function.
+    Ulp,
+    /// `NamedTuple._asdict()` method.
+    #[strum(serialize = "_asdict")]
+    UnderAsdict,
+    /// `NamedTuple._field_defaults` — dict of defaulted field names to values.
+    #[strum(serialize = "_field_defaults")]
+    UnderFieldDefaults,
+    /// `NamedTuple._fields` — tuple of field names.
+    #[strum(serialize = "_fields")]
+    UnderFields,
+    /// `NamedTuple._make(iterable)` classmethod.
+    #[strum(serialize = "_make")]
+    UnderMake,
+    /// `NamedTuple._replace(**kwargs)` method.
+    #[strum(serialize = "_replace")]
+    UnderReplace,
+    /// `decimal.Underflow` signal.
+    #[strum(serialize = "Underflow")]
+    Underflow,
+    /// `binascii.unhexlify()` function.
+    #[strum(serialize = "unhexlify")]
+    Unhexlify,
+    /// Module name for `import unicodedata`.
+    Unicodedata,
+    /// `unicodedata.unidata_version` constant.
+    #[strum(serialize = "unidata_version")]
+    UnidataVersion,
+    /// `random.uniform()` function.
+    Uniform,
+    /// `set.union()` method.
+    Union,
+    /// `typing.Union` marker.
+    #[strum(serialize = "Union")]
+    UnionType,
+    /// `csv.unix_dialect` dialect.
+    UnixDialect,
+    /// `Path.unlink()` and `os.unlink()` — yields a host call.
+    Unlink,
+    /// `@dataclass(unsafe_hash=...)`.
+    UnsafeHash,
+    /// `update()` method, shared by `set` and `dict`.
+    Update,
+    /// `upper()` method, shared by `str` and `bytes`.
+    Upper,
+    /// `os.urandom()` function.
+    Urandom,
+    /// `base64.urlsafe_b64decode()` function.
+    #[strum(serialize = "urlsafe_b64decode")]
+    UrlsafeB64Decode,
+    /// `base64.urlsafe_b64encode()` function.
+    #[strum(serialize = "urlsafe_b64encode")]
+    UrlsafeB64Encode,
+    /// `usedforsecurity` keyword of the `hashlib` constructors.
+    Usedforsecurity,
+    /// Callable accepted by caching decorators.
+    UserFunction,
+    /// `timezone.utc` class constant.
+    Utc,
+    /// `utcoffset()` method of `time`, `datetime` and `timezone`.
+    Utcoffset,
+    /// `sys.flags.utf8_mode` field.
+    #[strum(serialize = "utf8_mode")]
+    Utf8Mode,
+    /// `validate` parameter of `base64.b64decode()`.
+    #[strum(serialize = "validate")]
+    Validate,
+    /// Kwarg name `value` — `decimal.Decimal()`.
+    Value,
+    /// `annotationlib.Format.VALUE` member.
+    #[strum(serialize = "VALUE")]
+    ValueFormat,
+    /// `annotationlib.Format.VALUE_WITH_FAKE_GLOBALS` member.
+    #[strum(serialize = "VALUE_WITH_FAKE_GLOBALS")]
+    ValueWithFakeGlobals,
+    /// `dict.values()` method.
+    Values,
+    /// `statistics.variance()` function.
+    Variance,
+    /// `sys.flags.verbose` field.
+    Verbose,
+    /// `sys.version` attribute.
+    Version,
+    /// `sys.version_info` attribute.
+    VersionInfo,
+    /// `random.vonmisesvariate()` function.
+    Vonmisesvariate,
+    /// `os.walk()` / `Path.walk()` — yields a host scan.
+    Walk,
+    /// `sys.flags.warn_default_encoding` field.
+    WarnDefaultEncoding,
+    /// `@dataclass(weakref_slot=...)`.
+    WeakrefSlot,
+    /// `date.weekday()` / `datetime.weekday()` method.
+    Weekday,
+    /// `timedelta(weeks=...)` constructor kwarg.
+    Weeks,
+    /// `random.weibullvariate()` function.
+    Weibullvariate,
+    /// `weights` parameter of `random.choices()`.
+    Weights,
+    /// `Path.with_name()` method, answered without host I/O.
+    WithName,
+    /// `Path.with_stem()` method, answered without host I/O.
+    WithStem,
+    /// `Path.with_suffix()` method, answered without host I/O.
+    WithSuffix,
+    /// `wrapcol` parameter of `base64.a85encode()`.
+    #[strum(serialize = "wrapcol")]
+    Wrapcol,
+    /// `file.writable()` method.
+    Writable,
+    /// `file.write()` method.
+    Write,
+    /// `Path.write_bytes()` method — yields a host call.
+    WriteBytes,
+    /// `Path.write_text()` method — yields a host call.
+    WriteText,
+    /// `csv.DictWriter.writeheader()` method.
+    Writeheader,
+    /// `csv.writer()` function and `csv.DictWriter.writer` attribute.
+    Writer,
+    /// `writerow()` method of the `csv` writers.
+    Writerow,
+    /// `writerows()` method of the `csv` writers.
+    Writerows,
+    /// `xbar` parameter of `statistics.variance()`.
+    Xbar,
+    /// `date` / `datetime` `year` attribute and constructor kwarg.
+    Year,
+    /// `base64.z85decode()` function.
+    #[strum(serialize = "z85decode")]
+    Z85Decode,
+    /// `base64.z85encode()` function.
+    #[strum(serialize = "z85encode")]
+    Z85Encode,
+    /// `zfill()` method, shared by `str` and `bytes`.
+    Zfill,
+    /// `itertools.zip_longest()` function.
+    ZipLongest,
 }
 
-/// Computes an FNV-1a hash over static-string identities and serialization.
-#[cfg(test)]
-pub(crate) fn static_strings_fingerprint() -> u64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0100_0000_01b3;
+/// One immutable interned string with directly accessible dispatch metadata.
+/// Snapshots store only text; loading reconstructs the tag and cached hash.
+#[derive(Debug, Clone)]
+struct InternedString {
+    /// Runtime classification, independent of the string's executor-local ID.
+    static_tag: Option<StaticStrings>,
+    // Immutable text needs only one ASCII scan, including after snapshot loading.
+    ascii: bool,
+    /// Text and its eagerly computed Python hash.
+    text: WithHash<InternedText>,
+}
 
-    fn update(hash: &mut u64, bytes: &[u8]) {
-        for byte in u32::try_from(bytes.len())
-            .expect("fingerprint field length fits u32")
-            .to_le_bytes()
-        {
-            *hash ^= u64::from(byte);
-            *hash = hash.wrapping_mul(PRIME);
+/// Ownership of interned text, independent of its dispatch metadata.
+#[derive(Debug, Clone)]
+enum InternedText {
+    /// Text recognized by this build, requiring no owned allocation.
+    Static(&'static str),
+    /// Source or snapshot text unknown to the static registry.
+    Owned(Box<str>),
+}
+
+impl AsRef<str> for InternedText {
+    fn as_ref(&self) -> &str {
+        match self {
+            Self::Static(text) => text,
+            Self::Owned(text) => text,
         }
-        for byte in bytes {
-            *hash ^= u64::from(*byte);
-            *hash = hash.wrapping_mul(PRIME);
+    }
+}
+
+impl InternedString {
+    /// Creates an entry for compile-time-known text.
+    fn static_string(value: StaticStrings) -> Self {
+        Self {
+            static_tag: Some(value),
+            ascii: <&str>::from(value).is_ascii(),
+            text: WithHash::for_str(InternedText::Static(value.into())),
         }
     }
 
-    let mut hash = OFFSET_BASIS;
-    for value in StaticStrings::iter() {
-        update(&mut hash, &(value as u16).to_le_bytes());
-        update(&mut hash, format!("{value:?}").as_bytes());
-        let string: &'static str = value.into();
-        update(&mut hash, string.as_bytes());
-        update(
-            &mut hash,
-            &postcard::to_allocvec(&value).expect("StaticStrings serialization cannot fail"),
-        );
+    /// Creates an entry owning text not present in the static registry.
+    fn owned(value: String) -> Self {
+        Self {
+            static_tag: None,
+            ascii: value.is_ascii(),
+            text: WithHash::for_str(InternedText::Owned(value.into_boxed_str())),
+        }
     }
-    hash
-}
 
-impl StaticStrings {
-    /// Attempts to convert a `StringId` back to a `StaticStrings` variant.
-    ///
-    /// Returns `None` if the `StringId` doesn't correspond to a static string
-    /// (e.g., it's an ASCII char or a dynamically interned string).
-    pub fn from_string_id(id: StringId) -> Option<Self> {
-        u16::try_from(id.0).ok().and_then(Self::from_repr)
+    /// Returns the interned text.
+    fn as_str(&self) -> &str {
+        self.text.value().as_ref()
     }
-}
 
-/// Converts this static string variant to its corresponding `StringId`.
-impl From<StaticStrings> for StringId {
-    fn from(value: StaticStrings) -> Self {
-        Self(value as u32)
+    /// Returns the cached Python hash.
+    fn hash(&self) -> HashValue {
+        self.text.hash()
+    }
+
+    /// Returns the static tag when this build recognizes the text.
+    fn static_value(&self) -> Option<StaticStrings> {
+        self.static_tag
     }
 }
 
-impl From<StaticStrings> for Value {
-    fn from(value: StaticStrings) -> Self {
-        Self::InternString(value.into())
+impl serde::Serialize for InternedString {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(self.as_str(), serializer)
     }
 }
 
-impl PartialEq<StaticStrings> for StringId {
-    fn eq(&self, other: &StaticStrings) -> bool {
-        *self == Self::from(*other)
-    }
-}
-
-impl PartialEq<StringId> for StaticStrings {
-    fn eq(&self, other: &StringId) -> bool {
-        StringId::from(*self) == *other
+impl<'de> serde::Deserialize<'de> for InternedString {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Ok(match StaticStrings::from_str(&value) {
+            Ok(static_string) => Self::static_string(static_string),
+            Err(_) => Self::owned(value),
+        })
     }
 }
 
@@ -1096,128 +2865,60 @@ impl FunctionId {
     }
 }
 
-/// A string, bytes, and long integer interner that stores unique values and returns indices for lookup.
-///
-/// Interns are deduplicated on insertion - interning the same string twice returns
-/// the same `StringId`. Bytes and long integers are NOT deduplicated (rare enough that it's not worth it).
-/// The interner owns all strings/bytes/long integers and provides lookup by index.
-///
-/// # Thread Safety
-///
-/// The interner is not thread-safe. It's designed to be used single-threaded during
-/// parsing/preparation, then the values are accessed read-only during execution.
-#[derive(Debug, Default, Clone)]
-pub struct InternerBuilder {
-    /// Maps strings to their indices for deduplication during interning.
-    string_map: AHashMap<String, StringId>,
-    /// Storage for interned strings, indexed by `StringId`. Each entry pairs
-    /// the string with its precomputed [`HashValue`] (see [`WithHash`]) so
-    /// `str_hash(id)` is a plain index lookup at runtime.
-    strings: Vec<WithHash<String>>,
-    /// Storage for interned bytes literals, indexed by `BytesId`. Each
-    /// entry carries its precomputed [`HashValue`].
-    /// Not deduplicated since bytes literals are rare.
-    bytes: Vec<WithHash<Vec<u8>>>,
-    /// Storage for interned long integer literals, indexed by `LongIntId`.
-    /// Each entry carries its precomputed [`HashValue`].
-    /// Not deduplicated since long integer literals are rare.
-    long_ints: Vec<WithHash<BigInt>>,
+/// Prehashed core strings reused when constructing independent interners.
+static CORE_ENTRIES: LazyLock<Vec<InternedString>> = LazyLock::new(|| {
+    CORE_STATIC_STRINGS
+        .iter()
+        .copied()
+        .map(InternedString::static_string)
+        .collect()
+});
+
+/// Interns a static tag into an append-only executor-local table.
+fn intern_static(
+    static_string_ids: &RefCell<AHashMap<StaticStrings, StringId>>,
+    strings: &Entries<InternedString>,
+    value: StaticStrings,
+) -> StringId {
+    let text: &'static str = value.into();
+    if text.is_empty() {
+        StringId::EMPTY
+    } else if text.len() == 1 {
+        StringId::from_ascii(text.as_bytes()[0])
+    } else {
+        let existing = static_string_ids.borrow().get(&value).copied();
+        if let Some(id) = existing {
+            id
+        } else {
+            let id = next_string_id(strings.len());
+            strings.push(InternedString::static_string(value));
+            static_string_ids.borrow_mut().insert(value, id);
+            id
+        }
+    }
 }
 
-impl InternerBuilder {
-    /// Creates a new string interner with pre-interned strings.
-    ///
-    /// Clones from a lazily-initialized base interner that contains all pre-interned
-    /// strings (`<module>`, attribute names, ASCII chars). This avoids rebuilding
-    /// the base set on every call.
-    ///
-    /// # Arguments
-    /// * `code` - The code being parsed, used for a very rough guess at how many
-    ///   additional strings will be interned beyond the base set.
-    ///
-    /// Pre-interns (via `BASE_INTERNER`):
-    /// - Index 0: `"<module>"` for module-level code
-    /// - Indices 1-MAX_ATTR_ID: Known attribute names (append, insert, get, join, etc.)
-    /// - Indices MAX_ATTR_ID+1..: ASCII single-character strings
-    pub fn new(code: &str) -> Self {
-        // Reserve capacity for code-specific strings
-        // Rough guess: count quotes and divide by 2 (open+close per string)
-        let capacity = code.bytes().filter(|&b| b == b'"' || b == b'\'').count() >> 1;
-        Self {
-            string_map: AHashMap::with_capacity(capacity),
-            strings: Vec::with_capacity(capacity),
-            bytes: Vec::new(),
-            long_ints: Vec::new(),
-        }
-    }
+/// Returns the next dense executor-local string ID.
+fn next_string_id(strings_len: usize) -> StringId {
+    let index = strings_len + INTERN_STRING_ID_OFFSET;
+    assert!(index < SOURCE_ID_BASE, "StringId overflow");
+    StringId(index.try_into().expect("StringId overflow"))
+}
 
-    /// Creates a builder pre-seeded from an existing [`Interns`] table.
-    ///
-    /// This is used by REPL incremental compilation: previously compiled interned
-    /// values keep stable IDs, and newly interned values are appended.
-    pub(crate) fn from_interns(interns: &Interns, code: &str) -> Self {
-        let mut builder = Self::new(code);
-        builder.strings.clone_from(&interns.strings);
-        builder.bytes.clone_from(&interns.bytes);
-        builder.long_ints.clone_from(&interns.long_ints);
-
-        builder.string_map = builder
-            .strings
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let id = StringId(
-                    u32::try_from(INTERN_STRING_ID_OFFSET + index).expect("StringId overflow while seeding interner"),
-                );
-                (entry.value().clone(), id)
-            })
-            .collect();
-        builder
-    }
-
-    /// Interns a string, returning its `StringId`.
-    ///
-    /// * If the string is ascii, return the pre-interned string id
-    /// * If the string is a known static string, return the pre-interned string id
-    /// * If the string was already interned, returns the existing string id
-    /// * Otherwise, stores the string and returns a new string id
-    pub fn intern(&mut self, s: &str) -> StringId {
-        if s.len() == 1 {
-            StringId::from_ascii(s.as_bytes()[0])
-        } else if let Ok(ss) = StaticStrings::from_str(s) {
-            ss.into()
-        } else {
-            *self.string_map.entry(s.to_owned()).or_insert_with(|| {
-                let string_id = self.strings.len() + INTERN_STRING_ID_OFFSET;
-                let id = StringId(string_id.try_into().expect("StringId overflow"));
-                self.strings.push(WithHash::for_str(s.to_owned()));
-                id
-            })
-        }
-    }
-
-    /// Interns bytes, returning its `BytesId`.
-    ///
-    /// Unlike interns, bytes are not deduplicated (bytes literals are rare).
-    pub fn intern_bytes(&mut self, b: &[u8]) -> BytesId {
-        let id = BytesId(self.bytes.len().try_into().expect("BytesId overflow"));
-        self.bytes.push(WithHash::for_bytes(b.to_vec()));
-        id
-    }
-
-    /// Interns a long integer, returning its `LongIntId`.
-    ///
-    /// Big integers are not deduplicated since literals exceeding i64 are rare.
-    pub fn intern_long_int(&mut self, bi: BigInt) -> LongIntId {
-        let id = LongIntId(self.long_ints.len().try_into().expect("LongIntId overflow"));
-        self.long_ints.push(WithHash::for_long_int(bi));
-        id
-    }
-
-    /// Looks up a string by its `StringId`.
-    #[inline]
-    pub fn get_str(&self, id: StringId) -> &str {
-        get_str(&self.strings, id)
+/// Reverse of [`get_str`]: the `StringId` for `s`, or `None` if never interned.
+fn get_string_id_by_name(
+    string_map: &AHashMap<String, StringId>,
+    static_string_ids: &RefCell<AHashMap<StaticStrings, StringId>>,
+    s: &str,
+) -> Option<StringId> {
+    if s.is_empty() {
+        Some(StringId::EMPTY)
+    } else if s.len() == 1 {
+        Some(StringId::from_ascii(s.as_bytes()[0]))
+    } else if let Ok(value) = StaticStrings::from_str(s) {
+        static_string_ids.borrow().get(&value).copied()
+    } else {
+        string_map.get(s).copied()
     }
 }
 
@@ -1225,269 +2926,328 @@ impl InternerBuilder {
 ///
 /// # Panics
 ///
-/// Panics if the `StringId` is invalid - not from this interner or ascii chars or StaticStrings.
-fn get_str(strings: &[WithHash<String>], id: StringId) -> &str {
-    if let Some(ascii_str) = ASCII_STRS.get(id.index()) {
-        ascii_str
-    } else if let Some(intern_index) = id.index().checked_sub(INTERN_STRING_ID_OFFSET) {
-        strings[intern_index].value()
+/// Panics if the ID is neither reserved nor a slot in this interner.
+fn get_str(strings: &Entries<InternedString>, id: StringId) -> &str {
+    if let Some(text) = RESERVED_STRS.get(id.index()) {
+        text
     } else {
-        let static_str = StaticStrings::from_string_id(id).expect("Invalid static string ID");
-        static_str.into()
+        strings[id.index() - INTERN_STRING_ID_OFFSET].as_str()
     }
 }
 
-/// Read-only storage for interned strings, bytes, and long integers.
-///
-/// This provides lookup by `StringId`, `BytesId`, `LongIntId` and `FunctionId` for interned literals and functions.
-///
-/// # Hash tables
-///
-/// Each entry in `strings`/`bytes`/`long_ints` is a [`WithHash`] pairing
-/// the value with its precomputed [`HashValue`] — populated eagerly at
-/// intern time by [`InternerBuilder`]. `str_hash` / `bytes_hash` /
-/// `long_int_hash` are plain index lookups.
-///
-/// # Reverse string lookup
-///
-/// [`get_string_id_by_name`](Self::get_string_id_by_name) returns the
-/// `StringId` for a host-supplied `&str`. It is backed by an in-memory
-/// `String → StringId` map that is rebuilt deterministically at construction
-/// time (and after deserialization, via [`InternsWire`]). REPL hot paths
-/// such as [`MontyRepl::call_function`](crate::MontyRepl::call_function)
-/// and [`MontyRepl::has_function`](crate::MontyRepl::has_function) call this
-/// per host-supplied name, so the lookup must be O(1) — not the previous
-/// linear scan over `strings`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(from = "InternsWire")]
-pub(crate) struct Interns {
-    strings: Vec<WithHash<String>>,
-    bytes: Vec<WithHash<Vec<u8>>>,
-    long_ints: Vec<WithHash<BigInt>>,
-    functions: Vec<Function>,
-    /// `String → StringId` reverse lookup for [`Self::get_string_id_by_name`].
-    ///
-    /// Built from `strings` at construction and after deserialization, so
-    /// the structure is purely additive on the wire (`InternsWire` carries
-    /// no reverse map). Single-ASCII and `StaticStrings` ids are NOT stored
-    /// here — those are resolved by the cheap branches at the top of
-    /// `get_string_id_by_name`.
-    #[serde(skip)]
-    string_id_by_name: AHashMap<String, StringId>,
+/// Returns the static tag stored at `id`, if any.
+#[inline]
+fn get_static_string(strings: &Entries<InternedString>, id: StringId) -> Option<StaticStrings> {
+    if id == StringId::EMPTY {
+        Some(StaticStrings::EmptyString)
+    } else if id.index() < INTERN_STRING_ID_OFFSET {
+        StaticStrings::from_repr(u16::try_from(id.index()).expect("ASCII ID fits u16"))
+    } else {
+        strings[id.index() - INTERN_STRING_ID_OFFSET].static_tag
+    }
 }
 
-/// Serialized form of [`Interns`]
+/// Committed strings, literals, functions and snippet sources.
+/// Entries never move or disappear; existing sessions publish private compilation overlays on success.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "InternsWire")]
+pub(crate) struct Interns {
+    strings: Entries<InternedString>,
+    bytes: Entries<WithHash<Vec<u8>>>,
+    long_ints: Entries<WithHash<BigInt>>,
+    /// Boxes keep a mostly empty storage page from reserving hundreds of function bodies.
+    functions: Entries<Box<Function>>,
+    /// Installed internal implementations by identity, ordered for stable dump bytes.
+    frozen_functions: RefCell<BTreeMap<FrozenFunction, FunctionId>>,
+    eval_sources: Entries<Arc<str>>,
+    /// Sources of imported `.py` files, with the virtual paths tracebacks name.
+    #[serde(default)]
+    file_sources: Entries<FileSource>,
+    #[serde(skip)]
+    string_id_by_name: RefCell<AHashMap<String, StringId>>,
+    #[serde(skip)]
+    static_string_ids: RefCell<AHashMap<StaticStrings, StringId>>,
+    /// Prevents runtime insertion or a second compiler from consuming provisional IDs.
+    #[serde(skip)]
+    compiling: Cell<bool>,
+    /// Committed `typing.get_type_hints()` snippets by mode and annotation text.
+    #[serde(skip)]
+    hint_snippets: RefCell<AHashMap<(SnippetNames, Arc<str>), FunctionId>>,
+}
+
+impl Default for Interns {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+/// Serialized tables without the derived lookup maps or compilation lock.
 #[derive(serde::Deserialize)]
 struct InternsWire {
-    strings: Vec<WithHash<String>>,
-    bytes: Vec<WithHash<Vec<u8>>>,
-    long_ints: Vec<WithHash<BigInt>>,
-    functions: Vec<Function>,
+    strings: Entries<InternedString>,
+    bytes: Entries<WithHash<Vec<u8>>>,
+    long_ints: Entries<WithHash<BigInt>>,
+    functions: Entries<Box<Function>>,
+    #[serde(default)]
+    frozen_functions: RefCell<BTreeMap<FrozenFunction, FunctionId>>,
+    eval_sources: Entries<Arc<str>>,
+    #[serde(default)]
+    file_sources: Entries<FileSource>,
 }
 
-impl From<Interns> for InternsWire {
-    fn from(interns: Interns) -> Self {
-        Self {
-            strings: interns.strings,
-            bytes: interns.bytes,
-            long_ints: interns.long_ints,
-            functions: interns.functions,
+impl TryFrom<InternsWire> for Interns {
+    type Error = String;
+
+    fn try_from(wire: InternsWire) -> Result<Self, Self::Error> {
+        let mut string_id_by_name = AHashMap::new();
+        let mut static_string_ids = AHashMap::new();
+        let mut seen = AHashSet::new();
+        for (index, entry) in wire.strings.iter().enumerate() {
+            let text = entry.as_str();
+            if text.is_empty() || text.len() == 1 || !seen.insert(text) {
+                return Err(format!("duplicate or reserved interned string {text:?}"));
+            }
+            let id = next_string_id(index);
+            if let Some(value) = entry.static_value() {
+                static_string_ids.insert(value, id);
+            } else {
+                string_id_by_name.insert(text.to_owned(), id);
+            }
         }
-    }
-}
-
-impl From<InternsWire> for Interns {
-    fn from(wire: InternsWire) -> Self {
-        let string_id_by_name = build_string_id_by_name(&wire.strings);
-        Self {
+        Ok(Self {
             strings: wire.strings,
             bytes: wire.bytes,
             long_ints: wire.long_ints,
             functions: wire.functions,
-            string_id_by_name,
-        }
+            frozen_functions: wire.frozen_functions,
+            eval_sources: wire.eval_sources,
+            file_sources: wire.file_sources,
+            string_id_by_name: RefCell::new(string_id_by_name),
+            static_string_ids: RefCell::new(static_string_ids),
+            compiling: Cell::new(false),
+            hint_snippets: RefCell::default(),
+        })
     }
 }
 
-/// Builds the `String → StringId` reverse map from the `strings` vector.
-///
-/// Used both at fresh [`Interns::new`] time and after deserialization. The
-/// ids start at [`INTERN_STRING_ID_OFFSET`] because slots `< OFFSET` are
-/// reserved for ASCII single-character strings and the [`StaticStrings`]
-/// table — those are handled by the cheap branches at the top of
-/// [`Interns::get_string_id_by_name`] and never enter this map.
-fn build_string_id_by_name(strings: &[WithHash<String>]) -> AHashMap<String, StringId> {
-    strings
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let id = StringId(
-                u32::try_from(INTERN_STRING_ID_OFFSET + index)
-                    .expect("StringId overflow while building reverse interns map"),
-            );
-            (entry.value().clone(), id)
-        })
-        .collect()
+/// Filename-only IDs are separate from canonical Python strings.
+/// Each snippet has distinct source identity but the same displayed filename.
+const SOURCE_ID_BASE: usize = 1 << 31;
+
+/// Imported files take the IDs above the snippet range, so each displays its own path.
+const FILE_SOURCE_ID_BASE: usize = 3 << 30;
+
+/// An imported module file: its virtual path and text, for tracebacks.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FileSource {
+    path: Arc<str>,
+    source: Arc<str>,
 }
 
 impl Interns {
-    pub fn new(interner: InternerBuilder, functions: Vec<Function>) -> Self {
-        // `InternerBuilder` already maintains the `String → StringId` map
-        // during the parse/prepare phase to deduplicate `intern` calls;
-        // we move it across so `Interns::get_string_id_by_name` doesn't
-        // have to rebuild the same table from `strings`.
+    /// Moves session ownership without initializing another interner.
+    pub(crate) fn take(&mut self) -> Self {
+        mem::replace(self, Self::placeholder())
+    }
+
+    /// Empty replacement used while the executor owns the session's tables.
+    fn placeholder() -> Self {
         Self {
-            strings: interner.strings,
-            bytes: interner.bytes,
-            long_ints: interner.long_ints,
-            functions,
-            string_id_by_name: interner.string_map,
+            strings: Entries::default(),
+            bytes: Entries::default(),
+            long_ints: Entries::default(),
+            functions: Entries::default(),
+            frozen_functions: RefCell::default(),
+            eval_sources: Entries::default(),
+            file_sources: Entries::default(),
+            string_id_by_name: RefCell::default(),
+            static_string_ids: RefCell::default(),
+            compiling: Cell::new(false),
+            hint_snippets: RefCell::default(),
         }
     }
 
-    /// Looks up a string by its `StringId`.
+    /// Initializes the core static strings; other entries are appended on demand.
+    pub fn new(code: &str) -> Self {
+        let capacity = code.bytes().filter(|&b| b == b'"' || b == b'\'').count() >> 1;
+        let interns = Self {
+            strings: Entries::with_capacity(capacity + CORE_STATIC_STRINGS.len()),
+            bytes: Entries::default(),
+            long_ints: Entries::default(),
+            functions: Entries::default(),
+            frozen_functions: RefCell::default(),
+            eval_sources: Entries::default(),
+            file_sources: Entries::default(),
+            string_id_by_name: RefCell::new(AHashMap::with_capacity(capacity)),
+            static_string_ids: RefCell::new(AHashMap::with_capacity(CORE_STATIC_STRINGS.len())),
+            compiling: Cell::new(false),
+            hint_snippets: RefCell::default(),
+        };
+        for entry in CORE_ENTRIES.iter() {
+            let value = entry.static_value().expect("core entries are static");
+            let id = next_string_id(interns.strings.len());
+            interns.strings.push(entry.clone());
+            interns.static_string_ids.borrow_mut().insert(value, id);
+        }
+        interns
+    }
+
+    /// Interns runtime static text without invalidating existing string borrows.
+    pub(crate) fn intern_static(&self, value: StaticStrings) -> StringId {
+        assert!(!self.compiling.get(), "runtime interning during compilation");
+        intern_static(&self.static_string_ids, &self.strings, value)
+    }
+
+    /// Interns a name only known at runtime, reusing its ID if already interned.
     ///
-    /// # Panics
-    ///
-    /// Panics if the `StringId` is invalid.
+    /// For `from m import *` binding a module global slot, which code compiled
+    /// later must find by this same ID. Existing string borrows stay valid.
+    pub(crate) fn intern_runtime(&self, text: &str) -> StringId {
+        assert!(!self.compiling.get(), "runtime interning during compilation");
+        if let Some(id) = self.get_string_id_by_name(text) {
+            id
+        } else if let Ok(value) = text.parse::<StaticStrings>() {
+            intern_static(&self.static_string_ids, &self.strings, value)
+        } else {
+            let id = next_string_id(self.strings.len());
+            self.strings.push(InternedString::owned(text.to_owned()));
+            self.string_id_by_name.borrow_mut().insert(text.to_owned(), id);
+            id
+        }
+    }
+
+    /// Looks up a Python string; filename identities use `get_filename` instead.
     #[inline]
     pub fn get_str(&self, id: StringId) -> &str {
         get_str(&self.strings, id)
     }
 
-    /// Looks up bytes by their `BytesId`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the `BytesId` is invalid.
+    /// Resolves a traceback filename: a snippet displays as `<string>`, an imported file as its path.
+    pub(crate) fn get_filename(&self, id: StringId) -> &str {
+        if id.index() >= FILE_SOURCE_ID_BASE {
+            &self.file_sources[id.index() - FILE_SOURCE_ID_BASE].path
+        } else if id.index() >= SOURCE_ID_BASE {
+            assert!(
+                id.index() - SOURCE_ID_BASE < self.eval_sources.len(),
+                "invalid snippet source ID"
+            );
+            "<string>"
+        } else {
+            get_str(&self.strings, id)
+        }
+    }
+
+    /// Returns dispatch metadata independent of the executor-local ID.
+    pub(crate) fn static_string(&self, id: StringId) -> Option<StaticStrings> {
+        get_static_string(&self.strings, id)
+    }
+
+    /// Borrows a committed bytes literal.
     #[inline]
     pub fn get_bytes(&self, id: BytesId) -> &[u8] {
         self.bytes[id.index()].value()
     }
 
-    /// Looks up a long integer by its `LongIntId`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the `LongIntId` is invalid.
+    /// Borrows a committed integer literal.
     #[inline]
     pub fn get_long_int(&self, id: LongIntId) -> &BigInt {
         self.long_ints[id.index()].value()
     }
 
-    /// Lookup a function by its `FunctionId`
-    ///
-    /// # Panics
-    ///
-    /// Panics if the `FunctionId` is invalid.
+    /// Borrows a function; later compilation cannot invalidate this reference.
     #[inline]
     pub fn get_function(&self, id: FunctionId) -> &Function {
-        self.functions.get(id.index()).expect("Function not found")
+        &self.functions[id.index()]
     }
 
-    /// Returns the Python hash for an interned string.
-    ///
-    /// Dispatches by id range:
-    /// * ASCII (`id < 128`): looks up [`ASCII_HASHES`] (per-slot lazy);
-    ///   computes via [`hash_python_str`] on first use of that byte.
-    /// * Static (`id < INTERN_STRING_ID_OFFSET`): looks up [`STATIC_HASHES`]
-    ///   (per-slot lazy); computes from the variant's `&'static str` on
-    ///   first use of that variant.
-    /// * Interned (`id >= INTERN_STRING_ID_OFFSET`): reads the [`HashValue`]
-    ///   from the corresponding [`WithHash`] entry — populated eagerly at
-    ///   intern time.
-    ///
-    /// All three paths must agree with [`hash_python_str`] applied to the
-    /// underlying `&str` — interned and heap strings with equal contents
-    /// must hash identically.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the `StringId` is invalid (same as [`Self::get_str`]).
+    /// Looks up snippet source by its filename-only ID, never by the displayed text.
+    pub(crate) fn eval_source(&self, filename: StringId) -> Option<&str> {
+        let index = filename.index();
+        (index < FILE_SOURCE_ID_BASE)
+            .then(|| index.checked_sub(SOURCE_ID_BASE))
+            .flatten()
+            .and_then(|index| self.eval_sources.get(index))
+            .map(AsRef::as_ref)
+    }
+
+    /// Every snippet source with its filename-only ID, for a dump upgrade that rewrites positions.
+    pub(crate) fn eval_sources(&self) -> impl Iterator<Item = (StringId, &str)> {
+        self.eval_sources.iter().enumerate().map(|(index, source)| {
+            let id = StringId((SOURCE_ID_BASE + index).try_into().expect("source ID overflow"));
+            (id, source.as_ref())
+        })
+    }
+
+    /// Mutates every committed function. Only a dump upgrade may call this:
+    /// a running session borrows function code from these entries.
+    pub(crate) fn for_each_function_mut(&mut self, mut f: impl FnMut(&mut Function)) {
+        self.functions.for_each_mut(|function| f(function));
+    }
+
+    /// Looks up an imported file's source by its filename-only ID.
+    pub(crate) fn file_source(&self, filename: StringId) -> Option<&str> {
+        filename
+            .index()
+            .checked_sub(FILE_SOURCE_ID_BASE)
+            .and_then(|index| self.file_sources.get(index))
+            .map(|file| &*file.source)
+    }
+
+    /// Returns ASCII status without rescanning immutable literal text.
+    #[inline]
+    pub fn str_is_ascii(&self, id: StringId) -> bool {
+        id.index() < RESERVED_STRS.len() || self.strings[id.index() - INTERN_STRING_ID_OFFSET].ascii
+    }
+
+    /// Returns the same hash as an equal heap string.
     #[inline]
     pub fn str_hash(&self, id: StringId) -> HashValue {
-        if id.index() < ASCII_STRS.len() {
-            ASCII_HASHES.get_or_compute(id.index(), || hash_python_str(ASCII_STRS[id.index()]))
-        } else if let Some(intern_index) = id.index().checked_sub(INTERN_STRING_ID_OFFSET) {
-            self.strings[intern_index].hash()
+        if id.index() < RESERVED_STRS.len() {
+            RESERVED_STRING_HASHES.get_or_compute(id.index(), || hash_python_str(RESERVED_STRS[id.index()]))
         } else {
-            let static_str = StaticStrings::from_string_id(id).expect("Invalid static string ID");
-            STATIC_HASHES.get_or_compute((static_str as usize) - STATIC_STRING_ID_OFFSET as usize, || {
-                hash_python_str(static_str.into())
-            })
+            self.strings[id.index() - INTERN_STRING_ID_OFFSET].hash()
         }
     }
 
-    /// Returns the Python hash for interned bytes.
-    ///
-    /// Reads the [`HashValue`] from the corresponding [`WithHash`] entry
-    /// (populated at intern time). Must agree with [`hash_python_bytes`]
-    /// applied to the underlying `&[u8]`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the `BytesId` is invalid.
+    /// Returns the cached Python hash of a bytes literal.
     #[inline]
     pub fn bytes_hash(&self, id: BytesId) -> HashValue {
         self.bytes[id.index()].hash()
     }
 
-    /// Returns the Python hash for an interned long integer.
-    ///
-    /// Reads the [`HashValue`] from the corresponding [`WithHash`] entry
-    /// (populated at intern time). Must agree with [`hash_python_long_int`].
-    /// Note that interned long ints are only created for values that don't
-    /// fit in `i64` (see `parse.rs`), so the `to_i64()` fast path inside
-    /// `hash_python_long_int` is a defensive consistency guarantee rather
-    /// than a hot path.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the `LongIntId` is invalid.
+    /// Returns the cached Python hash of an integer literal.
     #[inline]
     pub fn long_int_hash(&self, id: LongIntId) -> HashValue {
         self.long_ints[id.index()].hash()
     }
 
-    /// Looks up the `StringId` for a string, checking ASCII, static strings, and interned strings.
-    ///
-    /// This is the reverse of [`Self::get_str`]: given a string, find its
-    /// `StringId`. The interned-string branch is O(1) via the
-    /// `string_id_by_name` reverse map (built once at construction /
-    /// deserialization), so the entire lookup stays O(1) regardless of how
-    /// many strings have been interned.
-    ///
-    /// Used when the host provides a name (e.g., from a `NameLookup` response,
-    /// [`MontyRepl::call_function`](crate::MontyRepl::call_function),
-    /// [`MontyRepl::has_function`](crate::MontyRepl::has_function), or input
-    /// injection) that was previously interned during preparation.
-    ///
-    /// Returns `None` if the string was never interned.
+    /// Returns the captured implementation if this session has already compiled it.
+    pub(crate) fn frozen_function(&self, function: FrozenFunction) -> Option<FunctionId> {
+        self.frozen_functions.borrow().get(&function).copied()
+    }
+
+    /// Records an admitted implementation after its compilation overlay is committed.
+    pub(crate) fn set_frozen_function(&self, function: FrozenFunction, id: FunctionId) {
+        self.frozen_functions.borrow_mut().insert(function, id);
+    }
+
+    /// The committed snippet that evaluates annotation `text` in mode `names`, if compiled before.
+    pub(crate) fn hint_snippet(&self, names: SnippetNames, text: &Arc<str>) -> Option<FunctionId> {
+        self.hint_snippets.borrow().get(&(names, Arc::clone(text))).copied()
+    }
+
+    /// Records a committed annotation snippet for [`Self::hint_snippet`].
+    pub(crate) fn set_hint_snippet(&self, names: SnippetNames, text: Arc<str>, id: FunctionId) {
+        self.hint_snippets.borrow_mut().insert((names, text), id);
+    }
+
+    /// Identifies implementation frames hidden from tracebacks and namespace introspection.
+    pub(crate) fn is_internal_function(&self, id: FunctionId) -> bool {
+        self.frozen_functions.borrow().values().any(|&function| function == id)
+    }
+
+    /// Finds canonical text already interned, excluding snippet filename IDs.
     pub fn get_string_id_by_name(&self, s: &str) -> Option<StringId> {
-        // Single ASCII char and `StaticStrings` ids live in reserved slot
-        // ranges below `INTERN_STRING_ID_OFFSET`, never in the interned
-        // pool — keep the cheap branches at the top.
-        if s.len() == 1 {
-            return Some(StringId::from_ascii(s.as_bytes()[0]));
-        }
-        if let Ok(ss) = StaticStrings::from_str(s) {
-            return Some(ss.into());
-        }
-        self.string_id_by_name.get(s).copied()
-    }
-
-    /// Sets the compiled functions.
-    ///
-    /// This is called after compilation to populate the functions that were
-    /// compiled from `PreparedFunctionDef` nodes.
-    pub fn set_functions(&mut self, functions: Vec<Function>) {
-        self.functions = functions;
-    }
-
-    /// Returns a clone of the compiled function table.
-    ///
-    /// Used by REPL incremental compilation to preserve existing function IDs.
-    pub(crate) fn functions_clone(&self) -> Vec<Function> {
-        self.functions.clone()
+        get_string_id_by_name(&self.string_id_by_name.borrow(), &self.static_string_ids, s)
     }
 }

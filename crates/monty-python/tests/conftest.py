@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import importlib.util
 from collections.abc import Iterator
 from typing import Any, Callable, Literal, Protocol
 
 import pytest
 
 from pydantic_monty import (
-    AbstractOS,
     CollectStreams,
     CollectString,
     Monty,
     MontySession,
     MountDir,
-    OsFunction,
+    OsHandler,
     ResourceLimits,
 )
+
+# grpcio is in the optional `grpc` dependency group, which free-threaded CI jobs skip
+# since it has no free-threaded wheels; its relay drives every test in `test_remote.py`
+collect_ignore = [] if importlib.util.find_spec('grpc') else ['test_remote.py']
 
 
 class RunMonty(Protocol):
@@ -31,11 +35,16 @@ class RunMonty(Protocol):
         | CollectString
         | None = None,
         mount: MountDir | list[MountDir] | None = None,
-        os: Callable[[OsFunction, tuple[Any, ...], dict[str, Any]], Any] | AbstractOS | None = None,
+        cwd: str | None = None,
+        os: OsHandler | None = None,
         skip_type_check: bool = False,
         limits: ResourceLimits | None = None,
-        dataclass_registry: list[type] | None = None,
+        checkout: dict[str, Any] | None = None,
     ) -> Any: ...
+
+
+CALL_HOST: dict[str, Any] = {'os_policy': {'datetime': 'call_host', 'sleep': 'call_host'}}
+"""`checkout=` kwargs routing the clock and the sleeps to the `os=` handler."""
 
 
 @pytest.fixture(scope='session')
@@ -67,18 +76,20 @@ def monty_run(pool: Monty) -> RunMonty:
         | CollectString
         | None = None,
         mount: MountDir | list[MountDir] | None = None,
-        os: Callable[[OsFunction, tuple[Any, ...], dict[str, Any]], Any] | AbstractOS | None = None,
+        cwd: str | None = None,
+        os: OsHandler | None = None,
         skip_type_check: bool = False,
         limits: ResourceLimits | None = None,
-        dataclass_registry: list[type] | None = None,
+        checkout: dict[str, Any] | None = None,
     ) -> Any:
-        with pool.checkout(limits=limits, dataclass_registry=dataclass_registry) as s:
+        with pool.checkout(limits=limits, **(checkout or {})) as s:
             return s.feed_run(
                 code,
                 inputs=inputs,
                 external_lookup=external_lookup,
                 print_callback=print_callback,
                 mount=mount,
+                cwd=cwd,
                 os=os,
                 skip_type_check=skip_type_check,
             )

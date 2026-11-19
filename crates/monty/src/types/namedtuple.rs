@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::Cell,
     cmp::Ordering,
     collections::hash_map::DefaultHasher,
@@ -25,24 +26,27 @@ use std::{
 ///
 /// This type is used for `sys.version_info` and similar structured tuples where
 /// named access improves usability and readability.
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use super::{CmpOrder, PyTrait, tuple::TupleIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
+    builtins::{Builtins, BuiltinsFunctions, type_::builtin_type_mro},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::{Interns, StaticStrings},
-    resource_checks::check_repeat_size,
+    modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
+    resource_checks::{check_repeat_size, repeated_len},
     types::{
-        Dict, Type, allocate_tuple,
+        Dict, Type, TypeRef, Union, allocate_tuple,
+        instance::BoundMethod,
         iter::collect_owned_iterable,
-        long_int::repeat_count,
+        key_hash::hash_or_culprit,
         py_trait::LazyHeapSet,
-        slice::{normalize_sequence_index, slice_collect_iterator},
+        slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
         str::allocate_string,
         tuple::TupleVec,
     },
@@ -87,6 +91,11 @@ pub(crate) struct NamedTuple {
 }
 
 impl NamedTuple {
+    /// The values, in field order.
+    pub(crate) fn items(&self) -> &[Value] {
+        &self.items
+    }
+
     /// Creates a new named tuple.
     ///
     /// # Arguments
@@ -206,6 +215,24 @@ impl NamedTuple {
 }
 
 impl<'h> HeapRead<'h, NamedTuple> {
+    /// Allocates a named tuple holding `items` with this one's name, fields and
+    /// originating class. Ownership of `items` transfers to it.
+    ///
+    /// A named tuple is immutable, so unlike the other `allocate_*_like`
+    /// constructors this one takes its items up front.
+    pub(crate) fn allocate_like(&self, items: Vec<Value>, vm: &mut VM<'h>) -> Value {
+        let data = self.get(vm.heap);
+        let name = data.name_either().clone();
+        let field_names = data.field_names().to_vec();
+        let class_id = data.class_id();
+        // `with_class` takes ownership of a reference to the class object.
+        if let Some(class_id) = class_id {
+            vm.heap.inc_ref(class_id);
+        }
+        let named = NamedTuple::with_class(name, field_names, items, class_id);
+        Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(named))))
+    }
+
     /// Returns `Some(value)` if the index is in bounds, `None` otherwise.
     /// Uses `index + len` instead of `-index` to avoid overflow on `i64::MIN`.
     #[must_use]
@@ -229,7 +256,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
     /// `MemoryError` instead of bursting past the allocator's hard limit.
     pub(crate) fn cloned_items(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
         let len = self.get(vm.heap).len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         Ok((0..len).map(|i| self.clone_item(i, vm)).collect())
     }
 
@@ -242,6 +269,27 @@ impl<'h> HeapRead<'h, NamedTuple> {
     #[expect(clippy::iter_not_returning_iterator)]
     pub(crate) fn iter(&self, vm: &mut VM<'h>) -> RunResult<NamedTupleIter<'_, 'h>> {
         NamedTupleIter::new(self, vm)
+    }
+
+    /// Hashes by element only (not by class name), matching the tuple hash so a
+    /// `NamedTuple` and a `Tuple` with equal elements hash equally; on failure
+    /// returns the innermost unhashable item's type name, as the tuple one does.
+    pub(crate) fn hash_or_culprit(&self, vm: &mut VM<'h>) -> RunResult<Result<HashValue, String>> {
+        if let Some(cached) = self.get(vm.heap).cached_hash.get() {
+            return Ok(Ok(cached));
+        }
+        let mut hasher = DefaultHasher::new();
+        let iter = self.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some(item) = iter.next(vm)? {
+            match hash_or_culprit(item, vm)? {
+                Ok(hash) => hash.hash(&mut hasher),
+                Err(culprit) => return Ok(Err(culprit)),
+            }
+        }
+        let hash = HashValue::new(hasher.finish());
+        self.get(vm.heap).cached_hash.set(Some(hash));
+        Ok(Ok(hash))
     }
 
     /// Cross-type equality between NamedTuple and Tuple via HeapRead.
@@ -305,7 +353,7 @@ impl<'a, 'h> NamedTupleIter<'a, 'h> {
     pub(crate) fn next<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<&'i Value>> {
         // Drop the previously-yielded item (no-op when `current` is `Undefined`).
         mem::replace(&mut self.current, Value::Undefined).drop_with(vm.heap);
-        vm.heap.tracker.check_time_every(self.index)?;
+        vm.heap.tracker().check_time_every(self.index)?;
         let items = &self.tuple.get(vm.heap).items;
         if self.index >= items.len() {
             return Ok(None);
@@ -353,12 +401,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         Ok(Some(false))
     }
 
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::NamedTuple
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::NamedTuple.into()
     }
 
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(TupleIterator::from_named_tuple(self.id(), vm))
+    /// The class name (`'Point'`, `'sys.version_info'`), not `'namedtuple'`.
+    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
+        self.get(vm.heap).name_either().to_cow(vm.interns)
+    }
+
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(TupleIterator::from_named_tuple(self.id(), vm)))
     }
 
     fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
@@ -396,21 +449,24 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     /// CPython (the field names describe one instance only, so they cannot
     /// survive concatenation). A non-tuple-like right operand returns `None`.
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(mut other_items) = cloned_tuple_like_items(other, vm)? else {
+        let Some(other_items) = cloned_tuple_like_items(other, vm)? else {
             return Ok(None);
         };
-        let mut items = self.cloned_items(vm)?;
-        items.append(&mut other_items);
+        let mut other_items = DropGuard::new(other_items, vm);
+        let mut items = self.cloned_items(other_items.ctx())?;
+        items.extend(other_items.into_inner());
         Ok(Some(allocate_tuple(SmallVec::from_vec(items), vm.heap)))
     }
 
     /// Reflected concatenation (`tuple + namedtuple`), reached when the left
     /// tuple's `py_add_impl` declined the namedtuple right operand.
     fn py_radd_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(mut items) = cloned_tuple_like_items(other, vm)? else {
+        let Some(items) = cloned_tuple_like_items(other, vm)? else {
             return Ok(None);
         };
-        let mut self_items = self.cloned_items(vm)?;
+        let mut items = DropGuard::new(items, vm);
+        let mut self_items = self.cloned_items(items.ctx())?;
+        let mut items = items.into_inner();
         items.append(&mut self_items);
         Ok(Some(allocate_tuple(SmallVec::from_vec(items), vm.heap)))
     }
@@ -418,23 +474,31 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     /// `namedtuple * int` — repetition into a plain tuple, matching CPython's
     /// inherited `tuple.__mul__`.
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = repeat_count(other, vm)? else {
+        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
             return Ok(None);
         };
         let len = self.get(vm.heap).len();
         if count == 0 || len == 0 {
             return Ok(Some(vm.heap.get_empty_tuple()));
         }
-        check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, vm.heap.tracker)?;
-        let mut result: TupleVec = SmallVec::with_capacity(len * count);
+        let total = repeated_len(len, count, mem::size_of::<Value>())?;
+        check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, vm.heap.tracker())?;
+        let mut items = TupleVec::new();
+        items
+            .try_reserve_exact(total)
+            .map_err(|_| ExcType::allocation_too_large())?;
+        // The guard releases the clones built so far if the time poll trips.
+        let mut result = DropGuard::new(items, vm);
         for rep in 0..count {
-            for i in 0..len {
-                let item = self.get(vm.heap).as_vec()[i].clone_with_heap(vm.heap);
-                result.push(item);
+            let (items, vm) = result.as_parts_mut();
+            // Pushes, not `extend`: its per-call reserve dominates when each pass adds one item.
+            for value in self.get(vm.heap).as_vec() {
+                items.push(value.clone_with_heap(vm.heap));
             }
-            vm.heap.tracker.check_time_every(rep)?;
+            vm.heap.tracker().check_time_every(rep)?;
         }
-        Ok(Some(allocate_tuple(result, vm.heap)))
+        let (items, vm) = result.into_parts();
+        Ok(Some(allocate_tuple(items, vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -467,26 +531,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         }
     }
 
-    /// Hashes by element only (not by class name), matching `Tuple::py_hash`
-    /// so a `NamedTuple` and a `Tuple` with equal elements share the same hash.
-    /// Caches the computed hash on first call (see `Tuple::py_hash` for the
-    /// caching rationale).
+    /// See [`HeapRead::hash_or_culprit`], which also names an unhashable item.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        if let Some(cached) = self.get(vm.heap).cached_hash.get() {
-            return Ok(Some(cached));
-        }
-        let mut hasher = DefaultHasher::new();
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some(item) = iter.next(vm)? {
-            match item.py_hash(vm)? {
-                Some(h) => h.hash(&mut hasher),
-                None => return Ok(None),
-            }
-        }
-        let hash = HashValue::new(hasher.finish());
-        self.get(vm.heap).cached_hash.set(Some(hash));
-        Ok(Some(hash))
+        Ok(self.hash_or_culprit(vm)?.ok())
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
@@ -520,18 +567,22 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let attr_name = attr.as_str(vm.interns);
-        // `_fields` is a data attribute (a tuple of the field names); field
-        // lookup by that name is impossible since fields cannot start with `_`.
+        // `_fields` (and its alias `__match_args__`) is a data attribute, a tuple
+        // of the field names; no field can shadow it since fields cannot start with `_`.
         // Gated on `class_id`: Monty's internal named tuples (`sys.version_info`,
         // host imports) model CPython *structseqs*, which expose none of the
         // `collections.namedtuple` API.
-        if attr.static_string() == Some(StaticStrings::UnderFields) && self.get(vm.heap).class_id().is_some() {
+        if matches!(
+            attr.static_string(vm.interns),
+            Some(StaticStrings::UnderFields | StaticStrings::MatchArgsDunder)
+        ) && self.get(vm.heap).class_id().is_some()
+        {
             return Ok(Some(CallResult::Value(self.fields_tuple(vm))));
         }
         // `_field_defaults` lives only on the class (an instance stores field
         // *names* but not defaults), so it is read through `class_id` rather than
         // rebuilt here — the two spellings then cannot drift apart.
-        if attr.static_string() == Some(StaticStrings::UnderFieldDefaults)
+        if attr.static_string(vm.interns) == Some(StaticStrings::UnderFieldDefaults)
             && let Some(class_id) = self.get(vm.heap).class_id()
             && let HeapReadOutput::NamedTupleClass(class) = vm.heap.read(class_id)
         {
@@ -540,7 +591,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         // `__doc__` / `__module__` are class attributes an instance inherits, so
         // read them from the class object rather than duplicating them per instance.
         if let Some(class_id) = self.get(vm.heap).class_id()
-            && let Some(static_attr @ (StaticStrings::DunderDoc | StaticStrings::DunderModule)) = attr.static_string()
+            && let Some(static_attr @ (StaticStrings::DunderDoc | StaticStrings::DunderModule)) =
+                attr.static_string(vm.interns)
             && let HeapData::NamedTupleClass(class) = vm.heap.get(class_id)
         {
             let value = if static_attr == StaticStrings::DunderDoc {
@@ -567,7 +619,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         // `count`/`index` are inherited from `tuple`, so unlike the `_`-prefixed
         // methods they are available on structseqs too (`sys.version_info.count(0)`
         // works in CPython).
-        match attr.static_string() {
+        match attr.static_string(vm.interns) {
             Some(StaticStrings::Count) => return self.method_count(vm, args).map(CallResult::Value),
             Some(StaticStrings::Index) => return self.method_index(vm, args).map(CallResult::Value),
             Some(StaticStrings::DunderGetnewargs) => {
@@ -575,7 +627,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             }
             _ => {}
         }
-        match attr.static_string().filter(|_| from_factory) {
+        match attr.static_string(vm.interns).filter(|_| from_factory) {
             Some(StaticStrings::UnderAsdict) => self.method_asdict(vm, args).map(CallResult::Value),
             Some(StaticStrings::UnderReplace) => self.method_replace(vm, args).map(CallResult::Value),
             Some(StaticStrings::UnderMake) => self.method_make(vm, args).map(CallResult::Value),
@@ -674,12 +726,12 @@ impl<'h> HeapRead<'h, NamedTuple> {
             [] => return Err(ExcType::type_error_at_least("tuple.index", 1, 0)),
             [value] => (value, 0, len),
             [value, start_arg] => {
-                let start = normalize_sequence_index(start_arg.as_int(vm)?, len);
+                let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
                 (value, start, len)
             }
             [value, start_arg, end_arg] => {
-                let start = normalize_sequence_index(start_arg.as_int(vm)?, len);
-                let end = normalize_sequence_index(end_arg.as_int(vm)?, len).max(start);
+                let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
+                let end = normalize_sequence_index(value_to_i64_bound(end_arg, vm)?, len).max(start);
                 (value, start, end)
             }
             other => return Err(ExcType::type_error_at_most("tuple.index", 3, other.len())),
@@ -705,7 +757,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         let names = self.get(vm.heap).field_names.clone();
         let mut pairs: Vec<(Value, Value)> = Vec::with_capacity(names.len());
         for (i, name) in names.iter().enumerate() {
-            let key = field_name_value(name, vm);
+            let key = name.as_value(vm.heap);
             let value = self.get(vm.heap).items[i].clone_with_heap(vm.heap);
             pairs.push((key, value));
         }
@@ -818,16 +870,36 @@ impl NamedTupleClass {
         }
     }
 
+    /// Field names in definition order; also the class's `__match_args__`.
+    pub(crate) fn field_names(&self) -> &[EitherStr] {
+        &self.field_names
+    }
+
     /// The stored `__module__` value, for GC tracing and attribute reads.
     pub(crate) fn module(&self) -> &Value {
         &self.module
     }
+
+    /// The class name, `Point` for `namedtuple('Point', ...)`.
+    pub(crate) fn name<'a>(&'a self, interns: &'a Interns) -> &'a str {
+        self.name.as_str(interns)
+    }
+
+    /// The class name, interned or heap-owned.
+    pub(crate) fn name_either(&self) -> &EitherStr {
+        &self.name
+    }
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
+    /// Builds an instance from the field values, with no `__init__` to run.
+    fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        construct_namedtuple(self.id(), vm, args).map(CallResult::Value)
+    }
+
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         // The type of a class object is `type` (matching `type(Point) is type`).
-        Type::Type
+        Type::Type.into()
     }
 
     fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
@@ -839,6 +911,22 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
         Ok(None)
     }
 
+    fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Union::heap_or(self, other, vm)
+    }
+
+    fn py_ror_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Union::heap_ror(self, other, vm)
+    }
+
+    /// `Point[int]` raises here where CPython builds a `types.GenericAlias`
+    /// via the inherited `tuple.__class_getitem__` (see `limitations/namedtuple.md`).
+    fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        Err(ExcType::type_error_type_not_subscriptable(
+            self.get(vm.heap).name(vm.interns),
+        ))
+    }
+
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
     }
@@ -848,14 +936,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
     }
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let value = match attr.static_string() {
+        let value = match attr.static_string(vm.interns) {
             // `namedtuple` assigns `__qualname__ = typename` outright, so it always
             // equals `__name__` and never picks up a dotted path from an enclosing scope.
             Some(StaticStrings::DunderName | StaticStrings::DunderQualname) => {
                 let name = self.get(vm.heap).name.as_str(vm.interns).to_owned();
                 allocate_string(name, vm.heap)
             }
-            Some(StaticStrings::UnderFields) => {
+            // `__match_args__` is `_fields` under the name class patterns read.
+            Some(StaticStrings::UnderFields | StaticStrings::MatchArgsDunder) => {
                 let names = self.get(vm.heap).field_names.clone();
                 fields_tuple_from(&names, vm)
             }
@@ -865,6 +954,22 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 allocate_string(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
+            _ if attr.as_str(vm.interns) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
+            _ if attr.as_str(vm.interns) == "__bases__" => {
+                allocate_tuple(smallvec![Value::Builtin(Builtins::Type(Type::Tuple))], vm.heap)
+            }
+            _ if attr.as_str(vm.interns) == "__mro__" => {
+                let items = TypeRef::Class(self.id())
+                    .mro(vm.heap)
+                    .map(|ty| ty.to_value(vm.heap))
+                    .collect();
+                allocate_tuple(items, vm.heap)
+            }
+            _ if attr.as_str(vm.interns) == "mro" => BoundMethod::allocate(
+                self.clone_value(vm.heap),
+                Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
+                vm.heap,
+            ),
             _ => {
                 return Err(ExcType::attribute_error_type(
                     self.get(vm.heap).name.as_str(vm.interns),
@@ -876,8 +981,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if attr.static_string() == Some(StaticStrings::UnderMake) {
+        if attr.static_string(vm.interns) == Some(StaticStrings::UnderMake) {
             make_namedtuple(self.id(), vm, args).map(CallResult::Value)
+        } else if attr.as_str(vm.interns) == "mro" {
+            builtin_type_mro(vm, args.prepend(self.clone_value(vm.heap))).map(CallResult::Value)
         } else {
             args.drop_with(vm);
             Err(ExcType::attribute_error_type(
@@ -897,7 +1004,7 @@ impl<'h> HeapRead<'h, NamedTupleClass> {
         let start = n - n_defaults;
         let mut pairs: Vec<(Value, Value)> = Vec::with_capacity(n_defaults);
         for j in 0..n_defaults {
-            let key = field_name_value(&self.get(vm.heap).field_names[start + j].clone(), vm);
+            let key = self.get(vm.heap).field_names[start + j].as_value(vm.heap);
             let value = self.get(vm.heap).defaults[j].clone_with_heap(vm.heap);
             pairs.push((key, value));
         }
@@ -1031,7 +1138,7 @@ fn cloned_tuple_like_items(value: &Value, vm: &VM<'_>) -> RunResult<Option<Vec<V
         HeapData::NamedTuple(nt) => nt.as_vec().len(),
         _ => return Ok(None),
     };
-    vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+    vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
     let mut items = Vec::with_capacity(len);
     for i in 0..len {
         let item = match vm.heap.get(id) {
@@ -1066,8 +1173,8 @@ fn synthesise_doc(class: &NamedTupleClass, interns: &Interns) -> String {
 /// Binds positional and keyword arguments to the class's fields, applies
 /// defaults for omitted trailing fields, and reports arity/keyword errors with
 /// CPython's exact `<lambda>()` wording (its generated `__new__` is a lambda).
-/// Called from the VM's `call_heap_callable` dispatch.
-pub(crate) fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+/// Called from this type's [`PyTrait::py_call`].
+fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let HeapData::NamedTupleClass(c) = vm.heap.get(class_id) else {
         unreachable!("construct_namedtuple called on a non-namedtuple-class heap entry");
     };
@@ -1210,16 +1317,8 @@ pub(crate) fn build_namedtuple(
 
 /// Builds a tuple `Value` of the given field names (as string values).
 fn fields_tuple_from(names: &[EitherStr], vm: &mut VM<'_>) -> Value {
-    let items: Vec<Value> = names.iter().map(|name| field_name_value(name, vm)).collect();
+    let items: Vec<Value> = names.iter().map(|name| name.as_value(vm.heap)).collect();
     allocate_tuple(SmallVec::from_vec(items), vm.heap)
-}
-
-/// Converts an interned/heap field name into a string `Value`.
-fn field_name_value(name: &EitherStr, vm: &mut VM<'_>) -> Value {
-    match name {
-        EitherStr::Interned(id) => Value::InternString(*id),
-        EitherStr::Heap(s) => allocate_string(s.clone(), vm.heap),
-    }
 }
 
 /// Normalizes call kwargs into `(name, value)` pairs, dropping non-interned
@@ -1245,4 +1344,15 @@ fn take_key(key: Value, vm: &mut VM<'_>) -> EitherStr {
 fn py_list_repr(names: &[String]) -> String {
     let inner = names.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ");
     format!("[{inner}]")
+}
+
+impl<'h> PyDeepCopy<'h> for HeapRead<'h, NamedTuple> {
+    /// Copies a named tuple, keeping its name, fields and originating class.
+    #[inline(never)]
+    fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
+        let items = deep_copy_slots(self.get(vm.heap).field_names().len(), memo, vm, |index, vm| {
+            self.clone_item(index, vm)
+        })?;
+        Ok(self.allocate_like(items, vm))
+    }
 }

@@ -11,6 +11,7 @@ use super::{CallResult, VM};
 use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    py_value::PyValue,
     types::PyTrait,
     value::Value,
 };
@@ -31,7 +32,7 @@ impl VM<'_> {
         let Value::Ref(ctx_id) = *self.peek() else {
             return Err(not_a_context_manager(self));
         };
-        let mut ctx = self.heap.read(ctx_id);
+        let mut ctx = PyValue::from_heap(ctx_id, self.heap);
         if ctx.py_is_context_manager(self) {
             ctx.py_enter(self)
         } else {
@@ -47,17 +48,13 @@ impl VM<'_> {
         let this = self;
         let ctx = this.pop();
         let Value::Ref(ctx_id) = ctx else {
-            // Unreachable in well-formed bytecode (BeforeWith would have rejected
-            // a non-Ref ctx), but guard rather than panic so a corrupt VM
-            // surfaces a clear internal error instead of an uncontrolled drop.
-            ctx.drop_with(this);
-            return Err(RunError::internal("WithExit: expected context-manager ref on stack"));
+            unreachable!("WithExit: expected context-manager ref on stack");
         };
         // Drop the ctx reference on every exit path of this function — whether
         // py_exit returns a value, yields, or errors. This matches the ref-count
         // balance from BeforeWith's push.
         defer_drop!(ctx, this);
-        this.heap.read(ctx_id).py_exit(this, None)
+        PyValue::from_heap(ctx_id, this.heap).py_exit(this, None)
     }
 
     /// `WithExceptStart`: peek at `[..., ctx, exc]`, call
@@ -69,18 +66,12 @@ impl VM<'_> {
         let len = self.stack.len();
         // Pattern-match via place expressions so neither stack slot is moved.
         let Value::Ref(exc_id) = self.stack[len - 1] else {
-            // The exception value pushed by `handle_exception` is always a heap
-            // ref; reaching this branch means the VM is in a corrupted state.
-            return Err(RunError::internal("WithExceptStart: expected exception ref on stack"));
+            unreachable!("WithExceptStart: expected exception ref on stack");
         };
         let Value::Ref(ctx_id) = self.stack[len - 2] else {
-            // BeforeWith already validated ctx as Value::Ref before pushing it
-            // onto the stack, so a non-Ref here means the VM is corrupted.
-            return Err(RunError::internal(
-                "WithExceptStart: expected context-manager ref on stack",
-            ));
+            unreachable!("WithExceptStart: expected context-manager ref on stack");
         };
-        self.heap.read(ctx_id).py_exit(self, Some(exc_id))
+        PyValue::from_heap(ctx_id, self.heap).py_exit(self, Some(exc_id))
     }
 }
 

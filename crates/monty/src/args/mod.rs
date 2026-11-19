@@ -6,20 +6,23 @@ use std::{mem, slice, vec::IntoIter};
 
 pub(crate) use bind_native::{Bound, ErrorFamily, Param, ParamKind, ParamSpec, bind};
 pub(crate) use bind_python::Signature;
-pub(crate) use from_value::{ArgErrCtx, FromValue, FromValueFail, LaxBool, StrArg, is_long_int};
+pub(crate) use from_value::{ArgErrCtx, FromValue, FromValueFail, LaxBool, StrArg, is_long_int, long_int};
 pub(crate) use monty_macros::FromArgs;
-use monty_types::MontyObject;
+use monty_types::{
+    CallArgs,
+    unstable::{self, MontyNode},
+};
 
 use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::{ExprLoc, Identifier},
-    heap::{ContainsHeap, DropWithContext, HeapReader},
-    intern::StringId,
-    object_bridge::MontyObjectExt,
+    heap::{ContainsHeap, DropWithContext, Heap, HeapReader},
+    intern::{Interns, StringId},
+    object_bridge::{CallArgsExt, GraphExporter},
     parse::ParseError,
     types::{Dict, dict::DictIntoIter},
-    value::Value,
+    value::{EitherStr, Value},
 };
 
 /// Type for method call arguments.
@@ -44,10 +47,53 @@ impl ArgValues {
         match self {
             Self::Empty => Ok(()),
             other => {
+                // CPython checks keywords first and reports them separately, so a
+                // stray kwarg is never described as `(0 given)`.
+                let has_kwargs = other.has_kwargs();
                 let count = other.count();
                 other.drop_with(heap);
-                Err(ExcType::type_error_no_args(name, count))
+                if has_kwargs {
+                    Err(ExcType::type_error_no_kwargs(name))
+                } else {
+                    Err(ExcType::type_error_no_args(name, count))
+                }
             }
+        }
+    }
+
+    /// Whether any keyword argument was passed.
+    #[must_use]
+    fn has_kwargs(&self) -> bool {
+        match self {
+            Self::Empty | Self::One(_) | Self::Two(_, _) => false,
+            Self::Kwargs(kwargs) | Self::ArgsKargs { kwargs, .. } => !kwargs.is_empty(),
+        }
+    }
+
+    /// A copy of these arguments holding its own references, for passing the
+    /// same arguments to two calls (`__new__` then `__init__`).
+    ///
+    /// Bounded by the arguments already built, so it needs no memory preflight.
+    pub(crate) fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::One(v) => Self::One(v.clone_with_heap(heap)),
+            Self::Two(a, b) => Self::Two(a.clone_with_heap(heap), b.clone_with_heap(heap)),
+            Self::Kwargs(kwargs) => Self::Kwargs(kwargs.clone_with_heap(heap)),
+            Self::ArgsKargs { args, kwargs } => Self::ArgsKargs {
+                args: args.iter().map(|v| v.clone_with_heap(heap)).collect(),
+                kwargs: kwargs.clone_with_heap(heap),
+            },
+        }
+    }
+
+    /// Rejects keywords before a positional-only function's arity or conversion checks.
+    pub(crate) fn reject_kwargs(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Self> {
+        if self.has_kwargs() {
+            self.drop_with(heap);
+            Err(ExcType::type_error_no_kwargs(name))
+        } else {
+            Ok(self)
         }
     }
 
@@ -113,6 +159,27 @@ impl ArgValues {
         }
     }
 
+    /// Builds an `ArgValues` from split parts, collapsing to the small-arity
+    /// variants the way [`VM::pop_n_args`](crate::bytecode::VM) does.
+    ///
+    /// Anything assembling arguments itself rather than popping them off the
+    /// stack must go through this. `get_one_arg` and its siblings match only
+    /// `Empty`/`One`/`Two`, so a hand-built `ArgsKargs` carrying empty kwargs
+    /// makes every builtin using them report a bogus arity error.
+    pub(crate) fn from_parts(mut args: Vec<Value>, kwargs: KwargsValues) -> Self {
+        match args.len() {
+            _ if !kwargs.is_empty() => Self::ArgsKargs { args, kwargs },
+            0 => Self::Empty,
+            1 => Self::One(args.pop().expect("length checked")),
+            2 => {
+                let b = args.pop().expect("length checked");
+                let a = args.pop().expect("length checked");
+                Self::Two(a, b)
+            }
+            _ => Self::ArgsKargs { args, kwargs },
+        }
+    }
+
     /// Prepends a value as the first positional argument.
     ///
     /// Used to insert `self` when dispatching dataclass method calls to the host.
@@ -126,13 +193,10 @@ impl ArgValues {
                 args: vec![value, a, b],
                 kwargs: KwargsValues::Empty,
             },
-            Self::Kwargs(kw) => Self::ArgsKargs {
-                args: vec![value],
-                kwargs: kw,
-            },
+            Self::Kwargs(kw) => Self::from_parts(vec![value], kw),
             Self::ArgsKargs { mut args, kwargs } => {
                 args.insert(0, value);
-                Self::ArgsKargs { args, kwargs }
+                Self::from_parts(args, kwargs)
             }
         }
     }
@@ -179,19 +243,46 @@ impl ArgValues {
         ExcType::type_error_no_kwargs(method_name)
     }
 
-    /// Converts the arguments into a Vec of MontyObjects.
-    ///
-    /// This is used when passing arguments to external functions.
-    pub fn into_py_objects(self, vm: &mut VM<'_>) -> (Vec<MontyObject>, Vec<(MontyObject, MontyObject)>) {
+    /// Exports the arguments into one arena for delivery to an external
+    /// function, so an object passed twice crosses once. Fails only with a
+    /// resource limit hit during export, where a user `__repr__` can run;
+    /// callers outside the run loop wrap it in [`VM::export_on_clock`].
+    pub fn into_call_args(self, vm: &mut VM<'_>) -> RunResult<CallArgs> {
+        let mut exporter = GraphExporter::new();
+        let mut call = CallArgs::new();
         match self {
-            Self::Empty => (vec![], vec![]),
-            Self::One(a) => (vec![MontyObject::new(a, vm)], vec![]),
-            Self::Two(a1, a2) => (vec![MontyObject::new(a1, vm), MontyObject::new(a2, vm)], vec![]),
-            Self::Kwargs(kwargs) => (vec![], kwargs.into_py_objects(vm)),
-            Self::ArgsKargs { args, kwargs } => (
-                args.into_iter().map(|v| MontyObject::new(v, vm)).collect(),
-                kwargs.into_py_objects(vm),
-            ),
+            Self::Empty => {}
+            Self::One(a) => call.export_arg(&mut exporter, a, vm),
+            Self::Two(a1, a2) => {
+                call.export_arg(&mut exporter, a1, vm);
+                call.export_arg(&mut exporter, a2, vm);
+            }
+            Self::Kwargs(kwargs) => kwargs.export_into(&mut call, &mut exporter, vm),
+            Self::ArgsKargs { args, kwargs } => {
+                for arg in args {
+                    call.export_arg(&mut exporter, arg, vm);
+                }
+                kwargs.export_into(&mut call, &mut exporter, vm);
+            }
+        }
+        *unstable::call_args_parts_mut(&mut call).0 = exporter.finish(vm)?;
+        Ok(call)
+    }
+
+    /// The first positional argument, if any, without consuming the arguments.
+    pub(crate) fn first_positional(&self) -> Option<&Value> {
+        match self {
+            Self::Empty | Self::Kwargs(_) => None,
+            Self::One(v) | Self::Two(v, _) => Some(v),
+            Self::ArgsKargs { args, .. } => args.first(),
+        }
+    }
+
+    /// The keyword argument called `name`, if any, without consuming the arguments.
+    pub(crate) fn keyword(&self, name: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
+        match self {
+            Self::Empty | Self::One(_) | Self::Two(_, _) => None,
+            Self::Kwargs(kwargs) | Self::ArgsKargs { kwargs, .. } => kwargs.get(name, heap, interns),
         }
     }
 
@@ -320,6 +411,21 @@ pub(crate) enum KwargsValues {
 }
 
 impl KwargsValues {
+    /// A copy holding its own references; a dict becomes key/value pairs.
+    pub(crate) fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
+        let clone_pairs = |pairs: &mut dyn Iterator<Item = (&Value, &Value)>| {
+            pairs
+                .map(|(k, v)| (k.clone_with_heap(heap), v.clone_with_heap(heap)))
+                .collect()
+        };
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Inline(items) => Self::Inline(items.iter().map(|(k, v)| (*k, v.clone_with_heap(heap))).collect()),
+            Self::Pairs(items) => Self::Pairs(clone_pairs(&mut items.iter().map(|(k, v)| (k, v)))),
+            Self::Dict(dict) => Self::Pairs(clone_pairs(&mut dict.iter())),
+        }
+    }
+
     /// Returns the number of keyword arguments.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -337,28 +443,63 @@ impl KwargsValues {
         self.len() == 0
     }
 
-    /// Converts the arguments into a Vec of MontyObjects.
-    ///
-    /// This is used when passing arguments to external functions.
-    fn into_py_objects(self, vm: &mut VM<'_>) -> Vec<(MontyObject, MontyObject)> {
+    /// The value passed under `name`, if any; a non-string key (only possible via `**`
+    /// unpacking) never matches.
+    pub(crate) fn get(&self, name: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
+        let is_name = |key: &Value| key.as_either_str(heap).is_some_and(|key| key.as_str(interns) == name);
         match self {
-            Self::Empty => vec![],
+            Self::Empty => None,
             Self::Inline(kvs) => kvs
-                .into_iter()
-                .map(|(k, v)| {
-                    let key = MontyObject::String(vm.interns.get_str(k).to_owned());
-                    let value = MontyObject::new(v, vm);
-                    (key, value)
-                })
-                .collect(),
-            Self::Pairs(kvs) => kvs
-                .into_iter()
-                .map(|(k, v)| (MontyObject::new(k, vm), MontyObject::new(v, vm)))
-                .collect(),
-            Self::Dict(dict) => dict
-                .into_iter()
-                .map(|(k, v)| (MontyObject::new(k, vm), MontyObject::new(v, vm)))
-                .collect(),
+                .iter()
+                .find(|(id, _)| interns.get_str(*id) == name)
+                .map(|(_, value)| value),
+            Self::Pairs(kvs) => kvs.iter().find(|(key, _)| is_name(key)).map(|(_, value)| value),
+            Self::Dict(dict) => dict.iter().find(|(key, _)| is_name(key)).map(|(_, value)| value),
+        }
+    }
+
+    /// The first keyword's name, for callables that accept none and report
+    /// CPython's `got an unexpected keyword argument`. A non-string key (only
+    /// possible via `**` unpacking) is CPython's `keywords must be strings`.
+    pub fn first_key(&self, heap: &Heap, interns: &Interns) -> RunResult<Option<String>> {
+        let key = match self {
+            Self::Empty => return Ok(None),
+            Self::Inline(kvs) => {
+                return Ok(kvs.first().map(|(id, _)| EitherStr::Interned(*id).into_string(interns)));
+            }
+            Self::Pairs(kvs) => kvs.first().map(|(key, _)| key),
+            Self::Dict(dict) => dict.iter().next().map(|(key, _)| key),
+        };
+        match key {
+            None => Ok(None),
+            Some(key) => key
+                .as_either_str(heap)
+                .map(|key| Some(key.into_string(interns)))
+                .ok_or_else(ExcType::type_error_kwargs_nonstring_key),
+        }
+    }
+
+    /// Exports the keyword arguments into `call`'s arena, for external functions.
+    fn export_into(self, call: &mut CallArgs, exporter: &mut GraphExporter, vm: &mut VM<'_>) {
+        match self {
+            Self::Empty => {}
+            Self::Inline(kvs) => {
+                for (k, v) in kvs {
+                    let key = exporter.push_node(MontyNode::String(vm.interns.get_str(k).to_owned()));
+                    let value = exporter.push_owned(v, vm);
+                    unstable::call_args_parts_mut(call).2.push((key, value));
+                }
+            }
+            Self::Pairs(kvs) => {
+                for (k, v) in kvs {
+                    call.export_kwarg(exporter, k, v, vm);
+                }
+            }
+            Self::Dict(dict) => {
+                for (k, v) in dict {
+                    call.export_kwarg(exporter, k, v, vm);
+                }
+            }
         }
     }
 }

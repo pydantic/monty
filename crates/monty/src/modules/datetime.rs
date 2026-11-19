@@ -3,6 +3,7 @@
 //! This module exposes a minimal phase-1 surface:
 //! - `date`
 //! - `datetime`
+//! - `time`
 //! - `timedelta`
 //! - `timezone`
 //!
@@ -12,19 +13,15 @@
 use crate::{
     builtins::Builtins,
     bytecode::VM,
-    heap::{HeapData, HeapId},
     intern::StaticStrings,
     types::{Module, Type},
     value::Value,
 };
 
-/// Creates the `datetime` module and allocates it on the heap.
+/// Creates the `datetime` module.
 ///
-/// # Panics
-///
-/// Panics if the required strings have not been pre-interned during prepare phase.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
-    let mut module = Module::new(StaticStrings::Datetime);
+pub fn create_module(vm: &mut VM<'_>) -> Module {
+    let mut module = Module::new(StaticStrings::Datetime, vm.interns);
 
     module.set_attr(StaticStrings::Date, Value::Builtin(Builtins::Type(Type::Date)), vm);
     module.set_attr(
@@ -32,6 +29,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         Value::Builtin(Builtins::Type(Type::DateTime)),
         vm,
     );
+    module.set_attr(StaticStrings::Time, Value::Builtin(Builtins::Type(Type::Time)), vm);
     module.set_attr(
         StaticStrings::Timedelta,
         Value::Builtin(Builtins::Type(Type::TimeDelta)),
@@ -43,5 +41,5 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         vm,
     );
 
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }

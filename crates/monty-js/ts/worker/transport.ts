@@ -1,243 +1,313 @@
 // The wasm worker transport: a structural stand-in for `NativeSession`.
 //
-// `MontySession`'s drive loop (`session.ts`) is written against a small set of
-// methods on its `native` object — `feed`, the `resume*` family,
-// `resolveFutures`, `dump`, `finish`, `workerPid`. The napi pool implements
-// them in Rust; this implements the same shape over the wasm worker, encoding
-// `ParentRequest`s and decoding `ChildEvent`s in TypeScript so the loop runs
-// unchanged. Inject it via `new MontySession(transport)`.
-//
-// Differences from the native path, all acceptable for the async-only browser
-// model: `Print`s are buffered per turn (the worker hands back a turn's frames
-// together) and flushed through `onPrint` before the turn resolves; error
-// `traceback` strings are not yet rendered (frames are decoded; the rendered
-// string is a follow-up); mounts are rejected (no host filesystem in a worker).
+// `MontySession` drives the same methods as the napi-backed session, while this
+// implementation sends semantic WIT requests to the Rust component. TypeScript
+// converts only between public JavaScript values and the component's flat value
+// arena; protobuf is now entirely internal to Rust.
 
-import type { NativeException, NativeFrame, NativeFutureResult, NativeTurn, NotMountedTurn } from '../native.js'
+import { MontyConfigurationError, MontyCrashedError } from '../errors.js'
+import type { CrashedTurn, DumpedTurn, NativeFutureResult, NativeTurn, NotMountedTurn } from '../native.js'
 import {
-  type AssertMessageAnnotations,
+  type EncodedOsPolicy,
+  type EncodedRandomSeed,
   type TypeCheckFormat,
   encodeAssertMessageAnnotations,
+  encodeOsPolicy,
   encodeTypeCheckFormat,
+  systemSleepCapOf,
 } from '../options.js'
+import type { CheckoutOptions, ResourceLimits } from '../pool.js'
+import type {
+  Arena,
+  ConfigureRequest,
+  OsPolicy as ComponentOsPolicy,
+  CallResult,
+  Event as ComponentEvent,
+  NameLookupRequest,
+  RandomSeed as ComponentRandomSeed,
+  Request as ComponentRequest,
+  TimeZone as ComponentTimeZone,
+  ResourceLimits as ComponentResourceLimits,
+  TypeCheckFormat as ComponentTypeCheckFormat,
+} from './component/monty.component.js'
 import type { Dispatcher } from './host.js'
-import { PROTOCOL_VERSION, Reader, Wire, Writer, deframe, frame } from './proto.js'
-import { decodeMontyObject, decodeTimeZone, encodeMontyObject } from './value.js'
+import { ArenaEncoder, decodeArena } from './value.js'
+
+/** The arena of a request that carries no value. */
+const EMPTY_ARENA: Arena = { nodes: [] }
 
 type OnPrint = (stream: 'stdout' | 'stderr', text: string) => void
 
-/** Resource limits enforced inside the worker, mirroring the napi pool's. */
-export interface ResourceLimits {
-  maxDurationSecs?: number
-  maxMemory?: number
-  gcInterval?: number
-  maxRecursionDepth?: number
+/**
+ * Encodes a print flush interval (seconds) as whole milliseconds for the WIT
+ * `u32`, mirroring `monty-pool`'s `flush_interval_ms`.
+ *
+ * The component encodes a `u32` as `val >>> 0`, which would silently wrap a
+ * negative or non-finite value into a huge interval, so reject those here.
+ * Zero is the line-buffering sentinel, so a positive interval never rounds
+ * down into it.
+ */
+function flushIntervalMs(interval: number): number {
+  if (!Number.isFinite(interval) || interval < 0) {
+    throw new TypeError(`invalid printFlushInterval: expected a non-negative number of seconds, got ${interval}`)
+  }
+  return interval === 0 ? 0 : Math.min(Math.max(Math.floor(interval * 1000), 1), 0xffffffff)
 }
 
-/** Session-creation options sent in the `ReplCreate` request. */
-export interface WorkerSessionConfig {
-  scriptName?: string
-  limits?: ResourceLimits
-  typeCheck?: boolean
-  typeCheckStubs?: string
-  /** How typing diagnostics are rendered by the worker (default `'full'`). */
-  typeCheckFormat?: TypeCheckFormat
-  /** Render typing diagnostics with ANSI colour escapes (default false). */
-  typeCheckColor?: boolean
-  /**
-   * Give failed `assert`s introspected messages. Absent/true means the
-   * child's default (a 120-byte operand-repr truncation), false turns them
-   * off, an integer >= 1 customizes the truncation length.
-   */
-  assertMessageAnnotations?: AssertMessageAnnotations
+export type { ResourceLimits } from '../pool.js'
+
+/** Shared checkout options; WASM delivers all print frames together at the end of a turn. */
+export type WorkerSessionConfig = CheckoutOptions
+
+/** Host-side grace periods; null explicitly disables the corresponding backstop. */
+export interface DurationGraces {
+  feedDurationLimitGraceMs?: number | null
+  turnDurationLimitGraceMs?: number | null
 }
 
-// ParentRequest oneof field numbers (see proto/monty/v1/monty.proto). Note
-// field 2 is InstallDependencies (CPython-only) and field 8 is Load, neither of
-// which the wasm transport sends — hence the gaps.
-const Req = {
-  ReplCreate: 1,
-  ReplFeed: 3,
-  ResumeCall: 4,
-  ResumeNameLookup: 5,
-  ResumeFutures: 6,
-  Dump: 7,
-  Load: 8,
-  Reset: 9,
-}
-// ChildEvent oneof field numbers.
-const Ev = {
-  Print: 1,
-  FunctionCall: 2,
-  OsCall: 3,
-  NameLookup: 4,
-  ResolveFutures: 5,
-  Complete: 6,
-  Error: 7,
-  TypingError: 8,
-  DumpResult: 9,
-  Ok: 10,
-  FatalError: 11,
-  // 12 (ShutdownDump) is only ever fabricated by a serving relay, never by a
-  // worker, so this transport has no arm for it.
-}
-
+/** A session-shaped adapter over one semantic component dispatcher. */
 export class WorkerTransport {
-  /** The id/name of the suspension awaiting an answer, for the `resume*` family. */
+  /** The id/name of the suspension awaiting an answer. */
   private pendingCallId = 0
   private pendingFunctionName = ''
 
   /** No OS process backs a wasm worker. */
   readonly workerPid: number | null = null
 
-  /**
-   * Set once a turn reveals the worker is dead (crash/channel error): `finish`
-   * then skips `Reset` and the owner reclaims via `onFinish(false)`.
-   */
+  /** Only a remote server that stores sessions names them. */
+  readonly sessionId: Uint8Array | null = null
+
+  /** Whether a crash or channel error made this worker unreusable. */
   private dead = false
+  private finished = false
+  private failure: CrashedTurn | null = null
+  private exitStatus: string | undefined
+  private feedBudgetMs: number | undefined
+  private turnBudgetMs: number | undefined
+  private feedExecutionMs = 0
 
+  private suspensionLimit: bigint | undefined
+  private suspensionsSeen = 0n
+
+  /** The ceiling on one `'system'` sleep; see `systemSleepCapOf`. */
+  private systemSleepMaxSecs = 0
   /**
-   * Invoked when the session ends, telling the owner (a pool) whether the
-   * worker may be reused. `true` after a clean `Reset`; `false` if the worker
-   * died and must be discarded.
+   * Host ceiling in microseconds; component-reported limits may tighten it, never relax it.
    */
-  onFinish?: (reusable: boolean) => void
+  private readonly configuredSleepLimitMicros: bigint | undefined
+  private sleepLimitMicros: bigint | undefined
+  private sleepUsedMicros = 0n
 
-  private constructor(private readonly dispatcher: Dispatcher) {}
+  /** Reports whether the worker can return to its pool when the session ends. */
+  onFinish?: (reusable: boolean) => void | Promise<void>
 
-  /** Creates the REPL session (`Configure`) and returns the ready transport. */
-  static async create(dispatcher: Dispatcher, config: WorkerSessionConfig = {}): Promise<WorkerTransport> {
-    const transport = new WorkerTransport(dispatcher)
-    const create = new Writer()
-    create.string(1, config.scriptName ?? 'main.py') // Configure.script_name
-    if (config.limits) create.lengthDelimited(2, encodeLimits(config.limits)) // Configure.limits
-    if (config.typeCheck) create.bool(3, true) // Configure.type_check
-    if (config.typeCheckStubs !== undefined) create.string(4, config.typeCheckStubs) // Configure.type_check_stubs
-    // Configure.assert_message_annotations (field 6, optional uint32):
-    // absent = child default (on, 120-byte truncation), 0 = off, n = custom.
-    const assertAnnotations = encodeAssertMessageAnnotations(config.assertMessageAnnotations)
-    if (assertAnnotations !== undefined) create.uint(6, assertAnnotations)
-    // Configure.type_check_format (field 7, enum) and .type_check_color (8).
-    if (config.typeCheckFormat !== undefined) create.uint(7, encodeTypeCheckFormat(config.typeCheckFormat))
-    if (config.typeCheckColor) create.bool(8, true)
-    // Configure.protocol_version (field 9): this codec is versioned with the
-    // schema, so the constant is compiled in rather than read from a build.
-    create.uint(9, PROTOCOL_VERSION)
-    await transport.control(Req.ReplCreate, create.finish(), Ev.Ok, 'Configure')
+  private constructor(
+    private readonly dispatcher: Dispatcher,
+    configuredSleepLimitMicros: bigint | undefined,
+    private readonly graces: DurationGraces,
+    readonly workerId: number,
+  ) {
+    this.configuredSleepLimitMicros = configuredSleepLimitMicros
+  }
+
+  /** Creates a configured REPL session over `dispatcher`. */
+  static async create(
+    dispatcher: Dispatcher,
+    config: WorkerSessionConfig = {},
+    graces: DurationGraces = {},
+    workerId = 0,
+  ): Promise<WorkerTransport> {
+    return WorkerTransport.configure(dispatcher, prepareSession(config), graces, workerId)
+  }
+
+  /** Configures a worker with options captured before waiting for pool capacity. */
+  static async configure(
+    dispatcher: Dispatcher,
+    config: ConfigureRequest,
+    graces: DurationGraces,
+    workerId: number,
+  ): Promise<WorkerTransport> {
+    const limits = config.limits ?? {}
+    const transport = new WorkerTransport(dispatcher, limits.maxTotalSleepMicros, graces, workerId)
+    transport.suspensionLimit = limits.maxSuspensions ?? 1000n
+    transport.feedBudgetMs =
+      limits.maxFeedDurationMicros === undefined ? undefined : Number(limits.maxFeedDurationMicros) / 1000
+    transport.turnBudgetMs =
+      limits.maxTurnDurationMicros === undefined ? undefined : Number(limits.maxTurnDurationMicros) / 1000
+    const sleep = config.osPolicy?.sleep
+    transport.systemSleepMaxSecs =
+      sleep?.tag === 'system' && sleep.val !== undefined
+        ? sleep.val === 0xffff_ffff_ffff_ffffn
+          ? Infinity
+          : Number(sleep.val) / 1_000_000
+        : systemSleepCapOf({})
+    await transport.control({ tag: 'configure', val: config }, 'ok', 'Configure')
     return transport
   }
 
+  /** Feeds one snippet and eagerly converts its named inputs. `options.onStreamedCall`
+   *  is never called: wasm workers suspend at every host call. */
   feed(
     code: string,
     inputs: Record<string, unknown> | null,
     mounts: readonly unknown[],
-    skipTypeCheck: boolean,
+    options: {
+      cwd?: string
+      skipTypeCheck: boolean
+      onStreamedCall?: (callId: number, parent?: string | null) => void
+    },
     onPrint: OnPrint,
   ): Promise<NativeTurn> {
     if (mounts.length > 0) {
       throw new Error('the wasm worker does not support filesystem mounts (browser has no host filesystem)')
     }
-    const feed = new Writer()
-    feed.string(1, code) // ReplFeed.code
-    for (const [name, value] of Object.entries(inputs ?? {})) {
-      const named = new Writer()
-      named.string(1, name) // NamedValue.name
-      named.lengthDelimited(2, encodeMontyObject(value)) // NamedValue.value
-      feed.lengthDelimited(2, named.finish()) // ReplFeed.inputs
+    const cwd = feedCwd(options.cwd)
+    if (typeof cwd !== 'string') {
+      return Promise.resolve(cwd)
     }
-    if (skipTypeCheck) feed.bool(3, true) // Feed.skip_type_check
-    return this.turn(Req.ReplFeed, feed.finish(), onPrint)
+    // one arena for every input, so an object passed under two names is one
+    // sandbox object
+    const encoder = new ArenaEncoder()
+    const named = Object.entries(inputs ?? {}).map(([name, value]) => ({ name, value: encoder.push(value) }))
+    return this.turn(
+      {
+        tag: 'feed',
+        val: {
+          code,
+          inputs: named,
+          values: encoder.finish(),
+          skipTypeCheck: options.skipTypeCheck,
+          cwd,
+        },
+      },
+      onPrint,
+    )
   }
 
+  /** Resumes the current call with a host return value. */
   resumeReturn(value: unknown, onPrint: OnPrint): Promise<NativeTurn> {
-    return this.resumeCall(encodeExtReturn(value), onPrint)
+    const [outcome, values] = returnValue(value)
+    return this.resumeCall(outcome, onPrint, values)
   }
 
+  /** Resumes the current call by raising a Python exception. */
   resumeError(excType: string, message: string, onPrint: OnPrint): Promise<NativeTurn> {
-    return this.resumeCall(extResult(2, raisedException(excType, message)), onPrint) // ExtFunctionResult.error
+    return this.resumeCall(errorResult(excType, message), onPrint)
   }
 
+  /** Reports that the current external function name was not provided. */
   resumeNotFound(onPrint: OnPrint): Promise<NativeTurn> {
-    const notFound = new Writer()
-    notFound.string(4, this.pendingFunctionName) // ExtFunctionResult.not_found
-    return this.resumeCall(notFound.finish(), onPrint)
+    return this.resumeCall({ tag: 'not-found', val: this.pendingFunctionName }, onPrint)
   }
 
+  /** Lets the worker apply the pending OS call's no-handler semantics. */
   resumeNotHandled(onPrint: OnPrint): Promise<NativeTurn> {
-    // ExtFunctionResult.not_handled (Unit): the child raises the suspended
-    // call's own no-handler default.
-    return this.resumeCall(extResult(5, new Uint8Array()), onPrint)
+    return this.resumeCall({ tag: 'not-handled' }, onPrint)
   }
 
-  /**
-   * Always reports "not covered": a wasm worker has no host filesystem, so
-   * `feed`/`restore` reject mounts outright and none can service a call.
-   */
+  /** A wasm worker has no host filesystem mounts to consult. */
   resumeFromMounts(_onPrint: OnPrint): Promise<NotMountedTurn> {
     return Promise.resolve({ kind: 'notMounted' })
   }
 
-  resumeFuture(onPrint: OnPrint): Promise<NativeTurn> {
-    const future = new Writer()
-    future.uint(3, this.pendingCallId) // ExtFunctionResult.future = call_id
-    return this.resumeCall(future.finish(), onPrint)
+  /** A wasm worker has no host filesystem mounts to read an import's file from. */
+  readFromMounts(_path: string, _onPrint: OnPrint): Promise<NotMountedTurn> {
+    return Promise.resolve({ kind: 'notMounted' })
   }
 
+  /** Answers an `import` call with the module's file, which the sandbox runs. */
+  resumeModuleFile(path: string, source: string, onPrint: OnPrint): Promise<NativeTurn> {
+    return this.resumeCall({ tag: 'module-file', val: { path, source } }, onPrint)
+  }
+
+  /** Registers the current call as an external future. */
+  resumeFuture(onPrint: OnPrint): Promise<NativeTurn> {
+    return this.resumeCall({ tag: 'pending-future', val: this.pendingCallId }, onPrint)
+  }
+
+  /** Answers an undefined-name suspension with a function, value, or absence. */
   resumeNameLookup(
     functionName: string | null,
     value: { value: unknown } | null,
     onPrint: OnPrint,
   ): Promise<NativeTurn> {
-    const lookup = new Writer()
+    let request: NameLookupRequest
     if (functionName !== null) {
-      lookup.lengthDelimited(1, functionValue(functionName)) // ResumeNameLookup.value
+      request = {
+        outcome: { tag: 'value', val: 0 },
+        values: { nodes: [{ tag: 'function', val: { name: functionName } }] },
+      }
     } else if (value !== null) {
-      lookup.lengthDelimited(1, encodeMontyObject(value.value)) // ResumeNameLookup.value
+      const encoder = new ArenaEncoder()
+      const root = encoder.push(value.value)
+      request = { outcome: { tag: 'value', val: root }, values: encoder.finish() }
     } else {
-      lookup.lengthDelimited(2, EMPTY) // ResumeNameLookup.undefined = Unit
+      request = { outcome: { tag: 'undefined' }, values: EMPTY_ARENA }
     }
-    return this.turn(Req.ResumeNameLookup, lookup.finish(), onPrint)
+    return this.turn({ tag: 'resume-name-lookup', val: request }, onPrint)
   }
 
+  /** Answers a lazy attribute lookup; a value the arena cannot encode raises `TypeError` in the sandbox. */
+  resumeLazyAttr(value: unknown, onPrint: OnPrint): Promise<NativeTurn> {
+    return this.turn({ tag: 'resume-name-lookup', val: lazyAttrValue(value) }, onPrint)
+  }
+
+  /** Answers a name lookup with an exception raised where it suspended. */
+  resumeNameLookupError(excType: string, message: string, onPrint: OnPrint): Promise<NativeTurn> {
+    const request: NameLookupRequest = { outcome: { tag: 'error', val: { excType, message } }, values: EMPTY_ARENA }
+    return this.turn({ tag: 'resume-name-lookup', val: request }, onPrint)
+  }
+
+  /** Opens the session: a no-op, since a WASM checkout already waited for its `Configure` reply. */
+  async open(_onPrint: OnPrint): Promise<{ kind: 'ok' }> {
+    return { kind: 'ok' }
+  }
+
+  /** Reports the sandbox worker's lack of dependency installation. */
   async installDependencies(requirements: string[], _onPrint: OnPrint): Promise<NativeTurn | { kind: 'ok' }> {
-    if (requirements.length === 0) {
-      return { kind: 'ok' }
-    }
-    return {
-      kind: 'error',
-      exception: {
-        excType: 'RuntimeError',
-        message: 'dependency installation is only supported by the CPython worker',
-        traceback: '',
-        frames: [],
-      },
-    }
+    return requirements.length === 0
+      ? { kind: 'ok' }
+      : {
+          kind: 'error',
+          exception: {
+            excType: 'RuntimeError',
+            message: 'dependency installation is only supported by the CPython worker',
+            traceback: '',
+            frames: [],
+          },
+        }
   }
 
+  /** Delivers settled external futures to the suspended worker, their
+   *  values sharing one arena. */
   resolveFutures(results: NativeFutureResult[], onPrint: OnPrint): Promise<NativeTurn> {
-    const futures = new Writer()
-    for (const r of results) {
-      const result = new Writer()
-      result.uint(1, r.callId) // FutureResult.call_id
-      const kind = r.ok
-        ? extResult(1, encodeMontyObject(r.value))
-        : extResult(2, raisedException(r.excType ?? 'RuntimeError', r.message ?? ''))
-      result.lengthDelimited(2, kind) // FutureResult.result
-      futures.lengthDelimited(1, result.finish()) // ResumeFutures.results
-    }
-    return this.turn(Req.ResumeFutures, futures.finish(), onPrint)
+    const encoder = new ArenaEncoder()
+    const settled = results.map((result) => ({
+      callId: result.callId,
+      outcome: result.ok
+        ? ({ tag: 'return-value', val: encoder.push(result.value) } as CallResult)
+        : errorResult(result.excType ?? 'RuntimeError', result.message ?? ''),
+    }))
+    return this.turn({ tag: 'resume-futures', val: { results: settled, values: encoder.finish() } }, onPrint)
   }
 
-  async dump(): Promise<Uint8Array> {
-    const event = await this.control(Req.Dump, EMPTY, Ev.DumpResult, 'Dump')
-    const reader = new Reader(event.bytes)
-    while (!reader.done) {
-      const f = reader.next()
-      if (f.field === 1) return f.bytes // DumpResult.state
+  /** Dumps the current session into opaque bytes, or resolves to the failure
+   *  turn; takes `onPrint` to match `NativeSession.dump`, never invoking it. */
+  async dump(_onPrint?: OnPrint): Promise<DumpedTurn | NativeTurn> {
+    const event = await this.run({ tag: 'dump' }, undefined)
+    if (!event) return this.crash()
+    switch (event.tag) {
+      case 'dump-result':
+        return { kind: 'dumped', state: event.val }
+      case 'error':
+      case 'fatal-error':
+        return this.toTurn(event)
+      default:
+        return { kind: 'protocol', message: `Dump expected event dump-result, got ${event.tag}` }
     }
-    throw new Error('DumpResult carried no state')
   }
 
+  /** Restores a previously dumped session into this fresh worker. */
   async restore(
     state: Uint8Array,
     mounts: readonly unknown[],
@@ -246,579 +316,465 @@ export class WorkerTransport {
     if (mounts.length > 0) {
       throw new Error('the wasm worker does not support filesystem mounts (browser has no host filesystem)')
     }
-    const load = new Writer()
-    load.bytes(1, state) // Load.state
-    const event = await this.run(Req.Load, load.finish(), onPrint)
-    if (!event) return crashed('worker exited without a turn-ending event')
-    if (event.kind === Ev.Ok) return { kind: 'loaded' }
-    return this.toTurn(event)
+    const event = await this.run({ tag: 'load', val: state }, onPrint)
+    if (!event) return this.crash()
+    return event.tag === 'ok' ? { kind: 'loaded' } : this.enforceLimits(this.toTurn(event), onPrint)
+  }
+
+  /** Resets a live worker for reuse and disposes a dead worker. */
+  async finish(): Promise<void> {
+    if (this.finished) return
+    this.finished = true
+    if (!this.dead) {
+      try {
+        await this.control({ tag: 'reset' }, 'ok', 'Reset')
+      } catch {
+        this.dead = true
+      }
+    }
+    await this.onFinish?.(!this.dead)
+  }
+
+  /** Answers the current function or OS suspension. */
+  private resumeCall(outcome: CallResult, onPrint: OnPrint, values: Arena = EMPTY_ARENA): Promise<NativeTurn> {
+    return this.turn({ tag: 'resume-call', val: { callId: this.pendingCallId, outcome, values } }, onPrint)
+  }
+
+  /** Sends one request and converts its terminating event into a native turn. */
+  private async turn(request: ComponentRequest, onPrint: OnPrint): Promise<NativeTurn> {
+    const event = await this.run(request, onPrint)
+    const turn = event ? this.toTurn(event) : this.crash()
+    return this.enforceLimits(turn, onPrint)
   }
 
   /**
-   * Ends the session. A live worker is `Reset` and reported reusable; a dead
-   * one is reported for disposal. Never throws — `MontySession.close` relies on
-   * that even after a crash.
+   * Counts a suspension and charges a `'system'` sleep, aborting the feed when
+   * either the suspension limit or the sleep budget is exceeded.
    */
-  async finish(): Promise<void> {
-    if (this.dead) {
-      this.onFinish?.(false)
-      return
+  private async enforceLimits(turn: NativeTurn, onPrint: OnPrint): Promise<NativeTurn> {
+    if (isSuspension(turn)) {
+      this.suspensionsSeen += 1n
+      if (this.suspensionLimit !== undefined && this.suspensionsSeen > this.suspensionLimit) {
+        turn = await this.abortFeed('RuntimeError', `suspension limit ${this.suspensionLimit} exceeded`, onPrint)
+      } else {
+        const refused = this.chargeSleep(turn)
+        if (refused !== null) turn = await this.abortFeed('TimeoutError', refused, onPrint)
+      }
     }
-    try {
-      await this.control(Req.Reset, EMPTY, Ev.Ok, 'Reset')
-      this.onFinish?.(true)
-    } catch {
+    if (turn.kind === 'crashed' || turn.kind === 'protocol') {
       this.dead = true
-      this.onFinish?.(false)
+      await this.finish()
     }
-  }
-
-  // === turn plumbing ===
-
-  private resumeCall(extFunctionResult: Uint8Array, onPrint: OnPrint): Promise<NativeTurn> {
-    const call = new Writer()
-    call.uint(1, this.pendingCallId) // ResumeCall.call_id
-    call.lengthDelimited(2, extFunctionResult) // ResumeCall.result
-    return this.turn(Req.ResumeCall, call.finish(), onPrint)
-  }
-
-  /** Sends a request and decodes the terminating event into a `NativeTurn`. */
-  private async turn(field: number, payload: Uint8Array, onPrint: OnPrint): Promise<NativeTurn> {
-    const event = await this.run(field, payload, onPrint)
-    const turn = event ? this.toTurn(event) : crashed('worker exited without a turn-ending event')
-    if (turn.kind === 'crashed') this.dead = true
     return turn
   }
 
-  /** Sends a control request (ReplCreate/Reset/Dump) and asserts its event kind. */
-  private async control(field: number, payload: Uint8Array, kind: number, what: string): Promise<ChildEventFrame> {
-    const event = await this.run(field, payload, undefined)
-    if (!event) throw new Error(`${what} produced no turn-ending event (worker crashed)`)
-    if (event.kind !== kind) throw new Error(`${what} expected event ${kind}, got ${event.kind}`)
+  /** Aborts the feed with an uncatchable exception instead of exposing an over-budget suspension to the host. */
+  private async abortFeed(excType: string, message: string, onPrint: OnPrint): Promise<NativeTurn> {
+    const aborted = await this.run({ tag: 'abort-feed', val: { excType, message } }, onPrint)
+    const turn = aborted ? this.toTurn(aborted) : this.crash()
+    // Reject suspensions after abort: servicing them would bypass the host's budget.
+    if (turn.kind !== 'error' && turn.kind !== 'crashed') {
+      this.dead = true
+      return { kind: 'protocol', message: `worker answered abort-feed with ${turn.kind}` }
+    }
+    return turn
+  }
+
+  /**
+   * Charges the capped sleep duration, returning a refusal message if over budget, else `null`.
+   * Matches monty-pool's `SessionBudget` errors.
+   */
+  private chargeSleep(turn: NativeTurn): string | null {
+    if (turn.kind !== 'osCall' || turn.systemSleepSecs === undefined) return null
+    const micros = BigInt(Math.round(turn.systemSleepSecs * 1_000_000))
+    const total = this.sleepUsedMicros + micros
+    if (this.sleepLimitMicros !== undefined && total > this.sleepLimitMicros) {
+      return `sleep limit exceeded: ${durationDebug(total)} > ${durationDebug(this.sleepLimitMicros)}`
+    }
+    this.sleepUsedMicros = total
+    return null
+  }
+
+  /** Sends a control request and verifies its expected event kind. */
+  private async control(request: ComponentRequest, kind: ComponentEvent['tag'], what: string): Promise<ComponentEvent> {
+    const event = await this.run(request, undefined)
+    if (!event) {
+      const failure = this.crash()
+      throw new MontyCrashedError(failure.message, failure)
+    }
+    if (event.tag === 'fatal-error') throw new MontyCrashedError(event.val, { exitStatus: this.exitStatus })
+    // invalid settings, e.g. a zone name the worker's tz database lacks
+    if (event.tag === 'session-refused') throw new MontyConfigurationError(`session refused: ${event.val}`)
+    // the worker's own reason for refusing the request
+    if (event.tag === 'error' && kind !== 'error') throw new Error(`${what} failed: ${event.val.message}`)
+    if (event.tag !== kind) throw new Error(`${what} expected event ${kind}, got ${event.tag}`)
     return event
   }
 
-  /** Runs one turn, streaming `Print`s, and returns the single terminating event. */
-  private async run(field: number, payload: Uint8Array, onPrint: OnPrint | undefined): Promise<ChildEventFrame | null> {
-    const request = new Writer()
-    request.lengthDelimited(field, payload) // ParentRequest oneof
-    let reply: Uint8Array
-    let decodedEvents: ChildEventFrame[] | undefined
+  /** Runs one turn, forwarding buffered prints and retaining its terminator. */
+  private async run(request: ComponentRequest, onPrint: OnPrint | undefined): Promise<ComponentEvent | null> {
+    if (this.dead) return null
+    if (request.tag === 'feed') this.feedExecutionMs = 0
+    if (request.tag === 'load') {
+      this.feedBudgetMs = undefined
+      this.turnBudgetMs = undefined
+      this.feedExecutionMs = 0
+    }
+    let events: ComponentEvent[]
     try {
-      const dispatched = await this.dispatcher(frame(request.finish()))
-      reply = dispatched.reply
-      decodedEvents = dispatched.events?.map((event) => ({ kind: event.kind, bytes: Uint8Array.from(event.bytes) }))
-    } catch {
-      // the dispatcher rejects when the worker died or the channel broke; the
-      // caller treats a missing terminating event as a crash
+      const result = await this.dispatcher(request, this.backstopMs())
+      this.feedExecutionMs = Math.max(this.feedExecutionMs, Number(result.feedExecutionMicros) / 1000)
+      this.feedBudgetMs ??=
+        result.maxFeedDurationMicros === undefined ? undefined : Number(result.maxFeedDurationMicros) / 1000
+      this.turnBudgetMs ??=
+        result.maxTurnDurationMicros === undefined ? undefined : Number(result.maxTurnDurationMicros) / 1000
+      if (result.status === 'shutdown') {
+        this.dead = true
+        this.exitStatus = result.exitStatus ?? undefined
+      }
+      // the component reports the limit in force (the configured one, else
+      // the 1000 default; a dump's on load), so it is adopted from the reply
+      if (request.tag === 'configure' || request.tag === 'load') {
+        this.suspensionLimit = tighter(this.suspensionLimit, result.maxSuspensions)
+        this.suspensionsSeen = 0n
+        this.sleepLimitMicros = tighter(this.configuredSleepLimitMicros, result.maxTotalSleepMicros)
+        this.sleepUsedMicros = 0n
+      }
+      events = result.events
+    } catch (error) {
+      this.dead = true
+      this.failure =
+        error instanceof MontyCrashedError
+          ? {
+              kind: 'crashed',
+              message: error.exception.message,
+              timedOut: error.timedOut,
+              exitStatus: error.exitStatus ?? undefined,
+            }
+          : { kind: 'crashed', message: 'worker exited without a turn-ending event', timedOut: false }
       return null
     }
-    let terminating: ChildEventFrame | null = null
-    for (const event of decodedEvents ?? decodeChildEvents(reply)) {
-      if (event.kind === Ev.Print) {
-        if (onPrint) {
-          const [stream, text] = decodePrint(event.bytes)
-          onPrint(stream, text)
-        }
+    let terminating: ComponentEvent | null = null
+    for (const event of events) {
+      if (event.tag === 'print') {
+        onPrint?.(event.val.stderr ? 'stderr' : 'stdout', event.val.text)
       } else {
         terminating = event
       }
     }
-    return terminating
+    if (this.dead && this.onFinish) await this.finish()
+    // Shutdown may carry a fatal diagnostic, but must never deliver a successful turn or another suspension.
+    return this.dead && terminating?.tag !== 'fatal-error' ? null : terminating
   }
 
-  private toTurn(event: ChildEventFrame): NativeTurn {
-    switch (event.kind) {
-      case Ev.Complete:
-        return { kind: 'complete', value: decodeComplete(event.bytes) }
-      case Ev.Error:
-        return { kind: 'error', exception: decodeError(event.bytes) }
-      case Ev.TypingError:
-        return { kind: 'typingError', diagnostics: decodeSingleString(event.bytes) }
-      case Ev.FunctionCall: {
-        const call = decodeCall(event.bytes)
-        this.pendingCallId = call.callId
-        this.pendingFunctionName = call.functionName
+  /** Retains crash metadata so subsequent requests cannot revive a dead component. */
+  private crash(): CrashedTurn {
+    this.dead = true
+    return (this.failure ??= {
+      kind: 'crashed',
+      message: 'worker exited without a turn-ending event',
+      timedOut: false,
+      exitStatus: this.exitStatus,
+    })
+  }
+
+  /** Bounds each turn by the remaining feed budget and the full turn budget, plus grace. */
+  private backstopMs(): number | undefined {
+    const feed = remainingDeadline(this.feedBudgetMs, this.feedExecutionMs, this.graces.feedDurationLimitGraceMs)
+    const turn = remainingDeadline(this.turnBudgetMs, 0, this.graces.turnDurationLimitGraceMs)
+    const deadline = Math.min(feed, turn)
+    return Number.isFinite(deadline) ? deadline : undefined
+  }
+
+  /** Projects one semantic component event into `MontySession`'s turn shape. */
+  private toTurn(event: ComponentEvent): NativeTurn {
+    switch (event.tag) {
+      case 'complete':
+        return { kind: 'complete', value: decodeArena(event.val.values)(event.val.value) }
+      case 'error':
+        return { kind: 'error', exception: event.val }
+      case 'typing-error':
+        return { kind: 'typingError', diagnostics: event.val }
+      case 'function-call': {
+        this.pendingCallId = event.val.callId
+        this.pendingFunctionName = event.val.functionName
+        // one decode per call, so an object passed twice is one host object
+        const get = decodeArena(event.val.values)
         return {
           kind: 'functionCall',
-          functionName: call.functionName,
-          args: call.args,
-          kwargs: call.kwargs,
-          callId: call.callId,
-          methodCall: call.methodCall,
+          functionName: event.val.functionName,
+          args: Array.from(event.val.args, get),
+          kwargs: event.val.kwargs.map(({ key, value }) => [get(key), get(value)]),
+          callId: event.val.callId,
+          // null (not undefined) for plain calls, matching the napi turn shape
+          objectId: event.val.objectId ?? null,
+          allowEagerAwait: event.val.allowEagerAwait,
+          position: event.val.position,
         }
       }
-      case Ev.OsCall: {
-        const call = decodeOsCall(event.bytes)
-        this.pendingCallId = call.callId
-        this.pendingFunctionName = call.functionName
+      case 'os-call': {
+        this.pendingCallId = event.val.callId
+        this.pendingFunctionName = event.val.functionName
+        const get = decodeArena(event.val.values)
+        // the component's number is cut to this host's ceiling, never trusted
+        const asked = event.val.systemSleepSecs
+        const systemSleepSecs =
+          asked === undefined
+            ? undefined
+            : Math.min(Number.isFinite(asked) && asked > 0 ? asked : 0, this.systemSleepMaxSecs)
         return {
           kind: 'osCall',
-          functionName: call.functionName,
-          args: call.args,
-          kwargs: call.kwargs,
-          callId: call.callId,
+          functionName: event.val.functionName,
+          args: Array.from(event.val.args, get),
+          kwargs: event.val.kwargs.map(({ key, value }) => [get(key), get(value)]),
+          callId: event.val.callId,
+          allowEagerAwait: event.val.allowEagerAwait,
+          position: event.val.position,
+          ...(systemSleepSecs === undefined ? {} : { systemSleepSecs }),
         }
       }
-      case Ev.NameLookup:
-        return { kind: 'nameLookup', name: decodeSingleString(event.bytes) }
-      case Ev.ResolveFutures:
-        return { kind: 'resolveFutures', pendingCallIds: decodeResolveFutures(event.bytes) }
-      case Ev.FatalError:
-        return crashed(decodeSingleString(event.bytes))
+      case 'name-lookup':
+        return {
+          kind: 'nameLookup',
+          name: event.val.name,
+          objectId: event.val.objectId ?? null,
+          position: event.val.position,
+        }
+      case 'resolve-futures':
+        return {
+          kind: 'resolveFutures',
+          pendingCallIds: [...event.val.pendingCallIds],
+          position: event.val.position,
+        }
+      case 'fatal-error':
+        return { kind: 'crashed', message: event.val, timedOut: false, exitStatus: this.exitStatus }
       default:
-        return { kind: 'protocol', message: `unexpected event kind ${event.kind}` }
+        return { kind: 'protocol', message: `unexpected event kind ${event.tag}` }
     }
   }
 }
 
-// === ChildEvent / value decoding ===
-
-interface ChildEventFrame {
-  readonly kind: number
-  readonly bytes: Uint8Array
+/** Validates and snapshots checkout options before any asynchronous pool acquisition. */
+export function prepareSession(config: WorkerSessionConfig): ConfigureRequest {
+  const osPolicy = componentOsPolicy(encodeOsPolicy(config.osPolicy ?? {}))
+  return {
+    scriptName: config.scriptName ?? 'main.py',
+    ...(config.limits === undefined ? {} : { limits: encodeLimits(config.limits) }),
+    typeCheck: config.typeCheck ?? false,
+    typeCheckStubs: config.typeCheckStubs,
+    assertMessageAnnotations: encodeAssertMessageAnnotations(config.assertMessageAnnotations),
+    typeCheckFormat: componentTypeCheckFormat(config.typeCheckFormat ?? 'full'),
+    typeCheckColor: config.typeCheckColor ?? false,
+    printFlushIntervalMs:
+      config.printFlushInterval === undefined ? undefined : flushIntervalMs(config.printFlushInterval),
+    osPolicy,
+  }
 }
 
-function decodeChildEvents(reply: Uint8Array): ChildEventFrame[] {
-  return [...deframe(reply)].map(readChildEvent)
+/** An absent budget or explicitly disabled grace leaves this backstop unbounded. */
+function remainingDeadline(budget: number | undefined, elapsed: number, grace: number | null | undefined): number {
+  return budget === undefined || grace === null ? Infinity : Math.max(0, budget - elapsed) + (grace ?? 1000)
+}
+
+/** Maps the public diagnostic name to the component's WIT enum. */
+function componentTypeCheckFormat(format: TypeCheckFormat): ComponentTypeCheckFormat {
+  const formats = ['full', 'concise', 'azure', 'json', 'json-lines', 'rdjson', 'pylint', 'gitlab', 'github'] as const
+  return formats[encodeTypeCheckFormat(format) - 1]
 }
 
 /**
- * Extracts the oneof kind from a `ChildEvent`, ignoring the message-level
- * timing/name fields. Tags 1-19 are reserved for oneof arms and the message's
- * own fields start at 20 (see `monty.proto`), so this range needs no change
- * when an arm is added. Mirrors prost's decode: the last arm wins, and an arm
- * that is not a length-delimited message is rejected rather than surfaced
- * with an empty payload.
+ * Maps the normalized options onto the WIT `os-policy` record, or
+ * `undefined` when every field is the worker's default.
  */
-function readChildEvent(frameBytes: Uint8Array): ChildEventFrame {
-  const reader = new Reader(frameBytes)
-  let event: ChildEventFrame | null = null
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field >= 1 && f.field <= 19) {
-      if (f.wire !== Wire.LengthDelimited) throw new Error(`ChildEvent kind ${f.field} is not a message`)
-      event = { kind: f.field, bytes: f.bytes }
-    }
+function componentOsPolicy(calls: EncodedOsPolicy): ComponentOsPolicy | undefined {
+  const record: ComponentOsPolicy = {}
+  if (calls.datetime === 'system') record.datetime = { tag: 'system' }
+  else if (calls.datetime === 'call_host') record.datetime = { tag: 'call-host' }
+  else if (calls.datetime !== undefined) record.datetime = { tag: 'fixed', val: calls.datetime }
+  if (calls.timezone !== undefined) record.timezone = componentTimeZone(calls.timezone)
+  if (calls.sleep === 'system' || (calls.sleep === undefined && calls.sleepSystemMaxSecs !== undefined)) {
+    // u64::MAX disables the cap, matching the native binding's `Duration::MAX`.
+    const max = calls.sleepSystemMaxSecs
+    const val =
+      max === undefined ? undefined : max === Infinity ? 0xffff_ffff_ffff_ffffn : BigInt(Math.round(max * 1_000_000))
+    record.sleep = { tag: 'system', val }
+  } else if (calls.sleep === 'call_host') record.sleep = { tag: 'call-host' }
+  else if (calls.sleep === 'zero') record.sleep = { tag: 'zero' }
+  if (calls.randomStart === 'call_host') record.randomStart = { tag: 'call-host' }
+  else if (calls.randomStart !== undefined) {
+    record.randomStart = { tag: 'seed', val: componentRandomSeed(calls.randomStart.seed) }
   }
-  if (!event) throw new Error('ChildEvent carried no kind')
-  return event
+  if (calls.processTime !== undefined) record.processTime = { tag: calls.processTime }
+  return Object.keys(record).length === 0 ? undefined : record
 }
 
-function decodeComplete(bytes: Uint8Array): unknown {
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) return decodeMontyObject(f.bytes) // Complete.value
+function componentTimeZone(timezone: NonNullable<EncodedOsPolicy['timezone']>): ComponentTimeZone {
+  if (timezone === 'utc') return { tag: 'utc' }
+  if (typeof timezone === 'string') return { tag: 'named', val: timezone }
+  return { tag: 'fixed', val: { offsetSeconds: timezone.offsetSeconds, name: timezone.name } }
+}
+
+function componentRandomSeed(seed: EncodedRandomSeed): ComponentRandomSeed {
+  if ('int' in seed) return { tag: 'int', val: seed.int }
+  if ('float' in seed) return { tag: 'float', val: seed.float }
+  if ('str' in seed) return { tag: 'str', val: seed.str }
+  return { tag: 'bytes', val: seed.bytes }
+}
+
+/** Converts JavaScript-facing limits to canonical WIT integer fields. */
+function encodeLimits(limits: ResourceLimits): ComponentResourceLimits {
+  return {
+    ...micros('maxFeedDurationMicros', 'maxFeedDurationSecs', limits.maxFeedDurationSecs),
+    ...micros('maxTurnDurationMicros', 'maxTurnDurationSecs', limits.maxTurnDurationSecs),
+    ...(limits.maxMemory === undefined ? {} : { maxMemoryBytes: BigInt(limits.maxMemory) }),
+    ...(limits.gcInterval === undefined ? {} : { gcInterval: BigInt(limits.gcInterval) }),
+    ...(limits.maxRecursionDepth === undefined ? {} : { maxRecursionDepth: BigInt(limits.maxRecursionDepth) }),
+    ...(limits.maxSuspensions === undefined ? {} : { maxSuspensions: BigInt(limits.maxSuspensions) }),
+    ...micros('maxTotalSleepMicros', 'maxTotalSleepSecs', limits.maxTotalSleepSecs),
   }
-  return null
-}
-
-function decodeError(bytes: Uint8Array): NativeException {
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) return decodeRaisedException(f.bytes) // Error.exception
-  }
-  throw new Error('Error event carried no exception')
-}
-
-interface DecodedCall {
-  functionName: string
-  args: unknown[]
-  kwargs: [unknown, unknown][]
-  callId: number
-  methodCall: boolean
-}
-
-/** Decodes a `FunctionCall`. */
-function decodeCall(bytes: Uint8Array): DecodedCall {
-  const reader = new Reader(bytes)
-  const call: DecodedCall = { functionName: '', args: [], kwargs: [], callId: 0, methodCall: false }
-  while (!reader.done) {
-    const f = reader.next()
-    switch (f.field) {
-      case 1:
-        call.functionName = decodeString(f.bytes)
-        break
-      case 2:
-        call.args.push(decodeMontyObject(f.bytes))
-        break
-      case 3:
-        call.kwargs.push(decodePair(f.bytes))
-        break
-      case 4:
-        call.callId = Number(f.value)
-        break
-      case 5:
-        call.methodCall = f.value !== 0n
-        break
-    }
-  }
-  return call
-}
-
-// `OsCall.call` oneof field numbers (see monty.proto).
-const Os = {
-  Exists: 2,
-  IsFile: 3,
-  IsDir: 4,
-  IsSymlink: 5,
-  ReadText: 6,
-  ReadBytes: 7,
-  Stat: 8,
-  Iterdir: 9,
-  Resolve: 10,
-  Absolute: 11,
-  Unlink: 12,
-  Rmdir: 13,
-  WriteText: 14,
-  AppendText: 15,
-  WriteBytes: 16,
-  AppendBytes: 17,
-  Open: 18,
-  Mkdir: 19,
-  Rename: 20,
-  Getenv: 21,
-  GetEnviron: 22,
-  DateToday: 23,
-  DateTimeNow: 24,
-}
-
-/** Stable call name for each path-only arm (the string payload is the path). */
-const OS_PATH_ARMS: Record<number, string> = {
-  [Os.Exists]: 'Path.exists',
-  [Os.IsFile]: 'Path.is_file',
-  [Os.IsDir]: 'Path.is_dir',
-  [Os.IsSymlink]: 'Path.is_symlink',
-  [Os.ReadText]: 'Path.read_text',
-  [Os.ReadBytes]: 'Path.read_bytes',
-  [Os.Stat]: 'Path.stat',
-  [Os.Iterdir]: 'Path.iterdir',
-  [Os.Resolve]: 'Path.resolve',
-  [Os.Absolute]: 'Path.absolute',
-  [Os.Unlink]: 'Path.unlink',
-  [Os.Rmdir]: 'Path.rmdir',
-}
-
-interface DecodedOsCall {
-  functionName: string
-  args: unknown[]
-  kwargs: [unknown, unknown][]
-  callId: number
 }
 
 /**
- * Decodes the typed `OsCall` oneof back into the `(name, args, kwargs)`
- * host-callback shape the native path surfaces. Declining the call is
- * answered child-side (see `resumeNotHandled`), so no error is built here.
+ * Renders one optional duration limit as its canonical WIT microsecond field.
+ *
+ * The WIT field is a `u64`, so a negative or non-finite value would either
+ * throw an opaque `RangeError` out of `BigInt` or encode as a nonsense budget.
+ * Reject it here instead, as the napi pool's `js_number_to_duration` does.
+ *
+ * `key` is the field union rather than `string`: every WIT limit is optional,
+ * so a misspelled key would be dropped silently instead of failing to compile.
  */
-function decodeOsCall(bytes: Uint8Array): DecodedOsCall {
-  const reader = new Reader(bytes)
-  let callId = 0
-  let arm: { field: number; bytes: Uint8Array } | null = null
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) callId = Number(f.value)
-    else if (f.field >= 2 && f.field <= 24) arm = { field: f.field, bytes: f.bytes }
+function micros(
+  key: 'maxFeedDurationMicros' | 'maxTurnDurationMicros' | 'maxTotalSleepMicros',
+  option: string,
+  seconds: number | undefined,
+): Partial<ComponentResourceLimits> {
+  if (seconds === undefined) {
+    return {}
   }
-  if (!arm) throw new Error('OsCall carried no call')
-  return { callId, ...decodeOsArm(arm.field, arm.bytes) }
-}
-
-function decodeOsArm(field: number, bytes: Uint8Array): Omit<DecodedOsCall, 'callId'> {
-  const pathArm = OS_PATH_ARMS[field]
-  if (pathArm !== undefined) {
-    const path = decodeString(bytes)
-    return osCall(pathArm, [path])
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    throw new TypeError(`invalid ${option}: expected a non-negative number of seconds, got ${seconds}`)
   }
-  switch (field) {
-    case Os.WriteText:
-    case Os.AppendText: {
-      const [path, data] = decodePathAndString(bytes)
-      return osCall(field === Os.WriteText ? 'Path.write_text' : 'Path.append_text', [path, data])
-    }
-    case Os.WriteBytes:
-    case Os.AppendBytes: {
-      const [path, data] = decodeBytesWrite(bytes)
-      return osCall(field === Os.WriteBytes ? 'Path.write_bytes' : 'Path.append_bytes', [path, data])
-    }
-    case Os.Open: {
-      const [path, mode] = decodePathAndString(bytes)
-      return osCall('open', [path, mode])
-    }
-    case Os.Mkdir: {
-      const { path, parents, existOk } = decodeMkdir(bytes)
-      return osCall(
-        'Path.mkdir',
-        [path],
-        [
-          ['parents', parents],
-          ['exist_ok', existOk],
-        ],
-      )
-    }
-    case Os.Rename: {
-      const [src, dst] = decodePathAndString(bytes)
-      return osCall('Path.rename', [src, dst])
-    }
-    case Os.Getenv: {
-      const [key, dflt] = decodeGetenv(bytes)
-      return osCall('os.getenv', [key, dflt])
-    }
-    case Os.GetEnviron:
-      return osCall('os.environ', [])
-    case Os.DateToday:
-      return osCall('date.today', [])
-    case Os.DateTimeNow:
-      // typed arm: `DateTimeNow.tz` (field 1) is an optional TimeZone
-      // message; absent means a naive result (tz=None)
-      return osCall('datetime.now', [decodeDateTimeNowTz(bytes)])
-    default:
-      throw new Error(`unknown OsCall arm ${field}`)
-  }
+  return { [key]: BigInt(Math.round(seconds * 1_000_000)) }
 }
 
-/** The `(name, args, kwargs)` host-callback shape for one decoded arm. */
-function osCall(
-  functionName: string,
-  args: unknown[],
-  kwargs: [unknown, unknown][] = [],
-): Omit<DecodedOsCall, 'callId'> {
-  return { functionName, args, kwargs }
+/** Identifies turns that consume the host-side suspension budget. */
+function isSuspension(turn: NativeTurn): boolean {
+  return (
+    turn.kind === 'functionCall' ||
+    turn.kind === 'osCall' ||
+    turn.kind === 'nameLookup' ||
+    turn.kind === 'resolveFutures'
+  )
 }
 
-/** `TextWrite`/`Open`/`Rename` bodies: two string fields. */
-function decodePathAndString(bytes: Uint8Array): [string, string] {
-  const reader = new Reader(bytes)
-  let first = ''
-  let second = ''
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) first = decodeString(f.bytes)
-    else if (f.field === 2) second = decodeString(f.bytes)
-  }
-  return [first, second]
-}
-
-/** `BytesWrite` body: `string path = 1; bytes data = 2`. */
-function decodeBytesWrite(bytes: Uint8Array): [string, unknown] {
-  const reader = new Reader(bytes)
-  let path = ''
-  let data: unknown = new Uint8Array(0)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) path = decodeString(f.bytes)
-    else if (f.field === 2) data = typeof Buffer === 'undefined' ? f.bytes : Buffer.from(f.bytes)
-  }
-  return [path, data]
-}
-
-/** `Mkdir` body: `string path = 1; bool parents = 2; bool exist_ok = 3`. */
-function decodeMkdir(bytes: Uint8Array): { path: string; parents: boolean; existOk: boolean } {
-  const reader = new Reader(bytes)
-  let path = ''
-  let parents = false
-  let existOk = false
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) path = decodeString(f.bytes)
-    else if (f.field === 2) parents = f.value !== 0n
-    else if (f.field === 3) existOk = f.value !== 0n
-  }
-  return { path, parents, existOk }
-}
-
-/** `Getenv` body: `string key = 1; MontyObject default = 2`. */
-function decodeGetenv(bytes: Uint8Array): [string, unknown] {
-  const reader = new Reader(bytes)
-  let key = ''
-  let dflt: unknown = null
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) key = decodeString(f.bytes)
-    else if (f.field === 2) dflt = decodeMontyObject(f.bytes)
-  }
-  return [key, dflt]
-}
-
-/** Decodes `OsCall.DateTimeNow`: an optional `TimeZone` at field 1, `null` (naive) when absent. */
-function decodeDateTimeNowTz(bytes: Uint8Array): unknown {
-  const reader = new Reader(bytes)
-  let tz: unknown = null
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) tz = decodeTimeZone(f.bytes)
-  }
-  return tz
-}
-
-function decodePair(bytes: Uint8Array): [unknown, unknown] {
-  const reader = new Reader(bytes)
-  let key: unknown = null
-  let value: unknown = null
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) key = decodeMontyObject(f.bytes)
-    else if (f.field === 2) value = decodeMontyObject(f.bytes)
-  }
-  return [key, value]
-}
-
-function decodeResolveFutures(bytes: Uint8Array): number[] {
-  const reader = new Reader(bytes)
-  const ids: number[] = []
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1 && f.wire === Wire.Varint) {
-      ids.push(Number(f.value)) // ResolveFutures.pending_call_ids
-    } else if (f.field === 1 && f.wire === Wire.LengthDelimited) {
-      const packed = new Reader(f.bytes)
-      while (!packed.done) ids.push(Number(packed.nextVarint()))
-    }
-  }
-  return ids
-}
-
-function decodePrint(bytes: Uint8Array): ['stdout' | 'stderr', string] {
-  const reader = new Reader(bytes)
-  let stream = 1
-  let text = ''
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1)
-      stream = Number(f.value) // Print.stream
-    else if (f.field === 2) text = decodeString(f.bytes) // Print.text
-  }
-  return [stream === 2 ? 'stderr' : 'stdout', text]
-}
-
-function decodeRaisedException(bytes: Uint8Array): NativeException {
-  const reader = new Reader(bytes)
-  let excType = ''
-  let message = ''
-  const frames: NativeFrame[] = []
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) excType = decodeString(f.bytes)
-    else if (f.field === 2) message = decodeString(f.bytes)
-    else if (f.field === 3) frames.push(decodeStackFrame(f.bytes)) // repeated StackFrame
-  }
-  // The worker-rendered traceback string is a follow-up; frames are exact.
-  return { excType, message, traceback: '', frames }
-}
-
-function decodeStackFrame(bytes: Uint8Array): NativeFrame {
-  const reader = new Reader(bytes)
-  const frame: NativeFrame = {
-    filename: '',
-    line: 0,
-    column: 0,
-    endLine: 0,
-    endColumn: 0,
-    hideCaret: false,
-    hideFrameName: false,
-  }
-  while (!reader.done) {
-    const f = reader.next()
-    switch (f.field) {
-      case 1:
-        frame.filename = decodeString(f.bytes)
-        break
-      case 2:
-        ;[frame.line, frame.column] = decodeCodeLoc(f.bytes)
-        break
-      case 3:
-        ;[frame.endLine, frame.endColumn] = decodeCodeLoc(f.bytes)
-        break
-      case 4:
-        frame.frameName = decodeString(f.bytes)
-        break
-      case 5:
-        frame.previewLine = decodeString(f.bytes)
-        break
-      case 6:
-        frame.hideCaret = f.value !== 0n
-        break
-      case 7:
-        frame.hideFrameName = f.value !== 0n
-        break
-    }
-  }
-  return frame
-}
-
-function decodeCodeLoc(bytes: Uint8Array): [number, number] {
-  const reader = new Reader(bytes)
-  let line = 0
-  let column = 0
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) line = Number(f.value)
-    else if (f.field === 2) column = Number(f.value)
-  }
-  return [line, column]
-}
-
-function decodeSingleString(bytes: Uint8Array): string {
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) return decodeString(f.bytes)
-  }
-  return ''
-}
-
-// === request value helpers ===
-
-/** Encodes a `ResourceLimits` message (durations are seconds -> microseconds). */
-function encodeLimits(limits: ResourceLimits): Uint8Array {
-  const w = new Writer()
-  if (limits.maxDurationSecs !== undefined) w.uint(1, Math.round(limits.maxDurationSecs * 1_000_000)) // max_duration_micros
-  if (limits.maxMemory !== undefined) w.uint(2, limits.maxMemory) // max_memory_bytes
-  if (limits.gcInterval !== undefined) w.uint(3, limits.gcInterval) // gc_interval
-  if (limits.maxRecursionDepth !== undefined) w.uint(4, limits.maxRecursionDepth) // max_recursion_depth
-  return w.finish()
-}
-
-/** Wraps a payload as one `ExtFunctionResult` oneof field. */
-function extResult(field: number, payload: Uint8Array): Uint8Array {
-  const w = new Writer()
-  w.lengthDelimited(field, payload)
-  return w.finish()
-}
-
-function raisedException(excType: string, message: string): Uint8Array {
-  const w = new Writer()
-  w.string(1, excType) // RaisedException.exc_type
-  w.string(2, message) // RaisedException.message
-  return w.finish()
-}
-
-function encodeExtReturn(value: unknown): Uint8Array {
+/** Converts a host return value and its arena, turning conversion failures
+ *  into Python `TypeError`. */
+function returnValue(value: unknown): [CallResult, Arena] {
   try {
-    return extResult(1, encodeMontyObject(value)) // ExtFunctionResult.return_value
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    return extResult(2, raisedException('TypeError', message))
+    const encoder = new ArenaEncoder()
+    const root = encoder.push(value)
+    return [{ tag: 'return-value', val: root }, encoder.finish()]
+  } catch (error) {
+    return [errorResult('TypeError', error instanceof Error ? error.message : String(error)), EMPTY_ARENA]
   }
 }
 
-/** A `MontyObject` holding a `Function` value, for answering a name lookup. */
-function functionValue(name: string): Uint8Array {
-  const fn = new Writer()
-  fn.string(1, name) // Function.name
-  const obj = new Writer()
-  obj.lengthDelimited(25, fn.finish()) // MontyObject.function
-  return obj.finish()
+/**
+ * Resolves a feed's working directory the way `monty-pool` does for native
+ * workers: unset keeps the session's current directory (the root until a
+ * feed or `os.chdir` changes it — there are no mounts in the browser to
+ * default to), an explicit value must be an absolute POSIX path without NUL
+ * bytes and loses its trailing slashes. A rejected value is the
+ * session-preserving `ValueError` turn the native path produces, so keep
+ * this in step with `validate_cwd` in `monty-types` (`mount.spec.ts` runs
+ * the same rejected values through both backends).
+ */
+function feedCwd(cwd: string | undefined): string | NativeTurn {
+  const invalid = (problem: string): NativeTurn => ({
+    kind: 'error',
+    exception: {
+      excType: 'ValueError',
+      message: `cwd ${problem}: ${rustDebugString(cwd ?? '')}`,
+      traceback: '',
+      frames: [],
+    },
+  })
+  if (cwd === undefined) {
+    return ''
+  }
+  if (cwd.includes('\0')) {
+    return invalid('must not contain NUL bytes')
+  }
+  if (!cwd.startsWith('/')) {
+    return invalid('must be an absolute POSIX path')
+  }
+  const trimmed = cwd.replace(/\/+$/, '')
+  return trimmed === '' ? '/' : trimmed
 }
 
-function crashed(message: string): NativeTurn {
-  return { kind: 'crashed', message, timedOut: false }
+/**
+ * Quotes a string the way Rust's `{:?}` does for ASCII (`\0`, `\n`, `\t`,
+ * `\r`, `\\`, `\"`, other control characters as `\u{xx}`), so a wasm-side
+ * `ValueError` matches the native one byte for byte. Non-ASCII passes through,
+ * which Rust also does for printable characters.
+ */
+function rustDebugString(value: string): string {
+  const escapes: Record<string, string> = {
+    '\0': '\\0',
+    '\n': '\\n',
+    '\t': '\\t',
+    '\r': '\\r',
+    '\\': '\\\\',
+    '"': '\\"',
+  }
+  // oxlint-disable-next-line no-control-regex
+  const quoted = value.replace(/[\0\n\t\r\\"\x01-\x1f\x7f]/g, (char) => {
+    return escapes[char] ?? `\\u{${char.charCodeAt(0).toString(16)}}`
+  })
+  return `"${quoted}"`
 }
 
-function decodeString(bytes: Uint8Array): string {
-  return new TextDecoder().decode(bytes)
+/** Creates a traceback-free host exception result. */
+function errorResult(excType: string, message: string): CallResult {
+  return { tag: 'error', val: { excType, message } }
 }
 
-const EMPTY = new Uint8Array(0)
+/** Converts a lazy attribute's value, turning conversion failures into Python `TypeError`. */
+function lazyAttrValue(value: unknown): NameLookupRequest {
+  try {
+    const encoder = new ArenaEncoder()
+    const root = encoder.push(value)
+    return { outcome: { tag: 'value', val: root }, values: encoder.finish() }
+  } catch (error) {
+    return {
+      outcome: {
+        tag: 'error',
+        val: { excType: 'TypeError', message: error instanceof Error ? error.message : String(error) },
+      },
+      values: EMPTY_ARENA,
+    }
+  }
+}
+
+/** Matches Rust's `Duration` debug format in pool error messages. */
+function durationDebug(micros: bigint): string {
+  const scaled = (unit: bigint, suffix: string) => {
+    const whole = micros / unit
+    const fraction = (micros % unit)
+      .toString()
+      .padStart(unit.toString().length - 1, '0')
+      .replace(/0+$/, '')
+    return fraction === '' ? `${whole}${suffix}` : `${whole}.${fraction}${suffix}`
+  }
+  if (micros >= 1_000_000n) return scaled(1_000_000n, 's')
+  if (micros >= 1_000n) return scaled(1_000n, 'ms')
+  return `${micros}µs`
+}
+
+/** The smaller of two optional limits; either alone when the other is unset. */
+function tighter(a: bigint | undefined, b: bigint | undefined): bigint | undefined {
+  if (a === undefined) return b
+  if (b === undefined) return a
+  return a < b ? a : b
+}

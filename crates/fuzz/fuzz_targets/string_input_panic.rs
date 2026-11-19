@@ -18,14 +18,14 @@ fn fuzz_limits() -> ResourceTracker {
     ResourceTracker::new(
         ResourceLimits::default()
             .max_memory(1024 * 1024) // 1 MB
-            .max_duration(Duration::from_millis(100)),
+            .max_feed_duration(Duration::from_millis(100)),
     )
 }
 
 fuzz_target!(|code: String| {
     // Try to parse the code
-    let Ok(runner) = MontyRun::new(
-        code.to_owned(),
+    let Ok(mut runner) = MontyRun::new(
+        code,
         "fuzz.py",
         vec![], // no inputs
         CompileOptions::default(),

@@ -6,8 +6,8 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropWithContext, HeapId, HeapRead},
-    types::itertools::ItertoolsIter,
+    heap::{DropWithContext, HeapId, HeapReadMut},
+    types::itertools::{ItertoolsIter, step::next_source},
     value::Value,
 };
 
@@ -60,14 +60,14 @@ impl Islice {
 
 /// Discards items up to `next_index`, yields the one there, then advances by
 /// `step` — the shape of CPython's `islice_next`.
-pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let mut steps = 0usize;
     loop {
         // Native loop: the VM's dispatch checkpoint is per-`run()`, so a
         // discarding pass over an infinite source reaches none. Poll the
-        // tracker so `max_duration` still bites (see `VM::run`'s
+        // tracker so the time limits still bite (see `VM::run`'s
         // `CHECK_INTERVAL`).
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let ItertoolsIter::Islice(islice) = iter.get(vm.heap) else {
             unreachable!("dispatched on Kind::Islice")
@@ -90,11 +90,7 @@ pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) 
         };
         defer_drop!(source, vm);
 
-        let item = {
-            let mut read = source.read(vm);
-            read.py_next(vm)
-        };
-        let Some(item) = item? else {
+        let Some(item) = next_source(source, vm)? else {
             finish(iter, vm);
             return Ok(None);
         };
@@ -120,7 +116,7 @@ pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) 
 /// source holds be reclaimed now rather than at destruction.
 ///
 /// Idempotent, so the two exits in `next` can share it.
-fn finish<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) {
+fn finish<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) {
     let ItertoolsIter::Islice(islice) = iter.get_mut(vm.heap) else {
         unreachable!("dispatched on Kind::Islice")
     };

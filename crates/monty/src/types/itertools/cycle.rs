@@ -6,8 +6,8 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropWithContext, HeapId, HeapRead},
-    types::itertools::ItertoolsIter,
+    heap::{DropWithContext, HeapId, HeapReadMut},
+    types::itertools::{ItertoolsIter, step::next_source},
     value::Value,
 };
 
@@ -60,18 +60,14 @@ impl Cycle {
 ///
 /// Returns `None` only for an empty source: `cycle([])` is empty rather than an
 /// infinite loop, matching CPython.
-pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let ItertoolsIter::Cycle(cycle) = iter.get(vm.heap) else {
         unreachable!("dispatched on Kind::Cycle")
     };
 
     if let Some(source) = cycle.source.as_ref().map(|s| s.clone_with_heap(vm.heap)) {
         defer_drop!(source, vm);
-        let item = {
-            let mut read = source.read(vm);
-            read.py_next(vm)
-        };
-        if let Some(item) = item? {
+        if let Some(item) = next_source(source, vm)? {
             // Saved AND yielded, so the buffer holds its own reference.
             let retained = item.clone_with_heap(vm.heap);
             let ItertoolsIter::Cycle(cycle) = iter.get_mut(vm.heap) else {

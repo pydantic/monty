@@ -8,16 +8,21 @@
 
 use std::mem;
 
-use monty_types::{ExcType, MontyException, MontyObject, OsFunctionCall, PrintWriter, ResourceTracker};
+use monty_types::{
+    CallArgs, ExcType, InvalidInputError, MontyException, MontyObject, MontyUuid, OsFunctionCall, PrintWriter,
+    ResourceTracker, SourceRange,
+};
 
 use crate::{
     asyncio::CallId,
-    bytecode::{FrameExit, VM, VMSnapshot},
-    exception_private::{ExcTypeExt, RunError, RunResult},
-    heap::{Heap, HeapReader},
+    bytecode::{FrameExit, PendingImport, PendingLookupEffect, VM, VMSnapshot},
+    exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
+    heap::{DropWithContext, Heap, TrackedHeap},
+    intern::Interns,
     object_bridge::MontyObjectExt,
-    os_dispatch::release_pending_effect,
+    os_dispatch::{PendingEffect, PostConversionEffect, release_pending_effect},
     run::Executor,
+    value::Value,
 };
 
 // ---------------------------------------------------------------------------
@@ -28,10 +33,11 @@ use crate::{
 ///
 /// Each variant wraps a dedicated struct that owns the execution state and
 /// exposes only the resume methods relevant to that suspension reason.
-///
+/// Deserialization requires trusted, unmodified state; see [`crate::Dump::load`].
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum RunProgress {
-    /// Execution paused at an external function call or dataclass method call.
+    /// Execution paused at an external function call, or a method call on a
+    /// host object (`object_id` set).
     FunctionCall(FunctionCall),
     /// Execution paused for an OS-level operation (filesystem, network, etc.).
     OsCall(OsCall),
@@ -44,7 +50,23 @@ pub enum RunProgress {
 }
 
 impl RunProgress {
-    /// Consumes the progress and returns the `FunctionCall` struct if this is a function call.
+    /// The execution heap and its interns for a dump upgrade, or `None` once
+    /// execution has completed.
+    pub(crate) fn heap_and_interns(&mut self) -> Option<(&mut Heap, &mut Interns)> {
+        match self {
+            Self::FunctionCall(FunctionCall { snapshot, .. })
+            | Self::OsCall(OsCall { snapshot, .. })
+            | Self::NameLookup(NameLookup { snapshot, .. }) => {
+                Some((&mut snapshot.heap.heap, &mut snapshot.executor.tables.interns))
+            }
+            Self::ResolveFutures(ResolveFutures { heap, executor, .. }) => {
+                Some((&mut heap.heap, &mut executor.tables.interns))
+            }
+            Self::Complete(_) => None,
+        }
+    }
+
+    /// Consumes the progress and returns the [`FunctionCall`] struct if this is a function call.
     #[must_use]
     pub fn into_function_call(self) -> Option<FunctionCall> {
         match self {
@@ -53,7 +75,7 @@ impl RunProgress {
         }
     }
 
-    /// Consumes the progress and returns the `OsCall` struct if this is an OS call.
+    /// Consumes the progress and returns the [`OsCall`] struct if this is an OS call.
     #[must_use]
     pub fn into_os_call(self) -> Option<OsCall> {
         match self {
@@ -71,7 +93,7 @@ impl RunProgress {
         }
     }
 
-    /// Consumes the progress and returns the `ResolveFutures` struct.
+    /// Consumes the progress and returns the [`ResolveFutures`] struct.
     #[must_use]
     pub fn into_resolve_futures(self) -> Option<ResolveFutures> {
         match self {
@@ -80,7 +102,7 @@ impl RunProgress {
         }
     }
 
-    /// Consumes the progress and returns the `NameLookup` struct.
+    /// Consumes the progress and returns the [`NameLookup`] struct.
     #[must_use]
     pub fn into_name_lookup(self) -> Option<NameLookup> {
         match self {
@@ -97,62 +119,48 @@ impl RunProgress {
 /// Execution paused at an external function call or dataclass method call.
 ///
 /// The host can choose how to handle this:
-/// - **Sync resolution**: Call `resume(return_value, print)` to push the result and continue.
-/// - **Async resolution**: Call `resume_pending(print)` to push an `ExternalFuture` and continue.
+/// - **Sync resolution**: Call [`resume`](Self::resume) to push the result and continue.
+/// - **Async resolution**: Call [`resume_pending`](Self::resume_pending) to push an `ExternalFuture` and continue.
 ///
 /// When using async resolution, the code continues and may `await` the future later.
-/// If the future isn't resolved when awaited, execution yields with `ResolveFutures`.
+/// If the future isn't resolved when awaited, execution yields with [`ResolveFutures`].
 ///
-/// When `method_call` is true, this represents a dataclass method call where the first
-/// positional arg is the dataclass instance (`self`).
+/// When `object_id` is set, this represents a method call on a host-backed
+/// object (construction of a host class is a `__call__` method call): route
+/// it to the host object with that uuid — the receiver is NOT in `args`.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct FunctionCall {
     /// The name of the function or method being called.
     pub function_name: String,
-    /// The positional arguments passed to the function.
-    pub args: Vec<MontyObject>,
-    /// The keyword arguments passed to the function (key, value pairs).
-    pub kwargs: Vec<(MontyObject, MontyObject)>,
+    /// The arguments: one arena holding every positional and keyword value.
+    pub args: CallArgs,
     /// Unique identifier for this call (used for async correlation).
     pub call_id: u32,
-    /// Whether this is a dataclass method call (first arg is `self`).
-    pub method_call: bool,
+    /// Uuid of the routed receiver — an instance, or a class type (a
+    /// classmethod call, or construction spelled `__call__`); `None` for
+    /// plain external function calls.
+    pub object_id: Option<MontyUuid>,
+    /// The host may await a coroutine and answer with [`Self::resume_eager`].
+    pub allow_eager_await: bool,
+    /// Where the call expression is in the source.
+    pub position: SourceRange,
     /// Internal execution snapshot.
     snapshot: Snapshot,
 }
 
 impl FunctionCall {
-    /// Creates a new `FunctionCall` from its parts.
-    fn new(
-        function_name: String,
-        args: Vec<MontyObject>,
-        kwargs: Vec<(MontyObject, MontyObject)>,
-        call_id: u32,
-        method_call: bool,
-        snapshot: Snapshot,
-    ) -> Self {
-        Self {
-            function_name,
-            args,
-            kwargs,
-            call_id,
-            method_call,
-            snapshot,
-        }
-    }
-
     /// Returns a mutable reference to the resource tracker.
     ///
     /// This allows modifying resource limits between execution phases,
     /// e.g. setting a time limit before resuming after an external function call.
     pub fn tracker_mut(&mut self) -> &mut ResourceTracker {
-        &mut self.snapshot.tracker
+        &mut self.snapshot.heap.tracker
     }
 
     /// Returns the resource tracker while execution is suspended.
     #[must_use]
     pub fn tracker(&self) -> &ResourceTracker {
-        &self.snapshot.tracker
+        &self.snapshot.heap.tracker
     }
 
     /// Resumes execution with the return value or exception from the external function.
@@ -167,7 +175,7 @@ impl FunctionCall {
         result: impl Into<ExtFunctionResult>,
         print: PrintWriter<'_>,
     ) -> Result<RunProgress, MontyException> {
-        self.snapshot.run(result, print)
+        self.snapshot.run(result.into(), print)
     }
 
     /// Resumes execution by pushing an `ExternalFuture` instead of a concrete value.
@@ -175,7 +183,7 @@ impl FunctionCall {
     /// This is the async resolution pattern: the host continues execution with a
     /// pending future. The code can then `await` this future later. If the code
     /// awaits the future before it's resolved, execution will yield with
-    /// `RunProgress::ResolveFutures`.
+    /// [`RunProgress::ResolveFutures`].
     ///
     /// Uses `self.call_id` internally — no need to pass it again.
     ///
@@ -183,6 +191,25 @@ impl FunctionCall {
     /// * `print` — Writer for print output.
     pub fn resume_pending(self, print: PrintWriter<'_>) -> Result<RunProgress, MontyException> {
         self.snapshot.run(ExtFunctionResult::Future(self.call_id), print)
+    }
+
+    /// Resumes with a settled coroutine, preserving its awaitable value and exception timing.
+    /// Only use when [`Self::allow_eager_await`] is true; synchronous returns use [`Self::resume`].
+    pub fn resume_eager(
+        self,
+        result: Result<MontyObject, MontyException>,
+        print: PrintWriter<'_>,
+    ) -> Result<RunProgress, MontyException> {
+        self.snapshot.run_inner(
+            result.map_or_else(ExtFunctionResult::Error, ExtFunctionResult::Return),
+            Some(self.call_id),
+            print,
+        )
+    }
+
+    /// Aborts the feed with an uncatchable exception; see [`OsCall::abort`].
+    pub fn abort(self, exc: MontyException, print: PrintWriter<'_>) -> Result<RunProgress, MontyException> {
+        self.snapshot.abort(exc, print)
     }
 }
 
@@ -207,16 +234,29 @@ pub struct OsCall {
     pub function_call: OsFunctionCall,
     /// Unique identifier for this call (used for async correlation).
     pub call_id: u32,
+    /// The host may await its wait and answer with [`Self::resume_eager`].
+    /// Only ever true for `asyncio.sleep`, the one call a future may answer.
+    pub allow_eager_await: bool,
+    /// Where the call expression is in the source.
+    pub position: SourceRange,
     /// Internal execution snapshot.
     snapshot: Snapshot,
 }
 
 impl OsCall {
     /// Creates a new `OsCall` from its parts.
-    fn new(function_call: OsFunctionCall, call_id: u32, snapshot: Snapshot) -> Self {
+    fn new(
+        function_call: OsFunctionCall,
+        call_id: u32,
+        allow_eager_await: bool,
+        position: SourceRange,
+        snapshot: Snapshot,
+    ) -> Self {
         Self {
             function_call,
             call_id,
+            allow_eager_await,
+            position,
             snapshot,
         }
     }
@@ -249,10 +289,34 @@ impl OsCall {
         self.snapshot.run(result, print)
     }
 
+    /// Resumes with the wait already performed, as [`FunctionCall::resume_eager`]
+    /// does for a settled coroutine: the `await` that follows finds the sleep
+    /// settled without a `ResolveFutures` round trip. Only use when
+    /// [`Self::allow_eager_await`] is true.
+    pub fn resume_eager(
+        self,
+        result: Result<MontyObject, MontyException>,
+        print: PrintWriter<'_>,
+    ) -> Result<RunProgress, MontyException> {
+        self.snapshot.run_inner(
+            result.map_or_else(ExtFunctionResult::Error, ExtFunctionResult::Return),
+            Some(self.call_id),
+            print,
+        )
+    }
+
+    /// Ends the feed by raising `exc` uncatchably at the suspended call.
+    ///
+    /// The exception builds a traceback but bypasses sandbox handlers. Pending
+    /// file effects roll back. Always returns `Err`.
+    pub fn abort(self, exc: MontyException, print: PrintWriter<'_>) -> Result<RunProgress, MontyException> {
+        self.snapshot.abort(exc, print)
+    }
+
     /// Returns the resource tracker while execution is suspended.
     #[must_use]
     pub fn tracker(&self) -> &ResourceTracker {
-        &self.snapshot.tracker
+        &self.snapshot.heap.tracker
     }
 }
 
@@ -260,12 +324,54 @@ impl OsCall {
 // NameLookup
 // ---------------------------------------------------------------------------
 
-/// Execution paused for an unresolved name lookup.
+/// Where a resumed name-lookup value lands, and what an `Undefined` answer
+/// raises.
 ///
-/// The host should check if the name corresponds to a known external function or
-/// value. Call `resume(result, print)` with `NameLookupResult::Value(obj)` to
-/// cache it in the namespace and continue, or `NameLookupResult::Undefined` to
-/// raise `NameError`.
+/// `Namespace` is the classic global/local lookup (the value is cached in the
+/// slot, `Undefined` raises `NameError`). `Instance` is a lazy attribute
+/// lookup on a host class instance: the value becomes the result of the
+/// attribute expression — never cached, so every access re-consults the host —
+/// and `Undefined` raises `AttributeError` naming the real class.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum LookupScope {
+    /// Plain global/local name — cache into the namespace slot.
+    Namespace {
+        /// The namespace slot where the resolved value should be cached.
+        namespace_slot: u16,
+        /// Whether this is a global slot or a local/function slot.
+        is_global: bool,
+    },
+    /// Lazy attribute on a host-backed object (instance or class type).
+    Attr {
+        /// Host identity of the object whose attribute is read.
+        object_id: MontyUuid,
+        /// Class name captured at suspension for the AttributeError message.
+        class_name: String,
+        /// True for a class type receiver — selects CPython's
+        /// `type object '...' has no attribute ...` message.
+        type_object: bool,
+    },
+}
+
+impl LookupScope {
+    /// The receiver uuid when this is a lazy attribute lookup.
+    pub(crate) fn object_id(&self) -> Option<MontyUuid> {
+        match self {
+            Self::Namespace { .. } => None,
+            Self::Attr { object_id, .. } => Some(*object_id),
+        }
+    }
+}
+
+/// Execution paused for an unresolved name lookup, or — when
+/// [`object_id`](Self::object_id) is set — a lazy attribute lookup on a
+/// host-backed object.
+///
+/// The host should check if the name corresponds to a known external function,
+/// value, or instance attribute. Call [`resume`](Self::resume) with
+/// [`NameLookupResult::Value`] to continue, [`NameLookupResult::Undefined`]
+/// to raise `NameError` (plain lookups) / `AttributeError` (instance lookups),
+/// or [`NameLookupResult::Error`] to raise a host exception in the sandbox.
 ///
 /// The namespace slot and scope are managed internally — the host only needs to
 /// provide the name resolution result.
@@ -273,38 +379,54 @@ impl OsCall {
 pub struct NameLookup {
     /// The name being looked up.
     pub name: String,
-    /// The namespace slot where the resolved value should be cached.
-    namespace_slot: u16,
-    /// Whether this is a global slot or a local/function slot.
-    is_global: bool,
+    /// Where the name (or attribute access) is in the source.
+    pub position: SourceRange,
+    /// Where the resolved value lands (namespace slot or instance attribute).
+    scope: LookupScope,
     /// Internal execution snapshot.
     snapshot: Snapshot,
 }
 
 impl NameLookup {
     /// Creates a new `NameLookup` from its parts.
-    fn new(name: String, namespace_slot: u16, is_global: bool, snapshot: Snapshot) -> Self {
+    fn new(name: String, position: SourceRange, scope: LookupScope, snapshot: Snapshot) -> Self {
         Self {
             name,
-            namespace_slot,
-            is_global,
+            position,
+            scope,
             snapshot,
         }
+    }
+
+    /// Host identity of the receiver for a lazy attribute lookup; `None` for
+    /// a plain global/local name lookup.
+    #[must_use]
+    pub fn object_id(&self) -> Option<MontyUuid> {
+        self.scope.object_id()
     }
 
     /// Returns the resource tracker while execution is suspended.
     #[must_use]
     pub fn tracker(&self) -> &ResourceTracker {
-        &self.snapshot.tracker
+        &self.snapshot.heap.tracker
+    }
+
+    /// Aborts the feed with an uncatchable exception; see [`OsCall::abort`].
+    pub fn abort(self, exc: MontyException, print: PrintWriter<'_>) -> Result<RunProgress, MontyException> {
+        self.snapshot.abort(exc, print)
     }
 
     /// Resumes execution after name resolution.
     ///
-    /// Caches the resolved value in the appropriate slot (globals or stack)
-    /// before restoring the VM, then either pushes the value or raises `NameError`.
+    /// For a plain lookup, caches the resolved value in the appropriate slot
+    /// (globals or stack) before pushing it, and `Undefined` raises
+    /// `NameError`. For an instance attribute lookup, the value is pushed as
+    /// the attribute expression's result (never cached), and `Undefined`
+    /// raises `AttributeError`. `Error` raises the host's exception in the
+    /// sandbox, bypassing any `hasattr()` / `getattr()` default.
     ///
     /// # Arguments
-    /// * `result` — The resolved value or `Undefined`.
+    /// * `result` — The resolved value, [`Undefined`](NameLookupResult::Undefined), or a host exception.
     /// * `print` — Writer for print output.
     pub fn resume(
         self,
@@ -315,64 +437,199 @@ impl NameLookup {
 
         let Snapshot {
             mut heap,
-            tracker,
-            executor,
+            mut executor,
             vm_state: snapshot_vm_state,
         } = self.snapshot;
-        let namespace_slot = self.namespace_slot;
-        let is_global = self.is_global;
+        let scope = self.scope;
         let name = self.name;
 
-        let (converted, vm_state) = HeapReader::with(
-            &mut heap,
-            &tracker,
-            &mut (&executor, print),
-            |reader, (executor, print)| {
-                // Restore the VM first, then convert inside its lifetime
-                let mut vm = VM::restore(
-                    snapshot_vm_state,
-                    &executor.module_code,
-                    reader,
-                    &executor.interns,
-                    print.reborrow(),
-                    executor.assert_repr_max_bytes,
-                );
+        heap.tracker.on_turn_start();
+        let (converted, vm_state) = heap.with(&mut (&mut executor, print), |reader, (executor, print)| {
+            // Restore the VM first, then convert inside its lifetime
+            let mut vm = VM::restore(
+                snapshot_vm_state,
+                &mut executor.tables,
+                &executor.program,
+                reader,
+                print.reborrow(),
+            );
 
-                // Resolve the name lookup result with the VM alive
-                let vm_result = match result {
-                    NameLookupResult::Value(obj) => {
-                        let value = obj
-                            .to_value(&mut vm)
-                            .map_err(|e| MontyException::runtime_error(format!("invalid name lookup result: {e}")))?;
+            // Resolve the name lookup result with the VM alive
+            let answer = LookupAnswer::new(result, &mut vm);
+            let effect = vm.pending_lookup_effect.take();
+            let vm_result = resume_lookup(&mut vm, answer, effect, &scope, &name);
 
-                        // Cache the resolved value in the appropriate slot
-                        let slot_idx = namespace_slot as usize;
-                        let cloned = value.clone_with_heap(&vm);
-                        let slot = if is_global {
-                            &mut vm.globals[slot_idx]
-                        } else {
-                            let stack_base = vm.current_stack_base();
-                            &mut vm.stack[stack_base + slot_idx]
-                        };
-                        let old = mem::replace(slot, cloned);
-                        old.drop_with(&mut vm);
+            // Three-phase: convert while VM alive, snapshot, build progress
+            let converted = convert_frame_exit(vm_result, &mut vm);
+            let vm_state = check_snapshot_from_converted(&converted, vm);
+            (converted, vm_state)
+        });
+        build_run_progress(converted, vm_state, executor, heap)
+    }
+}
 
-                        vm.push(value);
-                        vm.run_external()
-                    }
-                    NameLookupResult::Undefined => {
-                        let err = ExcType::name_error(&name);
-                        vm.resume_with_exception(err.into())
-                    }
-                };
+/// A host's [`NameLookupResult`] in interpreter terms, ready for
+/// [`resume_lookup`].
+pub(crate) enum LookupAnswer {
+    /// The host served this value.
+    Value(Value),
+    /// The name / attribute does not exist.
+    Undefined,
+    /// Resolving it failed — a host exception, or a value the heap could not
+    /// take — to be raised in the sandbox where the lookup suspended.
+    Error(RunError),
+}
 
-                // Three-phase: convert while VM alive, snapshot, build progress
-                let converted = convert_frame_exit(vm_result, &mut vm);
-                let vm_state = check_snapshot_from_converted(&converted, vm);
-                Ok((converted, vm_state))
+impl LookupAnswer {
+    /// Converts the host's answer while the VM is alive.
+    ///
+    /// A value the heap cannot take becomes an in-sandbox error with the
+    /// mapping [`VM::resume`] applies to external call results: a resource
+    /// limit raises `MemoryError`, an unconvertible object `RuntimeError`.
+    pub(crate) fn new(result: NameLookupResult, vm: &mut VM<'_>) -> Self {
+        match result {
+            NameLookupResult::Value(obj) => match obj.to_value(vm) {
+                Ok(value) => Self::Value(value),
+                Err(InvalidInputError::Resource(err)) => Self::Error(err.into()),
+                Err(other @ InvalidInputError::InvalidType(_)) => Self::Error(
+                    SimpleException::new(
+                        ExcType::RuntimeError,
+                        Some(format!("invalid name lookup result: {other}")),
+                    )
+                    .into(),
+                ),
             },
-        )?;
-        build_run_progress(converted, vm_state, executor, heap, tracker)
+            NameLookupResult::Undefined => Self::Undefined,
+            NameLookupResult::Error(exc) => Self::Error(exc.into()),
+        }
+    }
+}
+
+/// Resumes a suspended lookup with the host's answer and runs on.
+///
+/// `effect` is the `hasattr()` / `getattr()` default armed for the lookup, if
+/// any. An error is raised as-is, dropping the effect — CPython only swallows
+/// `AttributeError` there, and the host reported something else. A served
+/// value or `Undefined` goes through the effect when one is armed; otherwise
+/// the value is pushed (a namespace lookup also caches it in its slot), or
+/// `Undefined` raises the `NameError` / `AttributeError` an unanswered
+/// lookup gets.
+pub(crate) fn resume_lookup(
+    vm: &mut VM<'_>,
+    answer: LookupAnswer,
+    effect: Option<PendingLookupEffect>,
+    scope: &LookupScope,
+    name: &str,
+) -> RunResult<FrameExit> {
+    let value = match (answer, effect) {
+        (LookupAnswer::Error(err), effect) => {
+            effect.drop_with(vm);
+            return vm.resume_with_exception(import_from_error(err, name, vm));
+        }
+        (LookupAnswer::Value(value), Some(effect)) => effect.apply(Some(value), vm),
+        (LookupAnswer::Undefined, Some(effect)) => effect.apply(None, vm),
+        (LookupAnswer::Value(value), None) => {
+            if let LookupScope::Namespace {
+                namespace_slot,
+                is_global,
+            } = scope
+            {
+                // Cache the resolved value in the appropriate slot
+                let slot_idx = *namespace_slot as usize;
+                let cloned = value.clone_with_heap(vm);
+                let slot = if *is_global {
+                    &mut vm.globals[slot_idx]
+                } else {
+                    let stack_base = vm.current_stack_base();
+                    &mut vm.stack[stack_base + slot_idx]
+                };
+                let old = mem::replace(slot, cloned);
+                old.drop_with(vm);
+            }
+            value
+        }
+        (LookupAnswer::Undefined, None) => {
+            return vm.resume_with_exception(import_from_error(undefined_lookup_error(scope, name), name, vm));
+        }
+    };
+    vm.push(value);
+    vm.run_external()
+}
+
+/// Converts missing import attributes to `ImportError` for `from` imports or
+/// `ModuleNotFoundError` for dotted modules, matching synchronous loads.
+/// Other errors and non-import lookups pass through unchanged.
+fn import_from_error(err: RunError, name: &str, vm: &VM<'_>) -> RunError {
+    let RunError::Exc(exc) = &err else {
+        return err;
+    };
+    if exc.exc.exc_type() != ExcType::AttributeError {
+        return err;
+    }
+    if let Some(module) = vm.suspended_import_from() {
+        ExcType::cannot_import_name(name, vm.interns.get_str(module), None)
+    } else if let Some(path) = vm.suspended_submodule() {
+        ExcType::module_not_found_error(vm.interns.get_str(path), None)
+    } else {
+        err
+    }
+}
+
+/// Answers every lookup exit no host will serve — the non-iterative paths —
+/// as `Undefined`, running on until execution reaches some other exit.
+///
+/// An armed `hasattr()` / `getattr()` effect yields `False` / its default; a
+/// bare name or attribute read raises `NameError` / `AttributeError` through
+/// the VM so the traceback is captured. Any other exit passes through.
+pub(crate) fn answer_unserved_lookups(mut result: RunResult<FrameExit>, vm: &mut VM<'_>) -> RunResult<FrameExit> {
+    loop {
+        let (scope, name, effect) = match result? {
+            FrameExit::NameLookup {
+                name_id,
+                namespace_slot,
+                is_global,
+            } => {
+                let scope = LookupScope::Namespace {
+                    namespace_slot,
+                    is_global,
+                };
+                (scope, vm.interns.get_str(name_id).to_owned(), None)
+            }
+            FrameExit::AttrLookup {
+                name,
+                class_name,
+                object_id,
+                type_object,
+                effect,
+            } => {
+                let scope = LookupScope::Attr {
+                    object_id,
+                    class_name,
+                    type_object,
+                };
+                (scope, name.into_string(vm.interns), effect)
+            }
+            other => return Ok(other),
+        };
+        result = resume_lookup(vm, LookupAnswer::Undefined, effect, &scope, &name);
+    }
+}
+
+/// The exception an `Undefined` answer raises: `NameError` for a plain name
+/// lookup, `AttributeError` naming the real class for an instance attribute.
+fn undefined_lookup_error(scope: &LookupScope, name: &str) -> RunError {
+    match scope {
+        LookupScope::Namespace { .. } => ExcType::name_error(name).into(),
+        LookupScope::Attr {
+            class_name,
+            type_object: false,
+            ..
+        } => ExcType::attribute_error(class_name, name),
+        LookupScope::Attr {
+            class_name,
+            type_object: true,
+            ..
+        } => ExcType::attribute_error_type(class_name, name),
     }
 }
 
@@ -385,8 +642,8 @@ impl NameLookup {
 /// Supports incremental resolution — you can provide partial results and Monty
 /// will continue running until all tasks are blocked again.
 ///
-/// Use `pending_call_ids()` to see which calls are pending, then call
-/// `resume(results, print)` with some or all of the results.
+/// Use [`pending_call_ids`](Self::pending_call_ids) to see which calls are pending, then call
+/// [`resume`](Self::resume) with some or all of the results.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ResolveFutures {
     /// The executor containing compiled code and interns.
@@ -394,11 +651,11 @@ pub struct ResolveFutures {
     /// The VM state containing stack, frames, globals, and exception state.
     vm_state: VMSnapshot,
     /// The heap containing all allocated objects.
-    heap: Heap,
-    /// Resource limits and accounting persisted with the suspended VM.
-    tracker: ResourceTracker,
+    heap: TrackedHeap,
     /// The pending call_ids that this snapshot is waiting on.
     pending_call_ids: Vec<u32>,
+    /// Where the main task's blocked `await` is in the source.
+    position: SourceRange,
 }
 
 impl ResolveFutures {
@@ -406,16 +663,16 @@ impl ResolveFutures {
     fn new(
         executor: Executor,
         vm_state: VMSnapshot,
-        heap: Heap,
-        tracker: ResourceTracker,
+        heap: TrackedHeap,
         pending_call_ids: Vec<u32>,
+        position: SourceRange,
     ) -> Self {
         Self {
             executor,
             vm_state,
             heap,
-            tracker,
             pending_call_ids,
+            position,
         }
     }
 
@@ -425,10 +682,27 @@ impl ResolveFutures {
         &self.pending_call_ids
     }
 
+    /// Returns where the main task's blocked `await` is in the source.
+    #[must_use]
+    pub fn position(&self) -> &SourceRange {
+        &self.position
+    }
+
     /// Returns the resource tracker while execution is suspended.
     #[must_use]
     pub fn tracker(&self) -> &ResourceTracker {
-        &self.tracker
+        &self.heap.tracker
+    }
+
+    /// Aborts with an uncatchable exception and abandons pending futures.
+    pub fn abort(self, exc: MontyException, print: PrintWriter<'_>) -> Result<RunProgress, MontyException> {
+        let Self {
+            executor,
+            vm_state,
+            heap,
+            ..
+        } = self;
+        abort_restored(executor, vm_state, heap, exc, print)
     }
 
     /// Forces a GC cycle against the exact root walk used by the live VM.
@@ -442,27 +716,38 @@ impl ResolveFutures {
     #[must_use]
     pub fn __force_gc_for_tests(self) -> Self {
         let Self {
-            executor,
+            mut executor,
             vm_state,
             mut heap,
-            tracker,
             pending_call_ids,
+            position,
         } = self;
 
-        let vm_state = HeapReader::with(&mut heap, &tracker, &mut &executor, |reader, executor| {
+        let vm_state = heap.with(&mut executor, |reader, executor| {
             let mut vm = VM::restore(
                 vm_state,
-                &executor.module_code,
+                &mut executor.tables,
+                &executor.program,
                 reader,
-                &executor.interns,
                 PrintWriter::Stdout,
-                executor.assert_repr_max_bytes,
             );
             vm.__force_gc_for_tests();
             vm.snapshot()
         });
 
-        Self::new(executor, vm_state, heap, tracker, pending_call_ids)
+        Self::new(executor, vm_state, heap, pending_call_ids, position)
+    }
+
+    /// Number of tasks still live while this snapshot is suspended.
+    ///
+    /// Test-only: lets a test assert that a gather child whose external call
+    /// failed was dropped rather than left parked forever on a future that
+    /// can no longer be resolved.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __live_task_count_for_tests(&self) -> usize {
+        self.vm_state.live_task_count()
     }
 
     /// Resumes execution with results for some or all pending futures.
@@ -472,25 +757,25 @@ impl ResolveFutures {
     /// 1. Mark those futures as resolved
     /// 2. Unblock any tasks waiting on those futures
     /// 3. Continue running until all tasks are blocked again
-    /// 4. Return `ResolveFutures` with the remaining pending calls
+    /// 4. Return [`ResolveFutures`] with the remaining pending calls
     ///
     /// # Arguments
     /// * `results` — List of `(call_id, result)` pairs. Can be a subset of pending calls.
     /// * `print` — Writer for print output.
     ///
     /// # Errors
-    /// Returns `Err(MontyException)` if any `call_id` in `results` is not in the pending set.
+    /// Returns [`MontyException`] if any `call_id` in `results` is not in the pending set.
     pub fn resume(
         self,
         results: Vec<(u32, ExtFunctionResult)>,
         print: PrintWriter<'_>,
     ) -> Result<RunProgress, MontyException> {
         let Self {
-            executor,
+            mut executor,
             vm_state,
             mut heap,
-            tracker,
             pending_call_ids,
+            ..
         } = self;
 
         // Validate that all provided call_ids are in the pending set before restoring VM.
@@ -499,37 +784,32 @@ impl ResolveFutures {
             .find(|(call_id, _)| !pending_call_ids.contains(call_id))
             .map(|(call_id, _)| *call_id);
 
-        let (converted, vm_state) = HeapReader::with(
-            &mut heap,
-            &tracker,
-            &mut (&executor, print),
-            |reader, (executor, print)| {
-                // Restore the VM from the snapshot (must happen before any error return to clean up properly).
-                let mut vm = VM::restore(
-                    vm_state,
-                    &executor.module_code,
-                    reader,
-                    &executor.interns,
-                    print.reborrow(),
-                    executor.assert_repr_max_bytes,
-                );
+        heap.tracker.on_turn_start();
+        let (converted, vm_state) = heap.with(&mut (&mut executor, print), |reader, (executor, print)| {
+            // Restore the VM from the snapshot (must happen before any error return to clean up properly).
+            let mut vm = VM::restore(
+                vm_state,
+                &mut executor.tables,
+                &executor.program,
+                reader,
+                print.reborrow(),
+            );
 
-                // Now check for invalid call_ids after VM is restored.
-                if let Some(call_id) = invalid_call_id {
-                    return Err(MontyException::runtime_error(format!(
-                        "unknown call_id {call_id}, expected one of: {pending_call_ids:?}"
-                    )));
-                }
+            // Now check for invalid call_ids after VM is restored.
+            if let Some(call_id) = invalid_call_id {
+                return Err(MontyException::runtime_error(format!(
+                    "unknown call_id {call_id}, expected one of: {pending_call_ids:?}"
+                )));
+            }
 
-                let result = vm.resume_with_resolved_futures(results);
+            let result = vm.resume_with_resolved_futures(results);
 
-                // Three-phase: convert while VM alive, snapshot, build progress
-                let converted = convert_frame_exit(result, &mut vm);
-                let vm_state = check_snapshot_from_converted(&converted, vm);
-                Ok((converted, vm_state))
-            },
-        )?;
-        build_run_progress(converted, vm_state, executor, heap, tracker)
+            // Three-phase: convert while VM alive, snapshot, build progress
+            let converted = convert_frame_exit(result, &mut vm);
+            let vm_state = check_snapshot_from_converted(&converted, vm);
+            Ok((converted, vm_state))
+        })?;
+        build_run_progress(converted, vm_state, executor, heap)
     }
 }
 
@@ -549,9 +829,7 @@ pub(crate) struct Snapshot {
     /// The VM state containing stack, frames, globals, and exception state.
     pub(crate) vm_state: VMSnapshot,
     /// The heap containing all allocated objects.
-    pub(crate) heap: Heap,
-    /// Resource limits and accounting persisted with the suspended VM.
-    pub(crate) tracker: ResourceTracker,
+    pub(crate) heap: TrackedHeap,
 }
 
 impl Snapshot {
@@ -561,50 +839,152 @@ impl Snapshot {
         result: impl Into<ExtFunctionResult>,
         print: PrintWriter<'_>,
     ) -> Result<RunProgress, MontyException> {
-        let ext_result = result.into();
+        self.run_inner(result.into(), None, print)
+    }
 
+    /// Shared body of [`Self::run`] and [`FunctionCall::resume_eager`];
+    /// `eager_call_id` is set only for the latter.
+    fn run_inner(
+        self,
+        ext_result: ExtFunctionResult,
+        eager_call_id: Option<u32>,
+        print: PrintWriter<'_>,
+    ) -> Result<RunProgress, MontyException> {
+        let Self {
+            mut executor,
+            vm_state,
+            mut heap,
+        } = self;
+
+        heap.tracker.on_turn_start();
+        let (converted, vm_state) = heap.with(&mut (&mut executor, print), |reader, (executor, print)| {
+            let mut vm = VM::restore(
+                vm_state,
+                &mut executor.tables,
+                &executor.program,
+                reader,
+                print.reborrow(),
+            );
+
+            let vm_result = resume_with_result(&mut vm, ext_result, eager_call_id);
+
+            // Three-phase: convert while VM alive, snapshot, build progress
+            let converted = convert_frame_exit(vm_result, &mut vm);
+            let vm_state = check_snapshot_from_converted(&converted, vm);
+            (converted, vm_state)
+        });
+        build_run_progress(converted, vm_state, executor, heap)
+    }
+
+    /// Raises `exc` uncatchably at the suspension point.
+    pub(crate) fn abort(self, exc: MontyException, print: PrintWriter<'_>) -> Result<RunProgress, MontyException> {
         let Self {
             executor,
             vm_state,
-            mut heap,
-            tracker,
+            heap,
         } = self;
-
-        let (converted, vm_state) = HeapReader::with(
-            &mut heap,
-            &tracker,
-            &mut (&executor, print),
-            |reader, (executor, print)| {
-                let mut vm = VM::restore(
-                    vm_state,
-                    &executor.module_code,
-                    reader,
-                    &executor.interns,
-                    print.reborrow(),
-                    executor.assert_repr_max_bytes,
-                );
-
-                let vm_result = match ext_result {
-                    ExtFunctionResult::Return(obj) => vm.resume(obj),
-                    ExtFunctionResult::Error(exc) => vm.resume_with_exception(exc.into()),
-                    ExtFunctionResult::Future(raw_call_id) => {
-                        let call_id = CallId::new(raw_call_id);
-                        vm.add_pending_call(call_id);
-                        vm.run_external()
-                    }
-                    ExtFunctionResult::NotFound(function_name) => {
-                        vm.resume_with_exception(ExtFunctionResult::not_found_exc(&function_name))
-                    }
-                };
-
-                // Three-phase: convert while VM alive, snapshot, build progress
-                let converted = convert_frame_exit(vm_result, &mut vm);
-                let vm_state = check_snapshot_from_converted(&converted, vm);
-                (converted, vm_state)
-            },
-        );
-        build_run_progress(converted, vm_state, executor, heap, tracker)
+        abort_restored(executor, vm_state, heap, exc, print)
     }
+}
+
+/// Feeds the host's answer to a paused external or OS call into the restored
+/// VM and runs on. Shared by the one-shot and REPL resume paths so both treat
+/// every [`ExtFunctionResult`] the same way.
+///
+/// `eager_call_id` marks a coroutine the host already settled at an eligible
+/// `await` (see [`FunctionCall::resume_eager`]): the call's future is
+/// registered and resolved in one step, so the `Await` that follows finds it
+/// settled without a `ResolveFutures` round trip.
+///
+/// Calls whose result must be postprocessed before execution continues
+/// (`os.chdir`, `Path.iterdir`, `open`) refuse a future: the effect runs in
+/// `VM::resume`, which a future bypasses. The future is not registered, so
+/// nothing waits on a call id no task will ever await.
+pub(crate) fn resume_with_result(
+    vm: &mut VM<'_>,
+    result: ExtFunctionResult,
+    eager_call_id: Option<u32>,
+) -> Result<FrameExit, RunError> {
+    // An `import` call: armed as the pending effect, or, in a dump written
+    // before file imports, named by the suspended `LoadModule`.
+    if let Some(pending) = vm.take_pending_import() {
+        return vm.resume_import(pending, result, eager_call_id);
+    }
+    if let Some(module_id) = vm.suspended_import() {
+        let pending = PendingImport::top_level(vm.interns.get_str(module_id).to_owned());
+        return vm.resume_import(pending, result, eager_call_id);
+    }
+    // An eager answer and a future both register the call's future; the
+    // eager one settles it in the same step.
+    let future_call_id = match (&result, eager_call_id) {
+        (_, Some(call_id)) => Some(call_id),
+        (ExtFunctionResult::Future(call_id), None) => Some(*call_id),
+        _ => None,
+    };
+    match (result, future_call_id) {
+        (result, Some(call_id)) => {
+            if let Some(name) = vm
+                .pending_effect
+                .as_ref()
+                .and_then(PendingEffect::immediate_result_name)
+            {
+                return vm.resume_with_exception(
+                    SimpleException::new_msg(
+                        ExcType::RuntimeError,
+                        format!("{name} cannot be answered with a future"),
+                    )
+                    .into(),
+                );
+            }
+            // `asyncio.sleep` hands its result to the awaitable; no other
+            // effect survives a future answer.
+            match vm.pending_effect.take() {
+                Some(PendingEffect::Post(PostConversionEffect::SleepResult { result })) => {
+                    vm.add_pending_sleep(CallId::new(call_id), result);
+                }
+                effect => {
+                    release_pending_effect(effect, vm.heap);
+                    vm.add_pending_call(CallId::new(call_id));
+                }
+            }
+            if eager_call_id.is_some() {
+                vm.apply_future_results(vec![(call_id, result)])?;
+            }
+            vm.run_external()
+        }
+        (ExtFunctionResult::Return(obj), None) => vm.resume(obj),
+        (ExtFunctionResult::Error(exc), None) => vm.resume_with_exception(exc.into()),
+        (ExtFunctionResult::NotFound(function_name), None) => {
+            vm.resume_with_exception(ExtFunctionResult::not_found_exc(&function_name))
+        }
+        (ExtFunctionResult::ModuleFile(_), None) => vm.resume_with_exception(ExcType::module_file_for_non_import()),
+        (ExtFunctionResult::Future(_), None) => unreachable!("a future answer always carries its call id"),
+    }
+}
+
+/// Restores the VM and aborts uncatchably, rolling back any armed OS effect.
+fn abort_restored(
+    mut executor: Executor,
+    vm_state: VMSnapshot,
+    mut heap: TrackedHeap,
+    exc: MontyException,
+    print: PrintWriter<'_>,
+) -> Result<RunProgress, MontyException> {
+    heap.tracker.on_turn_start();
+    let (converted, vm_state) = heap.with(&mut (&mut executor, print), |reader, (executor, print)| {
+        let mut vm = VM::restore(
+            vm_state,
+            &mut executor.tables,
+            &executor.program,
+            reader,
+            print.reborrow(),
+        );
+        let vm_result = vm.abort(exc);
+        let converted = convert_frame_exit(vm_result, &mut vm);
+        let vm_state = check_snapshot_from_converted(&converted, vm);
+        (converted, vm_state)
+    });
+    build_run_progress(converted, vm_state, executor, heap)
 }
 
 pub use monty_types::{ExtFunctionResult, NameLookupResult};
@@ -615,8 +995,7 @@ pub use monty_types::{ExtFunctionResult, NameLookupResult};
 pub(crate) trait ExtFunctionResultExt {
     /// The `NameError` raised when the host reports the function isn't defined.
     fn not_found_exc(function_name: &str) -> RunError {
-        let msg = format!("name '{function_name}' is not defined");
-        MontyException::new(ExcType::NameError, Some(msg)).into()
+        ExtFunctionResult::not_found_exception(function_name).into()
     }
 }
 
@@ -634,26 +1013,38 @@ impl ExtFunctionResultExt for ExtFunctionResult {}
 pub(crate) enum ConvertedExit {
     /// Execution completed with a final result.
     Complete(MontyObject),
-    /// External function call or dataclass method call.
+    /// External function call, or a host-routed method call (`object_id`
+    /// set; construction of a host class is a `__call__` method call).
     FunctionCall {
         function_name: String,
-        args: Vec<MontyObject>,
-        kwargs: Vec<(MontyObject, MontyObject)>,
+        args: CallArgs,
         call_id: u32,
-        method_call: bool,
+        object_id: Option<MontyUuid>,
+        allow_eager_await: bool,
+        /// See [`ReplFunctionCall::is_async`](crate::ReplFunctionCall::is_async).
+        is_async: bool,
+        /// The call expression.
+        position: SourceRange,
     },
     /// OS-level operation.
     OsCall {
         function_call: OsFunctionCall,
         call_id: u32,
+        /// See [`OsCall::allow_eager_await`].
+        allow_eager_await: bool,
+        position: SourceRange,
     },
     /// All async tasks are blocked waiting for external futures.
-    ResolveFutures(Vec<u32>),
-    /// Unresolved name lookup.
+    ResolveFutures {
+        pending_call_ids: Vec<u32>,
+        /// The main task's blocked `await`.
+        position: SourceRange,
+    },
+    /// Unresolved name lookup or lazy instance attribute lookup.
     NameLookup {
         name: String,
-        namespace_slot: u16,
-        is_global: bool,
+        scope: LookupScope,
+        position: SourceRange,
     },
     /// Runtime error.
     Error(RunError),
@@ -672,28 +1063,40 @@ impl ConvertedExit {
 /// while the VM (and its heap/interns) are still accessible.
 pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) -> ConvertedExit {
     // An effect still armed on arrival belongs to an OS call that was answered
-    // without consuming it — a host may reply `ExtFunctionResult::Future`,
-    // whose resume never takes it. It can never apply to whatever suspends
-    // next, so release it here rather than let it reshape an unrelated result
-    // (or leak its file pin when the next OS call overwrites the slot).
+    // without consuming it — an eager `resume_with_resolved_futures` never
+    // takes it. It can never apply to whatever suspends next, so release it
+    // here rather than let it reshape an unrelated result (or leak what it
+    // holds when the next OS call overwrites the slot).
     // Arming for *this* exit happens below, after the slot is clear.
-    release_pending_effect(vm.pending_os_effect.take(), vm.heap);
+    release_pending_effect(vm.pending_effect.take(), vm.heap);
+    vm.pending_lookup_effect.take().drop_with(vm.heap);
+    // `instruction_ip` still names the opcode that suspended, so the current
+    // position is the suspending expression for every exit but `ResolveFutures`.
     match result {
-        Ok(FrameExit::Return(value)) => ConvertedExit::Complete(MontyObject::new(value, vm)),
+        Ok(FrameExit::Return(value)) => match vm.export_on_clock(|vm| MontyObject::export(value, vm)) {
+            Ok(obj) => ConvertedExit::Complete(obj),
+            Err(err) => ConvertedExit::Error(err),
+        },
         Ok(FrameExit::ExternalCall {
             function_name,
             args,
             call_id,
+            is_async,
             ..
         }) => {
+            let position = vm.suspension_position();
             let name = function_name.into_string(vm.interns);
-            let (args_py, kwargs_py) = args.into_py_objects(vm);
-            ConvertedExit::FunctionCall {
-                function_name: name,
-                args: args_py,
-                kwargs: kwargs_py,
-                call_id: call_id.raw(),
-                method_call: false,
+            match vm.export_on_clock(|vm| args.into_call_args(vm)) {
+                Ok(args) => ConvertedExit::FunctionCall {
+                    function_name: name,
+                    args,
+                    call_id: call_id.raw(),
+                    object_id: None,
+                    allow_eager_await: vm.allow_eager_await(),
+                    is_async,
+                    position,
+                },
+                Err(err) => ConvertedExit::Error(err),
             }
         }
         Ok(FrameExit::OsCall {
@@ -701,42 +1104,80 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
             call_id,
             effect,
         }) => {
+            let position = vm.suspension_position();
             // The point of no return: the call is the host's, so a matching
             // `resume` is guaranteed. Every other destination drops it.
-            vm.pending_os_effect = effect;
+            vm.pending_effect = effect;
+            // Only a call a future may answer can be answered eagerly.
+            let allow_eager_await = OsFunctionCall::accepts_future(function_call.name()) && vm.allow_eager_await();
             ConvertedExit::OsCall {
                 function_call,
                 call_id: call_id.raw(),
+                allow_eager_await,
+                position,
             }
         }
         Ok(FrameExit::MethodCall {
             method_name,
             args,
             call_id,
+            object_id,
         }) => {
+            let position = vm.suspension_position();
             let name = method_name.into_string(vm.interns);
-            let (args_py, kwargs_py) = args.into_py_objects(vm);
-            ConvertedExit::FunctionCall {
-                function_name: name,
-                args: args_py,
-                kwargs: kwargs_py,
-                call_id: call_id.raw(),
-                method_call: true,
+            match vm.export_on_clock(|vm| args.into_call_args(vm)) {
+                Ok(args) => ConvertedExit::FunctionCall {
+                    function_name: name,
+                    args,
+                    call_id: call_id.raw(),
+                    object_id: Some(object_id),
+                    allow_eager_await: vm.allow_eager_await(),
+                    // host methods have no async marker yet
+                    is_async: false,
+                    position,
+                },
+                Err(err) => ConvertedExit::Error(err),
             }
         }
-        Ok(FrameExit::ResolveFutures(pending_call_ids)) => {
-            ConvertedExit::ResolveFutures(pending_call_ids.iter().map(|id| id.raw()).collect())
-        }
+        Ok(FrameExit::ResolveFutures(pending_call_ids)) => ConvertedExit::ResolveFutures {
+            pending_call_ids: pending_call_ids.iter().map(|id| id.raw()).collect(),
+            position: vm.main_task_position(),
+        },
         Ok(FrameExit::NameLookup {
             name_id,
             namespace_slot,
             is_global,
         }) => {
+            let position = vm.suspension_position();
             let name = vm.interns.get_str(name_id).to_owned();
             ConvertedExit::NameLookup {
                 name,
-                namespace_slot,
-                is_global,
+                scope: LookupScope::Namespace {
+                    namespace_slot,
+                    is_global,
+                },
+                position,
+            }
+        }
+        Ok(FrameExit::AttrLookup {
+            name,
+            class_name,
+            object_id,
+            type_object,
+            effect,
+        }) => {
+            let position = vm.suspension_position();
+            // The lookup is the host's now, so a `resume` is guaranteed to
+            // consume the effect (or the next `convert_frame_exit` releases it).
+            vm.pending_lookup_effect = effect;
+            ConvertedExit::NameLookup {
+                name: name.into_string(vm.interns),
+                scope: LookupScope::Attr {
+                    object_id,
+                    class_name,
+                    type_object,
+                },
+                position,
             }
         }
         Err(err) => ConvertedExit::Error(err),
@@ -763,8 +1204,7 @@ pub(crate) fn build_run_progress(
     converted: ConvertedExit,
     vm_state: Option<VMSnapshot>,
     executor: Executor,
-    heap: Heap,
-    tracker: ResourceTracker,
+    heap: TrackedHeap,
 ) -> Result<RunProgress, MontyException> {
     macro_rules! new_snapshot {
         () => {
@@ -772,7 +1212,6 @@ pub(crate) fn build_run_progress(
                 executor,
                 vm_state: vm_state.expect("snapshot should exist"),
                 heap,
-                tracker,
             }
         };
     }
@@ -782,41 +1221,51 @@ pub(crate) fn build_run_progress(
         ConvertedExit::FunctionCall {
             function_name,
             args,
-            kwargs,
             call_id,
-            method_call,
-        } => Ok(RunProgress::FunctionCall(FunctionCall::new(
+            object_id,
+            allow_eager_await,
+            // only REPL hosts start calls without waiting (`ReplFunctionCall::is_async`)
+            is_async: _,
+            position,
+        } => Ok(RunProgress::FunctionCall(FunctionCall {
             function_name,
             args,
-            kwargs,
             call_id,
-            method_call,
-            new_snapshot!(),
-        ))),
-        ConvertedExit::OsCall { function_call, call_id } => Ok(RunProgress::OsCall(OsCall::new(
+            object_id,
+            allow_eager_await,
+            position,
+            snapshot: new_snapshot!(),
+        })),
+        ConvertedExit::OsCall {
             function_call,
             call_id,
+            allow_eager_await,
+            position,
+        } => Ok(RunProgress::OsCall(OsCall::new(
+            function_call,
+            call_id,
+            allow_eager_await,
+            position,
             new_snapshot!(),
         ))),
-        ConvertedExit::ResolveFutures(pending_call_ids) => Ok(RunProgress::ResolveFutures(ResolveFutures::new(
+        ConvertedExit::ResolveFutures {
+            pending_call_ids,
+            position,
+        } => Ok(RunProgress::ResolveFutures(ResolveFutures::new(
             executor,
             vm_state.expect("snapshot should exist for ResolveFutures"),
             heap,
-            tracker,
             pending_call_ids,
+            position,
         ))),
-        ConvertedExit::NameLookup {
+        ConvertedExit::NameLookup { name, scope, position } => Ok(RunProgress::NameLookup(NameLookup::new(
             name,
-            namespace_slot,
-            is_global,
-        } => Ok(RunProgress::NameLookup(NameLookup::new(
-            name,
-            namespace_slot,
-            is_global,
+            position,
+            scope,
             new_snapshot!(),
         ))),
         ConvertedExit::Error(err) => {
-            Err(err.into_python_exception(&executor.interns, |_| Some(executor.code.as_str())))
+            Err(err.into_python_exception(&executor.tables.interns, |_| Some(&*executor.program.code)))
         }
     }
 }

@@ -99,6 +99,9 @@ pub(crate) struct Coroutine {
     pub namespace: Vec<Value>,
     /// Current execution state.
     pub state: CoroutineState,
+    /// Owned reference to the `exec()` / `eval()` globals dict the async
+    /// function was defined under; `None` when its globals are module slots.
+    pub globals: Option<HeapId>,
 }
 impl Coroutine {
     /// Creates a new coroutine for an async function call.
@@ -106,11 +109,13 @@ impl Coroutine {
     /// # Arguments
     /// * `func_id` - The async function to execute
     /// * `namespace` - Pre-bound namespace with parameters and captured variables
-    pub fn new(func_id: FunctionId, namespace: Vec<Value>) -> Self {
+    /// * `globals` - The function's globals dict, already inc_ref'd for this coroutine
+    pub fn new(func_id: FunctionId, namespace: Vec<Value>, globals: Option<HeapId>) -> Self {
         Self {
             func_id,
             namespace,
             state: CoroutineState::New,
+            globals,
         }
     }
 }
@@ -138,6 +143,10 @@ pub(crate) struct ExternalFuture {
     pub call_id: CallId,
     /// Current state.
     pub state: ExternalFutureState,
+    /// `asyncio.sleep(delay, result)`: the value to resolve with in place of
+    /// the host's, which is only the wake-up signal. Owned; taken on
+    /// resolution and released on failure or when the entry is freed.
+    pub sleep_result: Option<Value>,
 }
 
 /// State machine for [`ExternalFuture`].
@@ -155,10 +164,11 @@ pub(crate) enum ExternalFutureState {
 
 impl ExternalFuture {
     /// Creates a new `ExternalFuture` in the `Pending` state with no awaiter.
-    pub fn new_pending(call_id: CallId) -> Self {
+    pub fn new_pending(call_id: CallId, sleep_result: Option<Value>) -> Self {
         Self {
             call_id,
             state: ExternalFutureState::Pending { awaiter: None },
+            sleep_result,
         }
     }
 }
@@ -179,6 +189,10 @@ impl ExternalFuture {
 ///   additional cleanup elsewhere. Drop the owned `Awaiter` via
 ///   [`DropWithContext`] (and clone via [`Self::clone_with_heap`]) so the
 ///   `gather` ref count stays balanced.
+///
+/// An awaitable whose downstream has already settled keeps its `Awaiter`
+/// pointing at it; the value is discarded where it is delivered rather than
+/// the link being severed here. See [`GatherState`].
 ///
 /// Not `Copy` / `Clone` on purpose — the inc_ref discipline requires every
 /// duplication to go through `clone_with_heap` and every discard to go
@@ -263,6 +277,14 @@ pub(crate) enum GatherState {
     Failed(RunError),
 }
 
+/// Children of a gather that are still in flight → the slots each fills in the
+/// gather's `results`.
+///
+/// Keyed by the child's own `HeapId` (coroutine, external future or nested
+/// gather), which is how every resolution site addresses its parent's slots.
+/// Duplicates from `gather(c, c)` share one entry with several indices.
+pub(crate) type PendingChildren = AHashMap<HeapId, SmallVec<[usize; 1]>>;
+
 /// Per-await bookkeeping for a [`GatherFuture`] in the `Awaited` phase.
 ///
 /// All fields are populated when the gather is first awaited (in
@@ -281,14 +303,11 @@ pub(crate) struct AwaitedGather {
     /// fans into the outer's slot). Single-waiter for now; the multi-waiter
     /// form is a planned follow-up.
     pub awaiter: Awaiter,
-    /// Children → slots they fill in `results`. Keyed by each child's own
-    /// `HeapId` (coroutine or external future). Duplicates from
-    /// `gather(c, c)` produce a single entry whose value is a `SmallVec` of
-    /// multiple indices.
+    /// Children → slots they fill in `results`, see [`PendingChildren`].
     ///
     /// Entries are removed as the corresponding child resolves. The gather
     /// is done when this map is empty.
-    pub pending_children: AHashMap<HeapId, SmallVec<[usize; 1]>>,
+    pub pending_children: PendingChildren,
     /// Results from each gather item, in order. Indices align with
     /// `GatherFuture::items`. Filled as tasks complete and externals resolve.
     pub results: Vec<Option<Value>>,

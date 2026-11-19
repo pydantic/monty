@@ -1,5 +1,6 @@
 //! napi binding over `monty-pool`: crash-isolated execution in pools of
-//! `monty subprocess` workers, the Node.js counterpart of `pydantic_monty`.
+//! `monty subprocess` workers, or of remote workers reached over gRPC —
+//! the Node.js counterpart of `pydantic_monty`.
 //!
 //! The architecture mirrors the Python binding but keeps JS-shaped concerns in
 //! TypeScript: this module exposes *turn-level* primitives ([`NativePool`],
@@ -15,12 +16,16 @@
 //! spawned on napi's tokio runtime via [`Env::spawn_future_with_callback`] —
 //! never on the JS event loop thread. Sandbox `print()` output streams
 //! mid-turn through a threadsafe function; the turn awaits each JS callback
-//! (`call_async`), preserving print ordering and backpressure. The checkout
+//! (`call_async`), preserving print ordering and backpressure. Calls to async
+//! host functions the worker streams are announced the same way and in order
+//! with prints, on the callback `feedRun` passes to [`NativeSession::feed`], so
+//! the host starts them mid-turn. The checkout
 //! mutex (a tokio mutex) is held for a whole turn: event-loop-thread methods
 //! must never block on it (`worker_pid` uses `try_lock`, everything else
 //! locks inside the spawned future).
 
 use std::{
+    collections::HashMap,
     future::Future,
     pin::Pin,
     result::Result as StdResult,
@@ -30,36 +35,33 @@ use std::{
 };
 
 use monty_pool::{
-    exceeds_max_value_depth,
-    telemetry_adapter::{TelemetryAdapterHandle, TelemetryContext},
-    Checkout, MountSpec, MountSpecMode, OnPrint, Pool, PoolConfig, PoolError, PrintFuture, ReplConfig, ResumeValue,
-    TurnEvent,
+    telemetry::{TelemetryAdapterHandle, TelemetryContext},
+    Checkout, CheckoutOptions, MountSpec, MountSpecMode, OnPrint, OnStreamedCall, Persistence, Pool, PoolConfig,
+    PoolError, PrintFuture, RemoteDisconnect, ReplConfig, ResumeValue, StreamedCall, TurnEvent,
 };
 use monty_types::{
-    AssertMessageAnnotations, ExcType, MontyException, MontyObject, PrintStream, StackFrame, TypeCheckingConfig,
-    TypeCheckingFormat,
+    unstable::{self, NodeId},
+    AssertMessageAnnotations, ExcType, ModuleFile, ModuleRead, MontyException, MontyObject, NameLookupResult,
+    NamedValues, PrintStream, SourceRange, StackFrame, TypeCheckingConfig, TypeCheckingFormat,
 };
 use napi::{
     bindgen_prelude::{
-        Array, Buffer, ClassInstance, FnArgs, FromNapiValue, Function, JsObjectValue, Object, PromiseRaw, Unknown,
+        Array, BigInt, Buffer, ClassInstance, FnArgs, FromNapiValue, Function, JsObjectValue, Object, PromiseRaw,
+        Unknown,
     },
     threadsafe_function::UnknownReturnValue,
     Env, Error, Result,
 };
 use napi_derive::napi;
-use tokio::sync::Mutex as AsyncMutex;
+use opentelemetry::{trace::TraceContextExt, Context};
+use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::{
-    convert::{js_to_monty, monty_to_js},
+    convert::{js_to_monty, monty_to_js, DecodedArena, GraphEncoder},
     limits::{extract_limits, JsResourceLimits},
-    telemetry::configured_adapter,
+    os_policy::extract_os_policy,
+    telemetry::{configured_adapter, configured_tracing_adapter},
 };
-
-/// Deepest *list-like* value nesting the wire protocol accepts (dicts and
-/// dataclasses cost more recursion budget per level, so nest less deeply).
-#[napi]
-#[expect(clippy::cast_possible_truncation, reason = "MAX_VALUE_DEPTH is 48")]
-pub const MAX_VALUE_DEPTH: u32 = monty_pool::MAX_VALUE_DEPTH as u32;
 
 /// The live pool, shared between the pool object and its sessions. `None`
 /// until `start()` and again after `close()`. A std mutex: only ever held to
@@ -71,7 +73,18 @@ type SharedPool = Arc<Mutex<Option<Arc<Pool>>>>;
 type SharedCheckout = Arc<AsyncMutex<Option<Checkout>>>;
 /// The per-turn JS print callback, reached from the turn future through a
 /// threadsafe function.
-type PrintCallback<'env> = Function<'env, FnArgs<(String, String)>, UnknownReturnValue>;
+type PrintCallback<'env> = Function<'env, FnArgs<(String, String, Option<String>)>, UnknownReturnValue>;
+
+/// The per-feed JS callback announcing a streamed call: its call ID and the
+/// span key of its telemetry context.
+type StreamedCallCallback<'env> = Function<'env, FnArgs<(u32, Option<String>)>, UnknownReturnValue>;
+
+fn callback_span_key(context: &Context) -> Option<String> {
+    let span = context.span();
+    let span = span.span_context();
+    span.is_valid()
+        .then(|| format!("{}:{}", span.trace_id(), span.span_id()))
+}
 
 /// The boxed future a turn closure returns: one computation borrowing the
 /// locked checkout and the per-turn print callback.
@@ -87,25 +100,67 @@ where
 }
 
 /// Pool construction options. Timeouts are pre-normalised to milliseconds by
-/// the TypeScript layer (which also applies the `durationLimitGrace` default
-/// and resolves the binary path).
+/// the TypeScript layer (which also applies the grace defaults and resolves the
+/// binary path).
 #[napi(object, js_name = "NativePoolOptions")]
 pub struct NativePoolOptions {
     /// Resolved path to the `monty` binary.
     pub binary_path: String,
-    /// Workers spawned eagerly by `start()` and kept warm.
+    /// Clock for all sessions: "wall" (default) or "cpu" (Linux only).
+    pub execution_clock: Option<String>,
+    /// Workers spawned eagerly by `start()`, and replaced in the background
+    /// whenever one is recycled, crashes or is discarded.
     pub min_processes: u32,
     /// Hard cap on live workers; checkouts beyond it wait.
     pub max_processes: u32,
     /// How long `enter()` waits for a free worker (ms). Absent: forever.
     pub checkout_timeout_ms: Option<f64>,
-    /// Parent-side hard deadline per protocol turn (ms).
+    /// Client-side hard deadline per protocol turn (ms).
     pub request_timeout_ms: Option<f64>,
-    /// Grace for the automatic `maxDurationSecs` backstop (ms). Absent:
+    /// Grace for the automatic `maxFeedDurationSecs` backstop (ms). Absent:
     /// backstop disabled.
-    pub duration_limit_grace_ms: Option<f64>,
+    pub feed_duration_limit_grace_ms: Option<f64>,
+    /// Grace for the automatic `maxTurnDurationSecs` backstop (ms). Absent:
+    /// backstop disabled.
+    pub turn_duration_limit_grace_ms: Option<f64>,
     /// Recycle a worker after serving this many checkouts.
     pub max_checkouts_per_worker: Option<u32>,
+    /// Stream calls to async host functions without suspending (see
+    /// `PoolConfig::stream_async_calls`). Absent: off.
+    pub stream_async_calls: Option<bool>,
+}
+
+/// Options for a pool of remote workers ([`NativePool::remote`]). Timeouts
+/// are pre-normalised to milliseconds by the TypeScript `MontyRemote`.
+#[napi(object, js_name = "NativeRemotePoolOptions")]
+pub struct NativeRemotePoolOptions {
+    /// `http://`/`https://` URL of the server every checkout opens a stream to.
+    pub url: String,
+    /// Cap on concurrent streams; checkouts beyond it wait. Absent: the
+    /// CPU count.
+    pub max_processes: Option<u32>,
+    /// How long `enter()` waits for capacity (ms). Absent: forever.
+    pub checkout_timeout_ms: Option<f64>,
+    /// Client-side hard deadline per protocol turn (ms). Absent: none.
+    pub request_timeout_ms: Option<f64>,
+    /// As [`NativePoolOptions::feed_duration_limit_grace_ms`].
+    pub feed_duration_limit_grace_ms: Option<f64>,
+    /// As [`NativePoolOptions::turn_duration_limit_grace_ms`].
+    pub turn_duration_limit_grace_ms: Option<f64>,
+    /// Redial and reload a session a draining server stored, instead of
+    /// reporting the shutdown (see `PoolConfig::auto_resume`).
+    pub auto_resume: bool,
+    /// As [`NativePoolOptions::stream_async_calls`]. Absent: on.
+    pub stream_async_calls: Option<bool>,
+}
+
+/// One request-metadata entry for a remote checkout's stream.
+#[napi(object, js_name = "NativeHeader")]
+pub struct NativeHeader {
+    /// Metadata name, validated by `monty-pool` when the stream is opened.
+    pub name: String,
+    /// Metadata value, validated likewise.
+    pub value: String,
 }
 
 /// Session options for `checkout()`.
@@ -132,6 +187,63 @@ pub struct NativeCheckoutOptions {
     /// operand reprs to `n` bytes. The TypeScript wrapper normalizes the
     /// public `boolean | number` option into this encoding.
     pub assert_message_annotations: Option<u32>,
+
+    /// How long the worker may hold buffered `print()` output before sending
+    /// it (ms). Absent: the worker's default. `0` restores line buffering,
+    /// delivering each completed line on its own.
+    pub print_flush_interval_ms: Option<f64>,
+
+    /// The instant the clock calls read: `'system'`, `'call_host'` or
+    /// `'fixed'` (with the two `datetime*` parts below). Absent: `'system'`.
+    pub datetime_kind: Option<String>,
+    /// A fixed clock's instant, seconds since the Unix epoch (UTC).
+    pub datetime_unix_seconds: Option<BigInt>,
+    /// A fixed clock's sub-second part, 0..=999999.
+    pub datetime_microsecond: Option<u32>,
+    /// The sandbox zone: `'utc'`, `'named'` (an IANA name in `timezone_name`) or
+    /// `'fixed'` (with the two `timezone*` parts below). Absent: `'utc'`.
+    pub timezone_kind: Option<String>,
+    /// A fixed zone's offset from UTC, in seconds.
+    pub timezone_offset_seconds: Option<i32>,
+    /// A fixed zone's name, if it has one; a named zone's IANA name.
+    pub timezone_name: Option<String>,
+    /// Sleep policy: `'system'` (default), `'zero'` or `'call_host'`.
+    pub sleep: Option<String>,
+    /// Maximum seconds per system sleep (default 10); `Infinity` disables the cap.
+    pub sleep_system_max_secs: Option<f64>,
+    /// What `time.process_time()` reports: `'zero'` (default) or `'elapsed'`.
+    pub process_time: Option<String>,
+    /// Where `random` starts: `'system'`, `'call_host'` or `'seed'` (with
+    /// exactly one `random_seed_*` field below). Absent: `'system'`.
+    pub random_start_kind: Option<String>,
+    /// Integer seed encoded as two's-complement little-endian bytes.
+    pub random_seed_int: Option<Buffer>,
+    pub random_seed_float: Option<f64>,
+    pub random_seed_str: Option<String>,
+    pub random_seed_bytes: Option<Buffer>,
+    /// Ask a server that stores sessions not to store this one (`true`) or to
+    /// store it (`false`). Absent: the server's default. Subprocess workers ignore it.
+    pub ephemeral: Option<bool>,
+    /// Server-side profile to run the session under, sent unchecked. Absent:
+    /// the server's default. Subprocess workers ignore it.
+    pub profile: Option<String>,
+}
+
+/// Per-feed settings other than the mounts, passed by the TypeScript
+/// `MontySession` from its feed options.
+#[napi(object, js_name = "NativeFeedOptions")]
+pub struct NativeFeedOptions<'env> {
+    /// Absolute virtual working directory; unset takes the first mount, else `/`.
+    pub cwd: Option<String>,
+    /// Skip type checking for this feed even when the session enables it.
+    pub skip_type_check: bool,
+    /// `externalLookup` keys holding async functions, so a bare call to one
+    /// starts without waiting; unset makes every call suspend, as `feedStart()`
+    /// needs (see `Checkout::set_async_functions`).
+    pub async_functions: Option<Vec<String>>,
+    /// Receives the feed's streamed calls through all its turns; only `feedRun`
+    /// passes one, and without it every call suspends.
+    pub on_streamed_call: Option<StreamedCallCallback<'env>>,
 }
 
 /// One mount entry for a feed, pre-validated by the TypeScript `MountDir`.
@@ -145,8 +257,9 @@ pub struct NativeMount {
     pub mode: String,
     /// Cap on total bytes written through this mount.
     pub write_bytes_limit: Option<f64>,
-    /// Aggregate budget for retained overlay data and transient results.
-    pub memory_usage_limit: f64,
+    /// Aggregate budget for retained overlay data and transient results;
+    /// `monty_fs::DEFAULT_MEMORY_USAGE_LIMIT` when absent.
+    pub memory_usage_limit: Option<f64>,
 }
 
 /// A mount whose host directory is opened here and held until this object is
@@ -157,6 +270,8 @@ pub struct NativeMountDir {
     /// `None` once closed: the open directory is released and no later feed
     /// can mount it. A feed already running holds its own reference.
     spec: Option<MountSpec>,
+    /// The mount's memory budget, kept past `close` for the TypeScript wrapper.
+    memory_usage_limit: u64,
 }
 
 #[napi]
@@ -165,9 +280,17 @@ impl NativeMountDir {
     /// or the virtual path is not absolute.
     #[napi(constructor)]
     pub fn new(mount: NativeMount) -> Result<Self> {
+        let spec = MountSpec::try_from(mount)?;
         Ok(Self {
-            spec: Some(MountSpec::try_from(mount)?),
+            memory_usage_limit: spec.memory_usage_limit,
+            spec: Some(spec),
         })
+    }
+
+    /// The memory budget in bytes, the default's included.
+    #[napi(getter)]
+    pub fn memory_usage_limit(&self) -> f64 {
+        self.memory_usage_limit as f64
     }
 
     /// Releases the open directory. Idempotent.
@@ -177,12 +300,17 @@ impl NativeMountDir {
     }
 }
 
-/// A pool of `monty` worker subprocesses. Wrapped by the TypeScript `Monty`
-/// class — not part of the public API.
+/// A pool of `monty` worker subprocesses, or of remote workers reached over
+/// gRPC. Wrapped by the TypeScript `Monty` / `MontyRemote` classes —
+/// not part of the public API.
 #[napi(js_name = "NativePool")]
 pub struct NativePool {
     config: PoolConfig,
     pool: SharedPool,
+    /// Cancels pending checkouts without interrupting sessions already checked out.
+    closing: watch::Sender<bool>,
+    /// The public class wrapping this pool, named in its error messages.
+    pool_name: &'static str,
 }
 
 #[napi]
@@ -192,42 +320,78 @@ impl NativePool {
     #[napi(constructor)]
     pub fn new(options: NativePoolOptions) -> Result<Self> {
         let mut config = PoolConfig::subprocess(&options.binary_path);
+        config.execution_clock = match options.execution_clock.as_deref() {
+            None | Some("wall") => monty_types::ExecutionClock::Wall,
+            Some("cpu") => monty_types::ExecutionClock::Cpu,
+            Some(_) => return Err(invalid("executionClock must be 'wall' or 'cpu'")),
+        };
         config.min_processes = options.min_processes as usize;
         config.max_processes = options.max_processes as usize;
-        config.checkout_timeout = options.checkout_timeout_ms.map(duration_from_ms).transpose()?;
-        config.request_timeout = options.request_timeout_ms.map(duration_from_ms).transpose()?;
-        config.duration_limit_grace = options.duration_limit_grace_ms.map(duration_from_ms).transpose()?;
+        apply_timeouts(
+            &mut config,
+            options.checkout_timeout_ms,
+            options.request_timeout_ms,
+            options.feed_duration_limit_grace_ms,
+            options.turn_duration_limit_grace_ms,
+        )?;
         config.max_checkouts_per_worker = options.max_checkouts_per_worker;
-        if config.max_processes < 1 {
-            return Err(invalid("maxProcesses must be at least 1"));
-        }
+        config.stream_async_calls = options.stream_async_calls.unwrap_or(false);
         if config.min_processes > config.max_processes {
             return Err(invalid("minProcesses cannot exceed maxProcesses"));
         }
-        Ok(Self {
-            config,
-            pool: Arc::new(Mutex::new(None)),
-        })
+        Self::from_config(config, "Monty")
     }
 
-    /// Spawns the prewarmed workers off the event loop.
+    /// Configures a pool of remote workers: each checkout opens a stream to
+    /// `url` over the pool's one connection, and no stream is pre-warmed or reused.
+    #[napi(factory)]
+    pub fn remote(options: NativeRemotePoolOptions) -> Result<Self> {
+        let mut config = PoolConfig::remote(options.url);
+        if let Some(max) = options.max_processes {
+            config.max_processes = max as usize;
+        }
+        apply_timeouts(
+            &mut config,
+            options.checkout_timeout_ms,
+            options.request_timeout_ms,
+            options.feed_duration_limit_grace_ms,
+            options.turn_duration_limit_grace_ms,
+        )?;
+        config.auto_resume = options.auto_resume;
+        config.stream_async_calls = options.stream_async_calls.unwrap_or(true);
+        Self::from_config(config, "MontyRemote")
+    }
+
+    /// Spawns the prewarmed workers off the event loop. Resolves to an `ok`
+    /// turn, or a `connect` / `configuration` / `protocol` turn saying why not.
     #[napi]
-    pub fn start<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
+    pub fn start<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, Object<'env>>> {
         let config = self.config.clone();
         let slot = Arc::clone(&self.pool);
-        env.spawn_future(async move {
-            let pool = Pool::new(config).await.map_err(pool_error)?;
-            *lock(&slot) = Some(Arc::new(pool));
-            Ok(())
-        })
+        env.spawn_future_with_callback(
+            async move {
+                let outcome = match Pool::new(config).await {
+                    Ok(pool) => {
+                        *lock(&slot) = Some(Arc::new(pool));
+                        TurnOutcome::Ok
+                    }
+                    Err(err) => TurnOutcome::from(Err::<TurnEvent, _>(err)),
+                };
+                Ok((outcome, None))
+            },
+            turn_to_js,
+        )
     }
 
     /// Prepares a session; its worker is checked out by `NativeSession.enter`.
     #[napi]
     pub fn checkout(&self, options: NativeCheckoutOptions) -> Result<NativeSession> {
         let limits = options.limits.map(extract_limits).transpose()?;
+        let os_policy = extract_os_policy(&options)?;
         Ok(NativeSession {
             pool: Arc::clone(&self.pool),
+            closing: self.closing.subscribe(),
+            pool_name: self.pool_name,
             repl_config: ReplConfig {
                 script_name: options.script_name,
                 limits,
@@ -244,15 +408,32 @@ impl NativePool {
                     AssertMessageAnnotations::default,
                     AssertMessageAnnotations::from_max_bytes,
                 ),
+                print_flush_interval: options
+                    .print_flush_interval_ms
+                    .map(|ms| duration_from_ms("printFlushInterval", ms))
+                    .transpose()?,
+                os_policy,
+                persistence: match options.ephemeral {
+                    None => Persistence::ServerDefault,
+                    Some(true) => Persistence::Ephemeral,
+                    Some(false) => Persistence::Stored,
+                },
+                profile: options.profile,
+                // the pool's `streamAsyncCalls` alone decides for JS sessions
+                stream_async_calls: true,
             },
+
             checkout: Arc::new(AsyncMutex::new(None)),
+            session_id: Arc::new(Mutex::new(None)),
+            announced_calls: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
-    /// Shuts the pool down: idle workers exit, capacity is gone. Sessions
-    /// still checked out keep their workers until they finish.
+    /// Cancels pending checkouts and shuts idle workers down. Sessions
+    /// already checked out keep their workers until they finish.
     #[napi]
     pub fn close<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
+        self.closing.send_replace(true);
         let slot = Arc::clone(&self.pool);
         env.spawn_future(async move {
             let pool = lock(&slot).take();
@@ -261,6 +442,23 @@ impl NativePool {
                 drop(pool);
             }
             Ok(())
+        })
+    }
+}
+
+impl NativePool {
+    /// Checks the settings both transports share and wraps `config`;
+    /// `pool_name` is the TypeScript class, for error messages.
+    fn from_config(mut config: PoolConfig, pool_name: &'static str) -> Result<Self> {
+        if config.max_processes < 1 {
+            return Err(invalid("maxProcesses must be at least 1"));
+        }
+        config.metrics = configured_adapter().map(TelemetryAdapterHandle::metrics);
+        Ok(Self {
+            config,
+            pool: Arc::new(Mutex::new(None)),
+            closing: watch::channel(false).0,
+            pool_name,
         })
     }
 }
@@ -285,11 +483,12 @@ impl NativeTelemetryContext {
             .zip(self.span_id)
             .and_then(|(trace_id, span_id)| {
                 adapter
-                    .context(
+                    .context_with_remote(
                         &trace_id,
                         &span_id,
                         self.trace_flags.unwrap_or_default(),
                         self.trace_state.as_deref().unwrap_or_default(),
+                        false,
                     )
                     .ok()
             })
@@ -302,40 +501,88 @@ impl NativeTelemetryContext {
 #[napi(js_name = "NativeSession")]
 pub struct NativeSession {
     pool: SharedPool,
+    /// Observes closure while waiting to acquire a worker; unused after entry.
+    closing: watch::Receiver<bool>,
+    /// As [`NativePool`]'s, for the errors `enter` raises.
+    pool_name: &'static str,
     repl_config: ReplConfig,
     checkout: SharedCheckout,
+    /// The checkout's session ID, copied after entry and every turn so the
+    /// getter never waits on the checkout lock a running turn holds.
+    session_id: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Streamed calls announced mid-turn, by call ID, until TypeScript takes
+    /// them with [`NativeSession::take_streamed_call`].
+    announced_calls: Arc<Mutex<HashMap<u32, StreamedCall>>>,
 }
 
 #[napi]
 impl NativeSession {
-    /// Checks a worker out of the pool (spawning one if allowed) and creates
-    /// the REPL session in it. Rejects with the pool error message on
-    /// exhaustion or spawn failure.
+    /// Takes the streamed call announced mid-turn to a feed's `on_streamed_call`,
+    /// converted to a JS object; `null` once taken.
+    #[napi]
+    pub fn take_streamed_call<'env>(&self, env: &'env Env, call_id: u32) -> Result<Option<Object<'env>>> {
+        let call = lock(&self.announced_calls).remove(&call_id);
+        call.map(|call| streamed_call_to_js(env, call)).transpose()
+    }
+
+    /// Checks a worker out of the pool (spawning or dialing one if allowed)
+    /// and creates the REPL session in it. `metadata` becomes a remote
+    /// pool's stream metadata; a subprocess pool ignores them. Resolves to
+    /// `{kind:'ok'}` or a failure turn object (`exhausted` for a checkout
+    /// timeout), so the TypeScript layer raises the same classes as for a turn;
+    /// rejects only when the pool is closed or not started.
     #[napi]
     pub fn enter<'env>(
         &self,
         env: &'env Env,
         telemetry_context: Option<NativeTelemetryContext>,
-    ) -> Result<PromiseRaw<'env, ()>> {
+        metadata: Option<Vec<NativeHeader>>,
+    ) -> Result<PromiseRaw<'env, Object<'env>>> {
         let pool = Arc::clone(&self.pool);
+        let mut closing = self.closing.clone();
+        let pool_name = self.pool_name;
         let repl_config = self.repl_config.clone();
         let slot = Arc::clone(&self.checkout);
         let telemetry_context =
-            telemetry_context.and_then(|context| configured_adapter().map(|adapter| context.parse(adapter)));
-        env.spawn_future(async move {
-            let pool = lock(&pool)
-                .as_ref()
-                .map(Arc::clone)
-                .ok_or_else(|| invalid("the pool is not started — create it with Monty.create()"))?;
-            let checkout = if let Some(context) = telemetry_context {
-                pool.checkout_with_telemetry(&repl_config, context).await
-            } else {
-                pool.checkout(&repl_config).await
-            }
-            .map_err(pool_error)?;
-            *slot.lock().await = Some(checkout);
-            Ok(())
-        })
+            telemetry_context.and_then(|context| configured_tracing_adapter().map(|adapter| context.parse(adapter)));
+        let metadata = metadata
+            .unwrap_or_default()
+            .into_iter()
+            .map(|header| (header.name, header.value))
+            .collect();
+        env.spawn_future_with_callback(
+            async move {
+                let checkout = tokio::select! {
+                    biased;
+                    _ = closing.wait_for(|closed| *closed) => {
+                        return Err(invalid(&format!("the pool is closed — create a new {pool_name} pool")));
+                    }
+                    checkout = async {
+                        let pool = lock(&pool).as_ref().map(Arc::clone).ok_or_else(|| {
+                            invalid(&format!("the pool is not started — create it with {pool_name}.create()"))
+                        })?;
+                        Ok::<_, Error>(pool
+                            .checkout_with(
+                                &repl_config,
+                                CheckoutOptions::default()
+                                    .with_telemetry(telemetry_context)
+                                    .with_metadata(metadata),
+                            )
+                            .await)
+                    } => checkout?,
+                };
+                let outcome = match checkout {
+                    Ok(checkout) => {
+                        *slot.lock().await = Some(checkout);
+                        TurnOutcome::Ok
+                    }
+                    Err(err @ PoolError::Exhausted) => TurnOutcome::Exhausted(err.to_string()),
+                    Err(err) => TurnOutcome::from(Err::<TurnEvent, _>(err)),
+                };
+                Ok((outcome, None))
+            },
+            turn_to_js,
+        )
     }
 
     /// Runs one feed turn: executes `code` until completion or the first
@@ -347,16 +594,34 @@ impl NativeSession {
         code: String,
         inputs: Option<Object<'env>>,
         mounts: Vec<ClassInstance<'env, NativeMountDir>>,
-        skip_type_check: bool,
+        options: NativeFeedOptions<'env>,
         on_print: PrintCallback<'env>,
     ) -> Result<PromiseRaw<'env, Object<'env>>> {
         let inputs = convert_inputs(env, inputs)?;
         let mounts = mount_specs(&mounts)?;
+        let NativeFeedOptions {
+            cwd,
+            skip_type_check,
+            async_functions,
+            on_streamed_call,
+        } = options;
+        let handler = on_streamed_call
+            .map(|callback| self.streamed_call_handler(callback))
+            .transpose()?;
         self.run_turn(
             env,
             on_print,
             outcome_fn(move |checkout, on_print| {
-                Box::pin(async move { checkout.feed(&code, inputs, mounts, skip_type_check, on_print).await })
+                Box::pin(async move {
+                    checkout.set_async_functions(async_functions);
+                    checkout.set_streamed_call_handler(handler);
+                    let outcome = checkout
+                        .feed_with_cwd(code, inputs, mounts, cwd.as_deref(), skip_type_check, on_print)
+                        .await;
+                    // a refused feed never adopted its handler; drop it, as monty-python does
+                    checkout.set_streamed_call_handler(None);
+                    outcome
+                })
             }),
         )
     }
@@ -437,6 +702,51 @@ impl NativeSession {
         )
     }
 
+    /// Reads one candidate file of a pending `import` call through this
+    /// feed's mounts without resuming the worker. Resolves to
+    /// `{kind: 'moduleText', text}`, `{kind: 'moduleMissing'}`,
+    /// `{kind: 'moduleReadError', excType, message}`, or `{kind: 'notMounted'}`
+    /// when no mount covers `path`.
+    #[napi]
+    pub fn read_from_mounts<'env>(
+        &self,
+        env: &'env Env,
+        path: String,
+        on_print: PrintCallback<'env>,
+    ) -> Result<PromiseRaw<'env, Object<'env>>> {
+        self.run_outcome(
+            env,
+            on_print,
+            outcome_fn(move |checkout, _| {
+                Box::pin(async move {
+                    match checkout.read_from_mounts(&path).await {
+                        Ok(ModuleRead::NotHandled) => TurnOutcome::NotMounted,
+                        Ok(read) => TurnOutcome::ModuleRead(read),
+                        Err(err) => TurnOutcome::from(StdResult::<TurnEvent, PoolError>::Err(err)),
+                    }
+                })
+            }),
+        )
+    }
+
+    /// Answers an `import` call with the module's file, found at `path` on
+    /// its search path; the sandbox runs `source` as the module.
+    #[napi]
+    pub fn resume_module_file<'env>(
+        &self,
+        env: &'env Env,
+        path: String,
+        source: String,
+        on_print: PrintCallback<'env>,
+    ) -> Result<PromiseRaw<'env, Object<'env>>> {
+        let file = ModuleFile { path, source };
+        self.run_turn(
+            env,
+            on_print,
+            outcome_fn(|checkout, on_print| Box::pin(checkout.resume(ResumeValue::ModuleFile(file), on_print))),
+        )
+    }
+
     /// Answers a `functionCall` suspension whose name has no handler: the
     /// sandbox raises `NameError`.
     #[napi]
@@ -487,12 +797,57 @@ impl NativeSession {
     ) -> Result<PromiseRaw<'env, Object<'env>>> {
         let resolved = match value {
             Some(wrapper) => Some(name_lookup_value(env, &wrapper)?),
-            None => function_name.map(|name| MontyObject::Function { name, docstring: None }),
+            None => function_name.map(|name| MontyObject::function(name, None)),
         };
         self.run_turn(
             env,
             on_print,
             outcome_fn(move |checkout, on_print| Box::pin(checkout.resume_name_lookup(resolved, on_print))),
+        )
+    }
+
+    /// Answers a lazy attribute `nameLookup` (one carrying an `objectId`) with
+    /// the host's value. Unlike `resume_name_lookup`, a value that cannot cross
+    /// the wire is raised in the sandbox as `TypeError`, as `resume_return`
+    /// does: the host has served the attribute, so the failure is sandbox
+    /// code's to catch rather than a rejected turn.
+    #[napi]
+    pub fn resume_lazy_attr<'env>(
+        &self,
+        env: &'env Env,
+        value: Unknown<'env>,
+        on_print: PrintCallback<'env>,
+    ) -> Result<PromiseRaw<'env, Object<'env>>> {
+        let resolved = match sendable_value(env, value) {
+            Ok(value) => NameLookupResult::Value(value),
+            Err(exc) => NameLookupResult::Error(exc),
+        };
+        self.run_turn(
+            env,
+            on_print,
+            outcome_fn(move |checkout, on_print| Box::pin(checkout.resume_name_lookup(resolved, on_print))),
+        )
+    }
+
+    /// Answers a `nameLookup` suspension with an exception raised where the
+    /// lookup suspended — how a host error while serving a lazy attribute
+    /// reaches sandbox code as a catchable exception. Same `exc_type` mapping
+    /// as `resume_error`.
+    #[napi]
+    pub fn resume_name_lookup_error<'env>(
+        &self,
+        env: &'env Env,
+        exc_type: String,
+        message: String,
+        on_print: PrintCallback<'env>,
+    ) -> Result<PromiseRaw<'env, Object<'env>>> {
+        let exc = exception_from_parts(&exc_type, message);
+        self.run_turn(
+            env,
+            on_print,
+            outcome_fn(move |checkout, on_print| {
+                Box::pin(checkout.resume_name_lookup(NameLookupResult::Error(exc), on_print))
+            }),
         )
     }
 
@@ -513,7 +868,7 @@ impl NativeSession {
                 let value = if ok {
                     match result.get::<Unknown>("value")? {
                         Some(value) => sendable_resume(env, value),
-                        None => ResumeValue::Return(MontyObject::None),
+                        None => ResumeValue::Return(MontyObject::none()),
                     }
                 } else {
                     let exc_type: String = require(&result, "excType")?;
@@ -561,15 +916,24 @@ impl NativeSession {
     }
 
     /// Serializes the worker's session state (idle or suspended) into opaque
-    /// bytes via monty's dump format. The session stays usable.
+    /// bytes via monty's dump format — or, against a server that stores
+    /// sessions, the ID of the stored record. The session stays usable.
+    /// Resolves to `{kind:'dumped', state}` or a failure turn object; takes
+    /// `on_print` to share the turn machinery, never invoking it.
     #[napi]
-    pub fn dump<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, Buffer>> {
-        let slot = Arc::clone(&self.checkout);
-        env.spawn_future(async move {
-            let mut guard = slot.lock().await;
-            let checkout = guard.as_mut().ok_or_else(|| pool_error(PoolError::Finished))?;
-            checkout.dump().await.map(Buffer::from).map_err(pool_error)
-        })
+    pub fn dump<'env>(&self, env: &'env Env, on_print: PrintCallback<'env>) -> Result<PromiseRaw<'env, Object<'env>>> {
+        self.run_outcome(
+            env,
+            on_print,
+            outcome_fn(|checkout, _on_print| {
+                Box::pin(async move {
+                    match checkout.dump().await {
+                        Ok(state) => TurnOutcome::Dumped(state),
+                        Err(err) => TurnOutcome::from(Err::<TurnEvent, _>(err)),
+                    }
+                })
+            }),
+        )
     }
 
     /// Installs third-party Python packages into the session via the worker's
@@ -600,22 +964,51 @@ impl NativeSession {
         )
     }
 
+    /// Opens the session if no request has yet, sending its `Configure` alone,
+    /// so a storing server's `sessionId` is set once this resolves. Resolves to
+    /// an `ok` turn, or what a refused first request would.
+    #[napi]
+    pub fn open<'env>(&self, env: &'env Env, on_print: PrintCallback<'env>) -> Result<PromiseRaw<'env, Object<'env>>> {
+        self.run_outcome(
+            env,
+            on_print,
+            outcome_fn(move |checkout, _on_print| {
+                Box::pin(async move {
+                    match checkout.open().await {
+                        Ok(()) => TurnOutcome::Ok,
+                        Err(err) => TurnOutcome::from(Err::<TurnEvent, _>(err)),
+                    }
+                })
+            }),
+        )
+    }
+
     /// Ends the session and returns the worker to the pool (best effort — a
     /// crashed worker has already been discarded and replaced).
     #[napi]
     pub fn finish<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
         let slot = Arc::clone(&self.checkout);
+        let session_id = Arc::clone(&self.session_id);
         env.spawn_future(async move {
             // take in its own statement so the lock is released before the
             // finish turn runs
             let checkout = slot.lock().await.take();
             if let Some(checkout) = checkout {
+                // the getter reads the cache once the checkout is gone
+                *lock(&session_id) = checkout.session_id().map(<[u8]>::to_vec);
                 // best effort: a worker that cannot reset is discarded by
                 // monty-pool itself
                 let _ = checkout.finish().await;
             }
             Ok(())
         })
+    }
+
+    /// Pool-assigned identity, captured by the JS session before it starts any turns.
+    #[must_use]
+    #[napi(getter)]
+    pub fn worker_id(&self) -> Option<f64> {
+        self.checkout.try_lock().ok()?.as_ref()?.worker_id().map(|id| id as f64)
     }
 
     /// OS process id of this session's worker, or `null` when no worker is
@@ -625,6 +1018,14 @@ impl NativeSession {
     #[napi(getter)]
     pub fn worker_pid(&self) -> Option<u32> {
         self.checkout.try_lock().ok()?.as_ref().and_then(Checkout::pid)
+    }
+
+    /// The opaque ID a server that stores sessions gave this session, or
+    /// `null`: subprocess workers, ephemeral sessions and servers that store
+    /// nothing. As of the last completed turn, so an auto-resume shows here.
+    #[napi(getter)]
+    pub fn session_id(&self) -> Option<Buffer> {
+        lock(&self.session_id).clone().map(Buffer::from)
     }
 }
 
@@ -651,6 +1052,25 @@ impl NativeSession {
         )
     }
 
+    /// The checkout handler announcing each of one feed's streamed calls to
+    /// `callback`, awaited in order with prints so TypeScript registers the call's
+    /// future before the next frame; the call waits in `announced_calls` for
+    /// `take_streamed_call`. The checkout owns the handler, so `finish` releases
+    /// it, and weak, so an idle session does not keep Node's event loop alive.
+    fn streamed_call_handler(&self, callback: StreamedCallCallback<'_>) -> Result<OnStreamedCall> {
+        let tsfn = Arc::new(callback.build_threadsafe_function().weak::<true>().build()?);
+        let announced_calls = Arc::clone(&self.announced_calls);
+        Ok(Box::new(move |call: StreamedCall| {
+            let call_id = call.call_id;
+            let span_key = callback_span_key(&call.callback_context);
+            lock(&announced_calls).insert(call_id, call);
+            let tsfn = Arc::clone(&tsfn);
+            Box::pin(async move {
+                let _ = tsfn.call_async(FnArgs::from((call_id, span_key))).await;
+            })
+        }))
+    }
+
     /// The shared turn machinery behind [`run_turn`](Self::run_turn): locks the
     /// checkout inside the spawned future, streams prints, and resolves the
     /// computed [`TurnOutcome`] to a JS turn object. `compute` returns the
@@ -664,12 +1084,14 @@ impl NativeSession {
     ) -> Result<PromiseRaw<'env, Object<'env>>> {
         let tsfn = Arc::new(on_print.build_threadsafe_function().build()?);
         let slot = Arc::clone(&self.checkout);
+        let session_id = Arc::clone(&self.session_id);
         env.spawn_future_with_callback(
             async move {
                 let mut guard = slot.lock().await;
                 let Some(checkout) = guard.as_mut() else {
-                    return Ok(TurnOutcome::Protocol(
-                        "the session is closed — check out a new one".to_owned(),
+                    return Ok((
+                        TurnOutcome::Protocol("the session is closed — check out a new one".to_owned()),
+                        None,
                     ));
                 };
                 // Forward each print to JS and *await the callback having
@@ -684,12 +1106,19 @@ impl NativeSession {
                         PrintStream::Stderr => "stderr",
                     };
                     let tsfn = Arc::clone(&tsfn);
-                    let args = FnArgs::from((stream.to_owned(), text.to_owned()));
+                    let args = FnArgs::from((
+                        stream.to_owned(),
+                        text.to_owned(),
+                        callback_span_key(&Context::current()),
+                    ));
                     Box::pin(async move {
                         let _ = tsfn.call_async(args).await;
                     })
                 };
-                Ok(compute(checkout, &mut on_print).await)
+                let outcome = compute(checkout, &mut on_print).await;
+                // a load or an auto-resume can each move the session to a new ID
+                *lock(&session_id) = checkout.session_id().map(<[u8]>::to_vec);
+                Ok((outcome, callback_span_key(&checkout.callback_context())))
             },
             turn_to_js,
         )
@@ -713,6 +1142,29 @@ enum TurnOutcome {
     },
     /// The worker (or caller) violated the protocol; the session is lost.
     Protocol(String),
+    /// A remote connection failed before the session opened.
+    Connect {
+        message: String,
+        details: Box<RemoteDisconnect>,
+    },
+    /// The pool or request configuration is invalid or incompatible with the server.
+    Configuration(String),
+    /// A remote worker's stream ended mid-session; the session is lost.
+    /// `details` is the status or transport failure that ended it, when known.
+    Disconnected {
+        message: String,
+        details: Option<Box<RemoteDisconnect>>,
+    },
+    /// The remote server refused to open the session's stream, so no session
+    /// existed; `details` is the status it refused with. Only produced by
+    /// [`NativeSession::enter`].
+    Refused {
+        message: String,
+        details: Box<RemoteDisconnect>,
+    },
+    /// A draining server declined the request, which did not run; `dump`
+    /// names what restores the session, when the server stored it.
+    Shutdown { message: String, dump: Option<Vec<u8>> },
     /// A restore of an idle (between-feeds) dump — there is no suspension to
     /// resume. Only produced by [`NativeSession::restore`].
     LoadedIdle,
@@ -721,8 +1173,18 @@ enum TurnOutcome {
     /// [`NativeSession::resume_from_mounts`].
     NotMounted,
     /// A non-feed request succeeded with no value or suspension. Produced by
-    /// [`NativeSession::install_dependencies`].
+    /// [`NativePool::start`], [`NativeSession::install_dependencies`] and
+    /// [`NativeSession::enter`].
     Ok,
+    /// No worker became available within the checkout timeout. Only produced
+    /// by [`NativeSession::enter`].
+    Exhausted(String),
+    /// The session's dump (or stored-record ID). Only produced by
+    /// [`NativeSession::dump`].
+    Dumped(Vec<u8>),
+    /// A mount's answer to reading an import's candidate file; never
+    /// [`ModuleRead::NotHandled`]. Only produced by [`NativeSession::read_from_mounts`].
+    ModuleRead(ModuleRead),
 }
 
 impl From<StdResult<TurnEvent, PoolError>> for TurnOutcome {
@@ -731,40 +1193,67 @@ impl From<StdResult<TurnEvent, PoolError>> for TurnOutcome {
             Ok(event) => Self::Event(event),
             Err(PoolError::Runtime(exc)) => Self::Runtime(exc),
             Err(PoolError::Typing(diagnostics)) => Self::Typing(diagnostics),
-            Err(err @ PoolError::Timeout { .. }) => Self::Crashed {
-                message: err.to_string(),
-                timed_out: true,
-                exit_status: None,
-            },
-            // `status` is `Copy`, so it can be reported *and* handed back to
-            // the error, whose own Display picks between "while <doing X>"
-            // and the worker's stated reason — don't re-derive that here.
-            Err(PoolError::Crashed { status, cause }) => Self::Crashed {
-                exit_status: status.map(|status| status.to_string()),
-                message: PoolError::Crashed { status, cause }.to_string(),
-                timed_out: false,
-            },
-            // WebSocket-only, so both are unreachable here (the napi binding
-            // is subprocess-only). Mapped to their local analogue anyway
-            // rather than falling through to a misleading protocol error: a
-            // dropped connection and a server shutdown both mean the session
-            // is gone, which is what `Crashed` tells the caller.
-            Err(err @ (PoolError::Disconnected { .. } | PoolError::Shutdown { .. })) => Self::Crashed {
-                message: err.to_string(),
-                timed_out: false,
-                exit_status: None,
-            },
-            Err(other) => Self::Protocol(other.to_string()),
+            Err(PoolError::Configuration(message)) => Self::Configuration(message),
+            // rendered before the match: these variants' Display reads fields
+            // (status, dump, remote details) that the outcome then takes back out
+            Err(err) => {
+                let message = err.to_string();
+                match err {
+                    PoolError::Timeout { .. } | PoolError::CpuLimit { .. } => Self::Crashed {
+                        message,
+                        timed_out: true,
+                        exit_status: None,
+                    },
+                    PoolError::Crashed { status, .. } => Self::Crashed {
+                        message,
+                        timed_out: false,
+                        exit_status: status.map(|status| status.to_string()),
+                    },
+                    PoolError::Disconnected { remote, .. } => Self::Disconnected {
+                        message,
+                        details: remote,
+                    },
+                    PoolError::Connect { details, .. } => Self::Connect { message, details },
+                    PoolError::Refused { refusal, .. } => Self::Refused {
+                        message,
+                        details: refusal,
+                    },
+                    PoolError::Shutdown { dump } => Self::Shutdown { message, dump },
+                    _ => Self::Protocol(message),
+                }
+            }
         }
     }
+}
+
+/// Writes a remote status's fields — its code,
+/// message and cause, or the transport error — onto a turn object.
+fn set_remote_details(obj: &mut Object, details: RemoteDisconnect) -> Result<()> {
+    if let Some(code) = details.status_code {
+        obj.set("statusCode", code)?;
+    }
+    if let Some(status_message) = details.status_message {
+        obj.set("statusMessage", status_message)?;
+    }
+    if let Some(cause) = details.cause {
+        obj.set("remoteCause", cause.as_str())?;
+    }
+    if let Some(error) = details.transport_error {
+        obj.set("transportError", error)?;
+    }
+    Ok(())
 }
 
 /// Converts a turn outcome into the JS turn object consumed by
 /// `ts/session.ts`. All keys are fixed strings; sandbox-controlled data only
 /// ever appears in *values* (kwargs cross as `[key, value]` pairs so the
-/// TypeScript layer can build a null-prototype record safely).
-fn turn_to_js(env: &Env, outcome: TurnOutcome) -> Result<Object<'_>> {
+/// TypeScript layer can build a null-prototype record safely). A call's
+/// arena is decoded once, so an object passed twice arrives as one JS object.
+fn turn_to_js(env: &Env, (outcome, context): (TurnOutcome, Option<String>)) -> Result<Object<'_>> {
     let mut obj = Object::new(env)?;
+    if let Some(context) = context {
+        obj.set("callbackSpanKey", context)?;
+    }
     match outcome {
         TurnOutcome::Event(TurnEvent::Complete(value)) => {
             obj.set("kind", "complete")?;
@@ -773,36 +1262,62 @@ fn turn_to_js(env: &Env, outcome: TurnOutcome) -> Result<Object<'_>> {
         TurnOutcome::Event(TurnEvent::FunctionCall {
             function_name,
             args,
-            kwargs,
             call_id,
-            method_call,
+            object_id,
+            allow_eager_await,
+            position,
         }) => {
             obj.set("kind", "functionCall")?;
+            obj.set("position", source_range_to_js(env, &position)?)?;
+            obj.set("allowEagerAwait", allow_eager_await)?;
             obj.set("functionName", function_name)?;
-            obj.set("args", values_to_js(env, &args)?)?;
-            obj.set("kwargs", pairs_to_js(env, &kwargs)?)?;
+            let (graph, arg_ids, kwarg_ids) = unstable::call_args_parts(&args);
+            let arena = DecodedArena::new(graph, env)?;
+            obj.set("args", values_to_js(env, &arena, arg_ids)?)?;
+            obj.set("kwargs", pairs_to_js(env, &arena, kwarg_ids)?)?;
             obj.set("callId", call_id)?;
-            obj.set("methodCall", method_call)?;
+            // the routed receiver uuid as a canonical string
+            obj.set("objectId", object_id.map(|uuid| uuid.to_string()))?;
         }
         TurnOutcome::Event(TurnEvent::OsCall {
             function_name,
             args,
-            kwargs,
             call_id,
+            allow_eager_await,
+            system_sleep,
+            position,
         }) => {
             obj.set("kind", "osCall")?;
+            obj.set("position", source_range_to_js(env, &position)?)?;
             obj.set("functionName", function_name)?;
-            obj.set("args", values_to_js(env, &args)?)?;
-            obj.set("kwargs", pairs_to_js(env, &kwargs)?)?;
+            if let Some(delay) = system_sleep {
+                obj.set("systemSleepSecs", delay.as_secs_f64())?;
+            }
+            let (graph, arg_ids, kwarg_ids) = unstable::call_args_parts(&args);
+            let arena = DecodedArena::new(graph, env)?;
+            obj.set("args", values_to_js(env, &arena, arg_ids)?)?;
+            obj.set("kwargs", pairs_to_js(env, &arena, kwarg_ids)?)?;
             obj.set("callId", call_id)?;
+            obj.set("allowEagerAwait", allow_eager_await)?;
         }
-        TurnOutcome::Event(TurnEvent::NameLookup { name }) => {
+        TurnOutcome::Event(TurnEvent::NameLookup {
+            name,
+            object_id,
+            position,
+        }) => {
             obj.set("kind", "nameLookup")?;
             obj.set("name", name)?;
+            // the receiver uuid as a canonical string
+            obj.set("objectId", object_id.map(|uuid| uuid.to_string()))?;
+            obj.set("position", source_range_to_js(env, &position)?)?;
         }
-        TurnOutcome::Event(TurnEvent::ResolveFutures { pending_call_ids }) => {
+        TurnOutcome::Event(TurnEvent::ResolveFutures {
+            pending_call_ids,
+            position,
+        }) => {
             obj.set("kind", "resolveFutures")?;
             obj.set("pendingCallIds", pending_call_ids)?;
+            obj.set("position", source_range_to_js(env, &position)?)?;
         }
         TurnOutcome::Runtime(exc) => {
             obj.set("kind", "error")?;
@@ -828,24 +1343,97 @@ fn turn_to_js(env: &Env, outcome: TurnOutcome) -> Result<Object<'_>> {
             obj.set("kind", "protocol")?;
             obj.set("message", message)?;
         }
+        TurnOutcome::Configuration(message) => {
+            obj.set("kind", "configuration")?;
+            obj.set("message", message)?;
+        }
+        TurnOutcome::Connect { message, details } => {
+            obj.set("kind", "connect")?;
+            obj.set("message", message)?;
+            set_remote_details(&mut obj, *details)?;
+        }
+        TurnOutcome::Disconnected { message, details } => {
+            obj.set("kind", "disconnected")?;
+            obj.set("message", message)?;
+            if let Some(details) = details {
+                set_remote_details(&mut obj, *details)?;
+            }
+        }
+        TurnOutcome::Refused { message, details } => {
+            obj.set("kind", "refused")?;
+            obj.set("message", message)?;
+            // retry hints only mean something before a session exists
+            obj.set("retryable", details.retryable())?;
+            if let Some(delay) = details.retry_after {
+                obj.set("retryAfter", delay.as_secs_f64())?;
+            }
+            set_remote_details(&mut obj, *details)?;
+        }
+        TurnOutcome::Shutdown { message, dump } => {
+            obj.set("kind", "shutdown")?;
+            obj.set("message", message)?;
+            if let Some(dump) = dump {
+                obj.set("dump", Buffer::from(dump))?;
+            }
+        }
+        TurnOutcome::Dumped(state) => {
+            obj.set("kind", "dumped")?;
+            obj.set("state", Buffer::from(state))?;
+        }
         TurnOutcome::LoadedIdle => {
             obj.set("kind", "loaded")?;
         }
-        TurnOutcome::NotMounted => {
+        TurnOutcome::NotMounted | TurnOutcome::ModuleRead(ModuleRead::NotHandled) => {
             obj.set("kind", "notMounted")?;
+        }
+        TurnOutcome::ModuleRead(ModuleRead::Text(text)) => {
+            obj.set("kind", "moduleText")?;
+            obj.set("text", text)?;
+        }
+        TurnOutcome::ModuleRead(ModuleRead::Missing) => {
+            obj.set("kind", "moduleMissing")?;
+        }
+        TurnOutcome::ModuleRead(ModuleRead::Error(exc)) => {
+            obj.set("kind", "moduleReadError")?;
+            obj.set("excType", exc.exc_type().to_string())?;
+            obj.set("message", exc.message().unwrap_or_default())?;
         }
         TurnOutcome::Ok => {
             obj.set("kind", "ok")?;
+        }
+        TurnOutcome::Exhausted(message) => {
+            obj.set("kind", "exhausted")?;
+            obj.set("message", message)?;
         }
     }
     Ok(obj)
 }
 
+/// One streamed call as a JS object: functionName, args, kwargs, callId and position.
+fn streamed_call_to_js(env: &Env, call: StreamedCall) -> Result<Object<'_>> {
+    let StreamedCall {
+        function_name,
+        args,
+        call_id,
+        position,
+        ..
+    } = call;
+    let mut object = Object::new(env)?;
+    object.set("functionName", function_name)?;
+    let (graph, arg_ids, kwarg_ids) = unstable::call_args_parts(&args);
+    let arena = DecodedArena::new(graph, env)?;
+    object.set("args", values_to_js(env, &arena, arg_ids)?)?;
+    object.set("kwargs", pairs_to_js(env, &arena, kwarg_ids)?)?;
+    object.set("callId", call_id)?;
+    object.set("position", source_range_to_js(env, &position)?)?;
+    Ok(object)
+}
+
 /// Converts positional call arguments for a turn object.
-fn values_to_js<'env>(env: &'env Env, values: &[MontyObject]) -> Result<Array<'env>> {
+fn values_to_js<'env>(env: &'env Env, arena: &DecodedArena<'env>, values: &[NodeId]) -> Result<Array<'env>> {
     let mut array = env.create_array(u32::try_from(values.len()).map_err(|_| invalid("too many arguments"))?)?;
     for (i, value) in (0u32..).zip(values.iter()) {
-        array.set(i, monty_to_js(value, env)?)?;
+        array.set(i, arena.get(*value))?;
     }
     Ok(array)
 }
@@ -853,12 +1441,12 @@ fn values_to_js<'env>(env: &'env Env, values: &[MontyObject]) -> Result<Array<'e
 /// Converts kwargs as an array of `[key, value]` pairs. Keys cross as plain
 /// values — never as JS object property names — so a sandbox-chosen key like
 /// `__proto__` cannot touch any prototype here.
-fn pairs_to_js<'env>(env: &'env Env, pairs: &[(MontyObject, MontyObject)]) -> Result<Array<'env>> {
+fn pairs_to_js<'env>(env: &'env Env, arena: &DecodedArena<'env>, pairs: &[(NodeId, NodeId)]) -> Result<Array<'env>> {
     let mut array = env.create_array(u32::try_from(pairs.len()).map_err(|_| invalid("too many kwargs"))?)?;
     for (i, (key, value)) in (0u32..).zip(pairs.iter()) {
         let mut pair = env.create_array(2)?;
-        pair.set(0, monty_to_js(key, env)?)?;
-        pair.set(1, monty_to_js(value, env)?)?;
+        pair.set(0, arena.get(*key))?;
+        pair.set(1, arena.get(*value))?;
         array.set(i, pair)?;
     }
     Ok(array)
@@ -882,6 +1470,15 @@ fn exception_to_js<'env>(env: &'env Env, exc: &MontyException) -> Result<Object<
     Ok(obj)
 }
 
+/// Builds the `position` object of a suspension turn (`SourceRange` in `ts/errors.ts`).
+fn source_range_to_js<'env>(env: &'env Env, range: &SourceRange) -> Result<Object<'env>> {
+    let mut obj = Object::new(env)?;
+    obj.set("filename", range.filename.as_str())?;
+    obj.set("start", range.start)?;
+    obj.set("end", range.end)?;
+    Ok(obj)
+}
+
 /// Converts one stack frame, field-for-field what `renderTraceback` needs.
 fn frame_to_js<'env>(env: &'env Env, frame: &StackFrame) -> Result<Object<'env>> {
     let mut obj = Object::new(env)?;
@@ -901,26 +1498,25 @@ fn frame_to_js<'env>(env: &'env Env, frame: &StackFrame) -> Result<Object<'env>>
     Ok(obj)
 }
 
-/// Converts the `inputs` record into named wire values, rejecting values the
-/// wire cannot carry (the feed has not started, so failing here is safe).
-fn convert_inputs(env: &Env, inputs: Option<Object<'_>>) -> Result<Vec<(String, MontyObject)>> {
+/// Converts the `inputs` record into a feed's named values. One arena holds
+/// every input, so an object passed under two names is one sandbox object.
+/// An unconvertible value fails the call: the feed has not started, so
+/// failing here is safe.
+fn convert_inputs<'env>(env: &'env Env, inputs: Option<Object<'env>>) -> Result<NamedValues> {
     let Some(inputs) = inputs else {
-        return Ok(vec![]);
+        return Ok(NamedValues::new());
     };
-    Object::keys(&inputs)?
+    let mut encoder = GraphEncoder::new(env)?;
+    let names = Object::keys(&inputs)?
         .into_iter()
         .map(|name| {
-            let value = match inputs.get::<Unknown>(&name)? {
-                Some(value) => js_to_monty(value, *env)?,
-                None => MontyObject::None,
-            };
-            if exceeds_max_value_depth(&value) {
-                Err(invalid("Max input depth exceeded"))
-            } else {
-                Ok((name, value))
-            }
+            // `get_named_property` (not `get`) so an `undefined` input still
+            // converts (to `None`) instead of collapsing to absent
+            let value: Unknown = inputs.get_named_property(&name)?;
+            Ok((name, encoder.push(value)?))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok(unstable::named_values_from_parts(encoder.finish(), names).expect("encoded roots are valid"))
 }
 
 /// Converts a non-callable `externalLookup` entry — carried inside a
@@ -930,16 +1526,11 @@ fn convert_inputs(env: &Env, inputs: Option<Object<'_>>) -> Result<Vec<(String, 
 /// (which becomes a catchable in-sandbox error), the worker has not yet
 /// observed the name, so a bad value fails the turn cleanly — matching the
 /// Python resolver, which surfaces a conversion error rather than `NameError`.
-fn name_lookup_value(env: &Env, wrapper: &Object<'_>) -> Result<MontyObject> {
+fn name_lookup_value<'env>(env: &'env Env, wrapper: &Object<'env>) -> Result<MontyObject> {
     // `get_named_property` (not `get`) so an inner `undefined` still converts
     // (to `None`) instead of collapsing back to Option::None.
     let value: Unknown = wrapper.get_named_property("value")?;
-    let obj = js_to_monty(value, *env)?;
-    if exceeds_max_value_depth(&obj) {
-        Err(invalid("Max input depth exceeded"))
-    } else {
-        Ok(obj)
-    }
+    js_to_monty(value, env)
 }
 
 /// Reads a required field from a JS object argument.
@@ -949,18 +1540,20 @@ fn require<T: FromNapiValue>(obj: &Object<'_>, field: &str) -> Result<T> {
 }
 
 /// Converts an external call's return value into a resume. Values that
-/// cannot cross the wire — unconvertible or too deeply nested — become a
-/// catchable in-sandbox error instead: the worker is suspended awaiting
-/// exactly one resume, so this must never fail.
-fn sendable_resume(env: &Env, value: Unknown<'_>) -> ResumeValue {
-    match js_to_monty(value, *env) {
-        Ok(value) if exceeds_max_value_depth(&value) => ResumeValue::Error(MontyException::new(
-            ExcType::RuntimeError,
-            Some("Max input depth exceeded".to_owned()),
-        )),
+/// cannot cross the wire — unconvertible or cyclic — become a catchable
+/// in-sandbox error instead: the worker is suspended awaiting exactly one
+/// resume, so this must never fail.
+fn sendable_resume<'env>(env: &'env Env, value: Unknown<'env>) -> ResumeValue {
+    match sendable_value(env, value) {
         Ok(value) => ResumeValue::Return(value),
-        Err(err) => ResumeValue::Error(MontyException::new(ExcType::TypeError, Some(err.reason.clone()))),
+        Err(exc) => ResumeValue::Error(exc),
     }
+}
+
+/// Converts a host value the sandbox has already asked for, mapping one the
+/// wire cannot carry to the `TypeError` raised in its place.
+fn sendable_value<'env>(env: &'env Env, value: Unknown<'env>) -> StdResult<MontyObject, MontyException> {
+    js_to_monty(value, env).map_err(|err| MontyException::new(ExcType::TypeError, Some(err.reason)))
 }
 
 /// Builds a `MontyException` from the TypeScript error mapping (which only
@@ -984,12 +1577,17 @@ impl TryFrom<NativeMount> for MountSpec {
             .write_bytes_limit
             .map(|limit| bytes_limit(limit, "writeBytesLimit"))
             .transpose()?;
-        let memory_usage_limit = bytes_limit(mount.memory_usage_limit, "memoryUsageLimit")?;
+        let memory_usage_limit = mount
+            .memory_usage_limit
+            .map(|limit| bytes_limit(limit, "memoryUsageLimit"))
+            .transpose()?;
         // Opens the directory: the spec carries a descriptor from here on, so
         // the host path is resolved once per mount object rather than per feed.
         let mut spec = Self::new(&mount.virtual_path, &mount.host_path, mode).map_err(pool_error)?;
         spec.write_bytes_limit = write_bytes_limit;
-        spec.memory_usage_limit = memory_usage_limit;
+        if let Some(limit) = memory_usage_limit {
+            spec.memory_usage_limit = limit;
+        }
         Ok(spec)
     }
 }
@@ -1006,9 +1604,34 @@ fn bytes_limit(limit: f64, name: &str) -> Result<u64> {
     }
 }
 
-/// Converts a millisecond count from JS into a `Duration`.
-fn duration_from_ms(ms: f64) -> Result<Duration> {
-    Duration::try_from_secs_f64(ms / 1000.0).map_err(|err| invalid(&format!("invalid timeout: {err}")))
+/// Applies the timeout and grace settings both pool transports take, in
+/// milliseconds; an absent grace disables that backstop.
+fn apply_timeouts(
+    config: &mut PoolConfig,
+    checkout_timeout_ms: Option<f64>,
+    request_timeout_ms: Option<f64>,
+    feed_duration_limit_grace_ms: Option<f64>,
+    turn_duration_limit_grace_ms: Option<f64>,
+) -> Result<()> {
+    config.checkout_timeout = checkout_timeout_ms
+        .map(|ms| duration_from_ms("checkoutTimeout", ms))
+        .transpose()?;
+    config.request_timeout = request_timeout_ms
+        .map(|ms| duration_from_ms("requestTimeout", ms))
+        .transpose()?;
+    config.feed_duration_limit_grace = feed_duration_limit_grace_ms
+        .map(|ms| duration_from_ms("feedDurationLimitGrace", ms))
+        .transpose()?;
+    config.turn_duration_limit_grace = turn_duration_limit_grace_ms
+        .map(|ms| duration_from_ms("turnDurationLimitGrace", ms))
+        .transpose()?;
+    Ok(())
+}
+
+/// Converts a millisecond count from JS into a `Duration`, naming the option
+/// in the error so a rejected value says which one it was.
+fn duration_from_ms(name: &str, ms: f64) -> Result<Duration> {
+    Duration::try_from_secs_f64(ms / 1000.0).map_err(|err| invalid(&format!("invalid {name}: {err}")))
 }
 
 /// Locks the shared *pool* slot, ignoring poisoning (a panic elsewhere must

@@ -143,9 +143,125 @@ dup = {'k': [1], 'k': [2]}
 assert dup == {'k': [2]}
 assert len(dup) == 1
 
+# === An equal key keeps the stored key and only replaces the value ===
+# `True == 1 == 1.0`, so each dict below ends with one entry, under the key that was inserted first
+assert repr({True: 'a', 1: 'b'}) == "{True: 'b'}"
+assert repr({1: 'a', True: 'b', 1.0: 'c'}) == "{1: 'c'}"
+assert repr({0: 'a', False: 'b', 0.0: 'c', -0.0: 'd'}) == "{0: 'd'}"
+equal_pairs = [(True, 'a'), (1, 'b')]
+assert repr(dict(equal_pairs)) == "{True: 'b'}"
+assert repr({k: v for k, v in equal_pairs}) == "{True: 'b'}"
+assert repr(dict.fromkeys([1, True, 1.0])) == '{1: None}'
+int_key = {1: 'a'}
+bool_key = {True: 'b'}
+assert repr({**int_key, **bool_key}) == "{1: 'b'}"
+assert repr(int_key | bool_key) == "{1: 'b'}"
+
+numeric_keys: dict[float, str] = {1: 'a'}
+numeric_keys[True] = 'b'
+assert repr(numeric_keys) == "{1: 'b'}"
+numeric_keys[1.0] += 'c'
+assert repr(numeric_keys) == "{1: 'bc'}"
+numeric_keys.update({True: 'd'})
+assert repr(numeric_keys) == "{1: 'd'}"
+
+
+class AlwaysEqual:
+    def __eq__(self, other):
+        return isinstance(other, AlwaysEqual)
+
+    def __hash__(self):
+        return 0
+
+
+first_key = AlwaysEqual()
+same_key = {first_key: 1}
+same_key[AlwaysEqual()] = 2
+assert len(same_key) == 1
+assert next(iter(same_key)) is first_key
+assert same_key[first_key] == 2
+
 # === `in` / `not in` ===
 # `in` on a dict tests its keys, never its values.
 membership = {'a': 1, 'b': 2}
 assert 'a' in membership
 assert 'z' not in membership
 assert 1 not in membership
+
+# === `|` merges into a new dict, right operand winning ===
+left = {'a': 1, 'b': 2}
+right = {'b': 3, 'c': 4}
+assert left | right == {'a': 1, 'b': 3, 'c': 4}
+assert right | left == {'b': 2, 'c': 4, 'a': 1}
+assert list(left | right) == ['a', 'b', 'c']
+assert list(right | left) == ['b', 'c', 'a']
+assert left == {'a': 1, 'b': 2}
+assert right == {'b': 3, 'c': 4}
+assert left | {} == left
+
+
+# A right-hand key that collides with an existing one whose `__eq__` raises,
+# so the merge fails partway through `right`
+class CollidingKey:
+    def __hash__(self):
+        return 1
+
+    def __eq__(self, other):
+        raise ValueError('collide')
+
+
+class SameHash:
+    def __hash__(self):
+        return 1
+
+
+colliding_right = {SameHash(): 1, 'after': [2]}
+try:
+    {CollidingKey(): 0} | colliding_right
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'collide'
+try:
+    {CollidingKey(): 0}.update(colliding_right)
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'collide'
+assert {} | right == right
+assert (left | right) is not left
+assert type(left | right) is dict
+
+# === `|` rejects anything but a dict ===
+for other in ([('c', 4)], {'c'}, None, 1):
+    try:
+        left | other
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == f"unsupported operand type(s) for |: 'dict' and '{type(other).__name__}'"
+try:
+    [('c', 4)] | left
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "unsupported operand type(s) for |: 'list' and 'dict'"
+
+# === `|=` updates in place and accepts what update() accepts ===
+target = {'a': 1}
+alias = target
+target |= {'a': 2, 'b': 3}
+assert target is alias
+assert target == {'a': 2, 'b': 3}
+target |= [('c', 4), ('a', 5)]
+assert target == {'a': 5, 'b': 3, 'c': 4}
+target |= right.items()
+assert target == {'a': 5, 'b': 3, 'c': 4}
+target |= {}
+assert target == {'a': 5, 'b': 3, 'c': 4}
+try:
+    target |= None
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "'NoneType' object is not iterable"
+try:
+    target |= [('x', 1, 2)]
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'dictionary update sequence element #0 has length 3; 2 is required'

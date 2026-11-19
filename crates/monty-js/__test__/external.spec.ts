@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import { t } from './assertions.js'
 
-import { MontyRuntimeError } from '@pydantic/monty'
+import { MontyRuntimeError, NOT_HANDLED } from '@pydantic/monty'
 import { setupPool } from './helpers.js'
 
 const { run, pool } = setupPool()
@@ -233,6 +233,17 @@ const exceptionTypes: Array<[string, string]> = [
   ['AttributeError', 'AttributeError'],
   ['NameError', 'NameError'],
   ['AssertionError', 'AssertionError'],
+  // Dotted names are the interesting case: they only survive if PYTHON_EXC_NAMES
+  // carries them, and without that they arrive as their builtin parent's type.
+  ['json.JSONDecodeError', 'json.JSONDecodeError'],
+  ['tomllib.TOMLDecodeError', 'tomllib.TOMLDecodeError'],
+  ['re.PatternError', 're.PatternError'],
+  ['binascii.Error', 'binascii.Error'],
+  ['binascii.Incomplete', 'binascii.Incomplete'],
+  ['statistics.StatisticsError', 'statistics.StatisticsError'],
+  ['_csv.Error', '_csv.Error'],
+  ['decimal.InvalidOperation', 'decimal.InvalidOperation'],
+  ['decimal.DivisionByZero', 'decimal.DivisionByZero'],
   ['SomeCustomError', 'RuntimeError'],
 ]
 
@@ -284,6 +295,45 @@ caught
 
     // Child exception should be caught by parent handler (which comes first)
     t.is(await run(code, { externalLookup: { fail } }), 'parent')
+  })
+}
+
+// =============================================================================
+// Dotted exception name tests
+// =============================================================================
+
+// Dotted names identify a stdlib class that would otherwise be indistinguishable
+// from its builtin parent. They survive the crossing only while PYTHON_EXC_NAMES
+// carries them; without the entry the sandbox sees the parent (or RuntimeError)
+// and an `except <module>.<Name>:` handler silently misses.
+const dottedTypes: Array<[string, string, string]> = [
+  ['binascii.Error', 'binascii', 'ValueError'],
+  ['binascii.Incomplete', 'binascii', 'Exception'],
+  ['statistics.StatisticsError', 'statistics', 'ValueError'],
+  ['json.JSONDecodeError', 'json', 'ValueError'],
+  ['tomllib.TOMLDecodeError', 'tomllib', 'ValueError'],
+  ['re.PatternError', 're', 'Exception'],
+]
+
+for (const [dottedName, module, parentType] of dottedTypes) {
+  test(`external function dotted exception caught by own name - ${dottedName}`, async () => {
+    const code = `
+import ${module}
+try:
+    fail()
+except ${dottedName} as exc:
+    caught = f'${dottedName}: {exc}'
+except ${parentType} as exc:
+    caught = f'${parentType}: {exc}'
+caught
+`
+    const fail = () => {
+      const error = new Error('test message')
+      error.name = dottedName
+      throw error
+    }
+
+    t.is(await run(code, { externalLookup: { fail } }), `${dottedName}: test message`)
   })
 }
 
@@ -358,11 +408,12 @@ except TypeError as exc:
     caught = str(exc)
 caught
 `
-  // a Dataclass marker without its fieldNames array
-  const bad = () => ({ __monty_type__: 'Dataclass', name: 'Broken' })
+  // a raw ClassInstance marker is rejected by `prepare` before it can reach
+  // the native codec — identity markers are internal, never host data
+  const bad = () => ({ __monty_type__: 'ClassInstance', name: 'Broken' })
   t.is(
     await run(code, { externalLookup: { bad } }),
-    "Object property 'typeId' type mismatch. Expect value to be BigInt, but received Undefined",
+    'raw ClassInstance markers are not accepted — wrap the object in ClassInstance(...)',
   )
 })
 
@@ -465,6 +516,12 @@ test('stale proxy TypeError names tuple-marked and __monty_type__ values', async
       instanceOf: MontyRuntimeError,
     })
     t.is(markedError.message, "TypeError: 'datetime' object is not callable")
+    // a class instance marker is named by its class, like the converted value
+    const instance = { __monty_type__: 'ClassInstance', type: { name: 'Point' }, instanceId: '', attrs: [] }
+    const instanceError = await t.throwsAsync(() => session.feedRun('f()', { externalLookup: { fn: instance } }), {
+      instanceOf: MontyRuntimeError,
+    })
+    t.is(instanceError.message, "TypeError: 'Point' object is not callable")
   } finally {
     await session.close()
   }
@@ -498,4 +555,31 @@ test('externalLookup unconvertible value rejects the turn', async () => {
   // error (not a misleading NameError); the worker never observed the name
   const error = await t.throwsAsync(() => run('x', { externalLookup: { x: Symbol('nope') } }))
   t.is(error?.message, 'Cannot convert JS Symbol to Monty value')
+})
+
+test('a non-callable lookup value with a then is never awaited', async () => {
+  // Async lookup resolution must not invoke a plain value's `then` method.
+  let thenRan = false
+  const value = {
+    then: () => {
+      thenRan = true
+    },
+  }
+  await t.throwsAsync(run('value()', { externalLookup: { value } }), {
+    instanceOf: MontyRuntimeError,
+    message: /^TypeError: /,
+  })
+  t.false(thenRan)
+})
+
+test('get_type_hints of a host function is empty and never reaches os', async () => {
+  const osCalls: string[] = []
+  const os = (name: string) => {
+    osCalls.push(name)
+    return NOT_HANDLED
+  }
+  const code = 'from typing import get_type_hints\nget_type_hints(fetch)'
+  const hints = await run(code, { externalLookup: { fetch: () => null }, os })
+  t.deepEqual(hints, new Map())
+  t.deepEqual(osCalls, [])
 })

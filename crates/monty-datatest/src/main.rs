@@ -3,19 +3,24 @@
 //! diffs the results, so any behavioural divergence fails the suite. Run via
 //! `make test-cases`; see CLAUDE.md for the test-case file conventions.
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    env::set_current_dir,
+    convert::Infallible,
+    env,
     error::Error,
     ffi::CString,
     fmt,
     fs::{self, canonicalize},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    str,
+    process, str,
     sync::{
-        LazyLock, Mutex, OnceLock, PoisonError,
+        Arc, LazyLock, Mutex, OnceLock, PoisonError,
         mpsc::{self, RecvTimeoutError},
     },
     thread,
@@ -23,16 +28,17 @@ use std::{
 };
 
 use ahash::AHashMap;
-use chrono::{Datelike, Timelike};
 // only the dump round-trip needs these, and it is skipped under memory-model-checks
 #[cfg(not(feature = "memory-model-checks"))]
-use monty::{Dump, Session, SessionRef, dump};
+use monty::{Dump, MontyRepl, Session, SessionRef, dump};
 use monty::{MontyRun, RunProgress};
+use monty_fixture::{Header, Interpreter};
 use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
 use monty_types::{
-    CompileOptions, ExcType, ExtFunctionResult, FileMode, MontyDate, MontyDateTime, MontyException, MontyFileHandle,
-    MontyObject, MontyTimeZone, NameLookupResult, OsFunctionCall, PrintWriter, ResourceLimits, ResourceTracker,
-    dir_stat, file_stat,
+    CallArgs, CompileOptions, ExcType, ExtFunctionResult, FileMode, IMPORT_CALL, MontyException, MontyFileHandle,
+    MontyObject, MontyType, MontyUuid, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits,
+    ResourceTracker, SandboxTimeZone, TypeHintsTarget, dir_stat, file_stat, find_module_file,
+    scan::{EntryInfo, Listing, ScanSource, collect_scan},
 };
 use pyo3::{prelude::*, types::PyDict};
 use similar::TextDiff;
@@ -55,18 +61,18 @@ static CANONICAL_WS_DIR: LazyLock<PathBuf> =
 /// * and, stack overflows in debug rust (if it's too high)
 const TEST_RECURSION_LIMIT: usize = 50;
 
-/// The `ResourceLimits` applied to every datatest run when the fixture omits
-/// the `# gc-interval=` directive.
+/// The `ResourceLimits` applied to every datatest run when the fixture's header
+/// omits `gc-interval`.
 ///
 /// Caps recursion at `TEST_RECURSION_LIMIT` and otherwise leaves limits at their
 /// builder defaults. Fixtures that need a tighter recursion ceiling call
 /// `sys.setrecursionlimit(N)` at the top — that hook is available on both
 /// Monty (under `test-hooks`) and CPython, so it works symmetrically.
 ///
-/// The underlying default GC interval is `DEFAULT_GC_INTERVAL` in
-/// `crates/monty/src/heap.rs`, which is 1 under `memory-model-checks` and
-/// 100_000 otherwise — tests that need a larger value to stay within the
-/// timeout opt into it via `# gc-interval=<N>`.
+/// The underlying default GC interval is `GC_INTERVAL` in
+/// `crates/monty/src/heap/mod.rs`, which is 1 under `memory-model-checks` and
+/// `monty_types::DEFAULT_GC_INTERVAL` (100_000) otherwise — tests that need a larger value to stay within the
+/// timeout opt into it via `gc-interval = <N>`.
 fn default_test_limits() -> ResourceLimits {
     ResourceLimits::default().max_recursion_depth(TEST_RECURSION_LIMIT)
 }
@@ -75,26 +81,15 @@ fn default_test_limits() -> ResourceLimits {
 /// exercise the same bytecode real embedders run. Fixtures with a *failing*
 /// assert whose message diverges from CPython can't live in `test_cases/` —
 /// they belong in `crates/monty/tests/assert_messages.rs`.
-fn new_monty_run(code: &str, test_name: &str) -> Result<MontyRun, MontyException> {
+fn new_monty_run(code: &str, test_name: &str, config: &TestConfig) -> Result<MontyRun, MontyException> {
     MontyRun::new(code.to_owned(), test_name, vec![], CompileOptions::default())
+        .map(|run| run.with_os_policy(config.os_policy.clone()))
 }
 
-/// Test configuration parsed from directive comments.
+/// How to run one test case, derived from its `# /// monty` header (see `monty_fixture::Header`
+/// for the keys). Without a header, the case runs on both interpreters in standard mode.
 ///
-/// Parsed from an optional first-line comment like `# xfail=monty,cpython` or `# call-external`.
-/// If not present, defaults to running on both interpreters in standard mode.
-///
-/// ## Xfail Semantics (Strict)
-/// - `xfail=monty` - Test is expected to fail on Monty; if it passes, that's an error
-/// - `xfail=cpython` - Test is expected to fail on CPython; if it passes, that's an error
-///
-/// ## Platform-Specific Skips
-/// - `skip-cpython-windows` - Skip CPython test on Windows (Monty test still runs).
-///   Used for tests that rely on POSIX path semantics which Monty's sandbox always
-///   provides but Windows CPython does not.
-/// - `cpython-main-module` - Set `__name__ = '__main__'` for CPython only,
-///   matching script-style module globals for tests that directly inspect it.
-/// - `xfail=monty,cpython` - Expected to fail on both interpreters
+/// `xfail` is strict: a case marked to fail on an interpreter is an error if it passes there.
 #[derive(Debug, Clone)]
 #[expect(clippy::struct_excessive_bools)]
 struct TestConfig {
@@ -120,12 +115,18 @@ struct TestConfig {
     /// function error messages to include `__main__.` qualifiers.
     cpython_main_module: bool,
     /// Resource limits applied to this test's Monty run. Defaults to
-    /// `default_test_limits()`; the `# gc-interval=<N>` directive mutates
-    /// this in `parse_fixture`. The recursion ceiling is tightened from the
+    /// `default_test_limits()`; the header's `gc-interval` overrides
+    /// the interval in `parse_fixture`. The recursion ceiling is tightened from the
     /// fixture itself via `sys.setrecursionlimit(N)` (works on both Monty
     /// under `test-hooks` and CPython), so neither runner needs a special
-    /// directive for it.
+    /// header key for it.
     limits: ResourceLimits,
+    /// Session policies for this test's Monty run; the header's `timezone`
+    /// sets the zone, which `cpython_timezone` mirrors onto `TZ`.
+    os_policy: OsPolicy,
+    /// The zone the header's `timezone` named, for the CPython side and the
+    /// Windows skip. `None` leaves both sides on their default.
+    timezone: Option<String>,
 }
 
 impl Default for TestConfig {
@@ -139,6 +140,8 @@ impl Default for TestConfig {
             skip_cpython_windows: false,
             cpython_main_module: false,
             limits: default_test_limits(),
+            os_policy: OsPolicy::default(),
+            timezone: None,
         }
     }
 }
@@ -177,9 +180,7 @@ impl Expectation {
 
 /// Parse a Python fixture file into code, expected outcome, and test configuration.
 ///
-/// The file may optionally contain a `# xfail=monty,cpython` comment to specify
-/// which interpreters the test is expected to fail on. If not present, defaults to
-/// running on both and expecting success.
+/// The file may open with a `# /// monty` header, read by `monty_fixture::Header::parse`.
 ///
 /// The file may have an expectation comment as the LAST line:
 /// - `# Raise=ExceptionType('message')` - Exception (parse-time or runtime)
@@ -199,45 +200,33 @@ impl Expectation {
 /// ```
 ///
 /// If no expectation comment is present, the test just verifies the code runs without exception.
+///
+/// Panics on a malformed header: headers are author-controlled, so that's a test bug.
 fn parse_fixture(content: &str) -> (String, Expectation, TestConfig) {
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(!lines.is_empty(), "Empty fixture file");
 
-    // comment lines with leading # and spaces stripped
-    let comment_lines = lines
-        .iter()
-        .filter(|line| line.starts_with('#'))
-        .map(|line| line.trim_start_matches('#').trim())
-        .collect::<Vec<_>>();
-
-    let mount_fs = comment_lines.iter().any(|line| line.starts_with("mount-fs"));
+    let header = Header::parse(content).unwrap_or_else(|err| panic!("invalid `# /// monty` header: {err}"));
     let mut config = TestConfig {
-        iter_mode: comment_lines.iter().any(|line| line.starts_with("call-external")) || mount_fs,
-        async_mode: comment_lines.iter().any(|line| line.starts_with("run-async")),
-        mount_fs,
-        skip_cpython_windows: comment_lines
-            .iter()
-            .any(|line| line.starts_with("skip-cpython-windows")),
-        cpython_main_module: comment_lines.iter().any(|line| line.starts_with("cpython-main-module")),
+        xfail_monty: header.xfails(Interpreter::Monty),
+        xfail_cpython: header.xfails(Interpreter::Cpython),
+        iter_mode: header.call_external || header.mount_fs,
+        async_mode: header.run_async,
+        mount_fs: header.mount_fs,
+        skip_cpython_windows: header.skip_cpython_windows,
+        cpython_main_module: header.cpython_main_module,
         ..Default::default()
     };
-    // Check for "xfail=" directive
-    if let Some(&xfail_line) = comment_lines.iter().find(|line| line.starts_with("xfail=")) {
-        // Parse until whitespace or end of line
-        let xfail_end = xfail_line.find(|c: char| c.is_whitespace()).unwrap_or(xfail_line.len());
-        let xfail_str = &xfail_line[..xfail_end];
-        config.xfail_monty = xfail_str.contains("monty");
-        config.xfail_cpython = xfail_str.contains("cpython");
-    }
-
-    // Parse resource-limit directives. `config.limits` starts as
-    // `default_test_limits()`; each directive overrides one field, preserving
-    // the standard test recursion cap unless explicitly overridden. The
-    // recursion ceiling is tightened from Python instead, via
-    // `sys.setrecursionlimit(N)`.
-    if let Some(interval) = parse_usize_directive(&comment_lines, "gc-interval=") {
+    // Overrides one field, keeping the standard test recursion cap; the recursion
+    // ceiling is tightened from Python instead, via `sys.setrecursionlimit(N)`.
+    if let Some(interval) = header.gc_interval {
         config.limits.gc_interval = Some(interval);
+    }
+    if let Some(name) = header.timezone {
+        config.os_policy.timezone =
+            SandboxTimeZone::named(&name).unwrap_or_else(|e| panic!("invalid timezone {name:?}: {e}"));
+        config.timezone = Some(name);
     }
 
     // Check for TRACEBACK expectation (triple-quoted string at end of file)
@@ -269,28 +258,10 @@ fn parse_fixture(content: &str) -> (String, Expectation, TestConfig) {
         (Expectation::NoException, &lines[..])
     };
 
-    // Code is everything except the directive comment (and expectation comment if present)
+    // The header stays in the code, so traceback line numbers match the file
     let code = code_lines.join("\n");
 
     (code, expectation, config)
-}
-
-/// Parses a `# <prefix><usize>` directive, ignoring trailing whitespace and
-/// trailing comment text so `# gc-interval=100  recursive test` works.
-///
-/// Panics if a directive is present but the value isn't a valid `usize` — these
-/// are author-controlled, so a malformed directive is a test bug, not a runtime
-/// error to be surfaced gracefully.
-fn parse_usize_directive(comment_lines: &[&str], prefix: &str) -> Option<usize> {
-    let line = comment_lines.iter().find(|line| line.starts_with(prefix))?;
-    let value = &line[prefix.len()..];
-    let value_end = value.find(|c: char| c.is_whitespace()).unwrap_or(value.len());
-    let value_str = value[..value_end].trim();
-    Some(
-        value_str
-            .parse()
-            .unwrap_or_else(|e| panic!("invalid {prefix}{value_str:?} directive: {e}")),
-    )
 }
 
 /// Parses a TRACEBACK expectation from the end of a fixture file.
@@ -357,7 +328,7 @@ fn parse_ref_counts(s: &str) -> AHashMap<String, usize> {
 // (cached in `sys.modules`) and its `exported_globals` dict is merged into
 // each CPython test's globals — see `import_shared_test_globals`.
 
-/// Creates a temporary directory with a known structure for `# mount-fs` tests.
+/// Creates a temporary directory with a known structure for `mount-fs` tests.
 ///
 /// The directory layout is:
 /// ```text
@@ -369,6 +340,7 @@ fn parse_ref_counts(s: &str) -> AHashMap<String, usize> {
 ///     nested.txt       -> "nested content"
 ///     deep/
 ///       file.txt       -> "deep file"
+///       dangling       -> symlink to the missing "missing" (where the host allows symlinks)
 ///   readonly.txt       -> "readonly content"
 /// ```
 fn create_mount_fs_tempdir() -> tempfile::TempDir {
@@ -382,8 +354,20 @@ fn create_mount_fs_tempdir() -> tempfile::TempDir {
     fs::write(p.join("subdir/nested.txt"), "nested content").unwrap();
     fs::write(p.join("subdir/deep/file.txt"), "deep file").unwrap();
     fs::write(p.join("readonly.txt"), "readonly content").unwrap();
+    dangling_symlink("missing", &p.join("subdir/deep/dangling"));
 
     dir
+}
+
+/// Creates a file symlink to a target that does not exist, so cases can tell
+/// `lexists` from `exists`. Windows refuses symlinks without Developer Mode
+/// or elevation, so a failure leaves the link absent and the cases skip it by
+/// checking `os.path.islink` first.
+fn dangling_symlink(target: &str, link: &Path) {
+    #[cfg(unix)]
+    let _ = symlink(target, link);
+    #[cfg(windows)]
+    let _ = symlink_file(target, link);
 }
 
 /// Pre-imports Python modules that can cause race conditions during parallel test execution.
@@ -442,19 +426,20 @@ enum DispatchResult {
 ///
 /// # Panics
 /// Panics if the function name is unknown or arguments are invalid types.
-fn dispatch_external_call(name: &str, args: Vec<MontyObject>) -> DispatchResult {
+fn dispatch_external_call(name: &str, call: &CallArgs, registry: &mut FixtureRegistry) -> DispatchResult {
+    let args: Vec<MontyObject> = call.args().map(|arg| arg.to_owned()).collect();
     match name {
         "add_ints" => {
             assert!(args.len() == 2, "add_ints requires 2 arguments");
             let a = i64::try_from(&args[0]).expect("add_ints: first arg must be int");
             let b = i64::try_from(&args[1]).expect("add_ints: second arg must be int");
-            DispatchResult::Sync(MontyObject::Int(a + b).into())
+            DispatchResult::Sync(MontyObject::int(a + b).into())
         }
         "concat_strings" => {
             assert!(args.len() == 2, "concat_strings requires 2 arguments");
             let a = String::try_from(&args[0]).expect("concat_strings: first arg must be str");
             let b = String::try_from(&args[1]).expect("concat_strings: second arg must be str");
-            DispatchResult::Sync(MontyObject::String(a + &b).into())
+            DispatchResult::Sync(MontyObject::string(a + &b).into())
         }
         "return_value" => {
             assert!(args.len() == 1, "return_value requires 1 argument");
@@ -463,7 +448,7 @@ fn dispatch_external_call(name: &str, args: Vec<MontyObject>) -> DispatchResult 
         "get_list" => {
             assert!(args.is_empty(), "get_list requires no arguments");
             DispatchResult::Sync(
-                MontyObject::List(vec![MontyObject::Int(1), MontyObject::Int(2), MontyObject::Int(3)]).into(),
+                MontyObject::list([MontyObject::int(1), MontyObject::int(2), MontyObject::int(3)]).into(),
             )
         }
         "raise_error" => {
@@ -482,75 +467,47 @@ fn dispatch_external_call(name: &str, args: Vec<MontyObject>) -> DispatchResult 
         }
         "make_point" => {
             assert!(args.is_empty(), "make_point requires no arguments");
-            // Return an immutable Point(x=1, y=2) dataclass
-            DispatchResult::Sync(
-                MontyObject::Dataclass {
-                    name: "Point".to_string(),
-                    type_id: 1, // distinct per fixture class (real hosts pass the Python type id)
-                    field_names: vec!["x".to_string(), "y".to_string()],
-                    attrs: vec![
-                        (MontyObject::String("x".to_string()), MontyObject::Int(1)),
-                        (MontyObject::String("y".to_string()), MontyObject::Int(2)),
-                    ]
-                    .into(),
-
-                    frozen: true,
-                }
-                .into(),
-            )
+            // Register and return a Point(x=1, y=2)
+            DispatchResult::Sync(registry.make_point(1, 2).into())
         }
         "make_mutable_point" => {
             assert!(args.is_empty(), "make_mutable_point requires no arguments");
-            // Return a mutable Point(x=1, y=2) dataclass
+            // Register and return a MutablePoint(x=1, y=2)
             DispatchResult::Sync(
-                MontyObject::Dataclass {
-                    name: "MutablePoint".to_string(),
-                    type_id: 2, // distinct per fixture class (real hosts pass the Python type id)
-                    field_names: vec!["x".to_string(), "y".to_string()],
-                    attrs: vec![
-                        (MontyObject::String("x".to_string()), MontyObject::Int(1)),
-                        (MontyObject::String("y".to_string()), MontyObject::Int(2)),
-                    ]
+                registry
+                    .register(Fixture {
+                        class_name: "MutablePoint",
+                        type_id: 2, // distinct per fixture class (real hosts pass the Python type id)
+                        attrs: vec![("x", MontyObject::int(1)), ("y", MontyObject::int(2))],
+                    })
                     .into(),
-
-                    frozen: false,
-                }
-                .into(),
             )
         }
         "make_user" => {
             assert!(args.len() == 1, "make_user requires 1 argument");
             let name = String::try_from(&args[0]).expect("make_user: first arg must be str");
-            // Return an immutable User(name=name, active=True) dataclass
+            // Register and return a User(name=name, active=True)
             DispatchResult::Sync(
-                MontyObject::Dataclass {
-                    name: "User".to_string(),
-                    type_id: 3, // distinct per fixture class (real hosts pass the Python type id)
-                    field_names: vec!["name".to_string(), "active".to_string()],
-                    attrs: vec![
-                        (MontyObject::String("name".to_string()), MontyObject::String(name)),
-                        (MontyObject::String("active".to_string()), MontyObject::Bool(true)),
-                    ]
+                registry
+                    .register(Fixture {
+                        class_name: "User",
+                        type_id: 3, // distinct per fixture class (real hosts pass the Python type id)
+                        attrs: vec![("name", MontyObject::string(name)), ("active", MontyObject::bool(true))],
+                    })
                     .into(),
-
-                    frozen: true,
-                }
-                .into(),
             )
         }
         "make_empty" => {
             assert!(args.is_empty(), "make_empty requires no arguments");
-            // Return an immutable empty dataclass with no fields
+            // Register and return an empty dataclass with no fields
             DispatchResult::Sync(
-                MontyObject::Dataclass {
-                    name: "Empty".to_string(),
-                    type_id: 4, // distinct per fixture class (real hosts pass the Python type id)
-                    field_names: vec![],
-                    attrs: vec![].into(),
-
-                    frozen: true,
-                }
-                .into(),
+                registry
+                    .register(Fixture {
+                        class_name: "Empty",
+                        type_id: 4, // distinct per fixture class (real hosts pass the Python type id)
+                        attrs: vec![],
+                    })
+                    .into(),
             )
         }
         "async_call" => {
@@ -578,87 +535,187 @@ fn dispatch_external_call(name: &str, args: Vec<MontyObject>) -> DispatchResult 
     }
 }
 
-/// Dispatches a dataclass method call to the appropriate test implementation.
+/// Host-side store of the class-instance fixtures handed to the sandbox,
+/// keyed by `instance_id` — the datatest analog of a real host holding its
+/// objects and routing wire calls by uuid.
 ///
-/// The first argument is always the dataclass instance (`self`). Known methods
-/// are implemented to mirror the Python dataclass methods in `test_fixtures.py`.
-/// Unknown methods return `AttributeError`.
+/// Ids are deterministic `MontyUuid::from_u128` values (never random) so
+/// fixtures and expected output stay reproducible.
+///
+/// Registered instances are snapshots: sandbox-side `setattr` mutates the
+/// sandbox copy only, exactly like a real host's own objects.
+struct FixtureRegistry {
+    /// Next id counter to hand out; starts at 1.
+    next_id: u128,
+    instances: HashMap<MontyUuid, Fixture>,
+}
+
+/// One registered host instance: its class identity and eager attrs.
+struct Fixture {
+    class_name: &'static str,
+    type_id: u64,
+    attrs: Vec<(&'static str, MontyObject)>,
+}
+
+impl FixtureRegistry {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            instances: HashMap::new(),
+        }
+    }
+
+    /// Registers a fixture and returns the `ClassInstance` value to send.
+    fn register(&mut self, fixture: Fixture) -> MontyObject {
+        let instance_id = MontyUuid::from_u128(0x1000 + self.next_id);
+        self.next_id += 1;
+        let value = MontyObject::class_instance(
+            MontyObject::class_type(
+                fixture.class_name.to_string(),
+                MontyUuid::from_u128(u128::from(fixture.type_id)),
+                true,
+                true,
+                [],
+            ),
+            instance_id,
+            fixture
+                .attrs
+                .iter()
+                .map(|(k, v)| (MontyObject::string((*k).to_string()), v.clone()))
+                .collect::<Vec<_>>(),
+        );
+        self.instances.insert(instance_id, fixture);
+        value
+    }
+
+    /// The host module `import tools` binds: its attrs are the fixture
+    /// functions, so `tools.add_ints(1, 2)` dispatches like a bare `add_ints(1, 2)`.
+    fn make_tools_module() -> MontyObject {
+        // `tools.nested`: a submodule, reached as an attribute of its parent
+        let nested = MontyObject::module(
+            "tools.nested",
+            MontyUuid::from_u128(6),
+            [
+                (
+                    MontyObject::string("return_value"),
+                    MontyObject::function("return_value", None),
+                ),
+                (MontyObject::string("VERSION"), MontyObject::int(7)),
+            ],
+        );
+        let functions = [
+            "add_ints",
+            "concat_strings",
+            "return_value",
+            "get_list",
+            "raise_error",
+            "async_call",
+            "async_fail",
+        ];
+        MontyObject::module(
+            "tools",
+            MontyUuid::from_u128(5),
+            functions
+                .iter()
+                .map(|name| (MontyObject::string(*name), MontyObject::function(*name, None)))
+                .chain([(MontyObject::string("nested"), nested)]),
+        )
+    }
+
+    /// Registers and returns a `Point(x, y)` (type_id 1).
+    fn make_point(&mut self, x: i64, y: i64) -> MontyObject {
+        self.register(Fixture {
+            class_name: "Point",
+            type_id: 1, // distinct per fixture class (real hosts pass the Python type id)
+            attrs: vec![("x", MontyObject::int(x)), ("y", MontyObject::int(y))],
+        })
+    }
+
+    /// The registered fixture for `instance_id`, if the harness handed it out.
+    fn get(&self, instance_id: MontyUuid) -> Option<&Fixture> {
+        self.instances.get(&instance_id)
+    }
+}
+
+impl Fixture {
+    /// The named attr as an i64; panics if missing or not an int.
+    fn int_attr(&self, name: &str) -> i64 {
+        let value = self.attr(name).unwrap_or_else(|| panic!("no '{name}' attr"));
+        i64::try_from(value).unwrap_or_else(|_| panic!("'{name}' must be int"))
+    }
+
+    fn attr(&self, name: &str) -> Option<&MontyObject> {
+        self.attrs.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
+    }
+}
+
+/// Dispatches a method call on a host class instance, routed by
+/// `instance_id` — the receiver is NOT in `args`. Known methods mirror the
+/// Python dataclass methods in `test_fixtures.py`; unknown methods return
+/// `AttributeError`.
 fn dispatch_method_call(
     method_name: &str,
-    args: &[MontyObject],
-    kwargs: &[(MontyObject, MontyObject)],
+    instance_id: MontyUuid,
+    call: &CallArgs,
+    registry: &mut FixtureRegistry,
 ) -> ExtFunctionResult {
-    let class_name = match args.first() {
-        Some(MontyObject::Dataclass { name, .. }) => name.as_str(),
-        _ => "<unknown>",
+    let args: Vec<MontyObject> = call.args().map(|arg| arg.to_owned()).collect();
+    let Some(fixture) = registry.get(instance_id) else {
+        // Mirror a real host's store miss (e.g. a class-uuid receiver from
+        // `type(point).m()` — the harness registers no class types) so test
+        // cases see the documented RuntimeError instead of a harness panic.
+        let message = format!("no host object registered for method call '{method_name}' (id {instance_id})");
+        return MontyException::new(ExcType::RuntimeError, Some(message)).into();
     };
+    let class_name = fixture.class_name;
 
     match (class_name, method_name) {
-        // Point.sum(self) -> int
-        ("Point" | "MutablePoint", "sum") => {
-            let (x, y) = extract_point_fields(&args[0]);
-            MontyObject::Int(x + y).into()
+        // The host decides callability; none of these fixtures is callable.
+        (_, "__call__") => {
+            let message = format!("'{class_name}' object is not callable");
+            MontyException::new(ExcType::TypeError, Some(message)).into()
         }
+        // Point.sum(self) -> int
+        ("Point" | "MutablePoint", "sum") => MontyObject::int(fixture.int_attr("x") + fixture.int_attr("y")).into(),
         // Point.add(self, dx, dy) -> Point
         ("Point", "add") => {
-            assert!(args.len() == 3, "Point.add requires self, dx, dy");
-            let (x, y) = extract_point_fields(&args[0]);
-            let dx = i64::try_from(&args[1]).expect("dx must be int");
-            let dy = i64::try_from(&args[2]).expect("dy must be int");
-            MontyObject::Dataclass {
-                name: "Point".to_string(),
-                type_id: 1, // same class as `make_point`'s Point
-                field_names: vec!["x".to_string(), "y".to_string()],
-                attrs: vec![
-                    (MontyObject::String("x".to_string()), MontyObject::Int(x + dx)),
-                    (MontyObject::String("y".to_string()), MontyObject::Int(y + dy)),
-                ]
-                .into(),
-                frozen: true,
-            }
-            .into()
+            assert!(args.len() == 2, "Point.add requires dx, dy");
+            let (x, y) = (fixture.int_attr("x"), fixture.int_attr("y"));
+            let dx = i64::try_from(&args[0]).expect("dx must be int");
+            let dy = i64::try_from(&args[1]).expect("dy must be int");
+            registry.make_point(x + dx, y + dy).into()
         }
         // Point.scale(self, factor) -> Point
         ("Point", "scale") => {
-            assert!(args.len() == 2, "Point.scale requires self, factor");
-            let (x, y) = extract_point_fields(&args[0]);
-            let factor = i64::try_from(&args[1]).expect("factor must be int");
-            MontyObject::Dataclass {
-                name: "Point".to_string(),
-                type_id: 1, // same class as `make_point`'s Point
-                field_names: vec!["x".to_string(), "y".to_string()],
-                attrs: vec![
-                    (MontyObject::String("x".to_string()), MontyObject::Int(x * factor)),
-                    (MontyObject::String("y".to_string()), MontyObject::Int(y * factor)),
-                ]
-                .into(),
-                frozen: true,
-            }
-            .into()
+            assert!(args.len() == 1, "Point.scale requires factor");
+            let (x, y) = (fixture.int_attr("x"), fixture.int_attr("y"));
+            let factor = i64::try_from(&args[0]).expect("factor must be int");
+            registry.make_point(x * factor, y * factor).into()
         }
         // Point.describe(self, label='point') -> str
         ("Point", "describe") => {
-            let (x, y) = extract_point_fields(&args[0]);
+            let (x, y) = (fixture.int_attr("x"), fixture.int_attr("y"));
             // Check positional arg first, then kwargs, then default
-            let label = if args.len() > 1 {
-                String::try_from(&args[1]).expect("label must be str")
-            } else if let Some(kw_label) = get_kwarg_str(kwargs, "label") {
+            let label = if !args.is_empty() {
+                String::try_from(&args[0]).expect("label must be str")
+            } else if let Some(kw_label) = call
+                .kwarg("label")
+                .and_then(|label| label.as_str().map(ToOwned::to_owned))
+            {
                 kw_label
             } else {
                 "point".to_string()
             };
-            MontyObject::String(format!("{label}({x}, {y})")).into()
+            MontyObject::string(format!("{label}({x}, {y})")).into()
         }
         // MutablePoint.shift(self, dx, dy) -> None (mutates in-place via host)
-        // Note: In the test runner, we can't actually mutate the dataclass in-place
-        // since the host doesn't have direct heap access. Return None as the method
-        // would in Python (the mutation happens inside Python's method body).
-        // For test coverage purposes, we just return None.
-        ("MutablePoint", "shift") => MontyObject::None.into(),
+        // Note: the mutation happens to the host-side object only; the
+        // sandbox's eager-attr copy is a snapshot, so it does not see it.
+        ("MutablePoint", "shift") => MontyObject::none().into(),
         // User.greeting(self) -> str
         ("User", "greeting") => {
-            let name = extract_user_name(&args[0]);
-            MontyObject::String(format!("Hello, {name}!")).into()
+            let name = String::try_from(fixture.attr("name").expect("User has 'name'")).expect("name must be str");
+            MontyObject::string(format!("Hello, {name}!")).into()
         }
         // Unknown method — return AttributeError
         _ => {
@@ -668,53 +725,71 @@ fn dispatch_method_call(
     }
 }
 
-/// Extracts (x, y) fields from a Point or MutablePoint `MontyObject::Dataclass`.
-fn extract_point_fields(obj: &MontyObject) -> (i64, i64) {
-    match obj {
-        MontyObject::Dataclass { attrs, .. } => {
-            let mut x = 0i64;
-            let mut y = 0i64;
-            for (key, value) in attrs {
-                if let MontyObject::String(k) = key {
-                    match k.as_str() {
-                        "x" => x = i64::try_from(value).expect("x must be int"),
-                        "y" => y = i64::try_from(value).expect("y must be int"),
-                        _ => {}
-                    }
-                }
-            }
-            (x, y)
+/// Answers `typing.get_type_hints()` of a fixture function or class as the Python binding
+/// would for the annotations in `test_fixtures.py`: modeled builtin types cross as type
+/// objects, anything else as text. Class targets are keyed by the fixture `type_id`.
+fn fixture_type_hints(target: &TypeHintsTarget) -> MontyObject {
+    let ty = MontyObject::type_object;
+    let text = MontyObject::string;
+    let hints: Vec<(&str, MontyObject)> = match target {
+        TypeHintsTarget::Function(name) => match name.as_str() {
+            "add_ints" => vec![
+                ("a", ty(MontyType::Int)),
+                ("b", ty(MontyType::Int)),
+                ("return", ty(MontyType::Int)),
+            ],
+            "concat_strings" => vec![
+                ("a", ty(MontyType::Str)),
+                ("b", ty(MontyType::Str)),
+                ("return", ty(MontyType::Str)),
+            ],
+            "return_value" => vec![("x", ty(MontyType::Object)), ("return", ty(MontyType::Object))],
+            "get_list" => vec![("return", text("list[int]"))],
+            "raise_error" => vec![
+                ("exc_type", ty(MontyType::Str)),
+                ("message", ty(MontyType::Str)),
+                ("return", ty(MontyType::NoneType)),
+            ],
+            "make_point" => vec![("return", text("test_fixtures.Point"))],
+            "make_mutable_point" => vec![("return", text("test_fixtures.MutablePoint"))],
+            "make_user" => vec![("name", ty(MontyType::Str)), ("return", text("test_fixtures.User"))],
+            "make_empty" => vec![("return", text("test_fixtures.Empty"))],
+            "async_call" => vec![("x", ty(MontyType::Object)), ("return", text("asyncio.Future[object]"))],
+            "async_fail" => vec![
+                ("exc_type", ty(MontyType::Str)),
+                ("message", ty(MontyType::Str)),
+                ("return", text("asyncio.Future[None]")),
+            ],
+            _ => panic!("Unknown external function: {name}"),
+        },
+        // `Point` and `MutablePoint` (type ids 1 and 2) share their fields
+        TypeHintsTarget::Class(id) if [1, 2].map(MontyUuid::from_u128).contains(id) => {
+            vec![("x", ty(MontyType::Int)), ("y", ty(MontyType::Int))]
         }
-        other => panic!("Expected Dataclass, got {other:?}"),
-    }
+        TypeHintsTarget::Class(id) if *id == MontyUuid::from_u128(3) => {
+            vec![("name", ty(MontyType::Str)), ("active", ty(MontyType::Bool))]
+        }
+        // `Empty`, and any class the harness never registered, as a host store miss
+        TypeHintsTarget::Class(_) => vec![],
+    };
+    MontyObject::dict(hints.into_iter().map(|(name, hint)| (MontyObject::string(name), hint)))
 }
 
-/// Extracts a string kwarg value by key name.
-fn get_kwarg_str(kwargs: &[(MontyObject, MontyObject)], name: &str) -> Option<String> {
-    for (key, value) in kwargs {
-        if let MontyObject::String(key_str) = key
-            && key_str == name
-        {
-            return Some(String::try_from(value).expect("kwarg value must be str"));
-        }
-    }
-    None
-}
-
-/// Extracts the `name` field from a User `MontyObject::Dataclass`.
-fn extract_user_name(obj: &MontyObject) -> String {
-    match obj {
-        MontyObject::Dataclass { attrs, .. } => {
-            for (key, value) in attrs {
-                if let MontyObject::String(k) = key
-                    && k == "name"
-                {
-                    return String::try_from(value).expect("name must be str");
-                }
-            }
-            panic!("User dataclass has no 'name' field");
-        }
-        other => panic!("Expected Dataclass, got {other:?}"),
+/// Answers a lazy attribute lookup on a host class instance (`NameLookup`
+/// with an instance id): class attributes and properties the eager attrs do
+/// not carry. Mirrors the class attributes in `test_fixtures.py`.
+fn dispatch_instance_attr(name: &str, instance_id: MontyUuid, registry: &FixtureRegistry) -> NameLookupResult {
+    let Some(fixture) = registry.get(instance_id) else {
+        return NameLookupResult::Undefined;
+    };
+    match (fixture.class_name, name) {
+        // Class attribute mirrored by `dimensions = 2` on the Python fixtures
+        ("Point" | "MutablePoint", "dimensions") => NameLookupResult::from(MontyObject::int(2)),
+        // The `MutablePoint.boom` property raises KeyError('boom') on the
+        // host; the sandbox raises it where the attribute was read
+        ("MutablePoint", "boom") => MontyException::new(ExcType::KeyError, Some("boom".to_owned())).into(),
+        // Anything else is genuinely absent -> AttributeError in the sandbox
+        _ => NameLookupResult::Undefined,
     }
 }
 
@@ -868,6 +943,72 @@ fn is_virtual_dir(path: &str) -> bool {
     matches!(path, "/virtual" | "/virtual/subdir" | "/virtual/subdir/deep")
 }
 
+/// Reads the virtual filesystem below a scan root for `Path.scan`.
+struct VirtualScanSource<'a>(&'a str);
+
+impl VirtualScanSource<'_> {
+    /// Absolute virtual path of a path relative to the scan root.
+    fn absolute(&self, relative: &str) -> String {
+        if relative.is_empty() {
+            // The virtual filesystem names directories without a trailing slash.
+            let root = self.0.trim_end_matches('/');
+            if root.is_empty() {
+                "/".to_owned()
+            } else {
+                root.to_owned()
+            }
+        } else {
+            format!("{}/{relative}", self.0.trim_end_matches('/'))
+        }
+    }
+}
+
+impl ScanSource for VirtualScanSource<'_> {
+    type Error = Infallible;
+
+    fn list(&mut self, dir: &str) -> Result<Option<Listing>, Infallible> {
+        let listing = get_virtual_dir_entries(&self.absolute(dir)).map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| {
+                    let name = entry
+                        .rsplit_once('/')
+                        .map_or(entry.as_str(), |(_, name)| name)
+                        .to_owned();
+                    (name, virtual_entry_info(&entry))
+                })
+                .collect::<Listing>()
+        });
+        Ok(listing)
+    }
+
+    fn lookup(&mut self, path: &str) -> Result<Option<EntryInfo>, Infallible> {
+        let path = self.absolute(path);
+        let exists = get_virtual_file(&path).is_some() || is_virtual_dir(&path);
+        Ok(exists.then(|| virtual_entry_info(&path)))
+    }
+
+    /// Unbounded: the harness runs only checked-in fixtures, whose writes the
+    /// test resets, so a scan never sees more than a test created.
+    fn visit(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    /// Free, as [`Self::visit`] is.
+    fn charge(&mut self, _bytes: usize) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+/// What the virtual filesystem holds at `path`; it has no symlinks.
+fn virtual_entry_info(path: &str) -> EntryInfo {
+    EntryInfo {
+        is_dir: is_virtual_dir(path),
+        is_file: get_virtual_file(path).is_some(),
+        is_symlink: false,
+    }
+}
+
 /// Get directory entries for a virtual directory.
 fn get_virtual_dir_entries(path: &str) -> Option<Vec<String>> {
     // First check if the directory exists
@@ -937,42 +1078,54 @@ fn get_virtual_dir_entries(path: &str) -> Option<Vec<String>> {
 #[expect(clippy::cast_possible_wrap)] // Virtual file sizes are tiny, no wrap possible
 fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
     match call {
-        OsFunctionCall::DateToday => MontyObject::Date(MontyDate {
-            year: 2023,
-            month: 11,
-            day: 15,
-        })
-        .into(),
-        OsFunctionCall::DateTimeNow(tz) => dispatch_datetime_now(tz.as_ref()).into(),
+        // Only the tools fixture is available as a host module.
+        OsFunctionCall::Import(args) if args.module == "tools" => FixtureRegistry::make_tools_module().into(),
+        OsFunctionCall::Import(_) => ExtFunctionResult::NotFound(call.name().to_owned()),
+        OsFunctionCall::ImportStubs(_) => unreachable!("{} is asked only by a type-checking worker", call.name()),
+        OsFunctionCall::GetTypeHints(target) => fixture_type_hints(target).into(),
+        // Fixed bytes for `os.urandom()`; fixtures assert invariants because CPython reads real entropy.
+        OsFunctionCall::Urandom(args) => MontyObject::bytes(fixture_entropy(args.size)).into(),
+        // `OsPolicy::default()` answers the clock and initial random seed in the sandbox.
+        OsFunctionCall::DateToday | OsFunctionCall::DateTimeNow(_) | OsFunctionCall::Time(_) => {
+            unreachable!("{} is answered in the sandbox", call.name())
+        }
+        // The sandbox has already capped these delays.
+        OsFunctionCall::SystemSleep(delay) | OsFunctionCall::AsyncSystemSleep(delay) => {
+            thread::sleep(*delay);
+            MontyObject::none().into()
+        }
+        OsFunctionCall::Sleep(_) | OsFunctionCall::AsyncSleep(_) => {
+            unreachable!("{} is the host's own wait under OsPolicy::default()", call.name())
+        }
         OsFunctionCall::GetEnviron => {
             let env_dict = vec![
                 (
-                    MontyObject::String("VIRTUAL_HOME".to_owned()),
-                    MontyObject::String("/virtual/home".to_owned()),
+                    MontyObject::string("VIRTUAL_HOME".to_owned()),
+                    MontyObject::string("/virtual/home".to_owned()),
                 ),
                 (
-                    MontyObject::String("VIRTUAL_USER".to_owned()),
-                    MontyObject::String("testuser".to_owned()),
+                    MontyObject::string("VIRTUAL_USER".to_owned()),
+                    MontyObject::string("testuser".to_owned()),
                 ),
                 (
-                    MontyObject::String("VIRTUAL_EMPTY".to_owned()),
-                    MontyObject::String(String::new()),
+                    MontyObject::string("VIRTUAL_EMPTY".to_owned()),
+                    MontyObject::string(String::new()),
                 ),
             ];
-            MontyObject::Dict(env_dict.into()).into()
+            MontyObject::dict(env_dict).into()
         }
         OsFunctionCall::Exists(p) => {
             let path = p.as_str();
-            MontyObject::Bool(get_virtual_file(path).is_some() || is_virtual_dir(path)).into()
+            MontyObject::bool(get_virtual_file(path).is_some() || is_virtual_dir(path)).into()
         }
-        OsFunctionCall::IsFile(p) => MontyObject::Bool(get_virtual_file(p.as_str()).is_some()).into(),
-        OsFunctionCall::IsDir(p) => MontyObject::Bool(is_virtual_dir(p.as_str())).into(),
-        OsFunctionCall::IsSymlink(_) => MontyObject::Bool(false).into(),
+        OsFunctionCall::IsFile(p) => MontyObject::bool(get_virtual_file(p.as_str()).is_some()).into(),
+        OsFunctionCall::IsDir(p) => MontyObject::bool(is_virtual_dir(p.as_str())).into(),
+        OsFunctionCall::IsSymlink(_) => MontyObject::bool(false).into(),
         OsFunctionCall::ReadText(p) => {
             let path = p.as_str();
             if let Some(file) = get_virtual_file(path) {
                 match str::from_utf8(&file.content) {
-                    Ok(text) => MontyObject::String(text.to_owned()).into(),
+                    Ok(text) => MontyObject::string(text.to_owned()).into(),
                     Err(_) => MontyException::new(
                         ExcType::UnicodeDecodeError,
                         Some("'utf-8' codec can't decode bytes".to_owned()),
@@ -990,7 +1143,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
         OsFunctionCall::ReadBytes(p) => {
             let path = p.as_str();
             if let Some(file) = get_virtual_file(path) {
-                MontyObject::Bytes(file.content).into()
+                MontyObject::bytes(file.content).into()
             } else {
                 MontyException::new(
                     ExcType::FileNotFoundError,
@@ -1016,8 +1169,8 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
         OsFunctionCall::Iterdir(p) => {
             let path = p.as_str();
             if let Some(entries) = get_virtual_dir_entries(path) {
-                let list: Vec<MontyObject> = entries.into_iter().map(MontyObject::Path).collect();
-                MontyObject::List(list).into()
+                let list: Vec<MontyObject> = entries.into_iter().map(MontyObject::path).collect();
+                MontyObject::list(list).into()
             } else {
                 MontyException::new(
                     ExcType::FileNotFoundError,
@@ -1026,7 +1179,51 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                 .into()
             }
         }
-        OsFunctionCall::Resolve(p) | OsFunctionCall::Absolute(p) => MontyObject::String(p.as_str().to_owned()).into(),
+        OsFunctionCall::Scan(args) => match collect_scan(args, &mut VirtualScanSource(args.path.as_str())) {
+            Ok(Some(reply)) => reply.into_object().into(),
+            Ok(None) => MontyException::new(
+                ExcType::FileNotFoundError,
+                Some(format!("[Errno 2] No such file or directory: '{}'", args.path.as_str())),
+            )
+            .into(),
+        },
+        OsFunctionCall::Resolve(p) | OsFunctionCall::Absolute(p) => MontyObject::string(p.as_str().to_owned()).into(),
+        OsFunctionCall::CreateExclusive(args) => {
+            let path = args.path.as_str().to_owned();
+            if let Err(message) = args.validate() {
+                return MontyException::new(ExcType::ValueError, Some(message.to_owned())).into();
+            }
+            if path == "/" || get_virtual_file(&path).is_some() || is_virtual_dir(&path) {
+                return MontyException::new(
+                    ExcType::FileExistsError,
+                    Some(format!("[Errno 17] File exists: '{path}'")),
+                )
+                .into();
+            }
+            for (separator, _) in path.match_indices('/').filter(|(index, _)| *index > 0) {
+                let parent = &path[..separator];
+                let (exc_type, errno, message) = if get_virtual_file(parent).is_some() {
+                    (ExcType::NotADirectoryError, 20, "Not a directory")
+                } else if !is_virtual_dir(parent) {
+                    (ExcType::FileNotFoundError, 2, "No such file or directory")
+                } else {
+                    continue;
+                };
+                return MontyException::new(exc_type, Some(format!("[Errno {errno}] {message}: '{path}'"))).into();
+            }
+            MUTABLE_VFS.with(|vfs| {
+                let mut vfs = vfs.borrow_mut();
+                vfs.files
+                    .insert(path.clone(), (Vec::new(), i64::from(args.permissions)));
+                vfs.deleted_files.remove(&path);
+            });
+            MontyObject::file_handle(MontyFileHandle {
+                path,
+                mode: args.mode,
+                position: 0,
+            })
+            .into()
+        }
         OsFunctionCall::Open(args) => {
             let path = args.path.as_str().to_owned();
             let file_mode = args.mode;
@@ -1059,7 +1256,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                     vfs.deleted_files.remove(&path);
                 }),
             }
-            MontyObject::FileHandle(MontyFileHandle {
+            MontyObject::file_handle(MontyFileHandle {
                 path,
                 mode: file_mode,
                 position: 0,
@@ -1074,9 +1271,9 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                 _ => None,
             };
             if let Some(v) = value {
-                MontyObject::String(v.to_owned()).into()
-            } else if matches!(args.default, MontyObject::None) {
-                MontyObject::None.into()
+                MontyObject::string(v.to_owned()).into()
+            } else if args.default == MontyObject::none() {
+                MontyObject::none().into()
             } else {
                 args.default.clone().into()
             }
@@ -1090,7 +1287,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                 vfs.deleted_files.remove(&path);
             });
             let byte_count = MUTABLE_VFS.with(|vfs| vfs.borrow().files.get(&path).map_or(0, |(c, _)| c.len()));
-            MontyObject::Int(byte_count as i64).into()
+            MontyObject::int(byte_count as i64).into()
         }
         OsFunctionCall::WriteBytes(args) => {
             let path = args.path.as_str().to_owned();
@@ -1101,7 +1298,45 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                 vfs.files.insert(path.clone(), (bytes, 0o644));
                 vfs.deleted_files.remove(&path);
             });
-            MontyObject::Int(byte_count as i64).into()
+            MontyObject::int(byte_count as i64).into()
+        }
+        OsFunctionCall::WriteBytesAt(args) => {
+            if let Err(message) = args.validate() {
+                return MontyException::new(ExcType::ValueError, Some(message.to_owned())).into();
+            }
+            let path = args.path.as_str();
+            let Some(mut file) = get_virtual_file(path) else {
+                let exc = if is_virtual_dir(path) {
+                    ExcType::IsADirectoryError
+                } else {
+                    ExcType::FileNotFoundError
+                };
+                return MontyException::new(exc, Some(path.to_owned())).into();
+            };
+            if !args.data.is_empty() {
+                let Some(end) = usize::try_from(args.offset)
+                    .ok()
+                    .and_then(|offset| offset.checked_add(args.data.len()))
+                else {
+                    return MontyException::new(ExcType::ValueError, Some("write range is too large".to_owned()))
+                        .into();
+                };
+                if end > 50_000_000 {
+                    return MontyException::new(
+                        ExcType::MemoryError,
+                        Some("virtual fixture file is too large".to_owned()),
+                    )
+                    .into();
+                }
+                file.content.resize(file.content.len().max(end), 0);
+                file.content[end - args.data.len()..end].copy_from_slice(&args.data);
+                MUTABLE_VFS.with(|vfs| {
+                    vfs.borrow_mut()
+                        .files
+                        .insert(path.to_owned(), (file.content, file.mode));
+                });
+            }
+            MontyObject::int(args.data.len() as i64).into()
         }
         OsFunctionCall::AppendText(args) => {
             let path = args.path.as_str().to_owned();
@@ -1113,7 +1348,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                 entry.0.extend_from_slice(text.as_bytes());
                 vfs.deleted_files.remove(&path);
             });
-            MontyObject::Int(char_count as i64).into()
+            MontyObject::int(char_count as i64).into()
         }
         OsFunctionCall::AppendBytes(args) => {
             let path = args.path.as_str().to_owned();
@@ -1125,7 +1360,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                 entry.0.extend_from_slice(bytes);
                 vfs.deleted_files.remove(&path);
             });
-            MontyObject::Int(byte_count as i64).into()
+            MontyObject::int(byte_count as i64).into()
         }
         OsFunctionCall::Mkdir(args) => {
             let path = args.path.as_str().to_owned();
@@ -1134,7 +1369,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
 
             if is_virtual_dir(&path) {
                 if exist_ok {
-                    return MontyObject::None.into();
+                    return MontyObject::none().into();
                 }
                 return MontyException::new(
                     ExcType::FileExistsError,
@@ -1145,8 +1380,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
 
             let parent = Path::new(&path)
                 .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
+                .map_or_default(|p| p.to_string_lossy().to_string());
             if !parent.is_empty() && !is_virtual_dir(&parent) {
                 if parents {
                     create_parent_dirs(&parent);
@@ -1164,7 +1398,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                 vfs.deleted_dirs.remove(&path);
                 vfs.dirs.insert(path);
             });
-            MontyObject::None.into()
+            MontyObject::none().into()
         }
         OsFunctionCall::Unlink(p) => {
             let path = p.as_str().to_owned();
@@ -1174,7 +1408,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                     vfs.files.remove(&path);
                     vfs.deleted_files.insert(path);
                 });
-                MontyObject::None.into()
+                MontyObject::none().into()
             } else {
                 MontyException::new(
                     ExcType::FileNotFoundError,
@@ -1191,7 +1425,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                     vfs.dirs.remove(&path);
                     vfs.deleted_dirs.insert(path);
                 });
-                MontyObject::None.into()
+                MontyObject::none().into()
             } else {
                 MontyException::new(
                     ExcType::FileNotFoundError,
@@ -1210,7 +1444,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                     vfs.deleted_files.insert(path);
                     vfs.files.insert(dest, (file.content, file.mode));
                 });
-                MontyObject::None.into()
+                MontyObject::none().into()
             } else if is_virtual_dir(&path) {
                 MUTABLE_VFS.with(|vfs| {
                     let mut vfs = vfs.borrow_mut();
@@ -1218,7 +1452,7 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
                     vfs.deleted_dirs.insert(path);
                     vfs.dirs.insert(dest);
                 });
-                MontyObject::None.into()
+                MontyObject::none().into()
             } else {
                 MontyException::new(
                     ExcType::FileNotFoundError,
@@ -1230,49 +1464,10 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
     }
 }
 
-/// Deterministic UTC timestamp for datetime test fixtures (2023-11-14 22:13:20 UTC).
-const DATETIME_FIXTURE_TIMESTAMP: i64 = 1_700_000_000;
-
-/// Dispatches a `DateTimeNow` OS call, returning a deterministic `MontyDateTime`.
-///
-/// The `tz` argument determines whether a naive or aware datetime is returned.
-/// The deterministic timestamp is 1_700_000_000 UTC (2023-11-14 22:13:20 UTC).
-/// For naive datetimes the virtual local offset is UTC+02:00.
-fn dispatch_datetime_now(tz: Option<&MontyTimeZone>) -> MontyObject {
-    match tz {
-        None => {
-            // Naive datetime: apply local offset to get local wall-clock time
-            // 1_700_000_000 UTC + 7200 = 2023-11-15 00:13:20 local
-            MontyObject::DateTime(MontyDateTime {
-                year: 2023,
-                month: 11,
-                day: 15,
-                hour: 0,
-                minute: 13,
-                second: 20,
-                microsecond: 0,
-                offset_seconds: None,
-                timezone_name: None,
-            })
-        }
-        Some(tz) => {
-            // Aware datetime: convert UTC timestamp to the requested timezone
-            let offset_delta = chrono::TimeDelta::try_seconds(i64::from(tz.offset_seconds)).expect("valid offset");
-            let utc = chrono::DateTime::from_timestamp(DATETIME_FIXTURE_TIMESTAMP, 0).expect("valid timestamp");
-            let local = (utc + offset_delta).naive_utc();
-            MontyObject::DateTime(MontyDateTime {
-                year: local.year(),
-                month: u8::try_from(local.month()).expect("month fits u8"),
-                day: u8::try_from(local.day()).expect("day fits u8"),
-                hour: u8::try_from(local.hour()).expect("hour fits u8"),
-                minute: u8::try_from(local.minute()).expect("minute fits u8"),
-                second: u8::try_from(local.second()).expect("second fits u8"),
-                microsecond: 0,
-                offset_seconds: Some(tz.offset_seconds),
-                timezone_name: tz.name.clone(),
-            })
-        }
-    }
+/// Answers `os.urandom(size)` with a fixed byte pattern of the requested length.
+fn fixture_entropy(size: u64) -> Vec<u8> {
+    #[expect(clippy::cast_possible_truncation)] // reduced mod 256 first
+    (0..size).map(|i| (i % 256) as u8).collect()
 }
 
 /// Helper to create parent directories recursively.
@@ -1322,7 +1517,7 @@ impl fmt::Display for TestFailure {
 ///
 /// This function executes Python code via the MontyRun and validates the result
 /// against the expected outcome specified in the fixture.
-fn try_run_test(path: &Path, code: &str, expectation: &Expectation, limits: ResourceLimits) -> Result<(), TestFailure> {
+fn try_run_test(path: &Path, code: &str, expectation: &Expectation, config: &TestConfig) -> Result<(), TestFailure> {
     let test_name = path
         .strip_prefix(TEST_CASES_RELATIVE_DIR)
         .unwrap_or(path)
@@ -1335,8 +1530,8 @@ fn try_run_test(path: &Path, code: &str, expectation: &Expectation, limits: Reso
     // Handle ref-count-return tests separately since they need run_ref_counts()
     #[cfg(feature = "ref-count-return")]
     if let Expectation::RefCounts(expected) = expectation {
-        match new_monty_run(code, &test_name) {
-            Ok(ex) => {
+        match new_monty_run(code, &test_name, config) {
+            Ok(mut ex) => {
                 let result = ex.run_ref_counts(vec![]);
                 match result {
                     Ok(monty::RefCountOutput {
@@ -1384,9 +1579,9 @@ fn try_run_test(path: &Path, code: &str, expectation: &Expectation, limits: Reso
         }
     }
 
-    match new_monty_run(code, &test_name) {
-        Ok(ex) => {
-            let result = ex.run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout);
+    match new_monty_run(code, &test_name, config) {
+        Ok(mut ex) => {
+            let result = ex.run(vec![], ResourceTracker::new(config.limits.clone()), PrintWriter::Stdout);
             match result {
                 Ok(obj) => match expectation {
                     Expectation::ReturnStr(expected) => {
@@ -1508,13 +1703,13 @@ fn try_run_test(path: &Path, code: &str, expectation: &Expectation, limits: Reso
 
 /// Try to run a test using MontyRun with external function support.
 ///
-/// This function handles tests marked with `# call-external` directive by using the
+/// This function handles tests whose header sets `call-external` by using the
 /// iterative executor API and providing implementations for predefined external functions.
 fn try_run_iter_test(
     path: &Path,
     code: &str,
     expectation: &Expectation,
-    limits: ResourceLimits,
+    config: &TestConfig,
 ) -> Result<(), TestFailure> {
     let test_name = path
         .strip_prefix(TEST_CASES_RELATIVE_DIR)
@@ -1536,7 +1731,7 @@ fn try_run_iter_test(
         });
     }
 
-    let exec = match new_monty_run(code, &test_name) {
+    let exec = match new_monty_run(code, &test_name, config) {
         Ok(e) => e,
         Err(parse_err) => {
             if let Expectation::Raise(expected) = expectation {
@@ -1572,7 +1767,7 @@ fn try_run_iter_test(
     };
 
     // Run execution loop, handling external function calls until complete
-    let result = run_iter_loop(exec, limits);
+    let result = run_iter_loop(exec, config.limits.clone());
 
     match result {
         Ok(obj) => match expectation {
@@ -1657,13 +1852,13 @@ fn try_run_iter_test(
     Ok(())
 }
 
-/// Runs a `# mount-fs` test: creates a temp directory, mounts it via `MountTable`,
+/// Runs a `mount-fs` test: creates a temp directory, mounts it via `MountTable`,
 /// and dispatches OS calls through the mount table instead of the virtual filesystem.
 fn try_run_mount_fs_test(
     path: &Path,
     code: &str,
     expectation: &Expectation,
-    limits: ResourceLimits,
+    config: &TestConfig,
 ) -> Result<(), TestFailure> {
     let test_name = path
         .strip_prefix(TEST_CASES_RELATIVE_DIR)
@@ -1682,7 +1877,11 @@ fn try_run_mount_fs_test(
         )
         .expect("failed to mount temp dir for mount-fs test");
 
-    let exec = match new_monty_run(code, &test_name) {
+    // Like the pool, the working directory defaults to the first mount.
+    let exec = match new_monty_run(code, &test_name, config).map(|mut exec| {
+        exec.set_cwd("/mnt");
+        exec
+    }) {
         Ok(e) => e,
         Err(parse_err) => {
             return Err(TestFailure {
@@ -1694,7 +1893,7 @@ fn try_run_mount_fs_test(
         }
     };
 
-    let result = run_mount_fs_iter_loop(exec, &mut mount_table, limits);
+    let result = run_mount_fs_iter_loop(exec, &mut mount_table, config.limits.clone());
 
     match result {
         Ok(_) => match expectation {
@@ -1743,7 +1942,7 @@ fn try_run_mount_fs_test(
     Ok(())
 }
 
-/// Execution loop for `# mount-fs` tests.
+/// Execution loop for `mount-fs` tests.
 ///
 /// Dispatches OS calls through the mount table. Name lookups resolve `root`
 /// to `Path('/mnt')` so Python code can access the mounted directory.
@@ -1755,6 +1954,13 @@ fn run_mount_fs_iter_loop(
     let mut progress = exec.start(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)?;
 
     loop {
+        // As in `run_iter_loop`: every suspension goes through the dump format,
+        // which is what carries live open files through it.
+        #[cfg(not(feature = "memory-model-checks"))]
+        {
+            progress = dump_load_round_trip(&progress);
+        }
+
         match progress {
             RunProgress::Complete(result) => return Ok(result),
             RunProgress::FunctionCall(call) => {
@@ -1766,18 +1972,25 @@ fn run_mount_fs_iter_loop(
             }
             RunProgress::NameLookup(lookup) => {
                 let result = match lookup.name.as_str() {
-                    "root" => NameLookupResult::Value(MontyObject::Path("/mnt".to_owned())),
+                    "root" => NameLookupResult::from(MontyObject::path("/mnt".to_owned())),
                     _ => NameLookupResult::Undefined,
                 };
                 progress = lookup.resume(result, PrintWriter::Stdout)?;
             }
             RunProgress::OsCall(call) => {
                 // Dispatch through the mount table first.
-                progress = call.resume_with(PrintWriter::Stdout, |fc| match mount_table.handle_os_call(fc) {
-                    MountCallOutcome::Handled(Ok(obj)) => ExtFunctionResult::Return(obj),
-                    MountCallOutcome::Handled(Err(err)) => ExtFunctionResult::Error(err.into_exception()),
-                    // Non-filesystem operation — dispatch to the regular handler.
-                    MountCallOutcome::NotHandled(function_call) => dispatch_os_call(&function_call),
+                progress = call.resume_with(PrintWriter::Stdout, |fc| match fc {
+                    // Any module but the tools fixture is a file on the mount, or missing.
+                    OsFunctionCall::Import(args) if args.module != "tools" => {
+                        find_module_file(&args, |path| mount_table.read_module(path))
+                            .unwrap_or_else(|| ExtFunctionResult::NotFound(IMPORT_CALL.to_owned()))
+                    }
+                    fc => match mount_table.handle_os_call(fc) {
+                        MountCallOutcome::Handled(Ok(obj)) => ExtFunctionResult::Return(obj),
+                        MountCallOutcome::Handled(Err(err)) => ExtFunctionResult::Error(err.into_exception()),
+                        // Non-filesystem operation — dispatch to the regular handler.
+                        MountCallOutcome::NotHandled(function_call) => dispatch_os_call(&function_call),
+                    },
                 })?;
             }
         }
@@ -1795,6 +2008,10 @@ fn run_mount_fs_iter_loop(
 /// - Async functions: `state.run_pending()` creates a future, resolved via `ResolveFutures`
 fn run_iter_loop(exec: MontyRun, limits: ResourceLimits) -> Result<MontyObject, MontyException> {
     let mut progress = exec.start(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)?;
+
+    // Host-side instance store: survives the dump/load round-trips below,
+    // exactly like a real host's objects survive its worker suspensions.
+    let mut registry = FixtureRegistry::new();
 
     // Track pending async calls: (call_id, pre-built ExtFunctionResult).
     // Successful async calls produce `Return(value)`; `async_fail` produces
@@ -1815,14 +2032,17 @@ fn run_iter_loop(exec: MontyRun, limits: ResourceLimits) -> Result<MontyObject, 
         match progress {
             RunProgress::Complete(result) => return Ok(result),
             RunProgress::FunctionCall(call) => {
-                // Method calls on dataclasses are dispatched to the host.
-                // Dispatch known methods; return AttributeError for unknown ones.
-                if call.method_call {
-                    let result = dispatch_method_call(&call.function_name, &call.args, &call.kwargs);
+                // Method calls on host-backed objects are routed by the
+                // receiver uuid; unknown methods return AttributeError, and
+                // an unregistered id (e.g. a class-uuid receiver — the
+                // harness registers no class types) answers the documented
+                // store-miss RuntimeError like a real host.
+                if let Some(object_id) = call.object_id {
+                    let result = dispatch_method_call(&call.function_name, object_id, &call.args, &mut registry);
                     progress = call.resume(result, PrintWriter::Stdout)?;
                     continue;
                 }
-                let dispatch_result = dispatch_external_call(&call.function_name, call.args.clone());
+                let dispatch_result = dispatch_external_call(&call.function_name, &call.args, &mut registry);
                 match dispatch_result {
                     DispatchResult::Sync(return_value) => {
                         progress = call.resume(return_value, PrintWriter::Stdout)?;
@@ -1863,27 +2083,31 @@ fn run_iter_loop(exec: MontyRun, limits: ResourceLimits) -> Result<MontyObject, 
                 progress = state.resume(results, PrintWriter::Stdout)?;
             }
             RunProgress::NameLookup(lookup) => {
+                // Instance-scoped lookups are lazy attribute reads on a host
+                // class instance; plain lookups resolve globals as before.
+                if let Some(object_id) = lookup.object_id() {
+                    let result = dispatch_instance_attr(&lookup.name, object_id, &registry);
+                    progress = lookup.resume(result, PrintWriter::Stdout)?;
+                    continue;
+                }
                 let result = match lookup.name.as_str() {
                     // External functions — resolved as callable Function objects
                     "add_ints" | "concat_strings" | "return_value" | "get_list" | "raise_error" | "make_point"
                     | "make_mutable_point" | "make_user" | "make_empty" | "async_call" | "async_fail" => {
-                        NameLookupResult::Value(MontyObject::Function {
-                            name: lookup.name.clone(),
-                            docstring: None,
-                        })
+                        NameLookupResult::from(MontyObject::function(lookup.name.clone(), None))
                     }
                     // Non-function constants — resolved as plain values
-                    "CONST_INT" => NameLookupResult::Value(MontyObject::Int(42)),
-                    "CONST_STR" => NameLookupResult::Value(MontyObject::String("hello".to_string())),
+                    "CONST_INT" => NameLookupResult::from(MontyObject::int(42)),
+                    "CONST_STR" => NameLookupResult::from(MontyObject::string("hello".to_string())),
                     #[expect(clippy::approx_constant, reason = "3.14 is the intended test value")]
-                    "CONST_FLOAT" => NameLookupResult::Value(MontyObject::Float(3.14)),
-                    "CONST_BOOL" => NameLookupResult::Value(MontyObject::Bool(true)),
-                    "CONST_LIST" => NameLookupResult::Value(MontyObject::List(vec![
-                        MontyObject::Int(1),
-                        MontyObject::Int(2),
-                        MontyObject::Int(3),
+                    "CONST_FLOAT" => NameLookupResult::from(MontyObject::float(3.14)),
+                    "CONST_BOOL" => NameLookupResult::from(MontyObject::bool(true)),
+                    "CONST_LIST" => NameLookupResult::from(MontyObject::list([
+                        MontyObject::int(1),
+                        MontyObject::int(2),
+                        MontyObject::int(3),
                     ])),
-                    "CONST_NONE" => NameLookupResult::Value(MontyObject::None),
+                    "CONST_NONE" => NameLookupResult::from(MontyObject::none()),
                     // Unknown names → NameError
                     _ => NameLookupResult::Undefined,
                 };
@@ -1897,14 +2121,64 @@ fn run_iter_loop(exec: MontyRun, limits: ResourceLimits) -> Result<MontyObject, 
     }
 }
 
-/// Dumps a suspended run and reloads it, so every test case exercises the real
-/// dump format rather than only the underlying serde impls.
+/// Dumps a suspended run and reloads it, so every suspending test case exercises
+/// the real dump format rather than only the underlying serde impls.
 #[cfg(not(feature = "memory-model-checks"))]
 fn dump_load_round_trip(progress: &RunProgress) -> RunProgress {
-    let bytes = dump("test.py", None, SessionRef::Running(progress)).expect("failed to dump RunProgress");
+    let bytes = dump("test.py", None, &[], SessionRef::Running(progress)).expect("failed to dump RunProgress");
     match Dump::load(&bytes).expect("failed to load RunProgress").state {
         Session::Running(progress) => *progress,
         _ => panic!("dumped a running session, loaded something else"),
+    }
+}
+
+/// Runs the fixture in a REPL, then dumps the idle session, loads it and dumps it again.
+///
+/// Most fixtures never suspend, so this is what puts their heap (every global the
+/// case leaves behind) through the dump codec. The two dumps must match byte for
+/// byte, which catches asymmetric serde impls and fields lost on load.
+#[cfg(not(feature = "memory-model-checks"))]
+fn idle_dump_round_trip(path: &Path, code: &str, config: &TestConfig) -> Result<(), TestFailure> {
+    let test_name = path
+        .strip_prefix(TEST_CASES_RELATIVE_DIR)
+        .unwrap_or(path)
+        .display()
+        .to_string();
+    let failure = |actual: String| TestFailure {
+        test_name: test_name.clone(),
+        kind: "Dump round-trip".to_string(),
+        expected: "identical dumps before and after loading".to_string(),
+        actual,
+    };
+    let mut repl = MontyRepl::new(
+        &test_name,
+        ResourceTracker::new(config.limits.clone()),
+        CompileOptions::default(),
+    )
+    .with_os_policy(config.os_policy.clone());
+    // the case's own outcome was checked by the main run; a raising case still leaves its globals
+    let _ = repl.feed_run(code, vec![], PrintWriter::Disabled);
+
+    let first = dump(&test_name, None, &[], SessionRef::Idle(&repl)).map_err(|err| failure(format!("dump: {err}")))?;
+    let loaded = Dump::load(&first).map_err(|err| failure(format!("load: {err}")))?;
+    let Session::Idle(loaded) = loaded.state else {
+        return Err(failure("dumped an idle session, loaded something else".to_string()));
+    };
+    let second =
+        dump(&test_name, None, &[], SessionRef::Idle(&loaded)).map_err(|err| failure(format!("re-dump: {err}")))?;
+    if first == second {
+        Ok(())
+    } else {
+        let at = first
+            .iter()
+            .zip(&second)
+            .position(|(a, b)| a != b)
+            .unwrap_or(first.len().min(second.len()));
+        Err(failure(format!(
+            "dumps differ at byte {at} ({} vs {} bytes)",
+            first.len(),
+            second.len()
+        )))
     }
 }
 
@@ -2019,34 +2293,54 @@ fn wrap_code_for_async(code: &str, need_return_value: bool) -> (String, Option<S
 /// file's globals before execution.
 ///
 /// When `async_mode` is true, code is wrapped in an async context before execution.
-fn run_traceback_script(path: &Path, iter_mode: bool, async_mode: bool) -> String {
+/// A `mount-fs` case gets a fresh temp directory as `root`, as in the non-traceback path.
+fn run_traceback_script(path: &Path, test_name: &str, config: &TestConfig) -> Result<String, TestFailure> {
     // Serialize CPython work across the whole process; see [`CPYTHON_TEST_LOCK`].
     let _cpython_guard = CPYTHON_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    Python::attach(|py| {
+    let _zone_guard = CpythonTimeZone::apply(config.timezone.as_deref());
+    let watchdog = CpythonWatchdog::arm(test_name);
+    let traceback = Python::attach(|py| {
         let _recursion_guard = RecursionLimitGuard::new(py);
         let run_traceback = import_run_traceback(py);
 
         // Get absolute path for the test file
-        let abs_path = path.canonicalize().expect("Failed to get absolute path");
+        let abs_path = CANONICAL_WS_DIR
+            .join(path)
+            .canonicalize()
+            .expect("Failed to get absolute path");
         let path_str = abs_path.to_str().expect("Invalid UTF-8 in path");
+        // A mount-fs case writes its modules under `root`; the directory must outlive the run.
+        let mount_tmpdir = config.mount_fs.then(create_mount_fs_tempdir);
+        let mount_root = mount_tmpdir
+            .as_ref()
+            .map(|tmpdir| tmpdir.path().to_string_lossy().into_owned());
 
-        // Call run_file_and_get_traceback with the recursion limit, iter_mode, and async_mode flags
-        let result = run_traceback
-            .call_method1(
-                "run_file_and_get_traceback",
-                (path_str, TEST_RECURSION_LIMIT, iter_mode, async_mode),
-            )
-            .expect("Failed to call run_file_and_get_traceback");
-
-        // Handle None return (no exception raised)
-        if result.is_none() {
-            String::new()
-        } else {
-            result
+        // Call run_file_and_get_traceback with the recursion limit, iter_mode, and async_mode flags.
+        // Only `CPythonTestTimeout` escapes the script's own `except BaseException`; its
+        // traceback becomes the actual output so the case fails naming the watchdog.
+        let traceback = match run_traceback.call_method1(
+            "run_file_and_get_traceback",
+            (
+                path_str,
+                TEST_RECURSION_LIMIT,
+                config.iter_mode,
+                config.async_mode,
+                mount_root,
+            ),
+        ) {
+            Err(err) => format_traceback(py, &err),
+            // None means no exception was raised
+            Ok(result) if result.is_none() => String::new(),
+            Ok(result) => result
                 .extract()
-                .expect("Failed to extract string from return value of run_file_and_get_traceback")
+                .expect("Failed to extract string from return value of run_file_and_get_traceback"),
+        };
+        if let Some(tmpdir) = &mount_tmpdir {
+            forget_mount_imports(py, tmpdir.path());
         }
-    })
+        traceback
+    });
+    watchdog.check(test_name).map(|()| traceback)
 }
 
 fn format_traceback(py: Python<'_>, exc: &PyErr) -> String {
@@ -2077,6 +2371,169 @@ fn format_traceback(py: Python<'_>, exc: &PyErr) -> String {
 /// user code execution, and any post-mortem formatting. Monty's runner is
 /// not affected and continues to run concurrently with other Monty cases.
 static CPYTHON_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Points CPython's local zone at the header's `timezone` for one fixture and
+/// puts `TZ` back after it, so `astimezone()`, `timestamp()` and `%Z` read the
+/// same zone Monty's side was configured with. The whole CPython side of a case
+/// runs under [`CPYTHON_TEST_LOCK`], so this process-global edit races nothing;
+/// `time.tzset` is POSIX-only, which is why Windows skips these cases instead.
+struct CpythonTimeZone {
+    previous: Option<String>,
+}
+
+impl CpythonTimeZone {
+    /// Applies `zone`, remembering whatever `TZ` held.
+    ///
+    /// A case without a `timezone` key gets UTC, the zone Monty defaults
+    /// to: leaving CPython on the host's zone would make the two sides disagree
+    /// on every unmarked case that reads the local zone, on whichever developer
+    /// machine or CI runner is not itself UTC.
+    fn apply(zone: Option<&str>) -> Option<Self> {
+        // `time.tzset` is POSIX-only. Windows already skips the cases that name
+        // a zone, so there is nothing to apply and nothing to restore there.
+        if cfg!(windows) {
+            return None;
+        }
+        Python::attach(|py| {
+            let previous = Self::set(py, Some(zone.unwrap_or("UTC")));
+            Some(Self { previous })
+        })
+    }
+
+    /// Sets or clears `TZ` and re-reads it, returning the previous value.
+    ///
+    /// Through `os.putenv`, not `os.environ`: `test_fixtures.py` replaces the
+    /// latter with a `VirtualEnviron` overlay, while `tzset` reads the real one.
+    fn set(py: Python<'_>, value: Option<&str>) -> Option<String> {
+        let previous = env::var("TZ").ok();
+        let os = py.import("os").expect("os unavailable");
+        match value {
+            Some(name) => os.call_method1("putenv", ("TZ", name)),
+            None => os.call_method1("unsetenv", ("TZ",)),
+        }
+        .expect("failed to update TZ");
+        py.import("time")
+            .and_then(|time| time.call_method0("tzset"))
+            .expect("time.tzset failed");
+        previous
+    }
+}
+
+impl Drop for CpythonTimeZone {
+    fn drop(&mut self) {
+        Python::attach(|py| Self::set(py, self.previous.as_deref()));
+    }
+}
+
+/// Soft deadline for the CPython side of one fixture; the slowest legitimate
+/// case takes well under a second, so reaching this means a hang.
+const CPYTHON_SOFT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Extra time an interrupted case gets before the whole run is aborted.
+const CPYTHON_HARD_GRACE: Duration = Duration::from_secs(30);
+
+/// Where a fixture's CPython run stands, shared by its thread and the watchdog.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WatchdogState {
+    /// The fixture is still running.
+    Running,
+    /// The watchdog raised `CPythonTestTimeout` in the fixture's thread.
+    Interrupted,
+    /// The fixture returned; an interrupt must no longer be raised.
+    Finished,
+}
+
+/// Watchdog for the CPython side of one fixture, armed before `Python::attach`.
+///
+/// CPython cases hold [`CPYTHON_TEST_LOCK`], so one case that never returns
+/// (an unbounded dict-probe restart, say) stalls every worker thread until CI
+/// kills the job without naming a test. Past [`CPYTHON_SOFT_TIMEOUT`] the
+/// watchdog raises `CPythonTestTimeout` in the test thread (delivered at its
+/// next bytecode boundary) and the case fails through [`Self::check`] even if
+/// the fixture catches it; a thread stuck in C code never gets there, so after
+/// [`CPYTHON_HARD_GRACE`] more the process exits, naming the test.
+struct CpythonWatchdog {
+    /// Checked and advanced under one lock, so an interrupt is never raised
+    /// after the fixture finished and cannot land on this thread's next case.
+    state: Arc<Mutex<WatchdogState>>,
+    /// `threading.get_ident()` of the fixture's thread, the interrupt's target.
+    thread_ident: u64,
+    /// Dropping the sender wakes the watchdog thread, which then exits.
+    _alive: mpsc::Sender<()>,
+}
+
+impl CpythonWatchdog {
+    /// Start watching the current thread's run of `test_name`; keep the guard alive until it ends.
+    fn arm(test_name: &str) -> Self {
+        let thread_ident: u64 = Python::attach(|py| {
+            py.import("threading")
+                .and_then(|threading| threading.call_method0("get_ident"))
+                .and_then(|ident| ident.extract())
+        })
+        .expect("Failed to read threading.get_ident()");
+        let state = Arc::new(Mutex::new(WatchdogState::Running));
+        let (alive, rx) = mpsc::channel::<()>();
+        let test_name = test_name.to_owned();
+        let interrupt_state = Arc::clone(&state);
+        thread::spawn(move || {
+            if !matches!(rx.recv_timeout(CPYTHON_SOFT_TIMEOUT), Err(RecvTimeoutError::Timeout)) {
+                return;
+            }
+            eprintln!("watchdog: CPython side of {test_name} exceeded {CPYTHON_SOFT_TIMEOUT:?}, interrupting it");
+            // Attaching blocks while the test thread holds the GIL inside C code, so
+            // interrupt from yet another thread and keep the hard deadline ticking here.
+            thread::spawn(move || {
+                Python::attach(|py| {
+                    let mut state = interrupt_state.lock().unwrap_or_else(PoisonError::into_inner);
+                    if *state == WatchdogState::Running {
+                        import_script(py, "cpython_watchdog")
+                            .call_method1("interrupt_thread", (thread_ident,))
+                            .expect("Failed to call cpython_watchdog.interrupt_thread");
+                        *state = WatchdogState::Interrupted;
+                    }
+                });
+            });
+            if !matches!(rx.recv_timeout(CPYTHON_HARD_GRACE), Err(RecvTimeoutError::Timeout)) {
+                return;
+            }
+            eprintln!(
+                "watchdog: CPython side of {test_name} still running {CPYTHON_HARD_GRACE:?} after being interrupted, aborting the test run"
+            );
+            process::exit(1);
+        });
+        Self {
+            state,
+            thread_ident,
+            _alive: alive,
+        }
+    }
+
+    /// Fail the case if the watchdog interrupted the run. Checked once the run
+    /// returns, because a fixture's `except BaseException` can swallow the interrupt.
+    fn check(&self, test_name: &str) -> Result<(), TestFailure> {
+        if *self.state.lock().unwrap_or_else(PoisonError::into_inner) == WatchdogState::Interrupted {
+            Err(TestFailure {
+                test_name: test_name.to_owned(),
+                kind: "CPython watchdog".to_owned(),
+                expected: format!("completion within {CPYTHON_SOFT_TIMEOUT:?}"),
+                actual: "interrupted by the watchdog".to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for CpythonWatchdog {
+    fn drop(&mut self) {
+        // Released before attaching: the interrupting thread takes the lock while attached.
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = WatchdogState::Finished;
+        // An interrupt raised but not yet delivered would surface in this thread's
+        // next case; if it lands inside this very call, the error is that delivery.
+        Python::attach(|py| {
+            let _ = import_script(py, "cpython_watchdog").call_method1("clear_pending", (self.thread_ident,));
+        });
+    }
+}
 
 /// RAII guard that snapshots `sys.getrecursionlimit()` on construction and
 /// restores it on drop.
@@ -2112,15 +2569,23 @@ impl Drop for RecursionLimitGuard<'_> {
 
 /// Import the run_traceback module
 fn import_run_traceback(py: Python<'_>) -> Bound<'_, PyModule> {
-    // Add scripts directory to sys.path (binary is expected to be run from project root)
+    import_script(py, "run_traceback")
+}
+
+/// Import a helper module from the repo's `scripts/` directory, putting that
+/// directory on `sys.path` first so the binary works from any cwd.
+fn import_script<'py>(py: Python<'py>, name: &str) -> Bound<'py, PyModule> {
     let sys = py.import("sys").expect("Failed to import sys");
     let sys_path = sys.getattr("path").expect("Failed to get sys.path");
-    sys_path
-        .call_method1("insert", (0, SCRIPTS_DIR))
-        .expect("Failed to add scripts to sys.path");
-
-    // Import the run_traceback module
-    py.import("run_traceback").expect("Failed to import run_traceback")
+    // First, not merely present: a same-named module earlier on the path must not shadow ours.
+    let first: Option<String> = sys_path.get_item(0).ok().and_then(|entry| entry.extract().ok());
+    if first.as_deref() != Some(SCRIPTS_DIR) {
+        sys_path
+            .call_method1("insert", (0, SCRIPTS_DIR))
+            .expect("Failed to add scripts to sys.path");
+    }
+    py.import(name)
+        .unwrap_or_else(|err| panic!("Failed to import scripts/{name}.py: {err}"))
 }
 
 /// Import `test_fixtures` (lazily, cached by pyo3) and return the module.
@@ -2131,12 +2596,7 @@ fn import_run_traceback(py: Python<'_>) -> Bound<'_, PyModule> {
 /// `os.environ` monkey-patch) before any test thread races on it; later
 /// calls return the cached `sys.modules` entry.
 fn import_shared_test_globals(py: Python<'_>) -> Bound<'_, PyModule> {
-    let sys = py.import("sys").expect("Failed to import sys");
-    let sys_path = sys.getattr("path").expect("Failed to get sys.path");
-    sys_path
-        .call_method1("insert", (0, SCRIPTS_DIR))
-        .expect("Failed to add scripts to sys.path");
-    py.import("test_fixtures").expect("Failed to import test_fixtures")
+    import_script(py, "test_fixtures")
 }
 
 /// Result from CPython execution - either a value to compare, or an early return.
@@ -2160,15 +2620,11 @@ enum CpythonResult {
 ///
 /// RefCounts tests are skipped as they're Monty-specific.
 /// Traceback tests use scripts/run_traceback.py for reliable caret line support.
-#[expect(clippy::fn_params_excessive_bools)]
 fn try_run_cpython_test(
     path: &Path,
     code: &str,
     expectation: &Expectation,
-    iter_mode: bool,
-    async_mode: bool,
-    mount_fs: bool,
-    cpython_main_module: bool,
+    config: &TestConfig,
 ) -> Result<(), TestFailure> {
     // Ensure Python modules are imported before parallel tests access them.
     // This prevents race conditions during module initialization.
@@ -2187,7 +2643,7 @@ fn try_run_cpython_test(
 
     // Traceback tests use the external script for reliable caret line support
     if let Expectation::Traceback(expected) = expectation {
-        let result = run_traceback_script(path, iter_mode, async_mode);
+        let result = run_traceback_script(path, &test_name, config)?;
         if result != *expected {
             return Err(TestFailure {
                 test_name,
@@ -2201,15 +2657,16 @@ fn try_run_cpython_test(
 
     // For mount-fs tests, create a fresh temp directory and inject `root` as a real Path.
     // The TempDir must outlive the test execution so the directory isn't cleaned up early.
-    let mount_tmpdir = if mount_fs {
+    let mount_tmpdir = if config.mount_fs {
         Some(create_mount_fs_tempdir())
     } else {
         None
     };
+    // `root` also goes first on `sys.path`, as Monty imports from its cwd `/mnt`.
     let mount_root_setup: Option<String> = mount_tmpdir.as_ref().map(|tmpdir| {
         let tmpdir_path = tmpdir.path().to_string_lossy().to_string();
         format!(
-            "from pathlib import Path as _Path; root = _Path('{}')",
+            "from pathlib import Path as _Path; import sys as _sys; root = _Path('{}'); _sys.path.insert(0, str(root))",
             tmpdir_path.replace('\\', "\\\\").replace('\'', "\\'")
         )
     });
@@ -2220,7 +2677,7 @@ fn try_run_cpython_test(
     );
 
     // Use async wrapper for tests with top-level await
-    let (statements, maybe_expr) = if async_mode {
+    let (statements, maybe_expr) = if config.async_mode {
         wrap_code_for_async(code, need_return_value)
     } else {
         split_code_for_module(code, need_return_value)
@@ -2228,6 +2685,8 @@ fn try_run_cpython_test(
 
     // Serialize CPython work across the whole process; see [`CPYTHON_TEST_LOCK`].
     let _cpython_guard = CPYTHON_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _zone_guard = CpythonTimeZone::apply(config.timezone.as_deref());
+    let watchdog = CpythonWatchdog::arm(&test_name);
     let result: CpythonResult = Python::attach(|py| {
         let _recursion_guard = RecursionLimitGuard::new(py);
         // Execute statements at module level
@@ -2250,10 +2709,14 @@ fn try_run_cpython_test(
         // Doing so makes CPython qualify function names in some error messages
         // (`__main__.f() argument ...`), which Monty does not, breaking
         // exception-message parity for several `function__err_*` cases.
-        if cpython_main_module {
+        if config.cpython_main_module {
             globals
                 .set_item("__name__", "__main__")
                 .expect("Failed to seed __name__ for CPython");
+            // A script run has an absolute `__file__`, as Monty's does.
+            globals
+                .set_item("__file__", CANONICAL_WS_DIR.join(path).to_string_lossy())
+                .expect("Failed to seed __file__ for CPython");
         }
 
         // For mount-fs tests, inject `root` variable pointing to real temp directory.
@@ -2348,7 +2811,11 @@ fn try_run_cpython_test(
             CpythonResult::NoValue // NoException expectation - success
         }
     });
+    if let Some(tmpdir) = &mount_tmpdir {
+        Python::attach(|py| forget_mount_imports(py, tmpdir.path()));
+    }
 
+    watchdog.check(&test_name)?;
     match result {
         CpythonResult::Value(actual) => {
             let expected = expectation.expected_value();
@@ -2365,6 +2832,29 @@ fn try_run_cpython_test(
         CpythonResult::NoValue => Ok(()),
         CpythonResult::Failed(failure) => Err(failure),
     }
+}
+
+/// Undoes a `mount-fs` case's imports in the shared interpreter: takes `root`
+/// off `sys.path` and evicts the finders and modules under it, so the next case
+/// (with its own `root`) imports its own files.
+fn forget_mount_imports(py: Python<'_>, root: &Path) {
+    let code = c"
+import os, sys
+root = str(root)
+def under_root(path):
+    return isinstance(path, str) and (path == root or path.startswith(root + os.sep))
+if root in sys.path:
+    sys.path.remove(root)
+for path in [path for path in sys.path_importer_cache if under_root(path)]:
+    del sys.path_importer_cache[path]
+for name, module in list(sys.modules.items()):
+    if under_root(getattr(module, '__file__', None)):
+        del sys.modules[name]
+";
+    let globals = PyDict::new(py);
+    globals.set_item("root", root).expect("Failed to pass the mount root");
+    py.run(code, Some(&globals), None)
+        .expect("Failed to forget the mount-fs imports");
 }
 
 /// Format a CPython exception into the expected format.
@@ -2391,12 +2881,14 @@ fn format_cpython_exception(py: Python<'_>, e: &PyErr) -> String {
 /// Timeout duration for Monty tests.
 ///
 /// Tests that exceed this duration are considered to be hanging (infinite loop)
-/// and will fail with a timeout error. Disabled under miri since the interpreter
-/// overhead makes normal tests exceed the 4s limit.
+/// and will fail with a timeout error. Generous, because the cases run in
+/// parallel in a debug build on small CI runners: `recursion__deep_hash.py`
+/// takes about a second alone and has exceeded 4s there. Disabled under miri
+/// since the interpreter overhead makes normal tests exceed the limit.
 const TEST_TIMEOUT: Duration = if cfg!(miri) {
     Duration::from_mins(10)
 } else {
-    Duration::from_secs(4)
+    Duration::from_secs(15)
 };
 
 /// Result from running a test with a timeout.
@@ -2459,15 +2951,16 @@ where
 
 /// Test function that runs each fixture through Monty.
 ///
-/// Handles xfail with strict semantics: if a test is marked `xfail=monty`, it must fail.
+/// Handles xfail with strict semantics: if a test's header sets `xfail = ['monty']`, it must fail.
 /// If an xfail test passes unexpectedly, that's an error.
 fn run_test_cases_monty(path: &Path) -> Result<(), Box<dyn Error>> {
-    set_current_dir(CANONICAL_WS_DIR.as_path())?;
-
-    let path = path.canonicalize()?;
+    // Joined onto the workspace rather than read relative to the process cwd:
+    // the harness never changes directory, so a CPython fixture that calls
+    // `os.chdir` cannot race another thread's fixture read.
+    let path = CANONICAL_WS_DIR.join(path).canonicalize()?;
     let path = path.strip_prefix(CANONICAL_WS_DIR.as_path())?;
 
-    let content = fs::read_to_string(path)?;
+    let content = fs::read_to_string(CANONICAL_WS_DIR.join(path))?;
     let (code, expectation, config) = parse_fixture(&content);
     let test_name = path
         .strip_prefix(TEST_CASES_RELATIVE_DIR)
@@ -2479,15 +2972,22 @@ fn run_test_cases_monty(path: &Path) -> Result<(), Box<dyn Error>> {
     let path_owned = path.to_owned();
     let iter_mode = config.iter_mode;
     let mount_fs = config.mount_fs;
-    let limits = config.limits;
+    let xfail_monty = config.xfail_monty;
 
     let result = run_with_timeout(TEST_TIMEOUT, move || {
         if mount_fs {
-            try_run_mount_fs_test(&path_owned, &code, &expectation, limits)
+            try_run_mount_fs_test(&path_owned, &code, &expectation, &config)
         } else if iter_mode {
-            try_run_iter_test(&path_owned, &code, &expectation, limits)
+            try_run_iter_test(&path_owned, &code, &expectation, &config)
         } else {
-            try_run_test(&path_owned, &code, &expectation, limits)
+            try_run_test(&path_owned, &code, &expectation, &config)?;
+            // Suspending cases already round-trip at every host call; this covers the rest.
+            // Not for xfail cases, whose expected failure must come from the run itself.
+            #[cfg(not(feature = "memory-model-checks"))]
+            if !config.xfail_monty {
+                idle_dump_round_trip(&path_owned, &code, &config)?;
+            }
+            Ok(())
         }
     });
 
@@ -2508,11 +3008,11 @@ fn run_test_cases_monty(path: &Path) -> Result<(), Box<dyn Error>> {
         }),
     };
 
-    if config.xfail_monty {
+    if xfail_monty {
         // Strict xfail: test must fail; if it passed, xfail should be removed
         assert!(
             result.is_err(),
-            "[{test_name}] Test marked xfail=monty passed unexpectedly. Remove xfail if the test is now fixed."
+            "[{test_name}] Test marked xfail monty passed unexpectedly. Remove xfail if the test is now fixed."
         );
     } else if let Err(failure) = result {
         panic!("{failure}");
@@ -2522,15 +3022,16 @@ fn run_test_cases_monty(path: &Path) -> Result<(), Box<dyn Error>> {
 
 /// Test function that runs each fixture through CPython.
 ///
-/// Handles xfail with strict semantics: if a test is marked `xfail=cpython`, it must fail.
+/// Handles xfail with strict semantics: if a test's header sets `xfail = ['cpython']`, it must fail.
 /// If an xfail test passes unexpectedly, that's an error.
 fn run_test_cases_cpython(path: &Path) -> Result<(), Box<dyn Error>> {
-    set_current_dir(CANONICAL_WS_DIR.as_path())?;
-
-    let path = path.canonicalize()?;
+    // Joined onto the workspace rather than read relative to the process cwd:
+    // the harness never changes directory, so a CPython fixture that calls
+    // `os.chdir` cannot race another thread's fixture read.
+    let path = CANONICAL_WS_DIR.join(path).canonicalize()?;
     let path = path.strip_prefix(CANONICAL_WS_DIR.as_path())?;
 
-    let content = fs::read_to_string(path)?;
+    let content = fs::read_to_string(CANONICAL_WS_DIR.join(path))?;
     let (code, expectation, config) = parse_fixture(&content);
     let test_name = path
         .strip_prefix(TEST_CASES_RELATIVE_DIR)
@@ -2538,26 +3039,19 @@ fn run_test_cases_cpython(path: &Path) -> Result<(), Box<dyn Error>> {
         .display()
         .to_string();
 
-    // Skip CPython tests that rely on POSIX path semantics when running on Windows
-    if cfg!(windows) && config.skip_cpython_windows {
+    // Skip CPython tests that rely on POSIX path semantics when running on Windows,
+    // and `timezone` cases, which need the POSIX-only `time.tzset`.
+    if cfg!(windows) && (config.skip_cpython_windows || config.timezone.is_some()) {
         return Ok(());
     }
 
-    let result = try_run_cpython_test(
-        path,
-        &code,
-        &expectation,
-        config.iter_mode,
-        config.async_mode,
-        config.mount_fs,
-        config.cpython_main_module,
-    );
+    let result = try_run_cpython_test(path, &code, &expectation, &config);
 
     if config.xfail_cpython {
         // Strict xfail: test must fail; if it passed, xfail should be removed
         assert!(
             result.is_err(),
-            "[{test_name}] Test marked xfail=cpython passed unexpectedly. Remove xfail if the test is now fixed."
+            "[{test_name}] Test marked xfail cpython passed unexpectedly. Remove xfail if the test is now fixed."
         );
     } else if let Err(failure) = result {
         panic!("{failure}");
@@ -2566,11 +3060,11 @@ fn run_test_cases_cpython(path: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 // Generate tests for all fixture files using datatest-stable harness macro
-datatest_stable::harness!(
-    run_test_cases_monty,
-    TEST_CASES_DIR,
-    r"^.*\.py$",
-    run_test_cases_cpython,
-    TEST_CASES_DIR,
-    r"^.*\.py$",
-);
+datatest_stable::harness! {
+    { test = run_test_cases_monty, root = TEST_CASES_DIR, pattern = r"^.*\.py$" },
+    { test = run_test_cases_cpython, root = TEST_CASES_DIR, pattern = r"^.*\.py$" },
+}
+
+#[cfg(test)]
+#[path = "../tests/units/create_exclusive.rs"]
+mod create_exclusive_tests;

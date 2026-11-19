@@ -17,9 +17,11 @@
 //!
 //! Every suspension surfaces, OS calls included — `feed_start` never answers
 //! one for you, so a mounted file read comes back as a `FunctionSnapshot` with
-//! `is_os_function` set. The captured `external_lookup=` / `os=` and the feed's
-//! mounts are consulted only by `resume_auto`, which offers an OS call to the
-//! mounts first and falls back to `os=`. Mounts are fixed for the whole feed
+//! `is_os_function` set. The captured `external_lookup=` / `os=`, the
+//! session's `external_modules=` and the feed's mounts are consulted only by
+//! `resume_auto`, which answers a host module's OS call (`import`,
+//! `import_stubs`) from `external_modules=` and offers any other to the mounts
+//! first, falling back to `os=`. Mounts are fixed for the whole feed
 //! (passed to `feed_start`), so `resume` takes no `mount=`. Restoring a
 //! suspended feed with `load_snapshot` re-establishes those mounts — the caller
 //! re-supplies them, as they are never part of the dump.
@@ -33,33 +35,47 @@ use std::{
 };
 
 use monty_pool::{Checkout, OnPrint, PoolError, ResumeValue, TurnEvent};
-use monty_proto::python::{DcRegistry, exc_py_to_monty, monty_to_py, py_to_monty_value};
-use monty_types::{ExtFunctionResult, MontyException, MontyObject};
+use monty_proto::python::{InstanceStore, exc_py_to_monty, py_to_monty_value, uuid_to_py};
+use monty_types::{CallArgs, ExtFunctionResult, MontyException, MontyObject, MontyUuid, NameLookupResult, SourceRange};
 use pyo3::{
     Borrowed,
     exceptions::{PyBaseException, PyRuntimeError, PyTypeError},
     intern,
     prelude::*,
+    sync::PyOnceLock,
     types::{PyBytes, PyDict, PyTuple},
 };
 use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::{sync::Mutex, task::JoinSet};
 
+#[cfg(test)]
+mod tests;
+
 use crate::{
-    async_dispatch::{dispatch_function_call, spawn_coroutine_task, wait_for_futures},
-    exceptions::MontyError,
-    external::{CallResult, ExternalLookup},
+    async_dispatch::{
+        CoroutineMode, Dispatched, dispatch_coroutine, dispatch_function_call, dispatch_intercepted_os_call,
+        dispatch_module_coroutine, wait_for_futures,
+    },
+    callback_context::CallbackContext,
+    exceptions::{MontyError, PySourceRange},
+    external::{
+        CallResult, ExternalLookup, HostNames, is_intercepted_os_call, resolve_object_attr,
+        sync_module_coroutines_error, wire_call_arguments,
+    },
+    import_files::{find_import_file_async, find_import_file_sync, import_search},
     pool::{
-        FeedArgs, SharedCheckout, TurnFuture, block_on_sync, discard_checkout, discard_checkout_sync,
-        dispatch_os_parts, ext_to_resume, pool_err_to_py, run_turn_async, run_turn_sync, turn_fn,
+        FeedArgs, OsDispatch, SharedCheckout, TurnFuture, block_on_sync, decode_result, discard_checkout,
+        discard_checkout_sync, dispatch_os_parts, ext_to_resume, pool_err_to_py, run_turn_async, run_turn_sync,
+        turn_fn,
     },
     print_target::PrintTarget,
+    telemetry::{capture_otel_context, snapshot_trace_context},
 };
 
 /// Shared context threaded across a `feed_start` drive so each `resume` can
-/// keep dispatching against the same worker, conversion registry, and print
-/// sink. Cloning bumps the shared handles (the checkout `Arc`, the dataclass
-/// registry dict, the print collector buffer) — every clone drives the **same**
+/// keep dispatching against the same worker, instance store, and print
+/// sink. Cloning bumps the shared handles (the checkout `Arc`, the instance
+/// store dict, the print collector buffer) — every clone drives the **same**
 /// underlying session.
 ///
 /// It also carries the `external_lookup=` / `os=` captured at
@@ -70,12 +86,15 @@ use crate::{
 /// matter to `resume_auto`.
 pub(crate) struct DriveContext {
     checkout: SharedCheckout,
-    dc_registry: DcRegistry,
+    instances: InstanceStore,
     print_target: PrintTarget,
     script_name: String,
-    /// `external_lookup=` captured at `feed_start` / `load_snapshot`; consulted
-    /// only by `resume_auto` (plain `resume` never looks names up here).
-    external_lookup: Option<Py<PyDict>>,
+    /// Host OTel context captured at feed/load entry; never serialized with the worker.
+    trace_context: Option<Py<PyAny>>,
+    /// `external_lookup=` captured at `feed_start` / `load_snapshot` and the
+    /// session's `external_modules=`; consulted only by `resume_auto` (plain
+    /// `resume` never looks names up here).
+    names: HostNames,
     /// `os=` captured at `feed_start` / `load_snapshot`; consulted only by
     /// `resume_auto`, and only for OS calls this feed's mounts don't cover.
     os: Option<Py<PyAny>>,
@@ -90,18 +109,20 @@ pub(crate) struct DriveContext {
 impl DriveContext {
     pub(crate) fn new(
         checkout: SharedCheckout,
-        dc_registry: DcRegistry,
+        instances: InstanceStore,
         print_target: PrintTarget,
         script_name: String,
-        external_lookup: Option<Py<PyDict>>,
+        names: HostNames,
         os: Option<Py<PyAny>>,
+        trace_context: Option<Py<PyAny>>,
     ) -> Self {
         Self {
             checkout,
-            dc_registry,
+            instances,
             print_target,
             script_name,
-            external_lookup,
+            trace_context,
+            names,
             os,
             pending_futures: Arc::new(Mutex::new(JoinSet::new())),
         }
@@ -110,10 +131,11 @@ impl DriveContext {
     fn clone_ref(&self, py: Python<'_>) -> Self {
         Self {
             checkout: SharedCheckout::clone(&self.checkout),
-            dc_registry: self.dc_registry.clone_ref(py),
+            instances: self.instances.clone_ref(py),
             print_target: self.print_target.clone_handle(py),
             script_name: self.script_name.clone(),
-            external_lookup: self.external_lookup.as_ref().map(|d| d.clone_ref(py)),
+            trace_context: self.trace_context.as_ref().map(|ctx| ctx.clone_ref(py)),
+            names: self.names.clone_ref(py),
             os: self.os.as_ref().map(|o| o.clone_ref(py)),
             pending_futures: Arc::clone(&self.pending_futures),
         }
@@ -131,24 +153,41 @@ impl DriveContext {
 pub(crate) fn feed_start_sync(
     py: Python<'_>,
     args: FeedArgs,
-    external_lookup: Option<Py<PyDict>>,
+    names: HostNames,
     script_name: String,
 ) -> PyResult<Py<PyAny>> {
     let FeedArgs {
         code,
         inputs,
         mounts,
+        cwd,
         skip_type_check,
         os,
         print_target,
         checkout,
-        dc_registry,
+        instances,
+        callback_context: _,
     } = args;
-    let ctx = DriveContext::new(checkout, dc_registry, print_target, script_name, external_lookup, os);
+    let ctx = DriveContext::new(
+        checkout,
+        instances,
+        print_target,
+        script_name,
+        names,
+        os,
+        capture_otel_context(py),
+    );
     drive_sync(
         py,
         ctx,
-        turn_fn(move |c, p| Box::pin(async move { c.feed(&code, inputs, mounts, skip_type_check, p).await })),
+        turn_fn(move |c, p| {
+            Box::pin(async move {
+                // every call suspends, so each one reaches a snapshot
+                c.set_async_functions(None);
+                c.feed_with_cwd(code, inputs, mounts, cwd.as_deref(), skip_type_check, p)
+                    .await
+            })
+        }),
     )
 }
 
@@ -158,24 +197,41 @@ pub(crate) fn feed_start_sync(
 pub(crate) fn feed_start_async(
     py: Python<'_>,
     args: FeedArgs,
-    external_lookup: Option<Py<PyDict>>,
+    names: HostNames,
     script_name: String,
 ) -> PyResult<Bound<'_, PyAny>> {
     let FeedArgs {
         code,
         inputs,
         mounts,
+        cwd,
         skip_type_check,
         os,
         print_target,
         checkout,
-        dc_registry,
+        instances,
+        callback_context: _,
     } = args;
-    let ctx = DriveContext::new(checkout, dc_registry, print_target, script_name, external_lookup, os);
+    let ctx = DriveContext::new(
+        checkout,
+        instances,
+        print_target,
+        script_name,
+        names,
+        os,
+        capture_otel_context(py),
+    );
     future_into_py(py, async move {
         drive_async(
             ctx,
-            turn_fn(move |c, p| Box::pin(async move { c.feed(&code, inputs, mounts, skip_type_check, p).await })),
+            turn_fn(move |c, p| {
+                Box::pin(async move {
+                    // every call suspends, so each one reaches a snapshot
+                    c.set_async_functions(None);
+                    c.feed_with_cwd(code, inputs, mounts, cwd.as_deref(), skip_type_check, p)
+                        .await
+                })
+            }),
         )
         .await
     })
@@ -234,71 +290,80 @@ pub(crate) fn build_snapshot(
             py,
             MontyComplete {
                 value,
-                dc_registry: ctx.dc_registry,
+                instances: ctx.instances,
             },
         )
         .map(Py::into_any),
         TurnEvent::FunctionCall {
             function_name,
             args,
-            kwargs,
             call_id,
-            method_call,
+            object_id,
+            allow_eager_await,
+            position,
         } => {
             let call = FunctionCallData {
                 function_name,
                 args,
-                kwargs,
                 call_id,
                 is_os_function: false,
-                is_method_call: method_call,
+                object_id,
+                allow_eager_await,
+                position,
             };
             function_snapshot_py(py, ctx, call, is_async)
         }
         TurnEvent::OsCall {
             function_name,
             args,
-            kwargs,
             call_id,
+            allow_eager_await,
+            position,
+            ..
         } => {
             let call = FunctionCallData {
                 function_name,
                 args,
-                kwargs,
                 call_id,
                 is_os_function: true,
-                is_method_call: false,
+                object_id: None,
+                allow_eager_await,
+                position,
             };
             function_snapshot_py(py, ctx, call, is_async)
         }
-        TurnEvent::NameLookup { name } => {
+        TurnEvent::NameLookup {
+            name,
+            object_id,
+            position,
+        } => {
             let snapshot = SnapshotState::new(ctx);
+            let lookup = NameLookupSnapshot {
+                snapshot,
+                name,
+                object_id,
+                position,
+            };
             if is_async {
-                Py::new(py, PyAsyncNameLookupSnapshot(NameLookupSnapshot { snapshot, name })).map(Py::into_any)
+                Py::new(py, PyAsyncNameLookupSnapshot(lookup)).map(Py::into_any)
             } else {
-                Py::new(py, PyNameLookupSnapshot(NameLookupSnapshot { snapshot, name })).map(Py::into_any)
+                Py::new(py, PyNameLookupSnapshot(lookup)).map(Py::into_any)
             }
         }
-        TurnEvent::ResolveFutures { pending_call_ids } => {
+        TurnEvent::ResolveFutures {
+            pending_call_ids,
+            position,
+        } => {
             let snapshot = SnapshotState::new(ctx);
+            let futures = FutureSnapshot {
+                snapshot,
+                pending_call_ids,
+                position,
+            };
             if is_async {
-                Py::new(
-                    py,
-                    PyAsyncFutureSnapshot(FutureSnapshot {
-                        snapshot,
-                        pending_call_ids,
-                    }),
-                )
-                .map(Py::into_any)
+                Py::new(py, PyAsyncFutureSnapshot(futures)).map(Py::into_any)
             } else {
-                Py::new(
-                    py,
-                    PyFutureSnapshot(FutureSnapshot {
-                        snapshot,
-                        pending_call_ids,
-                    }),
-                )
-                .map(Py::into_any)
+                Py::new(py, PyFutureSnapshot(futures)).map(Py::into_any)
             }
         }
     }
@@ -312,9 +377,9 @@ fn function_snapshot_py(
 ) -> PyResult<Py<PyAny>> {
     let snapshot = SnapshotState::new(ctx);
     if is_async {
-        Py::new(py, PyAsyncFunctionSnapshot(FunctionSnapshot { snapshot, call })).map(Py::into_any)
+        Py::new(py, PyAsyncFunctionSnapshot(FunctionSnapshot::new(snapshot, call))).map(Py::into_any)
     } else {
-        Py::new(py, PyFunctionSnapshot(FunctionSnapshot { snapshot, call })).map(Py::into_any)
+        Py::new(py, PyFunctionSnapshot(FunctionSnapshot::new(snapshot, call))).map(Py::into_any)
     }
 }
 
@@ -337,13 +402,51 @@ impl SnapshotState {
         }
     }
 
+    /// Returns the suspension's OTel context without activating it or consuming the snapshot.
+    fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if self.resumed.load(Ordering::SeqCst) {
+            return Err(PyRuntimeError::new_err("snapshot has already been resumed"));
+        }
+        let native = {
+            // Never block an event loop on a turn running in another task.
+            let checkout = self
+                .ctx
+                .checkout
+                .try_lock()
+                .map_err(|_| PyRuntimeError::new_err("snapshot session is busy"))?;
+            if self.resumed.load(Ordering::SeqCst) {
+                return Err(PyRuntimeError::new_err("snapshot has already been resumed"));
+            }
+            checkout
+                .as_ref()
+                .ok_or_else(|| PyRuntimeError::new_err("snapshot session is closed"))?
+                .callback_context()
+        };
+        snapshot_trace_context(py, &native, self.ctx.trace_context.as_ref())
+    }
+
     /// Claims the single resume for this snapshot, returning a fresh
     /// [`DriveContext`] for the continuation. Errors if already resumed.
     fn claim(&self, py: Python<'_>) -> PyResult<DriveContext> {
+        self.claim_with(py, |_| Ok(())).map(|(ctx, ())| ctx)
+    }
+
+    fn claim_with<T>(
+        &self,
+        py: Python<'_>,
+        prepare: impl FnOnce(&DriveContext) -> PyResult<T>,
+    ) -> PyResult<(DriveContext, T)> {
+        if self.resumed.load(Ordering::SeqCst) {
+            return Err(PyRuntimeError::new_err("snapshot has already been resumed"));
+        }
+        let mut ctx = self.ctx.clone_ref(py);
+        ctx.print_target.capture_context(py)?;
+        let prepared = prepare(&ctx)?;
+        // Preparation can release Python or re-enter it, so another caller may have claimed meanwhile.
         if self.resumed.swap(true, Ordering::SeqCst) {
             Err(PyRuntimeError::new_err("snapshot has already been resumed"))
         } else {
-            Ok(self.ctx.clone_ref(py))
+            Ok((ctx, prepared))
         }
     }
 
@@ -388,14 +491,33 @@ fn ext_result_to_resume(result: ExtFunctionResult) -> ResumeValue {
             let _ = name;
             ResumeValue::NotFound
         }
+        ExtFunctionResult::ModuleFile(file) => ResumeValue::ModuleFile(file),
     }
 }
 
+/// An optional receiver uuid as a Python `uuid.UUID | None`.
+fn optional_uuid_to_py(py: Python<'_>, uuid: Option<&MontyUuid>) -> PyResult<Option<Py<PyAny>>> {
+    uuid.map(|uuid| uuid_to_py(py, uuid)).transpose()
+}
+
 /// Resolves a name against the [`DriveContext`]'s captured `external_lookup=`,
-/// shared by the sync and async name-lookup `resume_auto`. `None` leaves the
-/// name undefined so the sandbox raises `NameError`, matching `feed_run`.
-fn resolve_captured_name(py: Python<'_>, ctx: &DriveContext, name: &str) -> PyResult<Option<MontyObject>> {
-    ExternalLookup::new(py, ctx.external_lookup.as_ref().map(|d| d.bind(py)), &ctx.dc_registry).resolve_name(name)
+/// shared by the sync and async name-lookup `resume_auto`, matching `feed_run`:
+/// `Undefined` makes the sandbox raise `NameError` for a plain name, or
+/// `AttributeError` when `object_id` marks a lazy attribute on a host-backed
+/// object; a host error serving a lazy attribute is raised in the sandbox.
+fn resolve_captured_name(
+    py: Python<'_>,
+    ctx: &DriveContext,
+    name: &str,
+    object_id: Option<MontyUuid>,
+) -> PyResult<NameLookupResult> {
+    if let Some(object_id) = object_id {
+        Ok(resolve_object_attr(py, name, &object_id, &ctx.instances))
+    } else {
+        ExternalLookup::new(py, &ctx.names, &ctx.instances)
+            .resolve_name(name)
+            .map(NameLookupResult::from)
+    }
 }
 
 /// Parses an `ExternalResult` TypedDict — one of `{'return_value': obj}`,
@@ -405,7 +527,7 @@ fn resolve_captured_name(py: Python<'_>, ctx: &DriveContext, name: &str) -> PyRe
 fn parse_external_result(
     py: Python<'_>,
     result: &Bound<'_, PyDict>,
-    dc_registry: &DcRegistry,
+    instances: &InstanceStore,
 ) -> PyResult<ResumeValue> {
     const ARGS_ERROR: &str = "ExternalResult must be a dict with one of: 'return_value', 'exception', 'exc_type' (with optional 'message'), or 'future'";
 
@@ -433,7 +555,7 @@ fn parse_external_result(
     if result.len() != 1 {
         Err(PyTypeError::new_err(ARGS_ERROR))
     } else if let Some(rv) = result.get_item(intern!(py, "return_value"))? {
-        let value = py_to_monty_value(&rv, dc_registry).map_err(|e| MontyError::new_err(py, e))?;
+        let value = py_to_monty_value(&rv, instances).map_err(|e| MontyError::new_err(py, e))?;
         Ok(ResumeValue::Return(value))
     } else if let Some(exc) = result.get_item(intern!(py, "exception"))? {
         if exc.is_instance_of::<PyBaseException>() {
@@ -455,26 +577,6 @@ fn parse_external_result(
     }
 }
 
-fn args_to_py<'py>(py: Python<'py>, args: &[MontyObject], dc_registry: &DcRegistry) -> PyResult<Bound<'py, PyTuple>> {
-    let items = args
-        .iter()
-        .map(|arg| monty_to_py(py, arg, dc_registry))
-        .collect::<PyResult<Vec<_>>>()?;
-    PyTuple::new(py, items)
-}
-
-fn kwargs_to_py<'py>(
-    py: Python<'py>,
-    kwargs: &[(MontyObject, MontyObject)],
-    dc_registry: &DcRegistry,
-) -> PyResult<Bound<'py, PyDict>> {
-    let dict = PyDict::new(py);
-    for (key, value) in kwargs {
-        dict.set_item(monty_to_py(py, key, dc_registry)?, monty_to_py(py, value, dc_registry)?)?;
-    }
-    Ok(dict)
-}
-
 // =============================================================================
 // FunctionSnapshot (external / OS call) — sync and async
 // =============================================================================
@@ -486,21 +588,55 @@ fn kwargs_to_py<'py>(
 #[derive(Clone)]
 struct FunctionCallData {
     function_name: String,
-    args: Vec<MontyObject>,
-    kwargs: Vec<(MontyObject, MontyObject)>,
+    args: CallArgs,
     call_id: u32,
     is_os_function: bool,
-    is_method_call: bool,
+    /// Uuid of the routed receiver — an instance or class type; `None` for
+    /// plain external functions and OS calls.
+    object_id: Option<MontyUuid>,
+    /// The worker accepts a settled coroutine at this suspension.
+    allow_eager_await: bool,
+    /// Where the call expression is in the source.
+    position: SourceRange,
 }
 
 struct FunctionSnapshot {
     snapshot: SnapshotState,
     call: FunctionCallData,
+    /// The call's arguments as Python objects, decoded on first read. One
+    /// decode serves `args` and `kwargs`, so `f(x, y=x)` is one object in both.
+    py_arguments: PyOnceLock<(Py<PyTuple>, Py<PyDict>)>,
 }
 
 impl FunctionSnapshot {
+    fn new(snapshot: SnapshotState, call: FunctionCallData) -> Self {
+        Self {
+            snapshot,
+            call,
+            py_arguments: PyOnceLock::new(),
+        }
+    }
+
+    /// The decoded `(args, kwargs)` of the pending call.
+    fn py_arguments(&self, py: Python<'_>) -> PyResult<&(Py<PyTuple>, Py<PyDict>)> {
+        self.py_arguments.get_or_try_init(py, || {
+            let (args, kwargs) = wire_call_arguments(py, &self.call.args, &self.snapshot.ctx.instances)?;
+            Ok((args.unbind(), kwargs.unbind()))
+        })
+    }
+
+    /// The pending call's positional args.
+    fn args<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        Ok(self.py_arguments(py)?.0.bind(py).clone())
+    }
+
+    /// The pending call's keyword args; the same dict on every read.
+    fn kwargs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        Ok(self.py_arguments(py)?.1.bind(py).clone())
+    }
+
     fn resume_value(&self, py: Python<'_>, result: &Bound<'_, PyDict>) -> PyResult<ResumeValue> {
-        parse_external_result(py, result, &self.snapshot.ctx.dc_registry)
+        parse_external_result(py, result, &self.snapshot.ctx.instances)
     }
 
     /// `ResumeValue::NotHandled` for an OS-call snapshot: the sandbox raises
@@ -523,9 +659,26 @@ pub struct PyFunctionSnapshot(FunctionSnapshot);
 
 #[pymethods]
 impl PyFunctionSnapshot {
+    /// Returns the call's OTel context for manual handlers; requires `opentelemetry-api`.
+    fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.0.snapshot.trace_context(py)
+    }
+
+    /// Whether the worker permits eager coroutine resolution at this suspension.
+    #[getter]
+    fn allow_eager_await(&self) -> bool {
+        self.0.call.allow_eager_await
+    }
+
     #[getter]
     fn script_name(&self) -> &str {
         &self.0.snapshot.ctx.script_name
+    }
+
+    /// Where the suspending expression is in the source.
+    #[getter]
+    fn position(&self) -> PySourceRange {
+        PySourceRange::from(&self.0.call.position)
     }
 
     #[getter]
@@ -534,8 +687,8 @@ impl PyFunctionSnapshot {
     }
 
     #[getter]
-    fn is_method_call(&self) -> bool {
-        self.0.call.is_method_call
+    fn object_id(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        optional_uuid_to_py(py, self.0.call.object_id.as_ref())
     }
 
     #[getter]
@@ -550,12 +703,12 @@ impl PyFunctionSnapshot {
 
     #[getter]
     fn args<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        args_to_py(py, &self.0.call.args, &self.0.snapshot.ctx.dc_registry)
+        self.0.args(py)
     }
 
     #[getter]
     fn kwargs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        kwargs_to_py(py, &self.0.call.kwargs, &self.0.snapshot.ctx.dc_registry)
+        self.0.kwargs(py)
     }
 
     /// Resumes execution with an `ExternalResult` (return value, exception, or
@@ -574,36 +727,64 @@ impl PyFunctionSnapshot {
     }
 
     /// Answers this call automatically, then drives to the next snapshot (or
-    /// [`MontyComplete`]). An OS call is offered to the feed's mounts first and
-    /// falls back to the `os=` captured at `feed_start` / `load_snapshot`; an
-    /// external call is resolved through `external_lookup=`, and a name absent
+    /// [`MontyComplete`]). A host module's OS call (`import`, `import_stubs`)
+    /// is answered from the session's `external_modules=`; any other OS call is
+    /// offered to the feed's mounts first and falls back to the `os=` captured at
+    /// `feed_start` / `load_snapshot`; an external call is resolved through
+    /// `external_lookup=`, and a name absent
     /// from it resolves to `NotFound` so the sandbox raises `NameError` —
     /// matching `feed_run`. A coroutine external raises `RuntimeError` (async
     /// externals need `AsyncMonty`). Consumes the snapshot.
     fn resume_auto(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let ctx = self.0.snapshot.claim(py)?;
+        let context = CallbackContext::capture(py)?;
+        let (ctx, guard) = self.0.snapshot.claim_with(py, |ctx| {
+            let native = py.detach(|| {
+                block_on_sync(async {
+                    ctx.checkout
+                        .lock()
+                        .await
+                        .as_ref()
+                        .map_or_default(Checkout::callback_context)
+                })
+            })?;
+            context.enter(py, &native)
+        })?;
         let call = &self.0.call;
-        let value = if call.is_os_function {
+        // intercepted OS calls are answered here, ahead of mounts and `os=`
+        let intercepted = call.is_os_function && is_intercepted_os_call(&call.function_name);
+        let value = if call.is_os_function && !intercepted {
             if let Some(event) = try_mounts_sync(py, &ctx)? {
                 return build_snapshot(py, ctx, event, false);
             }
-            dispatch_os_parts(
+            match dispatch_os_parts(
                 py,
                 &call.function_name,
                 &call.args,
-                &call.kwargs,
                 ctx.os.as_ref(),
-                &ctx.dc_registry,
-            )
-        } else {
-            match dispatch_function_call(
-                &call.function_name,
-                call.is_method_call,
-                &call.args,
-                &call.kwargs,
-                ctx.external_lookup.as_ref(),
-                &ctx.dc_registry,
+                &ctx.instances,
+                false,
             ) {
+                OsDispatch::Answer(value) => value,
+                OsDispatch::Coroutine(coro) => {
+                    // As for external functions below: closed rather than leaked.
+                    let _ = coro.bind(py).call_method0(intern!(py, "close"));
+                    discard_checkout_sync(py, &ctx.checkout);
+                    return Err(PyRuntimeError::new_err("async os callbacks require AsyncMonty"));
+                }
+            }
+        } else {
+            let result = if intercepted {
+                dispatch_intercepted_os_call(&call.function_name, &call.args, &ctx.names, &ctx.instances)
+            } else {
+                dispatch_function_call(
+                    &call.function_name,
+                    call.object_id,
+                    &call.args,
+                    &ctx.names,
+                    &ctx.instances,
+                )
+            };
+            match result {
                 CallResult::Sync(result) => ext_result_to_resume(result),
                 CallResult::Coroutine(coro) => {
                     // Close the un-awaited coroutine so it doesn't leak a
@@ -613,8 +794,29 @@ impl PyFunctionSnapshot {
                     discard_checkout_sync(py, &ctx.checkout);
                     return Err(PyRuntimeError::new_err("async external functions require AsyncMonty"));
                 }
+                // raised at the import, as the sync `feed_run` raises it
+                CallResult::ModuleCoroutine { names, coros, .. } => ext_result_to_resume(ExtFunctionResult::Error(
+                    exc_py_to_monty(py, &sync_module_coroutines_error(py, &names, &coros)),
+                )),
             }
         };
+        // no host module: the file search, `os=` then mounts
+        let search = intercepted
+            .then(|| import_search(&call.function_name, &call.args))
+            .flatten();
+        let value = match (value, search) {
+            (ResumeValue::NotFound, Some(search)) => {
+                match find_import_file_sync(py, &search, ctx.os.as_ref(), &ctx.instances, &ctx.checkout) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        discard_checkout_sync(py, &ctx.checkout);
+                        return Err(err);
+                    }
+                }
+            }
+            (value, _) => value,
+        };
+        drop(guard);
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p))))
     }
 
@@ -637,9 +839,26 @@ pub struct PyAsyncFunctionSnapshot(FunctionSnapshot);
 
 #[pymethods]
 impl PyAsyncFunctionSnapshot {
+    /// Returns the call's OTel context for manual handlers; requires `opentelemetry-api`.
+    fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.0.snapshot.trace_context(py)
+    }
+
+    /// Whether `resume_auto` may await a coroutine directly at this suspension.
+    #[getter]
+    fn allow_eager_await(&self) -> bool {
+        self.0.call.allow_eager_await
+    }
+
     #[getter]
     fn script_name(&self) -> &str {
         &self.0.snapshot.ctx.script_name
+    }
+
+    /// Where the suspending expression is in the source.
+    #[getter]
+    fn position(&self) -> PySourceRange {
+        PySourceRange::from(&self.0.call.position)
     }
 
     #[getter]
@@ -648,8 +867,8 @@ impl PyAsyncFunctionSnapshot {
     }
 
     #[getter]
-    fn is_method_call(&self) -> bool {
-        self.0.call.is_method_call
+    fn object_id(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        optional_uuid_to_py(py, self.0.call.object_id.as_ref())
     }
 
     #[getter]
@@ -664,12 +883,12 @@ impl PyAsyncFunctionSnapshot {
 
     #[getter]
     fn args<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        args_to_py(py, &self.0.call.args, &self.0.snapshot.ctx.dc_registry)
+        self.0.args(py)
     }
 
     #[getter]
     fn kwargs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        kwargs_to_py(py, &self.0.call.kwargs, &self.0.snapshot.ctx.dc_registry)
+        self.0.kwargs(py)
     }
 
     fn resume<'py>(&self, py: Python<'py>, result: &Bound<'_, PyDict>) -> PyResult<Bound<'py, PyAny>> {
@@ -688,54 +907,117 @@ impl PyAsyncFunctionSnapshot {
         })
     }
 
-    /// Async sibling of [`PyFunctionSnapshot::resume_auto`]. A coroutine external
-    /// is spawned into the session's shared future pool and answered with a
-    /// pending future — so other sandbox tasks keep running — to be settled
-    /// later by an [`PyAsyncFutureSnapshot::resume_auto`].
+    /// Awaits eligible coroutine calls directly; other coroutines are spawned
+    /// for later resolution by [`PyAsyncFutureSnapshot::resume_auto`].
     fn resume_auto<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let context = CallbackContext::capture(py)?;
         let ctx = self.0.snapshot.claim(py)?;
         // owned copy: the snapshot is borrowed only for this synchronous prologue
         let call = self.0.call.clone();
         future_into_py(py, async move {
+            let native = ctx
+                .checkout
+                .lock()
+                .await
+                .as_ref()
+                .map_or_default(Checkout::callback_context);
+            let mut eager = false;
             // Dispatch inside the future: a coroutine's `into_future` needs the
             // asyncio task-locals that `future_into_py`'s scope establishes.
-            let answer: PyResult<ResumeValue> = if call.is_os_function {
+            // Dispatch (and convert any coroutine) under the callback context;
+            // only a handed-back await runs outside it.
+            // intercepted OS calls are answered here, ahead of mounts and `os=`
+            let intercepted = call.is_os_function && is_intercepted_os_call(&call.function_name);
+            let dispatched = if call.is_os_function && !intercepted {
                 // mounts get first refusal, then the captured `os=`
-                match run_turn_async(
+                let mounted = run_turn_async(
                     &ctx.checkout,
                     &ctx.print_target,
                     turn_fn(|c, p| Box::pin(c.resume_from_mounts(p))),
                 )
-                .await?
-                {
-                    Some(event) => return Python::attach(|py| build_snapshot(py, ctx, event, true)),
-                    None => Ok(Python::attach(|py| {
-                        dispatch_os_parts(
-                            py,
-                            &call.function_name,
-                            &call.args,
-                            &call.kwargs,
-                            ctx.os.as_ref(),
-                            &ctx.dc_registry,
-                        )
-                    })),
+                .await?;
+                if let Some(event) = mounted {
+                    return Python::attach(|py| build_snapshot(py, ctx, event, true));
                 }
-            } else {
-                match dispatch_function_call(
-                    &call.function_name,
-                    call.is_method_call,
-                    &call.args,
-                    &call.kwargs,
-                    ctx.external_lookup.as_ref(),
-                    &ctx.dc_registry,
-                ) {
-                    CallResult::Sync(result) => Ok(ext_result_to_resume(result)),
-                    CallResult::Coroutine(coro) => {
-                        let mut join_set = ctx.pending_futures.lock().await;
-                        spawn_coroutine_task(&mut join_set, call.call_id, coro, &ctx.dc_registry)
-                            .map(|()| ResumeValue::Future)
+                let mut join_set = ctx.pending_futures.lock().await;
+                Python::attach(|py| {
+                    let _guard = context.enter(py, &native)?;
+                    match dispatch_os_parts(
+                        py,
+                        &call.function_name,
+                        &call.args,
+                        ctx.os.as_ref(),
+                        &ctx.instances,
+                        true,
+                    ) {
+                        OsDispatch::Answer(value) => Ok(Dispatched::Done(value)),
+                        OsDispatch::Coroutine(coro) => {
+                            let mode = CoroutineMode::for_os_call(&call.function_name, call.allow_eager_await);
+                            dispatch_coroutine(coro, call.call_id, mode, &mut join_set, &ctx.instances)
+                        }
                     }
+                })
+            } else {
+                let mut join_set = ctx.pending_futures.lock().await;
+                Python::attach(|py| {
+                    let _guard = context.enter(py, &native)?;
+                    let result = if intercepted {
+                        dispatch_intercepted_os_call(&call.function_name, &call.args, &ctx.names, &ctx.instances)
+                    } else {
+                        dispatch_function_call(
+                            &call.function_name,
+                            call.object_id,
+                            &call.args,
+                            &ctx.names,
+                            &ctx.instances,
+                        )
+                    };
+                    match result {
+                        CallResult::Sync(result) => Ok(Dispatched::Done(ext_result_to_resume(result))),
+                        CallResult::Coroutine(coro) => {
+                            let mode = CoroutineMode::for_function_call(call.allow_eager_await);
+                            dispatch_coroutine(coro, call.call_id, mode, &mut join_set, &ctx.instances)
+                        }
+                        CallResult::ModuleCoroutine { names, coros, then } => {
+                            dispatch_module_coroutine(names, coros, then)
+                        }
+                    }
+                })
+            };
+            // a module factory settles outside the callback context; the answer
+            // it unblocks is made back inside it
+            let dispatched = match dispatched {
+                Ok(Dispatched::Module(pending)) => {
+                    let settled = pending.settle().await;
+                    let mut join_set = ctx.pending_futures.lock().await;
+                    Python::attach(|py| {
+                        let _guard = context.enter(py, &native)?;
+                        let mode = CoroutineMode::for_function_call(call.allow_eager_await);
+                        settled.dispatch(py, call.call_id, mode, &mut join_set, &ctx.names, &ctx.instances)
+                    })
                 }
+                other => other,
+            };
+            let answer = match dispatched {
+                Ok(Dispatched::Done(value)) => Ok(value),
+                Ok(Dispatched::Module(_)) => unreachable!("a pending module is settled above"),
+                Ok(Dispatched::Eager(future)) => {
+                    eager = true;
+                    Ok(ext_result_to_resume(future.await))
+                }
+                Ok(Dispatched::AsValue(future)) => Ok(ext_result_to_resume(future.await)),
+                Err(err) => Err(err),
+            };
+            // no host module: the file search, `os=` then mounts
+            let search = intercepted
+                .then(|| import_search(&call.function_name, &call.args))
+                .flatten();
+            let answer = match (answer, search) {
+                (Ok(ResumeValue::NotFound), Some(search)) => {
+                    let (os, instances) = (ctx.os.as_ref(), &ctx.instances);
+                    find_import_file_async(&search, os, instances, &ctx.checkout, &context, &native).await
+                }
+                (answer, _) => answer,
             };
             let value = match answer {
                 Ok(value) => value,
@@ -744,7 +1026,19 @@ impl PyAsyncFunctionSnapshot {
                     return Err(err);
                 }
             };
-            drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p)))).await
+            drive_async(
+                ctx,
+                turn_fn(move |c, p| {
+                    Box::pin(async move {
+                        if eager {
+                            c.resume_futures(vec![(call.call_id, value)], p).await
+                        } else {
+                            c.resume(value, p).await
+                        }
+                    })
+                }),
+            )
+            .await
         })
     }
 
@@ -767,6 +1061,12 @@ impl PyAsyncFunctionSnapshot {
 struct NameLookupSnapshot {
     snapshot: SnapshotState,
     name: String,
+    /// Id of the receiver for a lazy attribute lookup on a host-backed
+    /// object (instance or class type); `None` for a plain undefined-name
+    /// lookup.
+    object_id: Option<MontyUuid>,
+    /// Where the name (or attribute access) is in the source.
+    position: SourceRange,
 }
 
 /// The argument to `NameLookupSnapshot.resume`, distinguishing an omitted value
@@ -793,33 +1093,54 @@ impl<'a, 'py> FromPyObject<'a, 'py> for MaybeValue<'py> {
 
 impl NameLookupSnapshot {
     /// Converts the `resume` argument into the name's binding: an omitted value
-    /// (`Unset`) leaves the name undefined so the sandbox raises `NameError`,
-    /// while a supplied value — **including `None`** — binds the name to it.
+    /// (`Unset`) leaves the lookup unanswered — the sandbox raises `NameError`
+    /// for a plain name, or `AttributeError` when `object_id` marks a lazy host
+    /// attribute — while a supplied value (**including `None`**) binds it.
     fn resume_value(&self, py: Python<'_>, value: MaybeValue<'_>) -> PyResult<Option<MontyObject>> {
         match value {
             MaybeValue::Unset => Ok(None),
-            MaybeValue::Set(value) => py_to_monty_value(&value, &self.snapshot.ctx.dc_registry)
+            MaybeValue::Set(value) => py_to_monty_value(&value, &self.snapshot.ctx.instances)
                 .map(Some)
                 .map_err(|e| MontyError::new_err(py, e)),
         }
     }
 }
 
-/// A paused execution waiting for the value of an undefined name. Resume with a
-/// `value` to define it, or with nothing to let the sandbox raise `NameError`.
+/// A paused execution waiting for the value of an undefined name (or, when
+/// `object_id` is set, a lazy host attribute). Resume with a `value` to define
+/// it, or with nothing to let the sandbox raise `NameError` (`AttributeError`
+/// for a host attribute).
 #[pyclass(name = "NameLookupSnapshot", module = "pydantic_monty", frozen)]
 pub struct PyNameLookupSnapshot(NameLookupSnapshot);
 
 #[pymethods]
 impl PyNameLookupSnapshot {
+    /// Returns the lookup's OTel context for manual handlers; requires `opentelemetry-api`.
+    fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.0.snapshot.trace_context(py)
+    }
+
     #[getter]
     fn script_name(&self) -> &str {
         &self.0.snapshot.ctx.script_name
     }
 
+    /// Where the suspending expression is in the source.
+    #[getter]
+    fn position(&self) -> PySourceRange {
+        PySourceRange::from(&self.0.position)
+    }
+
     #[getter]
     fn variable_name(&self) -> &str {
         &self.0.name
+    }
+
+    /// Id of the receiver for a lazy attribute lookup; `None` for a plain
+    /// undefined-name lookup.
+    #[getter]
+    fn object_id(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        optional_uuid_to_py(py, self.0.object_id.as_ref())
     }
 
     #[pyo3(signature = (*, value=MaybeValue::Unset))]
@@ -831,17 +1152,31 @@ impl PyNameLookupSnapshot {
 
     /// Answers this name lookup automatically from the captured
     /// `external_lookup=`, then drives to the next snapshot. A name absent from
-    /// the lookup leaves it undefined, so the sandbox raises `NameError`.
+    /// the lookup leaves it undefined, so the sandbox raises `NameError`; a
+    /// host error serving a lazy attribute is raised in the sandbox instead.
     /// Consumes the snapshot.
     fn resume_auto(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let ctx = self.0.snapshot.claim(py)?;
-        let value = match resolve_captured_name(py, &ctx, &self.0.name) {
+        let context = CallbackContext::capture(py)?;
+        let (ctx, guard) = self.0.snapshot.claim_with(py, |ctx| {
+            let native = py.detach(|| {
+                block_on_sync(async {
+                    ctx.checkout
+                        .lock()
+                        .await
+                        .as_ref()
+                        .map_or_default(Checkout::callback_context)
+                })
+            })?;
+            context.enter(py, &native)
+        })?;
+        let value = match resolve_captured_name(py, &ctx, &self.0.name, self.0.object_id) {
             Ok(value) => value,
             Err(err) => {
                 discard_checkout_sync(py, &ctx.checkout);
                 return Err(err);
             }
         };
+        drop(guard);
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume_name_lookup(value, p))))
     }
 
@@ -860,14 +1195,32 @@ pub struct PyAsyncNameLookupSnapshot(NameLookupSnapshot);
 
 #[pymethods]
 impl PyAsyncNameLookupSnapshot {
+    /// Returns the lookup's OTel context for manual handlers; requires `opentelemetry-api`.
+    fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.0.snapshot.trace_context(py)
+    }
+
     #[getter]
     fn script_name(&self) -> &str {
         &self.0.snapshot.ctx.script_name
     }
 
+    /// Where the suspending expression is in the source.
+    #[getter]
+    fn position(&self) -> PySourceRange {
+        PySourceRange::from(&self.0.position)
+    }
+
     #[getter]
     fn variable_name(&self) -> &str {
         &self.0.name
+    }
+
+    /// Id of the receiver for a lazy attribute lookup; `None` for a plain
+    /// undefined-name lookup.
+    #[getter]
+    fn object_id(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        optional_uuid_to_py(py, self.0.object_id.as_ref())
     }
 
     #[pyo3(signature = (*, value=MaybeValue::Unset))]
@@ -881,10 +1234,21 @@ impl PyAsyncNameLookupSnapshot {
 
     /// Async sibling of [`PyNameLookupSnapshot::resume_auto`].
     fn resume_auto<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let context = CallbackContext::capture(py)?;
         let ctx = self.0.snapshot.claim(py)?;
         let name = self.0.name.clone();
+        let object_id = self.0.object_id;
         future_into_py(py, async move {
-            let value = match Python::attach(|py| resolve_captured_name(py, &ctx, &name)) {
+            let native = ctx
+                .checkout
+                .lock()
+                .await
+                .as_ref()
+                .map_or_default(Checkout::callback_context);
+            let value = match Python::attach(|py| {
+                let _guard = context.enter(py, &native)?;
+                resolve_captured_name(py, &ctx, &name, object_id)
+            }) {
                 Ok(value) => value,
                 Err(err) => {
                     discard_checkout(&ctx.checkout).await;
@@ -911,6 +1275,8 @@ impl PyAsyncNameLookupSnapshot {
 struct FutureSnapshot {
     snapshot: SnapshotState,
     pending_call_ids: Vec<u32>,
+    /// Where the main task's blocked `await` is in the source.
+    position: SourceRange,
 }
 
 impl FutureSnapshot {
@@ -928,7 +1294,7 @@ impl FutureSnapshot {
             let dict = value
                 .cast_into::<PyDict>()
                 .map_err(|_| PyTypeError::new_err("future result values must be ExternalResult dicts"))?;
-            let resume = parse_external_result(py, &dict, &self.snapshot.ctx.dc_registry)?;
+            let resume = parse_external_result(py, &dict, &self.snapshot.ctx.instances)?;
             if matches!(resume, ResumeValue::Future) {
                 return Err(PyTypeError::new_err(format!(
                     "future {call_id} cannot resolve to another future; provide a return value or exception"
@@ -947,9 +1313,20 @@ pub struct PyFutureSnapshot(FutureSnapshot);
 
 #[pymethods]
 impl PyFutureSnapshot {
+    /// Returns the future-resolution OTel context for manual handlers; requires `opentelemetry-api`.
+    fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.0.snapshot.trace_context(py)
+    }
+
     #[getter]
     fn script_name(&self) -> &str {
         &self.0.snapshot.ctx.script_name
+    }
+
+    /// Where the suspending expression is in the source.
+    #[getter]
+    fn position(&self) -> PySourceRange {
+        PySourceRange::from(&self.0.position)
     }
 
     #[getter]
@@ -986,9 +1363,20 @@ pub struct PyAsyncFutureSnapshot(FutureSnapshot);
 
 #[pymethods]
 impl PyAsyncFutureSnapshot {
+    /// Returns the future-resolution OTel context for manual handlers; requires `opentelemetry-api`.
+    fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.0.snapshot.trace_context(py)
+    }
+
     #[getter]
     fn script_name(&self) -> &str {
         &self.0.snapshot.ctx.script_name
+    }
+
+    /// Where the suspending expression is in the source.
+    #[getter]
+    fn position(&self) -> PySourceRange {
+        PySourceRange::from(&self.0.position)
     }
 
     #[getter]
@@ -1008,20 +1396,28 @@ impl PyAsyncFutureSnapshot {
     /// `resume_auto` calls to settle, delivers them, and drives to the next
     /// snapshot. Raises if there are no pending coroutines to await — e.g. on a
     /// snapshot restored via `load_snapshot`, whose spawned coroutines lived in
-    /// the previous process (resolve those manually with `resume({...})`).
+    /// the previous process — without consuming it; resolve those manually.
     fn resume_auto<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let ctx = self.0.snapshot.claim(py)?;
-        future_into_py(py, async move {
-            let resolved = {
-                let mut join_set = ctx.pending_futures.lock().await;
-                wait_for_futures(&mut join_set).await
+        let (ctx, mut join_set) = self.0.snapshot.claim_with(py, |ctx| {
+            let join_set = Arc::clone(&ctx.pending_futures)
+                .try_lock_owned()
+                .map_err(|_| PyRuntimeError::new_err("snapshot session is busy"))?;
+            if join_set.is_empty() {
+                Err(PyRuntimeError::new_err(
+                    "No pending async tasks but ResolveFutures requested",
+                ))
+            } else {
+                Ok(join_set)
             }
-            .and_then(|results| {
+        })?;
+        future_into_py(py, async move {
+            let resolved = wait_for_futures(&mut join_set).await.and_then(|results| {
                 results
                     .into_iter()
                     .map(|(call_id, result)| Ok((call_id, ext_to_resume(result)?)))
                     .collect::<PyResult<Vec<_>>>()
             });
+            drop(join_set);
             let results = match resolved {
                 Ok(results) => results,
                 Err(err) => {
@@ -1051,14 +1447,14 @@ impl PyAsyncFutureSnapshot {
 #[pyclass(name = "MontyComplete", module = "pydantic_monty", frozen)]
 pub struct MontyComplete {
     value: MontyObject,
-    dc_registry: DcRegistry,
+    instances: InstanceStore,
 }
 
 #[pymethods]
 impl MontyComplete {
     #[getter]
     fn output(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        monty_to_py(py, &self.value, &self.dc_registry)
+        decode_result(py, &self.value, &self.instances)
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {

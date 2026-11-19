@@ -6,10 +6,14 @@
 
 use std::fs;
 
-use monty_fs::{DEFAULT_MEMORY_USAGE_LIMIT, Mount, MountCallOutcome, MountError, MountMode, MountTable, OverlayState};
+use monty_fs::{
+    DEFAULT_MEMORY_USAGE_LIMIT, DIRECTORY_WRITE_BYTES, Mount, MountCallOutcome, MountError, MountMode, MountTable,
+    OverlayState,
+};
 use monty_types::{
     ExcType, MkdirCallArgs, MontyException, MontyObject, OsFunctionCall, PathBytesDataArgs, PathStringDataArgs,
     RenameCallArgs, UnicodeErrorData, UnicodeErrorObject,
+    unstable::{self, MontyNode},
 };
 use tempfile::TempDir;
 
@@ -130,20 +134,19 @@ fn assert_exc(exc: &MontyException, expected_type: ExcType, expected_msg: &str) 
 
 /// Extracts entry names from an iterdir result list, sorted for deterministic comparison.
 fn sorted_names(obj: &MontyObject) -> Vec<String> {
-    match obj {
-        MontyObject::List(items) => {
-            let mut names: Vec<String> = items
-                .iter()
-                .map(|item| match item {
-                    MontyObject::Path(p) => p.rsplit('/').next().unwrap().to_owned(),
-                    other => panic!("expected Path in iterdir result, got {other:?}"),
-                })
-                .collect();
-            names.sort();
-            names
-        }
-        other => panic!("expected List from iterdir, got {other:?}"),
-    }
+    let items = obj
+        .as_ref()
+        .items()
+        .unwrap_or_else(|| panic!("expected List from iterdir, got {obj:?}"));
+    let mut names: Vec<String> = items
+        .iter()
+        .map(|item| match unstable::node(*item) {
+            MontyNode::Path(p) => p.rsplit('/').next().unwrap().to_owned(),
+            other => panic!("expected Path in iterdir result, got {other:?}"),
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 // =============================================================================
@@ -157,15 +160,15 @@ fn rw_exists() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/subdir".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/nonexistent".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -176,15 +179,15 @@ fn rw_is_file() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsFile("/mnt/hello.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsFile("/mnt/subdir".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsFile("/mnt/nonexistent".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -195,15 +198,15 @@ fn rw_is_dir() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/subdir".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/subdir/deep".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
 }
 
@@ -214,7 +217,7 @@ fn rw_is_symlink() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsSymlink("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -230,17 +233,17 @@ fn rw_is_symlink_true_for_symlink() {
     // Symlink should be detected as a symlink
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsSymlink("/mnt/link.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     // Target file should NOT be detected as a symlink
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsSymlink("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     // Nonexistent path should return false
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsSymlink("/mnt/nope.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -255,11 +258,11 @@ fn overlay_is_symlink_true_for_symlink() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsSymlink("/mnt/link.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsSymlink("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -270,19 +273,19 @@ fn rw_read_text() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/empty.txt".into())),
-        MontyObject::String(String::new())
+        MontyObject::string(String::new())
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/subdir/nested.txt".into())),
-        MontyObject::String("nested content".to_owned())
+        MontyObject::string("nested content".to_owned())
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/subdir/deep/file.txt".into())),
-        MontyObject::String("deep file".to_owned())
+        MontyObject::string("deep file".to_owned())
     );
 }
 
@@ -351,11 +354,11 @@ fn rw_read_bytes() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/data.bin".into())),
-        MontyObject::Bytes(vec![0x00, 0x01, 0x02, 0x03])
+        MontyObject::bytes(vec![0x00, 0x01, 0x02, 0x03])
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/empty.txt".into())),
-        MontyObject::Bytes(vec![])
+        MontyObject::bytes(vec![])
     );
 }
 
@@ -370,7 +373,7 @@ fn rw_write_text_and_read_back() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/new_file.txt".into())),
-        MontyObject::String("new content".to_owned())
+        MontyObject::string("new content".to_owned())
     );
     // Verify host file was actually written (ReadWrite mode).
     assert_eq!(
@@ -390,7 +393,7 @@ fn rw_write_bytes_and_read_back() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/out.bin".into())),
-        MontyObject::Bytes(vec![0xff, 0xfe])
+        MontyObject::bytes(vec![0xff, 0xfe])
     );
 }
 
@@ -405,7 +408,7 @@ fn rw_overwrite_existing() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("overwritten".to_owned())
+        MontyObject::string("overwritten".to_owned())
     );
 }
 
@@ -415,13 +418,9 @@ fn rw_stat_file() {
     let mut mt = mount_at_mnt(&dir, MountMode::ReadWrite);
 
     let stat = call_ok(&mut mt, &OsFunctionCall::Stat("/mnt/hello.txt".into()));
-    // stat returns a NamedTuple; check st_size at index 6
-    match &stat {
-        MontyObject::NamedTuple { values, .. } => {
-            assert_eq!(values[6], MontyObject::Int(12), "st_size should be 12");
-        }
-        other => panic!("expected NamedTuple from stat, got {other:?}"),
-    }
+    // stat returns a namedtuple; check st_size at index 6
+    let values = stat.as_ref().items().expect("expected a namedtuple from stat");
+    assert_eq!(values[6], MontyObject::int(12), "st_size should be 12");
 }
 
 #[test]
@@ -430,17 +429,10 @@ fn rw_stat_dir() {
     let mut mt = mount_at_mnt(&dir, MountMode::ReadWrite);
 
     let stat = call_ok(&mut mt, &OsFunctionCall::Stat("/mnt/subdir".into()));
-    match &stat {
-        MontyObject::NamedTuple { values, .. } => {
-            // st_mode should have directory type bits (0o040_000)
-            if let MontyObject::Int(mode) = values[0] {
-                assert_eq!(mode & 0o170_000, 0o040_000, "should be directory type");
-            } else {
-                panic!("st_mode should be Int");
-            }
-        }
-        other => panic!("expected NamedTuple from stat, got {other:?}"),
-    }
+    let values = stat.as_ref().items().expect("expected a namedtuple from stat");
+    // st_mode should have directory type bits (0o040_000)
+    let mode = values[0].as_int().expect("st_mode should be Int");
+    assert_eq!(mode & 0o170_000, 0o040_000, "should be directory type");
 }
 
 #[test]
@@ -474,7 +466,7 @@ fn rw_mkdir() {
     call(&mut mt, &mkdir("/mnt/new_dir", false, false)).unwrap().unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/new_dir".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert!(dir.path().join("new_dir").is_dir());
 }
@@ -487,7 +479,7 @@ fn rw_mkdir_parents() {
     call(&mut mt, &mkdir("/mnt/a/b/c", true, false)).unwrap().unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/a/b/c".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
 }
 
@@ -519,14 +511,14 @@ fn rw_unlink() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     call(&mut mt, &OsFunctionCall::Unlink("/mnt/hello.txt".into()))
         .unwrap()
         .unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert!(!dir.path().join("hello.txt").exists());
 }
@@ -555,7 +547,7 @@ fn rw_rmdir() {
         .unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/empty_dir".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -564,16 +556,17 @@ fn rw_rename() {
     let dir = create_test_dir();
     let mut mt = mount_at_mnt(&dir, MountMode::ReadWrite);
 
-    call(&mut mt, &rename("/mnt/hello.txt", "/mnt/renamed.txt"))
-        .unwrap()
-        .unwrap();
+    assert_eq!(
+        call_ok(&mut mt, &rename("/mnt/hello.txt", "/mnt/renamed.txt")),
+        MontyObject::none()
+    );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/renamed.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
 }
 
@@ -584,7 +577,7 @@ fn rw_resolve() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Resolve("/mnt/subdir/../hello.txt".into())),
-        MontyObject::Path("/mnt/hello.txt".to_owned())
+        MontyObject::path("/mnt/hello.txt".to_owned())
     );
 }
 
@@ -595,7 +588,7 @@ fn rw_absolute() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Absolute("/mnt/./subdir".into())),
-        MontyObject::Path("/mnt/subdir".to_owned())
+        MontyObject::path("/mnt/subdir".to_owned())
     );
 }
 
@@ -610,23 +603,23 @@ fn ro_reads_work() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsFile("/mnt/hello.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/subdir".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/data.bin".into())),
-        MontyObject::Bytes(vec![0x00, 0x01, 0x02, 0x03])
+        MontyObject::bytes(vec![0x00, 0x01, 0x02, 0x03])
     );
 
     // stat and iterdir should work
@@ -735,19 +728,19 @@ fn ovl_mem_reads_fall_through() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/data.bin".into())),
-        MontyObject::Bytes(vec![0x00, 0x01, 0x02, 0x03])
+        MontyObject::bytes(vec![0x00, 0x01, 0x02, 0x03])
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/subdir".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
 }
 
@@ -765,15 +758,15 @@ fn ovl_mem_write_readable_back() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/new_overlay.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/new_overlay.txt".into())),
-        MontyObject::String("overlay content".to_owned())
+        MontyObject::string("overlay content".to_owned())
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsFile("/mnt/new_overlay.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
 }
 
@@ -789,7 +782,7 @@ fn ovl_mem_write_does_not_modify_host() {
     // Overlay returns the new content.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("overlay overwrite".to_owned())
+        MontyObject::string("overlay overwrite".to_owned())
     );
     // Host file remains unchanged.
     assert_eq!(
@@ -809,7 +802,7 @@ fn ovl_mem_tombstone() {
         .unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     // Host file still exists.
     assert!(dir.path().join("hello.txt").exists());
@@ -881,7 +874,7 @@ fn ovl_mem_path_component_too_long() {
     // `exists()` answers False rather than raising, as CPython's does.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists(path.as_str().into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     // An operation that does raise quotes the path with its middle elided.
     let err = call_err(&mut mt, &OsFunctionCall::Stat(path.as_str().into()));
@@ -912,7 +905,7 @@ fn ovl_mem_path_total_too_long() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists(path.as_str().into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     let err = call_err(&mut mt, &OsFunctionCall::Stat(path.as_str().into()));
     assert_exc(
@@ -978,7 +971,7 @@ fn ovl_mem_mkdir() {
         .unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/overlay_dir".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     // Host should not have the directory.
     assert!(!dir.path().join("overlay_dir").exists());
@@ -994,12 +987,8 @@ fn ovl_mem_stat_overlay_file() {
         .unwrap();
 
     let stat = call_ok(&mut mt, &OsFunctionCall::Stat("/mnt/sized.txt".into()));
-    match &stat {
-        MontyObject::NamedTuple { values, .. } => {
-            assert_eq!(values[6], MontyObject::Int(5), "st_size should be 5");
-        }
-        other => panic!("expected NamedTuple, got {other:?}"),
-    }
+    let values = stat.as_ref().items().expect("expected a namedtuple from stat");
+    assert_eq!(values[6], MontyObject::int(5), "st_size should be 5");
 }
 
 #[test]
@@ -1013,7 +1002,7 @@ fn ovl_mem_rmdir_overlay() {
         .unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/temp_dir".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -1038,7 +1027,7 @@ fn rename_of_mount_root_is_refused_in_both_modes() {
         // The mount must be untouched by the refusal.
         assert_eq!(
             call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-            MontyObject::Bool(true)
+            MontyObject::bool(true)
         );
     }
 }
@@ -1064,11 +1053,11 @@ fn rmdir_of_mount_root_is_refused_in_both_modes() {
         // The refusal must leave the mount fully live, root included.
         assert_eq!(
             call_ok(&mut mt, &OsFunctionCall::Exists("/mnt".into())),
-            MontyObject::Bool(true)
+            MontyObject::bool(true)
         );
         assert_eq!(
             call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-            MontyObject::Bool(true)
+            MontyObject::bool(true)
         );
     }
 }
@@ -1112,16 +1101,17 @@ fn ovl_mem_rename() {
     let dir = create_test_dir();
     let mut mt = mount_at_mnt(&dir, MountMode::OverlayMemory(OverlayState::new()));
 
-    call(&mut mt, &rename("/mnt/hello.txt", "/mnt/moved.txt"))
-        .unwrap()
-        .unwrap();
+    assert_eq!(
+        call_ok(&mut mt, &rename("/mnt/hello.txt", "/mnt/moved.txt")),
+        MontyObject::none()
+    );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/moved.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
     // Host unchanged.
     assert!(dir.path().join("hello.txt").exists());
@@ -1138,7 +1128,7 @@ fn ovl_mem_write_bytes() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/bin_overlay.dat".into())),
-        MontyObject::Bytes(vec![0xAA, 0xBB])
+        MontyObject::bytes(vec![0xAA, 0xBB])
     );
 }
 
@@ -1149,7 +1139,7 @@ fn ovl_mem_resolve() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Resolve("/mnt/subdir/../hello.txt".into())),
-        MontyObject::Path("/mnt/hello.txt".to_owned())
+        MontyObject::path("/mnt/hello.txt".to_owned())
     );
 }
 
@@ -1167,32 +1157,32 @@ fn ovl_mem_rename_directory() {
     // Old path should be gone.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/subdir".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/subdir/nested.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/subdir/deep/file.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 
     // New path should have all descendants.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/renamed_dir".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/renamed_dir/nested.txt".into())),
-        MontyObject::String("nested content".to_owned())
+        MontyObject::string("nested content".to_owned())
     );
     assert_eq!(
         call_ok(
             &mut mt,
             &OsFunctionCall::ReadText("/mnt/renamed_dir/deep/file.txt".into())
         ),
-        MontyObject::String("deep file".to_owned())
+        MontyObject::string("deep file".to_owned())
     );
 
     // Host unchanged.
@@ -1218,12 +1208,12 @@ fn ovl_mem_rename_directory_with_overlay_children() {
     // Overlay-written file should appear under the new name.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/moved/overlay_file.txt".into())),
-        MontyObject::String("overlay content".to_owned())
+        MontyObject::string("overlay content".to_owned())
     );
     // Real-FS file should also appear.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/moved/nested.txt".into())),
-        MontyObject::String("nested content".to_owned())
+        MontyObject::string("nested content".to_owned())
     );
 }
 
@@ -1270,7 +1260,7 @@ fn ovl_mem_write_existing_parent() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/subdir/new_file.txt".into())),
-        MontyObject::String("new content".to_owned())
+        MontyObject::string("new content".to_owned())
     );
 }
 
@@ -1288,7 +1278,7 @@ fn ovl_mem_write_after_mkdir() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/newdir/file.txt".into())),
-        MontyObject::String("content".to_owned())
+        MontyObject::string("content".to_owned())
     );
 }
 
@@ -1309,11 +1299,11 @@ fn ovl_mem_rename_file_overwrites_existing_file() {
         .unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/empty.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
 }
 
@@ -1333,11 +1323,11 @@ fn ovl_mem_rename_overlay_file_overwrites_overlay_file() {
     call(&mut mt, &rename("/mnt/a.txt", "/mnt/b.txt")).unwrap().unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/a.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/b.txt".into())),
-        MontyObject::String("aaa".to_owned())
+        MontyObject::string("aaa".to_owned())
     );
 }
 
@@ -1347,16 +1337,17 @@ fn ovl_mem_rename_to_same_path() {
     let dir = create_test_dir();
     let mut mt = mount_at_mnt(&dir, MountMode::OverlayMemory(OverlayState::new()));
 
-    call(&mut mt, &rename("/mnt/hello.txt", "/mnt/hello.txt"))
-        .unwrap()
-        .unwrap();
+    assert_eq!(
+        call_ok(&mut mt, &rename("/mnt/hello.txt", "/mnt/hello.txt")),
+        MontyObject::none()
+    );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
 }
 
@@ -1426,7 +1417,7 @@ fn ovl_mem_rename_dir_with_tombstoned_entries() {
         .unwrap();
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/subdir/nested.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 
     // Rename the directory.
@@ -1435,12 +1426,12 @@ fn ovl_mem_rename_dir_with_tombstoned_entries() {
     // The tombstoned file should still be invisible under the new name.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/moved/nested.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     // Other descendants should still be present.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/moved/deep/file.txt".into())),
-        MontyObject::String("deep file".to_owned())
+        MontyObject::string("deep file".to_owned())
     );
 }
 
@@ -1462,21 +1453,21 @@ fn ovl_mem_rename_deeply_nested_overlay_dirs() {
     // Old paths gone.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/a".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/a/b/c/leaf.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 
     // New paths present.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/x/b/c".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/x/b/c/leaf.txt".into())),
-        MontyObject::String("leaf".to_owned())
+        MontyObject::string("leaf".to_owned())
     );
 }
 
@@ -1495,15 +1486,15 @@ fn ovl_mem_rename_then_rename_again() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/step1.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/step2.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
 }
 
@@ -1523,11 +1514,11 @@ fn ovl_mem_rename_overlay_written_file() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/new_file.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/renamed_new.txt".into())),
-        MontyObject::String("overlay only".to_owned())
+        MontyObject::string("overlay only".to_owned())
     );
 }
 
@@ -1574,15 +1565,15 @@ fn ovl_mem_rename_dir_over_empty_overlay_dir() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/subdir".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/target_dir/extra.txt".into())),
-        MontyObject::String("extra".to_owned())
+        MontyObject::string("extra".to_owned())
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/target_dir/nested.txt".into())),
-        MontyObject::String("nested content".to_owned())
+        MontyObject::string("nested content".to_owned())
     );
 }
 
@@ -1628,9 +1619,10 @@ fn empty_mount_table() {
 #[test]
 fn mount_table_len() {
     let dir = create_test_dir();
+    let dir2 = TempDir::new().unwrap();
     let mut mt = MountTable::new();
     mt.mount("/a", dir.path(), MountMode::ReadWrite, None).unwrap();
-    mt.mount("/b", dir.path(), MountMode::ReadOnly, None).unwrap();
+    mt.mount("/b", dir2.path(), MountMode::ReadOnly, None).unwrap();
     assert_eq!(mt.len(), 2);
     assert!(!mt.is_empty());
 }
@@ -1649,7 +1641,7 @@ fn mount_sorting_specific_wins() {
     // /data/sub/specific.txt should come from the more specific mount.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/data/sub/specific.txt".into())),
-        MontyObject::String("from specific mount".to_owned())
+        MontyObject::string("from specific mount".to_owned())
     );
 }
 
@@ -1660,7 +1652,7 @@ fn non_filesystem_ops_not_handled() {
 
     let result = mt.handle_os_call(OsFunctionCall::Getenv(monty_types::GetenvArgs {
         key: "PATH".to_owned(),
-        default: MontyObject::None,
+        default: MontyObject::none(),
     }));
     assert!(
         matches!(result, MountCallOutcome::NotHandled(OsFunctionCall::Getenv(_))),
@@ -1688,7 +1680,7 @@ fn path_with_spaces() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello world.txt".into())),
-        MontyObject::String("spaces".to_owned())
+        MontyObject::string("spaces".to_owned())
     );
 }
 
@@ -1701,7 +1693,7 @@ fn path_with_unicode() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/文件.txt".into())),
-        MontyObject::String("unicode".to_owned())
+        MontyObject::string("unicode".to_owned())
     );
 }
 
@@ -1752,16 +1744,15 @@ fn mount_at_mnt_with_memory_limit(tmpdir: &TempDir, mode: MountMode, limit: u64)
         .unwrap()
         .with_memory_usage_limit(limit);
     let mut table = MountTable::new();
-    table.push_mount(mount);
+    table.push_mount(mount).unwrap();
     table
 }
 
 #[test]
-fn mount_memory_usage_limit_defaults_to_100_mb() {
+fn mount_memory_usage_limit_defaults_to_the_constant() {
     let dir = create_test_dir();
     let mount = Mount::new("/mnt", dir.path(), MountMode::ReadOnly, None).unwrap();
 
-    assert_eq!(DEFAULT_MEMORY_USAGE_LIMIT, 100_000_000);
     assert_eq!(mount.memory_usage_limit(), DEFAULT_MEMORY_USAGE_LIMIT);
     assert_eq!(mount.memory_usage(), 0);
 }
@@ -1775,7 +1766,7 @@ fn direct_reads_accept_exact_limit_and_reject_one_byte_over() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/exact.txt".into())),
-        MontyObject::Bytes(b"12345".to_vec())
+        MontyObject::bytes(b"12345".to_vec())
     );
     let exc = call_err(&mut mt, &OsFunctionCall::ReadBytes("/mnt/large.txt".into()));
     assert_exc(
@@ -1866,14 +1857,14 @@ fn in_place_append_obeys_memory_budget() {
     expected.extend(vec![b'b'; 200]);
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/a.bin".into())),
-        MontyObject::Bytes(expected.clone())
+        MontyObject::bytes(expected.clone())
     );
 
     let exc = call_err(&mut mt, &append_bytes("/mnt/a.bin", vec![b'c'; 3_000]));
     assert_exc(&exc, ExcType::MemoryError, "mount memory usage limit of 3 KB exceeded");
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/a.bin".into())),
-        MontyObject::Bytes(expected)
+        MontyObject::bytes(expected)
     );
 }
 
@@ -1937,7 +1928,7 @@ fn fall_through_reads_share_budget_with_retained_data() {
     // with nothing retained the 800-byte host file fits...
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/large.bin".into())),
-        MontyObject::Bytes(vec![b'x'; 800])
+        MontyObject::bytes(vec![b'x'; 800])
     );
     // ...but after retaining overlay data it no longer does
     call_ok(&mut mt, &write_bytes("/mnt/keep.bin", vec![b'k'; 100]));
@@ -1960,11 +1951,11 @@ fn overlay_directory_rename_obeys_memory_budget() {
     call_ok(&mut mt, &rename("/mnt/d", "/mnt/e"));
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/d".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/e/f0".into())),
-        MontyObject::Bytes(vec![b'x'])
+        MontyObject::bytes(vec![b'x'])
     );
 
     // tight budget: the added tombstones and destination entries do not fit,
@@ -1979,11 +1970,11 @@ fn overlay_directory_rename_obeys_memory_budget() {
     assert_exc(&exc, ExcType::MemoryError, "mount memory usage limit of 5 KB exceeded");
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/d/f0".into())),
-        MontyObject::Bytes(vec![b'x'])
+        MontyObject::bytes(vec![b'x'])
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/e".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -2006,7 +1997,7 @@ fn real_directory_rename_capture_obeys_memory_budget() {
     // the source is untouched in the overlay and on the host
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/subdir/nested.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert!(dir.path().join("subdir/nested.txt").is_file());
 }
@@ -2034,7 +2025,7 @@ fn rw_write_text_within_limit() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/a.txt".into())),
-        MontyObject::String("hello".to_owned())
+        MontyObject::string("hello".to_owned())
     );
 }
 
@@ -2143,7 +2134,7 @@ fn ovl_append_existing_real_file_counts_existing_bytes_toward_limit() {
     assert_exc(&exc, ExcType::OSError, "disk write limit of 5 bytes exceeded");
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadBytes("/mnt/large.bin".into())),
-        MontyObject::Bytes(vec![0u8; 10]),
+        MontyObject::bytes(vec![0u8; 10]),
         "failed append should leave the real backing file visible and unchanged"
     );
 
@@ -2212,6 +2203,114 @@ fn no_limit_allows_large_writes() {
     call(&mut mt, &write_text("/mnt/big.txt", "x".repeat(100_000)))
         .unwrap()
         .unwrap();
+}
+
+/// The writable mount modes, fresh for each use.
+fn writable_modes() -> [MountMode; 2] {
+    [MountMode::ReadWrite, MountMode::OverlayMemory(OverlayState::new())]
+}
+
+/// `DIRECTORY_WRITE_BYTES` times `n`, as a write limit.
+fn dir_budget(n: usize) -> u64 {
+    u64::try_from(DIRECTORY_WRITE_BYTES * n).unwrap()
+}
+
+#[test]
+fn mkdir_loop_stops_at_write_limit() {
+    for mode in writable_modes() {
+        let dir = create_test_dir();
+        let mut mt = mount_at_mnt_with_limit(&dir, mode, dir_budget(3));
+        for i in 0..3 {
+            call_ok(&mut mt, &mkdir(&format!("/mnt/d{i}"), false, false));
+        }
+        let exc = call_err(&mut mt, &mkdir("/mnt/d3", false, false));
+        assert_exc(&exc, ExcType::OSError, "disk write limit of 12.3 KB exceeded");
+        assert_eq!(
+            call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/d3".into())),
+            MontyObject::bool(false)
+        );
+        // a write is refused the same way once directories used the budget
+        let exc = call_err(&mut mt, &write_text("/mnt/a.txt", "x"));
+        assert_exc(&exc, ExcType::OSError, "disk write limit of 12.3 KB exceeded");
+    }
+}
+
+#[test]
+fn mkdir_parents_charges_each_created_directory() {
+    for mode in writable_modes() {
+        let dir = create_test_dir();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        let mut mt = mount_at_mnt_with_limit(&dir, mode, dir_budget(2));
+        // three directories to create: refused before any is made
+        let exc = call_err(&mut mt, &mkdir("/mnt/a/b/c", true, false));
+        assert_exc(&exc, ExcType::OSError, "disk write limit of 8.2 KB exceeded");
+        assert_eq!(
+            call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/a".into())),
+            MontyObject::bool(false)
+        );
+        // an existing parent is free: only `real/x` and `real/x/y` are created
+        call_ok(&mut mt, &mkdir("/mnt/real/x/y", true, false));
+        let exc = call_err(&mut mt, &mkdir("/mnt/real/x/y/z", true, false));
+        assert_exc(&exc, ExcType::OSError, "disk write limit of 8.2 KB exceeded");
+    }
+}
+
+#[test]
+fn mkdir_of_existing_directory_is_free() {
+    for mode in writable_modes() {
+        let dir = create_test_dir();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        let mut mt = mount_at_mnt_with_limit(&dir, mode, 0);
+        for _ in 0..3 {
+            call_ok(&mut mt, &mkdir("/mnt/real", false, true));
+            call_ok(&mut mt, &mkdir("/mnt/real", true, true));
+        }
+        let exc = call_err(&mut mt, &mkdir("/mnt/real", false, false));
+        assert_exc(&exc, ExcType::FileExistsError, "[Errno 17] File exists: '/mnt/real'");
+    }
+}
+
+#[test]
+fn rw_mkdir_over_dangling_symlink_reports_file_exists() {
+    if !symlinks_supported() {
+        return;
+    }
+    let dir = create_test_dir();
+    symlink_file(dir.path().join("missing"), dir.path().join("dangling"));
+    // the symlink exists, so it is not charged as a new directory
+    let mut mt = mount_at_mnt_with_limit(&dir, MountMode::ReadWrite, 0);
+    let exc = call_err(&mut mt, &mkdir("/mnt/dangling", false, false));
+    assert_exc(
+        &exc,
+        ExcType::FileExistsError,
+        "[Errno 17] File exists: '/mnt/dangling'",
+    );
+}
+
+#[test]
+fn overlay_mkdir_parents_memory_limit_records_nothing() {
+    let dir = create_test_dir();
+    // room for the entries of `a` and `a/b`, not `a/b/c` as well
+    let mount = Mount::new(
+        "/mnt",
+        dir.path(),
+        MountMode::OverlayMemory(OverlayState::new()),
+        Some(dir_budget(10)),
+    )
+    .unwrap()
+    .with_memory_usage_limit(600);
+    let mut mt = MountTable::new();
+    mt.push_mount(mount).unwrap();
+    let exc = call_err(&mut mt, &mkdir("/mnt/a/b/c", true, false));
+    assert_exc(
+        &exc,
+        ExcType::MemoryError,
+        "mount memory usage limit of 600 bytes exceeded",
+    );
+    assert_eq!(
+        call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/a".into())),
+        MontyObject::bool(false)
+    );
 }
 
 // =============================================================================
@@ -2331,17 +2430,17 @@ fn ovl_rename_directory_preserves_descendants() {
 
     // Descendants should be accessible under the new prefix.
     let result = call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/renamed_dir/nested.txt".into()));
-    assert_eq!(result, MontyObject::String("nested content".to_owned()));
+    assert_eq!(result, MontyObject::string("nested content".to_owned()));
 
     let result = call_ok(
         &mut mt,
         &OsFunctionCall::ReadText("/mnt/renamed_dir/deep/file.txt".into()),
     );
-    assert_eq!(result, MontyObject::String("deep file".to_owned()));
+    assert_eq!(result, MontyObject::string("deep file".to_owned()));
 
     // Old paths should not exist.
     let result = call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/subdir/nested.txt".into()));
-    assert_eq!(result, MontyObject::Bool(false));
+    assert_eq!(result, MontyObject::bool(false));
 }
 
 // =============================================================================
@@ -2427,7 +2526,7 @@ fn ovl_mem_rename_of_a_symlink_is_refused() {
     // that the name is a link, which is what CPython reports too.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsSymlink("/mnt/link.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
 
     let exc = call_err(&mut mt, &rename("/mnt/link.txt", "/mnt/moved_link.txt"));
@@ -2440,11 +2539,11 @@ fn ovl_mem_rename_of_a_symlink_is_refused() {
     // Nothing moved, and the link's target is untouched.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/moved_link.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
 }
 
@@ -2482,11 +2581,11 @@ fn ovl_mem_read_through_a_symlink_cannot_go_stale() {
     // Predicates stay silent, as they do for any path leaving the mount.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/link.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("OVERWRITTEN".to_owned())
+        MontyObject::string("OVERWRITTEN".to_owned())
     );
 }
 
@@ -2531,7 +2630,7 @@ fn ovl_mem_every_operation_on_a_symlink_is_refused() {
     // Nothing was shadowed by a refused call: the real names still work.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
     assert_eq!(
         sorted_names(&call_ok(&mut mt, &OsFunctionCall::Iterdir("/mnt/subdir".into()))),
@@ -2539,7 +2638,7 @@ fn ovl_mem_every_operation_on_a_symlink_is_refused() {
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsSymlink("/mnt/link_dir".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
 }
 
@@ -2567,7 +2666,7 @@ fn ovl_mem_read_below_a_symlinked_directory_is_refused() {
     // Reached by its real name, the same file reads normally.
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/subdir/nested.txt".into())),
-        MontyObject::String("nested content".to_owned())
+        MontyObject::string("nested content".to_owned())
     );
 }
 
@@ -2614,7 +2713,7 @@ fn ovl_mem_rmdir_real_dir_with_overlay_children() {
         &mut mt,
         &OsFunctionCall::ReadText("/mnt/subdir/overlay_only.txt".into()),
     );
-    assert_eq!(result, MontyObject::String("overlay".to_owned()));
+    assert_eq!(result, MontyObject::string("overlay".to_owned()));
 }
 
 // =============================================================================
@@ -2637,7 +2736,7 @@ fn mkdir_on_symlink_to_dir_follows_for_exist_ok() {
 
         assert_eq!(
             call_ok(&mut mt, &mkdir("/mnt/link_dir", parents, true)),
-            MontyObject::None,
+            MontyObject::none(),
             "exist_ok on a symlink to a directory must succeed (parents={parents})"
         );
         // Without `exist_ok` it is still `FileExistsError`, as in CPython.
@@ -2694,21 +2793,21 @@ fn ovl_mem_rename_onto_tombstoned_dir_succeeds() {
     call_ok(&mut mt, &OsFunctionCall::Rmdir("/mnt/target".into()));
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/target".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 
     call_ok(&mut mt, &rename("/mnt/hello.txt", "/mnt/target"));
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/target".into())),
-        MontyObject::String("hello world\n".to_owned())
+        MontyObject::string("hello world\n".to_owned())
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsFile("/mnt/target".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
-        MontyObject::Bool(false)
+        MontyObject::bool(false)
     );
 }
 
@@ -2724,11 +2823,11 @@ fn ovl_mem_rename_dir_onto_tombstoned_file_succeeds() {
 
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::IsDir("/mnt/hello.txt".into())),
-        MontyObject::Bool(true)
+        MontyObject::bool(true)
     );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::ReadText("/mnt/hello.txt/nested.txt".into())),
-        MontyObject::String("nested content".to_owned())
+        MontyObject::string("nested content".to_owned())
     );
 }
 

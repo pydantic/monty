@@ -6,27 +6,33 @@
 
 use std::mem;
 
-use monty_types::OsFunctionCall;
+use monty_types::{MontyUuid, OsFunctionCall};
 
-use super::{CallFrame, VM, recursion::RunReentryGuard};
+use super::{
+    CallFrame, FrameGlobals, FrameNamespace, MissingNames, VM, attr::PendingLookupEffect, function_namespace,
+    recursion::RunReentryGuard,
+};
 use crate::{
     args::{ArgValues, KwargsValues},
     asyncio::Coroutine,
-    builtins::{Builtins, BuiltinsFunctions, BuiltinsFunctionsExt},
+    builtins::{BuiltinsFunctions, BuiltinsFunctionsExt, object::takes_no_arguments},
     bytecode::FrameExit,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError},
-    function::Function,
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::FrozenFunction,
+    function::{ExactPositionalCall, Function},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReader},
     heap_data::CellValue,
     intern::{FunctionId, StaticStrings, StringId},
     modules::dataclasses,
-    os_dispatch::{PendingOsEffect, release_pending_effect},
+    os_dispatch::{PendingEffect, release_pending_effect},
+    py_value::PyValue,
+    resource_checks::check_estimated_size,
     types::{
-        Dict, Instance, PyTrait, Type, bytes::call_bytes_method, construct_namedtuple, instance::class_name,
-        str::call_str_method,
+        Dict, Instance, PyTrait, Type, TypeRef,
+        instance::{class_defines, class_lookup},
     },
-    value::{EitherStr, Value},
+    value::{EitherStr, VALUE_SIZE, Value},
 };
 
 /// Result of executing a call or attribute method.
@@ -40,32 +46,66 @@ use crate::{
 pub(crate) enum CallResult {
     /// Call completed synchronously with a return value.
     Value(Value),
-    /// A new frame was pushed for a defined function call.
-    /// The VM should reload its cached frame state.
+    /// A defined function became the VM's current frame.
+    /// Propagate or require synchronous completion; dropping this result does not pop the frame.
     FramePushed,
     /// External function call requested - VM should pause and return to caller.
-    /// The `EitherStr` is the name of the external function (interned or heap-owned).
-    External(EitherStr, ArgValues),
+    External {
+        /// The external function's name (interned or heap-owned).
+        name: EitherStr,
+        args: ArgValues,
+        /// The callee is an async host function, so a supporting host may
+        /// start the call without waiting (see [`crate::types::ExtFunction::is_async`]).
+        is_async: bool,
+    },
     /// OS operation call requested - VM should yield `FrameExit::OsCall` to host.
     ///
     /// The host executes the OS operation and resumes the VM with the result.
     /// The [`OsFunctionCall`] is a tagged enum whose variants carry their own
     /// typed args, so no separate `ArgValues` is needed at this layer.
     OsCall(OsFunctionCall),
-    /// Dataclass method call requested - VM should yield `FrameExit::MethodCall` to host.
+    /// Host-routed call requested - VM should yield `FrameExit::MethodCall`
+    /// to host: a method call on a host-backed instance, or on a host class
+    /// type — a classmethod, or construction, which is spelled `__call__`.
     ///
-    /// The method name (e.g. `"distance"`) and the args include the dataclass instance
-    /// as the first argument (`self`). Unlike `External`, this uses an `EitherStr` instead
-    /// of `StringId` because method names are only known at runtime when dataclass
-    /// inputs are provided.
-    MethodCall(EitherStr, ArgValues),
+    /// The receiver is NOT included in `args`: the host routes the call by
+    /// `object_id`, the receiver's uuid (stored on the [`HostClass`] /
+    /// [`HostClassType`]). Unlike `External`, `name` is an `EitherStr`
+    /// because method names are only known at runtime.
+    ///
+    /// [`HostClass`]: crate::types::HostClass
+    /// [`HostClassType`]: crate::types::HostClassType
+    MethodCall {
+        name: EitherStr,
+        args: ArgValues,
+        object_id: MontyUuid,
+    },
+    /// Lazy attribute lookup on a host-backed object - VM should yield
+    /// `FrameExit::AttrLookup` to host.
+    ///
+    /// Produced by `obj.attr` (or `Type.attr` when `type_object` is true)
+    /// and by `getattr()` / `hasattr()` when `attr` is public and missing
+    /// from the eager attrs. `class_name` is captured at suspension so the
+    /// resume-undefined AttributeError names the real class without touching
+    /// the heap.
+    AttrLookup {
+        name: EitherStr,
+        class_name: String,
+        object_id: MontyUuid,
+        /// True for a lookup on a class type object — selects CPython's
+        /// `type object '...' has no attribute ...` message on failure.
+        type_object: bool,
+        /// How `getattr()` / `hasattr()` consume the answer; `None` for
+        /// `obj.attr`. The only heap reference this variant can carry.
+        effect: Option<PendingLookupEffect>,
+    },
     /// The call returned a value that should be implicitly awaited.
     ///
     /// Used by `asyncio.run()` to execute a coroutine without an explicit `await`.
     /// The VM will push the value onto the stack and execute `exec_get_awaitable`.
     AwaitValue(Value),
     /// OS call whose result must be post-processed on resume via a
-    /// [`PendingOsEffect`] instead of being pushed onto the operand stack raw.
+    /// [`PendingEffect`] instead of being pushed onto the operand stack raw.
     ///
     /// Used by buffered file reads (`BufferStore`), buffered writes
     /// (`WritePosition`), and `os.listdir` (`ListdirNames`). The effect stays
@@ -73,18 +113,73 @@ pub(crate) enum CallResult {
     /// the way out cannot corrupt the next OS call's resume.
     OsCallWithEffect {
         call: OsFunctionCall,
-        effect: PendingOsEffect,
+        effect: PendingEffect,
     },
+}
+
+impl CallResult {
+    /// Completes a call at a Rust boundary that cannot yield to the host.
+    /// Python frames still run; unsupported suspensions are raised inside them and cleaned up.
+    /// Consume immediately after dispatch, before running any of the installed frame's bytecode.
+    pub(crate) fn require_synchronous(self, vm: &mut VM<'_>) -> RunResult<Value> {
+        if matches!(self, Self::FramePushed) {
+            if let Err(error) = vm.enter_run_reentry() {
+                // Dispatch already installed this frame, but it has not executed an instruction.
+                let instruction_ip = vm.instruction_ip;
+                vm.pop_frame();
+                vm.instruction_ip = instruction_ip;
+                return Err(error.into());
+            }
+            let mut guard = RunReentryGuard::new(vm);
+            self.finish_synchronously(&mut guard)
+        } else {
+            self.finish_synchronously(vm)
+        }
+    }
+
+    /// Runs under the caller's native re-entry reservation when a frame needs execution.
+    fn finish_synchronously(self, vm: &mut VM<'_>) -> RunResult<Value> {
+        match self {
+            Self::Value(value) => Ok(value),
+            // With no host to answer, `hasattr` and `getattr` see an undefined attribute.
+            Self::AttrLookup {
+                effect: Some(effect), ..
+            } => Ok(effect.apply(None, vm)),
+            Self::FramePushed => {
+                // Stop both normal returns and exception unwinding before the Rust caller's frame.
+                vm.current_frame_mut().should_return = true;
+                loop {
+                    match vm.run()? {
+                        FrameExit::Return(value) => return Ok(value),
+                        FrameExit::AttrLookup {
+                            effect: Some(effect), ..
+                        } => {
+                            let value = effect.apply(None, vm);
+                            vm.push(value);
+                        }
+                        exit => {
+                            let error = vm.unsupported_frame_exit(exit);
+                            if let Some(error) = vm.handle_exception(error) {
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
+            }
+            unsupported => Err(vm.unsupported_call_result(unsupported)),
+        }
+    }
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for CallResult {
     fn drop_with(self, heap: &mut C) {
         match self {
             Self::Value(value) | Self::AwaitValue(value) => value.drop_with(heap),
-            Self::External(_, args) | Self::MethodCall(_, args) => {
+            Self::External { args, .. } | Self::MethodCall { args, .. } => {
                 args.drop_with(heap);
             }
             Self::OsCall(call) => call.drop_with(heap),
+            Self::AttrLookup { effect, .. } => effect.drop_with(heap),
             Self::FramePushed => {}
             Self::OsCallWithEffect { call, effect } => {
                 call.drop_with(heap);
@@ -95,7 +190,7 @@ impl<C: ContainsHeap> DropWithContext<C> for CallResult {
     }
 }
 
-impl VM<'_> {
+impl<'h> VM<'h> {
     // ========================================================================
     // Call Opcode Executors
     // ========================================================================
@@ -108,11 +203,18 @@ impl VM<'_> {
     /// Pops the callable and arguments from the stack, calls the function,
     /// and returns the result.
     pub(super) fn exec_call_function(&mut self, arg_count: usize) -> Result<CallResult, RunError> {
-        let args = self.pop_n_args(arg_count);
-        let callable = self.pop();
-        let this = self;
-        defer_drop!(callable, this);
-        this.call_function(callable, args)
+        let callable_index = self.stack.len() - arg_count - 1;
+        if let Value::DefFunction(func_id) = self.stack[callable_index]
+            && let Some(result) = self.try_call_exact_def_function(func_id, callable_index, arg_count)
+        {
+            result
+        } else {
+            let args = self.pop_n_args(arg_count);
+            let callable = self.pop();
+            let this = self;
+            defer_drop!(callable, this);
+            this.call_function(callable, args)
+        }
     }
 
     /// Executes `CallBuiltinFunction` opcode.
@@ -137,7 +239,7 @@ impl VM<'_> {
     ///
     /// Calls a builtin type constructor directly without stack manipulation for the callable.
     /// This is an optimization for type constructors like `list()`, `int()`, `str()`.
-    pub(super) fn exec_call_builtin_type(&mut self, type_id: u8, arg_count: usize) -> Result<Value, RunError> {
+    pub(super) fn exec_call_builtin_type(&mut self, type_id: u8, arg_count: usize) -> Result<CallResult, RunError> {
         // Convert u8 to Type via callable_from_u8
         if let Some(t) = Type::callable_from_u8(type_id) {
             let args = self.pop_n_args(arg_count);
@@ -149,15 +251,10 @@ impl VM<'_> {
 
     /// Executes `CallFunctionKw` opcode.
     ///
-    /// Pops the callable, positional args, and keyword args from the stack,
+    /// Reads `kw_count` keyword name operands from the instruction stream,
+    /// pops the keyword values, positional args, and callable from the stack,
     /// builds the appropriate `ArgValues`, and calls the function.
-    pub(super) fn exec_call_function_kw(
-        &mut self,
-        pos_count: usize,
-        kwname_ids: Vec<StringId>,
-    ) -> Result<CallResult, RunError> {
-        let kw_count = kwname_ids.len();
-
+    pub(super) fn exec_call_function_kw(&mut self, pos_count: usize, kw_count: usize) -> Result<CallResult, RunError> {
         // Pop keyword values (TOS is last kwarg value)
         let kw_values = self.pop_n(kw_count);
 
@@ -169,8 +266,12 @@ impl VM<'_> {
         let this = self;
         defer_drop!(callable, this);
 
-        // Build kwargs as Vec<(StringId, Value)>
-        let kwargs_inline: Vec<(StringId, Value)> = kwname_ids.into_iter().zip(kw_values).collect();
+        // Build kwargs directly as Vec<(StringId, Value)>
+        let mut kwargs_inline = Vec::with_capacity(kw_count);
+        for value in kw_values {
+            let name_id = StringId::from_index(this.current_frame.fetch_u16());
+            kwargs_inline.push((name_id, value));
+        }
 
         // Build ArgValues with both positional and keyword args
         let args = if pos_args.is_empty() && kwargs_inline.is_empty() {
@@ -199,17 +300,16 @@ impl VM<'_> {
 
     /// Executes `CallAttrKw` opcode.
     ///
-    /// Pops the object, positional args, and keyword args from the stack,
+    /// Reads `kw_count` keyword name operands from the instruction stream,
+    /// pops the keyword values, positional args, and object from the stack,
     /// builds the appropriate `ArgValues`, and calls the attribute.
     /// Returns a `CallResult` which may indicate an OS or external call.
     pub(super) fn exec_call_attr_kw(
         &mut self,
         name_id: StringId,
         pos_count: usize,
-        kwname_ids: Vec<StringId>,
+        kw_count: usize,
     ) -> Result<CallResult, RunError> {
-        let kw_count = kwname_ids.len();
-
         // Pop keyword values (TOS is last kwarg value)
         let kw_values = self.pop_n(kw_count);
 
@@ -219,8 +319,12 @@ impl VM<'_> {
         // Pop the object
         let obj = self.pop();
 
-        // Build kwargs as Vec<(StringId, Value)>
-        let kwargs_inline: Vec<(StringId, Value)> = kwname_ids.into_iter().zip(kw_values).collect();
+        // Build kwargs directly as Vec<(StringId, Value)>
+        let mut kwargs_inline = Vec::with_capacity(kw_count);
+        for value in kw_values {
+            let kw_name_id = StringId::from_index(self.current_frame.fetch_u16());
+            kwargs_inline.push((kw_name_id, value));
+        }
 
         // Build ArgValues with both positional and keyword args
         let args = if pos_args.is_empty() && kwargs_inline.is_empty() {
@@ -298,13 +402,8 @@ impl VM<'_> {
 
     /// Calls an attribute on an object.
     ///
-    /// For heap-allocated objects (`Value::Ref`), dispatches to the type's
-    /// attribute call implementation via `py_call_attr`, which may return
-    /// `CallResult::OsCall`, `CallResult::External`, or
-    /// `CallResult::MethodCall` for operations that require host involvement.
-    ///
-    /// For interned strings (`Value::InternString`), uses the unified `call_str_method`.
-    /// For interned bytes (`Value::InternBytes`), uses the unified `call_bytes_method`.
+    /// Logical dispatch hides interned versus heap storage and preserves suspendable
+    /// results for methods requiring host involvement.
     ///
     /// **Dunder dispatch**: before reaching the type-specific dispatcher, this
     /// method intercepts known dunder names (`__enter__`, `__exit__`, …) and
@@ -315,7 +414,7 @@ impl VM<'_> {
     /// override only need a single trait impl, not parallel `StaticStrings::Foo`
     /// arms in their `py_call_attr` body. New dunder methods plug into the
     /// dispatch table here without touching individual types.
-    fn call_attr(&mut self, obj: Value, name_id: StringId, args: ArgValues) -> Result<CallResult, RunError> {
+    pub(crate) fn call_attr(&mut self, obj: Value, name_id: StringId, args: ArgValues) -> Result<CallResult, RunError> {
         let this = self;
         let attr = EitherStr::Interned(name_id);
 
@@ -332,32 +431,8 @@ impl VM<'_> {
         }
         let args = args_slot.expect("dispatch_dunder returned None without taking args");
 
-        match obj {
-            Value::Ref(heap_id) => {
-                defer_drop!(obj, this);
-                this.heap.read(heap_id).py_call_attr(this, &attr, args)
-            }
-            Value::InternString(string_id) => {
-                // Call string method on interned string literal using the unified dispatcher
-                let s = this.interns.get_str(string_id);
-                call_str_method(s, name_id, args, this).map(CallResult::Value)
-            }
-            Value::InternBytes(bytes_id) => {
-                // Call bytes method on interned bytes literal using the unified dispatcher
-                let b = this.interns.get_bytes(bytes_id);
-                call_bytes_method(b, name_id, args, this).map(CallResult::Value)
-            }
-            Value::Builtin(Builtins::Type(t)) => {
-                // Handle classmethods on type objects like dict.fromkeys()
-                t.call_class_method(name_id, args, this).map(Into::into)
-            }
-            _ => {
-                // Non-heap values without method support
-                let type_name = obj.py_type_name(this);
-                args.drop_with(this);
-                Err(ExcType::attribute_error(type_name, this.interns.get_str(name_id)))
-            }
-        }
+        defer_drop!(obj, this);
+        obj.py_value(this).py_call_attr(this, &attr, args)
     }
 
     /// Evaluates a function in a synchronous position that cannot suspend to the host.
@@ -365,17 +440,14 @@ impl VM<'_> {
     /// User-defined functions run until their frame returns. An unresolved name raises
     /// `NameError`; external, OS, method, and future suspensions raise a variant-specific
     /// `NotImplementedError` because this context cannot preserve and resume its state.
+    /// These are raised at the suspension point inside the callee's frames, so the
+    /// callee can catch them with an ordinary `try`/`except` like any other exception.
     ///
     /// The nested `self.run()` below recurses on the native Rust stack, so
     /// re-entry is bounded via [`enter_run_reentry`](Self::enter_run_reentry)
     /// at entry — before `call_function`, since a class-valued `__init__` can
     /// recurse back in without ever pushing a frame.
-    pub(crate) fn evaluate_function(
-        &mut self,
-        ctx: &'static str,
-        callable: &Value,
-        args: ArgValues,
-    ) -> Result<Value, RunError> {
+    pub(crate) fn evaluate_function(&mut self, callable: &Value, args: ArgValues) -> Result<Value, RunError> {
         if let Err(e) = self.enter_run_reentry() {
             // Bailing before `call_function` takes ownership of `args`, so
             // reclaim its refcounts here.
@@ -385,55 +457,41 @@ impl VM<'_> {
         let mut guard = RunReentryGuard::new(self);
         let this = &mut *guard;
 
-        let exit = match this.call_function(callable, args)? {
-            CallResult::Value(v) => return Ok(v),
-            CallResult::FramePushed => {
-                // A new frame was pushed for a defined function call - we need to run it
-                // to completion.
-                let stack_depth = this.frames.len();
-                // Mark the frame as an exit point from the `run()` loop
-                this.current_frame_mut().should_return = true;
-                match this.run()? {
-                    FrameExit::Return(v) => return Ok(v),
-                    exit => {
-                        // Pop frames off the stack from this failed evaluation
-                        // (including the one just pushed)
-                        while this.frames.len() >= stack_depth {
-                            this.pop_frame();
-                        }
-                        exit
-                    }
-                }
-            }
-            unsupported => return Err(this.unsupported_call_result(ctx, unsupported)),
-        };
-
-        Err(this.unsupported_frame_exit(ctx, exit))
+        this.call_function(callable, args)?.finish_synchronously(this)
     }
 
     /// Converts a direct call suspension into a specific synchronous-context error.
     #[cold]
-    fn unsupported_call_result(&mut self, ctx: &'static str, result: CallResult) -> RunError {
+    fn unsupported_call_result(&mut self, result: CallResult) -> RunError {
         let error = match &result {
-            CallResult::External(function_name, _) => ExcType::not_implemented(format!(
-                "{ctx}: external function '{}' is not yet supported in this context",
-                function_name.as_str(self.interns)
-            )),
-            CallResult::OsCall(function_call) => ExcType::not_implemented(format!(
-                "{ctx}: OS function '{}' is not yet supported in this context",
-                function_call.name()
-            )),
-            CallResult::OsCallWithEffect { call, .. } => ExcType::not_implemented(format!(
-                "{ctx}: OS function '{}' is not yet supported in this context",
-                call.name()
-            )),
-            CallResult::MethodCall(method_name, _) => ExcType::not_implemented(format!(
-                "{ctx}: method call '{}' is not yet supported in this context",
-                method_name.as_str(self.interns)
-            )),
-            CallResult::AwaitValue(_) => {
-                ExcType::not_implemented(format!("{ctx}: awaiting a value is not yet supported in this context"))
+            CallResult::External {
+                name: function_name, ..
+            } => ExcType::not_implemented_synchronous_call("external function", function_name.as_str(self.interns)),
+            CallResult::OsCall(call) | CallResult::OsCallWithEffect { call, .. } => {
+                ExcType::not_implemented_synchronous_call("OS function", call.name())
             }
+            CallResult::MethodCall { name, .. } => {
+                ExcType::not_implemented_synchronous_call("method call", name.as_str(self.interns))
+            }
+            // A lazy attribute lookup cannot suspend in a synchronous nested
+            // context; report the attribute as missing rather than a
+            // NotImplementedError, matching what an unanswered lookup raises
+            // (an `effect` was consumed by the caller before reaching here).
+            CallResult::AttrLookup {
+                name,
+                class_name,
+                type_object,
+                ..
+            } => {
+                let error = if *type_object {
+                    ExcType::attribute_error_type(class_name, name.as_str(self.interns))
+                } else {
+                    ExcType::attribute_error(class_name, name.as_str(self.interns))
+                };
+                result.drop_with(self);
+                return error;
+            }
+            CallResult::AwaitValue(_) => ExcType::not_implemented("cannot await a value in this synchronous context"),
             CallResult::Value(_) | CallResult::FramePushed => unreachable!("completed calls are handled above"),
         };
         result.drop_with(self);
@@ -442,24 +500,36 @@ impl VM<'_> {
 
     /// Converts a nested VM suspension into a specific synchronous-context error.
     #[cold]
-    fn unsupported_frame_exit(&mut self, ctx: &'static str, exit: FrameExit) -> RunError {
+    pub(crate) fn unsupported_frame_exit(&mut self, exit: FrameExit) -> RunError {
         let error = match &exit {
             FrameExit::Return(_) => unreachable!("return exits are handled above"),
-            FrameExit::ExternalCall { function_name, .. } => ExcType::not_implemented(format!(
-                "{ctx}: external function '{}' is not yet supported in this context",
-                function_name.as_str(self.interns)
-            )),
-            FrameExit::OsCall { function_call, .. } => ExcType::not_implemented(format!(
-                "{ctx}: OS function '{}' is not yet supported in this context",
-                function_call.name()
-            )),
-            FrameExit::MethodCall { method_name, .. } => ExcType::not_implemented(format!(
-                "{ctx}: method call '{}' is not yet supported in this context",
-                method_name.as_str(self.interns)
-            )),
-            FrameExit::ResolveFutures(_) => ExcType::not_implemented(format!(
-                "{ctx}: resolving async futures is not yet supported in this context"
-            )),
+            FrameExit::ExternalCall { function_name, .. } => {
+                ExcType::not_implemented_synchronous_call("external function", function_name.as_str(self.interns))
+            }
+            FrameExit::OsCall { function_call, .. } => {
+                ExcType::not_implemented_synchronous_call("OS function", function_call.name())
+            }
+            FrameExit::MethodCall { method_name, .. } => {
+                ExcType::not_implemented_synchronous_call("method call", method_name.as_str(self.interns))
+            }
+            // Same as the `CallResult::AttrLookup` arm above.
+            FrameExit::AttrLookup {
+                name,
+                class_name,
+                type_object,
+                ..
+            } => {
+                let error = if *type_object {
+                    ExcType::attribute_error_type(class_name, name.as_str(self.interns))
+                } else {
+                    ExcType::attribute_error(class_name, name.as_str(self.interns))
+                };
+                exit.drop_with(self);
+                return error;
+            }
+            FrameExit::ResolveFutures(_) => {
+                ExcType::not_implemented("cannot resolve async futures in this synchronous context")
+            }
             FrameExit::NameLookup { name_id, .. } => ExcType::name_error(self.interns.get_str(*name_id)),
         };
         exit.drop_with(self);
@@ -478,8 +548,8 @@ impl VM<'_> {
             Value::Builtin(builtin) => builtin.call(self, args),
             Value::ModuleFunction(mf) => mf.call(self, args),
             Value::DefFunction(func_id) => {
-                // Defined function without defaults or captured variables
-                self.call_def_function(*func_id, &[], &[], args)
+                // Defined function without defaults, captured variables or a globals dict
+                self.call_def_function(*func_id, &[], &[], None, args)
             }
             Value::Ref(heap_id) => {
                 // Could be a closure or function with defaults - check heap
@@ -489,7 +559,7 @@ impl VM<'_> {
                 // Coupling check: reaching here means dispatch rejected the value,
                 // so `Value::is_callable` must agree it is not callable.
                 debug_assert!(
-                    !callable.is_callable(self.heap),
+                    !callable.is_callable(self),
                     "Value::is_callable accepts a value call_function rejects — the two drifted"
                 );
                 args.drop_with(self);
@@ -499,55 +569,15 @@ impl VM<'_> {
         }
     }
 
-    /// Handles calling a heap-allocated callable (closure, function with defaults,
-    /// external function, class constructor, or bound method).
+    /// Calls a heap value, delegating to the type's own [`PyTrait::py_call`].
+    ///
+    /// Each callable type owns its dispatch, so this only reads the value and
+    /// hands the arguments over — a new callable type is added by implementing
+    /// `py_call`, not by extending anything here. The default `py_call` raises
+    /// the same `TypeError` the rejected arm used to, so a value that is not
+    /// callable is refused without a branch of its own.
     fn call_heap_callable(&mut self, heap_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
-        // Calling a class constructs an instance; calling a bound method prepends
-        // its captured `self`. Both are dispatched before the closure/defaults
-        // path because they don't fit the `(func_id, cells, defaults)` shape.
-
-        let (func_id, cells, defaults) = match self.heap.get(heap_id) {
-            HeapData::Class(_) => return self.instantiate_class(heap_id, args),
-            // Calling a namedtuple class constructs a `NamedTuple` instance.
-            HeapData::NamedTupleClass(_) => {
-                return construct_namedtuple(heap_id, self, args).map(CallResult::Value);
-            }
-            HeapData::BoundMethod(bm) => {
-                let instance = bm.instance.clone_with_heap(self);
-                let func = bm.func.clone_with_heap(self);
-                let this = self;
-                defer_drop!(func, this);
-                return this.call_function(func, args.prepend(instance));
-            }
-            HeapData::Closure(closure) => {
-                let cloned_cells = closure.cells.clone();
-                let cloned_defaults: Vec<Value> = closure.defaults.iter().map(|v| v.clone_with_heap(self)).collect();
-                (closure.func_id, cloned_cells, cloned_defaults)
-            }
-            HeapData::FunctionDefaults(fd) => {
-                let cloned_defaults: Vec<Value> = fd.defaults.iter().map(|v| v.clone_with_heap(self)).collect();
-                (fd.func_id, Vec::new(), cloned_defaults)
-            }
-            HeapData::ExtFunction(function) => {
-                let name = function.clone_name();
-                return Ok(CallResult::External(name, args));
-            }
-            _ => {
-                // Coupling check: dispatch rejected this Ref, so the heap-side
-                // callability predicate must agree (see `HeapData::is_callable`).
-                debug_assert!(
-                    !self.heap.get(heap_id).is_callable(),
-                    "HeapData::is_callable accepts a heap value call_heap_callable rejects — the two drifted"
-                );
-                args.drop_with(self);
-                let type_name = self.heap.get(heap_id).py_type().name(self.heap, self.interns);
-                return Err(ExcType::type_error_not_callable_object(&type_name));
-            }
-        };
-
-        let this = self;
-        defer_drop!(defaults, this);
-        this.call_def_function(func_id, &cells, defaults, args)
+        PyValue::from_heap(heap_id, self.heap).py_call(args, self)
     }
 
     /// Calls a function with unpacked args tuple and optional kwargs dict.
@@ -562,12 +592,17 @@ impl VM<'_> {
         let this = self;
         defer_drop!(args_tuple, this);
         defer_drop!(callable, this);
+        // Building the argument pack is fallible (a refused `*args` clone) and the
+        // kwargs are handed on only once it succeeds, so the guard releases them on
+        // the error paths in between.
+        let mut pending_kwargs = DropGuard::new(kwargs, this);
+        let (pending, this) = pending_kwargs.as_parts_mut();
 
         // Extract positional args from tuple
-        let copied_args = this.extract_args_tuple(args_tuple);
+        let copied_args = this.extract_args_tuple(args_tuple)?;
 
         // Build ArgValues from positional args and optional kwargs
-        let args = if let Some(kwargs_ref) = kwargs {
+        let args = if let Some(kwargs_ref) = pending.take() {
             this.build_args_with_kwargs(copied_args, kwargs_ref)?
         } else {
             Self::build_args_positional_only(copied_args)
@@ -589,18 +624,24 @@ impl VM<'_> {
     ) -> Result<CallResult, RunError> {
         let this = self;
         defer_drop!(args_tuple, this);
+        // Building the argument pack is fallible (a refused `*args` clone, a kwargs
+        // dict that cannot grow) and the receiver and kwargs are handed on only once
+        // it succeeds, so the guard releases them on the error paths in between.
+        let mut pending = DropGuard::new((obj, kwargs), this);
+        let (pending_values, this) = pending.as_parts_mut();
 
         // Extract positional args from tuple
-        let copied_args = this.extract_args_tuple_for_attr(args_tuple);
+        let copied_args = this.extract_args_tuple_for_attr(args_tuple)?;
 
         // Build ArgValues from positional args and optional kwargs
-        let args = if let Some(kwargs_ref) = kwargs {
+        let args = if let Some(kwargs_ref) = pending_values.1.take() {
             this.build_args_with_kwargs_for_attr(copied_args, kwargs_ref)?
         } else {
             Self::build_args_positional_only(copied_args)
         };
 
         // Call the method (args_tuple guard drops at scope exit)
+        let ((obj, _), this) = pending.into_parts();
         this.call_attr(obj, name_id, args)
     }
 
@@ -609,14 +650,14 @@ impl VM<'_> {
     /// # Panics
     /// Panics if `args_tuple` is not a tuple. This indicates a compiler bug since
     /// the compiler always emits `ListToTuple` before `CallFunctionExtended`.
-    fn extract_args_tuple(&mut self, args_tuple: &Value) -> Vec<Value> {
+    fn extract_args_tuple(&mut self, args_tuple: &Value) -> RunResult<Vec<Value>> {
         let Value::Ref(id) = args_tuple else {
             unreachable!("CallFunctionExtended: args_tuple must be a Ref")
         };
         let HeapData::Tuple(tuple) = self.heap.get(*id) else {
             unreachable!("CallFunctionExtended: args_tuple must be a Tuple")
         };
-        tuple.as_slice().iter().map(|v| v.clone_with_heap(self)).collect()
+        clone_args_from_tuple(tuple.as_slice(), self.heap)
     }
 
     /// Builds `ArgValues` with kwargs for `CallFunctionExtended`.
@@ -640,6 +681,11 @@ impl VM<'_> {
             .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
             .collect();
 
+        // `copied_args` travels unguarded through this `?`, which is sound only
+        // because `from_pairs` cannot fail here: it sizes both dict buffers to the
+        // pair count up front so the growth preflight is a no-op, and keys taken out
+        // of a dict are already known hashable. Size that dict lazily and this leaks
+        // the args.
         let kwargs_values = if copied_kwargs.is_empty() {
             KwargsValues::Empty
         } else {
@@ -647,18 +693,7 @@ impl VM<'_> {
             KwargsValues::Dict(kwargs_dict)
         };
 
-        Ok(
-            if copied_args.is_empty() && matches!(kwargs_values, KwargsValues::Empty) {
-                ArgValues::Empty
-            } else if copied_args.is_empty() {
-                ArgValues::Kwargs(kwargs_values)
-            } else {
-                ArgValues::ArgsKargs {
-                    args: copied_args,
-                    kwargs: kwargs_values,
-                }
-            },
-        )
+        Ok(ArgValues::from_parts(copied_args, kwargs_values))
     }
 
     /// Builds `ArgValues` from positional args only.
@@ -682,14 +717,14 @@ impl VM<'_> {
     /// # Panics
     /// Panics if `args_tuple` is not a tuple. This indicates a compiler bug since
     /// the compiler always emits `ListToTuple` before `CallAttrExtended`.
-    fn extract_args_tuple_for_attr(&mut self, args_tuple: &Value) -> Vec<Value> {
+    fn extract_args_tuple_for_attr(&mut self, args_tuple: &Value) -> RunResult<Vec<Value>> {
         let Value::Ref(id) = args_tuple else {
             unreachable!("CallAttrExtended: args_tuple must be a Ref")
         };
         let HeapData::Tuple(tuple) = self.heap.get(*id) else {
             unreachable!("CallAttrExtended: args_tuple must be a Tuple")
         };
-        tuple.as_slice().iter().map(|v| v.clone_with_heap(self)).collect()
+        clone_args_from_tuple(tuple.as_slice(), self.heap)
     }
 
     /// Builds `ArgValues` with kwargs for `CallAttrExtended`.
@@ -717,6 +752,11 @@ impl VM<'_> {
             .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
             .collect();
 
+        // `copied_args` travels unguarded through this `?`, which is sound only
+        // because `from_pairs` cannot fail here: it sizes both dict buffers to the
+        // pair count up front so the growth preflight is a no-op, and keys taken out
+        // of a dict are already known hashable. Size that dict lazily and this leaks
+        // the args.
         let kwargs_values = if copied_kwargs.is_empty() {
             KwargsValues::Empty
         } else {
@@ -724,23 +764,124 @@ impl VM<'_> {
             KwargsValues::Dict(kwargs_dict)
         };
 
-        Ok(
-            if copied_args.is_empty() && matches!(kwargs_values, KwargsValues::Empty) {
-                ArgValues::Empty
-            } else if copied_args.is_empty() {
-                ArgValues::Kwargs(kwargs_values)
-            } else {
-                ArgValues::ArgsKargs {
-                    args: copied_args,
-                    kwargs: kwargs_values,
-                }
-            },
-        )
+        Ok(ArgValues::from_parts(copied_args, kwargs_values))
     }
 
     // ========================================================================
     // Frame Setup
     // ========================================================================
+
+    /// Bypasses argument binding when a direct call matches its cached call plan.
+    fn try_call_exact_def_function(
+        &mut self,
+        func_id: FunctionId,
+        callable_index: usize,
+        arg_count: usize,
+    ) -> Option<Result<CallResult, RunError>> {
+        let func = self.interns.get_function(func_id);
+        match func.exact_positional_call() {
+            Some(ExactPositionalCall::Sync(count)) if count == arg_count => {
+                Some(self.call_exact_sync_function(func_id, func, callable_index))
+            }
+            Some(ExactPositionalCall::Async(count)) if count == arg_count => {
+                Some(Ok(self.create_exact_coroutine(func_id, func, callable_index)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Pushes a simple function frame using arguments already present on the VM stack.
+    ///
+    /// Removing the immediate callable shifts its arguments into the parameter
+    /// slots, avoiding argument wrappers, binding, scratch storage, and a copy.
+    fn call_exact_sync_function(
+        &mut self,
+        func_id: FunctionId,
+        func: &'h Function,
+        callable_index: usize,
+    ) -> Result<CallResult, RunError> {
+        let call_offset = self.current_offset();
+        let namespace_size = func.namespace_size;
+        let locals_count = u16::try_from(namespace_size).expect("function namespace size exceeds u16");
+        let code = &func.code;
+
+        let callable = self.stack.remove(callable_index);
+        debug_assert_exact_callable(&callable, func_id);
+        self.stack
+            .resize_with(callable_index + namespace_size, || Value::Undefined);
+
+        let exc_stack_base = self.exception_stack.len();
+        self.push_frame(CallFrame::new_function(
+            code,
+            callable_index,
+            locals_count,
+            exc_stack_base,
+            func_id,
+            call_offset,
+            None,
+        ))?;
+
+        Ok(CallResult::FramePushed)
+    }
+
+    /// Creates a coroutine by moving exact positional arguments into its namespace.
+    fn create_exact_coroutine(&mut self, func_id: FunctionId, func: &Function, callable_index: usize) -> CallResult {
+        let mut namespace = self.stack.split_off(callable_index + 1);
+        namespace.reserve(func.namespace_size - namespace.len());
+        self.install_closure_cells(func, &[], &mut namespace);
+
+        let callable = self.pop();
+        debug_assert_exact_callable(&callable, func_id);
+
+        let coroutine = Coroutine::new(func_id, namespace, None);
+        let coroutine_id = self.heap.allocate(HeapData::Coroutine(coroutine));
+        CallResult::Value(Value::Ref(coroutine_id))
+    }
+
+    /// Calls an internal function, compiling it on first use.
+    /// Arguments transfer into ordinary frame locals; implementation frames do not charge recursion depth.
+    pub(crate) fn call_frozen_exact<const N: usize>(
+        &mut self,
+        function: FrozenFunction,
+        args: [Value; N],
+    ) -> Result<CallResult, RunError> {
+        let mut args_guard = DropGuard::new(args, self);
+        let (_, vm) = args_guard.as_parts_mut();
+        let interns = vm.interns;
+        let (function_id, overlay) = if let Some(id) = interns.frozen_function(function) {
+            (id, None)
+        } else {
+            let (id, overlay) = function.compile(interns)?;
+            (id, Some(overlay))
+        };
+        // No fallible operation or Python execution may intervene between publication and frame installation.
+        if let Some(overlay) = overlay {
+            overlay.commit();
+            interns.set_frozen_function(function, function_id);
+        }
+        let (args, vm) = args_guard.into_parts();
+        let func = interns.get_function(function_id);
+        assert_eq!(func.signature.exact_positional_count(), Some(N));
+        assert!(func.cell_var_slots.is_empty() && func.free_var_slots.is_empty());
+        let namespace_size = func.namespace_size;
+        let locals_count = u16::try_from(namespace_size).expect("frozen function namespace exceeds u16");
+        assert!(namespace_size >= N, "frozen function has too few local slots");
+        let stack_base = vm.stack.len();
+        vm.stack.extend(args);
+        vm.stack.resize_with(stack_base + namespace_size, || Value::Undefined);
+        let frame = CallFrame::new_function(
+            &func.code,
+            stack_base,
+            locals_count,
+            vm.exception_stack.len(),
+            function_id,
+            vm.current_offset(),
+            None,
+        );
+        vm.push_admitted_frame(frame);
+
+        Ok(CallResult::FramePushed)
+    }
 
     /// Calls a defined function by pushing a new frame or creating a coroutine.
     ///
@@ -750,19 +891,104 @@ impl VM<'_> {
     /// For async functions: binds arguments immediately but returns a Coroutine
     /// instead of pushing a frame. The coroutine stores the pre-bound namespace
     /// and will be executed when awaited.
-    fn call_def_function(
+    pub(crate) fn call_def_function(
         &mut self,
         func_id: FunctionId,
         cells: &[HeapId],
         defaults: &[Value],
+        globals: Option<HeapId>,
         args: ArgValues,
     ) -> Result<CallResult, RunError> {
         let func = self.interns.get_function(func_id);
 
         if func.is_async {
-            self.create_coroutine(func_id, cells, defaults, args)
+            self.create_coroutine(func_id, func, cells, defaults, globals, args)
         } else {
-            self.call_sync_function(func_id, cells, defaults, args)
+            let namespace = function_namespace(globals, &*self.heap);
+            self.call_sync_function(func_id, func, cells, defaults, namespace, args)
+        }
+    }
+
+    /// Calls an `__annotate__` function with `format` (PEP 649).
+    ///
+    /// A `def` runs under [`FrameNamespace::Annotate`]: names resolve through
+    /// `classdict` (a borrowed class-namespace copy, for a class's annotations),
+    /// then its globals, with `missing` standing in for CPython's "fake globals"
+    /// in `FORWARDREF` and `STRING` format. Any other callable runs plainly.
+    /// Takes ownership of `missing`.
+    pub(crate) fn call_annotate(
+        &mut self,
+        annotate: &Value,
+        format: i64,
+        classdict: Option<HeapId>,
+        missing: MissingNames,
+    ) -> Result<CallResult, RunError> {
+        let this = self;
+        let args = ArgValues::One(Value::Int(format));
+        // The guard releases `missing` on the paths that run without a namespace.
+        let mut missing_guard = DropGuard::new(missing, this);
+        let (_, this) = missing_guard.as_parts_mut();
+        let Some(FunctionParts {
+            func_id,
+            cells,
+            defaults,
+            globals,
+        }) = this.function_parts(annotate)
+        else {
+            return this.call_function(annotate, args);
+        };
+        let func = this.interns.get_function(func_id);
+        if func.is_async {
+            defer_drop!(defaults, this);
+            return this.create_coroutine(func_id, func, &cells, defaults, globals, args);
+        }
+        let (missing, this) = missing_guard.into_parts();
+        defer_drop!(defaults, this);
+        let globals = match globals {
+            Some(dict) => {
+                this.heap.inc_ref(dict);
+                FrameGlobals::Dict(dict)
+            }
+            None => FrameGlobals::Slots,
+        };
+        if let Some(dict) = classdict {
+            this.heap.inc_ref(dict);
+        }
+        let namespace = Box::new(FrameNamespace::Annotate {
+            globals,
+            classdict,
+            missing,
+        });
+        this.call_sync_function(func_id, func, &cells, defaults, Some(namespace), args)
+    }
+
+    /// The [`FunctionParts`] of a Python function value; `None` for a callable
+    /// that is not a `def` (a builtin, a bound method, ...).
+    fn function_parts(&self, value: &Value) -> Option<FunctionParts> {
+        let parts = |func_id, cells, defaults: &[Value], globals| FunctionParts {
+            func_id,
+            cells,
+            defaults: defaults.iter().map(|v| v.clone_with_heap(self)).collect(),
+            globals,
+        };
+        match value {
+            Value::DefFunction(func_id) => Some(parts(*func_id, Box::default(), &[], None)),
+            Value::Ref(id) => match self.heap.get(*id) {
+                HeapData::FunctionDefaults(function) => Some(parts(
+                    function.func_id,
+                    Box::default(),
+                    &function.defaults,
+                    function.globals,
+                )),
+                HeapData::Closure(closure) => Some(parts(
+                    closure.func_id,
+                    closure.cells.clone(),
+                    &closure.defaults,
+                    closure.globals,
+                )),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -772,12 +998,12 @@ impl VM<'_> {
     fn create_coroutine(
         &mut self,
         func_id: FunctionId,
+        func: &Function,
         cells: &[HeapId],
         defaults: &[Value],
+        globals: Option<HeapId>,
         args: ArgValues,
     ) -> Result<CallResult, RunError> {
-        let func = self.interns.get_function(func_id);
-
         // 1. Create namespace for the coroutine with bound arguments and captured cells.
         let namespace = Vec::with_capacity(func.namespace_size);
         let mut namespace_guard = DropGuard::new(namespace, self);
@@ -789,9 +1015,12 @@ impl VM<'_> {
         // 3. Install owned cells and captured free-var cells at their slots.
         this.install_closure_cells(func, cells, namespace);
 
-        // 4. Create Coroutine on heap
+        // 4. Create Coroutine on heap; it carries its own reference to the globals dict.
         let (namespace, this) = namespace_guard.into_parts();
-        let coroutine = Coroutine::new(func_id, namespace);
+        if let Some(globals) = globals {
+            this.heap.inc_ref(globals);
+        }
+        let coroutine = Coroutine::new(func_id, namespace, globals);
         let coroutine_id = this.heap.allocate(HeapData::Coroutine(coroutine));
 
         Ok(CallResult::Value(Value::Ref(coroutine_id)))
@@ -812,7 +1041,9 @@ impl VM<'_> {
     /// transitively captured (pass-through) variable is allocated a slot late
     /// during preparation, outside the contiguous param/cell/free region — so a
     /// positional `push` would place it wrong. Shared by sync calls and
-    /// coroutine creation.
+    /// coroutine creation, including the exact-positional-call fast path
+    /// (which always passes an empty `cells` slice, since it only applies when
+    /// `cell_var_slots`/`free_var_slots` are both empty).
     fn install_closure_cells(&mut self, func: &Function, cells: &[HeapId], namespace: &mut Vec<Value>) {
         namespace.resize_with(func.namespace_size, || Value::Undefined);
 
@@ -834,7 +1065,8 @@ impl VM<'_> {
     /// Calls a sync function by pushing a new frame.
     ///
     /// Sets up the function's namespace with bound arguments, cell variables,
-    /// and free variables (captured from enclosing scope for closures).
+    /// and free variables (captured from enclosing scope for closures), and
+    /// installs `frame_namespace` (owned; released here if binding fails).
     ///
     /// Locals are built in the reusable `namespace_scratch` buffer (under a
     /// [`DropGuard`] for cleanup on error) and moved onto the VM stack, where
@@ -842,38 +1074,36 @@ impl VM<'_> {
     fn call_sync_function(
         &mut self,
         func_id: FunctionId,
+        func: &'h Function,
         cells: &[HeapId],
         defaults: &[Value],
+        frame_namespace: Option<Box<FrameNamespace>>,
         args: ArgValues,
     ) -> Result<CallResult, RunError> {
         let call_offset = self.current_offset();
         let stack_base = self.stack.len();
 
-        let func = self.interns.get_function(func_id);
         let namespace_size = func.namespace_size;
         let locals_count = u16::try_from(namespace_size).expect("function namespace size exceeds u16");
+
+        let mut frame_namespace_guard = DropGuard::new(frame_namespace, self);
+        let (_, this) = frame_namespace_guard.as_parts_mut();
 
         // 1. Build the namespace in the reusable scratch buffer to avoid a
         //    per-call allocation. On error `DropGuard` drops the buffer, so the
         //    pool just restarts empty next call.
-        let mut namespace = mem::take(&mut self.namespace_scratch);
+        let mut namespace = mem::take(&mut this.namespace_scratch);
         namespace.reserve(namespace_size);
-        let mut namespace_guard = DropGuard::new(namespace, self);
+        let mut namespace_guard = DropGuard::new(namespace, this);
         let (namespace, this) = namespace_guard.as_parts_mut();
 
         // 2. Bind arguments to parameters
-        {
-            let bind_result = func.signature.bind(args, defaults, this, func.name, namespace);
-
-            bind_result?;
-        }
+        func.signature.bind(args, defaults, this, func.name, namespace)?;
 
         // 3. Install owned cells and captured free-var cells at their slots.
         this.install_closure_cells(func, cells, namespace);
 
-        let code = &func.code;
-
-        // 6. Commit the guard (no rollback) and push the frame. The operand
+        // 4. Commit the guards (no rollback) and push the frame. The operand
         // stack starts immediately above the locals region — comprehensions
         // emit their own push/pop bytecode, so no frame-level region is
         // reserved here. `append` empties the buffer (keeping its allocation)
@@ -881,15 +1111,17 @@ impl VM<'_> {
         let (mut namespace, this) = namespace_guard.into_parts();
         this.stack.append(&mut namespace);
         this.namespace_scratch = namespace;
+        let (frame_namespace, this) = frame_namespace_guard.into_parts();
 
         let exc_stack_base = this.exception_stack.len();
         this.push_frame(CallFrame::new_function(
-            code,
+            &func.code,
             stack_base,
             locals_count,
             exc_stack_base,
             func_id,
             call_offset,
+            frame_namespace,
         ))?;
 
         Ok(CallResult::FramePushed)
@@ -918,39 +1150,78 @@ impl VM<'_> {
     /// Because a plain-function `__init__` runs as a normal frame, it may suspend
     /// on external/OS calls; the `is_initializer` flag is threaded through frame
     /// serialization so a suspended initializer resumes correctly.
-    fn instantiate_class(&mut self, class_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
+    pub(crate) fn instantiate_class(&mut self, class_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
+        if let Some(new_func) = class_lookup(class_id, "__new__", self.heap, self.interns) {
+            let new_func = new_func.clone_with_heap(self.heap);
+            return self.instantiate_with_new(class_id, new_func, args);
+        }
         let instance_id = self
             .heap
             .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))));
         // The instance now owns a reference to its class object.
         self.heap.inc_ref(class_id);
+        self.initialize_instance(class_id, instance_id, args)
+    }
 
-        // Look up `__init__` in the class namespace (cloned out to release the borrow).
-        let init = match self.heap.get(class_id) {
-            HeapData::Class(class) => class
-                .namespace()
-                .get_by_str("__init__", self.heap, self.interns)
-                .map(|v| v.clone_with_heap(self)),
-            _ => None,
+    /// `cls(*args)` for a class whose MRO defines `__new__`, as CPython's
+    /// `type.__call__`: `__new__` (an implicit staticmethod, so passed `cls`)
+    /// runs to completion, then `__init__` runs on its result only if that is
+    /// an instance of `cls`; anything else is returned as is.
+    fn instantiate_with_new(&mut self, class_id: HeapId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
+        let this = self;
+        defer_drop!(new_func, this);
+        // Each synchronous re-entry restarts the dispatch countdown, so a tree of
+        // short nested `__new__` calls would otherwise never reach a time check.
+        if let Err(error) = this.heap.tracker().check_time() {
+            args.drop_with(this);
+            return Err(error.into());
+        }
+        let init_args = args.clone_with_heap(this.heap);
+        let mut init_args = DropGuard::new(init_args, this);
+        let this = init_args.ctx();
+        this.heap.inc_ref(class_id);
+        let instance = this.evaluate_function(new_func, args.prepend(Value::Ref(class_id)))?;
+        let (init_args, this) = init_args.into_parts();
+        let instance_class = match instance.py_type(this) {
+            TypeRef::Class(actual) if TypeRef::Class(actual).is_subclass_of(TypeRef::Class(class_id), this.heap) => {
+                actual
+            }
+            _ => {
+                init_args.drop_with(this);
+                return Ok(CallResult::Value(instance));
+            }
         };
+        // `initialize_instance` takes over the reference `__new__` returned.
+        let instance_id = instance.into_ref_id().expect("class instances are heap values");
+        this.initialize_instance(instance_class, instance_id, init_args)
+    }
+
+    /// Runs `__init__` on a freshly built instance of `class_id`, taking its
+    /// reference: the instance is the result, or is released on error.
+    fn initialize_instance(&mut self, class_id: HeapId, instance_id: HeapId, args: ArgValues) -> RunResult<CallResult> {
+        // Look up `__init__` through the MRO (cloned out to release the borrow).
+        let init = class_lookup(class_id, "__init__", self.heap, self.interns).map(|v| v.clone_with_heap(self));
 
         match init {
-            // A dataclass with no user-defined `__init__` binds its fields
-            // natively off `__dataclass_fields__`, with no generated bytecode.
-            // The read hands it the class it already knows this is, and the
-            // instance's own reference keeps that class alive throughout.
-            None if dataclasses::is_dataclass_class(class_id, self) => {
-                let HeapReadOutput::Class(class) = self.heap.read(class_id) else {
-                    unreachable!("instantiate_class is only reached with a class")
-                };
-                dataclasses::dataclass_init(self, &class, Value::Ref(instance_id), args)
-            }
             None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(Value::Ref(instance_id))),
+            // `object.__init__` ignores extra arguments when `__new__` is overridden.
+            None if class_defines(class_id, "__new__", self) => {
+                args.drop_with(self);
+                Ok(CallResult::Value(Value::Ref(instance_id)))
+            }
             None => {
                 args.drop_with(self);
-                let name = class_name(class_id, self.heap, self.interns);
+                let err = takes_no_arguments(class_id, self);
                 Value::Ref(instance_id).drop_with(self);
-                Err(ExcType::type_error(format!("{name}() takes no arguments")))
+                Err(err)
+            }
+            // A `@dataclass`-generated `__init__` binds its fields natively,
+            // with no generated bytecode; holding `init_func` keeps its plan
+            // alive while factories run.
+            Some(init_func) if dataclasses::is_generated_init(&init_func, self) => {
+                let this = self;
+                defer_drop!(init_func, this);
+                dataclasses::run_init(this, init_func, Value::Ref(instance_id), args).map(CallResult::Value)
             }
             Some(init_func) => {
                 let this = self;
@@ -990,7 +1261,7 @@ impl VM<'_> {
                     // Exotic `__init__` (builtin, class, `async def`, non-callable,
                     // ...): run to completion synchronously — no pending instance is
                     // pushed — and enforce CPython's `None`-return contract.
-                    match this.evaluate_function("__init__", init_func, init_args) {
+                    match this.evaluate_function(init_func, init_args) {
                         Ok(Value::None) => Ok(CallResult::Value(Value::Ref(instance_id))),
                         Ok(result) => {
                             let type_name = result.py_type_name(this);
@@ -1014,7 +1285,10 @@ impl VM<'_> {
     fn is_function_value(&self, value: &Value) -> bool {
         match value {
             Value::DefFunction(_) => true,
-            Value::Ref(id) => matches!(self.heap.get(*id), HeapData::Closure(_) | HeapData::FunctionDefaults(_)),
+            Value::Ref(id) => matches!(
+                self.heap.get(*id),
+                HeapData::Closure(_) | HeapData::FunctionDefaults(_) | HeapData::DataclassMethod(_)
+            ),
             _ => false,
         }
     }
@@ -1040,6 +1314,31 @@ impl VM<'_> {
     }
 }
 
+/// Clones a `*args` tuple's contents into the owned buffer a call needs.
+///
+/// The clone is one allocation the size of the whole tuple, so it is preflighted:
+/// past the allocator's hard-limit headroom that single allocation kills the worker
+/// rather than raising `MemoryError`.
+fn clone_args_from_tuple(items: &[Value], heap: &HeapReader<'_>) -> RunResult<Vec<Value>> {
+    // One spare slot so `ArgValues::prepend` can put `self` in front of a bound
+    // method's arguments without reallocating; that insert has no preflight of its own.
+    let slots = items.len().saturating_add(1);
+    check_estimated_size(slots.saturating_mul(VALUE_SIZE), heap.tracker())?;
+    let mut args = Vec::with_capacity(slots);
+    args.extend(items.iter().map(|v| v.clone_with_heap(heap)));
+    Ok(args)
+}
+
+/// Asserts a callable popped off the stack by an exact-positional-call fast
+/// path is the function that fast path was chosen for.
+///
+/// Shared by [`VM::call_exact_sync_function`] and [`VM::create_exact_coroutine`],
+/// which both remove their callable from the stack after already having
+/// dispatched on its `FunctionId` in [`VM::try_call_exact_def_function`].
+fn debug_assert_exact_callable(callable: &Value, func_id: FunctionId) {
+    debug_assert!(matches!(callable, Value::DefFunction(id) if *id == func_id));
+}
+
 /// Centralised dunder dispatch for `__enter__` / `__exit__` (and, when added,
 /// any other dunder that maps to a [`PyTrait`] method).
 ///
@@ -1062,7 +1361,7 @@ fn dispatch_dunder(
     vm: &mut VM<'_>,
     args: &mut Option<ArgValues>,
 ) -> Option<Result<CallResult, RunError>> {
-    let static_str = StaticStrings::from_string_id(name_id)?;
+    let static_str = vm.interns.static_string(name_id)?;
     // User-defined instances are never intercepted: an explicit
     // `obj.__enter__()` / `obj.__exit__(a, b, c)` on an instance is an
     // ordinary method call in CPython — the instance `__dict__` can shadow
@@ -1078,7 +1377,7 @@ fn dispatch_dunder(
         StaticStrings::Enter => {
             let args = args.take().expect("dispatch_dunder called with empty args slot");
             args.check_zero_args("__enter__", vm.heap)
-                .and_then(|()| vm.heap.read(heap_id).py_enter(vm))
+                .and_then(|()| PyValue::from_heap(heap_id, vm.heap).py_enter(vm))
         }
         StaticStrings::Exit => {
             let args = args.take().expect("dispatch_dunder called with empty args slot");
@@ -1118,5 +1417,15 @@ fn dispatch_exit(heap_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> Result<Ca
         Value::Ref(id) => Some(*id),
         _ => None,
     };
-    vm.heap.read(heap_id).py_exit(vm, exc)
+    PyValue::from_heap(heap_id, vm.heap).py_exit(vm, exc)
+}
+
+/// What a Python function value is called with: its id, captured cells, owned
+/// clones of its defaults and its exec globals, as [`VM::function_parts`] unpacks them.
+struct FunctionParts {
+    func_id: FunctionId,
+    cells: Box<[HeapId]>,
+    /// OWNED clones, released by the caller.
+    defaults: Vec<Value>,
+    globals: Option<HeapId>,
 }

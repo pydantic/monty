@@ -1,5 +1,6 @@
 use std::{fmt, sync::Arc};
 
+use monty_types::allocate_into_baseline;
 use ruff_db::{
     Db as SourceDb,
     diagnostic::Diagnostic,
@@ -8,14 +9,15 @@ use ruff_db::{
     vendored::VendoredFileSystem,
 };
 use ruff_python_ast::PythonVersion;
-use ty_module_resolver::{Db as ModuleResolverDb, FallibleStrategy, SearchPathSettings, SearchPaths};
+use ty_module_resolver::{Db as ModuleResolverDb, FallibleStrategy, SearchPathSettings};
 use ty_python_core::{
-    Db as PythonCoreDb,
+    Db as PythonCoreDb, ProgramFile,
     platform::PythonPlatform,
     program::{Program, ProgramSettings},
 };
 use ty_python_semantic::{
     AnalysisSettings, Db, PythonVersionSource, PythonVersionWithSource, check_file_unwrap, default_lint_registry,
+    dependency::DependencyMetadata,
     lint::{LintRegistry, RuleSelection},
 };
 
@@ -26,8 +28,8 @@ use ty_python_semantic::{
 ///
 /// ## Lifetime invariant
 ///
-/// Each `MemoryDb` owns a unique Salsa storage. The pool must never clone a pooled
-/// instance or hand out parallel live handles because Salsa setters require
+/// Each `MemoryDb` owns a unique Salsa storage. It must never be cloned or shared
+/// with another live handle because Salsa setters require
 /// exclusive access to the underlying `Arc<Zalsa>`. `MemoryDb` therefore deliberately
 /// does not implement `Clone`; the only `Db::dyn_clone` requirement is satisfied by a
 /// panicking implementation, since that hook is reached only by ty's autofix pipeline
@@ -40,6 +42,7 @@ pub(crate) struct MemoryDb {
     vendored: VendoredFileSystem,
     rule_selection: Arc<RuleSelection>,
     analysis_settings: Arc<AnalysisSettings>,
+    program_settings: ProgramSettings,
 }
 
 impl fmt::Debug for MemoryDb {
@@ -50,6 +53,7 @@ impl fmt::Debug for MemoryDb {
             .field("vendored", &self.vendored)
             .field("rule_selection", &self.rule_selection)
             .field("analysis_settings", &self.analysis_settings)
+            .field("program_settings", &self.program_settings)
             .finish_non_exhaustive()
     }
 }
@@ -57,8 +61,7 @@ impl fmt::Debug for MemoryDb {
 /// Virtual source root used for all in-memory type-checking files.
 ///
 /// Every public `SourceFile.path` is mapped under `/`, including nested paths such
-/// as `pkg/main.py`. Pool cleanup is responsible for removing any intermediate
-/// directories before a reused db is returned to the next caller.
+/// as `pkg/main.py`. The files and directories are released with the database.
 pub(crate) const SRC_ROOT: &str = "/";
 
 impl Default for MemoryDb {
@@ -70,12 +73,17 @@ impl Default for MemoryDb {
     /// constructor is the only sanctioned way to build a `MemoryDb`.
     fn default() -> Self {
         let src_root = SystemPathBuf::from(SRC_ROOT);
-        let db = Self {
+        // Typeshed and the lint registry outlive every session; the database and its caches do not.
+        let vendored = allocate_into_baseline(monty_typeshed::file_system).clone();
+        let lint_registry = allocate_into_baseline(default_lint_registry);
+
+        let mut db = Self {
             storage: salsa::Storage::new(None),
             system: TestSystem::default(),
-            vendored: monty_typeshed::file_system().clone(),
+            program_settings: ProgramSettings::empty(&vendored),
+            vendored,
             files: Files::default(),
-            rule_selection: Arc::new(RuleSelection::from_registry(default_lint_registry())),
+            rule_selection: Arc::new(RuleSelection::from_registry(lint_registry)),
             analysis_settings: AnalysisSettings::default().into(),
         };
 
@@ -85,20 +93,32 @@ impl Default for MemoryDb {
             .to_search_paths(db.system(), db.vendored(), &FallibleStrategy)
             .expect("vendored typeshed search paths always resolve");
 
-        Program::from_settings(
-            &db,
-            ProgramSettings {
-                python_version: PythonVersionWithSource {
-                    version: db.python_version(),
-                    source: PythonVersionSource::default(),
-                },
-                python_platform: PythonPlatform::default(),
-                search_paths,
+        search_paths.try_register_static_roots(&db);
+        db.program_settings = ProgramSettings {
+            python_version: PythonVersionWithSource {
+                version: PythonVersion::PY314,
+                source: PythonVersionSource::default(),
             },
-        );
+            python_platform: PythonPlatform::default(),
+            search_paths,
+            python_environment: Ok(None),
+        };
 
         db
     }
+}
+
+/// Database access needed to intern the configured program once.
+#[salsa::db]
+trait ProgramDb: Db {
+    /// Return the settings shared by all files in this database.
+    fn program_settings(&self) -> &ProgramSettings;
+}
+
+/// Return the cached program configured for the database.
+#[salsa::tracked(returns(copy))]
+fn program(db: &dyn ProgramDb) -> Program<'_> {
+    Program::from_settings(db, db.program_settings())
 }
 
 impl DbWithTestSystem for MemoryDb {
@@ -124,10 +144,6 @@ impl SourceDb for MemoryDb {
     fn files(&self) -> &Files {
         &self.files
     }
-
-    fn python_version(&self) -> PythonVersion {
-        PythonVersion::PY314
-    }
 }
 
 #[salsa::db]
@@ -141,10 +157,18 @@ impl PythonCoreDb for MemoryDb {
 impl Db for MemoryDb {
     fn check_file(&self, file: File) -> Vec<Diagnostic> {
         if self.should_check_file(file) {
-            check_file_unwrap(self, file)
+            check_file_unwrap(self, self.program_file(file))
         } else {
             Vec::new()
         }
+    }
+
+    fn program_file(&self, file: File) -> ProgramFile<'_> {
+        program(self).program_file(self, file)
+    }
+
+    fn python_version_with_source(&self, _file: File) -> &PythonVersionWithSource {
+        &self.program_settings.python_version
     }
 
     fn rule_selection(&self, _file: File) -> &RuleSelection {
@@ -159,7 +183,16 @@ impl Db for MemoryDb {
         &self.analysis_settings
     }
 
+    fn dependency_metadata(&self, _file: File) -> Option<&DependencyMetadata> {
+        // No package manager: the sandbox sees only the vendored stdlib and its own stubs.
+        None
+    }
+
     fn verbose(&self) -> bool {
+        false
+    }
+
+    fn is_open_file(&self, _file: File) -> bool {
         false
     }
 
@@ -179,9 +212,12 @@ impl Db for MemoryDb {
 }
 
 #[salsa::db]
-impl ModuleResolverDb for MemoryDb {
-    fn search_paths(&self) -> &SearchPaths {
-        Program::get(self).search_paths(self)
+impl ModuleResolverDb for MemoryDb {}
+
+#[salsa::db]
+impl ProgramDb for MemoryDb {
+    fn program_settings(&self) -> &ProgramSettings {
+        &self.program_settings
     }
 }
 

@@ -8,6 +8,8 @@
 //! The design centralizes BigInt-related logic into methods on `LongInt` rather than
 //! having freestanding functions scattered across the codebase.
 
+pub(crate) mod arithmetic;
+
 use std::{
     borrow::Cow,
     cmp::Ordering,
@@ -16,18 +18,30 @@ use std::{
     sync::OnceLock,
 };
 
-use num_bigint::BigInt;
+use monty_types::ResourceTracker;
+use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
+use smallvec::smallvec;
 
+use self::arithmetic::IntArithmetic;
 use crate::{
-    bytecode::VM,
+    args::ArgValues,
+    bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
-    heap::{Heap, HeapData, HeapObjectRead, HeapRead, HeapReader},
+    heap::{DropWithContext, Heap, HeapData, HeapObjectRead, HeapReader},
+    identity::Identity,
+    intern::{LongIntId, StaticStrings},
     resource_checks::{check_div_size, check_lshift_size, check_mult_size, check_pow_size},
-    types::{LazyHeapSet, PyTrait, Type, str::allocate_string},
-    value::{Value, eq_bigint},
+    types::{
+        LazyHeapSet, PyTrait, Type, TypeRef,
+        numeric::{round_bigint, round_digits, round_int},
+        py_trait::PyObjectIdentity,
+        str::allocate_string,
+        tuple::allocate_tuple,
+    },
+    value::{EitherStr, Value, eq_bigint, float_pow_value},
 };
 
 /// Maximum number of decimal digits allowed for integer-string conversion.
@@ -58,6 +72,472 @@ static INT_MAX_STR_DIGITS_THRESHOLD: OnceLock<BigInt> = OnceLock::new();
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct LongInt(pub BigInt);
 
+/// A Python integer view preserving small, interned-big and heap-big storage.
+/// Small-integer operations stay allocation-free unless their result overflows.
+pub(crate) enum PyInt<'h> {
+    Small(i64),
+    Interned(LongIntId),
+    Heap(HeapObjectRead<'h, LongInt>),
+}
+
+impl<'h> PyInt<'h> {
+    /// Formats the signed, prefixed representation used by `bin`, `oct` and `hex`.
+    /// Panics for radices other than 2, 8 and 16.
+    pub(crate) fn radix_repr(&self, radix: u32, vm: &VM<'h>) -> String {
+        let prefix = match radix {
+            2 => "0b",
+            8 => "0o",
+            16 => "0x",
+            _ => panic!("unsupported integer repr radix"),
+        };
+        let (negative, digits) = self.with_value(
+            vm,
+            |value| {
+                let magnitude = value.unsigned_abs();
+                let digits = match radix {
+                    2 => format!("{magnitude:b}"),
+                    8 => format!("{magnitude:o}"),
+                    _ => format!("{magnitude:x}"),
+                };
+                (value < 0, digits)
+            },
+            |value| (value.is_negative(), value.magnitude().to_str_radix(radix)),
+        );
+        let sign = if negative { "-" } else { "" };
+        format!("{sign}{prefix}{digits}")
+    }
+
+    /// Writes decimal digits without an intermediate string, enforcing the integer digit limit.
+    pub(crate) fn write_decimal(&self, out: &mut impl Write, vm: &VM<'h>) -> RunResult<()> {
+        match self {
+            Self::Small(value) => Ok(out.write_str(itoa::Buffer::new().format(*value))?),
+            Self::Interned(id) => bigint_repr_fmt(vm.interns.get_long_int(*id), out),
+            Self::Heap(value) => bigint_repr_fmt(value.get(vm.heap).inner(), out),
+        }
+    }
+
+    /// Returns the absolute value, promoting `i64::MIN` without overflowing.
+    pub(crate) fn abs(&self, vm: &VM<'h>) -> Value {
+        self.with_value(
+            vm,
+            |value| match value.checked_abs() {
+                Some(value) => Value::Int(value),
+                None => wide_i128_into_value(i128::from(value).abs(), vm.heap),
+            },
+            |value| LongInt::new(value.abs()).into_value(vm.heap),
+        )
+    }
+
+    /// Computes Python's bitwise complement at the integer's full precision.
+    pub(crate) fn invert(&self, vm: &VM<'h>) -> Value {
+        self.with_value(
+            vm,
+            |value| Value::Int(!value),
+            |value| LongInt::new(!value).into_value(vm.heap),
+        )
+    }
+
+    /// Narrows an integer for consumers which choose their own overflow error.
+    pub(crate) fn to_i64(&self, vm: &VM<'h>) -> Option<i64> {
+        self.with_value(vm, Some, ToPrimitive::to_i64)
+    }
+
+    /// Converts to float, leaving non-finite results for the consumer to reject.
+    pub(crate) fn to_f64(&self, vm: &VM<'h>) -> Option<f64> {
+        self.with_value(vm, |value| Some(value as f64), ToPrimitive::to_f64)
+    }
+
+    /// Converts to a finite float with Python's integer-overflow error.
+    pub(crate) fn to_f64_checked(&self, vm: &VM<'h>) -> RunResult<f64> {
+        self.to_f64(vm)
+            .filter(|value| value.is_finite())
+            .ok_or_else(ExcType::overflow_int_to_float)
+    }
+
+    /// Truncates to the low 32 bits for wrapping consumers such as CRC seeds.
+    pub(crate) fn wrapping_u32(&self, vm: &VM<'h>) -> u32 {
+        self.with_value(
+            vm,
+            |value| u32::try_from(value.rem_euclid(1_i64 << 32)).expect("reduced below 2**32"),
+            |value| (value & BigInt::from(u32::MAX)).to_u32().expect("masked below 2**32"),
+        )
+    }
+
+    /// Clamps a collection limit to `0..=usize::MAX` instead of raising on overflow.
+    pub(crate) fn collection_limit(&self, vm: &VM<'h>) -> usize {
+        self.with_value(
+            vm,
+            |value| usize::try_from(value.max(0)).unwrap_or(usize::MAX),
+            |value| if value.is_negative() { 0 } else { usize::MAX },
+        )
+    }
+
+    /// Runs size-specific integer operations without materializing or cloning a BigInt.
+    pub(crate) fn with_value<R>(&self, vm: &VM<'h>, small: impl FnOnce(i64) -> R, big: impl FnOnce(&BigInt) -> R) -> R {
+        match self {
+            Self::Small(value) => small(*value),
+            Self::Interned(id) => big(vm.interns.get_long_int(*id)),
+            Self::Heap(value) => big(value.get(vm.heap).inner()),
+        }
+    }
+
+    /// Computes `int.bit_length()`.
+    pub(crate) fn bit_length(&self, vm: &VM<'h>) -> Value {
+        self.with_value(
+            vm,
+            |value| {
+                if value == 0 {
+                    Value::Int(0)
+                } else {
+                    let bits = 64 - value.unsigned_abs().leading_zeros();
+                    Value::Int(i64::from(bits))
+                }
+            },
+            |value| {
+                let bits = value.bits();
+                match i64::try_from(bits) {
+                    Ok(small) => Value::Int(small),
+                    Err(_) => LongInt::new(BigInt::from(bits)).into_value(vm.heap),
+                }
+            },
+        )
+    }
+
+    /// Computes `int.bit_count()`.
+    pub(crate) fn bit_count(&self, vm: &VM<'h>) -> Value {
+        self.with_value(
+            vm,
+            |value| {
+                let count = value.unsigned_abs().count_ones();
+                Value::Int(i64::from(count))
+            },
+            |value| {
+                let ones = value.magnitude().count_ones();
+                match i64::try_from(ones) {
+                    Ok(small) => Value::Int(small),
+                    Err(_) => LongInt::new(BigInt::from(ones)).into_value(vm.heap),
+                }
+            },
+        )
+    }
+}
+
+/// Keeps storage selection here; a heap integer forwards to its concrete protocol.
+macro_rules! int_binary {
+    ($method:ident, $operation:ident, $reflected:literal) => {
+        #[inline(always)]
+        fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+            match self {
+                Self::Small(value) => IntArithmetic::$operation(value, other, vm, $reflected),
+                Self::Interned(id) => IntArithmetic::$operation(vm.interns.get_long_int(*id), other, vm, $reflected),
+                Self::Heap(value) => value.$method(other, vm),
+            }
+        }
+    };
+    ($method:ident, $operator:tt) => {
+        #[inline(always)]
+        fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+            match self {
+                Self::Small(value) => Ok(value.bitwise(other, vm, |a, b| a $operator b, |a, b| a $operator b)),
+                Self::Interned(id) => Ok(vm.interns.get_long_int(*id).bitwise(other, vm, |a, b| a $operator b, |a, b| a $operator b)),
+                Self::Heap(value) => value.$method(other, vm),
+            }
+        }
+    };
+}
+
+impl PyObjectIdentity for PyInt<'_> {
+    fn py_identity(&self) -> Identity {
+        match self {
+            Self::Small(value) => Identity::Int(*value),
+            Self::Interned(id) => Identity::InternLongInt(id.index()),
+            Self::Heap(value) => value.py_identity(),
+        }
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "small-int fast paths must fold into `Value`'s operator dispatch to avoid a call per operation"
+)]
+impl<'h> PyTrait<'h> for PyInt<'h> {
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        match self {
+            Self::Small(value) => Value::Int(*value).py_hash(vm),
+            Self::Interned(id) => Ok(Some(vm.interns.long_int_hash(*id))),
+            Self::Heap(value) => value.py_hash(vm),
+        }
+    }
+
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::Int.into()
+    }
+
+    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
+        None
+    }
+
+    fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        match self {
+            Self::Small(value) => Value::Int(*value).py_eq_impl(other, vm),
+            Self::Interned(id) => Value::InternLongInt(*id).py_eq_impl(other, vm),
+            Self::Heap(value) => value.py_eq_impl(other, vm),
+        }
+    }
+
+    #[inline(always)]
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(match self {
+            Self::Small(value) => *value != 0,
+            // Interned big integers cannot be zero: zero is stored inline.
+            Self::Interned(_) => true,
+            Self::Heap(value) => !value.get(vm.heap).is_zero(),
+        })
+    }
+
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        self.write_decimal(f, vm)
+    }
+
+    fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        match self {
+            Self::Small(value) => Value::Int(*value).py_str(vm),
+            Self::Interned(id) => Value::InternLongInt(*id).py_repr(vm),
+            Self::Heap(value) => value.py_str(vm),
+        }
+    }
+
+    #[inline(always)]
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_pos_impl(vm)
+    }
+
+    fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(Some(self.abs(vm)))
+    }
+
+    #[inline(always)]
+    fn py_invert_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(Some(self.invert(vm)))
+    }
+
+    fn py_round_impl(&self, ndigits: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if let Some(digits) = round_digits(ndigits, vm)?
+            && digits < 0
+        {
+            Ok(Some(self.with_value(
+                vm,
+                |value| round_int(value, Some(digits), vm.heap),
+                |value| round_bigint(value, digits.unsigned_abs(), vm.heap),
+            )))
+        } else {
+            self.py_pos_impl(vm)
+        }
+    }
+
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_pos_impl(vm)
+    }
+
+    fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
+        self.to_f64_checked(vm).map(Some)
+    }
+
+    fn py_floor_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_int_impl(vm)
+    }
+
+    fn py_ceil_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_int_impl(vm)
+    }
+
+    fn py_trunc_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_int_impl(vm)
+    }
+
+    #[inline(always)]
+    fn py_pos_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(Some(match self {
+            Self::Small(value) => Value::Int(*value),
+            Self::Interned(id) => Value::InternLongInt(*id),
+            Self::Heap(value) => value.clone_value(vm.heap),
+        }))
+    }
+
+    #[inline(always)]
+    fn py_neg_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        match self {
+            Self::Small(value) => Ok(Some(match value.checked_neg() {
+                Some(value) => Value::Int(value),
+                None => wide_i128_into_value(-i128::from(*value), vm.heap),
+            })),
+            Self::Interned(id) => Ok(Some(LongInt::new(-vm.interns.get_long_int(*id)).into_value(vm.heap))),
+            Self::Heap(value) => value.py_neg_impl(vm),
+        }
+    }
+
+    int_binary!(py_sub_impl, sub, false);
+    int_binary!(py_rsub_impl, sub, true);
+    int_binary!(py_truediv_impl, truediv, false);
+    int_binary!(py_rtruediv_impl, truediv, true);
+    int_binary!(py_floordiv_impl, floordiv, false);
+    int_binary!(py_rfloordiv_impl, floordiv, true);
+    int_binary!(py_mod_impl, modulo, false);
+    int_binary!(py_rmod_impl, modulo, true);
+    int_binary!(py_divmod_impl, divmod, false);
+    int_binary!(py_rdivmod_impl, divmod, true);
+
+    fn py_pow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        match self {
+            Self::Small(value) => match modulus {
+                Some(modulus) => modular_pow(&BigInt::from(*value), other, modulus, vm),
+                None => IntArithmetic::pow(value, other, vm, false),
+            },
+            Self::Interned(id) => match modulus {
+                Some(modulus) => modular_pow(vm.interns.get_long_int(*id), other, modulus, vm),
+                None => IntArithmetic::pow(vm.interns.get_long_int(*id), other, vm, false),
+            },
+            Self::Heap(value) => value.py_pow_impl(other, modulus, vm),
+        }
+    }
+
+    fn py_rpow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        match self {
+            Self::Heap(value) => value.py_rpow_impl(other, modulus, vm),
+            _ if modulus.is_some() => Ok(None),
+            Self::Small(value) => IntArithmetic::pow(value, other, vm, true),
+            Self::Interned(id) => IntArithmetic::pow(vm.interns.get_long_int(*id), other, vm, true),
+        }
+    }
+
+    int_binary!(py_and_impl, &);
+    int_binary!(py_rand_impl, &);
+    int_binary!(py_or_impl, |);
+    int_binary!(py_ror_impl, |);
+    int_binary!(py_xor_impl, ^);
+    int_binary!(py_rxor_impl, ^);
+    int_binary!(py_lshift_impl, lshift, false);
+    int_binary!(py_rlshift_impl, lshift, true);
+    int_binary!(py_rshift_impl, rshift, false);
+    int_binary!(py_rrshift_impl, rshift, true);
+
+    #[inline(always)]
+    fn py_radd_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_add_impl(other, vm)
+    }
+
+    #[inline(always)]
+    fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        match self {
+            Self::Small(lhs) => {
+                let rhs = match other {
+                    Value::Int(rhs) => *rhs,
+                    Value::Bool(rhs) => i64::from(*rhs),
+                    Value::Float(rhs) => return Ok(Some(Value::Float(*lhs as f64 * rhs))),
+                    _ => return Ok(None),
+                };
+                Ok(Some(match lhs.checked_mul(rhs) {
+                    Some(result) => Value::Int(result),
+                    None => wide_i128_into_value(i128::from(*lhs) * i128::from(rhs), vm.heap),
+                }))
+            }
+            Self::Interned(id) => multiply_bigint(vm.interns.get_long_int(*id), other, vm),
+            Self::Heap(value) => value.py_mul_impl(other, vm),
+        }
+    }
+
+    fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        match self {
+            Self::Heap(value) => value.py_rmul_impl(other, vm),
+            Self::Interned(id) => multiply_bigint(vm.interns.get_long_int(*id), other, vm),
+            Self::Small(_) => Ok(None),
+        }
+    }
+
+    #[inline(always)]
+    fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        match self {
+            Self::Small(lhs) => {
+                let rhs = match other {
+                    Value::Int(rhs) => *rhs,
+                    Value::Bool(rhs) => i64::from(*rhs),
+                    Value::Float(rhs) => return Ok(Some(Value::Float(*lhs as f64 + rhs))),
+                    _ => return Ok(None),
+                };
+                Ok(Some(match lhs.checked_add(rhs) {
+                    Some(result) => Value::Int(result),
+                    None => wide_i128_into_value(i128::from(*lhs) + i128::from(rhs), vm.heap),
+                }))
+            }
+            Self::Interned(id) => add_bigint(vm.interns.get_long_int(*id), other, vm),
+            Self::Heap(value) => value.py_add_impl(other, vm),
+        }
+    }
+
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+        match attr.static_string(vm.interns) {
+            Some(StaticStrings::BitLength) => {
+                args.check_zero_args("int.bit_length", vm.heap)?;
+                Ok(CallResult::Value(self.bit_length(vm)))
+            }
+            Some(StaticStrings::BitCount) => {
+                args.check_zero_args("int.bit_count", vm.heap)?;
+                Ok(CallResult::Value(self.bit_count(vm)))
+            }
+            _ => {
+                args.drop_with(vm.heap);
+                Err(ExcType::attribute_error("int", attr.as_str(vm.interns)))
+            }
+        }
+    }
+}
+
+/// Formats large integers consistently across interned and heap storage.
+fn bigint_repr_fmt(value: &BigInt, f: &mut impl Write) -> RunResult<()> {
+    check_bigint_str_digits_limit(value)?;
+    Ok(write!(f, "{value}")?)
+}
+
+/// Multiplication shared by logical integer views and concrete heap dispatch.
+fn multiply_bigint(lhs: &BigInt, other: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
+    let result = match other {
+        Value::Int(rhs) => {
+            check_mult_size(lhs.bits(), i64_bits(*rhs), vm.heap.tracker())?;
+            Some(LongInt::new(lhs * rhs).into_value(vm.heap))
+        }
+        Value::Bool(rhs) => Some(if *rhs {
+            LongInt::new(lhs.clone()).into_value(vm.heap)
+        } else {
+            Value::Int(0)
+        }),
+        Value::Float(rhs) => Some(Value::Float(bigint_to_f64_checked(lhs)? * rhs)),
+        Value::InternLongInt(id) => {
+            let rhs = vm.interns.get_long_int(*id);
+            check_mult_size(lhs.bits(), rhs.bits(), vm.heap.tracker())?;
+            Some(LongInt::new(lhs * rhs).into_value(vm.heap))
+        }
+        Value::Ref(id) if let HeapData::LongInt(rhs) = vm.heap.get(*id) => {
+            check_mult_size(lhs.bits(), rhs.bits(), vm.heap.tracker())?;
+            Some(LongInt::new(lhs * rhs.inner()).into_value(vm.heap))
+        }
+        _ => None,
+    };
+    Ok(result)
+}
+
+/// Addition shared by logical integer views and concrete heap dispatch.
+fn add_bigint(lhs: &BigInt, other: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
+    let result = match other {
+        Value::Int(rhs) => lhs + rhs,
+        Value::Bool(rhs) => lhs + i64::from(*rhs),
+        Value::Float(rhs) => return Ok(Some(Value::Float(bigint_to_f64_checked(lhs)? + rhs))),
+        Value::InternLongInt(id) => lhs + vm.interns.get_long_int(*id),
+        Value::Ref(id) if let HeapData::LongInt(rhs) = vm.heap.get(*id) => lhs + rhs.inner(),
+        _ => return Ok(None),
+    };
+    Ok(Some(LongInt::new(result).into_value(vm.heap)))
+}
+
 /// Allocates an `i128` already known not to fit the immediate integer representation.
 pub(crate) fn wide_i128_into_value(value: i128, heap: &Heap) -> Value {
     debug_assert!(i64::try_from(value).is_err());
@@ -81,6 +561,25 @@ impl LongInt {
             let long_int = Self::new(BigInt::from(value));
             let heap_id = heap.allocate(HeapData::LongInt(long_int));
             Value::Ref(heap_id)
+        }
+    }
+
+    /// Truncates a float into its most compact Python integer representation.
+    ///
+    /// Finite values outside the immediate range become arbitrary-precision integers;
+    /// infinity and NaN raise the exceptions required by Python.
+    pub(crate) fn value_from_f64(value: f64, heap: &Heap) -> RunResult<Value> {
+        if value.is_infinite() {
+            Err(ExcType::overflow_float_infinity_to_integer())
+        } else if value.is_nan() {
+            Err(ExcType::value_error_float_nan_to_integer())
+        } else if value >= i64::MIN as f64 && value < i64::MAX as f64 {
+            // `i64::MAX as f64` rounds up to 2**63, so the upper bound is strict.
+            #[expect(clippy::cast_possible_truncation, reason = "finite value is within the i64 range")]
+            Ok(Value::Int(value as i64))
+        } else {
+            let value = BigInt::from_f64(value).expect("finite f64 converts to BigInt");
+            Ok(Self::new(value).into_value(heap))
         }
     }
 
@@ -134,12 +633,11 @@ impl LongInt {
         self.0.to_i64()
     }
 
-    /// Tries to convert to f64.
+    /// Converts to `f64`, raising `OverflowError` when the magnitude exceeds the float range.
     ///
-    /// Returns `Some(f64)` if the conversion is possible, `None` if the value
-    /// is too large to represent as f64.
-    pub fn to_f64(&self) -> Option<f64> {
-        self.0.to_f64()
+    /// Mirrors CPython's `PyLong_AsDouble`, which every mixed int/float operation goes through.
+    pub fn to_f64_checked(&self) -> RunResult<f64> {
+        bigint_to_f64_checked(&self.0)
     }
 
     /// Compares this integer against an `f64` *exactly* (no precision loss).
@@ -150,35 +648,17 @@ impl LongInt {
         bigint_cmp_f64(&self.0, f)
     }
 
-    /// Tries to convert to usize.
-    ///
-    /// Returns `Some(usize)` if the value fits, `None` otherwise.
-    /// Useful for sequence repetition counts.
-    pub fn to_usize(&self) -> Option<usize> {
-        self.0.to_usize()
-    }
-
-    /// Converts this integer to a Python sequence repetition count.
-    pub(crate) fn repeat_count(&self) -> RunResult<usize> {
-        if self.is_negative() {
-            Ok(0)
-        } else {
-            self.to_usize()
-                .ok_or_else(|| ExcType::overflow_index_sized_int().into())
-        }
-    }
-
-    /// Returns the absolute value as a new `LongInt`.
-    pub fn abs(&self) -> Self {
-        Self(self.0.abs())
-    }
-
     /// Returns the number of significant bits in this LongInt.
     ///
     /// Zero returns 0 bits. For non-zero values, this is the position of the
     /// highest set bit plus one.
     pub fn bits(&self) -> u64 {
         self.0.bits()
+    }
+
+    /// Returns the number of ones in the binary representation of the absolute value.
+    pub fn bit_count(&self) -> u64 {
+        self.0.magnitude().count_ones()
     }
 
     /// Checks whether converting this LongInt to a decimal string would exceed
@@ -192,9 +672,9 @@ impl LongInt {
     }
 
     /// Left-shifts an immediate integer, promoting only when the result requires it.
-    pub(crate) fn left_shift_i64(value: i64, shift: u64, vm: &mut VM<'_>) -> RunResult<Value> {
-        let bits = u64::from(i64::BITS - value.unsigned_abs().leading_zeros());
-        check_lshift_size(bits, shift, vm.heap.tracker)?;
+    pub(crate) fn left_shift_i64(value: i64, shift: u64, vm: &VM<'_>) -> RunResult<Value> {
+        let bits = u64::from(value.unsigned_abs().bit_width());
+        check_lshift_size(bits, shift, vm.heap.tracker())?;
         if value == 0 {
             Ok(Value::Int(0))
         } else if let Ok(shift) = u32::try_from(shift)
@@ -215,20 +695,6 @@ impl LongInt {
                 Ok(Self::new(BigInt::from(value) << shift).into_value(vm.heap))
             }
         }
-    }
-}
-
-/// Extracts a Python integer as a sequence repetition count.
-pub(crate) fn repeat_count(value: &Value, vm: &VM<'_>) -> RunResult<Option<usize>> {
-    match value {
-        Value::Int(value) => Ok(Some(if *value <= 0 {
-            0
-        } else {
-            usize::try_from(*value).map_err(|_| ExcType::overflow_index_sized_int())?
-        })),
-        Value::Bool(value) => Ok(Some(usize::from(*value))),
-        Value::Ref(id) if let HeapData::LongInt(value) = vm.heap.get(*id) => Ok(Some(value.repeat_count()?)),
-        _ => Ok(None),
     }
 }
 
@@ -377,8 +843,8 @@ fn int_max_str_digits_threshold() -> &'static BigInt {
 // === Trait Implementations ===
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::Int
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::Int.into()
     }
 
     fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
@@ -387,6 +853,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
         Ok(!self.get(vm.heap).is_zero())
+    }
+
+    /// A `LongInt` *is* an int, so it indexes as itself — the caller narrows it
+    /// (or reports the overflow its own way).
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(Some(self.clone_value(vm.heap)))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -398,9 +870,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        let value = self.get(vm.heap);
-        value.check_str_digits_limit()?;
-        Ok(write!(f, "{value}")?)
+        bigint_repr_fmt(self.get(vm.heap).inner(), f)
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -410,20 +880,48 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let lhs = self.get(vm.heap);
-        let result = match other {
-            Value::Int(rhs) => lhs.inner() + rhs,
-            Value::Bool(rhs) => lhs.inner() + i64::from(*rhs),
-            Value::Float(rhs) => return Ok(Some(Value::Float(long_int_to_f64(lhs) + rhs))),
-            Value::Ref(id) if let HeapData::LongInt(rhs) = vm.heap.get(*id) => lhs.inner() + rhs.inner(),
-            _ => return Ok(None),
-        };
-        Ok(Some(LongInt::new(result).into_value(vm.heap)))
+        add_bigint(self.get(vm.heap).inner(), other, vm)
     }
 
     fn py_radd_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         // `+` is commutative here, and the id is unused by the direct form.
         self.py_add_impl(other, vm)
+    }
+
+    fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(Some(LongInt::new(self.get(vm.heap).inner().abs()).into_value(vm.heap)))
+    }
+
+    fn py_invert_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(Some(LongInt::new(!self.get(vm.heap).inner()).into_value(vm.heap)))
+    }
+
+    fn py_round_impl(&self, ndigits: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let digits = round_digits(ndigits, vm)?;
+        Ok(Some(match digits {
+            Some(d) if d < 0 => round_bigint(self.get(vm.heap).inner(), d.unsigned_abs(), vm.heap),
+            _ => self.clone_value(vm.heap),
+        }))
+    }
+
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(Some(self.clone_value(vm.heap)))
+    }
+
+    fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
+        self.get(vm.heap).to_f64_checked().map(Some)
+    }
+
+    fn py_floor_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_int_impl(vm)
+    }
+
+    fn py_ceil_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_int_impl(vm)
+    }
+
+    fn py_trunc_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_int_impl(vm)
     }
 
     fn py_neg_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -440,80 +938,23 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let lhs = self.get(vm.heap);
-        let result = match other {
-            Value::Int(rhs) => lhs.inner() - rhs,
-            Value::Bool(rhs) => lhs.inner() - i64::from(*rhs),
-            Value::Float(rhs) => return Ok(Some(Value::Float(long_int_to_f64(lhs) - rhs))),
-            Value::Ref(id) if let HeapData::LongInt(rhs) = vm.heap.get(*id) => lhs.inner() - rhs.inner(),
-            _ => return Ok(None),
-        };
-        Ok(Some(LongInt::new(result).into_value(vm.heap)))
+        IntArithmetic::sub(self.get(vm.heap).inner(), other, vm, false)
     }
 
     fn py_rsub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let rhs = self.get(vm.heap);
-        let result = match other {
-            Value::Int(lhs) => BigInt::from(*lhs) - rhs.inner(),
-            Value::Bool(lhs) => BigInt::from(*lhs) - rhs.inner(),
-            Value::Float(lhs) => return Ok(Some(Value::Float(lhs - long_int_to_f64(rhs)))),
-            Value::Ref(id) if let HeapData::LongInt(lhs) = vm.heap.get(*id) => lhs.inner() - rhs.inner(),
-            _ => return Ok(None),
-        };
-        Ok(Some(LongInt::new(result).into_value(vm.heap)))
+        IntArithmetic::sub(self.get(vm.heap).inner(), other, vm, true)
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let lhs = self.get(vm.heap).inner();
-        let result = match other {
-            Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
-            Value::Int(rhs) => lhs.mod_floor(&BigInt::from(*rhs)),
-            Value::Bool(true) => BigInt::ZERO,
-            Value::Ref(id) if let HeapData::LongInt(rhs) = vm.heap.get(*id) => {
-                if rhs.is_zero() {
-                    return Err(ExcType::zero_division().into());
-                }
-                lhs.mod_floor(rhs.inner())
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(LongInt::new(result).into_value(vm.heap)))
+        IntArithmetic::modulo(self.get(vm.heap).inner(), other, vm, false)
     }
 
     fn py_rmod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let rhs = self.get(vm.heap);
-        if rhs.is_zero() {
-            return Err(ExcType::zero_division().into());
-        }
-        let result = match other {
-            Value::Int(lhs) => BigInt::from(*lhs).mod_floor(rhs.inner()),
-            Value::Bool(lhs) => BigInt::from(*lhs).mod_floor(rhs.inner()),
-            Value::Ref(id) if let HeapData::LongInt(lhs) = vm.heap.get(*id) => lhs.inner().mod_floor(rhs.inner()),
-            _ => return Ok(None),
-        };
-        Ok(Some(LongInt::new(result).into_value(vm.heap)))
+        IntArithmetic::modulo(self.get(vm.heap).inner(), other, vm, true)
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let lhs = self.get(vm.heap);
-        let result = match other {
-            Value::Int(rhs) => {
-                check_mult_size(lhs.bits(), i64_bits(*rhs), vm.heap.tracker)?;
-                Some(LongInt::new(lhs.inner() * rhs).into_value(vm.heap))
-            }
-            Value::Bool(rhs) => Some(if *rhs {
-                LongInt::new(lhs.inner().clone()).into_value(vm.heap)
-            } else {
-                Value::Int(0)
-            }),
-            Value::Float(rhs) => Some(Value::Float(long_int_to_f64(lhs) * rhs)),
-            Value::Ref(id) if let HeapData::LongInt(rhs) = vm.heap.get(*id) => {
-                check_mult_size(lhs.bits(), rhs.bits(), vm.heap.tracker)?;
-                Some(LongInt::new(lhs.inner() * rhs.inner()).into_value(vm.heap))
-            }
-            _ => None,
-        };
-        Ok(result)
+        multiply_bigint(self.get(vm.heap).inner(), other, vm)
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -521,80 +962,35 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     }
 
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let lhs = self.get(vm.heap);
-        let rhs = match other {
-            Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
-            Value::Int(rhs) => *rhs as f64,
-            Value::Bool(true) => 1.0,
-            Value::Float(0.0) => return Err(ExcType::zero_division().into()),
-            Value::Float(rhs) => *rhs,
-            Value::Ref(id) if let HeapData::LongInt(rhs) = vm.heap.get(*id) => {
-                if rhs.is_zero() {
-                    return Err(ExcType::zero_division().into());
-                }
-                long_int_to_f64(rhs)
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(Value::Float(long_int_to_f64(lhs) / rhs)))
+        IntArithmetic::truediv(self.get(vm.heap).inner(), other, vm, false)
     }
 
     fn py_rtruediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let rhs = self.get(vm.heap);
-        if rhs.is_zero() {
-            return Err(ExcType::zero_division().into());
-        }
-        let lhs = match other {
-            Value::Int(lhs) => *lhs as f64,
-            Value::Bool(lhs) => f64::from(*lhs),
-            Value::Float(lhs) => *lhs,
-            _ => return Ok(None),
-        };
-        Ok(Some(Value::Float(lhs / long_int_to_f64(rhs))))
+        IntArithmetic::truediv(self.get(vm.heap).inner(), other, vm, true)
     }
 
     fn py_floordiv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let lhs = self.get(vm.heap);
-        let result = match other {
-            Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
-            Value::Int(rhs) => {
-                check_div_size(lhs.bits(), vm.heap.tracker)?;
-                lhs.inner().div_floor(&BigInt::from(*rhs))
-            }
-            Value::Bool(true) => lhs.inner().clone(),
-            Value::Ref(id) if let HeapData::LongInt(rhs) = vm.heap.get(*id) => {
-                if rhs.is_zero() {
-                    return Err(ExcType::zero_division().into());
-                }
-                check_div_size(lhs.bits(), vm.heap.tracker)?;
-                lhs.inner().div_floor(rhs.inner())
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(LongInt::new(result).into_value(vm.heap)))
+        IntArithmetic::floordiv(self.get(vm.heap).inner(), other, vm, false)
     }
 
     fn py_rfloordiv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let rhs = self.get(vm.heap);
-        if rhs.is_zero() {
-            return Err(ExcType::zero_division().into());
-        }
-        let lhs = match other {
-            Value::Int(lhs) => *lhs,
-            Value::Bool(lhs) => i64::from(*lhs),
-            _ => return Ok(None),
-        };
-        check_div_size(i64_bits(lhs), vm.heap.tracker)?;
-        let result = BigInt::from(lhs).div_floor(rhs.inner());
-        Ok(Some(LongInt::new(result).into_value(vm.heap)))
+        IntArithmetic::floordiv(self.get(vm.heap).inner(), other, vm, true)
+    }
+
+    fn py_divmod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        IntArithmetic::divmod(self.get(vm.heap).inner(), other, vm, false)
+    }
+
+    fn py_rdivmod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        IntArithmetic::divmod(self.get(vm.heap).inner(), other, vm, true)
     }
 
     fn py_pow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         let base = self.get(vm.heap);
         if let Some(modulus) = modulus {
-            modular_pow(base.inner(), other, modulus, vm.heap)
+            modular_pow(base.inner(), other, modulus, vm)
         } else {
-            long_int_pow(base, other, vm.heap)
+            IntArithmetic::pow(base.inner(), other, vm, false)
         }
     }
 
@@ -602,121 +998,96 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
         if modulus.is_some() {
             Ok(None)
         } else {
-            let Some(base) = integer_value(other, vm.heap) else {
-                return Ok(None);
-            };
-            long_int_pow_value(base.as_ref(), self.get(vm.heap).inner(), vm.heap)
+            IntArithmetic::pow(self.get(vm.heap).inner(), other, vm, true)
         }
     }
 
     fn py_and_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.bitwise_value(other, vm, |lhs, rhs| lhs & rhs))
+        Ok(self.get(vm.heap).inner().bitwise(other, vm, |a, b| a & b, |a, b| a & b))
     }
 
     fn py_rand_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.bitwise_value(other, vm, |lhs, rhs| rhs & lhs))
+        self.py_and_impl(other, vm)
     }
 
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.bitwise_value(other, vm, |lhs, rhs| lhs | rhs))
+        Ok(self.get(vm.heap).inner().bitwise(other, vm, |a, b| a | b, |a, b| a | b))
     }
 
     fn py_ror_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.bitwise_value(other, vm, |lhs, rhs| rhs | lhs))
+        self.py_or_impl(other, vm)
     }
 
     fn py_xor_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.bitwise_value(other, vm, |lhs, rhs| lhs ^ rhs))
+        Ok(self.get(vm.heap).inner().bitwise(other, vm, |a, b| a ^ b, |a, b| a ^ b))
     }
 
     fn py_rxor_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.bitwise_value(other, vm, |lhs, rhs| rhs ^ lhs))
+        self.py_xor_impl(other, vm)
     }
 
     fn py_lshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(shift) = shift_amount(other, vm)? else {
-            return Ok(None);
-        };
-        let value = self.get(vm.heap);
-        check_lshift_size(value.bits(), shift, vm.heap.tracker)?;
-        Ok(Some(LongInt::new(value.inner() << shift).into_value(vm.heap)))
+        IntArithmetic::lshift(self.get(vm.heap).inner(), other, vm, false)
     }
 
     fn py_rlshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let lhs = match other {
-            Value::Int(lhs) => *lhs,
-            Value::Bool(lhs) => i64::from(*lhs),
-            _ => return Ok(None),
-        };
-        let shift = self.get(vm.heap);
-        if shift.is_negative() {
-            Err(ExcType::value_error_negative_shift_count())
-        } else if let Some(shift) = shift.inner().to_u64() {
-            Ok(Some(LongInt::left_shift_i64(lhs, shift, vm)?))
-        } else {
-            Err(ExcType::overflow_c_ssize_t())
-        }
+        IntArithmetic::lshift(self.get(vm.heap).inner(), other, vm, true)
     }
 
     fn py_rshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(shift) = shift_amount(other, vm)? else {
-            return Ok(None);
-        };
-        Ok(Some(
-            LongInt::new(self.get(vm.heap).inner() >> shift).into_value(vm.heap),
-        ))
+        IntArithmetic::rshift(self.get(vm.heap).inner(), other, vm, false)
     }
 
     fn py_rrshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let lhs = match other {
-            Value::Int(lhs) => *lhs,
-            Value::Bool(lhs) => i64::from(*lhs),
-            _ => return Ok(None),
-        };
-        let shift = self.get(vm.heap);
-        if shift.is_negative() {
-            Err(ExcType::value_error_negative_shift_count())
-        } else {
-            let result = shift
-                .inner()
-                .to_u32()
-                .filter(|shift| *shift < 64)
-                .map_or_else(|| if lhs < 0 { -1 } else { 0 }, |shift| lhs >> shift);
-            Ok(Some(Value::Int(result)))
+        IntArithmetic::rshift(self.get(vm.heap).inner(), other, vm, true)
+    }
+
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+        match attr.static_string(vm.interns) {
+            Some(StaticStrings::BitLength) => {
+                args.check_zero_args("int.bit_length", vm.heap)?;
+                let bits = self.get(vm.heap).bits();
+                let result = match i64::try_from(bits) {
+                    Ok(small) => Value::Int(small),
+                    Err(_) => LongInt::new(BigInt::from(bits)).into_value(vm.heap),
+                };
+                Ok(CallResult::Value(result))
+            }
+            Some(StaticStrings::BitCount) => {
+                args.check_zero_args("int.bit_count", vm.heap)?;
+                let ones = self.get(vm.heap).bit_count();
+                let result = match i64::try_from(ones) {
+                    Ok(small) => Value::Int(small),
+                    Err(_) => LongInt::new(BigInt::from(ones)).into_value(vm.heap),
+                };
+                Ok(CallResult::Value(result))
+            }
+            _ => {
+                args.drop_with(vm.heap);
+                Err(ExcType::attribute_error("int", attr.as_str(vm.interns)))
+            }
         }
     }
 }
 
-impl<'h> HeapRead<'h, LongInt> {
-    /// Applies a two-operand bitwise operation using this long integer as the left operand.
-    fn bitwise_value(
-        &self,
-        other: &Value,
-        vm: &mut VM<'h>,
-        operation: impl FnOnce(BigInt, BigInt) -> BigInt,
-    ) -> Option<Value> {
-        let rhs = match other {
-            Value::Int(value) => BigInt::from(*value),
-            Value::Bool(value) => BigInt::from(*value),
-            Value::Ref(id) if let HeapData::LongInt(value) = vm.heap.get(*id) => value.inner().clone(),
-            _ => return None,
-        };
-        let result = operation(self.get(vm.heap).inner().clone(), rhs);
-        Some(LongInt::new(result).into_value(vm.heap))
-    }
-}
+/// Work above which `modular_pow` polls the time limit between exponent bits.
+///
+/// Measured in exponent bits × modulus digits², the cost of square-and-multiply with a
+/// quadratic reduction. Below it `num-bigint`'s monolithic `modpow` runs uninterrupted,
+/// about 0.2 s on a 2024 laptop and well inside the pool's grace on slower hosts.
+const MODPOW_UNPOLLED_WORK: u64 = 1 << 27;
 
 /// Performs modular exponentiation for integer values of any storage representation.
-pub(crate) fn modular_pow(
-    base: &BigInt,
-    exponent: &Value,
-    modulus: &Value,
-    heap: &HeapReader<'_>,
-) -> RunResult<Option<Value>> {
-    let Some(exponent) = integer_value(exponent, heap) else {
+///
+/// Small inputs take `num-bigint`'s Montgomery `modpow`; anything past
+/// `MODPOW_UNPOLLED_WORK` takes the slower [`polled_modpow`] so a time limit can
+/// interrupt it, as CPython computes these rather than rejecting them.
+pub(crate) fn modular_pow(base: &BigInt, exponent: &Value, modulus: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
+    let heap = &vm.heap;
+    let Some(exponent) = integer_value(exponent, vm) else {
         return Ok(None);
     };
-    let Some(modulus) = integer_value(modulus, heap) else {
+    let Some(modulus) = integer_value(modulus, vm) else {
         return Ok(None);
     };
     if modulus.is_zero() {
@@ -727,37 +1098,57 @@ pub(crate) fn modular_pow(
     }
 
     let modulus_abs = modulus.abs();
-    let mut result = base.modpow(exponent.as_ref(), &modulus_abs);
+    // Reducing first keeps the base non-negative and no larger than the modulus.
+    let base = base.mod_floor(&modulus_abs);
+    let (base, exponent, modulus_mag) = (base.magnitude(), exponent.magnitude(), modulus_abs.magnitude());
+    // A `num-bigint` digit is pointer-sized, so wasm32 counts twice as many words.
+    let words = modulus_mag.bits().div_ceil(u64::from(usize::BITS));
+    let work = exponent.bits().saturating_mul(words.saturating_mul(words));
+    let result = if work <= MODPOW_UNPOLLED_WORK {
+        base.modpow(exponent, modulus_mag)
+    } else {
+        polled_modpow(base, exponent, modulus_mag, heap.tracker())?
+    };
+    let mut result = BigInt::from(result);
     if modulus.is_negative() && !result.is_zero() {
         result -= modulus_abs;
     }
     Ok(Some(LongInt::new(result).into_value(heap)))
 }
 
-/// Raises a long integer to another integer value.
-fn long_int_pow(base: &LongInt, exponent: &Value, heap: &HeapReader<'_>) -> RunResult<Option<Value>> {
-    if let Value::Float(exponent) = exponent {
-        if base.is_zero() && *exponent < 0.0 {
-            return Err(ExcType::zero_negative_power());
+/// Left-to-right square-and-multiply that polls the time limit before every exponent bit.
+///
+/// Slower than Montgomery reduction, so only the large inputs `modular_pow` routes here pay
+/// for it. Each step is one squaring and one reduction of a value no larger than the
+/// modulus, so intermediates stay within a constant multiple of already-tracked inputs.
+/// It polls every bit rather than every 64th because one step on a huge modulus can take
+/// most of a second on its own.
+fn polled_modpow(
+    base: &BigUint,
+    exponent: &BigUint,
+    modulus: &BigUint,
+    tracker: &ResourceTracker,
+) -> RunResult<BigUint> {
+    let mut result = BigUint::one() % modulus;
+    for bit in (0..exponent.bits()).rev() {
+        tracker.check_time()?;
+        result = &result * &result % modulus;
+        if exponent.bit(bit) {
+            result = result * base % modulus;
         }
-        return Ok(Some(Value::Float(long_int_to_f64(base).powf(*exponent))));
     }
-    let Some(exponent) = integer_value(exponent, heap) else {
-        return Ok(None);
-    };
-    long_int_pow_value(base.inner(), exponent.as_ref(), heap)
+    Ok(result)
 }
 
 /// Raises one arbitrary-precision integer to another.
 fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &HeapReader<'_>) -> RunResult<Option<Value>> {
-    if base.is_zero() && exponent.is_negative() {
-        Err(ExcType::zero_negative_power())
-    } else if exponent.is_negative() {
-        let exponent = exponent
-            .to_f64()
-            .filter(|exponent| exponent.is_finite())
-            .ok_or_else(ExcType::overflow_int_to_float)?;
-        Ok(Some(Value::Float(bigint_to_f64(base).powf(exponent))))
+    if exponent.is_negative() {
+        // CPython hands off to `float_pow`, converting both operands before its zero-base check.
+        Ok(Some(float_pow_value(
+            bigint_to_f64_checked(base)?,
+            bigint_to_f64_checked(exponent)?,
+            heap,
+        )?))
     } else if exponent.is_zero() || base.is_one() {
         Ok(Some(Value::Int(1)))
     } else if base.is_zero() {
@@ -773,29 +1164,92 @@ fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &HeapReader<'_>) -
 }
 
 /// Borrows or promotes an integer value into its arbitrary-precision representation.
-fn integer_value<'a>(value: &'a Value, heap: &'a Heap) -> Option<Cow<'a, BigInt>> {
+fn integer_value<'a>(value: &Value, vm: &'a VM<'_>) -> Option<Cow<'a, BigInt>> {
     match value {
         Value::Int(value) => Some(Cow::Owned(BigInt::from(*value))),
         Value::Bool(value) => Some(Cow::Owned(BigInt::from(*value))),
-        Value::Ref(id) if let HeapData::LongInt(value) = heap.get(*id) => Some(Cow::Borrowed(value.inner())),
+        Value::InternLongInt(id) => Some(Cow::Borrowed(vm.interns.get_long_int(*id))),
+        Value::Ref(id) if let HeapData::LongInt(value) = vm.heap.get(*id) => Some(Cow::Borrowed(value.inner())),
         _ => None,
     }
 }
 
-/// Converts a long integer to float, preserving its sign on overflow.
-fn long_int_to_f64(value: &LongInt) -> f64 {
-    bigint_to_f64(value.inner())
+/// Converts an arbitrary-precision integer to float, raising `OverflowError` when out of range.
+///
+/// `to_f64` yields infinity for magnitudes past `f64::MAX`; Python raises instead of
+/// letting that infinity leak into arithmetic.
+pub(crate) fn bigint_to_f64_checked(value: &BigInt) -> RunResult<f64> {
+    value
+        .to_f64()
+        .filter(|f| f.is_finite())
+        .ok_or_else(ExcType::overflow_int_to_float)
 }
 
-/// Converts an arbitrary-precision integer to float, preserving its sign on overflow.
-fn bigint_to_f64(value: &BigInt) -> f64 {
-    value.to_f64().unwrap_or_else(|| {
-        if value.is_negative() {
-            f64::NEG_INFINITY
+/// Divides two integers to a single correctly rounded `f64`, after CPython's `long_true_divide`.
+///
+/// Converting each operand to `f64` first rounds twice, and overflows whenever an operand
+/// exceeds the float range even though the quotient fits. Instead the integer quotient is
+/// computed with two extra bits plus a sticky bit and rounded half-to-even exactly once.
+///
+/// The scaled operand and the remainder are temporaries of about the operands' size, so
+/// they are preflighted against `tracker` like any other division before being allocated.
+pub(crate) fn bigint_true_divide(a: &BigInt, b: &BigInt, tracker: &ResourceTracker) -> RunResult<f64> {
+    const MANT_DIG: i64 = f64::MANTISSA_DIGITS as i64;
+    const MIN_EXP: i64 = f64::MIN_EXP as i64;
+    const MAX_EXP: i64 = f64::MAX_EXP as i64;
+    if b.is_zero() {
+        return Err(ExcType::zero_division().into());
+    }
+    let negative = a.is_negative() != b.is_negative();
+    if a.is_zero() {
+        return Ok(if negative { -0.0 } else { 0.0 });
+    }
+    let (a, b) = (a.magnitude(), b.magnitude());
+    let bits = |value: &BigUint| i64::try_from(value.bits()).unwrap_or(i64::MAX);
+    // The quotient lies in `[2^(diff-1), 2^(diff+1))`.
+    let diff = bits(a) - bits(b);
+    let magnitude = if bits(a) <= MANT_DIG && bits(b) <= MANT_DIG {
+        // Both operands are exact floats, so hardware division rounds once.
+        Ok(a.to_f64().unwrap_or(f64::NAN) / b.to_f64().unwrap_or(f64::NAN))
+    } else if diff > MAX_EXP {
+        Err(ExcType::overflow_int_division_to_float())
+    } else if diff < MIN_EXP - MANT_DIG - 1 {
+        Ok(0.0)
+    } else {
+        // Scale so the integer quotient has 55 bits, fewer only when the result is subnormal
+        // and the rounding position moves up accordingly.
+        let shift = diff.max(MIN_EXP) - MANT_DIG - 2;
+        // Peak temporaries: the shifted operand plus a remainder smaller than the divisor.
+        let temporary_bits = if shift <= 0 {
+            bits(a) + shift.abs() + bits(b)
         } else {
-            f64::INFINITY
+            2 * (bits(b) + shift)
+        };
+        check_div_size(temporary_bits.unsigned_abs(), tracker)?;
+        let (quotient, remainder) = if shift <= 0 {
+            (a << shift.unsigned_abs()).div_rem(b)
+        } else {
+            a.div_rem(&(b << shift.unsigned_abs()))
+        };
+        let quotient = quotient.to_u64().unwrap_or(u64::MAX);
+        let quotient_bits = 64 - quotient.leading_zeros();
+        // Round half-to-even at `extra_bits` (at least 2), with the remainder as a sticky bit.
+        let extra_bits = i64::from(quotient_bits).max(MIN_EXP - shift) - MANT_DIG;
+        let half = 1u64 << u32::try_from(extra_bits - 1).unwrap_or(0);
+        let mut low = quotient | u64::from(!remainder.is_zero());
+        if low & half != 0 && low & (3 * half - 1) != 0 {
+            low += half;
         }
-    })
+        let rounded = low & !(2 * half - 1);
+        let exponent = shift + i64::from(quotient_bits);
+        // A rounding carry to `2^quotient_bits` can push the result past the float range.
+        if exponent > MAX_EXP || (exponent == MAX_EXP && rounded == 1u64 << quotient_bits) {
+            Err(ExcType::overflow_int_division_to_float())
+        } else {
+            Ok(libm::ldexp(rounded as f64, i32::try_from(shift).unwrap_or(i32::MIN)))
+        }
+    }?;
+    Ok(if negative { -magnitude } else { magnitude })
 }
 
 /// Raises a `BigInt` to a `u64` exponent without truncating the exponent.
@@ -815,32 +1269,18 @@ fn bigint_pow(mut base: BigInt, mut exp: u64) -> BigInt {
 
 /// Returns the significant bit count of an immediate integer.
 fn i64_bits(value: i64) -> u64 {
-    u64::from(i64::BITS - value.unsigned_abs().leading_zeros())
+    u64::from(value.unsigned_abs().bit_width())
 }
 
-/// Extracts a validated non-negative shift amount from an integer value.
-fn shift_amount(value: &Value, vm: &VM<'_>) -> RunResult<Option<u64>> {
-    let value = match value {
-        Value::Int(value) => return shift_i64(*value).map(Some),
-        Value::Bool(value) => return Ok(Some(u64::from(*value))),
-        Value::Ref(id) if let HeapData::LongInt(value) = vm.heap.get(*id) => value,
-        _ => return Ok(None),
-    };
-    if value.is_negative() {
-        Err(ExcType::value_error_negative_shift_count())
-    } else {
-        value.inner().to_u64().map(Some).ok_or_else(ExcType::overflow_c_ssize_t)
-    }
-}
-
-/// Validates an immediate integer shift amount.
-fn shift_i64(value: i64) -> RunResult<u64> {
-    if value < 0 {
-        Err(ExcType::value_error_negative_shift_count())
-    } else {
-        #[expect(clippy::cast_sign_loss)]
-        Ok(value as u64)
-    }
+/// Builds `divmod()`'s `(quotient, remainder)` tuple for arbitrary-precision operands.
+///
+/// `div_mod_floor` gives Python's floor semantics directly, so the remainder takes the
+/// divisor's sign. Callers must reject a zero divisor and preflight the quotient's size.
+pub(crate) fn bigint_divmod_tuple(lhs: &BigInt, rhs: &BigInt, heap: &Heap) -> Value {
+    let (quotient, remainder) = lhs.div_mod_floor(rhs);
+    let quotient = LongInt::new(quotient).into_value(heap);
+    let remainder = LongInt::new(remainder).into_value(heap);
+    allocate_tuple(smallvec![quotient, remainder], heap)
 }
 
 impl From<BigInt> for LongInt {

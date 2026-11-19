@@ -1,5 +1,10 @@
 # Tests for BigInt (arbitrary precision integer) support
 
+import binascii
+import json
+import math
+from collections import Counter, deque
+
 # === Setup constants ===
 MAX_I64 = 9223372036854775807  # i64::MAX
 MIN_I64 = -MAX_I64 - 1  # i64::MIN (compute to avoid type checker overflow)
@@ -43,6 +48,76 @@ assert 10000000000000000000000000000000000000001 - 10000000000000000000000000000
 
 # bigint_literal ** int
 assert 10000000000000000000**2 == 10**38
+
+
+# === Interned literals through integer consumers ===
+def large_literal():
+    return 18446744073709551616
+
+
+literal = large_literal()
+assert large_literal() is literal
+assert int(literal) is literal
+assert +literal is literal
+computed = 1 << 64
+for n in [literal, computed]:
+    assert ~n == -18446744073709551617
+    assert abs(n) == computed
+    assert int(n) == computed
+    assert float(n) == 18446744073709551616.0
+    assert round(n) == computed
+    assert round(n, 2) == computed
+    assert round(n, -2) == 18446744073709551600
+    assert math.floor(n) == computed
+    assert math.ceil(n) == computed
+    assert math.trunc(n) == computed
+    assert complex(n) == complex(float(computed))
+    assert n + 1j == complex(float(computed), 1)
+    assert 1j + n == complex(float(computed), 1)
+    assert bin(n) == '0b1' + '0' * 64
+    assert oct(n) == '0o2000000000000000000000'
+    assert hex(n) == '0x10000000000000000'
+    assert pow(n, 3, 7) == 1
+    assert f'{n:x}' == '10000000000000000'
+    assert f'{n:.1f}' == '18446744073709551616.0'
+    assert '%d' % n == '18446744073709551616'
+    assert b'%x' % n == b'10000000000000000'
+    assert '%.1f' % n == '18446744073709551616.0'
+    assert b'%.1f' % n == b'18446744073709551616.0'
+    assert json.dumps({n: n}) == '{"18446744073709551616": 18446744073709551616}'
+    assert binascii.crc32(b'abc', n) == binascii.crc32(b'abc', 0)
+    assert binascii.crc_hqx(b'abc', n) == binascii.crc_hqx(b'abc', 0)
+    assert Counter('aba').most_common(n) == [('a', 2), ('b', 1)]
+    assert {n: 'value'}[computed] == 'value'
+    assert {computed: 'value'}[n] == 'value'
+    for sequence in ['a', b'a', [1], (1,)]:
+        try:
+            sequence * n
+            assert False, 'expected an oversized repetition count to raise'
+        except OverflowError as exc:
+            assert str(exc) == "cannot fit 'int' into an index-sized integer"
+        try:
+            n * sequence
+            assert False, 'expected an oversized repetition count to raise'
+        except OverflowError as exc:
+            assert str(exc) == "cannot fit 'int' into an index-sized integer"
+    for render, message in [
+        (lambda: '%c' % n, '%c arg not in range(0x110000)'),
+        (lambda: b'%c' % n, '%c arg not in range(256)'),
+        (lambda: '%*s' % (n, 'a'), 'Python int too large to convert to C ssize_t'),
+        (lambda: deque([1]).rotate(n), 'Python int too large to convert to C ssize_t'),
+    ]:
+        try:
+            render()
+            assert False, 'expected an oversized integer argument to raise'
+        except OverflowError as exc:
+            assert str(exc) == message
+    try:
+        items = [1]
+        items[n] = 2
+        assert False, 'expected an oversized assignment index to raise'
+    except IndexError as exc:
+        assert str(exc) == "cannot fit 'int' into an index-sized integer"
 
 # === int() parsing of big integers ===
 assert int('10000000000000000000000000000000000000000') == 10**40
@@ -237,8 +312,6 @@ assert d3[big_copy] == 'original'
 # Use 0 - MIN_I64 instead of -MIN_I64 to avoid type checker overflow
 neg_min = 0 - MIN_I64
 assert neg_min == MAX_I64 + 1
-
-# Note: ~bigger (bitwise not) tests skipped - Monty parser doesn't support ~ yet
 
 # === Floor division ===
 fd_result = bigger // 2
@@ -484,3 +557,145 @@ assert b'ab' * neg == b''
 zero = big - big
 assert 'ab' * zero == ''
 assert b'ab' * zero == b''
+
+# === Mixed int/float arithmetic with long ints ===
+big = 2**70
+assert big // 3.0 == 3.935305402391371e20
+assert -big // 3.0 == -3.935305402391371e20
+assert 3.0 // big == 0.0
+assert big % 3.0 == 1.0
+assert -big % 3.0 == 2.0
+assert big % -3.0 == -2.0
+assert 3.0 % -big == -1.1805916207174113e21
+assert divmod(-big, 3.0) == (-3.935305402391371e20, 2.0)
+assert divmod(3.0, -big) == (-1.0, -1.1805916207174113e21)
+assert 1.0**big == 1.0
+assert 0.5**big == 0.0
+assert big**1.5 == 4.056481920730334e31
+assert big**-1 == 8.470329472543003e-22
+assert pow(0.5, big) == 0.0
+assert pow(big, 1.5) == 4.056481920730334e31
+assert pow(big, -1) == 8.470329472543003e-22
+assert 2**-big == 0.0
+assert float(big) == 1.1805916207174113e21
+assert float(-big) == -1.1805916207174113e21
+assert float(100000000000000000000000000000) == 1e29
+assert 100000000000000000000000000000 * 1.0 == 1e29
+
+for compute in [lambda: big / 0.0, lambda: big // 0.0, lambda: big % 0.0, lambda: divmod(big, 0.0)]:
+    try:
+        compute()
+        assert False, 'expected ZeroDivisionError'
+    except ZeroDivisionError as e:
+        assert str(e) == 'division by zero'
+
+for compute in [lambda: 0.0**-big, lambda: pow(0.0, -big)]:
+    try:
+        compute()
+        assert False, 'expected ZeroDivisionError'
+    except ZeroDivisionError as e:
+        assert str(e) == 'zero to a negative power'
+
+# === Float conversion overflow ===
+# Every mixed int/float operation converts the int the way float() does, so an int
+# beyond the float range raises instead of turning into inf.
+huge = 10**400
+for compute in [
+    lambda: float(huge),
+    lambda: huge + 1.0,
+    lambda: 1.0 + huge,
+    lambda: huge - 1.0,
+    lambda: 1.0 - huge,
+    lambda: huge * 1.0,
+    lambda: 1.0 * huge,
+    lambda: -huge * 1.0,
+    lambda: huge / 1.0,
+    lambda: 1.0 / huge,
+    lambda: huge // 1.0,
+    lambda: 1.0 // huge,
+    lambda: huge % 1.0,
+    lambda: 1.0 % huge,
+    lambda: divmod(huge, 1.0),
+    lambda: divmod(1.0, huge),
+    lambda: huge**1.5,
+    lambda: 1.5**huge,
+    lambda: huge**-1,
+    lambda: 2**-huge,
+    lambda: pow(huge, 1.5),
+    lambda: pow(1.5, huge),
+    lambda: pow(huge, -1),
+    lambda: pow(2, -huge),
+    lambda: huge * float('inf'),
+    lambda: huge * float('nan'),
+]:
+    try:
+        compute()
+        assert False, 'expected OverflowError'
+    except OverflowError as e:
+        assert str(e) == 'int too large to convert to float'
+
+x = 1.0
+try:
+    x *= huge
+    assert False, 'expected OverflowError'
+except OverflowError as e:
+    assert str(e) == 'int too large to convert to float'
+
+# Comparisons are exact and never convert.
+assert 1.0 < huge
+assert huge != 1.0
+
+# float() rounds half to even at the float boundary and its range edge.
+assert float(2**64 + 2**11) == 1.8446744073709552e19
+assert float(2**64 + 2**11 + 1) == 1.8446744073709556e19
+assert float(2**64 + 3 * 2**11) == 1.844674407370956e19
+assert float(2**1024 - 2**971) == 1.7976931348623157e308
+assert float(2**1024 - 2**970 - 1) == 1.7976931348623157e308
+try:
+    float(2**1024 - 2**970)
+    assert False, 'expected OverflowError'
+except OverflowError as e:
+    assert str(e) == 'int too large to convert to float'
+
+# === True division rounds once ===
+# int / int divides the integers and rounds to the nearest float, so operands beyond
+# the float range still divide, and i64 operands above 2**53 do not round twice.
+assert huge / huge == 1.0
+assert (huge + 1) / huge == 1.0
+assert huge / (huge // 2) == 2.0
+assert 1 / huge == 0.0
+assert str(-1 / huge) == '-0.0'
+assert (2**1024 - 2**971) / 1 == 1.7976931348623157e308
+assert (2**1024 - 2**970 - 1) / 1 == 1.7976931348623157e308
+assert (2**63 - 1) / (2**62 + 1) == 2.0
+assert -(2**63) / 3 == -3.0744573456182584e18
+assert 1 / 2**1074 == 5e-324
+assert 1 / 2**1075 == 0.0
+assert 3 / 2**1076 == 5e-324
+assert 3 / 2**1075 == 1e-323
+assert 5 / 2**1075 == 1e-323
+
+for compute in [lambda: huge / 1, lambda: -huge / 3, lambda: (2**1024 - 2**970) / 1, lambda: huge / -(2**70)]:
+    try:
+        compute()
+        assert False, 'expected OverflowError'
+    except OverflowError as e:
+        assert str(e) == 'integer division result too large for a float'
+
+# A zero base still converts the exponent first, so an out-of-range exponent overflows
+# before the zero-to-a-negative-power check.
+for compute in [lambda: 0**-huge, lambda: pow(0, -huge), lambda: False**-huge, lambda: pow(False, -huge)]:
+    try:
+        compute()
+        assert False, 'expected OverflowError'
+    except OverflowError as e:
+        assert str(e) == 'int too large to convert to float'
+for compute in [lambda: 0**-big, lambda: pow(0, -big), lambda: False**-big, lambda: (big - big) ** -big]:
+    try:
+        compute()
+        assert False, 'expected ZeroDivisionError'
+    except ZeroDivisionError as e:
+        assert str(e) == 'zero to a negative power'
+assert 0 / big == 0.0
+assert str(0 / -big) == '-0.0'
+assert str(-0.0 // big) == '-0.0'

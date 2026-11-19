@@ -4,22 +4,22 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pydantic-monty"
-description = "The Monty sandboxed Python interpreter: bindings plus the worker binary"
+description = "Monty, the Python sandbox: bindings plus the worker binary"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 # SPDX expression only, no `license-files`: the maturin-built siblings carry the
 # licence the same way, from the Cargo workspace's `license` field
 license = "MIT"
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
     "Intended Audience :: System Administrators",
@@ -33,11 +33,14 @@ classifiers = [
 ]
 # version and both pins are rewritten from the Cargo workspace version by
 # `crates/monty-python/build.rs` — don't edit them by hand
-version = "0.0.21"
+version = "1.6.0"
 dependencies = [
-    "pydantic-monty-client==0.0.21",
-    "pydantic-monty-runtime==0.0.21",
+    "pydantic-monty-client==1.6.0",
+    "pydantic-monty-runtime==1.6.0",
 ]
+
+[project.optional-dependencies]
+opentelemetry = ["pydantic-monty-client[opentelemetry]"]
 
 [project.scripts]
 # the `monty` binary comes from `pydantic-monty-runtime`, so without this the

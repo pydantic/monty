@@ -12,14 +12,26 @@ mod compare;
 mod context_manager;
 mod exceptions;
 mod format;
+mod import_star;
+mod module_cache;
+mod module_finder;
+mod namespace;
+mod pattern;
 mod recursion;
 mod scheduler;
 
-use std::mem;
+use std::{borrow::Cow, mem};
 
+pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
-use monty_types::{InvalidInputError, MontyObject, OsFunctionCall, PrintWriter};
-pub(crate) use recursion::{ContainsVM, RecursionToken};
+pub(crate) use collections::unpack_exact;
+use exceptions::CaughtException;
+pub(crate) use module_cache::ModuleCache;
+pub(crate) use module_finder::PendingImport;
+use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, SourceRange};
+pub(crate) use namespace::{FrameGlobals, FrameNamespace, MissingNames, function_namespace};
+use recursion::frame_recursion_depth;
+pub(crate) use recursion::{ContainsVM, RecursionToken, RunReentryGuard};
 use scheduler::Scheduler;
 
 use crate::{
@@ -28,20 +40,37 @@ use crate::{
     builtins::Builtins,
     bytecode::{
         code::{Code, LocationEntry},
-        op::{Opcode, decode_assert_flags},
+        op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, decode_assert_flags},
     },
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader, TrackedHeap},
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
-    modules::{StandardLib, json::JsonStringCache, re::RePatternCache},
+    modules::{
+        StandardLib,
+        json::{JsonStringCache, apply_json_load},
+        random::apply_seed_random,
+        re::RePatternCache,
+        time::apply_clock_reading,
+    },
+    name_map::NameMap,
     object_bridge::MontyObjectExt,
-    os_dispatch::{PendingOsEffect, listdir_names, release_pending_effect},
+    os_dispatch::{
+        PendingEffect, PostConversionEffect, PreConversionEffect, Reshaped, check_raw_call_paths,
+        release_pending_effect, resolve_call_paths, urandom_reply_error,
+    },
     parse::CodeRange,
+    py_value::PyValue,
+    run::{Program, SessionTables, VmEnv},
     types::{
-        Dict, LongInt, PyTrait,
-        file::{apply_buffer_store, apply_write_position},
+        Dict, PyTrait, SessionRandom,
+        file::{
+            apply_buffer_load, apply_buffer_store, apply_file_next, apply_file_seek_end, apply_open_name,
+            apply_write_position,
+        },
+        random::SEED_BYTES,
+        str::allocate_string,
     },
     value::{EitherStr, Value},
 };
@@ -61,51 +90,42 @@ enum AwaitResult {
     Yield(Vec<CallId>),
 }
 
-/// Tries an operation and handles exceptions, reloading cached frame state.
-///
-/// Use this in the main run loop where `cached_frame`
-/// are used. After catching an exception, reloads the cache since the handler
-/// may be in a different frame.
-macro_rules! try_catch_sync {
-    ($self:expr, $cached_frame:ident, $expr:expr) => {
-        if let Err(e) = $expr {
-            if let Some(result) = $self.handle_exception(e) {
-                return Err(result);
-            }
-            // Exception was caught - handler may be in different frame, reload cache
-            reload_cache!($self, $cached_frame);
+/// Yields when an unhandled task exception leaves `cleanup_current_task`'s
+/// parked frame with no successor. Dispatch must not execute that frame.
+/// [`VM::pending_futures_exit`] returns surviving tasks' pending calls.
+macro_rules! yield_if_parked {
+    ($self:expr) => {
+        if $self.current_frame.is_parked {
+            return $self.pending_futures_exit();
         }
     };
 }
 
-/// Handles an exception and reloads cached frame state if caught.
-///
-/// Use this in the main run loop where `cached_frame`
-/// are used. After catching an exception, reloads the cache since the handler
-/// may be in a different frame.
+/// Tries an operation and routes a Python exception through the active frames.
+macro_rules! try_catch {
+    ($self:expr, $expr:expr) => {
+        if let Err(e) = $expr {
+            if let Some(result) = $self.handle_exception(e) {
+                return Err(result);
+            }
+            yield_if_parked!($self);
+        }
+    };
+}
+
+/// Routes a Python exception through the active frames.
 ///
 /// Wrapped in a block to allow use in match arm expressions.
-macro_rules! catch_sync {
-    ($self:expr, $cached_frame:ident, $err:expr) => {{
+macro_rules! catch {
+    ($self:expr, $err:expr) => {{
         if let Some(result) = $self.handle_exception($err) {
             return Err(result);
         }
-        // Exception was caught - handler may be in different frame, reload cache
-        reload_cache!($self, $cached_frame);
+        yield_if_parked!($self);
     }};
 }
 
-/// Reloads cached frame state from the current frame.
-///
-/// Call this after any operation that modifies the frame stack (calls, returns,
-/// exception handling).
-macro_rules! reload_cache {
-    ($self:expr, $cached_frame:ident) => {{
-        $cached_frame = $self.new_cached_frame();
-    }};
-}
-
-/// Applies a relative jump offset to the cached IP.
+/// Applies a relative jump offset to the current frame IP.
 ///
 /// Uses checked arithmetic to safely compute the new IP, panicking if the
 /// jump would result in a negative or overflowing instruction pointer.
@@ -124,101 +144,33 @@ macro_rules! jump_relative {
 /// - `Ok(Some(FrameExit::NameLookup { .. }))`: unresolved name, yield to host
 /// - `Err(e)`: exception (e.g., UnboundLocalError)
 macro_rules! handle_load_result {
-    ($self:expr, $cached_frame:ident, $result:expr) => {
+    ($self:expr, $result:expr) => {
         match $result {
             Ok(None) => {}
-            Ok(Some(frame_exit)) => {
-                $self.current_frame_mut().ip = $cached_frame.ip;
-                return Ok(frame_exit);
-            }
-            Err(e) => catch_sync!($self, $cached_frame, e),
+            Ok(Some(frame_exit)) => return Ok(frame_exit),
+            Err(e) => catch!($self, e),
         }
     };
 }
 
 /// Handles the result of a call operation that returns `CallResult`.
 ///
-/// This macro eliminates the repetitive pattern of matching on `CallResult`
-/// variants that appears in LoadAttr, CallFunction, CallFunctionKw, CallAttr,
-/// CallAttrKw, and CallFunctionExtended opcodes.
-///
-/// Actions taken for each variant:
-/// - `Push(value)`: Push the value onto the stack
-/// - `FramePushed`: Reload the cached frame (a new frame was pushed)
-/// - `External(ext_id, args)`: Return `FrameExit::ExternalCall` to yield to host
-/// - `OsCall(call)`: Return `FrameExit::OsCall` to yield to host
-/// - `MethodCall(name, args)`: Return `FrameExit::MethodCall` to yield to host
-/// - `AwaitValue(value)`: Push value, then implicitly await it via `exec_get_awaitable`
-/// - `Err(err)`: Handle the exception via `catch_sync!`
+/// Used by LoadAttr, the call opcodes, `MatchAttr` and the context-manager
+/// opcodes. `Value` and `FramePushed` are handled inline; every suspending or
+/// awaiting variant goes through the outlined [`VM::suspend_call_result`], so
+/// each expansion adds little to the dispatch loop's stack frame — native
+/// recursion (`__repr__` calling `repr`) re-enters that loop once per level.
 macro_rules! handle_call_result {
-    ($self:expr, $cached_frame:ident, $result:expr) => {
+    ($self:expr, $result:expr) => {
         match $result {
             Ok(CallResult::Value(result)) => $self.push(result),
-            Ok(CallResult::FramePushed) => reload_cache!($self, $cached_frame),
-            Ok(CallResult::External(name, args)) => {
-                let call_id = $self.allocate_call_id();
-                let name_load_ip = $self.ext_function_load_ip.take();
-                // Sync cached IP back to frame before snapshot for resume
-                $self.current_frame_mut().ip = $cached_frame.ip;
-                return Ok(FrameExit::ExternalCall {
-                    function_name: name,
-                    args,
-                    call_id,
-                    name_load_ip,
-                });
-            }
-            Ok(CallResult::OsCall(function_call)) => {
-                let call_id = $self.allocate_call_id();
-                // Sync cached IP back to frame before snapshot for resume
-                $self.current_frame_mut().ip = $cached_frame.ip;
-                return Ok(FrameExit::OsCall {
-                    function_call,
-                    call_id,
-                    effect: None,
-                });
-            }
-            Ok(CallResult::OsCallWithEffect { call, effect }) => {
-                let call_id = $self.allocate_call_id();
-                // Sync cached IP back to frame before snapshot for resume
-                $self.current_frame_mut().ip = $cached_frame.ip;
-                // Not armed here — this exit may still be rejected on its
-                // way out, and only a dispatched call earns a `resume`.
-                return Ok(FrameExit::OsCall {
-                    function_call: call,
-                    call_id,
-                    effect: Some(effect),
-                });
-            }
-            Ok(CallResult::MethodCall(method_name, args)) => {
-                let call_id = $self.allocate_call_id();
-                // Sync cached IP back to frame before snapshot for resume
-                $self.current_frame_mut().ip = $cached_frame.ip;
-                return Ok(FrameExit::MethodCall {
-                    method_name,
-                    args,
-                    call_id,
-                });
-            }
-            Ok(CallResult::AwaitValue(value)) => {
-                // Push the value and implicitly await it (used by asyncio.run())
-                $self.push(value);
-                $self.current_frame_mut().ip = $cached_frame.ip;
-                match $self.exec_get_awaitable() {
-                    Ok(AwaitResult::ValueReady(value)) => {
-                        $self.push(value);
-                    }
-                    Ok(AwaitResult::FramePushed) => {
-                        reload_cache!($self, $cached_frame);
-                    }
-                    Ok(AwaitResult::Yield(pending_calls)) => {
-                        return Ok(FrameExit::ResolveFutures(pending_calls));
-                    }
-                    Err(e) => {
-                        catch_sync!($self, $cached_frame, e);
-                    }
-                }
-            }
-            Err(err) => catch_sync!($self, $cached_frame, err),
+            Ok(CallResult::FramePushed) => {}
+            Ok(other) => match $self.suspend_call_result(other) {
+                Ok(None) => {}
+                Ok(Some(exit)) => return Ok(exit),
+                Err(err) => catch!($self, err),
+            },
+            Err(err) => catch!($self, err),
         }
     };
 }
@@ -247,6 +199,8 @@ pub enum FrameExit {
         /// (without external function support), this IP is used to restore the frame pointer
         /// before raising `NameError`, so the traceback points to the name rather than the call.
         name_load_ip: Option<usize>,
+        /// The callee is an async host function (see [`CallResult::External`]).
+        is_async: bool,
     },
 
     /// Execution paused for an os function call.
@@ -262,24 +216,49 @@ pub enum FrameExit {
         /// Unique ID for this call, used for async correlation.
         call_id: CallId,
         /// Post-processing for this call's result, armed on
-        /// [`VM::pending_os_effect`] only once the call reaches the host
+        /// [`VM::pending_effect`] only once the call reaches the host
         /// (`convert_frame_exit`); dropping the exit releases it instead.
-        effect: Option<PendingOsEffect>,
+        effect: Option<PendingEffect>,
     },
 
-    /// Execution paused for a dataclass method call.
+    /// Execution paused for a host-routed call: a method call on a host
+    /// class instance, or on a host class type (a classmethod, or
+    /// construction — spelled `__call__`).
     ///
-    /// The caller should invoke the method on the original Python dataclass and call
-    /// `resume()` with the result. The `method_name` is the attribute name (e.g.
-    /// `"distance"`) and `args` includes the dataclass instance as the first argument
-    /// (`self`).
+    /// The caller should invoke the method on the original host object
+    /// (routed by the `object_id` uuid) and call `resume()` with the
+    /// result. The receiver is NOT included in `args`.
     MethodCall {
-        /// Method name (e.g., "distance").
+        /// Method name (e.g. "distance", or "__call__" for construction).
         method_name: EitherStr,
-        /// Arguments including the dataclass instance as the first positional arg.
+        /// Arguments for the call (the receiver is not among them).
         args: ArgValues,
         /// Unique ID for this call, used for async correlation.
         call_id: CallId,
+        /// Uuid of the routed receiver (instance or class type).
+        object_id: MontyUuid,
+    },
+
+    /// Execution paused for a lazy attribute lookup on a host-backed object
+    /// (a class instance, or a class type when `type_object` is true).
+    ///
+    /// Produced by `obj.attr` / `Type.attr` (and `getattr()` / `hasattr()`)
+    /// when `attr` is public and missing from the eager attrs. Resumed by
+    /// value like `NameLookup` (no call_id); an "undefined" answer raises
+    /// `AttributeError` naming `class_name` unless `effect` says otherwise.
+    AttrLookup {
+        /// The attribute name being looked up.
+        name: EitherStr,
+        /// Class name for the AttributeError message.
+        class_name: String,
+        /// Uuid of the object whose attribute is read.
+        object_id: MontyUuid,
+        /// True for a lookup on a class type object — selects CPython's
+        /// `type object '...' has no attribute ...` message on failure.
+        type_object: bool,
+        /// How `getattr()` / `hasattr()` consume the answer; `None` for
+        /// `obj.attr`. The only heap reference this exit can carry.
+        effect: Option<PendingLookupEffect>,
     },
 
     /// All tasks are blocked waiting for external futures to resolve.
@@ -322,6 +301,7 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
                 // Never reached the host, so no `resume` will consume it.
                 release_pending_effect(effect, heap);
             }
+            Self::AttrLookup { effect, .. } => effect.drop_with(heap),
             Self::ResolveFutures(_) | Self::NameLookup { .. } => {}
         }
     }
@@ -333,8 +313,11 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
 /// instruction pointer. This design avoids sync bugs on call/return.
 #[derive(Debug)]
 pub struct CallFrame<'code> {
-    /// Bytecode being executed.
+    /// Compiled body, stable even when runtime compilation publishes more functions.
     code: &'code Code,
+
+    /// Hoisted instruction slice, avoiding a `Code` dereference on every fetch.
+    bytecode: &'code [u8],
 
     /// Instruction pointer within this frame's bytecode.
     ip: usize,
@@ -342,8 +325,9 @@ pub struct CallFrame<'code> {
     /// Base index into the VM stack for this frame's locals region.
     ///
     /// The frame's locals occupy `stack[stack_base..stack_base + locals_count]`,
-    /// and operands are pushed above that.
-    stack_base: usize,
+    /// and operands are pushed above that. `u32` keeps the frame small; the
+    /// stack can never hold that many values.
+    stack_base: u32,
 
     /// Number of local variable slots in this frame.
     ///
@@ -354,7 +338,7 @@ pub struct CallFrame<'code> {
     /// Base of this frame's entries in the VM-wide `exception_stack`.
     /// Recorded region depths are relative to this index, keeping caller
     /// exceptions intact when abandoned handlers are unwound.
-    exception_stack_base: usize,
+    exception_stack_base: u32,
 
     /// Function ID (for tracebacks). None for module-level code.
     function_id: Option<FunctionId>,
@@ -368,14 +352,45 @@ pub struct CallFrame<'code> {
     /// and return to the caller. Supports `evaluate_function`.
     should_return: bool,
 
-    /// Whether this frame is a class `__init__` running for `Foo(...)`.
+    /// Whether this is a non-executing frame parked between active tasks.
+    is_parked: bool,
+
+    /// Where names that are not stack slots resolve; `None` for every
+    /// ordinary frame. Owns its dict references: released by
+    /// `cleanup_frame_state`, or taken by `serialize` for a snapshot.
+    namespace: Option<Box<FrameNamespace>>,
+
+    /// Whether this frame is a class `__init__` running for `Foo(...)`, or the
+    /// body of a module imported from a file.
     ///
     /// When `true`, the `ReturnValue` handler discards the frame's return value
-    /// (`__init__` returns `None`) and leaves the instance — pushed onto the
-    /// caller's operand stack before this frame was created — as the result of the
-    /// construction. Threaded through serialization (`SerializedFrame`) so a
-    /// suspended initializer resumes correctly.
+    /// (`None`) and leaves the instance or module — pushed onto the caller's
+    /// operand stack before this frame was created — as the result of the
+    /// construction or import. Threaded through serialization (`SerializedFrame`)
+    /// so a suspended initializer resumes correctly.
     is_initializer: bool,
+
+    /// Module name for `LoadAttrImport` errors, set by `LoadModule`/`LoadSubmodule`.
+    /// Keeping it on the frame avoids another opcode operand; the compiler emits
+    /// no intervening instructions that change it.
+    import_from_module: Option<StringId>,
+}
+
+/// Narrows a VM stack index to the frame's `u32` field.
+/// Panics instead of truncating an index beyond the frame representation.
+#[inline]
+pub(super) fn stack_index(index: usize) -> u32 {
+    u32::try_from(index).expect("VM stack index exceeds u32")
+}
+
+/// The code a saved frame runs: its function's, or `module_code` for the
+/// module-level frame, which has no function ID.
+pub(super) fn frame_code<'code>(
+    interns: &'code Interns,
+    module_code: &'code Code,
+    function_id: Option<FunctionId>,
+) -> &'code Code {
+    function_id.map_or(module_code, |id| &interns.get_function(id).code)
 }
 
 impl<'code> CallFrame<'code> {
@@ -386,15 +401,42 @@ impl<'code> CallFrame<'code> {
     pub fn new_module(code: &'code Code, exception_stack_base: usize) -> Self {
         Self {
             code,
+            bytecode: code.bytecode(),
             ip: 0,
             stack_base: 0,
             locals_count: 0,
-            exception_stack_base,
+            exception_stack_base: stack_index(exception_stack_base),
             function_id: None,
             call_offset: None,
             should_return: false,
+            is_parked: false,
+            namespace: None,
             is_initializer: false,
+            import_from_module: None,
         }
+    }
+
+    /// Creates a non-executing frame for a VM with no active Python task.
+    fn new_parked(code: &'code Code) -> Self {
+        let mut frame = Self::new_module(code, 0);
+        frame.is_parked = true;
+        frame
+    }
+
+    /// Parks this finished frame between tasks; its namespace must already be released.
+    fn park(&mut self, module_code: &'code Code) {
+        self.code = module_code;
+        self.bytecode = module_code.bytecode();
+        self.ip = 0;
+        self.stack_base = 0;
+        self.locals_count = 0;
+        self.exception_stack_base = 0;
+        self.function_id = None;
+        self.call_offset = None;
+        self.should_return = false;
+        self.is_parked = true;
+        self.is_initializer = false;
+        debug_assert!(self.namespace.is_none(), "parked frame still owns a namespace");
     }
 
     /// Creates a new call frame for a function call.
@@ -412,58 +454,32 @@ impl<'code> CallFrame<'code> {
         exception_stack_base: usize,
         function_id: FunctionId,
         call_offset: Option<u32>,
+        namespace: Option<Box<FrameNamespace>>,
     ) -> Self {
         Self {
             code,
+            bytecode: code.bytecode(),
             ip: 0,
-            stack_base,
+            stack_base: stack_index(stack_base),
             locals_count,
-            exception_stack_base,
+            exception_stack_base: stack_index(exception_stack_base),
             function_id: Some(function_id),
             call_offset,
             should_return: false,
+            is_parked: false,
+            namespace,
             is_initializer: false,
+            import_from_module: None,
         }
     }
 }
 
-/// Cached state of the VM derived from the current frame as an optimization.
-///
-/// Holds the hot fields from the current `CallFrame` to avoid repeated
-/// `frames.last()` lookups in the main opcode loop.
-#[derive(Debug, Copy, Clone)]
-pub struct CachedFrame<'code> {
-    /// Bytecode being executed.
-    code: &'code Code,
-
-    /// Instruction pointer within this frame's bytecode.
-    ip: usize,
-
-    /// Base index into the VM stack for this frame's locals.
-    stack_base: usize,
-}
-
-impl<'code> From<&CallFrame<'code>> for CachedFrame<'code> {
-    fn from(frame: &CallFrame<'code>) -> Self {
-        Self {
-            code: frame.code,
-            ip: frame.ip,
-            stack_base: frame.stack_base,
-        }
-    }
-}
-
-impl CachedFrame<'_> {
-    /// Fetches `N` bytes from bytecode at the current IP, advancing IP by `N`.
-    ///
-    /// Performs a single bounds check covering all `N` bytes. All typed fetch
-    /// helpers are built on top of this so each fetched operand — even
-    /// multi-byte combinations like `u16 + u8 + u8` — costs exactly one
-    /// bounds check.
+impl CallFrame<'_> {
+    /// Fetches `N` operand bytes with a single bounds check and advances the frame IP.
     #[inline]
     fn fetch_array<const N: usize>(&mut self) -> [u8; N] {
-        let Some(bytes) = self.code.bytecode().get(self.ip..).and_then(<[u8]>::first_chunk::<N>) else {
-            unreachable!("cached instruction IP is out of bounds of the bytecode")
+        let Some(bytes) = self.bytecode.get(self.ip..).and_then(<[u8]>::first_chunk::<N>) else {
+            unreachable!("instruction IP is out of bounds of the bytecode")
         };
         self.ip += N;
         *bytes
@@ -528,47 +544,89 @@ impl CachedFrame<'_> {
         let [a, b, c, d] = self.fetch_array();
         (u16::from_le_bytes([a, b]), c, d)
     }
+
+    /// Fetches two little-endian `u16`s followed by a `u8`, in a single bounds check.
+    ///
+    /// Mirrors `CodeBuilder::emit_name_op` on the encode side.
+    #[inline]
+    fn fetch_u16_u16_u8(&mut self) -> (u16, u16, u8) {
+        let [slot_lo, slot_hi, name_lo, name_hi, flags] = self.fetch_array();
+        (
+            u16::from_le_bytes([slot_lo, slot_hi]),
+            u16::from_le_bytes([name_lo, name_hi]),
+            flags,
+        )
+    }
+
+    /// Start of this frame's locals region on the VM stack.
+    #[inline]
+    pub(super) fn stack_base(&self) -> usize {
+        self.stack_base as usize
+    }
+
+    /// Start of this frame's entries in the VM-wide `exception_stack`.
+    #[inline]
+    pub(super) fn exception_stack_base(&self) -> usize {
+        self.exception_stack_base as usize
+    }
 }
 
 /// Serializable representation of a call frame.
 ///
 /// Cannot store `&Code` (a reference) — instead stores `FunctionId` to look up
 /// the pre-compiled Code object on resume. Module-level code uses `None`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct SerializedFrame {
     /// Which function's code this frame executes (None = module-level).
+    #[serde(rename = "F")]
     function_id: Option<FunctionId>,
 
     /// Instruction pointer within this frame's bytecode.
+    #[serde(rename = "P")]
     ip: usize,
 
     /// Base index into the VM stack for this frame's locals region.
+    #[serde(rename = "S")]
     stack_base: usize,
 
     /// Number of local variable slots (0 for module-level frames).
+    #[serde(rename = "L")]
     locals_count: u16,
 
     /// Base index into the VM-wide `exception_stack` for this frame.
     /// See `CallFrame.exception_stack_base`.
+    #[serde(rename = "E")]
     exception_stack_base: usize,
 
     /// Caller's bytecode offset at the call site (for tracebacks). See
     /// `CallFrame.call_offset`.
+    #[serde(rename = "C")]
     call_offset: Option<u32>,
 
-    /// Whether this frame is a class `__init__` (see `CallFrame.is_initializer`).
+    /// Whether this frame is a class `__init__` or an imported module body (see `CallFrame.is_initializer`).
     ///
     /// Unlike `should_return`, an initializer frame can legitimately be live
     /// across a suspend (an `__init__` that calls an external/OS function), so it
     /// must round-trip — otherwise the resumed frame would push `__init__`'s
     /// `None` instead of leaving the instance on the stack.
-    #[serde(default)]
+    #[serde(rename = "I")]
     is_initializer: bool,
+
+    /// Frame namespace, with ownership of its dict references (see
+    /// `CallFrame.namespace`).
+    #[serde(rename = "N")]
+    namespace: Option<Box<FrameNamespace>>,
+
+    /// The `from ... import` in progress, if the frame suspended inside one.
+    #[serde(default, rename = "M")]
+    import_from_module: Option<StringId>,
 }
 
 impl CallFrame<'_> {
-    /// Converts this frame to a serializable representation.
-    fn serialize(&self) -> SerializedFrame {
+    /// Converts this frame to a serializable representation, moving the
+    /// namespace's owned references across so the live frame releases nothing.
+    fn serialize(&mut self) -> SerializedFrame {
+        assert!(!self.is_parked, "cannot serialize a parked frame");
         assert!(
             !self.should_return,
             "cannot serialize frame marked for return - not yet supported"
@@ -576,11 +634,13 @@ impl CallFrame<'_> {
         SerializedFrame {
             function_id: self.function_id,
             ip: self.ip,
-            stack_base: self.stack_base,
+            stack_base: self.stack_base(),
             locals_count: self.locals_count,
-            exception_stack_base: self.exception_stack_base,
+            exception_stack_base: self.exception_stack_base(),
             call_offset: self.call_offset,
             is_initializer: self.is_initializer,
+            namespace: mem::take(&mut self.namespace),
+            import_from_module: self.import_from_module,
         }
     }
 }
@@ -615,7 +675,7 @@ pub struct VMSnapshot {
     /// When entering an except handler, the exception is pushed onto this stack.
     /// When exiting via `ClearException`, the top is popped. This allows nested
     /// except handlers to restore the outer exception context.
-    exception_stack: Vec<Value>,
+    exception_stack: Vec<CaughtException>,
 
     /// IP of the instruction that caused the pause (for exception handling).
     instruction_ip: usize,
@@ -626,9 +686,79 @@ pub struct VMSnapshot {
     scheduler: Scheduler,
 
     /// In-flight resume effect for the paused OS call, if any. See
-    /// [`VM::pending_os_effect`].
+    /// [`VM::pending_effect`].
+    pending_effect: Option<PendingEffect>,
+    /// In-flight resume effect for the paused lazy attribute lookup, if any.
+    /// See [`VM::pending_lookup_effect`].
+    pending_lookup_effect: Option<PendingLookupEffect>,
+
+    /// Working directory at the pause, including any `os.chdir` so far.
+    cwd: String,
+    /// The session's `random` state at the pause.
+    random: SessionRandom,
+    /// The session's file modules at the pause.
     #[serde(default)]
-    pending_os_effect: Option<PendingOsEffect>,
+    modules: ModuleCache,
+}
+
+/// What an abandoned snapshot hands back to its REPL session: the state that
+/// outlives a snippet.
+pub(crate) struct AbandonedState {
+    pub globals: Vec<Value>,
+    pub cwd: String,
+    pub random: SessionRandom,
+    pub modules: ModuleCache,
+}
+
+impl VMSnapshot {
+    /// Discards the in-flight execution state of a snapshot that will never be
+    /// restored, releasing every heap reference it holds (operand and exception
+    /// stacks, scheduler tasks, pending resume effects), and returns the
+    /// globals, working directory, `random` generator and file modules so an
+    /// abandoned REPL snippet keeps its namespace, any `os.chdir` it made, any
+    /// seed it set and any module it finished importing. Mirrors `VM::drop`.
+    pub(crate) fn abandon(self, heap: &mut TrackedHeap) -> AbandonedState {
+        let Self {
+            stack,
+            globals,
+            frames,
+            exception_stack,
+            mut scheduler,
+            pending_effect,
+            pending_lookup_effect,
+            cwd,
+            random,
+            mut modules,
+            ..
+        } = self;
+        heap.with(&mut (), |heap, ()| {
+            release_pending_effect(pending_effect, heap);
+            pending_lookup_effect.drop_with(heap);
+            exception_stack.drop_with(heap);
+            stack.drop_with(heap);
+            for frame in frames {
+                frame.namespace.drop_with(heap);
+            }
+            scheduler.cleanup(heap);
+            // a module body interrupted here must run again at the next import
+            modules.remove_unfinished(heap);
+        });
+        AbandonedState {
+            globals,
+            cwd,
+            random,
+            modules,
+        }
+    }
+
+    /// Number of tasks the scheduler held when this snapshot was taken.
+    ///
+    /// Test-only bridge for [`crate::ResolveFutures::__live_task_count_for_tests`];
+    /// `scheduler` is private to this module.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn live_task_count(&self) -> usize {
+        self.scheduler.task_count()
+    }
 }
 
 // ============================================================================
@@ -655,14 +785,21 @@ pub struct VM<'h> {
     /// and are accessed via dedicated opcodes.
     pub(crate) globals: Vec<Value>,
 
-    /// Call stack — function frames (each frame has its own IP).
-    frames: Vec<CallFrame<'h>>,
+    /// Frame currently executing, or a placeholder while no task is active.
+    current_frame: CallFrame<'h>,
+
+    /// Caller frames suspended below `current_frame`.
+    suspended_frames: Vec<CallFrame<'h>>,
 
     /// Heap for reference-counted objects.
     pub(crate) heap: &'h mut HeapReader<'h>,
 
-    /// Interned strings/bytes.
+    /// Stable committed entries, which remain borrowable across runtime compilation.
     pub(crate) interns: &'h Interns,
+
+    /// Module-level global names, slot by slot; extended alongside
+    /// [`globals`](Self::globals) when runtime-compiled code binds a new name.
+    pub(crate) global_names: &'h mut NameMap,
 
     /// Print output writer, borrowed so callers retain access to collected output.
     pub(crate) print_writer: PrintWriter<'h>,
@@ -673,7 +810,7 @@ pub struct VM<'h> {
     /// When entering an except handler, the exception is pushed onto this stack.
     /// When exiting via `ClearException`, the top is popped. This allows nested
     /// except handlers to restore the outer exception context.
-    exception_stack: Vec<Value>,
+    exception_stack: Vec<CaughtException>,
 
     /// IP of the instruction being executed (for exception table lookup).
     ///
@@ -692,7 +829,7 @@ pub struct VM<'h> {
     ///
     /// Stored here because the main task's frames have `function_id: None` and
     /// need a reference to the module code when being restored after task switching.
-    module_code: Option<&'h Code>,
+    module_code: &'h Code,
 
     /// Bytecode IP of the most recent `LoadGlobalCallable` that
     /// pushed an `ExtFunction` for an undefined name.
@@ -720,140 +857,162 @@ pub struct VM<'h> {
     /// VM is single-threaded and OS calls are strictly request/response — so a
     /// single `Option` is sufficient even with async tasks (which interleave
     /// between OS calls, not within one).
-    pub(crate) pending_os_effect: Option<PendingOsEffect>,
+    pub(crate) pending_effect: Option<PendingEffect>,
 
-    /// Current recursion depth — charged by function-call frames and by nested
+    /// How the paused lazy attribute lookup's answer is consumed on `resume`
+    /// (`hasattr()` / `getattr()` default), armed like
+    /// [`pending_effect`](Self::pending_effect) once the lookup reaches
+    /// the host; `None` for `obj.attr` and when nothing is in flight.
+    pub(crate) pending_lookup_effect: Option<PendingLookupEffect>,
+
+    /// Current recursion depth — charged by non-frozen call frames and by nested
     /// data-structure traversals (`repr`/`eq`/`cmp`/`hash`, json, ...).
     ///
     /// See [`recursion`](self::recursion) for the guard/token primitives that
     /// maintain it. Not serialized: it is reconstructed from the active frame
-    /// count on `restore` and rebalanced per-task across async switches.
+    /// count, excluding root and frozen frames, on `restore` and async switches.
     recursion_depth: usize,
 
     /// Reusable scratch buffer for building a sync call's locals, avoiding a
     /// `malloc`/`free` per call. Only held transiently within
     /// `call_sync_function`, so one shared buffer is safe under recursion.
     namespace_scratch: Vec<Value>,
-    /// Remaining native Rust call-stack re-entry budget, counted down from
-    /// [`recursion::MAX_RUN_REENTRY_DEPTH`] only around `evaluate_function`'s
-    /// nested call into [`Self::run`] (the one place the interpreter recurses
-    /// on its own stack instead of the heap-allocated `frames` vec).
-    ///
-    /// Not serialized: a nested `run()` never reaches a snapshot boundary (its
-    /// non-`Return` exits are converted to `NotImplementedError` in
-    /// `evaluate_function`), so the budget is always full at a snapshot;
-    /// `debug_assert!`-checked in [`Self::snapshot`].
+    /// Remaining native stack budget for `evaluate_function`, partials and callable-instance dispatch.
+    /// Not serialized: nested runs cannot suspend, and callable wrappers release their
+    /// charge before returning a suspending `CallResult`. Checked by [`Self::snapshot`].
     run_reentry_depth: u8,
 
     /// Per-run cache of compiled patterns for module-level `re.*` calls. Not
     /// snapshotted (a pure performance cache), so default-initialized on restore.
     pub(crate) re_pattern_cache: RePatternCache,
 
-    /// UTF-8 byte cap for each operand repr in introspected assert messages.
-    /// Supplied by the executor on construction, so it is not snapshotted.
-    pub(crate) assert_repr_max_bytes: u32,
+    /// Module generator and state for initializing unseeded generators.
+    /// Preserved across snapshots and REPL feeds, including `random.seed()` changes.
+    pub(crate) random: SessionRandom,
+
+    /// Modules imported from files, preserved across snapshots and REPL feeds.
+    pub(crate) modules: ModuleCache,
+
+    /// Working directory, `__file__` inputs and the assert-repr cap for this
+    /// run. Rebuilt from the executor on restore, except the working
+    /// directory, which travels in the snapshot because `os.chdir` may have
+    /// moved it.
+    pub(crate) env: VmEnv<'h>,
 }
 
 impl<'h> VM<'h> {
-    /// Creates a new VM with the given runtime context.
+    /// Creates a new VM ready to run `program`'s module code.
+    ///
+    /// The global-name map is borrowed mutably; committed intern entries and
+    /// `program` remain shared while runtime compilation appends new entries.
     pub fn new(
         globals: Vec<Value>,
+        tables: &'h mut SessionTables,
+        program: &'h Program,
         heap: &'h mut HeapReader<'h>,
-        interns: &'h Interns,
         print_writer: PrintWriter<'h>,
-        assert_repr_max_bytes: u32,
     ) -> Self {
+        let SessionTables { global_names, interns } = tables;
         Self {
             stack: Vec::with_capacity(64),
             globals,
-            frames: Vec::with_capacity(16),
+            current_frame: CallFrame::new_module(&program.module_code, 0),
+            suspended_frames: Vec::with_capacity(16),
             heap,
             interns,
+            global_names,
             print_writer,
             exception_stack: Vec::new(),
             instruction_ip: 0,
             scheduler: Scheduler::new(),
             ext_function_load_ip: None, // Set by LoadGlobalCallable
-            module_code: None,
+            module_code: &program.module_code,
             json_string_cache: JsonStringCache::default(),
-            pending_os_effect: None,
+            pending_effect: None,
+            pending_lookup_effect: None,
             recursion_depth: 0,
             namespace_scratch: Vec::new(),
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
-            assert_repr_max_bytes,
+            random: SessionRandom::default(),
+            modules: ModuleCache::default(),
+            env: program.vm_env(),
         }
     }
 
     /// Reconstructs a VM from a snapshot.
     ///
-    /// The heap must already be deserialized. `FunctionId` values
-    /// in frames are used to look up pre-compiled `Code` objects from the `Interns`.
-    /// The `module_code` is used for frames with `function_id = None`.
-    ///
-    /// # Arguments
-    /// * `snapshot` - The VM snapshot to restore
-    /// * `module_code` - Compiled module code (for frames with function_id = None)
-    /// * `heap` - The deserialized heap
-    /// * `interns` - Interns for looking up function code
-    /// * `print_writer` - Writer for print output
-    /// * `assert_repr_max_bytes` - Operand-repr byte cap from the executor
+    /// The heap must already be deserialized. `FunctionId` values in frames
+    /// are used to look up pre-compiled `Code` objects from the intern table;
+    /// `program.module_code` serves frames with `function_id = None`. The
+    /// snapshot's working directory overrides the program's.
     pub fn restore(
         snapshot: VMSnapshot,
-        module_code: &'h Code,
+        tables: &'h mut SessionTables,
+        program: &'h Program,
         heap: &'h mut HeapReader<'h>,
-        interns: &'h Interns,
         print_writer: PrintWriter<'h>,
-        assert_repr_max_bytes: u32,
     ) -> Self {
+        let SessionTables { global_names, interns } = tables;
         // Reconstruct call frames from serialized form
         let frames: Vec<CallFrame<'_>> = snapshot
             .frames
             .into_iter()
             .map(|sf| {
-                let code = match sf.function_id {
-                    Some(func_id) => &interns.get_function(func_id).code,
-                    None => module_code,
-                };
+                let code = frame_code(interns, &program.module_code, sf.function_id);
                 CallFrame {
                     code,
+                    bytecode: code.bytecode(),
                     ip: sf.ip,
-                    stack_base: sf.stack_base,
+                    stack_base: stack_index(sf.stack_base),
                     locals_count: sf.locals_count,
-                    exception_stack_base: sf.exception_stack_base,
+                    exception_stack_base: stack_index(sf.exception_stack_base),
                     function_id: sf.function_id,
                     call_offset: sf.call_offset,
                     should_return: false,
+                    is_parked: false,
+                    namespace: sf.namespace,
                     is_initializer: sf.is_initializer,
+                    import_from_module: sf.import_from_module,
                 }
             })
             .collect();
 
-        // Restore recursion depth to match the number of active function frames.
-        // recursion_depth is not serialized; cleanup paths decrement it for each
-        // non-root frame, so it must start matching the restored frame count.
-        let current_frame_depth = frames.len().saturating_sub(1); // root frame doesn't contribute to depth
+        let current_frame_depth = frame_recursion_depth(frames.iter().map(|f| f.function_id), interns);
+        let mut frames = frames;
+        let current_frame = frames
+            .pop()
+            .unwrap_or_else(|| CallFrame::new_parked(&program.module_code));
 
         Self {
             stack: snapshot.stack,
             globals: snapshot.globals,
-            frames,
+            current_frame,
+            suspended_frames: frames,
             heap,
             interns,
+            global_names,
             print_writer,
             exception_stack: snapshot.exception_stack,
             instruction_ip: snapshot.instruction_ip,
             scheduler: snapshot.scheduler,
-            module_code: Some(module_code),
+            module_code: &program.module_code,
             ext_function_load_ip: None,
             json_string_cache: JsonStringCache::default(),
-            pending_os_effect: snapshot.pending_os_effect,
+            pending_effect: snapshot.pending_effect,
+            pending_lookup_effect: snapshot.pending_lookup_effect,
             recursion_depth: current_frame_depth,
             namespace_scratch: Vec::new(),
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
-            assert_repr_max_bytes,
+            random: snapshot.random,
+            modules: snapshot.modules,
+            env: {
+                let mut env = program.vm_env();
+                env.cwd = Cow::Owned(snapshot.cwd);
+                env
+            },
         }
     }
 
@@ -871,7 +1030,11 @@ impl<'h> VM<'h> {
         debug_assert_eq!(
             self.run_reentry_depth,
             recursion::MAX_RUN_REENTRY_DEPTH,
-            "VM snapshotted while inside a nested evaluate_function re-entry"
+            "VM snapshotted while inside a nested native re-entry"
+        );
+        debug_assert!(
+            !self.current_frame.is_parked || self.suspended_frames.is_empty(),
+            "parked frame has suspended callers"
         );
 
         // Drop cached JSON strings before consuming the VM — they are not
@@ -883,26 +1046,26 @@ impl<'h> VM<'h> {
             // (the VM owned them, now the snapshot owns them)
             stack: mem::take(&mut self.stack),
             globals: mem::take(&mut self.globals),
-            frames: self.frames.iter().map(CallFrame::serialize).collect(),
+            frames: if self.current_frame.is_parked {
+                Vec::new()
+            } else {
+                self.suspended_frames
+                    .iter_mut()
+                    .chain([&mut self.current_frame])
+                    .map(CallFrame::serialize)
+                    .collect()
+            },
             exception_stack: mem::take(&mut self.exception_stack),
             instruction_ip: self.instruction_ip,
             scheduler: mem::take(&mut self.scheduler),
-            pending_os_effect: self.pending_os_effect.take(),
+            pending_effect: self.pending_effect.take(),
+            pending_lookup_effect: self.pending_lookup_effect.take(),
+            // Reset to the starting directory rather than `take` (an empty
+            // string), so a later `take_changed_cwd` on this VM stays honest.
+            cwd: mem::replace(&mut self.env.cwd, Cow::Borrowed(self.env.initial_cwd)).into_owned(),
+            random: mem::take(&mut self.random),
+            modules: mem::take(&mut self.modules),
         }
-    }
-
-    /// Pushes an initial frame for module-level code and runs the VM.
-    pub fn run_module(&mut self, code: &'h Code) -> Result<FrameExit, RunError> {
-        // Store module code for restoring main task frames during task switching
-        self.module_code = Some(code);
-        let exc_stack_base = self.exception_stack.len();
-        // Module frames have locals_count = 0 (globals live in self.globals)
-        // and no frame-level comprehension region — comp targets are pushed
-        // onto the operand stack at each comprehension's entry and popped
-        // at its exit, so they share the same address space as ordinary
-        // operand values.
-        self.push_frame(CallFrame::new_module(code, exc_stack_base))?;
-        self.run_external()
     }
 
     /// Returns the `stack_base` of the current (topmost) call frame.
@@ -910,10 +1073,7 @@ impl<'h> VM<'h> {
     /// Used by `NameLookup` resolution to determine which stack region to cache
     /// resolved values into when the lookup originated from a function scope.
     pub fn current_stack_base(&self) -> usize {
-        self.frames
-            .last()
-            .expect("VM should have at least one frame")
-            .stack_base
+        self.current_frame.stack_base()
     }
 
     /// Takes ownership of the globals vector, replacing it with an empty vec.
@@ -923,6 +1083,42 @@ impl<'h> VM<'h> {
     /// any remaining globals with `drop_with`.
     pub fn take_globals(&mut self) -> Vec<Value> {
         mem::take(&mut self.globals)
+    }
+
+    /// Takes the working directory if this run owns one: after an `os.chdir`,
+    /// or always for a restored VM (its snapshot carried the directory). The
+    /// REPL writes it back so a directory change persists into later feeds.
+    pub fn take_changed_cwd(&mut self) -> Option<String> {
+        match mem::replace(&mut self.env.cwd, Cow::Borrowed(self.env.initial_cwd)) {
+            Cow::Owned(cwd) => Some(cwd),
+            Cow::Borrowed(_) => None,
+        }
+    }
+
+    /// Rejects NUL-byte and empty paths, then joins the rest to cwd before yielding an OS call.
+    /// Rejected calls release their pending effect; existence predicates finish locally.
+    fn prepare_os_call(
+        &mut self,
+        mut call: OsFunctionCall,
+        effect: Option<PendingEffect>,
+    ) -> RunResult<Option<FrameExit>> {
+        if let Err(err) = check_raw_call_paths(&call) {
+            release_pending_effect(effect, self.heap);
+            if call.is_existence_check() {
+                self.push(Value::Bool(false));
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        } else {
+            resolve_call_paths(&mut call, &self.env.cwd);
+            // The effect is armed only after this exit is accepted for dispatch.
+            Ok(Some(FrameExit::OsCall {
+                function_call: call,
+                call_id: self.allocate_call_id(),
+                effect,
+            }))
+        }
     }
 
     /// Allocates a new `CallId` for an external function call.
@@ -940,7 +1136,7 @@ impl<'h> VM<'h> {
     }
 
     /// Runs the VM from a host boundary, bracketing the loop with the
-    /// tracker's execution-clock hooks so `max_duration` measures cumulative
+    /// tracker's execution-clock hooks so the time limits measure
     /// *execution* time only — the clock stops whenever this returns
     /// (completion, error, or suspension at an external call).
     ///
@@ -949,14 +1145,31 @@ impl<'h> VM<'h> {
     /// (task switches, `evaluate_function`) uses the raw private [`Self::run`]
     /// instead, whose time is already inside the enclosing window.
     pub(crate) fn run_external(&mut self) -> Result<FrameExit, RunError> {
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.run();
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         self.finish_host_turn(result)
     }
 
-    /// Epilogue for every host-boundary execution window (here and
-    /// `MontyRepl::call_function`): re-checks both resource limits so an
+    /// Runs an export made after [`Self::run_external`] has returned, with the
+    /// execution clock running, so a user `__repr__` it calls counts towards
+    /// the time limits. Like `run_external` it must not nest: an export inside
+    /// the loop (`os.getenv`'s default) is already on the clock and calls
+    /// `export` directly.
+    pub(crate) fn export_on_clock<T>(&mut self, export: impl FnOnce(&mut Self) -> RunResult<T>) -> RunResult<T> {
+        self.heap.tracker().on_execution_start();
+        let result = export(self);
+        self.heap.tracker().on_execution_stop();
+        // A container repr truncates on timeout (`...[timeout]`) rather than failing.
+        result.and_then(|value| match self.heap.tracker().check_time() {
+            Ok(()) => Ok(value),
+            Err(err) => Err(err.into()),
+        })
+    }
+
+    /// Epilogue for every host-boundary execution window (here, and the
+    /// uncaught branch of `resume_with_exception`, which ends a turn without
+    /// entering the loop): re-checks both resource limits so an
     /// overshoot that arose after the run loop's last amortized check — or
     /// was swallowed by a truncating caller (repr's `...[timeout]`) — cannot
     /// escape as a successful result. Consumes a discarded success so its
@@ -975,14 +1188,14 @@ impl<'h> VM<'h> {
         // trial deletion could free live entries; ordinary Python exceptions
         // unwind through the drop machinery, so they still collect.
         if !matches!(result, Err(RunError::UncatchableExc(_))) && self.heap.should_gc() {
-            self.heap.tracker.on_execution_start();
+            self.heap.tracker().on_execution_start();
             self.run_gc();
-            self.heap.tracker.on_execution_stop();
+            self.heap.tracker().on_execution_stop();
         }
         // Checked for erroring turns too: session state survives Python
         // exceptions, so allocate-then-raise feeds must not evade the limits.
         // The uncatchable resource error out-ranks the turn's own error.
-        match self.heap.tracker.check_memory_time() {
+        match self.heap.tracker().check_memory_time() {
             Ok(()) => result,
             Err(e) => {
                 if let Ok(value) = result {
@@ -993,19 +1206,79 @@ impl<'h> VM<'h> {
         }
     }
 
+    /// The rarely taken arms of [`handle_call_result!`]: turns a suspending
+    /// `CallResult` into the `FrameExit` that yields to the host, or awaits an
+    /// `AwaitValue`. `Ok(None)` means execution continues in the current frame.
+    #[inline(never)]
+    fn suspend_call_result(&mut self, result: CallResult) -> Result<Option<FrameExit>, RunError> {
+        let exit = match result {
+            CallResult::Value(value) => {
+                self.push(value);
+                return Ok(None);
+            }
+            CallResult::FramePushed => return Ok(None),
+            CallResult::External { name, args, is_async } => FrameExit::ExternalCall {
+                function_name: name,
+                args,
+                call_id: self.allocate_call_id(),
+                name_load_ip: self.ext_function_load_ip.take(),
+                is_async,
+            },
+            CallResult::OsCall(call) => return self.prepare_os_call(call, None),
+            CallResult::OsCallWithEffect { call, effect } => return self.prepare_os_call(call, Some(effect)),
+            CallResult::MethodCall { name, args, object_id } => FrameExit::MethodCall {
+                method_name: name,
+                args,
+                call_id: self.allocate_call_id(),
+                object_id,
+            },
+            CallResult::AttrLookup {
+                name,
+                class_name,
+                object_id,
+                type_object,
+                effect,
+            } => FrameExit::AttrLookup {
+                name,
+                class_name,
+                object_id,
+                type_object,
+                effect,
+            },
+            CallResult::AwaitValue(value) => {
+                // Push the value and implicitly await it (used by asyncio.run())
+                self.push(value);
+                return match self.exec_get_awaitable()? {
+                    AwaitResult::ValueReady(value) => {
+                        self.push(value);
+                        Ok(None)
+                    }
+                    AwaitResult::FramePushed => Ok(None),
+                    AwaitResult::Yield(pending_calls) => Ok(Some(FrameExit::ResolveFutures(pending_calls))),
+                };
+            }
+        };
+        Ok(Some(exit))
+    }
+
     /// Periodic dispatch-loop work, outlined (`#[inline(never)]`) so the hot
     /// loop stays small: the amortized memory + time check — where a timeout
     /// swallowed by a truncating caller re-detects (elapsed time is
-    /// monotonic), backstopped by the `run_external` exit check — and the
-    /// GC-scheduling probe, with the frame IP synced before a collection.
+    /// monotonic), backstopped by the `run_external` exit check — the
+    /// GC-scheduling probe, and the print writer's flush poll.
     #[inline(never)]
-    fn dispatch_checkpoint(&mut self, check_limits: bool, ip: usize) -> Result<(), RunError> {
+    fn dispatch_checkpoint(&mut self, check_limits: bool, poll_print: bool) -> Result<(), RunError> {
         if check_limits {
-            self.heap.tracker.check_memory_time()?;
+            self.heap.tracker().check_memory_time()?;
         }
         if self.heap.should_gc() {
-            self.current_frame_mut().ip = ip;
             self.run_gc();
+        }
+        // A buffering writer only flushes when written to, so code that prints
+        // and then computes in silence would hold that output until its next
+        // print. This is what bounds that wait.
+        if poll_print {
+            self.print_writer.poll_flush()?;
         }
         Ok(())
     }
@@ -1017,13 +1290,12 @@ impl<'h> VM<'h> {
     /// call is needed.
     ///
     /// Private: host boundaries go through [`Self::run_external`] (directly
-    /// or via `run_module`/`resume`/`resume_with_exception`/
+    /// or via `run_external`/`resume`/`resume_with_exception`/
     /// `resume_with_resolved_futures`) so the execution clock is accounted;
     /// only VM-internal re-entry calls this raw loop.
     ///
-    /// Uses locally cached `code` and `ip` variables to avoid repeated
-    /// `frames.last_mut().expect()` calls during operand fetching. The cache
-    /// is reloaded after any operation that modifies the frame stack.
+    /// The current frame is stored separately from its suspended callers, so
+    /// dispatch updates its authoritative instruction pointer directly.
     fn run(&mut self) -> Result<FrameExit, RunError> {
         /// How often (in instructions) the dispatch loop runs its periodic
         /// work: the full `check_memory_time` and the GC-scheduling probe.
@@ -1037,14 +1309,13 @@ impl<'h> VM<'h> {
         /// checkpoint at all and must poll the tracker itself.
         const CHECK_INTERVAL: u8 = u8::MAX;
 
-        // Cache frame state locally to avoid repeated frames.last_mut() calls.
-        // The Code reference has lifetime 'h (lives in Interns), independent of frame borrow.
-        let mut cached_frame: CachedFrame<'h> = self.new_cached_frame();
-
-        // Limits cannot change mid-run (`set_max_duration` needs `&mut` at the
+        // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the
         // host boundary), so with none configured the whole checkpoint reduces
         // to this one hoisted, well-predicted branch per instruction.
-        let check_limits = self.heap.tracker.has_memory_time_limit();
+        let check_limits = self.heap.tracker().has_memory_time_limit();
+        // Likewise hoisted: only a `Callback` writer can buffer, so every other
+        // variant skips the poll — and the clock read behind it — entirely.
+        let poll_print = self.print_writer.wants_poll();
 
         let mut countdown = CHECK_INTERVAL;
 
@@ -1058,16 +1329,16 @@ impl<'h> VM<'h> {
                 countdown = c;
             } else {
                 countdown = CHECK_INTERVAL;
-                self.dispatch_checkpoint(check_limits, cached_frame.ip)?;
+                try_catch!(self, self.dispatch_checkpoint(check_limits, poll_print));
             }
 
             // Track instruction IP for exception table lookup
-            self.instruction_ip = cached_frame.ip;
+            self.instruction_ip = self.current_frame.ip;
 
-            // Fetch opcode using cached values (no frame access)
+            // Fetch the opcode and advance the authoritative frame IP.
             let opcode = {
-                let byte = cached_frame.code.bytecode()[cached_frame.ip];
-                cached_frame.ip += 1;
+                let byte = self.current_frame.bytecode[self.current_frame.ip];
+                self.current_frame.ip += 1;
                 Opcode::from_repr(byte).expect("invalid opcode in bytecode")
             };
 
@@ -1105,16 +1376,9 @@ impl<'h> VM<'h> {
                 }
                 // Constants & Literals
                 Opcode::LoadConst => {
-                    let idx = cached_frame.fetch_u16();
-                    let value = cached_frame.code.constants().get(idx);
-                    // Handle InternLongInt specially - convert to heap-allocated LongInt
-                    if let Value::InternLongInt(long_int_id) = value {
-                        let bi = self.interns.get_long_int(*long_int_id).clone();
-                        let long_value = LongInt::new(bi).into_value(self.heap);
-                        self.push(long_value);
-                    } else {
-                        self.push(value.clone_with_heap(self));
-                    }
+                    let idx = self.current_frame.fetch_u16();
+                    let value = self.current_frame.code.constant(idx);
+                    self.push(value.clone_with_heap(self));
                 }
                 Opcode::LoadNone => self.push(Value::None),
                 Opcode::LoadTrue => self.push(Value::Bool(true)),
@@ -1124,33 +1388,33 @@ impl<'h> VM<'h> {
                     self.push(Value::Ref(cell_id));
                 }
                 Opcode::LoadSmallInt => {
-                    let n = cached_frame.fetch_i8();
+                    let n = self.current_frame.fetch_i8();
                     self.push(Value::Int(i64::from(n)));
                 }
                 // Variables - Specialized Local Loads (no operand)
-                Opcode::LoadLocal0 => try_catch_sync!(self, cached_frame, self.load_local(&cached_frame, 0)),
-                Opcode::LoadLocal1 => try_catch_sync!(self, cached_frame, self.load_local(&cached_frame, 1)),
-                Opcode::LoadLocal2 => try_catch_sync!(self, cached_frame, self.load_local(&cached_frame, 2)),
-                Opcode::LoadLocal3 => try_catch_sync!(self, cached_frame, self.load_local(&cached_frame, 3)),
+                Opcode::LoadLocal0 => try_catch!(self, self.load_local(0)),
+                Opcode::LoadLocal1 => try_catch!(self, self.load_local(1)),
+                Opcode::LoadLocal2 => try_catch!(self, self.load_local(2)),
+                Opcode::LoadLocal3 => try_catch!(self, self.load_local(3)),
                 // Variables - General Local Operations
                 Opcode::LoadLocal => {
-                    let slot = u16::from(cached_frame.fetch_u8());
-                    try_catch_sync!(self, cached_frame, self.load_local(&cached_frame, slot));
+                    let slot = u16::from(self.current_frame.fetch_u8());
+                    try_catch!(self, self.load_local(slot));
                 }
                 Opcode::LoadLocalW => {
-                    let slot = cached_frame.fetch_u16();
-                    try_catch_sync!(self, cached_frame, self.load_local(&cached_frame, slot));
+                    let slot = self.current_frame.fetch_u16();
+                    try_catch!(self, self.load_local(slot));
                 }
                 Opcode::StoreLocal => {
-                    let slot = u16::from(cached_frame.fetch_u8());
-                    self.store_local(&cached_frame, slot);
+                    let slot = u16::from(self.current_frame.fetch_u8());
+                    self.store_local(slot);
                 }
                 Opcode::StoreLocalW => {
-                    let slot = cached_frame.fetch_u16();
-                    self.store_local(&cached_frame, slot);
+                    let slot = self.current_frame.fetch_u16();
+                    self.store_local(slot);
                 }
                 Opcode::LiftToTop => {
-                    let n = cached_frame.fetch_u8();
+                    let n = self.current_frame.fetch_u8();
                     // Move the item at TOS - n to TOS, shifting items in
                     // between down by one. Single `rotate_left(1)` on the
                     // affected slice does exactly that.
@@ -1158,76 +1422,96 @@ impl<'h> VM<'h> {
                     let src_idx = len - 1 - n as usize;
                     self.stack[src_idx..].rotate_left(1);
                 }
+                Opcode::SinkTop => {
+                    let n = usize::from(self.current_frame.fetch_u8());
+                    // Move TOS beneath the n items below it: one rotation of the
+                    // affected slice, the mirror image of `LiftToTop`.
+                    let len = self.stack.len();
+                    self.stack[len - 1 - n..].rotate_right(1);
+                }
                 Opcode::RaiseUnboundLocal => {
-                    let name_idx = cached_frame.fetch_u16();
+                    let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
-                    catch_sync!(self, cached_frame, self.unbound_local_error(0, Some(name_id)));
+                    catch!(self, self.unbound_local_error(0, Some(name_id)));
                 }
                 Opcode::DeleteLocal => {
-                    let slot = u16::from(cached_frame.fetch_u8());
-                    self.delete_local(&cached_frame, slot);
+                    let slot = u16::from(self.current_frame.fetch_u8());
+                    self.delete_local(slot);
                 }
                 Opcode::DeleteGlobal => {
-                    let slot = cached_frame.fetch_u16();
-                    try_catch_sync!(self, cached_frame, self.delete_global(slot));
+                    let slot = self.current_frame.fetch_u16();
+                    try_catch!(self, self.delete_global(slot));
+                }
+                // Variables - runtime name resolution (eval/exec snippets)
+                Opcode::LoadName => {
+                    let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
+                    handle_load_result!(self, self.load_name(slot, StringId::from_index(name_idx), flags));
+                }
+                Opcode::StoreName => {
+                    let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
+                    try_catch!(self, self.store_name(slot, StringId::from_index(name_idx), flags));
+                }
+                Opcode::DeleteName => {
+                    let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
+                    try_catch!(self, self.delete_name(slot, StringId::from_index(name_idx), flags));
                 }
                 // Variables - Global Operations
                 Opcode::LoadGlobal => {
-                    let slot = cached_frame.fetch_u16();
-                    handle_load_result!(self, cached_frame, self.load_global(slot));
+                    let slot = self.current_frame.fetch_u16();
+                    handle_load_result!(self, self.load_global(slot));
                 }
                 Opcode::LoadGlobalCallable => {
-                    let (slot, name_idx) = cached_frame.fetch_u16_u16();
+                    let (slot, name_idx) = self.current_frame.fetch_u16_u16();
                     let name_id = StringId::from_index(name_idx);
                     self.load_global_callable(slot, name_id);
                 }
                 Opcode::StoreGlobal => {
-                    let slot = cached_frame.fetch_u16();
+                    let slot = self.current_frame.fetch_u16();
                     self.store_global(slot);
                 }
                 // Variables - Cell Operations (closures)
                 Opcode::LoadCell => {
-                    let slot = cached_frame.fetch_u16();
-                    try_catch_sync!(self, cached_frame, self.load_cell(&cached_frame, slot));
+                    let slot = self.current_frame.fetch_u16();
+                    try_catch!(self, self.load_cell(slot));
                 }
                 Opcode::StoreCell => {
-                    let slot = cached_frame.fetch_u16();
-                    self.store_cell(&cached_frame, slot);
+                    let slot = self.current_frame.fetch_u16();
+                    self.store_cell(slot);
                 }
                 Opcode::DeleteCell => {
-                    let slot = cached_frame.fetch_u16();
-                    self.delete_cell(&cached_frame, slot);
+                    let slot = self.current_frame.fetch_u16();
+                    self.delete_cell(slot);
                 }
                 // Binary Operations - route through exception handling for tracebacks
-                Opcode::BinaryAdd => try_catch_sync!(self, cached_frame, self.binary_add()),
-                Opcode::BinarySub => try_catch_sync!(self, cached_frame, self.binary_sub()),
-                Opcode::BinaryMul => try_catch_sync!(self, cached_frame, self.binary_mult()),
-                Opcode::BinaryDiv => try_catch_sync!(self, cached_frame, self.binary_div()),
-                Opcode::BinaryFloorDiv => try_catch_sync!(self, cached_frame, self.binary_floordiv()),
-                Opcode::BinaryMod => try_catch_sync!(self, cached_frame, self.binary_mod()),
-                Opcode::BinaryPow => try_catch_sync!(self, cached_frame, self.binary_pow()),
+                Opcode::BinaryAdd => try_catch!(self, self.binary_add()),
+                Opcode::BinarySub => try_catch!(self, self.binary_sub()),
+                Opcode::BinaryMul => try_catch!(self, self.binary_mult()),
+                Opcode::BinaryDiv => try_catch!(self, self.binary_div()),
+                Opcode::BinaryFloorDiv => try_catch!(self, self.binary_floordiv()),
+                Opcode::BinaryMod => try_catch!(self, self.binary_mod()),
+                Opcode::BinaryPow => try_catch!(self, self.binary_pow()),
                 // Bitwise operations - only work on integers
-                Opcode::BinaryAnd => try_catch_sync!(self, cached_frame, self.binary_and()),
-                Opcode::BinaryOr => try_catch_sync!(self, cached_frame, self.binary_or()),
-                Opcode::BinaryXor => try_catch_sync!(self, cached_frame, self.binary_xor()),
+                Opcode::BinaryAnd => try_catch!(self, self.binary_and()),
+                Opcode::BinaryOr => try_catch!(self, self.binary_or()),
+                Opcode::BinaryXor => try_catch!(self, self.binary_xor()),
                 Opcode::BinaryLShift => {
-                    try_catch_sync!(self, cached_frame, self.binary_lshift());
+                    try_catch!(self, self.binary_lshift());
                 }
                 Opcode::BinaryRShift => {
-                    try_catch_sync!(self, cached_frame, self.binary_rshift());
+                    try_catch!(self, self.binary_rshift());
                 }
-                Opcode::BinaryMatMul => try_catch_sync!(self, cached_frame, self.binary_matmul()),
+                Opcode::BinaryMatMul => try_catch!(self, self.binary_matmul()),
                 // Comparison Operations
-                Opcode::CompareEq => try_catch_sync!(self, cached_frame, self.compare_eq()),
-                Opcode::CompareNe => try_catch_sync!(self, cached_frame, self.compare_ne()),
-                Opcode::CompareLt => try_catch_sync!(self, cached_frame, self.compare_lt()),
-                Opcode::CompareLe => try_catch_sync!(self, cached_frame, self.compare_le()),
-                Opcode::CompareGt => try_catch_sync!(self, cached_frame, self.compare_gt()),
-                Opcode::CompareGe => try_catch_sync!(self, cached_frame, self.compare_ge()),
-                Opcode::CompareIs => try_catch_sync!(self, cached_frame, self.compare_is()),
-                Opcode::CompareIsNot => try_catch_sync!(self, cached_frame, self.compare_is_not()),
-                Opcode::CompareIn => try_catch_sync!(self, cached_frame, self.compare_in()),
-                Opcode::CompareNotIn => try_catch_sync!(self, cached_frame, self.compare_not_in()),
+                Opcode::CompareEq => try_catch!(self, self.compare_eq()),
+                Opcode::CompareNe => try_catch!(self, self.compare_ne()),
+                Opcode::CompareLt => try_catch!(self, self.compare_lt()),
+                Opcode::CompareLe => try_catch!(self, self.compare_le()),
+                Opcode::CompareGt => try_catch!(self, self.compare_gt()),
+                Opcode::CompareGe => try_catch!(self, self.compare_ge()),
+                Opcode::CompareIs => try_catch!(self, self.compare_is()),
+                Opcode::CompareIsNot => try_catch!(self, self.compare_is_not()),
+                Opcode::CompareIn => try_catch!(self, self.compare_in()),
+                Opcode::CompareNotIn => try_catch!(self, self.compare_not_in()),
                 // Unary Operations
                 Opcode::UnaryNot => {
                     let value = self.pop();
@@ -1235,125 +1519,88 @@ impl<'h> VM<'h> {
                     value.drop_with(self);
                     match result {
                         Ok(value) => self.push(Value::Bool(!value)),
-                        Err(error) => catch_sync!(self, cached_frame, error),
+                        Err(error) => catch!(self, error),
                     }
                 }
-                Opcode::UnaryNeg => try_catch_sync!(self, cached_frame, self.unary_neg()),
-                Opcode::UnaryPos => try_catch_sync!(self, cached_frame, self.unary_pos()),
-                Opcode::UnaryInvert => {
-                    // Bitwise NOT
-                    let value = self.pop();
-                    match value {
-                        Value::Int(n) => self.push(Value::Int(!n)),
-                        Value::Bool(b) => self.push(Value::Int(!i64::from(b))),
-                        Value::Ref(id) => {
-                            if let HeapData::LongInt(li) = self.heap.get(id) {
-                                // LongInt bitwise NOT: ~x = -(x + 1)
-                                let inverted = -(li.inner() + 1i32);
-                                value.drop_with(self);
-                                let inverted_value = LongInt::new(inverted).into_value(self.heap);
-                                self.push(inverted_value);
-                            } else {
-                                let value_type = value.py_type_name(self);
-                                value.drop_with(self);
-                                catch_sync!(self, cached_frame, ExcType::unary_type_error("~", &value_type));
-                            }
-                        }
-                        _ => {
-                            let value_type = value.py_type_name(self);
-                            value.drop_with(self);
-                            catch_sync!(self, cached_frame, ExcType::unary_type_error("~", &value_type));
-                        }
-                    }
-                }
-                // In-place Operations - route through exception handling.
-                // `+=`/`-=`/`&=`/`|=` first try a true in-place `Counter` op
-                // (mutating the left operand); everything else — and the
-                // non-Counter fallback — reuses the binary implementation, since
-                // Monty's other types have no distinct in-place form.
-                Opcode::InplaceAdd => try_catch_sync!(self, cached_frame, self.inplace_add()),
-                Opcode::InplaceSub => try_catch_sync!(self, cached_frame, self.inplace_sub()),
-                Opcode::InplaceMul => try_catch_sync!(self, cached_frame, self.binary_mult()),
-                Opcode::InplaceDiv => try_catch_sync!(self, cached_frame, self.binary_div()),
-                Opcode::InplaceFloorDiv => try_catch_sync!(self, cached_frame, self.binary_floordiv()),
-                Opcode::InplaceMod => try_catch_sync!(self, cached_frame, self.binary_mod()),
-                Opcode::InplacePow => try_catch_sync!(self, cached_frame, self.binary_pow()),
-                Opcode::InplaceAnd => {
-                    try_catch_sync!(self, cached_frame, self.inplace_and());
-                }
-                Opcode::InplaceOr => try_catch_sync!(self, cached_frame, self.inplace_or()),
-                Opcode::InplaceXor => {
-                    try_catch_sync!(self, cached_frame, self.binary_xor());
-                }
-                Opcode::InplaceLShift => {
-                    try_catch_sync!(self, cached_frame, self.binary_lshift());
-                }
-                Opcode::InplaceRShift => {
-                    try_catch_sync!(self, cached_frame, self.binary_rshift());
-                }
+                Opcode::UnaryNeg => try_catch!(self, self.unary_neg()),
+                Opcode::UnaryPos => try_catch!(self, self.unary_pos()),
+                Opcode::UnaryInvert => try_catch!(self, self.unary_invert()),
+                // `+=`, `-=`, `*=`, `&=`, `|=`, and `^=` try mutation before binary fallback.
+                Opcode::InplaceAdd => try_catch!(self, self.inplace_add()),
+                Opcode::InplaceSub => try_catch!(self, self.inplace_sub()),
+                Opcode::InplaceMul => try_catch!(self, self.inplace_mult()),
+                Opcode::InplaceDiv => try_catch!(self, self.binary_div()),
+                Opcode::InplaceFloorDiv => try_catch!(self, self.binary_floordiv()),
+                Opcode::InplaceMod => try_catch!(self, self.binary_mod()),
+                Opcode::InplacePow => try_catch!(self, self.binary_pow()),
+                Opcode::InplaceAnd => try_catch!(self, self.inplace_and()),
+                Opcode::InplaceOr => try_catch!(self, self.inplace_or()),
+                Opcode::InplaceXor => try_catch!(self, self.inplace_xor()),
+                Opcode::InplaceLShift => try_catch!(self, self.binary_lshift()),
+                Opcode::InplaceRShift => try_catch!(self, self.binary_rshift()),
                 // Collection Building - route through exception handling
                 Opcode::BuildList => {
-                    let count = cached_frame.fetch_u16() as usize;
+                    let count = self.current_frame.fetch_u16() as usize;
                     self.build_list(count);
                 }
                 Opcode::BuildTuple => {
-                    let count = cached_frame.fetch_u16() as usize;
+                    let count = self.current_frame.fetch_u16() as usize;
                     self.build_tuple(count);
                 }
                 Opcode::BuildDict => {
-                    let count = cached_frame.fetch_u16() as usize;
-                    try_catch_sync!(self, cached_frame, self.build_dict(count));
+                    let count = self.current_frame.fetch_u16() as usize;
+                    try_catch!(self, self.build_dict(count));
                 }
                 Opcode::BuildSet => {
-                    let count = cached_frame.fetch_u16() as usize;
-                    try_catch_sync!(self, cached_frame, self.build_set(count));
+                    let count = self.current_frame.fetch_u16() as usize;
+                    try_catch!(self, self.build_set(count));
                 }
                 Opcode::FormatValue => {
-                    let flags = cached_frame.fetch_u8();
-                    try_catch_sync!(self, cached_frame, self.format_value(flags));
+                    let flags = self.current_frame.fetch_u8();
+                    try_catch!(self, self.format_value(flags));
                 }
                 Opcode::BuildFString => {
-                    let count = cached_frame.fetch_u16() as usize;
-                    try_catch_sync!(self, cached_frame, self.build_fstring(count));
+                    let count = self.current_frame.fetch_u16() as usize;
+                    try_catch!(self, self.build_fstring(count));
                 }
                 Opcode::BuildSlice => {
-                    try_catch_sync!(self, cached_frame, self.build_slice());
+                    try_catch!(self, self.build_slice());
                 }
                 Opcode::ListExtend => {
-                    try_catch_sync!(self, cached_frame, self.list_extend());
+                    try_catch!(self, self.list_extend());
                 }
                 Opcode::ListToTuple => {
-                    try_catch_sync!(self, cached_frame, self.list_to_tuple());
+                    try_catch!(self, self.list_to_tuple());
                 }
                 Opcode::DictMerge => {
-                    let func_name_id = cached_frame.fetch_u16();
-                    try_catch_sync!(self, cached_frame, self.dict_merge(func_name_id));
+                    let func_name_id = self.current_frame.fetch_u16();
+                    try_catch!(self, self.dict_merge(func_name_id));
                 }
                 Opcode::MethodDictMerge => {
-                    let func_name_id = cached_frame.fetch_u16();
-                    try_catch_sync!(self, cached_frame, self.method_dict_merge(func_name_id));
+                    let func_name_id = self.current_frame.fetch_u16();
+                    try_catch!(self, self.method_dict_merge(func_name_id));
                 }
                 // PEP 448 literal building
                 Opcode::DictUpdate => {
-                    let depth = cached_frame.fetch_u8() as usize;
-                    try_catch_sync!(self, cached_frame, self.dict_update(depth));
+                    let depth = self.current_frame.fetch_u8() as usize;
+                    try_catch!(self, self.dict_update(depth));
                 }
                 Opcode::SetExtend => {
-                    let depth = cached_frame.fetch_u8() as usize;
-                    try_catch_sync!(self, cached_frame, self.set_extend(depth));
+                    let depth = self.current_frame.fetch_u8() as usize;
+                    try_catch!(self, self.set_extend(depth));
                 }
                 // Comprehension Building - append/add/set items during iteration
                 Opcode::ListAppend => {
-                    let depth = cached_frame.fetch_u8() as usize;
-                    try_catch_sync!(self, cached_frame, self.list_append(depth));
+                    let depth = self.current_frame.fetch_u8() as usize;
+                    try_catch!(self, self.list_append(depth));
                 }
                 Opcode::SetAdd => {
-                    let depth = cached_frame.fetch_u8() as usize;
-                    try_catch_sync!(self, cached_frame, self.set_add(depth));
+                    let depth = self.current_frame.fetch_u8() as usize;
+                    try_catch!(self, self.set_add(depth));
                 }
                 Opcode::DictSetItem => {
-                    let depth = cached_frame.fetch_u8() as usize;
-                    try_catch_sync!(self, cached_frame, self.dict_set_item(depth));
+                    let depth = self.current_frame.fetch_u8() as usize;
+                    try_catch!(self, self.dict_set_item(depth));
                 }
                 // Subscript & Attribute - route through exception handling
                 Opcode::BinarySubscr => {
@@ -1364,7 +1611,7 @@ impl<'h> VM<'h> {
                     index.drop_with(self);
                     match result {
                         Ok(v) => self.push(v),
-                        Err(e) => catch_sync!(self, cached_frame, e),
+                        Err(e) => catch!(self, e),
                     }
                 }
                 Opcode::StoreSubscr => {
@@ -1375,108 +1622,133 @@ impl<'h> VM<'h> {
                     let result = obj.py_setitem(index, value, self);
                     obj.drop_with(self);
                     if let Err(e) = result {
-                        catch_sync!(self, cached_frame, e);
+                        catch!(self, e);
                     }
                 }
                 Opcode::LoadAttr => {
-                    let name_idx = cached_frame.fetch_u16();
+                    let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
-                    handle_call_result!(self, cached_frame, self.load_attr(name_id));
+                    handle_call_result!(self, self.load_attr(name_id));
+                }
+                Opcode::LoadSubmodule => {
+                    let (name_idx, path_idx) = self.current_frame.fetch_u16_u16();
+                    let path_id = StringId::from_index(path_idx);
+                    // the module a following `LoadAttrImport` names in its `ImportError`
+                    self.current_frame.import_from_module = Some(path_id);
+                    handle_call_result!(self, self.load_submodule(StringId::from_index(name_idx), path_id));
                 }
                 Opcode::LoadAttrImport => {
-                    let name_idx = cached_frame.fetch_u16();
+                    let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
-                    handle_call_result!(self, cached_frame, self.load_attr_import(name_id));
+                    // the compiler emits this only after the statement's `LoadModule`
+                    let module_id = self
+                        .current_frame
+                        .import_from_module
+                        .expect("LoadAttrImport runs after its LoadModule set the frame's module");
+                    handle_call_result!(self, self.load_attr_import(name_id, module_id));
                 }
                 Opcode::StoreAttr => {
-                    let name_idx = cached_frame.fetch_u16();
+                    let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
-                    try_catch_sync!(self, cached_frame, self.store_attr(name_id));
+                    try_catch!(self, self.store_attr(name_id));
                 }
-                // Control Flow - use cached_frame.ip directly for jumps
+                // Control Flow - use self.current_frame.ip directly for jumps
                 Opcode::Jump => {
-                    let offset = cached_frame.fetch_i16();
-                    jump_relative!(cached_frame.ip, offset);
+                    let offset = self.current_frame.fetch_i16();
+                    jump_relative!(self.current_frame.ip, offset);
                 }
                 Opcode::JumpIfTrue => {
-                    let offset = cached_frame.fetch_i16();
+                    let offset = self.current_frame.fetch_i16();
                     let cond = self.pop();
                     let result = cond.py_bool(self);
                     cond.drop_with(self);
                     match result {
-                        Ok(true) => jump_relative!(cached_frame.ip, offset),
+                        Ok(true) => jump_relative!(self.current_frame.ip, offset),
                         Ok(false) => {}
-                        Err(error) => catch_sync!(self, cached_frame, error),
+                        Err(error) => catch!(self, error),
                     }
                 }
                 Opcode::JumpIfFalse => {
-                    let offset = cached_frame.fetch_i16();
+                    let offset = self.current_frame.fetch_i16();
                     let cond = self.pop();
                     let result = cond.py_bool(self);
                     cond.drop_with(self);
                     match result {
-                        Ok(false) => jump_relative!(cached_frame.ip, offset),
+                        Ok(false) => jump_relative!(self.current_frame.ip, offset),
                         Ok(true) => {}
-                        Err(error) => catch_sync!(self, cached_frame, error),
+                        Err(error) => catch!(self, error),
                     }
                 }
                 Opcode::JumpIfTrueOrPop => {
-                    let offset = cached_frame.fetch_i16();
+                    let offset = self.current_frame.fetch_i16();
                     let value = self.pop();
                     match value.py_bool(self) {
                         Ok(true) => {
                             self.push(value);
-                            jump_relative!(cached_frame.ip, offset);
+                            jump_relative!(self.current_frame.ip, offset);
                         }
                         Ok(false) => value.drop_with(self),
                         Err(error) => {
                             value.drop_with(self);
-                            catch_sync!(self, cached_frame, error);
+                            catch!(self, error);
                         }
                     }
                 }
                 Opcode::JumpIfFalseOrPop => {
-                    let offset = cached_frame.fetch_i16();
+                    let offset = self.current_frame.fetch_i16();
                     let value = self.pop();
                     match value.py_bool(self) {
                         Ok(true) => value.drop_with(self),
                         Ok(false) => {
                             self.push(value);
-                            jump_relative!(cached_frame.ip, offset);
+                            jump_relative!(self.current_frame.ip, offset);
                         }
                         Err(error) => {
                             value.drop_with(self);
-                            catch_sync!(self, cached_frame, error);
+                            catch!(self, error);
                         }
                     }
                 }
                 // Iteration - route through exception handling
                 Opcode::GetIter => {
                     let value = self.pop();
-                    let iterator = value.py_iter(self);
+                    let iterator = value.py_iter(self).and_then(|call| call.require_synchronous(self));
                     value.drop_with(self);
                     match iterator {
                         Ok(iterator) => self.push(iterator),
-                        Err(e) => catch_sync!(self, cached_frame, e),
+                        Err(e) => catch!(self, e),
                     }
                 }
                 Opcode::ForIter => {
-                    let offset = cached_frame.fetch_i16();
+                    let offset = self.current_frame.fetch_i16();
                     // Iterator implementations return heap objects from `py_iter`.
                     let Value::Ref(heap_id) = *self.peek() else {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
-                    let mut iter = self.heap.read(heap_id);
+                    let iter = self.heap.read(heap_id);
+                    // A file nobody has read yet has no buffer to slice: load it from
+                    // the host, then re-dispatch this instruction against the buffer.
+                    if let HeapReadOutput::OpenFile(file) = &iter
+                        && file.needs_buffer_load(self)
+                    {
+                        let effect = PostConversionEffect::BufferLoad { file_id: heap_id };
+                        let call = file.buffer_load_call(self, effect);
+                        drop(iter);
+                        self.current_frame.ip = self.instruction_ip;
+                        handle_call_result!(self, Ok(call));
+                        continue;
+                    }
 
+                    let mut iter = PyValue::from(iter);
                     match iter.py_next(self) {
                         Ok(Some(value)) => self.push(value),
                         Ok(None) => {
-                            // Drop the HeapRead before dec_ref to release the reader count
+                            // Release the iterator view before decrementing its owned reference.
                             drop(iter);
                             // Iterator exhausted - pop it and jump to end
                             let iter = self.pop();
                             iter.drop_with(self);
-                            jump_relative!(cached_frame.ip, offset);
+                            jump_relative!(self.current_frame.ip, offset);
                         }
                         Err(e) => {
                             // Drop the HeapRead before dec_ref to release the reader count
@@ -1484,131 +1756,97 @@ impl<'h> VM<'h> {
                             // Error during iteration (e.g., dict size changed)
                             let iter = self.pop();
                             iter.drop_with(self);
-                            catch_sync!(self, cached_frame, e);
+                            catch!(self, e);
                         }
                     }
                 }
-                // Function Calls - sync IP before call, reload cache after frame changes
+                // Function Calls
                 Opcode::CallFunction => {
-                    let arg_count = cached_frame.fetch_u8() as usize;
-
-                    // Sync IP before call (call_function may access frame for traceback)
-                    self.current_frame_mut().ip = cached_frame.ip;
-
-                    handle_call_result!(self, cached_frame, self.exec_call_function(arg_count));
+                    let arg_count = self.current_frame.fetch_u8() as usize;
+                    handle_call_result!(self, self.exec_call_function(arg_count));
                 }
                 Opcode::CallBuiltinFunction => {
-                    let (builtin_id, arg_count) = cached_frame.fetch_u8_u8();
-                    let arg_count = arg_count as usize;
-
-                    // Sync IP before call (builtins like map() may call evaluate_function
-                    // which pushes frames and runs a nested run() loop)
-                    self.current_frame_mut().ip = cached_frame.ip;
-
-                    let result = self.exec_call_builtin_function(builtin_id, arg_count);
-                    handle_call_result!(self, cached_frame, result);
+                    let (builtin_id, arg_count) = self.current_frame.fetch_u8_u8();
+                    let result = self.exec_call_builtin_function(builtin_id, arg_count as usize);
+                    handle_call_result!(self, result);
                 }
                 Opcode::CallBuiltinType => {
-                    let (type_id, arg_count) = cached_frame.fetch_u8_u8();
+                    let (type_id, arg_count) = self.current_frame.fetch_u8_u8();
                     let arg_count = arg_count as usize;
 
-                    match self.exec_call_builtin_type(type_id, arg_count) {
-                        Ok(result) => self.push(result),
-                        // IP sync deferred to error path (no frame push possible)
-                        Err(err) => catch_sync!(self, cached_frame, err),
-                    }
+                    handle_call_result!(self, self.exec_call_builtin_type(type_id, arg_count));
                 }
                 Opcode::CallFunctionKw => {
                     // Fetch operands: pos_count, kw_count, then kw_count name indices
-                    let (pos_count, kw_count) = cached_frame.fetch_u8_u8();
+                    let (pos_count, kw_count) = self.current_frame.fetch_u8_u8();
                     let (pos_count, kw_count) = (pos_count as usize, kw_count as usize);
 
-                    // Read keyword name StringIds
-                    let mut kwname_ids = Vec::with_capacity(kw_count);
-                    for _ in 0..kw_count {
-                        kwname_ids.push(StringId::from_index(cached_frame.fetch_u16()));
-                    }
-
-                    // Sync IP before call (call_function may access frame for traceback)
-                    self.current_frame_mut().ip = cached_frame.ip;
-
-                    handle_call_result!(self, cached_frame, self.exec_call_function_kw(pos_count, kwname_ids));
+                    handle_call_result!(self, self.exec_call_function_kw(pos_count, kw_count));
                 }
                 Opcode::CallAttr => {
                     // CallAttr: u16 name_id, u8 arg_count
                     // Stack: [obj, arg1, arg2, ..., argN] -> [result]
-                    let (name_idx, arg_count) = cached_frame.fetch_u16_u8();
+                    let (name_idx, arg_count) = self.current_frame.fetch_u16_u8();
                     let name_id = StringId::from_index(name_idx);
                     let arg_count = arg_count as usize;
 
-                    // Sync IP before call (may yield to host for OS/external calls)
-                    self.current_frame_mut().ip = cached_frame.ip;
-
-                    handle_call_result!(self, cached_frame, self.exec_call_attr(name_id, arg_count));
+                    handle_call_result!(self, self.exec_call_attr(name_id, arg_count));
                 }
                 Opcode::CallAttrKw => {
                     // CallAttrKw: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices
                     // Stack: [obj, pos_args..., kw_values...] -> [result]
-                    let (name_idx, pos_count, kw_count) = cached_frame.fetch_u16_u8_u8();
+                    let (name_idx, pos_count, kw_count) = self.current_frame.fetch_u16_u8_u8();
                     let name_id = StringId::from_index(name_idx);
                     let (pos_count, kw_count) = (pos_count as usize, kw_count as usize);
 
-                    // Read keyword name StringIds
-                    let mut kwname_ids = Vec::with_capacity(kw_count);
-                    for _ in 0..kw_count {
-                        kwname_ids.push(StringId::from_index(cached_frame.fetch_u16()));
-                    }
-
-                    // Sync IP before call (may yield to host for OS/external calls)
-                    self.current_frame_mut().ip = cached_frame.ip;
-
-                    handle_call_result!(
-                        self,
-                        cached_frame,
-                        self.exec_call_attr_kw(name_id, pos_count, kwname_ids)
-                    );
+                    handle_call_result!(self, self.exec_call_attr_kw(name_id, pos_count, kw_count));
                 }
                 Opcode::CallFunctionExtended => {
-                    let flags = cached_frame.fetch_u8();
+                    let flags = self.current_frame.fetch_u8();
                     let has_kwargs = (flags & 0x01) != 0;
 
-                    // Sync IP before call
-                    self.current_frame_mut().ip = cached_frame.ip;
-
-                    handle_call_result!(self, cached_frame, self.exec_call_function_extended(has_kwargs));
+                    handle_call_result!(self, self.exec_call_function_extended(has_kwargs));
                 }
                 Opcode::CallAttrExtended => {
-                    let (name_idx, flags) = cached_frame.fetch_u16_u8();
+                    let (name_idx, flags) = self.current_frame.fetch_u16_u8();
                     let name_id = StringId::from_index(name_idx);
                     let has_kwargs = (flags & 0x01) != 0;
 
-                    // Sync IP before call (may yield to host for OS/external calls)
-                    self.current_frame_mut().ip = cached_frame.ip;
-
-                    handle_call_result!(self, cached_frame, self.exec_call_attr_extended(name_id, has_kwargs));
+                    handle_call_result!(self, self.exec_call_attr_extended(name_id, has_kwargs));
                 }
                 // Function Definition
                 Opcode::MakeFunction => {
-                    let (func_idx, defaults_count) = cached_frame.fetch_u16_u8();
+                    let (func_idx, defaults_count) = self.current_frame.fetch_u16_u8();
                     let func_id = FunctionId::from_index(func_idx);
                     let defaults_count = defaults_count as usize;
 
-                    if defaults_count == 0 {
+                    // A function defined under an explicit globals dict carries it.
+                    let globals = self
+                        .current_frame
+                        .namespace
+                        .as_deref()
+                        .and_then(FrameNamespace::dict_globals);
+                    if defaults_count == 0 && globals.is_none() {
                         // No defaults - use inline Value::Function (no heap allocation)
                         self.push(Value::DefFunction(func_id));
                     } else {
                         // Pop default values from stack (drain maintains order: first pushed = first in vec)
                         let defaults = self.pop_n(defaults_count);
+                        if let Some(globals) = globals {
+                            self.heap.inc_ref(globals);
+                        }
 
                         // Create FunctionDefaults on heap and push reference
-                        let heap_id = self
-                            .heap
-                            .allocate(HeapData::FunctionDefaults(FunctionDefaults { func_id, defaults }));
+                        let heap_id = self.heap.allocate(HeapData::FunctionDefaults(FunctionDefaults {
+                            func_id,
+                            defaults,
+                            globals,
+                        }));
                         self.push(Value::Ref(heap_id));
                     }
                 }
                 Opcode::MakeClosure => {
-                    let (func_idx, defaults_count, cell_count) = cached_frame.fetch_u16_u8_u8();
+                    let (func_idx, defaults_count, cell_count) = self.current_frame.fetch_u16_u8_u8();
                     let func_id = FunctionId::from_index(func_idx);
                     let (defaults_count, cell_count) = (defaults_count as usize, cell_count as usize);
 
@@ -1640,12 +1878,21 @@ impl<'h> VM<'h> {
 
                     // Pop default values from stack (drain maintains order: first pushed = first in vec)
                     let defaults = self.pop_n(defaults_count);
+                    let globals = self
+                        .current_frame
+                        .namespace
+                        .as_deref()
+                        .and_then(FrameNamespace::dict_globals);
+                    if let Some(globals) = globals {
+                        self.heap.inc_ref(globals);
+                    }
 
                     // Create Closure on heap and push reference
                     let heap_id = self.heap.allocate(HeapData::Closure(Closure {
                         func_id,
-                        cells,
-                        defaults,
+                        cells: cells.into_boxed_slice(),
+                        defaults: defaults.into_boxed_slice(),
+                        globals,
                     }));
                     self.push(Value::Ref(heap_id));
                 }
@@ -1666,37 +1913,37 @@ impl<'h> VM<'h> {
                     if let Some(result) = self.handle_exception_with_value(error, raised) {
                         return Err(result);
                     }
-                    // Exception was caught - handler may be in different frame, reload cache
-                    reload_cache!(self, cached_frame);
+                    yield_if_parked!(self);
                 }
                 Opcode::Assert => {
-                    match decode_assert_flags(cached_frame.fetch_u8()).expect("invalid assert flags in bytecode") {
-                        Some(op) => try_catch_sync!(self, cached_frame, self.assert_cmp(op)),
-                        None => try_catch_sync!(self, cached_frame, self.assert_test()),
+                    match decode_assert_flags(self.current_frame.fetch_u8()).expect("invalid assert flags in bytecode")
+                    {
+                        Some(op) => try_catch!(self, self.assert_cmp(op)),
+                        None => try_catch!(self, self.assert_test()),
                     }
                 }
                 Opcode::AssertFailed => {
                     let cmp_op =
-                        decode_assert_flags(cached_frame.fetch_u8()).expect("invalid assert flags in bytecode");
+                        decode_assert_flags(self.current_frame.fetch_u8()).expect("invalid assert flags in bytecode");
                     let error = self.assert_failed_msg(cmp_op);
-                    catch_sync!(self, cached_frame, error);
+                    catch!(self, error);
+                }
+                Opcode::RaiseFrom => {
+                    let cause = self.pop();
+                    let exc = self.pop();
+                    if let Some(result) = self.raise_with_cause(exc, cause) {
+                        return Err(result);
+                    }
+                    yield_if_parked!(self);
                 }
                 Opcode::Reraise => {
                     // Clone rather than pop: a locally caught bare raise must
                     // preserve its enclosing handler's active exception.
-                    let raised = self.exception_stack.last().map(|exc| exc.clone_with_heap(self.heap));
-                    let error = match &raised {
-                        Some(exc) => self.make_exception(exc, true), // is_raise=true for reraise
-                        // No active exception - create a RuntimeError
-                        None => {
-                            SimpleException::new_msg(ExcType::RuntimeError, "No active exception to reraise").into()
-                        }
-                    };
+                    let (error, raised) = self.reraise_exception();
                     if let Some(result) = self.handle_exception_with_value(error, raised) {
                         return Err(result);
                     }
-                    // Exception was caught - handler may be in different frame, reload cache
-                    reload_cache!(self, cached_frame);
+                    yield_if_parked!(self);
                 }
                 Opcode::ClearException => {
                     // Pop the current exception from the stack
@@ -1719,13 +1966,13 @@ impl<'h> VM<'h> {
                         // clause: it propagates out of the whole `try` and may be
                         // caught by an enclosing handler, so route it through the
                         // exception machinery rather than aborting the run.
-                        Err(err) => catch_sync!(self, cached_frame, err),
+                        Err(err) => catch!(self, err),
                     }
                 }
-                // Return - reload cache after popping frame
+                // Return
                 Opcode::ReturnValue => {
                     let value = self.pop();
-                    if self.frames.len() == 1 {
+                    if self.suspended_frames.is_empty() {
                         // Last frame - check if this is main task or spawned task
                         let is_main_task = self.is_main_task();
 
@@ -1740,17 +1987,12 @@ impl<'h> VM<'h> {
                             Ok(AwaitResult::ValueReady(v)) => {
                                 self.push(v);
                             }
-                            Ok(AwaitResult::FramePushed) => {
-                                // Switched to another task - reload cache
-                                reload_cache!(self, cached_frame);
-                            }
+                            Ok(AwaitResult::FramePushed) => {}
                             Ok(AwaitResult::Yield(pending)) => {
                                 // All tasks blocked - return to host
                                 return Ok(FrameExit::ResolveFutures(pending));
                             }
-                            Err(e) => {
-                                catch_sync!(self, cached_frame, e);
-                            }
+                            Err(e) => catch!(self, e),
                         }
                         continue;
                     }
@@ -1777,7 +2019,7 @@ impl<'h> VM<'h> {
                                 // stack drain (or final teardown).
                                 return Err(err);
                             }
-                            catch_sync!(self, cached_frame, err);
+                            catch!(self, err);
                             continue;
                         }
                         // `__init__` returned None — discard it. The instance was
@@ -1788,7 +2030,9 @@ impl<'h> VM<'h> {
                             let instance = self.pop();
                             return Ok(FrameExit::Return(instance));
                         }
-                        // Instance already on the caller's stack — push nothing.
+                        // Instance (or imported module) already on the caller's
+                        // stack — push nothing.
+                        try_catch!(self, self.finish_module_init());
                     } else if stop {
                         // This frame indicated evaluation should stop - return to host with value
                         // e.g. `evaluate_function`
@@ -1796,39 +2040,61 @@ impl<'h> VM<'h> {
                     } else {
                         self.push(value);
                     }
-                    // Reload cache from parent frame
-                    reload_cache!(self, cached_frame);
                 }
                 // Async/Await
                 Opcode::Await => {
-                    // Sync IP before exec (may push new frame for coroutine)
-                    self.current_frame_mut().ip = cached_frame.ip;
                     let result = self.exec_get_awaitable();
                     match result {
                         Ok(AwaitResult::ValueReady(value)) => {
                             self.push(value);
                         }
-                        Ok(AwaitResult::FramePushed) => {
-                            // Reload cache after pushing a new frame
-                            reload_cache!(self, cached_frame);
-                        }
+                        Ok(AwaitResult::FramePushed) => {}
                         Ok(AwaitResult::Yield(pending_calls)) => {
                             // All tasks are blocked - return control to host
                             return Ok(FrameExit::ResolveFutures(pending_calls));
                         }
                         Err(e) => {
-                            catch_sync!(self, cached_frame, e);
+                            catch!(self, e);
                         }
                     }
                 }
                 // Unpacking - route through exception handling
                 Opcode::UnpackSequence => {
-                    let count = cached_frame.fetch_u8() as usize;
-                    try_catch_sync!(self, cached_frame, self.unpack_sequence(count));
+                    let count = self.current_frame.fetch_u8() as usize;
+                    try_catch!(self, self.unpack_sequence(count));
                 }
                 Opcode::UnpackEx => {
-                    let (before, after) = cached_frame.fetch_u8_u8();
-                    try_catch_sync!(self, cached_frame, self.unpack_ex(before as usize, after as usize));
+                    let (before, after) = self.current_frame.fetch_u8_u8();
+                    try_catch!(self, self.unpack_ex(before as usize, after as usize));
+                }
+                // Pattern matching
+                Opcode::MatchShape => {
+                    let (length, flags) = self.current_frame.fetch_u16_u8();
+                    self.match_shape(length, flags);
+                }
+                Opcode::MatchKeys => {
+                    let mode = self.current_frame.fetch_u8();
+                    if mode == MATCH_KEYS_REST {
+                        try_catch!(self, self.match_keys_rest());
+                    } else {
+                        try_catch!(self, self.match_keys());
+                    }
+                }
+                Opcode::MatchClass => {
+                    let nargs = usize::from(self.current_frame.fetch_u8());
+                    try_catch!(self, self.match_class(nargs));
+                }
+                Opcode::MatchAttr => {
+                    let index = usize::from(self.current_frame.fetch_u8());
+                    handle_call_result!(self, self.match_attr(index));
+                }
+                Opcode::ImportStar => {
+                    let mode = self.current_frame.fetch_u8();
+                    if mode == IMPORT_STAR_BIND {
+                        try_catch!(self, self.import_star_bind());
+                    } else {
+                        handle_call_result!(self, self.import_star_value(mode));
+                    }
                 }
                 // Special
                 Opcode::Nop => {
@@ -1836,46 +2102,35 @@ impl<'h> VM<'h> {
                 }
                 // Module Operations
                 Opcode::LoadModule => {
-                    let module_id = cached_frame.fetch_u8();
-                    self.load_module(module_id);
-                }
-                Opcode::RaiseImportError => {
-                    // Fetch the module name from the constant pool and raise ModuleNotFoundError
-                    let const_idx = cached_frame.fetch_u16();
-                    let module_name = cached_frame.code.constants().get(const_idx);
-                    // The constant should be an InternString from compile_import/compile_import_from
-                    let name_str = match module_name {
-                        Value::InternString(id) => self.interns.get_str(*id),
-                        _ => "<unknown>",
-                    };
-                    let error = ExcType::module_not_found_error(name_str);
-                    catch_sync!(self, cached_frame, error);
+                    let module_id = self.current_frame.fetch_u16();
+                    // for the `LoadAttrImport`s of a `from ... import`; harmless for a bare `import`
+                    self.current_frame.import_from_module = Some(StringId::from_index(module_id));
+                    handle_call_result!(self, Ok(self.load_module(module_id)));
                 }
                 // Context Managers
                 Opcode::BeforeWith => {
-                    // Sync IP before call (py_enter may yield to host).
-                    self.current_frame_mut().ip = cached_frame.ip;
-                    handle_call_result!(self, cached_frame, self.exec_before_with());
+                    handle_call_result!(self, self.exec_before_with());
                 }
                 Opcode::WithExit => {
-                    self.current_frame_mut().ip = cached_frame.ip;
-                    handle_call_result!(self, cached_frame, self.exec_with_exit());
+                    handle_call_result!(self, self.exec_with_exit());
                 }
                 Opcode::WithExceptStart => {
-                    self.current_frame_mut().ip = cached_frame.ip;
-                    handle_call_result!(self, cached_frame, self.exec_with_except_start());
+                    handle_call_result!(self, self.exec_with_except_start());
                 }
             }
         }
     }
 
-    /// Loads a built-in module and pushes it onto the stack.
-    fn load_module(&mut self, module_id: u8) {
-        let module = StandardLib::from_repr(module_id).expect("unknown module id");
-
-        // Create the module on the heap using pre-interned strings
-        let heap_id = module.create(self);
-        self.push(Value::Ref(heap_id));
+    /// Loads a top-level built-in or a cached file module, or suspends with
+    /// [`OsFunctionCall::Import`]: the host's value becomes the module, and a
+    /// host with no such module falls back to a `.py` file (see `module_finder`).
+    /// `LoadSubmodule` resolves the remaining dotted components.
+    fn load_module(&mut self, module_id: u16) -> CallResult {
+        let name_id = StringId::from_index(module_id);
+        match self.interns.static_string(name_id).and_then(StandardLib::from_static) {
+            Some(module) => CallResult::Value(Value::Ref(module.create(self))),
+            None => self.import_top_level(self.interns.get_str(name_id)),
+        }
     }
 
     /// Resumes execution after an external call completes.
@@ -1886,45 +2141,189 @@ impl<'h> VM<'h> {
     /// through the corresponding helper (file-state update or `os.listdir`
     /// name reduction) before it is pushed back to Python.
     pub fn resume(&mut self, obj: MontyObject) -> Result<FrameExit, RunError> {
-        // `ListdirNames` reshapes the raw host object *before* heap
-        // conversion — plain data in, plain data out, no refcounts involved.
-        let obj = if matches!(self.pending_os_effect, Some(PendingOsEffect::ListdirNames)) {
-            self.pending_os_effect = None;
-            match listdir_names(obj) {
-                Ok(obj) => obj,
+        // Pre-conversion effects reshape the raw host object; a post-conversion
+        // effect waits in the slot until the value exists to apply it to.
+        let obj = match self.pending_effect.take() {
+            Some(PendingEffect::Pre(effect)) => match effect.reshape(obj, self) {
+                Ok(Reshaped::Value(obj)) => obj,
+                Ok(Reshaped::Call { call, effect }) => return self.suspend_again(call, effect),
                 Err(err) => return self.resume_with_exception(err),
+            },
+            // Builds its result straight from the raw reply, never converting it.
+            Some(PendingEffect::Scan(effect)) => {
+                return match effect.apply(Ok(obj), self) {
+                    Ok(value) => {
+                        self.push(value);
+                        self.run_external()
+                    }
+                    Err(err) => self.resume_with_exception(err),
+                };
             }
-        } else {
-            obj
+            post => {
+                self.pending_effect = post;
+                obj
+            }
         };
+        // These effects do not import the reply: sleeps ignore it, and seek only reads the stat size.
+        let obj = match self.pending_effect.take() {
+            Some(PendingEffect::Post(PostConversionEffect::DiscardResult)) => {
+                self.push(Value::None);
+                return self.run_external();
+            }
+            Some(PendingEffect::Post(PostConversionEffect::SleepResult { result })) => {
+                let settled = self.settled_awaitable(result);
+                self.push(settled);
+                return self.run_external();
+            }
+            Some(PendingEffect::Post(PostConversionEffect::FileSeekEnd { file_id, offset })) => {
+                return match apply_file_seek_end(file_id, offset, &obj, self) {
+                    Ok(value) => {
+                        self.push(value);
+                        self.run_external()
+                    }
+                    Err(err) => self.resume_with_exception(err),
+                };
+            }
+            effect => {
+                self.pending_effect = effect;
+                obj
+            }
+        };
+        // Output-only entropy replies must raise the os.urandom contract error at the draw.
+        let seeding = matches!(
+            self.pending_effect,
+            Some(PendingEffect::Post(PostConversionEffect::SeedRandom { .. }))
+        );
+        let reply_type = seeding.then(|| obj.as_ref().type_name().to_owned());
         // Surface resource-exhaustion failures from `to_value` (e.g. a host
         // string whose `heap.allocate` trips `max_memory`) as the same
         // `RunError::Resource` that pure-Monty allocations produce, so the
         // user sees `MemoryError` instead of `RuntimeError: invalid return
         // type`. Other input errors stay as `RuntimeError`.
-        let value = obj.to_value(self).map_err(|e| match e {
-            InvalidInputError::Resource(err) => RunError::from(err),
-            other @ InvalidInputError::InvalidType(_) => {
-                SimpleException::new(ExcType::RuntimeError, Some(format!("invalid return type: {other}"))).into()
+        let value = match obj.to_value(self) {
+            Ok(value) => value,
+            Err(InvalidInputError::Resource(err)) => return Err(RunError::from(err)),
+            Err(InvalidInputError::InvalidType(_)) if let Some(type_name) = reply_type => {
+                let effect = self.pending_effect.take();
+                release_pending_effect(effect, self.heap);
+                return self.resume_with_exception(urandom_reply_error(Err(&type_name), SEED_BYTES));
             }
-        })?;
-        if let Some(effect) = self.pending_os_effect.take() {
-            let result = match effect {
-                PendingOsEffect::BufferStore { file_id } => apply_buffer_store(file_id, value, self),
-                PendingOsEffect::WritePosition { file_id, .. } => apply_write_position(file_id, value, self),
-                // Cleared above, before conversion.
-                PendingOsEffect::ListdirNames => unreachable!("ListdirNames is handled before heap conversion"),
-            };
-            match result {
-                Ok(value) => {
+            Err(other @ InvalidInputError::InvalidType(_)) => {
+                return Err(
+                    SimpleException::new(ExcType::RuntimeError, Some(format!("invalid return type: {other}"))).into(),
+                );
+            }
+        };
+        let result = match self.pending_effect.take() {
+            Some(PendingEffect::Post(PostConversionEffect::BufferStore { file_id })) => {
+                apply_buffer_store(file_id, value, self).map(Some)
+            }
+            // Parsing runs outside `run_external`, so it needs its own execution-clock window.
+            Some(PendingEffect::Post(PostConversionEffect::JsonLoad { file_id })) => {
+                self.heap.tracker().on_execution_start();
+                let parsed = apply_json_load(file_id, value, self);
+                self.heap.tracker().on_execution_stop();
+                parsed.map(Some)
+            }
+            // Answers nothing: the `ForIter` that asked for the load re-dispatches.
+            Some(PendingEffect::Post(PostConversionEffect::BufferLoad { file_id })) => {
+                apply_buffer_load(file_id, value, self).map(|()| None)
+            }
+            Some(PendingEffect::Post(PostConversionEffect::FileNext { file_id, default })) => {
+                apply_file_next(file_id, default, value, self).map(Some)
+            }
+            Some(PendingEffect::Post(PostConversionEffect::WritePosition {
+                file_id,
+                payload_length,
+                text_length,
+                result_none,
+                ..
+            })) => apply_write_position(file_id, payload_length, text_length, result_none, value, self).map(Some),
+            Some(PendingEffect::Post(PostConversionEffect::FileSeekEnd { .. })) => {
+                unreachable!("file seek stat replies are handled before conversion")
+            }
+            Some(PendingEffect::Post(PostConversionEffect::LoadThenCall {
+                file_id,
+                callable,
+                args,
+            })) => return self.resume_load_then_call(file_id, callable, args, value),
+            Some(PendingEffect::Post(PostConversionEffect::OpenName { name, newline })) => {
+                apply_open_name(name, newline, value, self).map(Some)
+            }
+            Some(PendingEffect::Post(PostConversionEffect::SeedRandom { target, retry })) => {
+                apply_seed_random(target, retry, value, self).map(Some)
+            }
+            Some(PendingEffect::Post(PostConversionEffect::ClockReading { reading })) => {
+                apply_clock_reading(reading, value, self).map(Some)
+            }
+            // The sleeps were answered above; any pre-conversion effect was consumed.
+            Some(
+                PendingEffect::Post(PostConversionEffect::DiscardResult | PostConversionEffect::SleepResult { .. })
+                | PendingEffect::Pre(_)
+                | PendingEffect::Scan(_)
+                | PendingEffect::Import(_),
+            )
+            | None => Ok(Some(value)),
+        };
+        match result {
+            Ok(value) => {
+                if let Some(value) = value {
                     self.push(value);
-                    self.run_external()
                 }
-                Err(err) => self.resume_with_exception(err),
+                self.run_external()
             }
-        } else {
-            self.push(value);
-            self.run_external()
+            Err(err) => self.resume_with_exception(err),
+        }
+    }
+
+    /// `LoadThenCall` resume: installs the host content, then replays the call
+    /// that found its file unread. The call's own outcome decides what happens
+    /// next, since the replay may itself suspend (a second unread file).
+    fn resume_load_then_call(
+        &mut self,
+        file_id: HeapId,
+        callable: Value,
+        args: ArgValues,
+        value: Value,
+    ) -> Result<FrameExit, RunError> {
+        if let Err(err) = apply_buffer_load(file_id, value, self) {
+            callable.drop_with(self);
+            args.drop_with(self);
+            return self.resume_with_exception(err);
+        }
+        // The replay runs Python (a `fieldnames` iterator, a dialect object's attributes)
+        // outside `run_external`, so it needs its own execution-clock window.
+        self.heap.tracker().on_execution_start();
+        let result = self.call_function(&callable, args);
+        self.heap.tracker().on_execution_stop();
+        callable.drop_with(self);
+        match result {
+            Ok(CallResult::Value(value)) => {
+                self.push(value);
+                self.run_external()
+            }
+            Ok(CallResult::FramePushed) => self.run_external(),
+            Ok(CallResult::OsCall(call)) => self.suspend_again(call, None),
+            Ok(CallResult::OsCallWithEffect { call, effect }) => self.suspend_again(call, Some(effect)),
+            Ok(other) => {
+                other.drop_with(self);
+                Err(RunError::internal(
+                    "LoadThenCall: replayed call produced an unexpected result",
+                ))
+            }
+            Err(err) => self.resume_with_exception(err),
+        }
+    }
+
+    /// Yields the next call of a multi-step operation from `resume`: the VM is
+    /// still suspended at the same instruction, so the host sees another
+    /// `OsCall` and the eventual value is pushed where the first would have been.
+    /// A call answered locally (a NUL byte in a predicate) resumes Python at once.
+    fn suspend_again(&mut self, call: OsFunctionCall, effect: Option<PendingEffect>) -> Result<FrameExit, RunError> {
+        match self.prepare_os_call(call, effect) {
+            Ok(Some(exit)) => Ok(exit),
+            Ok(None) => self.run_external(),
+            Err(err) => self.resume_with_exception(err),
         }
     }
 
@@ -1945,36 +2344,76 @@ impl<'h> VM<'h> {
     /// Also clears any pending file effect so user code that catches a
     /// host-side OS exception can retry without stale in-flight state.
     pub fn resume_with_exception(&mut self, error: RunError) -> Result<FrameExit, RunError> {
-        if let Some(effect) = self.pending_os_effect.take() {
+        if let Some(effect) = self.pending_effect.take() {
             match effect {
-                PendingOsEffect::BufferStore { file_id } => {
-                    if let HeapReadOutput::OpenFile(mut file) = self.heap.read(file_id) {
+                // Resume on attempting to unlink missing file with unlink(missing_ok=True)
+                PendingEffect::Pre(PreConversionEffect::Unlink { missing_ok: true }) if matches!(&error, RunError::Exc(raise) if raise.exc.exc_type() == ExcType::FileNotFoundError) =>
+                {
+                    self.push(Value::None);
+                    return self.run_external();
+                }
+                PendingEffect::Post(
+                    PostConversionEffect::BufferStore { file_id } | PostConversionEffect::JsonLoad { file_id },
+                ) => {
+                    if let HeapReadOutput::OpenFile(file) = self.heap.read(file_id) {
                         file.get_mut(self.heap).clear_pending_read();
                         drop(file);
                     }
                     self.heap.dec_ref(file_id);
                 }
-                PendingOsEffect::WritePosition {
+                PendingEffect::Post(PostConversionEffect::WritePosition {
                     file_id,
                     previous_position,
                     previous_length,
-                } => {
-                    if let HeapReadOutput::OpenFile(mut file) = self.heap.read(file_id) {
+                    ..
+                }) => {
+                    if let HeapReadOutput::OpenFile(file) = self.heap.read(file_id) {
                         file.get_mut(self.heap)
                             .rollback_write_position(previous_position, previous_length);
                         drop(file);
                     }
                     self.heap.dec_ref(file_id);
                 }
-                // Holds no state or heap references — nothing to roll back.
-                PendingOsEffect::ListdirNames => {}
+                // Nothing was installed or seeded, so there is nothing to roll
+                // back: dropping the pin and any stashed value is the whole undo.
+                PendingEffect::Post(
+                    effect @ (PostConversionEffect::BufferLoad { .. }
+                    | PostConversionEffect::FileNext { .. }
+                    | PostConversionEffect::LoadThenCall { .. }
+                    | PostConversionEffect::FileSeekEnd { .. }
+                    | PostConversionEffect::SeedRandom { .. }),
+                ) => effect.release(self.heap),
+                PendingEffect::Post(PostConversionEffect::SleepResult { result }) => result.drop_with(self),
+                // A walk or glob turns an `OSError` into its result, as CPython's
+                // do for a failed `scandir`; anything else still raises.
+                PendingEffect::Scan(effect) if effect.absorbs(&error) => {
+                    return match effect.apply(Err(error), self) {
+                        Ok(value) => {
+                            self.push(value);
+                            self.run_external()
+                        }
+                        Err(err) => self.resume_with_exception(err),
+                    };
+                }
+                PendingEffect::Scan(effect) => effect.release(self.heap),
+                PendingEffect::Import(_) => {}
+                // Hold no state or heap references — nothing to roll back.
+                PendingEffect::Pre(_)
+                | PendingEffect::Post(
+                    PostConversionEffect::OpenName { .. }
+                    | PostConversionEffect::DiscardResult
+                    | PostConversionEffect::ClockReading { .. },
+                ) => {}
             }
         }
         // Use the normal exception handling mechanism
         // handle_exception returns None if caught, Some(error) if not caught
         if let Some(uncaught_error) = self.handle_exception(error) {
-            return Err(uncaught_error);
+            // The turn ends here without entering the run loop, so this is its
+            // only chance at the limit re-check every host turn ends with.
+            return self.finish_host_turn(Err(uncaught_error));
         }
+        yield_if_parked!(self);
         // Exception was caught, continue execution
         self.run_external()
     }
@@ -2011,38 +2450,34 @@ impl<'h> VM<'h> {
     // Frame Operations
     // ========================================================================
 
-    /// Returns a reference to the current (topmost) call frame.
+    /// Returns the frame currently executing, or the parked placeholder.
     #[inline]
     pub(crate) fn current_frame(&self) -> &CallFrame<'h> {
-        self.frames.last().expect("no active frame")
+        &self.current_frame
     }
 
-    /// Creates a new cached frame from the current frame.
-    #[inline]
-    pub(super) fn new_cached_frame(&self) -> CachedFrame<'h> {
-        self.current_frame().into()
-    }
-
-    /// Returns a mutable reference to the current call frame.
+    /// Returns mutable access to the current frame.
     #[inline]
     pub(super) fn current_frame_mut(&mut self) -> &mut CallFrame<'h> {
-        self.frames.last_mut().expect("no active frame")
+        &mut self.current_frame
     }
 
-    /// Pushes the given frame onto the call stack.
-    ///
-    /// Returns an error if the recursion depth limit is exceeded by pushing this frame.
+    /// Pushes a frame, releasing its state if the recursion limit rejects it.
     pub(super) fn push_frame(&mut self, frame: CallFrame<'h>) -> RunResult<()> {
-        // root frame doesn't count towards recursion depth, so only check if there's already a frame on the stack
-        if !self.frames.is_empty()
+        if !self.current_frame.is_parked
             && let Err(e) = self.incr_recursion()
         {
-            self.cleanup_frame_state(&frame);
+            self.cleanup_frame_state(frame);
             return Err(e.into());
         }
-        self.frames.push(frame);
-
+        self.push_admitted_frame(frame);
         Ok(())
+    }
+
+    /// Installs a frame after any required recursion reservation.
+    fn push_admitted_frame(&mut self, frame: CallFrame<'h>) {
+        let caller = mem::replace(&mut self.current_frame, frame);
+        self.suspended_frames.push(caller);
     }
 
     /// Pops the current frame from the call stack.
@@ -2053,37 +2488,50 @@ impl<'h> VM<'h> {
     ///
     /// Returns `true` if this frame indicated evaluation should stop when popped.
     pub(super) fn pop_frame(&mut self) -> bool {
-        let frame = self.frames.pop().expect("no frame to pop");
-        self.cleanup_frame_state(&frame);
-        // Sync instruction_ip to the parent frame so exception table lookups
+        let is_frozen = self.current_frame_is_frozen();
+        let caller = self.suspended_frames.pop().expect("cannot pop the root frame");
+        let frame = mem::replace(&mut self.current_frame, caller);
+        let should_return = frame.should_return;
+        self.cleanup_frame_state(frame);
+        // Sync instruction_ip to the restored caller so exception table lookups
         // target the correct frame after returning from a nested run() call.
-        if let Some(parent) = self.frames.last() {
-            self.instruction_ip = parent.ip;
-        }
-        // Decrement recursion depth if this wasn't the root frame
-        if !self.frames.is_empty() {
+        self.instruction_ip = self.current_frame.ip;
+        if !self.current_frame.is_parked && !is_frozen {
             self.decr_recursion();
         }
-        frame.should_return
+        should_return
     }
 
-    fn cleanup_frame_state(&mut self, frame: &CallFrame<'_>) {
+    /// Releases what a finished frame owns: its stack region, open handlers and namespace.
+    #[inline]
+    fn cleanup_frame_state(&mut self, frame: CallFrame<'_>) {
         // Clean up frame's stack region (locals + operand stack, which now
         // includes any in-flight comprehension variables — the operand-stack
         // drain naturally covers them).
         self.stack
-            .drain(frame.stack_base..)
+            .drain(frame.stack_base()..)
             .for_each(|value| value.drop_with(&mut *self.heap));
+        // An exception unwinding out of a handler leaves that handler's entry
+        // behind; a later raise in the caller must not see it as being handled.
+        self.exception_stack
+            .drain(frame.exception_stack_base()..)
+            .drop_with(self.heap);
+        // Almost every frame has no namespace; skip the release call for those.
+        if let Some(namespace) = frame.namespace {
+            namespace.drop_with(self.heap);
+        }
     }
 
-    /// Cleans up all frames and stack values for the current task.
-    ///
-    /// Used when a task completes or fails and we need to switch to another task.
-    /// Drains the stack with proper `drop_with` for each value (since locals
-    /// are inlined on the stack), then cleans up each frame's cell references.
+    /// Drops the current task's operand and exception stacks and discards its frames.
+    /// Leaves a parked frame until another task is activated, or the VM is dropped.
     pub(super) fn cleanup_current_task(&mut self) {
         self.stack.drain(..).drop_with(self.heap);
-        self.frames.clear();
+        self.exception_stack.drain(..).drop_with(self.heap);
+        for frame in self.suspended_frames.drain(..) {
+            frame.namespace.drop_with(self.heap);
+        }
+        self.current_frame.namespace.take().drop_with(self.heap);
+        self.current_frame.park(self.module_code);
     }
 
     /// Runs the trial-deletion cycle collector.
@@ -2092,7 +2540,7 @@ impl<'h> VM<'h> {
     /// globals, exception stack, scheduler tasks, JSON-string cache, etc.
     /// already keeps its referent alive via refcount, so the collector treats
     /// any non-zero refcount as proof of liveness. See
-    /// [`Heap::collect_cycles`].
+    /// [`HeapReader::collect_cycles`].
     ///
     /// Returns the number of unreachable heap entries freed during the sweep.
     fn run_gc(&mut self) -> usize {
@@ -2108,45 +2556,105 @@ impl<'h> VM<'h> {
         self.run_gc()
     }
 
-    /// Returns the current source position for traceback generation, or `None`
-    /// when no frames are on the stack (e.g. host-initiated calls via
-    /// [`MontyRepl`](crate::MontyRepl)).
+    /// Releases everything the scheduler still holds, as dropping the VM
+    /// would.
     ///
-    /// Uses `instruction_ip` which is set at the start of each instruction in the run loop,
-    /// ensuring accurate position tracking even when using cached IP for bytecode fetching.
-    pub(super) fn current_position(&self) -> Option<CodeRange> {
-        let frame = self.frames.last()?;
-        // Use instruction_ip which points to the start of the current instruction
-        // (set at the beginning of each loop iteration in run())
-        Some(
-            frame
-                .code
-                .location_for_offset(self.instruction_ip)
-                .map(LocationEntry::range)
-                .unwrap_or_default(),
-        )
+    /// A run can end with tasks still live — a task detached from a failed
+    /// gather outlives it, and the module can return before that task next
+    /// gets a turn. Their references are real, so the leak check in
+    /// `run_ref_counts_with_tracker` has to run *after* this rather than
+    /// count them as unreachable.
+    #[cfg(feature = "ref-count-return")]
+    pub(crate) fn __finalize_tasks_for_tests(&mut self) {
+        self.cleanup_current_task();
+        self.scheduler.cleanup(self.heap);
+    }
+
+    /// Returns surviving tasks' pending calls when every task is blocked
+    /// or [`yield_if_parked`] detects that dispatch has no runnable frame.
+    /// With no pending calls, report the stall now: resuming cannot progress
+    /// and would obscure the discarded task that caused it.
+    pub(super) fn pending_futures_exit(&self) -> Result<FrameExit, RunError> {
+        let pending_call_ids = self.scheduler.pending_call_ids();
+        if pending_call_ids.is_empty() {
+            Err(RunError::internal(
+                "asyncio scheduler stalled: no task to run and no pending external calls",
+            ))
+        } else {
+            Ok(FrameExit::ResolveFutures(pending_call_ids))
+        }
+    }
+
+    /// Returns the source position for the instruction currently executing.
+    pub(super) fn current_position(&self) -> CodeRange {
+        self.current_frame
+            .code
+            .location_for_offset(self.instruction_ip)
+            .map_or_default(LocationEntry::range)
+    }
+
+    /// Returns the position a suspension at the current instruction reports.
+    ///
+    /// `instruction_ip` still names the suspending opcode; its location entry
+    /// gives the byte range, so this reads no source.
+    pub(crate) fn suspension_position(&self) -> SourceRange {
+        self.code_position(self.current_frame.code, self.instruction_ip)
+    }
+
+    /// Returns the source position of the `await` the main task is blocked on.
+    ///
+    /// The position reported when every task is blocked on host futures: the
+    /// blocked main task may be the loaded context, or parked in the scheduler
+    /// with its frames saved while a spawned task ran last.
+    pub(crate) fn main_task_position(&self) -> SourceRange {
+        if self.is_main_task() && !self.current_frame.is_parked {
+            self.suspension_position()
+        } else {
+            // `save_task_context` pushes the executing frame last.
+            self.scheduler
+                .main_task()
+                .and_then(|task| Some((task.frames.last()?, task.instruction_ip)))
+                .map_or_else(SourceRange::unknown, |(frame, ip)| {
+                    self.code_position(frame_code(self.interns, self.module_code, frame.function_id), ip)
+                })
+        }
+    }
+
+    /// The byte range of the instruction at `offset` in `code`, named by its source.
+    fn code_position(&self, code: &Code, offset: usize) -> SourceRange {
+        code.location_for_offset(offset)
+            .map_or_else(SourceRange::unknown, |entry| {
+                let range = entry.range();
+                SourceRange::new(
+                    self.interns.get_filename(range.filename),
+                    range.start_byte,
+                    range.end_byte,
+                )
+            })
     }
 
     /// Captures the caller's current bytecode offset for a call site, or `None`
-    /// when no frame is on the stack (host-initiated calls).
+    /// while the VM is parked with no active Python task.
     ///
     /// The cheap counterpart to [`current_position`](Self::current_position):
     /// no location-table scan, so it is affordable on every call. Out-of-range
     /// offsets (an invariant violation) degrade to `None` rather than panic.
     pub(super) fn current_offset(&self) -> Option<u32> {
-        self.frames.last()?;
-        u32::try_from(self.instruction_ip).ok()
+        if self.current_frame.is_parked {
+            None
+        } else {
+            u32::try_from(self.instruction_ip).ok()
+        }
     }
 
     /// Resolves a raw caller offset (`CallFrame::call_offset`) to a source
     /// [`CodeRange`] against the current frame's code, during traceback unwind
     /// once the failing frame has been popped so the current frame is the caller.
     pub(super) fn resolve_offset(&self, offset: u32) -> CodeRange {
-        self.frames
-            .last()
-            .and_then(|frame| frame.code.location_for_offset(offset as usize))
-            .map(LocationEntry::range)
-            .unwrap_or_default()
+        self.current_frame
+            .code
+            .location_for_offset(offset as usize)
+            .map_or_default(LocationEntry::range)
     }
 
     // ========================================================================
@@ -2158,16 +2666,16 @@ impl<'h> VM<'h> {
     /// Raises `UnboundLocalError` if the slot holds `Undefined` — every reachable
     /// `LoadLocal*` slot is registered as assigned by the compiler, so an undefined
     /// value can only mean access-before-assignment.
-    fn load_local(&mut self, cached_frame: &CachedFrame<'h>, slot: u16) -> RunResult<()> {
-        let value = &self.stack[cached_frame.stack_base + slot as usize];
-
-        if matches!(value, Value::Undefined) {
-            let name = cached_frame.code.local_name(slot);
-            return Err(self.unbound_local_error(slot, name));
+    fn load_local(&mut self, slot: u16) -> RunResult<()> {
+        let index = self.current_frame.stack_base() + slot as usize;
+        if matches!(self.stack[index], Value::Undefined) {
+            let name = self.current_frame.code.local_name(slot);
+            Err(self.unbound_local_error(slot, name))
+        } else {
+            let value = self.stack[index].clone_with_heap(self.heap);
+            self.push(value);
+            Ok(())
         }
-
-        self.push(value.clone_with_heap(self));
-        Ok(())
     }
 
     /// Loads a global variable in call context, pushing an external function for undefined names.
@@ -2195,7 +2703,7 @@ impl<'h> VM<'h> {
             }
             // Save the load instruction's IP so NameError tracebacks point to the name
             self.ext_function_load_ip = Some(self.instruction_ip);
-            let function = self.heap.get_ext_function(self.interns.get_str(name_id));
+            let function = self.heap.get_ext_function(self.interns.get_str(name_id), false);
             self.push(function);
         } else {
             self.push(value);
@@ -2241,14 +2749,16 @@ impl<'h> VM<'h> {
     /// (asserts always run). `__doc__`/`__spec__`/`__package__` default to
     /// `None` and `__annotations__` to a fresh empty dict — module-level
     /// annotations are not stored (see `limitations/typing.md`), so it is
-    /// always empty. `__loader__` is deliberately *not* exposed: CPython only
-    /// ever puts a loader object there (never `None`), so rather than diverge
-    /// on the type we let it raise `NameError` like other unexposed dunders
-    /// (`__file__`, `__cached__`, …).
+    /// always empty. `__file__` is the script name's final component under the
+    /// working directory the run started in. `__loader__` is deliberately
+    /// *not* exposed: CPython only ever puts a loader object there (never
+    /// `None`), so rather than diverge on the type we let it raise `NameError`
+    /// like other unexposed dunders (`__cached__`, …).
     fn module_dunder(&self, name_id: StringId) -> Option<Value> {
         let value = match self.interns.get_str(name_id) {
-            "__name__" => Value::InternString(StaticStrings::DunderMain.into()),
+            "__name__" => Value::InternString(self.interns.intern_static(StaticStrings::DunderMain)),
             "__debug__" => Value::Bool(true),
+            "__file__" => allocate_string(self.env.file(), self.heap),
             "__annotations__" => Value::Ref(self.heap.allocate(HeapData::Dict(Dict::new()))),
             "__doc__" | "__spec__" | "__package__" => Value::None,
             _ => return None,
@@ -2266,17 +2776,17 @@ impl<'h> VM<'h> {
     }
 
     /// Pops the top of stack and stores it in a local variable.
-    fn store_local(&mut self, cached_frame: &CachedFrame<'h>, slot: u16) {
+    fn store_local(&mut self, slot: u16) {
         let value = self.pop();
-        let target = &mut self.stack[cached_frame.stack_base + slot as usize];
-        let old_value = mem::replace(target, value);
+        let index = self.current_frame.stack_base() + slot as usize;
+        let old_value = mem::replace(&mut self.stack[index], value);
         old_value.drop_with(self);
     }
 
     /// Deletes a local variable (sets it to Undefined).
-    fn delete_local(&mut self, cached_frame: &CachedFrame<'h>, slot: u16) {
-        let target = &mut self.stack[cached_frame.stack_base + slot as usize];
-        let old_value = mem::replace(target, Value::Undefined);
+    fn delete_local(&mut self, slot: u16) {
+        let index = self.current_frame.stack_base() + slot as usize;
+        let old_value = mem::replace(&mut self.stack[index], Value::Undefined);
         old_value.drop_with(self);
     }
 
@@ -2285,6 +2795,7 @@ impl<'h> VM<'h> {
     /// When the variable is undefined, falls back to builtin resolution (see
     /// [`builtin_for_name`]) before yielding `NameLookup` so the host can supply
     /// an external binding.
+    #[inline]
     fn load_global(&mut self, slot: u16) -> Result<Option<FrameExit>, RunError> {
         let value = self.globals[slot as usize].clone_with_heap(self);
 
@@ -2317,11 +2828,10 @@ impl<'h> VM<'h> {
 
     /// Returns the interned name of a module-level global at `slot`, if known.
     ///
-    /// Returns `None` if no module code is attached (test harness use of
-    /// `VM::new` without `run_module`) or if the slot is past the recorded
-    /// name table.
+    /// Read from the live name map rather than the module `Code`, so slots
+    /// first allocated after the module was compiled are named too.
     fn global_name(&self, slot: u16) -> Option<StringId> {
-        self.module_code.and_then(|c| c.local_name(slot))
+        self.global_names.names().get(usize::from(slot)).copied()
     }
 
     /// Pops the top of stack and stores it in a global variable.
@@ -2329,8 +2839,14 @@ impl<'h> VM<'h> {
     /// Reassigning a reserved module dunder (see [`RESERVED_MODULE_DUNDERS`]) is
     /// rejected at compile time (see `Compiler::compile_store`), so no name
     /// check is needed here.
+    #[inline]
     fn store_global(&mut self, slot: u16) {
         let value = self.pop();
+        self.set_global_slot(slot, value);
+    }
+
+    /// Binds `value` at a global slot, releasing what the slot held.
+    fn set_global_slot(&mut self, slot: u16, value: Value) {
         let old_value = mem::replace(&mut self.globals[slot as usize], value);
         old_value.drop_with(self);
     }
@@ -2355,8 +2871,8 @@ impl<'h> VM<'h> {
     /// The cell `HeapId` is read from the frame's local variable slot on the stack
     /// (cells are stored as `Value::Ref(cell_id)` at known positions in the locals region).
     /// Returns a `NameError` if the cell value is undefined (free variable not bound).
-    fn load_cell(&mut self, cached_frame: &CachedFrame<'h>, slot: u16) -> RunResult<()> {
-        let cell_id = self.cell_id_from_local(cached_frame, slot);
+    fn load_cell(&mut self, slot: u16) -> RunResult<()> {
+        let cell_id = self.cell_id_from_local(slot);
         let value = match self.heap.get(cell_id) {
             HeapData::Cell(c) => c.0.clone_with_heap(self),
             _ => panic!("LoadCell: entry is not a Cell"),
@@ -2368,7 +2884,7 @@ impl<'h> VM<'h> {
         // nested functions) is an ordinary UnboundLocalError, like any local.
         if matches!(value, Value::Undefined) {
             value.drop_with(self);
-            let name = cached_frame.code.local_name(slot);
+            let name = self.current_frame.code.local_name(slot);
             Err(if self.is_free_var_slot(slot) {
                 self.free_var_error(name)
             } else {
@@ -2383,8 +2899,8 @@ impl<'h> VM<'h> {
     /// Extracts the cell `HeapId` from a local variable slot on the stack.
     ///
     /// Cell variables are stored as `Value::Ref(cell_id)` in the frame's locals region.
-    fn cell_id_from_local(&self, cached_frame: &CachedFrame<'_>, slot: u16) -> HeapId {
-        match &self.stack[cached_frame.stack_base + slot as usize] {
+    fn cell_id_from_local(&self, slot: u16) -> HeapId {
+        match &self.stack[self.current_frame.stack_base() + slot as usize] {
             Value::Ref(cell_id) => *cell_id,
             other => panic!("LoadCell/StoreCell: expected cell reference in local slot {slot}, found {other:?}"),
         }
@@ -2416,14 +2932,14 @@ impl<'h> VM<'h> {
     /// Pops the top of stack and stores it in a closure cell.
     ///
     /// The cell `HeapId` is read from the frame's local variable slot on the stack.
-    fn store_cell(&mut self, cached_frame: &CachedFrame<'_>, slot: u16) {
+    fn store_cell(&mut self, slot: u16) {
         let value = self.pop();
         // The guard will clean up the new value if we panic, or the old value if we swap
         let this = self;
         defer_drop_mut!(value, this);
 
-        let cell_id = this.cell_id_from_local(cached_frame, slot);
-        let HeapReadOutput::Cell(mut cell) = this.heap.read(cell_id) else {
+        let cell_id = this.cell_id_from_local(slot);
+        let HeapReadOutput::Cell(cell) = this.heap.read(cell_id) else {
             panic!("StoreCell: entry is not a Cell")
         };
         mem::swap(&mut cell.get_mut(this.heap).0, value);
@@ -2434,14 +2950,14 @@ impl<'h> VM<'h> {
     /// CPython's `DELETE_DEREF` cleanup of a captured `except ... as` target.
     /// The only emitter stores `None` first, so the cell is never already
     /// unbound here (no error path, unlike [`Self::delete_global`]).
-    fn delete_cell(&mut self, cached_frame: &CachedFrame<'_>, slot: u16) {
+    fn delete_cell(&mut self, slot: u16) {
         let value = Value::Undefined;
         // the guard drops the cell's previous contents after the swap
         let this = self;
         defer_drop_mut!(value, this);
 
-        let cell_id = this.cell_id_from_local(cached_frame, slot);
-        let HeapReadOutput::Cell(mut cell) = this.heap.read(cell_id) else {
+        let cell_id = this.cell_id_from_local(slot);
+        let HeapReadOutput::Cell(cell) = this.heap.read(cell_id) else {
             panic!("DeleteCell: entry is not a Cell")
         };
         mem::swap(&mut cell.get_mut(this.heap).0, value);
@@ -2467,11 +2983,12 @@ impl ContainsHeap for VM<'_> {
 /// `take_globals`) are harmlessly drained as empty.
 impl Drop for VM<'_> {
     fn drop(&mut self) {
-        release_pending_effect(self.pending_os_effect.take(), self.heap);
-        self.exception_stack.drain(..).drop_with(self.heap);
+        release_pending_effect(self.pending_effect.take(), self.heap);
+        self.pending_lookup_effect.take().drop_with(self.heap);
         self.cleanup_current_task();
         self.scheduler.cleanup(self.heap);
         self.globals.drain(..).drop_with(self.heap);
+        mem::take(&mut self.modules).drop_with(self.heap);
         self.json_string_cache.drop_all(self.heap);
     }
 }

@@ -75,8 +75,8 @@ Since CPython's `def` binding never type-checks, `style = def` structs
 should declare fields as raw `Value` (or `StrArg`-in-body) and coerce in the
 function body, so type errors carry the message the CPython function body
 would produce. `bad_arg` is rejected under `style = def` for the same
-reason, and so is `varargs` (a `*args` signature can never raise
-too-many-positional, so the style would have no effect).
+reason. `varargs` is allowed: a `*args` signature never overflows, but a
+missing required parameter still wants the `def` wording.
 
 `style = unpack` models `PyArg_UnpackTuple`'s fixed positional `min..max`
 range, so the derive rejects anything outside that shape: every positional
@@ -85,8 +85,8 @@ are all incompatible.
 
 ### Modifiers
 
-- `at_most_total` — pre-count positionals + kwargs against the positional
-  maximum before dispatch (`{name}() takes at most N arguments (M given)`).
+- `at_most_total` — pre-count positionals + kwargs against all named parameters,
+  including keyword-only parameters, before dispatch (`{name}() takes at most N arguments (M given)`).
   This is a per-function empirical fact, not derivable from the fields or
   the style. Litmus test: call the CPython function with valid positionals
   plus one bogus kwarg — if it reports `takes at most N arguments (M
@@ -122,16 +122,29 @@ unit tests for every attribute-validation error.
 
 ## `#[derive(ToArgs)]`
 
-Inverse of `FromArgs`: projects a struct into the `(Vec<MontyObject>,
-kwargs)` pair host callbacks expect. Reuses the `#[from_args(...)]` field
-attributes so a struct that derives both stays consistent in both
-directions. Field types must implement `monty::args::ToMontyObject`.
+Projects a struct into the `CallArgs` a host callback takes, reusing the `#[from_args(...)]` field attributes.
+`varargs` fields contribute one positional argument per element.
+
+## `#[explicit_discriminants(checksum = ...)]`
+
+Requires an explicit integer literal on every enum variant used as a numeric identity code,
+and a matching `checksum` argument.
+The checksum is FNV-1a over sorted, NUL-terminated `name:code` pairs, with codes normalized to decimal.
+Declaration order, integer-literal spelling and variant payloads do not affect it.
+Existing codes must never change or be reused, including after a variant is removed.
+New variants take unused codes.
+
+To initialize the checksum, compile with `#[monty_macros::explicit_discriminants]`: the error reports the current checksum as a copyable attribute.
+A mismatch reports both values and the replacement attribute; review the mappings before updating it.
+Place the attribute before any derives so it checks every declared variant, including inactive `cfg` and `cfg_attr` variants.
+One checksum covers every configuration.
+The macro returns the enum unchanged, preserving its attributes and representation.
+The macro rejects duplicate numeric codes even between mutually exclusive variants.
 
 ## Not a standalone crate
 
-Generated code emits `crate::...` paths and only compiles inside `monty`.
-Cross-crate use would need `proc-macro-crate` plus switching to
-`::monty::...` paths.
+Argument-conversion code emits `crate::...` paths: `FromArgs` compiles inside `monty`, and `ToArgs` inside `monty-types`.
+Cross-crate use would need `proc-macro-crate` and paths to the appropriate crate.
 
 ## Monty crates
 
@@ -140,7 +153,7 @@ Cross-crate use would need `proc-macro-crate` plus switching to
 - [`monty-fs`](https://crates.io/crates/monty-fs) — host-side filesystem mounts: maps virtual sandbox paths to real host directories.
 - [`monty-runtime`](https://crates.io/crates/monty-runtime) — the `monty` binary: REPL, file runner, and subprocess worker mode.
 - [`monty-pool`](https://crates.io/crates/monty-pool) — an elastic pool of crash-isolated `monty` worker subprocesses.
-- [`monty-proto`](https://crates.io/crates/monty-proto) — the protobuf wire protocol spoken between pool parents and workers.
+- [`monty-proto`](https://crates.io/crates/monty-proto) — the protobuf wire protocol spoken between clients and workers.
 - [`monty-type-checking`](https://crates.io/crates/monty-type-checking) — type checking of sandboxed code, powered by [ty](https://docs.astral.sh/ty/).
 - [`monty-typeshed`](https://crates.io/crates/monty-typeshed) — the trimmed typeshed stubs describing the stdlib subset Monty implements.
-- [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing. **this crate**
+- [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing and identity-code checks. **this crate**

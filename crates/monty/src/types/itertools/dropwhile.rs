@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bytecode::VM,
     exception_private::RunResult,
-    heap::{HeapId, HeapRead},
+    heap::{HeapId, HeapReadMut},
     predicate::call_predicate,
     types::itertools::{
         ItertoolsIter,
@@ -58,14 +58,14 @@ impl DropWhile {
 
 /// Skips items while the predicate holds; once it has failed, yields straight
 /// through without consulting it again.
-pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let mut steps = 0usize;
     loop {
         // Native loop: the VM's dispatch checkpoint is per-`run()`, so a
         // discarding pass over an infinite source reaches none. Poll the
-        // tracker so `max_duration` still bites (see `VM::run`'s
+        // tracker so the time limits still bite (see `VM::run`'s
         // `CHECK_INTERVAL`).
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let ItertoolsIter::DropWhile(drop_while) = iter.get(vm.heap) else {
             unreachable!("dispatched on Kind::DropWhile")
@@ -80,7 +80,7 @@ pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) 
         let predicate = drop_while.predicate.clone_with_heap(vm.heap);
 
         let Some((item, accepted)) = next_tested(predicate, source, vm, |predicate, item, vm| {
-            call_predicate(predicate, item, "dropwhile()", vm)
+            call_predicate(predicate, item, vm)
         })?
         else {
             return Ok(None);

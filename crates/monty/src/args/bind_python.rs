@@ -15,6 +15,8 @@
 //! change both; coverage lives in `test_cases/function__arity_defaults.py`
 //! and `test_cases/args__macro_errors.py`.
 
+use std::cell::OnceCell;
+
 use crate::{
     args::{ArgPosIter, ArgValues},
     bytecode::VM,
@@ -23,8 +25,9 @@ use crate::{
     expressions::Identifier,
     heap::{DropGuard, DropWithContext, HeapData},
     intern::{Interns, StringId},
+    resource_checks::check_estimated_size,
     types::{Dict, allocate_tuple},
-    value::Value,
+    value::{VALUE_SIZE, Value},
 };
 
 /// Represents a Python function signature with all parameter types.
@@ -59,27 +62,33 @@ pub(crate) struct Signature {
     /// Positional-only parameters, e.g. `a, b` in `def f(a, b, /): ...`
     ///
     /// These can only be passed by position, not by keyword.
+    #[serde(rename = "P")]
     pos_args: Option<Vec<StringId>>,
 
     /// Number of positional-only parameters with defaults (from the end).
+    #[serde(rename = "Q")]
     pos_defaults_count: usize,
 
     /// Positional-or-keyword parameters, e.g. `a, b` in `def f(a, b): ...`
     ///
     /// These can be passed either by position or by keyword.
+    #[serde(rename = "A")]
     args: Option<Vec<StringId>>,
 
     /// Number of positional-or-keyword parameters with defaults (from the end).
+    #[serde(rename = "B")]
     arg_defaults_count: usize,
 
     /// Variable positional parameter name, e.g. `args` in `def f(*args): ...`
     ///
     /// Collects excess positional arguments into a tuple.
+    #[serde(rename = "V")]
     var_args: Option<StringId>,
 
     /// Keyword-only parameters, e.g. `c` in `def f(*, c): ...` or `def f(*args, c): ...`
     ///
     /// These can only be passed by keyword, not by position.
+    #[serde(rename = "K")]
     kwargs: Option<Vec<StringId>>,
 
     /// Mapping from each keyword-only parameter to its default index (if any).
@@ -87,18 +96,27 @@ pub(crate) struct Signature {
     /// Each entry corresponds to the same index in `kwargs`. A value of `Some(i)`
     /// points into the kwarg section of the defaults array, while `None` means
     /// the parameter is required.
+    #[serde(rename = "M")]
     kwarg_default_map: Option<Vec<Option<usize>>>,
 
     /// Variable keyword parameter name, e.g. `kwargs` in `def f(**kwargs): ...`
     ///
     /// Collects excess keyword arguments into a dict.
+    #[serde(rename = "W")]
     var_kwargs: Option<StringId>,
 
-    /// How simple the signature is, used for fast path when binding
-    bind_mode: BindMode,
+    /// How simple the signature is, used for the fast path when binding.
+    ///
+    /// Derived from the other fields and cached lazily via [`Self::bind_mode`]
+    /// rather than serialized: never storing a computed value on the wire
+    /// means a signature loaded from an older REPL dump can't ever carry a
+    /// `BindMode` stale with respect to the derivation logic in the binary
+    /// that loads it.
+    #[serde(skip)]
+    bind_mode: OnceCell<BindMode>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BindMode {
     /// If this is a simple signature (no defaults, no *args/**kwargs).
     ///
@@ -108,7 +126,6 @@ enum BindMode {
     /// - No defaults for any parameters
     /// - No *args or **kwargs
     /// - No keyword-only parameters
-    #[default]
     Simple,
     /// If this signature has only positional-or-keyword params with defaults.
     ///
@@ -125,6 +142,19 @@ enum BindMode {
 }
 
 impl Signature {
+    /// Returns the parameter count when positional arguments need no binding.
+    ///
+    /// With no defaults, variadic slots, or keyword-only parameters, positional
+    /// arguments already have the namespace layout produced by [`Self::bind`].
+    pub(crate) fn exact_positional_count(&self) -> Option<usize> {
+        (self.pos_defaults_count == 0
+            && self.arg_defaults_count == 0
+            && self.var_args.is_none()
+            && self.kwargs.is_none()
+            && self.var_kwargs.is_none())
+        .then(|| self.param_count())
+    }
+
     /// Creates a full signature with all parameter types.
     ///
     /// # Arguments
@@ -151,25 +181,6 @@ impl Signature {
         let has_kwonly = !kwargs.is_empty();
         let kwargs = if has_kwonly { Some(kwargs) } else { None };
 
-        let bind_mode = if pos_args.is_none()
-            && pos_defaults_count == 0
-            && arg_defaults_count == 0
-            && var_args.is_none()
-            && kwargs.is_none()
-            && var_kwargs.is_none()
-        {
-            BindMode::Simple
-        } else if pos_args.is_none()
-            && var_args.is_none()
-            && kwargs.is_none()
-            && var_kwargs.is_none()
-            && arg_defaults_count > 0
-        {
-            BindMode::SimpleWithDefaults
-        } else {
-            BindMode::Complex
-        };
-
         Self {
             pos_args,
             pos_defaults_count,
@@ -179,7 +190,34 @@ impl Signature {
             kwargs,
             kwarg_default_map: if has_kwonly { Some(kwarg_default_map) } else { None },
             var_kwargs,
-            bind_mode,
+            bind_mode: OnceCell::new(),
+        }
+    }
+
+    /// Returns the signature's [`BindMode`], deriving and caching it on first use.
+    fn bind_mode(&self) -> BindMode {
+        *self.bind_mode.get_or_init(|| self.derive_bind_mode())
+    }
+
+    /// Derives [`BindMode`] from the signature's parameter fields.
+    fn derive_bind_mode(&self) -> BindMode {
+        if self.pos_args.is_none()
+            && self.pos_defaults_count == 0
+            && self.arg_defaults_count == 0
+            && self.var_args.is_none()
+            && self.kwargs.is_none()
+            && self.var_kwargs.is_none()
+        {
+            BindMode::Simple
+        } else if self.pos_args.is_none()
+            && self.var_args.is_none()
+            && self.kwargs.is_none()
+            && self.var_kwargs.is_none()
+            && self.arg_defaults_count > 0
+        {
+            BindMode::SimpleWithDefaults
+        } else {
+            BindMode::Complex
         }
     }
 
@@ -226,7 +264,7 @@ impl Signature {
         // with only positional-or-keyword params and defaults, when no keyword
         // arguments are passed. Handled before building the kwargs iterator +
         // guard below, which are pure overhead in this common positional case.
-        if n_kwargs == 0 && matches!(self.bind_mode, BindMode::Simple | BindMode::SimpleWithDefaults) {
+        if n_kwargs == 0 && matches!(self.bind_mode(), BindMode::Simple | BindMode::SimpleWithDefaults) {
             // No keyword arguments to bind; the empty container holds no refs.
             keyword_args.drop_with(vm);
             match pos_iter {
@@ -249,7 +287,7 @@ impl Signature {
             if actual_count == param_count {
                 // Exact match - no defaults needed
                 return Ok(());
-            } else if self.bind_mode == BindMode::SimpleWithDefaults {
+            } else if self.bind_mode() == BindMode::SimpleWithDefaults {
                 let required = self.required_positional_count();
                 if actual_count >= required && actual_count < param_count {
                     // Apply defaults for remaining parameters
@@ -263,7 +301,7 @@ impl Signature {
                 }
             }
 
-            return self.wrong_arg_count_error(actual_count, vm.interns, func_name);
+            return self.wrong_arg_count_error(actual_count, vm.interns, func_name.name_id);
         }
 
         // Full binding algorithm for complex signatures or kwargs. Convert
@@ -286,37 +324,28 @@ impl Signature {
         let positional_count = pos_iter.len();
         let positional_overflow = self.max_positional_count().is_some_and(|max| positional_count > max);
 
-        // Initialize result namespace with Undefined values for all slots
-        // Layout: [pos_args][args][*args?][kwargs][**kwargs?]
+        // `Undefined` is internal-only, so each namespace slot also records whether
+        // its parameter was bound. Layout: [pos_args][args][*args?][kwargs][**kwargs?]
         let var_args_offset = usize::from(self.var_args.is_some());
         namespace.resize_with(namespace.len() + self.total_slots(), || Value::Undefined);
-
-        // Track which parameters have been bound (for duplicate detection)
-        // Uses a u64 bitmap - supports up to 64 named parameters which is sufficient
-        // for any reasonable Python function (Python itself has practical limits).
-        // Note: this tracks only named params, not *args/**kwargs slots
-        let mut bound_params: u64 = 0;
 
         // 1. Bind positional args to pos_args, then args
 
         // Bind to pos_args
-        for (i, slot) in namespace[namespace_base..].iter_mut().enumerate().take(pos_param_count) {
+        for slot in namespace[namespace_base..].iter_mut().take(pos_param_count) {
             if let Some(val) = pos_iter.next() {
                 *slot = val;
-                bound_params |= 1 << i;
             }
         }
 
         // Bind to args
-        for (i, slot) in namespace[namespace_base..]
+        for slot in namespace[namespace_base..]
             .iter_mut()
-            .enumerate()
             .take(total_positional_params)
             .skip(pos_param_count)
         {
             if let Some(val) = pos_iter.next() {
                 *slot = val;
-                bound_params |= 1 << i;
             }
         }
 
@@ -324,6 +353,11 @@ impl Signature {
         // any excess (the deferred overflow) stays in `pos_iter`, drained by
         // its guard when the overflow error returns below.
         if self.var_args.is_some() {
+            // Preflight the rounded-up reservation, not the length: `TupleVec` is a
+            // `SmallVec` whose `extend` rounds up to the next power of two. Unchecked,
+            // `f(*t)` on a big tuple clears the hard-limit headroom in one allocation.
+            let slots = pos_iter.len().checked_next_power_of_two().unwrap_or(usize::MAX);
+            check_estimated_size(slots.saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
             namespace[namespace_base + total_positional_params] = allocate_tuple(pos_iter.collect(), vm.heap);
         }
 
@@ -362,14 +396,13 @@ impl Signature {
                 for (i, &param_id) in args.iter().enumerate() {
                     if keyword_name.matches(param_id, vm.interns) {
                         let ns_idx = pos_param_count + i;
-                        if (bound_params & (1 << ns_idx)) != 0 {
+                        if !matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
                             let func = vm.interns.get_str(func_name.name_id);
                             let param = vm.interns.get_str(param_id);
                             return Err(ExcType::type_error_duplicate_arg(func, param));
                         }
                         let (value, _) = value_guard.into_parts();
                         namespace[namespace_base + ns_idx] = value;
-                        bound_params |= 1 << ns_idx;
                         continue 'kwargs;
                     }
                 }
@@ -380,15 +413,13 @@ impl Signature {
                 for (i, &param_id) in kwargs.iter().enumerate() {
                     if keyword_name.matches(param_id, vm.interns) {
                         let ns_idx = total_positional_params + var_args_offset + i;
-                        let bit_idx = total_positional_params + i;
-                        if (bound_params & (1 << bit_idx)) != 0 {
+                        if !matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
                             let func = vm.interns.get_str(func_name.name_id);
                             let param = vm.interns.get_str(param_id);
                             return Err(ExcType::type_error_duplicate_arg(func, param));
                         }
                         let (value, _) = value_guard.into_parts();
                         namespace[namespace_base + ns_idx] = value;
-                        bound_params |= 1 << bit_idx;
                         continue 'kwargs;
                     }
                 }
@@ -415,7 +446,12 @@ impl Signature {
         // `too_many_positional`.
         if positional_overflow {
             let kwonly_given = (0..self.kwarg_count())
-                .filter(|i| (bound_params & (1 << (total_positional_params + i))) != 0)
+                .filter(|&i| {
+                    !matches!(
+                        namespace[namespace_base + total_positional_params + var_args_offset + i],
+                        Value::Undefined
+                    )
+                })
                 .count();
             let func = vm.interns.get_str(func_name.name_id);
             return Err(ExcType::type_error_too_many_positional_range(
@@ -436,9 +472,8 @@ impl Signature {
         if self.pos_defaults_count > 0 {
             let first_optional = pos_param_count - self.pos_defaults_count;
             for i in first_optional..pos_param_count {
-                if (bound_params & (1 << i)) == 0 {
+                if matches!(namespace[namespace_base + i], Value::Undefined) {
                     namespace[namespace_base + i] = defaults[default_idx + (i - first_optional)].clone_with_heap(vm);
-                    bound_params |= 1 << i;
                 }
             }
         }
@@ -449,10 +484,9 @@ impl Signature {
             let first_optional = arg_param_count - self.arg_defaults_count;
             for i in first_optional..arg_param_count {
                 let ns_idx = pos_param_count + i;
-                if (bound_params & (1 << ns_idx)) == 0 {
+                if matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
                     namespace[namespace_base + ns_idx] =
                         defaults[default_idx + (i - first_optional)].clone_with_heap(vm);
-                    bound_params |= 1 << ns_idx;
                 }
             }
         }
@@ -462,12 +496,10 @@ impl Signature {
         if let Some(ref default_map) = self.kwarg_default_map {
             for (i, default_slot) in default_map.iter().enumerate() {
                 if let Some(slot_idx) = default_slot {
-                    let bound_idx = total_positional_params + i;
                     // Skip past *args slot if present
                     let ns_idx = total_positional_params + var_args_offset + i;
-                    if (bound_params & (1 << bound_idx)) == 0 {
+                    if matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
                         namespace[namespace_base + ns_idx] = defaults[default_idx + slot_idx].clone_with_heap(vm);
-                        bound_params |= 1 << bound_idx;
                     }
                 }
             }
@@ -483,7 +515,7 @@ impl Signature {
         if let Some(ref pos_args) = self.pos_args {
             let required_pos_only = pos_args.len().saturating_sub(self.pos_defaults_count);
             for (i, &param_id) in pos_args.iter().enumerate() {
-                if i < required_pos_only && (bound_params & (1 << i)) == 0 {
+                if i < required_pos_only && matches!(namespace[namespace_base + i], Value::Undefined) {
                     missing_positional.push(vm.interns.get_str(param_id));
                 }
             }
@@ -493,7 +525,7 @@ impl Signature {
         if let Some(ref args_params) = self.args {
             let required_args = args_params.len().saturating_sub(self.arg_defaults_count);
             for (i, &param_id) in args_params.iter().enumerate() {
-                if i < required_args && (bound_params & (1 << (pos_param_count + i))) == 0 {
+                if i < required_args && matches!(namespace[namespace_base + pos_param_count + i], Value::Undefined) {
                     missing_positional.push(vm.interns.get_str(param_id));
                 }
             }
@@ -514,7 +546,8 @@ impl Signature {
             let default_map = self.kwarg_default_map.as_ref();
             for (i, &param_id) in kwargs_params.iter().enumerate() {
                 let has_default = default_map.and_then(|map| map.get(i)).is_some_and(Option::is_some);
-                if !has_default && (bound_params & (1 << (total_positional_params + i))) == 0 {
+                let ns_idx = total_positional_params + var_args_offset + i;
+                if !has_default && matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
                     missing_kwonly.push(vm.interns.get_str(param_id));
                 }
             }
@@ -578,8 +611,7 @@ impl Signature {
     fn kwarg_defaults_count(&self) -> usize {
         self.kwarg_default_map
             .as_deref()
-            .map(|v| v.iter().filter(|&x| x.is_some()).count())
-            .unwrap_or_default()
+            .map_or_default(|v| v.iter().filter(|&x| x.is_some()).count())
     }
 
     /// Returns the number of positional-only parameters.
@@ -597,10 +629,9 @@ impl Signature {
         self.kwargs.as_ref().map_or(0, Vec::len)
     }
 
-    /// Returns an iterator over all parameter names in namespace slot order.
-    ///
-    /// Order: pos_args, args, var_args (if present), kwargs, var_kwargs (if present)
-    fn param_names(&self) -> impl Iterator<Item = StringId> + '_ {
+    /// Returns parameter names in the slot order filled by `bind`:
+    /// positional-only, positional-or-keyword, `*args`, keyword-only, `**kwargs`.
+    pub(crate) fn param_names(&self) -> impl Iterator<Item = StringId> + '_ {
         let pos_args = self.pos_args.iter().flat_map(|v| v.iter().copied());
         let args = self.args.iter().flat_map(|v| v.iter().copied());
         let var_args = self.var_args.iter().copied();
@@ -629,8 +660,9 @@ impl Signature {
     /// # Arguments
     /// * `actual_count` - Number of arguments actually provided
     /// * `interns` - String storage for looking up interned names
-    fn wrong_arg_count_error<T>(&self, actual_count: usize, interns: &Interns, func_name: Identifier) -> RunResult<T> {
-        let name_str = interns.get_str(func_name.name_id);
+    /// * `func_name_id` - Function name for the message; the VM supplies the traceback frame
+    fn wrong_arg_count_error<T>(&self, actual_count: usize, interns: &Interns, func_name_id: StringId) -> RunResult<T> {
+        let name_str = interns.get_str(func_name_id);
         let param_count = self.param_count();
         // Only reached from the Simple/SimpleWithDefaults fast paths, so there
         // are no pos-only, kw-only, or `*args` params: every param is
@@ -650,8 +682,8 @@ impl Signature {
         } else {
             ExcType::too_many_positional_range_msg(name_str, required, param_count, actual_count, 0)
         };
-        Err(SimpleException::new_msg(ExcType::TypeError, msg)
-            .with_position(func_name.position)
-            .into())
+        // No position: the VM attaches the calling frame, so the traceback
+        // points at the call, as CPython's does, not at the `def`.
+        Err(SimpleException::new_msg(ExcType::TypeError, msg).into())
     }
 }

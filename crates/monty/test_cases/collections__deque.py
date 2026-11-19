@@ -6,11 +6,14 @@
 # NOT tested here, and why:
 # - `del d[i]`: CPython supports it, but the `del` statement is unimplemented
 #   Monty-wide (a parse error), so including it would fail to parse the file.
-# - `type(d).__name__`: CPython gives the bare 'deque'; Monty gives the qualified
-#   'collections.deque' for all module-scoped types. Pre-existing repo-wide
-#   divergence, see limitations/collections.md.
 
 from collections import deque
+
+# === Type name ===
+# The dotted `tp_name` shows in reprs and error messages, the bare one in
+# `__name__`, as CPython does it.
+assert str(type(deque())) == "<class 'collections.deque'>"
+assert type(deque()).__name__ == 'deque'
 
 # === Construction ===
 assert list(deque()) == [], 'empty deque'
@@ -203,6 +206,7 @@ assert list(deque([1]) + deque([2])) == [1, 2], 'deque + deque concatenates'
 assert list(deque([1, 2]) * 2) == [1, 2, 1, 2], 'deque * int repeats'
 assert list(deque([1, 2]) * 0) == [], 'deque * 0 is empty'
 assert list(deque([1, 2]) * -1) == [], 'deque * negative is empty'
+assert list(deque() * 2**40) == []
 d = deque([1])
 d += deque([2])
 assert list(d) == [1, 2], 'deque += deque'
@@ -224,6 +228,7 @@ assert repr(deque([1, 2, 3], maxlen=5) * 4) == 'deque([2, 3, 1, 2, 3], maxlen=5)
 assert repr(deque([1, 2, 3], maxlen=5) * 1) == 'deque([1, 2, 3], maxlen=5)'
 assert repr(2 * deque([1, 2, 3], maxlen=5)) == 'deque([2, 3, 1, 2, 3], maxlen=5)'
 assert repr(deque([1, 2], maxlen=0) * 10**9) == 'deque([], maxlen=0)'
+assert repr(deque(maxlen=3) * 2**40) == 'deque([], maxlen=3)'
 # in-place repetition truncates the same way
 d = deque([1, 2, 3], maxlen=5)
 d *= 4
@@ -236,10 +241,26 @@ try:
 except OverflowError as exc:
     assert str(exc) == "cannot fit 'int' into an index-sized integer", str(exc)
 try:
+    deque([1, 2]) * 2**62
+    assert False, 'expected deque([1, 2]) * 2**62 to raise'
+except MemoryError as exc:
+    assert str(exc) == ''
+try:
+    deque([1, 2]) * 2**63
+    assert False, 'expected deque([1, 2]) * 2**63 to raise'
+except OverflowError as exc:
+    assert str(exc) == "cannot fit 'int' into an index-sized integer"
+try:
     deque([1, 2]) * 2**70
     assert False, 'expected OverflowError'
 except OverflowError as exc:
     assert str(exc) == "cannot fit 'int' into an index-sized integer", str(exc)
+# the count is checked before the empty operand short-circuits
+try:
+    deque() * 2**63
+    assert False, 'expected deque() * 2**63 to raise'
+except OverflowError as exc:
+    assert str(exc) == "cannot fit 'int' into an index-sized integer"
 
 # === Construction errors ===
 try:

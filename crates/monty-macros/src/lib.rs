@@ -2,16 +2,29 @@
 //!
 //! - `#[derive(FromArgs)]` — `ArgValues` → typed struct (positional/kwarg
 //!   dispatch, defaults, type coercion via `FromValue`, refcount cleanup).
-//! - `#[derive(ToArgs)]` — typed struct → `(Vec<MontyObject>, kwargs)`.
+//! - `#[derive(ToArgs)]` — typed struct → host call arguments.
+//! - `#[explicit_discriminants(checksum = ...)]` — pin permanent numeric codes on enum variants.
 //!
-//! Generated code emits `crate::...` paths and only compiles inside `monty`.
+//! Argument-conversion code is internal to `monty` (`FromArgs`) and `monty-types` (`ToArgs`).
 //! See the crate `README.md` for usage and the docstrings on `StructAttrs` /
 //! `FieldKind` in `from_args.rs` for the full attribute surface.
 
 use proc_macro::TokenStream;
 
+mod explicit_discriminants;
 mod from_args;
 mod to_args;
+
+/// Requires distinct explicit integer identity codes and a matching `checksum` argument.
+/// Place before derives to check every declared variant, regardless of `cfg` conditions.
+/// Missing or mismatched checksums report a copyable attribute; review changes before updating it.
+/// Existing codes must never change or be reused. The enum is returned unchanged.
+#[proc_macro_attribute]
+pub fn explicit_discriminants(args: TokenStream, input: TokenStream) -> TokenStream {
+    explicit_discriminants::expand(args.into(), input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Derive `FromArgs::from_args`. Each struct field becomes a Python
 /// parameter; the generated body parses an `ArgValues` and populates the
@@ -33,11 +46,8 @@ pub fn derive_from_args(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derive `ToArgs::to_args` — projects a struct into
-/// `(Vec<MontyObject>, Vec<(MontyObject, MontyObject)>)`. Reuses the
-/// `#[from_args(...)]` field attributes (`pos_only`, `kw_only`, `varargs`)
-/// so a struct that derives both stays consistent in both directions. Each
-/// field type must implement `monty::args::ToMontyObject`.
+/// Projects a struct into host call arguments using `#[from_args(...)]` attributes.
+/// `varargs` fields contribute one positional argument per element.
 #[proc_macro_derive(ToArgs, attributes(from_args))]
 pub fn derive_to_args(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);

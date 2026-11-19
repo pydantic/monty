@@ -1,4 +1,6 @@
-# call-external
+# /// monty
+# call-external = true
+# ///
 import datetime
 import sys
 
@@ -91,6 +93,28 @@ assert -datetime.timedelta(0) == datetime.timedelta(0)
 assert -datetime.timedelta(days=-1) == datetime.timedelta(days=1)
 assert datetime.timedelta(hours=1, minutes=30).total_seconds() == 5400.0
 
+# === arithmetic past the supported range raises OverflowError ===
+day = datetime.timedelta(days=1)
+tick = datetime.timedelta(microseconds=1)
+for compute, message in [
+    (lambda: datetime.date(9999, 12, 31) + day, 'date value out of range'),
+    (lambda: day + datetime.date(9999, 12, 31), 'date value out of range'),
+    (lambda: datetime.date(1, 1, 1) - day, 'date value out of range'),
+    (lambda: datetime.date(2020, 1, 1) - datetime.timedelta(days=999999999), 'date value out of range'),
+    (lambda: datetime.datetime(9999, 12, 31, 23, 59, 59, 999999) + tick, 'date value out of range'),
+    (lambda: tick + datetime.datetime(9999, 12, 31, 23, 59, 59, 999999), 'date value out of range'),
+    (lambda: datetime.datetime(1, 1, 1) - tick, 'date value out of range'),
+    (lambda: datetime.datetime(2020, 1, 1) - datetime.timedelta.max, 'date value out of range'),
+    (lambda: datetime.datetime(9999, 12, 31, 23, tzinfo=datetime.timezone.utc) + day, 'date value out of range'),
+    (lambda: datetime.timedelta.max + tick, 'days=1000000000; must have magnitude <= 999999999'),
+    (lambda: datetime.timedelta.min - tick, 'days=-1000000000; must have magnitude <= 999999999'),
+]:
+    try:
+        compute()
+        assert False, 'expected OverflowError'
+    except OverflowError as e:
+        assert str(e) == message
+
 # === aware/naive comparison and subtraction rules ===
 aware = datetime.datetime(2024, 1, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
 naive = datetime.datetime(2024, 1, 1, 12, 0, 0)
@@ -125,6 +149,60 @@ assert datetime.datetime(2024, 1, 1, 12, 0, tzinfo=datetime.timezone.utc) == dat
 #     assert str(e) == "can't subtract offset-naive and offset-aware datetimes", (
 #         'aware/naive subtraction message should match CPython'
 #     )
+
+# === astimezone between fixed offsets ===
+# conversions to an explicit zone need no local zone, so they agree on any host
+_eet = datetime.timezone(datetime.timedelta(hours=2), 'EET')
+_aware = datetime.datetime(2024, 6, 15, 12, 30, 5, 123456, tzinfo=_eet)
+assert repr(_aware.astimezone(datetime.timezone.utc)) == (
+    'datetime.datetime(2024, 6, 15, 10, 30, 5, 123456, tzinfo=datetime.timezone.utc)'
+)
+assert repr(_aware.astimezone(tz=datetime.timezone(datetime.timedelta(hours=-5)))) == (
+    'datetime.datetime(2024, 6, 15, 5, 30, 5, 123456, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=68400)))'
+)
+_target = datetime.timezone(datetime.timedelta(hours=1), 'X')
+assert _aware.astimezone(_target).tzinfo is _target
+assert _aware.astimezone(_target) == _aware
+assert _aware.astimezone(_target).tzname() == 'X'
+# the sandbox zone is fixed, so a naive value converts without raising and comes back aware;
+# what that zone actually is belongs in datetime__zone_default.py, which skips CPython
+# on Windows because the harness cannot set its zone there
+_local = datetime.datetime(2024, 6, 15, 12, 30).astimezone()
+assert _local.tzinfo is not None
+assert _local.utcoffset() is not None
+assert datetime.datetime(2024, 6, 15, 12, 30).astimezone(datetime.timezone.utc).tzinfo is datetime.timezone.utc
+# the same day near the year boundary needs the date to roll with the offset
+assert repr(datetime.datetime(2024, 1, 1, 1, 0, tzinfo=_eet).astimezone(datetime.timezone.utc)) == (
+    'datetime.datetime(2023, 12, 31, 23, 0, tzinfo=datetime.timezone.utc)'
+)
+# CPython forms `self - utcoffset()` first, so an out-of-range UTC intermediate raises even when the result fits
+try:
+    datetime.datetime(1, 1, 1, tzinfo=_eet).astimezone(datetime.timezone(datetime.timedelta(hours=3)))
+    assert False, 'astimezone with a year-0 UTC intermediate should raise OverflowError'
+except OverflowError as e:
+    assert str(e) == 'date value out of range'
+try:
+    datetime.datetime(9999, 12, 31, 23, tzinfo=datetime.timezone(datetime.timedelta(hours=-2))).astimezone(
+        datetime.timezone(datetime.timedelta(hours=-3))
+    )
+    assert False, 'astimezone with a year-10000 UTC intermediate should raise OverflowError'
+except OverflowError as e:
+    assert str(e) == 'date value out of range'
+try:
+    _aware.astimezone(1)
+    assert False, 'astimezone(1) should raise TypeError'
+except TypeError as e:
+    assert str(e) == "tzinfo argument must be None or of a tzinfo subclass, not type 'int'"
+try:
+    _aware.astimezone(datetime.timezone.utc, datetime.timezone.utc)
+    assert False, 'astimezone with two positionals should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'astimezone() takes at most 1 argument (2 given)'
+try:
+    _aware.astimezone(tz=datetime.timezone.utc, x=1)
+    assert False, 'astimezone with an unknown kwarg should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'astimezone() takes at most 1 keyword argument (2 given)'
 
 # === timezone validations and constant ===
 assert datetime.timezone.utc == datetime.timezone(datetime.timedelta(0))
@@ -379,6 +457,38 @@ assert datetime.datetime(2024, 1, 15, 10, 30, 0, 123456).isoformat() == '2024-01
 utc_iso = datetime.datetime(2024, 1, 15, 10, 30, tzinfo=datetime.timezone.utc)
 assert utc_iso.isoformat() == '2024-01-15T10:30:00+00:00'
 
+# `sep` is any single character, `timespec` the clock precision; both are
+# positional-or-keyword and the offset is appended whatever the precision.
+_iso = datetime.datetime(2020, 1, 2, 3, 4, 5, 678901, tzinfo=datetime.timezone(datetime.timedelta(hours=1)))
+assert _iso.isoformat(' ') == '2020-01-02 03:04:05.678901+01:00'
+assert _iso.isoformat('\u65e5') == '2020-01-02\u65e503:04:05.678901+01:00'
+assert _iso.isoformat('T', 'hours') == '2020-01-02T03+01:00'
+assert _iso.isoformat('T', 'milliseconds') == '2020-01-02T03:04:05.678+01:00'
+assert _iso.isoformat(sep='_', timespec='minutes') == '2020-01-02_03:04+01:00'
+assert datetime.datetime(2020, 1, 2, 3, 4, 5).isoformat(' ', 'milliseconds') == '2020-01-02 03:04:05.000'
+
+try:
+    _iso.isoformat('T', 'bogus')
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'Unknown timespec value'
+
+for _args, _kwargs, _msg in [
+    ((5,), {}, 'isoformat() argument 1 must be a unicode character, not int'),
+    ((None,), {}, 'isoformat() argument 1 must be a unicode character, not None'),
+    (('TT',), {}, 'isoformat() argument 1 must be a unicode character, not a string of length 2'),
+    (('T', 5), {}, 'isoformat() argument 2 must be str, not int'),
+    (('T', 'minutes', 'x'), {}, 'isoformat() takes at most 2 arguments (3 given)'),
+    # a duplicate counts towards the total rather than reporting the conflict
+    (('T',), {'timespec': 'minutes', 'sep': 'x'}, 'isoformat() takes at most 2 arguments (3 given)'),
+    ((), {'bogus': 1}, "isoformat() got an unexpected keyword argument 'bogus'"),
+]:
+    try:
+        _iso.isoformat(*_args, **_kwargs)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == _msg
+
 # NOTE: strftime and f-string/format formatting tests live in datetime__format.py.
 
 # === replace ===
@@ -388,6 +498,15 @@ assert datetime.date(2024, 6, 15).replace(year=2025, day=1) == datetime.date(202
 assert datetime.datetime(2024, 6, 15, 10, 30).replace(hour=0, minute=0) == datetime.datetime(2024, 6, 15, 0, 0)
 assert datetime.datetime(2024, 6, 15, 10, 30).replace(tzinfo=datetime.timezone.utc) == datetime.datetime(
     2024, 6, 15, 10, 30, tzinfo=datetime.timezone.utc
+)
+# a zone built in the call is held by nothing else, so the new datetime has to
+# take its reference before the argument is released
+assert datetime.datetime(2024, 6, 15, 10, 30).replace(
+    tzinfo=datetime.timezone(datetime.timedelta(hours=4))
+) == datetime.datetime(2024, 6, 15, 10, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=4)))
+assert (
+    repr(datetime.datetime(2024, 6, 15, 10, 30).replace(tzinfo=datetime.timezone(datetime.timedelta(hours=-4), 'Q')))
+    == "datetime.datetime(2024, 6, 15, 10, 30, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=72000), 'Q'))"
 )
 
 # === weekday / isoweekday ===
@@ -1242,6 +1361,35 @@ except TypeError as e:
     assert str(e) == "argument for function given by name ('month') and position (2)", f'dt dup month: {e}'
 
 
+# === reprs and error messages carry the `datetime.` prefix, `__name__` does not ===
+
+assert repr(datetime.date) == "<class 'datetime.date'>"
+assert repr(datetime.datetime) == "<class 'datetime.datetime'>"
+assert repr(datetime.time) == "<class 'datetime.time'>"
+assert repr(datetime.timedelta) == "<class 'datetime.timedelta'>"
+assert repr(datetime.timezone) == "<class 'datetime.timezone'>"
+
+assert datetime.date.__name__ == 'date'
+assert datetime.datetime.__name__ == 'datetime'
+assert datetime.time.__name__ == 'time'
+assert datetime.timedelta.__name__ == 'timedelta'
+assert datetime.timezone.__name__ == 'timezone'
+
+_values = [
+    (datetime.date(2024, 1, 1), 'datetime.date'),
+    (datetime.datetime(2024, 1, 1), 'datetime.datetime'),
+    (datetime.time(1, 2), 'datetime.time'),
+    (datetime.timedelta(days=1), 'datetime.timedelta'),
+    (datetime.timezone.utc, 'datetime.timezone'),
+]
+for _value, _name in _values:
+    try:
+        _value + 1
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == f"unsupported operand type(s) for +: '{_name}' and 'int'", f'operand type name: {e}'
+
+
 # === GC must follow datetime.tzinfo_ref ===
 # Regression: aware datetimes retain the tzinfo as a private heap reference,
 # so the GC mark phase must follow it. Without that, a cycle-triggered
@@ -1260,3 +1408,288 @@ gc_seed.append(gc_seed)
 _ = []  # triggers GC
 
 assert str(dt_keepalive.tzinfo) == 'UTC+05:00'
+
+
+# === timedelta divided by timedelta ===
+_a, _b = datetime.timedelta(hours=3), datetime.timedelta(hours=2)
+assert _a / _b == 1.5
+assert _a // _b == 1
+assert _a % _b == datetime.timedelta(hours=1)
+assert divmod(_a, _b) == (1, datetime.timedelta(hours=1))
+assert datetime.timedelta(seconds=1) / datetime.timedelta(microseconds=1) == 1000000.0
+assert datetime.timedelta(hours=2) / datetime.timedelta(hours=2) == 1.0
+assert datetime.timedelta(0) / _b == 0.0
+assert datetime.timedelta(0) // _b == 0
+# floor semantics carry through to negatives, as they do for ints
+assert datetime.timedelta(hours=-3) // _b == -2
+assert datetime.timedelta(hours=-3) % _b == datetime.timedelta(hours=1)
+assert divmod(datetime.timedelta(hours=-3), _b) == (-2, datetime.timedelta(hours=1))
+# a negative divisor floors too, and the remainder takes its sign
+_neg = datetime.timedelta(hours=-2)
+assert _a // _neg == -2
+assert _a % _neg == datetime.timedelta(hours=-1)
+assert divmod(_a, _neg) == (-2, datetime.timedelta(hours=-1))
+assert datetime.timedelta(hours=-3) // _neg == 1
+assert datetime.timedelta(hours=-3) % _neg == datetime.timedelta(hours=-1)
+assert datetime.timedelta(hours=1) // datetime.timedelta(hours=-1) == -1
+assert datetime.timedelta(hours=1) % datetime.timedelta(hours=-1) == datetime.timedelta(0)
+# counting every microsecond in the range overflows i64, so the quotient is a big int
+assert datetime.timedelta.max // datetime.timedelta.resolution == 86399999999999999999
+assert datetime.timedelta.min // datetime.timedelta.resolution == -86399999913600000000
+assert datetime.timedelta.max % datetime.timedelta.resolution == datetime.timedelta(0)
+# dividing by an int still yields a timedelta, floored the same way
+assert _a / 2 == datetime.timedelta(hours=1, minutes=30)
+assert _a // 2 == datetime.timedelta(hours=1, minutes=30)
+assert datetime.timedelta(microseconds=3) // -2 == datetime.timedelta(microseconds=-2)
+assert datetime.timedelta(microseconds=-3) // 2 == datetime.timedelta(microseconds=-2)
+assert datetime.timedelta(microseconds=-3) // -2 == datetime.timedelta(microseconds=1)
+
+_zero = datetime.timedelta(0)
+try:
+    _a / _zero
+    assert False, 'expected ZeroDivisionError'
+except ZeroDivisionError as e:
+    assert str(e) == 'division by zero'
+
+try:
+    _a // _zero
+    assert False, 'expected ZeroDivisionError'
+except ZeroDivisionError as e:
+    assert str(e) == 'division by zero'
+
+try:
+    _a % _zero
+    assert False, 'expected ZeroDivisionError'
+except ZeroDivisionError as e:
+    assert str(e) == 'division by zero'
+
+try:
+    divmod(_a, _zero)
+    assert False, 'expected ZeroDivisionError'
+except ZeroDivisionError as e:
+    assert str(e) == 'division by zero'
+
+# === utcoffset / tzname / dst on datetime ===
+# Only fixed offsets exist, so `dst()` is always None, and a naive datetime
+# answers None to all three.
+_tz_p1 = datetime.timezone(datetime.timedelta(hours=1), 'P1')
+_dt_naive = datetime.datetime(2024, 6, 15, 12, 30)
+_dt_aware = datetime.datetime(2024, 6, 15, 12, 30, tzinfo=_tz_p1)
+
+assert _dt_naive.utcoffset() is None
+assert _dt_naive.tzname() is None
+assert _dt_naive.dst() is None
+assert _dt_aware.utcoffset() == datetime.timedelta(hours=1)
+assert _dt_aware.tzname() == 'P1'
+assert _dt_aware.dst() is None
+assert datetime.datetime(2024, 6, 15, tzinfo=utc).utcoffset() == datetime.timedelta(0)
+assert datetime.datetime(2024, 6, 15, tzinfo=utc).tzname() == 'UTC'
+assert datetime.datetime(2024, 6, 15, tzinfo=datetime.timezone(datetime.timedelta(minutes=-90))).tzname() == 'UTC-01:30'
+
+try:
+    _dt_aware.utcoffset(1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'datetime.utcoffset() takes no arguments (1 given)'
+
+try:
+    _dt_aware.tzname(1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'datetime.tzname() takes no arguments (1 given)'
+
+try:
+    _dt_aware.dst(1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'datetime.dst() takes no arguments (1 given)'
+
+# === utcoffset / tzname / dst on timezone ===
+# The `dt` argument is ignored (a fixed offset is the same at every instant)
+# but must still be a datetime or None.
+assert _tz_p1.utcoffset(None) == datetime.timedelta(hours=1)
+assert _tz_p1.utcoffset(_dt_naive) == datetime.timedelta(hours=1)
+assert _tz_p1.tzname(None) == 'P1'
+assert _tz_p1.dst(None) is None
+assert utc.utcoffset(None) == datetime.timedelta(0)
+assert utc.tzname(None) == 'UTC'
+assert datetime.timezone(datetime.timedelta(minutes=-90)).tzname(None) == 'UTC-01:30'
+
+try:
+    _tz_p1.utcoffset()
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'timezone.utcoffset() takes exactly one argument (0 given)'
+
+try:
+    _tz_p1.tzname()
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'timezone.tzname() takes exactly one argument (0 given)'
+
+try:
+    _tz_p1.dst()
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'timezone.dst() takes exactly one argument (0 given)'
+
+try:
+    _tz_p1.utcoffset(5)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'utcoffset(dt) argument must be a datetime instance or None, not int'
+
+try:
+    _tz_p1.tzname(5)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'tzname(dt) argument must be a datetime instance or None, not int'
+
+try:
+    _tz_p1.dst(5)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'dst(dt) argument must be a datetime instance or None, not int'
+
+# === datetime.combine ===
+_d = datetime.date(2024, 6, 15)
+_t = datetime.time(10, 30, 45, 123456)
+assert datetime.datetime.combine(_d, _t) == datetime.datetime(2024, 6, 15, 10, 30, 45, 123456)
+assert datetime.datetime.combine(_d, _t).tzinfo is None
+assert datetime.datetime.combine(date=_d, time=_t) == datetime.datetime(2024, 6, 15, 10, 30, 45, 123456)
+# the time's tzinfo carries over, object identity included
+assert datetime.datetime.combine(_d, datetime.time(1, 2, tzinfo=_tz_p1)).tzinfo is _tz_p1
+# ...unless a third argument overrides it, `None` included
+assert datetime.datetime.combine(_d, datetime.time(1, 2, tzinfo=_tz_p1), utc).tzinfo is utc
+assert datetime.datetime.combine(_d, datetime.time(1, 2, tzinfo=_tz_p1), None).tzinfo is None
+assert datetime.datetime.combine(_d, _t, tzinfo=utc).tzinfo is utc
+# a datetime is accepted as the date argument; only its date part is used
+assert datetime.datetime.combine(datetime.datetime(2020, 5, 6, 7, 8), datetime.time(1, 2)) == datetime.datetime(
+    2020, 5, 6, 1, 2
+)
+
+for _args, _msg in [
+    ((_d,), "combine() missing required argument 'time' (pos 2)"),
+    ((_d, _t, utc, 1), 'combine() takes at most 3 arguments (4 given)'),
+    (('x', _t), 'combine() argument 1 must be datetime.date, not str'),
+    ((_d, 'x'), 'combine() argument 2 must be datetime.time, not str'),
+    # (a `date` as argument 2 is excluded: Monty names it `date` where CPython
+    # says `datetime.date` — see limitations/datetime.md)
+    ((_d, _t, 5), "tzinfo argument must be None or of a tzinfo subclass, not type 'int'"),
+]:
+    try:
+        datetime.datetime.combine(*_args)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == _msg
+
+# === class constants ===
+assert datetime.date.min == datetime.date(1, 1, 1)
+assert datetime.date.max == datetime.date(9999, 12, 31)
+assert datetime.date.resolution == datetime.timedelta(days=1)
+assert datetime.datetime.min == datetime.datetime(1, 1, 1, 0, 0)
+assert datetime.datetime.max == datetime.datetime(9999, 12, 31, 23, 59, 59, 999999)
+assert datetime.datetime.resolution == datetime.timedelta(microseconds=1)
+assert datetime.timedelta.min == datetime.timedelta(days=-999999999)
+assert datetime.timedelta.max == datetime.timedelta(days=999999999, seconds=86399, microseconds=999999)
+assert datetime.timedelta.resolution == datetime.timedelta(microseconds=1)
+assert datetime.timezone.min == datetime.timezone(datetime.timedelta(hours=-23, minutes=-59))
+assert datetime.timezone.max == datetime.timezone(datetime.timedelta(hours=23, minutes=59))
+assert datetime.timezone.utc == datetime.timezone(datetime.timedelta(0))
+
+assert datetime.date.min < datetime.date.max
+assert datetime.datetime.min < datetime.datetime.max
+assert datetime.timedelta.min < datetime.timedelta.max
+assert repr(datetime.date.max) == 'datetime.date(9999, 12, 31)'
+assert repr(datetime.datetime.max) == 'datetime.datetime(9999, 12, 31, 23, 59, 59, 999999)'
+assert repr(datetime.timedelta.min) == 'datetime.timedelta(days=-999999999)'
+assert str(datetime.timezone.min) == 'UTC-23:59'
+
+# `timezone.utc` is a singleton on both interpreters; the other class constants
+# are allocated per access here but cached in CPython (see limitations).
+assert datetime.timezone.utc is datetime.timezone.utc
+
+# === fromtimestamp ===
+# Only aware results here: a naive result is the host's wall time, so those checks live
+# in datetime__zone_default.py, which Windows CPython skips.
+assert repr(datetime.datetime.fromtimestamp(1700000000, datetime.timezone.utc)) == (
+    'datetime.datetime(2023, 11, 14, 22, 13, 20, tzinfo=datetime.timezone.utc)'
+)
+assert datetime.datetime.fromtimestamp(1700000000.123456789, datetime.timezone.utc) == datetime.datetime(
+    2023, 11, 14, 22, 13, 20, 123457, tzinfo=datetime.timezone.utc
+)
+assert datetime.datetime.fromtimestamp(True, datetime.timezone.utc) == datetime.datetime(
+    1970, 1, 1, 0, 0, 1, tzinfo=datetime.timezone.utc
+)
+# microseconds round half to even; zone offsets are whole seconds, so the field is zone-independent
+assert datetime.datetime.fromtimestamp(0.0000005).microsecond == 0
+assert datetime.datetime.fromtimestamp(0.0000015).microsecond == 2
+assert datetime.datetime.fromtimestamp(0.0000025).microsecond == 2
+_ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30), 'IST')
+_dt = datetime.datetime.fromtimestamp(1700000000, tz=_ist)
+assert repr(_dt) == (
+    "datetime.datetime(2023, 11, 15, 3, 43, 20, tzinfo=datetime.timezone(datetime.timedelta(seconds=19800), 'IST'))"
+)
+assert _dt.tzinfo is _ist
+assert _dt.timestamp() == 1700000000.0
+assert datetime.datetime.fromtimestamp(1700000000.5, datetime.timezone.utc).timestamp() == 1700000000.5
+# a classmethod, so an instance reaches it too
+assert datetime.datetime(2020, 1, 1).fromtimestamp(0, datetime.timezone.utc) == datetime.datetime(
+    1970, 1, 1, tzinfo=datetime.timezone.utc
+)
+
+for _bad, _exc, _msg in [
+    (('x',), TypeError, 'argument must be int or float, not str'),
+    ((None,), TypeError, 'argument must be int or float, not NoneType'),
+    ((1e20,), OverflowError, 'timestamp out of range for platform time_t'),
+    ((2**63,), OverflowError, 'timestamp out of range for platform time_t'),
+    ((float('inf'),), OverflowError, 'timestamp out of range for platform time_t'),
+    ((float('nan'),), ValueError, 'Invalid value NaN (not a number)'),
+    ((1, 5), TypeError, "tzinfo argument must be None or of a tzinfo subclass, not type 'int'"),
+    ((), TypeError, "fromtimestamp() missing required argument 'timestamp' (pos 1)"),
+    ((1, 2, 3), TypeError, 'fromtimestamp() takes at most 2 arguments (3 given)'),
+]:
+    try:
+        datetime.datetime.fromtimestamp(*_bad)
+        assert False, 'expected an error'
+    except _exc as e:
+        assert str(e) == _msg
+
+try:
+    datetime.datetime.fromtimestamp(1, datetime.timezone.utc, tz=datetime.timezone.utc)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'fromtimestamp() takes at most 2 arguments (3 given)'
+
+for _bad, _exc, _msg in [
+    (('x',), TypeError, "'str' object cannot be interpreted as an integer"),
+    ((1e20,), OverflowError, 'timestamp out of range for platform time_t'),
+    ((), TypeError, 'date.fromtimestamp() takes exactly one argument (0 given)'),
+    ((1, 2), TypeError, 'date.fromtimestamp() takes exactly one argument (2 given)'),
+]:
+    try:
+        datetime.date.fromtimestamp(*_bad)
+        assert False, 'expected an error'
+    except _exc as e:
+        assert str(e) == _msg
+
+try:
+    datetime.date.fromtimestamp(ts=1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'date.fromtimestamp() takes no keyword arguments'
+
+# === fromisoformat is positional-only ===
+for _call, _msg in [
+    (lambda: datetime.date.fromisoformat(date_string='2020-01-01'), 'date.fromisoformat() takes no keyword arguments'),
+    (
+        lambda: datetime.datetime.fromisoformat(date_string='2020-01-01'),
+        'datetime.fromisoformat() takes no keyword arguments',
+    ),
+    (lambda: datetime.time.fromisoformat(time_string='10:00'), 'time.fromisoformat() takes no keyword arguments'),
+]:
+    try:
+        _call()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == _msg

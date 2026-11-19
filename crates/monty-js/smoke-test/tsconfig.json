@@ -3,9 +3,11 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "types": ["node"],
     "strict": true,
     "outDir": "dist",
-    "skipLibCheck": true
+    "skipLibCheck": false,
+    "lib": ["ES2022", "ESNext.Disposable", "DOM"]
   },
-  "include": ["test.ts"]
+  "include": ["test.ts", "node.ts", "wasm-types.ts"]
 }

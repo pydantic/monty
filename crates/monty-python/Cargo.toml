@@ -1,6 +1,6 @@
 [package]
 name = "pydantic-monty-client"
-description = "Python client for the Monty sandboxed Python interpreter"
+description = "Python client for the Monty sandbox"
 readme = "README.md"
 # Distributed as a PyO3 extension wheel on PyPI, not as a crate on crates.io.
 publish = false
@@ -11,7 +11,6 @@ authors = { workspace = true }
 license = { workspace = true }
 keywords = { workspace = true }
 categories = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
 
 [lib]
@@ -21,18 +20,20 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ahash = { workspace = true }
-monty-pool = { workspace = true, features = ["telemetry-adapter"] }
-opentelemetry = "0.32"
-opentelemetry_sdk = "0.32"
+chrono = { workspace = true }
+monty-pool = { workspace = true, features = ["telemetry"] }
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true }
 monty-proto = { workspace = true, features = ["python"] }
-monty-types = { workspace = true }
+monty-types = { workspace = true, features = ["tzdb"] }
 monty-fs = { workspace = true }
 pyo3 = { workspace = true, features = ["indexmap", "generate-import-lib", "num-bigint"] }
 num-bigint = { workspace = true }
 pyo3-async-runtimes = { workspace = true, features = ["tokio-runtime"] }
+futures-util = { workspace = true }
 # just enough to host the runtime pyo3-async-runtimes drives
 # (rt-multi-thread is needed for `block_in_place` in `block_on_sync`)
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "macros"] }
 
 [build-dependencies]
 pyo3-build-config = { workspace = true }

@@ -32,14 +32,15 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
-    heap::{DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput, HeapReader},
+    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::StaticStrings,
-    resource_checks::check_repeat_size,
+    modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
+    resource_checks::{check_repeat_size, repeated_len},
     types::{
-        LazyHeapSet, Type,
+        LazyHeapSet, Type, TypeRef,
+        key_hash::hash_or_culprit,
         list::repr_sequence_fmt,
-        long_int::repeat_count,
-        slice::{normalize_sequence_index, slice_collect_iterator},
+        slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
     },
     value::{EitherStr, VALUE_SIZE, Value},
 };
@@ -67,9 +68,11 @@ pub(crate) type TupleVec = SmallVec<[Value; TUPLE_INLINE_CAPACITY]>;
 /// tuple contains only primitive values (ints, bools, None, etc.).
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tuple {
+    #[serde(rename = "I")]
     items: TupleVec,
     /// True if any item in the tuple is a `Value::Ref`. Set at creation time
     /// since tuples are immutable.
+    #[serde(rename = "C")]
     contains_refs: bool,
     /// Lazily-computed Python hash. Tuples are immutable so this is
     /// computed on first `py_hash` and reused thereafter. Skipped on
@@ -126,6 +129,8 @@ impl Tuple {
                 // Use empty tuple singleton
                 Ok(vm.heap.get_empty_tuple())
             }
+            // Named tuples still need conversion to a plain tuple.
+            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
             Some(v) => {
                 let items = collect_owned_iterable(v, vm)?;
                 Ok(allocate_tuple(items, vm.heap))
@@ -151,7 +156,7 @@ impl From<Tuple> for TupleVec {
 /// This is the preferred way to allocate tuples as it provides:
 /// - Empty tuple interning: `() is ()` returns `True`
 /// - SmallVec optimization for small tuples (≤2 elements)
-pub fn allocate_tuple(items: SmallVec<[Value; TUPLE_INLINE_CAPACITY]>, heap: &HeapReader<'_>) -> Value {
+pub fn allocate_tuple(items: SmallVec<[Value; TUPLE_INLINE_CAPACITY]>, heap: &Heap) -> Value {
     if items.is_empty() {
         heap.get_empty_tuple()
     } else {
@@ -177,7 +182,7 @@ impl<'h> HeapRead<'h, Tuple> {
     /// `MemoryError` instead of bursting past the allocator's hard limit.
     fn clone_all_items(&self, vm: &mut VM<'h>) -> RunResult<TupleVec> {
         let len = self.get(vm.heap).items.len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let mut result = TupleVec::with_capacity(len);
         for i in 0..len {
             result.push(self.clone_item(i, vm));
@@ -194,6 +199,29 @@ impl<'h> HeapRead<'h, Tuple> {
     #[expect(clippy::iter_not_returning_iterator)]
     pub(crate) fn iter(&self, vm: &mut VM<'h>) -> RunResult<TupleIter<'_, 'h>> {
         TupleIter::new(self, vm)
+    }
+
+    /// Hashes the tuple, or returns the type name of the innermost item that
+    /// will not hash, as CPython's `TypeError` names it.
+    ///
+    /// Finding the culprit in the same pass keeps a user `__hash__` on an
+    /// earlier item from running twice. Only a successful hash is cached.
+    pub(crate) fn hash_or_culprit(&self, vm: &mut VM<'h>) -> RunResult<Result<HashValue, String>> {
+        if let Some(cached) = self.get(vm.heap).cached_hash.get() {
+            return Ok(Ok(cached));
+        }
+        let mut hasher = DefaultHasher::new();
+        let iter = self.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some(item) = iter.next(vm)? {
+            match hash_or_culprit(item, vm)? {
+                Ok(hash) => hash.hash(&mut hasher),
+                Err(culprit) => return Ok(Err(culprit)),
+            }
+        }
+        let hash = HashValue::new(hasher.finish());
+        self.get(vm.heap).cached_hash.set(Some(hash));
+        Ok(Ok(hash))
     }
 }
 
@@ -251,7 +279,7 @@ impl<'a, 'h> TupleIter<'a, 'h> {
     pub(crate) fn next<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<&'i Value>> {
         // Drop the previously-yielded item (no-op when `current` is `Undefined`).
         mem::replace(&mut self.current, Value::Undefined).drop_with(vm.heap);
-        vm.heap.tracker.check_time_every(self.index)?;
+        vm.heap.tracker().check_time_every(self.index)?;
         let items = &self.tuple.get(vm.heap).items;
         if self.index >= items.len() {
             return Ok(None);
@@ -298,12 +326,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         Ok(Some(false))
     }
 
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::Tuple
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::Tuple.into()
     }
 
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(TupleIterator::from_tuple(self.id(), vm))
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(TupleIterator::from_tuple(self.id(), vm)))
     }
 
     fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
@@ -361,25 +389,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     /// the same elements hash equally — required because they compare equal
     /// (matching CPython, where `NamedTuple` is a `tuple` subclass).
     ///
-    /// Caches the computed hash on first call. We only cache the `Some(_)`
-    /// outcome — `None` (unhashable child) is uncommon and skipping it
-    /// keeps the cache slot free of a 3-state encoding.
+    /// See [`HeapRead::hash_or_culprit`], which also names an unhashable item.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        if let Some(cached) = self.get(vm.heap).cached_hash.get() {
-            return Ok(Some(cached));
-        }
-        let mut hasher = DefaultHasher::new();
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some(item) = iter.next(vm)? {
-            match item.py_hash(vm)? {
-                Some(h) => h.hash(&mut hasher),
-                None => return Ok(None),
-            }
-        }
-        let hash = HashValue::new(hasher.finish());
-        self.get(vm.heap).cached_hash.set(Some(hash));
-        Ok(Some(hash))
+        Ok(self.hash_or_culprit(vm)?.ok())
     }
 
     /// Lexicographic comparison for tuples.
@@ -434,30 +446,40 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let Some(HeapReadOutput::Tuple(other)) = other.read_heap(vm) else {
             return Ok(None);
         };
-        let mut items = self.clone_all_items(vm)?;
-        items.extend(other.clone_all_items(vm)?);
+        // The guard releases our clones if cloning `other` hits the memory limit.
+        let mut items = DropGuard::new(self.clone_all_items(vm)?, vm);
+        let (left, vm) = items.as_parts_mut();
+        left.extend(other.clone_all_items(vm)?);
+        let (items, vm) = items.into_parts();
         Ok(Some(allocate_tuple(items, vm.heap)))
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = repeat_count(other, vm)? else {
+        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
             return Ok(None);
         };
-        let value = self.get(vm.heap);
-        if count == 0 || value.as_slice().is_empty() {
+        let len = self.get(vm.heap).as_slice().len();
+        if count == 0 || len == 0 {
             return Ok(Some(vm.heap.get_empty_tuple()));
         }
-        check_repeat_size(
-            value.as_slice().len().saturating_mul(mem::size_of::<Value>()),
-            count,
-            vm.heap.tracker,
-        )?;
-        let mut result = SmallVec::with_capacity(value.as_slice().len() * count);
+        let total = repeated_len(len, count, VALUE_SIZE)?;
+        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
+        let mut items = TupleVec::new();
+        items
+            .try_reserve_exact(total)
+            .map_err(|_| ExcType::allocation_too_large())?;
+        // The guard releases the clones built so far if the time poll trips.
+        let mut result = DropGuard::new(items, vm);
         for rep in 0..count {
-            result.extend(value.as_slice().iter().map(|value| value.clone_with_heap(vm.heap)));
-            vm.heap.tracker.check_time_every(rep)?;
+            let (items, vm) = result.as_parts_mut();
+            // Pushes, not `extend`: its per-call reserve dominates when each pass adds one item.
+            for value in self.get(vm.heap).as_slice() {
+                items.push(value.clone_with_heap(vm.heap));
+            }
+            vm.heap.tracker().check_time_every(rep)?;
         }
-        Ok(Some(allocate_tuple(result, vm.heap)))
+        let (items, vm) = result.into_parts();
+        Ok(Some(allocate_tuple(items, vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -465,7 +487,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string() {
+        match attr.static_string(vm.interns) {
             Some(StaticStrings::Index) => tuple_index(self, args, vm).map(CallResult::Value),
             Some(StaticStrings::Count) => tuple_count(self, args, vm).map(CallResult::Value),
             _ => {
@@ -499,7 +521,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             return Ok(());
         }
 
-        repr_sequence_fmt('(', ')', |heap, i| self.get(heap).as_slice().get(i), f, vm, heap_ids)
+        repr_sequence_fmt(
+            '(',
+            ')',
+            |heap, i| self.get(heap).as_slice().get(i).map(|item| item.clone_with_heap(heap)),
+            f,
+            vm,
+            heap_ids,
+        )
     }
 }
 
@@ -536,25 +565,30 @@ fn tuple_index<'h>(tuple: &HeapRead<'h, Tuple>, args: ArgValues, vm: &mut VM<'h>
         [] => return Err(ExcType::type_error_at_least("tuple.index", 1, 0)),
         [value] => (value, 0, len),
         [value, start_arg] => {
-            let start = normalize_sequence_index(start_arg.as_int(vm)?, len);
+            let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
             (value, start, len)
         }
         [value, start_arg, end_arg] => {
-            let start = normalize_sequence_index(start_arg.as_int(vm)?, len);
-            let end = normalize_sequence_index(end_arg.as_int(vm)?, len).max(start);
+            let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
+            let end = normalize_sequence_index(value_to_i64_bound(end_arg, vm)?, len).max(start);
             (value, start, end)
         }
         other => return Err(ExcType::type_error_at_most("tuple.index", 3, other.len())),
     };
 
-    let iter = tuple.iter(vm)?;
+    // Nested short offset searches may never reach an iterator checkpoint.
+    vm.heap.tracker().check_time()?;
+
+    let mut iter = tuple.iter(vm)?;
+    // Excluded prefix entries need neither equality calls nor reference-count traffic.
+    iter.index = start;
     defer_drop_mut!(iter, vm);
     while let Some((idx, item)) = iter.next_with_index(vm)? {
         if idx >= end {
             // No further matches possible inside [start, end).
             break;
         }
-        if idx >= start && value.py_eq(item, vm)? {
+        if value.py_eq(item, vm)? {
             let idx_i64 = i64::try_from(idx).expect("index exceeds i64::MAX");
             return Ok(Value::Int(idx_i64));
         }
@@ -652,8 +686,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TupleIterator> {
         true
     }
 
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::TupleIterator
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::TupleIterator.into()
     }
 
     fn py_len(&self, _: &VM<'h>) -> Option<usize> {
@@ -664,8 +698,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TupleIterator> {
         Ok(None)
     }
 
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(self.clone_value(vm.heap))
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
 
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -683,5 +717,38 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TupleIterator> {
             self.get_mut(vm.heap).index += 1;
         }
         Ok(item)
+    }
+}
+
+impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
+    /// Copies a tuple, rebuilding it only when deep-copying changed an item — so
+    /// a tuple of immutables copies to itself, as in CPython.
+    #[inline(never)]
+    fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
+        let items = deep_copy_slots(self.get(vm.heap).as_slice().len(), memo, vm, |index, vm| {
+            self.clone_item(index, vm)
+        })?;
+        // The items are guarded from here on: the memo read below can fail, and
+        // two of the three outcomes discard them.
+        let mut guard = DropGuard::new(items, vm);
+        let (items, vm) = guard.as_parts_mut();
+        // A tuple is memoized only after its items are done, so a cycle running
+        // back through a mutable item copies this tuple in full before the
+        // outer call returns. CPython's `_deepcopy_tuple` re-reads the memo
+        // here and hands back that copy, leaving the cycle closed on one tuple
+        // rather than on a second one built from these items.
+        let existing = memo.get(source, vm)?;
+        let unchanged = items
+            .iter()
+            .enumerate()
+            .all(|(index, item)| self.get(vm.heap).as_slice()[index].id() == item.id());
+        match existing {
+            Some(existing) => Ok(existing),
+            None if unchanged => Ok(source.clone_with_heap(vm.heap)),
+            None => {
+                let (items, vm) = guard.into_parts();
+                Ok(allocate_tuple(items.into_iter().collect(), vm.heap))
+            }
+        }
     }
 }

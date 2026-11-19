@@ -17,6 +17,9 @@
 
 use std::borrow::Cow;
 
+use num_bigint::{BigInt, Sign};
+use num_traits::ToPrimitive;
+
 use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -143,14 +146,16 @@ pub(crate) trait FromValue: Sized {
     /// CPython does in the function body belongs in the body (see
     /// `NormForm::parse` in `unicodedata.rs`).
     fn extract_into(value: Value, slot: &mut Option<Self>, vm: &mut VM<'_>, ctx: ArgErrCtx) -> RunResult<()> {
-        // Snapshot the incoming type's arg-error name before `from_value`
-        // consumes the value — a `Type::Instance` cannot be named once the
-        // value is dropped. Only impls that constrain their input (an
-        // `EXPECTED_TYPE_NAME`) can report `WrongType`, so the lookup is
-        // skipped for accept-anything impls. The slice borrows only the
-        // interner, so it stays valid after the value is dropped.
-        let got_name =
-            Self::EXPECTED_TYPE_NAME.map(|_| value.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.interns));
+        // Capture both names before conversion can free the instance's class;
+        // they borrow only the interner, never the heap. `_PyArg_BadArgument`
+        // names `None` by value, the plain `type_error` fallback by type.
+        let got = Self::EXPECTED_TYPE_NAME.map(|_| {
+            let got_type = value.py_type_heap(vm.heap);
+            (
+                got_type.cpython_arg_name(vm.heap, vm.interns),
+                got_type.name(vm.heap, vm.interns),
+            )
+        });
         match Self::from_value(value, vm) {
             Ok(extracted) => {
                 *slot = Some(extracted);
@@ -161,14 +166,18 @@ pub(crate) trait FromValue: Sized {
                 // `WrongType` is only reported by impls with an
                 // `EXPECTED_TYPE_NAME`, so the snapshot is always present;
                 // "object" keeps that unreachable arm honest without a panic.
-                let got = got_name.unwrap_or(Cow::Borrowed("object"));
+                let (arg_name, got) = got.unwrap_or((Cow::Borrowed("object"), Cow::Borrowed("object")));
                 Err(match (ctx, Self::EXPECTED_TYPE_NAME) {
                     (ArgErrCtx::BadArgPos { func_name, pos }, Some(expected)) => {
-                        ExcType::type_error_bad_arg_pos(func_name, pos, expected, got)
+                        ExcType::type_error_bad_arg_pos(func_name, pos, expected, arg_name)
                     }
-                    (ArgErrCtx::BadArgNamed { func_name, arg_name }, Some(expected)) => {
-                        ExcType::type_error_bad_arg_named(func_name, arg_name, expected, got)
-                    }
+                    (
+                        ArgErrCtx::BadArgNamed {
+                            func_name,
+                            arg_name: name,
+                        },
+                        Some(expected),
+                    ) => ExcType::type_error_bad_arg_named(func_name, name, expected, arg_name),
                     _ => Self::type_error(&got),
                 })
             }
@@ -190,6 +199,7 @@ impl FromValue for i32 {
     const EXPECTED_TYPE_NAME: Option<&'static str> = Some("int");
 
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        let value = resolve_index_dunder(value, vm)?;
         let result = match value {
             Value::Bool(b) => Ok(Self::from(b)),
             // Overflow is a *value* failure: the argument is a genuine int,
@@ -219,6 +229,7 @@ impl FromValue for i64 {
     const EXPECTED_TYPE_NAME: Option<&'static str> = Some("int");
 
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        let value = resolve_index_dunder(value, vm)?;
         let result = match value {
             Value::Bool(b) => Ok(Self::from(b)),
             Value::Int(i) => Ok(i),
@@ -234,16 +245,75 @@ impl FromValue for i64 {
     }
 }
 
+/// Replaces a value with the `int` the `__index__` protocol produces, leaving
+/// anything not `__index__`-able untouched.
+///
+/// Runs before the fixed-width int impls match, so they only ever see real ints
+/// — the `PyNumber_Index` step CPython's `i`/`n` argument converters perform. An
+/// int answers with an equal int, and a class without `__index__` is returned
+/// unchanged, so the caller still reports its own `WrongType`.
+fn resolve_index_dunder(value: Value, vm: &mut VM<'_>) -> Result<Value, FromValueFail> {
+    match value.py_index_impl(vm) {
+        Ok(Some(index)) => {
+            value.drop_with(vm);
+            Ok(index)
+        }
+        Ok(None) => Ok(value),
+        Err(err) => {
+            value.drop_with(vm);
+            Err(FromValueFail::Raise(err))
+        }
+    }
+}
+
 /// True when `value` is a Python int wider than i64 (heap or interned
 /// `LongInt`). Such values are genuine ints, so fixed-width int impls
 /// must raise `OverflowError` rather than report `WrongType` — a bad-arg
 /// rewrite would produce the absurd "must be int, not int". Also used by
 /// consumer-specific int impls (e.g. `timedelta`'s component extraction).
 pub(crate) fn is_long_int(value: &Value, vm: &VM<'_>) -> bool {
+    long_int(value, vm).is_some()
+}
+
+/// The big integer behind an `int` too wide for `Value::Int`, if that is
+/// what `value` is; the one lookup for every C-width converter.
+pub(crate) fn long_int<'a>(value: &'a Value, vm: &'a VM<'_>) -> Option<&'a BigInt> {
     match value {
-        Value::InternLongInt(_) => true,
-        Value::Ref(id) => matches!(vm.heap.get(*id), HeapData::LongInt(_)),
-        _ => false,
+        Value::InternLongInt(id) => Some(vm.interns.get_long_int(*id)),
+        Value::Ref(id) => match vm.heap.get(*id) {
+            HeapData::LongInt(big) => Some(big.inner()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl FromValue for u64 {
+    const EXPECTED_TYPE_NAME: Option<&'static str> = Some("int");
+
+    /// Argument Clinic's `unsigned_long` converter with a 64-bit `long`: a
+    /// negative int is a `ValueError` before the width is checked.
+    fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        let value = resolve_index_dunder(value, vm)?;
+        let result = match value {
+            Value::Bool(b) => Ok(Self::from(b)),
+            Value::Int(i) => Self::try_from(i).map_err(|_| FromValueFail::Raise(ExcType::value_error_negative_int())),
+            _ => match long_int(&value, vm) {
+                Some(big) if big.sign() == Sign::Minus => {
+                    Err(FromValueFail::Raise(ExcType::value_error_negative_int()))
+                }
+                Some(big) => big
+                    .to_u64()
+                    .ok_or_else(|| FromValueFail::Raise(ExcType::overflow_c_unsigned_long())),
+                None => Err(FromValueFail::WrongType),
+            },
+        };
+        value.drop_with(vm);
+        result
+    }
+
+    fn type_error(got: &str) -> RunError {
+        ExcType::type_error_not_integer(got)
     }
 }
 
@@ -299,7 +369,7 @@ impl StrArg {
     /// Borrows the text. Infallible: the constructor validated str-ness and a
     /// live value's type cannot change.
     pub fn as_str<'a>(&'a self, vm: &'a VM<'_>) -> &'a str {
-        match self.0.to_str(vm) {
+        match self.0.try_to_str(vm) {
             Ok(s) => s,
             Err(_) => unreachable!("StrArg always holds a str"),
         }

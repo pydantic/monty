@@ -63,6 +63,54 @@ item = d.popitem()
 assert item == ('x', 10)
 assert d == {}
 
+# popitem removes only the popped key's slot from the index, so every remaining
+# key must still be found, and the popped one must be insertable again
+d = {'a': 1, 'b': 2, 'c': 3}
+assert d.popitem() == ('c', 3)
+assert 'a' in d
+assert 'b' in d
+assert 'c' not in d
+assert d.get('c') is None
+d['c'] = 30
+assert d == {'a': 1, 'b': 2, 'c': 30}
+assert list(d) == ['a', 'b', 'c']
+
+# repeated pops down to empty, then refilled, keep lookups exact
+d = {i: i * 2 for i in range(8)}
+while d:
+    key, value = d.popitem()
+    assert value == key * 2
+    assert key not in d
+    assert all(k in d for k in d)
+assert d == {}
+for i in range(8):
+    d[i] = i
+assert d == {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7}
+
+
+# colliding keys: popping the tail must not unindex the one that shares its bucket
+class Collide:
+    def __init__(self, n):
+        self.n = n
+
+    def __hash__(self):
+        return 0
+
+    def __eq__(self, other):
+        return isinstance(other, Collide) and self.n == other.n
+
+
+first = Collide(1)
+second = Collide(2)
+d = {first: 'first', second: 'second'}
+assert d.popitem() == (second, 'second')
+assert d[first] == 'first'
+assert second not in d
+d[second] = 'again'
+assert d[first] == 'first'
+assert d[second] == 'again'
+assert len(d) == 2
+
 # === dict.fromkeys() ===
 d = dict.fromkeys(['a', 'b', 'c'])
 assert d == {'a': None, 'b': None, 'c': None}
@@ -146,14 +194,18 @@ except AttributeError as e:
     assert 'nonexistent' in msg, f'error should mention method name, got: {e}'
 
 # === dict.update() sequence element error ===
-# Invalid sequence elements should raise ValueError
-try:
+# an element of the wrong length names its index and length
+for source, message in [
+    ([('a', 1), 'x', ('c', 3)], 'dictionary update sequence element #1 has length 1; 2 is required'),
+    ([[]], 'dictionary update sequence element #0 has length 0; 2 is required'),
+    ([(1, 2, 3)], 'dictionary update sequence element #0 has length 3; 2 is required'),
+    ([('a', 1), range(5)], 'dictionary update sequence element #1 has length 5; 2 is required'),
+    ([iter([1, 2, 3])], 'dictionary update sequence element #0 has length 3; 2 is required'),
+]:
     d = {}
-    d.update([('a', 1), 'x', ('c', 3)])  # 'x' at index 1 is not a 2-tuple
-    assert False, 'should raise ValueError'
-except (ValueError, TypeError) as e:
-    msg = str(e)
-    # Error message should mention 'length' requirement
-    assert 'length' in msg.lower(), f'error should mention length, got: {e}'
-    # TODO: CPython includes element index (#N) in error message
-    # assert '#1' in msg, 'error should mention element index'
+    try:
+        d.update(source)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == message
+    assert d == {} or d == {'a': 1}

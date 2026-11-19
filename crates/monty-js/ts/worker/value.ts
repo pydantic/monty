@@ -1,588 +1,631 @@
-// `MontyObject` <-> JS value conversion for the wasm worker transport.
+// JavaScript value conversion for the semantic WASM component boundary.
 //
-// This mirrors the napi conversion in `crates/monty-js/src/convert.rs`: the
-// browser path must hand back exactly the same JS shapes the native path does,
-// so `MontySession`'s drive loop and user code see no difference between
-// transports. Native JS types are used where they exist (number/BigInt/string/
-// Buffer/Array/Map/Set); the `__tuple__` marker distinguishes tuples from
-// lists and `__monty_type__` marks types with no JS equivalent.
-//
-// Scope: scalars, containers, the datetime family, named tuples (→ plain
-// tuple), dataclasses, file handles, function values (→ name), and the marker
-// types. See `convert.rs` for the full mapping.
+// WIT cannot express recursive types, so values cross as the same flat
+// post-order node arena the wire uses: one per message, every child index
+// strictly lower than its holder's, an index used twice a shared object. This
+// file maps JavaScript values to and from that arena; all protobuf encoding,
+// decoding, validation, and protocol dispatch stays in Rust.
 
 import { MontyFileHandle, canonicalFileMode, validateFilePosition } from '../types.js'
-import { Reader, Writer, bitsToDouble, readInt32, unzigzag } from './proto.js'
-
-// MontyObject oneof field numbers (monty.v1.MontyObject).
-const Tag = {
-  Ellipsis: 1,
-  None: 2,
-  Bool: 3,
-  Int: 4,
-  BigInt: 5,
-  Float: 6,
-  Str: 7,
-  Bytes: 8,
-  List: 9,
-  Tuple: 10,
-  NamedTuple: 11,
-  Dict: 12,
-  Set: 13,
-  FrozenSet: 14,
-  Date: 15,
-  DateTime: 16,
-  TimeDelta: 17,
-  TimeZone: 18,
-  Exception: 19,
-  Type: 20,
-  BuiltinFunction: 21,
-  Path: 22,
-  FileHandle: 23,
-  Dataclass: 24,
-  Function: 25,
-  Repr: 26,
-  Cycle: 27,
-  NotImplemented: 29,
-} as const
+import type { Arena, NodePair, ValueNode } from './component/monty.component.js'
 
 const I64_MIN = -(2n ** 63n)
 const I64_MAX = 2n ** 63n - 1n
 const SAFE = BigInt(Number.MAX_SAFE_INTEGER)
+const TYPE_MARKER = '__monty_type__'
 
 /** A non-enumerable marker stamped on arrays that came from Python tuples. */
 export const TUPLE_MARKER = '__tuple__'
 
-// === encode: JS -> MontyObject message bytes ===
+/** Memo entry for a container whose children are still being pushed. */
+const IN_PROGRESS = -1
 
-/** Encodes a JS value to the bytes of one `MontyObject` message. */
-export function encodeMontyObject(value: unknown): Uint8Array {
-  const w = new Writer()
-  writeKind(w, value)
-  return w.finish()
+/** Encodes one value as its own arena: the single-value form of [`ArenaEncoder`]. */
+export function encodeValue(value: unknown): { root: number; nodes: ValueNode[] } {
+  const encoder = new ArenaEncoder()
+  const root = encoder.push(value)
+  return { root, nodes: encoder.finish().nodes }
 }
 
-function writeKind(w: Writer, value: unknown): void {
-  if (value === null || value === undefined) {
-    w.lengthDelimited(Tag.None, EMPTY)
-  } else if (typeof value === 'boolean') {
-    w.bool(Tag.Bool, value)
-  } else if (typeof value === 'number') {
-    if (Number.isInteger(value) && (Number.isSafeInteger(value) || value === Number(I64_MIN))) {
-      w.sint64(Tag.Int, BigInt(value))
-    } else {
-      w.double(Tag.Float, value)
+/** Decodes one value from its own arena: the single-value form of [`decodeArena`]. */
+export function decodeValue(value: { root: number; nodes: ValueNode[] }): unknown {
+  return decodeArena({ nodes: value.nodes })(value.root)
+}
+
+/**
+ * Builds one message's arena from JavaScript values, preserving sharing.
+ *
+ * Containers, class instances and class types are memoized by identity, so an
+ * object pushed twice (within one value or across a feed's inputs) is one node
+ * and one sandbox object; primitives and leaf markers (dates, exceptions, ...)
+ * are re-encoded per reference. Children are walked on an explicit stack, so
+ * depth is bounded by memory, not the call stack. A cycle is rejected with
+ * `TypeError`: the arena is post-order, so a value cannot reach itself.
+ */
+export class ArenaEncoder {
+  private readonly nodes: ValueNode[] = []
+  /** Object → its node index, or `IN_PROGRESS` while its children are pushed. */
+  private readonly memo = new Map<object, number>()
+  /** Attr-less class nodes by class uuid. */
+  private readonly classTypes = new Map<string, number>()
+
+  /** Encodes `value` into the arena and returns its node index. */
+  push(value: unknown): number {
+    const stack: Frame[] = []
+    let next: Child = { value }
+    for (;;) {
+      // descend until a leaf, a memo hit, or an empty container
+      let done: number
+      const step = this.step(next)
+      if (typeof step === 'number') {
+        done = step
+      } else if (step.children.length > step.next) {
+        stack.push(step)
+        next = step.children[step.next++]!
+        continue
+      } else {
+        done = this.complete(step)
+      }
+      // record the finished node in its holder, completing each holder it fills
+      for (;;) {
+        const frame = stack.pop()
+        if (frame === undefined) {
+          return done
+        }
+        frame.ids.push(done)
+        if (frame.children.length > frame.next) {
+          stack.push(frame)
+          next = frame.children[frame.next++]!
+          break
+        }
+        done = this.complete(frame)
+      }
     }
-  } else if (typeof value === 'bigint') {
-    if (value >= I64_MIN && value <= I64_MAX) {
-      w.sint64(Tag.Int, value)
-    } else {
-      w.lengthDelimited(Tag.BigInt, encodeBigInt(value))
+  }
+
+  /** The arena, once every root has been pushed. */
+  finish(): Arena {
+    return { nodes: this.nodes }
+  }
+
+  /** Resolves one pending child: a leaf is pushed at once, a container opens a frame. */
+  private step(child: Child): number | Frame {
+    return 'classType' in child ? this.enterClassType(child.classType) : this.encode(child.value)
+  }
+
+  /** Dispatches on the JavaScript type. */
+  private encode(value: unknown): number | Frame {
+    if (value === null || value === undefined) {
+      return this.leaf({ tag: 'none' })
+    } else if (typeof value === 'boolean') {
+      return this.leaf({ tag: 'boolean', val: value })
+    } else if (typeof value === 'number') {
+      return this.leaf(
+        Number.isInteger(value) && (Number.isSafeInteger(value) || value === Number(I64_MIN))
+          ? { tag: 'integer', val: BigInt(value) }
+          : { tag: 'float', val: value },
+      )
+    } else if (typeof value === 'bigint') {
+      return this.leaf(
+        value >= I64_MIN && value <= I64_MAX
+          ? { tag: 'integer', val: value }
+          : { tag: 'bigint', val: value.toString() },
+      )
+    } else if (typeof value === 'string') {
+      return this.leaf({ tag: 'text', val: value })
+    } else if (value instanceof Uint8Array) {
+      return this.leaf({ tag: 'bytes', val: value })
+    } else if (typeof value === 'function') {
+      return this.leaf({ tag: 'function', val: { name: value.name ?? '' } })
+    } else if (typeof value === 'symbol') {
+      throw new TypeError('Cannot convert JS Symbol to Monty value')
+    } else if (typeof value !== 'object') {
+      throw unsupported(`value of type ${typeof value}`)
+    } else if (Array.isArray(value)) {
+      // `Array.from` visits the holes of a sparse array as `undefined` (`None`)
+      // where `map` would skip them and leave holes in the children
+      return this.enter(value, { kind: isTuple(value) ? 'tuple-value' : 'list-value' }, Array.from(value, asChild))
+    } else if (value instanceof Map) {
+      return this.enter(value, { kind: 'dict' }, pairChildren([...value.entries()]))
+    } else if (value instanceof Set) {
+      return this.enter(value, { kind: 'set' }, [...value].map(asChild))
     }
-  } else if (typeof value === 'string') {
-    w.string(Tag.Str, value)
-  } else if (value instanceof Uint8Array) {
-    w.bytes(Tag.Bytes, value)
-  } else if (Array.isArray(value)) {
-    w.lengthDelimited(isTuple(value) ? Tag.Tuple : Tag.List, encodeList(value))
-  } else if (value instanceof Map) {
-    w.lengthDelimited(Tag.Dict, encodeDict([...value.entries()]))
-  } else if (value instanceof Set) {
-    w.lengthDelimited(Tag.Set, encodeList([...value.values()]))
-  } else if (typeof value === 'function') {
-    w.lengthDelimited(Tag.Function, encodeFunction(value as { name?: string }))
-  } else if (typeof value === 'object') {
-    const obj = value as Record<string, unknown>
-    if (TYPE_MARKER in obj) {
-      writeMarked(w, obj)
-    } else {
-      // a plain object becomes a string-keyed dict, matching convert.rs
-      w.lengthDelimited(Tag.Dict, encodeDict(Object.entries(obj)))
+    const object = value as Record<string, unknown>
+    if (TYPE_MARKER in object) {
+      return this.encodeMarked(object)
     }
-  } else if (typeof value === 'symbol') {
-    throw new TypeError('Cannot convert JS Symbol to Monty value')
-  } else {
-    throw unsupported(`value of type ${typeof value}`)
+    return this.enter(object, { kind: 'dict' }, pairChildren(Object.entries(object)))
   }
-}
 
-/** Encodes a `__monty_type__`-marked value back to its `MontyObject` kind. */
-function writeMarked(w: Writer, obj: Record<string, unknown>): void {
-  const type = obj[TYPE_MARKER]
-  switch (type) {
-    case 'Ellipsis':
-      w.lengthDelimited(Tag.Ellipsis, EMPTY)
-      break
-    case 'NotImplemented':
-      w.lengthDelimited(Tag.NotImplemented, EMPTY)
-      break
-    case 'Date':
-      w.lengthDelimited(Tag.Date, encodeDate(obj))
-      break
-    case 'DateTime':
-      w.lengthDelimited(Tag.DateTime, encodeDateTime(obj))
-      break
-    case 'TimeDelta':
-      w.lengthDelimited(Tag.TimeDelta, encodeTimeDelta(obj))
-      break
-    case 'TimeZone':
-      w.lengthDelimited(Tag.TimeZone, encodeTimeZone(obj))
-      break
-    case 'Exception':
-      w.lengthDelimited(Tag.Exception, encodeExceptionValue(obj))
-      break
-    case 'Dataclass':
-      w.lengthDelimited(Tag.Dataclass, encodeDataclass(obj))
-      break
-    case 'FileHandle':
-      w.lengthDelimited(Tag.FileHandle, encodeFileHandle(obj))
-      break
-    case 'Type':
-      w.string(Tag.Type, String(obj.value))
-      break
-    case 'BuiltinFunction':
-      w.string(Tag.BuiltinFunction, String(obj.value))
-      break
-    default:
-      throw new TypeError(`Unknown Monty marker type: ${String(type)}`)
-  }
-}
-
-function encodeFileHandle(obj: Record<string, unknown>): Uint8Array {
-  if (typeof obj.path !== 'string') throw new TypeError('MontyFileHandle path must be a string')
-  if (typeof obj.mode !== 'string') throw new TypeError('MontyFileHandle mode must be a string')
-  const mode = canonicalFileMode(obj.mode)
-  const position = obj.position === undefined ? 0 : obj.position
-  validateFilePosition(position)
-
-  const w = new Writer()
-  w.string(1, obj.path)
-  w.string(2, mode)
-  if (position !== 0) w.uint(3, position)
-  return w.finish()
-}
-
-function encodeFunction(value: { name?: string }): Uint8Array {
-  const w = new Writer()
-  w.string(1, value.name ?? '') // Function.name
-  return w.finish()
-}
-
-function encodeDataclass(obj: Record<string, unknown>): Uint8Array {
-  if (typeof obj.typeId !== 'bigint') {
-    throw new TypeError(
-      `Object property 'typeId' type mismatch. Expect value to be BigInt, but received ${jsType(obj.typeId)}`,
-    )
-  }
-  if (!Array.isArray(obj.fieldNames)) {
-    throw new TypeError(
-      `Object property 'fieldNames' type mismatch. Expect value to be Array, but received ${jsType(obj.fieldNames)}`,
-    )
-  }
-  const w = new Writer()
-  w.string(1, String(obj.name)) // Dataclass.name
-  w.uint(2, obj.typeId) // Dataclass.type_id
-  for (const fieldName of obj.fieldNames) w.string(3, String(fieldName)) // Dataclass.field_names
-  const fields = (obj.fields ?? {}) as Record<string, unknown>
-  w.lengthDelimited(4, encodeDict(Object.entries(fields))) // Dataclass.attrs
-  if (obj.frozen) w.bool(5, true) // Dataclass.frozen
-  return w.finish()
-}
-
-function encodeDate(obj: Record<string, unknown>): Uint8Array {
-  const w = new Writer()
-  w.int32(1, num(obj.year))
-  w.uint(2, num(obj.month))
-  w.uint(3, num(obj.day))
-  return w.finish()
-}
-
-function encodeDateTime(obj: Record<string, unknown>): Uint8Array {
-  const w = new Writer()
-  w.int32(1, num(obj.year))
-  w.uint(2, num(obj.month))
-  w.uint(3, num(obj.day))
-  w.uint(4, num(obj.hour))
-  w.uint(5, num(obj.minute))
-  w.uint(6, num(obj.second))
-  w.uint(7, num(obj.microsecond))
-  if (obj.offsetSeconds !== undefined && obj.offsetSeconds !== null) {
-    w.int32(8, num(obj.offsetSeconds))
-    if (typeof obj.timezoneName === 'string') w.string(9, obj.timezoneName)
-  }
-  return w.finish()
-}
-
-function encodeTimeDelta(obj: Record<string, unknown>): Uint8Array {
-  const w = new Writer()
-  w.int32(1, num(obj.days))
-  w.int32(2, num(obj.seconds))
-  w.int32(3, num(obj.microseconds))
-  return w.finish()
-}
-
-function encodeTimeZone(obj: Record<string, unknown>): Uint8Array {
-  const w = new Writer()
-  w.int32(1, num(obj.offsetSeconds))
-  if (typeof obj.name === 'string') w.string(2, obj.name)
-  return w.finish()
-}
-
-function encodeExceptionValue(obj: Record<string, unknown>): Uint8Array {
-  const w = new Writer()
-  w.string(1, String(obj.excType))
-  if (typeof obj.message === 'string') w.string(2, obj.message)
-  return w.finish()
-}
-
-function encodeList(items: unknown[]): Uint8Array {
-  const w = new Writer()
-  for (const item of items) w.lengthDelimited(1, encodeMontyObject(item)) // ObjectList.items
-  return w.finish()
-}
-
-function encodeDict(pairs: [unknown, unknown][]): Uint8Array {
-  const w = new Writer()
-  for (const [key, value] of pairs) {
-    const pair = new Writer()
-    pair.lengthDelimited(1, encodeMontyObject(key)) // Pair.key
-    pair.lengthDelimited(2, encodeMontyObject(value)) // Pair.value
-    w.lengthDelimited(1, pair.finish()) // Dict.pairs
-  }
-  return w.finish()
-}
-
-function encodeBigInt(value: bigint): Uint8Array {
-  const w = new Writer()
-  w.bool(1, value < 0n) // BigInt.negative
-  let n = value < 0n ? -value : value
-  const magnitude: number[] = []
-  while (n > 0n) {
-    magnitude.push(Number(n & 0xffn))
-    n >>= 8n
-  }
-  magnitude.reverse() // big-endian
-  w.bytes(2, Uint8Array.from(magnitude)) // BigInt.magnitude
-  return w.finish()
-}
-
-// === decode: MontyObject message bytes -> JS ===
-
-/** Decodes the bytes of one `MontyObject` message to a JS value. */
-export function decodeMontyObject(bytes: Uint8Array): unknown {
-  const reader = new Reader(bytes)
-  if (reader.done) throw new Error('empty MontyObject')
-  const f = reader.next()
-  switch (f.field) {
-    case Tag.Ellipsis:
-      return { [TYPE_MARKER]: 'Ellipsis' }
-    case Tag.NotImplemented:
-      return { [TYPE_MARKER]: 'NotImplemented' }
-    case Tag.None:
-      return null
-    case Tag.Bool:
-      return f.value !== 0n
-    case Tag.Int: {
-      const n = unzigzag(f.value)
-      return n >= -SAFE && n <= SAFE ? Number(n) : n
+  /** Converts a `__monty_type__` marker. */
+  private encodeMarked(object: Record<string, unknown>): number | Frame {
+    switch (object[TYPE_MARKER]) {
+      case 'Ellipsis':
+        return this.leaf({ tag: 'ellipsis' })
+      case 'NotImplemented':
+        return this.leaf({ tag: 'not-implemented' })
+      case 'Date':
+        return this.leaf({
+          tag: 'date',
+          val: { year: Number(object.year), month: Number(object.month), day: Number(object.day) },
+        })
+      case 'DateTime':
+        return this.leaf({
+          tag: 'datetime',
+          val: {
+            year: Number(object.year),
+            month: Number(object.month),
+            day: Number(object.day),
+            hour: Number(object.hour),
+            minute: Number(object.minute),
+            second: Number(object.second),
+            microsecond: Number(object.microsecond),
+            ...timeZoneFields(object, 'DateTime'),
+          },
+        })
+      case 'Time':
+        return this.leaf({
+          tag: 'time',
+          val: {
+            hour: Number(object.hour),
+            minute: Number(object.minute),
+            second: Number(object.second),
+            microsecond: Number(object.microsecond),
+            ...timeZoneFields(object, 'Time'),
+            fold: Number(object.fold ?? 0),
+          },
+        })
+      case 'Complex':
+        if (typeof object.real !== 'number' || typeof object.imag !== 'number') {
+          throw new TypeError('Complex marker requires numeric real and imag')
+        }
+        return this.leaf({ tag: 'complex', val: { real: object.real, imag: object.imag } })
+      case 'Decimal':
+        if (typeof object.value !== 'string') {
+          throw new TypeError('Decimal marker requires a string value')
+        }
+        return this.leaf({ tag: 'decimal', val: object.value })
+      case 'TimeDelta':
+        return this.leaf({
+          tag: 'timedelta',
+          val: {
+            days: Number(object.days),
+            seconds: Number(object.seconds),
+            microseconds: Number(object.microseconds),
+          },
+        })
+      case 'TimeZone':
+        return this.leaf({
+          tag: 'timezone',
+          val: {
+            offsetSeconds: Number(object.offsetSeconds),
+            ...(object.name === undefined ? {} : { name: String(object.name) }),
+          },
+        })
+      case 'Exception':
+        return this.leaf({
+          tag: 'exception',
+          val: {
+            excType: String(object.excType),
+            ...(typeof object.message === 'string' ? { message: object.message } : {}),
+          },
+        })
+      case 'ClassInstance':
+        return this.enterClassInstance(object)
+      case 'Module':
+        return this.enterModule(object)
+      case 'FileHandle':
+        return this.leaf(fileHandleNode(object))
+      case 'Type':
+        // A class type marker (`classType`) crosses structurally; builtin type
+        // markers carry only the name.
+        if (typeof object.classType === 'object' && object.classType !== null) {
+          return this.enterClassType(object.classType as Record<string, unknown>)
+        }
+        return this.leaf({ tag: 'type-name', val: String(object.value) })
+      case 'BuiltinFunction':
+        return this.leaf({ tag: 'builtin-function', val: String(object.value) })
+      default:
+        throw new TypeError(`Unknown Monty marker type: ${String(object[TYPE_MARKER])}`)
     }
-    case Tag.BigInt:
-      return decodeBigInt(f.bytes)
-    case Tag.Float:
-      return bitsToDouble(f.value)
-    case Tag.Str:
-    case Tag.Path:
-    case Tag.Repr:
-      return decodeString(f.bytes)
-    case Tag.Bytes:
-      return typeof Buffer === 'undefined' ? f.bytes : Buffer.from(f.bytes)
-    case Tag.List:
-      return decodeList(f.bytes)
-    case Tag.Tuple:
-      return asTuple(decodeList(f.bytes))
-    case Tag.NamedTuple:
-      // the JS representation discards field names (a plain tuple), matching convert.rs
-      return asTuple(decodeNamedTupleValues(f.bytes))
-    case Tag.Dict:
-      return decodeDict(f.bytes)
-    case Tag.Set:
-    case Tag.FrozenSet:
-      return new Set(decodeList(f.bytes))
-    case Tag.Date:
-      return decodeDate(f.bytes)
-    case Tag.DateTime:
-      return decodeDateTime(f.bytes)
-    case Tag.TimeDelta:
-      return decodeTimeDelta(f.bytes)
-    case Tag.TimeZone:
-      return decodeTimeZone(f.bytes)
-    case Tag.Exception:
-      return decodeException(f.bytes)
-    case Tag.FileHandle:
-      return decodeFileHandle(f.bytes)
-    case Tag.Dataclass:
-      return decodeDataclass(f.bytes)
-    case Tag.Type:
-      return { [TYPE_MARKER]: 'Type', value: decodeString(f.bytes) }
-    case Tag.BuiltinFunction:
-      return { [TYPE_MARKER]: 'BuiltinFunction', value: decodeString(f.bytes) }
-    case Tag.Function:
-      return decodeStringField(f.bytes, 1) // Function.name -> the name string
-    case Tag.Cycle:
-      return decodeStringField(f.bytes, 2) // Cycle.placeholder
-    default:
-      throw unsupported(`MontyObject kind field ${f.field}`)
   }
-}
 
-function decodeFileHandle(bytes: Uint8Array): MontyFileHandle {
-  let path = ''
-  let mode = ''
-  let position = 0n
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) path = decodeString(f.bytes)
-    else if (f.field === 2) mode = decodeString(f.bytes)
-    else if (f.field === 3) position = f.value
+  /** Appends a leaf node. */
+  private leaf(node: ValueNode): number {
+    const index = this.nodes.length
+    this.nodes.push(node)
+    return index
   }
-  if (position > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new TypeError("MontyFileHandle position exceeds JavaScript's maximum safe integer")
-  }
-  return new MontyFileHandle(path, mode, { position: Number(position) })
-}
 
-function decodeNamedTupleValues(bytes: Uint8Array): unknown[] {
-  const reader = new Reader(bytes)
-  const values: unknown[] = []
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 3) values.push(decodeMontyObject(f.bytes)) // NamedTuple.values
+  /** Opens a frame for a container, unless it is memoized: a finished one
+   *  returns its node, one still being pushed is a cycle. */
+  private enter(object: object, pending: Pending, children: Child[]): number | Frame {
+    const seen = this.memo.get(object)
+    if (seen === IN_PROGRESS) {
+      throw new TypeError('Circular reference detected')
+    }
+    if (seen !== undefined) {
+      return seen
+    }
+    this.memo.set(object, IN_PROGRESS)
+    return { pending, key: object, children, next: 0, ids: [] }
   }
-  return values
-}
 
-function decodeDataclass(bytes: Uint8Array): MarkedValue {
-  const dataclass: MarkedValue = {
-    [TYPE_MARKER]: 'Dataclass',
-    name: '',
-    typeId: 0n,
-    fieldNames: [] as string[],
-    fields: {} as Record<string, unknown>,
-    frozen: false,
+  /**
+   * Validates a host `ClassInstance` marker (same shape the napi path
+   * produces: `attrs` as ordered `[name, value]` pairs, uuids as strings) and
+   * opens its frame: the class first, then the attrs. Validation messages
+   * mirror napi's so both transports fail malformed markers alike.
+   */
+  private enterClassInstance(object: Record<string, unknown>): number | Frame {
+    if (typeof object.type !== 'object' || object.type === null) {
+      throw new TypeError(
+        `Object property 'type' type mismatch. Expect value to be Object, but received ${jsType(object.type)}`,
+      )
+    }
+    if (!Array.isArray(object.attrs)) {
+      throw new TypeError(
+        `Object property 'attrs' type mismatch. Expect value to be Array, but received ${jsType(object.attrs)}`,
+      )
+    }
+    const instanceId = uuidString(object.instanceId, 'ClassInstance instanceId')
+    const children: Child[] = [{ classType: object.type as Record<string, unknown> }]
+    children.push(...attrChildren(object.attrs as unknown[], 'ClassInstance'))
+    return this.enter(object, { kind: 'class-instance', instanceId }, children)
   }
-  const fieldNames = dataclass.fieldNames as string[]
-  const fields = dataclass.fields as Record<string, unknown>
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    switch (f.field) {
-      case 1:
-        dataclass.name = decodeString(f.bytes)
+
+  /** Validates a host `Module` marker (`name`, a uuid `id`, `attrs` as ordered
+   *  `[name, value]` pairs) and opens its frame over the attrs. */
+  private enterModule(object: Record<string, unknown>): number | Frame {
+    if (typeof object.name !== 'string') {
+      throw new TypeError(
+        `Object property 'name' type mismatch. Expect value to be String, but received ${jsType(object.name)}`,
+      )
+    }
+    if (!Array.isArray(object.attrs)) {
+      throw new TypeError(
+        `Object property 'attrs' type mismatch. Expect value to be Array, but received ${jsType(object.attrs)}`,
+      )
+    }
+    const id = uuidString(object.id, 'Module id')
+    const children = attrChildren(object.attrs as unknown[], 'Module')
+    return this.enter(object, { kind: 'module', name: object.name, id }, children)
+  }
+
+  /**
+   * Opens a frame for a class node, or reuses one: the same `classType`
+   * object gives the same node, and an attr-less class has one node per id
+   * whichever object carries it. A class met again while its own attrs are
+   * being pushed (a class constant that is an instance of the class) gets an
+   * attr-less duplicate rather than a cycle error, as the sandbox's export does.
+   */
+  private enterClassType(object: Record<string, unknown>): number | Frame {
+    // Require an array like the native binding does, so both transports
+    // enforce the same marker contract (a missing `attrs` is a forged or
+    // malformed marker, not an empty attribute list).
+    if (!Array.isArray(object.attrs)) {
+      throw new TypeError('ClassType attrs must be an array of [name, value] pairs')
+    }
+    const header: ClassHeader = {
+      name: String(object.name),
+      id: uuidString(object.id, 'ClassType id'),
+      hostDefined: object.hostDefined === true,
+      isDataclass: object.isDataclass === true,
+    }
+    const seen = this.memo.get(object)
+    if (seen === IN_PROGRESS) {
+      return this.leaf({ tag: 'class-type', val: { ...header, attrs: [] } })
+    }
+    if (seen !== undefined) {
+      return seen
+    }
+    const children = attrChildren(object.attrs as unknown[], 'ClassType')
+    if (children.length === 0) {
+      const shared = this.classTypes.get(header.id)
+      if (shared !== undefined) {
+        this.memo.set(object, shared)
+        return shared
+      }
+    }
+    this.memo.set(object, IN_PROGRESS)
+    return { pending: { kind: 'class-type', header }, key: object, children, next: 0, ids: [] }
+  }
+
+  /** Builds a container's node once every child index is known. */
+  private complete(frame: Frame): number {
+    const { pending, ids } = frame
+    let node: ValueNode
+    switch (pending.kind) {
+      case 'list-value':
+      case 'tuple-value':
+      case 'set':
+        node = { tag: pending.kind, val: Uint32Array.from(ids) }
         break
-      case 2:
-        dataclass.typeId = f.value // uint64 -> BigInt
+      case 'dict':
+        node = { tag: 'dict', val: indexPairs(ids) }
         break
-      case 3:
-        fieldNames.push(decodeString(f.bytes))
-        break
-      case 4:
-        for (const [key, value] of decodeDict(f.bytes)) {
-          // defineProperty (not assignment) so a "__proto__" field can't pollute
-          if (typeof key === 'string') {
-            Object.defineProperty(fields, key, { value, enumerable: true, writable: true, configurable: true })
-          }
+      case 'class-type':
+        node = { tag: 'class-type', val: { ...pending.header, attrs: indexPairs(ids) } }
+        if (ids.length === 0 && !this.classTypes.has(pending.header.id)) {
+          this.classTypes.set(pending.header.id, this.nodes.length)
         }
         break
-      case 5:
-        dataclass.frozen = f.value !== 0n
+      case 'class-instance':
+        node = {
+          tag: 'class-instance',
+          val: { classType: ids[0]!, instanceId: pending.instanceId, attrs: indexPairs(ids.slice(1)) },
+        }
+        break
+      case 'module':
+        node = { tag: 'module', val: { name: pending.name, id: pending.id, attrs: indexPairs(ids) } }
         break
     }
+    const index = this.leaf(node)
+    this.memo.set(frame.key, index)
+    return index
   }
-  return dataclass
 }
 
-function decodeStringField(bytes: Uint8Array, field: number): string {
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === field) return decodeString(f.bytes)
-  }
-  return ''
+/** A value still to be pushed: a JavaScript value, or the plain `classType`
+ *  object of an instance or `Type` marker. */
+type Child = { value: unknown } | { classType: Record<string, unknown> }
+
+/** The fields of a `classType` object other than its attrs. */
+interface ClassHeader {
+  name: string
+  id: string
+  hostDefined: boolean
+  isDataclass: boolean
 }
 
-function decodeList(bytes: Uint8Array): unknown[] {
-  const reader = new Reader(bytes)
-  const items: unknown[] = []
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) items.push(decodeMontyObject(f.bytes)) // ObjectList.items
-  }
-  return items
+/** What a frame builds once its children are pushed. */
+type Pending =
+  | { kind: 'list-value' | 'tuple-value' | 'set' }
+  /** Children alternate key, value. */
+  | { kind: 'dict' }
+  /** Children alternate attr name, value. */
+  | { kind: 'class-type'; header: ClassHeader }
+  /** The first child is the class node, then attr name, value pairs. */
+  | { kind: 'class-instance'; instanceId: string }
+  /** Children alternate attr name, value. */
+  | { kind: 'module'; name: string; id: string }
+
+/** A container mid-encoding: its children are pushed one at a time on the
+ *  explicit stack, then the node is built from their indexes. */
+interface Frame {
+  pending: Pending
+  /** The memoized object. */
+  key: object
+  children: Child[]
+  /** Index of the next child to push. */
+  next: number
+  /** Indexes of the children pushed so far. */
+  ids: number[]
 }
 
-function decodeDict(bytes: Uint8Array): Map<unknown, unknown> {
-  const reader = new Reader(bytes)
-  const map = new Map<unknown, unknown>()
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field !== 1) continue // Dict.pairs
-    let key: unknown = null
-    let value: unknown = null
-    const pair = new Reader(f.bytes)
-    while (!pair.done) {
-      const pf = pair.next()
-      if (pf.field === 1) key = decodeMontyObject(pf.bytes)
-      else if (pf.field === 2) value = decodeMontyObject(pf.bytes)
+function asChild(value: unknown): Child {
+  return { value }
+}
+
+/** Key/value entries as pending children, key then value. */
+function pairChildren(pairs: [unknown, unknown][]): Child[] {
+  return pairs.flatMap(([key, value]) => [{ value: key }, { value }])
+}
+
+/** The `[name, value]` pairs attrs cross as, as pending children (name then
+ *  value); a malformed pair is rejected with napi's message. */
+function attrChildren(attrs: unknown[], typeName: string): Child[] {
+  const children: Child[] = []
+  for (const pair of attrs) {
+    if (!Array.isArray(pair)) throw new TypeError(`${typeName} attrs entries must be [name, value] pairs`)
+    if (typeof pair[0] !== 'string') throw new TypeError(`${typeName} attr name must be a string`)
+    if (!(1 in pair)) throw new TypeError(`${typeName} attr value missing`)
+    children.push({ value: pair[0] }, { value: pair[1] })
+  }
+  return children
+}
+
+/** Regroups the indexes of children pushed key, value, key, value, … into pairs. */
+function indexPairs(ids: number[]): NodePair[] {
+  const pairs: NodePair[] = []
+  for (let i = 0; i + 1 < ids.length; i += 2) {
+    pairs.push({ key: ids[i]!, value: ids[i + 1]! })
+  }
+  return pairs
+}
+
+/** Preserves aware-time metadata while rejecting an orphaned timezone name. */
+function timeZoneFields(
+  object: Record<string, unknown>,
+  typeName: 'DateTime' | 'Time',
+): { offsetSeconds?: number; timezoneName?: string } {
+  const aware = object.offsetSeconds !== undefined && object.offsetSeconds !== null
+  if (!aware && object.timezoneName !== undefined && object.timezoneName !== null) {
+    throw new TypeError(`Monty${typeName} timezoneName requires offsetSeconds`)
+  }
+  return aware
+    ? {
+        offsetSeconds: Number(object.offsetSeconds),
+        ...(typeof object.timezoneName === 'string' ? { timezoneName: object.timezoneName } : {}),
+      }
+    : {}
+}
+
+/** A canonical uuid string is required for identities crossing the wire. */
+function uuidString(value: unknown, what: string): string {
+  if (
+    typeof value !== 'string' ||
+    !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(value)
+  ) {
+    throw new TypeError(`${what} must be a canonical uuid string`)
+  }
+  return value.toLowerCase()
+}
+
+/** Validates and converts a sandbox file-handle marker. */
+function fileHandleNode(object: Record<string, unknown>): ValueNode {
+  if (typeof object.path !== 'string') throw new TypeError('MontyFileHandle path must be a string')
+  if (typeof object.mode !== 'string') throw new TypeError('MontyFileHandle mode must be a string')
+  const position = object.position === undefined ? 0 : object.position
+  validateFilePosition(position)
+  return {
+    tag: 'file-handle',
+    val: { path: object.path, mode: canonicalFileMode(object.mode), position: BigInt(position) },
+  }
+}
+
+/**
+ * Decodes one message's arena into JavaScript values and returns a lookup
+ * by node index. Every node is converted once, in arena order, so a child
+ * always exists before its holder and a node referenced twice is one
+ * JavaScript object; instances of one class share its `classType` object. A
+ * child index that is not lower than its holder's is rejected.
+ */
+export function decodeArena(arena: Arena): (index: number) => unknown {
+  const built: unknown[] = []
+  const child = (index: number, holder: number): unknown => {
+    if (!(index < holder) || !Number.isInteger(index) || index < 0) {
+      throw new Error(`component value node index ${index} is not lower than its holder ${holder}`)
     }
-    map.set(key, value)
+    return built[index]
   }
-  return map
-}
-
-function decodeDate(bytes: Uint8Array): MarkedValue {
-  const date: MarkedValue = { [TYPE_MARKER]: 'Date', year: 0, month: 0, day: 0 }
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) date.year = readInt32(f.value)
-    else if (f.field === 2) date.month = Number(f.value)
-    else if (f.field === 3) date.day = Number(f.value)
+  for (const [holder, node] of arena.nodes.entries()) {
+    built.push(decodeNode(node, holder, child))
   }
-  return date
-}
-
-function decodeDateTime(bytes: Uint8Array): MarkedValue {
-  const dt: MarkedValue = {
-    [TYPE_MARKER]: 'DateTime',
-    year: 0,
-    month: 0,
-    day: 0,
-    hour: 0,
-    minute: 0,
-    second: 0,
-    microsecond: 0,
-  }
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    switch (f.field) {
-      case 1:
-        dt.year = readInt32(f.value)
-        break
-      case 2:
-        dt.month = Number(f.value)
-        break
-      case 3:
-        dt.day = Number(f.value)
-        break
-      case 4:
-        dt.hour = Number(f.value)
-        break
-      case 5:
-        dt.minute = Number(f.value)
-        break
-      case 6:
-        dt.second = Number(f.value)
-        break
-      case 7:
-        dt.microsecond = Number(f.value)
-        break
-      case 8:
-        dt.offsetSeconds = readInt32(f.value)
-        break
-      case 9:
-        dt.timezoneName = decodeString(f.bytes)
-        break
+  return (index) => {
+    if (index >= built.length) {
+      throw new Error(`component value node index ${index} is out of bounds`)
     }
+    return built[index]
   }
-  return dt
 }
 
-function decodeTimeDelta(bytes: Uint8Array): MarkedValue {
-  const td: MarkedValue = { [TYPE_MARKER]: 'TimeDelta', days: 0, seconds: 0, microseconds: 0 }
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) td.days = readInt32(f.value)
-    else if (f.field === 2) td.seconds = readInt32(f.value)
-    else if (f.field === 3) td.microseconds = readInt32(f.value)
+/** Converts one node, resolving its children (already built) through `child`. */
+function decodeNode(node: ValueNode, holder: number, child: (index: number, holder: number) => unknown): unknown {
+  const items = (indexes: Uint32Array): unknown[] => [...indexes].map((index) => child(index, holder))
+  const pair = ({ key, value }: NodePair): [unknown, unknown] => [child(key, holder), child(value, holder)]
+  switch (node.tag) {
+    case 'ellipsis':
+      return { [TYPE_MARKER]: 'Ellipsis' }
+    case 'not-implemented':
+      return { [TYPE_MARKER]: 'NotImplemented' }
+    case 'none':
+      return null
+    case 'boolean':
+    case 'float':
+    case 'text':
+      return node.val
+    case 'integer':
+      return node.val >= -SAFE && node.val <= SAFE ? Number(node.val) : node.val
+    case 'bigint':
+      return BigInt(node.val)
+    case 'bytes':
+      return typeof Buffer === 'undefined' ? node.val : Buffer.from(node.val)
+    case 'list-value':
+      return items(node.val)
+    case 'tuple-value':
+      return asTuple(items(node.val))
+    case 'named-tuple':
+      return asTuple(items(node.val.items))
+    case 'dict':
+      return new Map(node.val.map(pair))
+    case 'set':
+    case 'frozen-set':
+      return new Set(items(node.val))
+    case 'date':
+      return { [TYPE_MARKER]: 'Date', ...node.val }
+    case 'datetime':
+      return { [TYPE_MARKER]: 'DateTime', ...node.val }
+    case 'time':
+      return { [TYPE_MARKER]: 'Time', ...node.val }
+    case 'timedelta':
+      return { [TYPE_MARKER]: 'TimeDelta', ...node.val }
+    case 'complex':
+      return { [TYPE_MARKER]: 'Complex', ...node.val }
+    case 'decimal':
+      return { [TYPE_MARKER]: 'Decimal', value: node.val }
+    case 'timezone':
+      return { [TYPE_MARKER]: 'TimeZone', ...node.val }
+    case 'exception':
+      return { [TYPE_MARKER]: 'Exception', excType: node.val.excType, message: node.val.message ?? '' }
+    case 'type-name':
+      return { [TYPE_MARKER]: 'Type', value: node.val }
+    case 'class-type':
+      return {
+        [TYPE_MARKER]: 'Type',
+        classType: {
+          name: node.val.name,
+          id: node.val.id,
+          hostDefined: node.val.hostDefined,
+          isDataclass: node.val.isDataclass,
+          attrs: attrPairs(node.val.attrs, pair),
+        },
+      }
+    case 'builtin-function':
+      return { [TYPE_MARKER]: 'BuiltinFunction', value: node.val }
+    case 'path':
+    case 'repr':
+    case 'cycle':
+      return node.val
+    case 'file-handle':
+      if (node.val.position > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new TypeError("MontyFileHandle position exceeds JavaScript's maximum safe integer")
+      }
+      return new MontyFileHandle(node.val.path, node.val.mode, { position: Number(node.val.position) })
+    case 'class-instance': {
+      // the marker built for the instance's class node, whose `classType`
+      // object every instance of the class shares
+      const classMarker = child(node.val.classType, holder) as { classType?: unknown }
+      if (typeof classMarker !== 'object' || classMarker === null || classMarker.classType === undefined) {
+        throw new Error("class-instance node's class-type index is not a class-type node")
+      }
+      return {
+        [TYPE_MARKER]: 'ClassInstance',
+        type: classMarker.classType,
+        instanceId: node.val.instanceId,
+        attrs: attrPairs(node.val.attrs, pair),
+      }
+    }
+    case 'function':
+      return node.val.name
+    case 'module':
+      return {
+        [TYPE_MARKER]: 'Module',
+        name: node.val.name,
+        id: node.val.id,
+        attrs: attrPairs(node.val.attrs, pair),
+      }
   }
-  return td
 }
 
-export function decodeTimeZone(bytes: Uint8Array): MarkedValue {
-  const tz: MarkedValue = { [TYPE_MARKER]: 'TimeZone', offsetSeconds: 0 }
-  const reader = new Reader(bytes)
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1) tz.offsetSeconds = readInt32(f.value)
-    else if (f.field === 2) tz.name = decodeString(f.bytes)
+/** Attrs as ordered `[name, value]` pairs in the shape the napi path
+ *  produces; non-string keys are not representable host-side and are skipped. */
+function attrPairs(attrs: NodePair[], pair: (pair: NodePair) => [unknown, unknown]): [string, unknown][] {
+  const out: [string, unknown][] = []
+  for (const entry of attrs) {
+    const [key, value] = pair(entry)
+    if (typeof key === 'string') out.push([key, value])
   }
-  return tz
+  return out
 }
 
-function decodeException(bytes: Uint8Array): MarkedValue {
-  const reader = new Reader(bytes)
-  let excType = ''
-  let message: string | undefined
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1)
-      excType = decodeString(f.bytes) // Exception.exc_type
-    else if (f.field === 2) message = decodeString(f.bytes) // Exception.arg
-  }
-  return { [TYPE_MARKER]: 'Exception', excType, message }
-}
-
-function decodeBigInt(bytes: Uint8Array): bigint {
-  const reader = new Reader(bytes)
-  let negative = false
-  let magnitude: Uint8Array = EMPTY
-  while (!reader.done) {
-    const f = reader.next()
-    if (f.field === 1)
-      negative = f.value !== 0n // BigInt.negative
-    else if (f.field === 2) magnitude = f.bytes // BigInt.magnitude
-  }
-  let n = 0n
-  for (const b of magnitude) n = (n << 8n) | BigInt(b)
-  return negative ? -n : n
-}
-
-// === helpers ===
-
-const EMPTY = new Uint8Array(0)
-const TYPE_MARKER = '__monty_type__'
-
-interface MarkedValue {
-  [TYPE_MARKER]: string
-  [key: string]: unknown
-}
-
-function decodeString(bytes: Uint8Array): string {
-  return new TextDecoder().decode(bytes)
-}
-
-/** Stamps the non-enumerable `__tuple__` marker, matching convert.rs. */
+/** Stamps the non-enumerable tuple marker used by both JS transports. */
 function asTuple(items: unknown[]): unknown[] {
   Object.defineProperty(items, TUPLE_MARKER, { value: true, enumerable: false })
   return items
 }
 
+/** Whether an input array represents a Python tuple. */
 function isTuple(array: unknown[]): boolean {
   return (array as { [TUPLE_MARKER]?: unknown })[TUPLE_MARKER] === true
 }
 
-/** Coerces a marked-value field (typed `unknown`) to a number for encoding. */
-function num(value: unknown): number {
-  return Number(value)
-}
-
+/** Creates the established unsupported-value conversion error. */
 function unsupported(what: string): Error {
   return new Error(`monty wasm transport does not support ${what}`)
 }
 
+/** Produces napi-compatible JavaScript type names for conversion errors. */
 function jsType(value: unknown): string {
   if (value === undefined) {
     return 'Undefined'

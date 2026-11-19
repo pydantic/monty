@@ -8,7 +8,8 @@
 //! - No suffix, 0 bytes: `BinaryAdd`, `Pop`, `LoadNone`
 //! - No suffix, 1 byte (u8/i8): `LoadLocal`, `StoreLocal`, `LoadSmallInt`
 //! - `W` suffix, 2 bytes (u16/i16): `LoadLocalW`, `Jump`, `LoadConst`
-//! - Compound (multiple operands): `CallFunctionKw` (u8 + u8), `MakeClosure` (u16 + u8)
+//! - Compound (multiple operands): `CallFunctionKw` (u8 + u8), `MakeClosure` (u16 + u8 + u8),
+//!   `LoadName` (u16 + u16 + u8)
 
 #[cfg(test)]
 use strum::IntoEnumIterator;
@@ -31,6 +32,34 @@ pub const FORMAT_VALUE_STATIC_SPEC: u8 = 0x08;
 /// the low nibble of the flags operand holds [`CmpOperator::as_operand`] and
 /// the opcode pops two comparison operands instead of one test value.
 pub const ASSERT_CMP_FLAG: u8 = 0x10;
+
+/// `MatchShape` flag: test for a mapping (`dict` and its subclasses) rather
+/// than a sequence (`list`, `tuple`, `range`, `deque` - never `str`/`bytes`).
+pub const MATCH_SHAPE_MAPPING: u8 = 0x01;
+
+/// `MatchShape` flag: the u16 length operand is a lower bound (a sequence
+/// pattern with a star, or a mapping pattern) rather than an exact length.
+pub const MATCH_SHAPE_MIN_LEN: u8 = 0x02;
+
+/// `MatchKeys` mode: look every key up and push the values tuple (or `None`)
+/// plus a match flag, leaving the subject and keys tuple in place.
+pub const MATCH_KEYS_VALUES: u8 = 0;
+
+/// `MatchKeys` mode: pop the subject and keys and push a new `dict` of the
+/// entries the keys did not consume, for a `**rest` capture.
+pub const MATCH_KEYS_REST: u8 = 1;
+
+/// `ImportStar` mode: `[module] -> [module, names]`, the list of names
+/// `from module import *` binds: `module.__all__`, else its public names.
+pub const IMPORT_STAR_NAMES: u8 = 0;
+
+/// `ImportStar` mode: `[module, iter, name] -> [module, iter, name, value]`,
+/// reading the attribute. May suspend, for a property such as `os.environ`.
+pub const IMPORT_STAR_LOAD: u8 = 1;
+
+/// `ImportStar` mode: `[name, value] -> []`, binding the name in the frame's
+/// namespace (locals dict, globals dict or a global slot).
+pub const IMPORT_STAR_BIND: u8 = 2;
 
 /// Encodes an optional fused comparison into the `Assert`/`AssertFailed`
 /// flags operand: `ASSERT_CMP_FLAG | as_operand` when present, `0` when not.
@@ -292,8 +321,8 @@ pub enum Opcode {
     LoadAttr = 77,
     /// Pop module, push module.attr for `from ... import`. Operand: u16 name_id.
     ///
-    /// Like `LoadAttr` but raises `ImportError` instead of `AttributeError`
-    /// when the attribute is not found. Used for `from module import name`.
+    /// Missing attributes raise `ImportError` using the frame's `import_from_module`:
+    /// host-provided values need not be `Module`s.
     LoadAttrImport = 78,
     /// Pop value, pop obj, set obj.attr. Operand: u16 name_id.
     StoreAttr = 79,
@@ -388,7 +417,6 @@ pub enum Opcode {
     // Note: No SetupTry/PopExceptHandler - we use static exception_table
     /// Raise TOS as exception.
     Raise = 97,
-    // NOTE: RaiseFrom removed - `raise ... from ...` not supported by parser
     /// Re-raise current exception (bare `raise`).
     Reraise = 98,
     /// Clear current_exception when exiting except block.
@@ -427,20 +455,13 @@ pub enum Opcode {
     Nop = 105,
 
     // === Module Operations ===
-    /// Load a built-in module onto the stack. Operand: u8 module_id.
-    ///
-    /// The module_id maps to `BuiltinModule` (0=sys, 1=typing).
-    /// Creates the module on the heap and pushes a `Value::Ref` to it.
+    /// Load a top-level module. Operand: u16 module-name StringId.
+    /// Pushes a built-in module or suspends with an import OS call for the host's value.
     LoadModule = 106,
-    /// Raises `ModuleNotFoundError` at runtime. Operand: u16 constant index for module name.
-    ///
-    /// This opcode is emitted when the compiler encounters an import of an unknown module.
-    /// Instead of failing at compile time, the error is deferred to runtime so that
-    /// imports inside `if TYPE_CHECKING:` blocks or other non-executed code paths
-    /// don't cause errors.
-    ///
-    /// The operand is an index into the constant pool where the module name string is stored.
-    RaiseImportError = 107,
+    /// Pop a module, push its submodule. Operands: u16 attribute ID, u16 dotted-path ID.
+    /// Missing submodules raise `ModuleNotFoundError`; built-ins add "is not a package".
+    /// Saves the path as the frame's `import_from_module` for subsequent `LoadAttrImport`s.
+    LoadSubmodule = 107,
     /// Duplicate the top two stack values, preserving order: `[a, b] -> [a, b, a, b]`.
     ///
     Dup2 = 108,
@@ -555,7 +576,56 @@ pub enum Opcode {
     /// loads raise the free-variable `NameError`. Emitted by the implicit
     /// cleanup of a captured `except ... as` target. Operand: u16 slot.
     DeleteCell = 121,
+    /// Push a name resolved at runtime through the frame's namespace: locals
+    /// dict → globals (slot array or dict) → builtins → module dunders and
+    /// host lookup (slot globals only) → `NameError`. Operands: u16 slot,
+    /// u16 name_id, u8 flags (`NAME_*`). The slot is the session global slot
+    /// for `name_id`, so with slot globals the tail is exactly `LoadGlobal` /
+    /// `LoadGlobalCallable`; unused with dict globals.
+    LoadName = 122,
+    /// Pop and bind a name through the frame's namespace. Operands as `LoadName`.
+    StoreName = 123,
+    /// Unbind a name through the frame's namespace; `NameError` if absent.
+    /// Operands as `LoadName`.
+    DeleteName = 124,
+
+    // === Pattern matching (`match` statements) ===
+    /// Shape test for sequence and mapping patterns: `[subject] -> [subject, bool]`.
+    /// Operands: u16 length, u8 flags (`MATCH_SHAPE_MAPPING`, `MATCH_SHAPE_MIN_LEN`).
+    MatchShape = 125,
+    /// Mapping-pattern key lookup. Operand: u8 mode. `MATCH_KEYS_VALUES`:
+    /// `[subject, keys] -> [subject, keys, values_or_None, bool]`;
+    /// `MATCH_KEYS_REST`: `[subject, keys] -> [rest_dict]`.
+    MatchKeys = 126,
+    /// Class-pattern check: `[subject, cls, kwd_names] -> [subject, cls, names_or_None, bool]`,
+    /// where `names` are the attributes the sub-patterns read (`None` entries
+    /// stand for the subject itself). Operand: u8 count of positional
+    /// sub-patterns, resolved via `__match_args__`.
+    MatchClass = 127,
+    /// Reads one class-pattern attribute: `[subject, cls, names] -> [subject, cls, names, value, bool]`.
+    /// Operand: u8 index into `names`. May suspend for a host lookup.
+    MatchAttr = 128,
+    /// Move TOS beneath the `n` items below it: `[a, b, c, v]` with `n = 3`
+    /// becomes `[v, a, b, c]`. Operand: u8 n. The inverse of `LiftToTop`; the
+    /// pattern compiler uses it to park a capture under the pattern's temporaries.
+    SinkTop = 129,
+    /// `raise exc from cause`: stack `[exc, cause] -> []`. The cause becomes the
+    /// raised exception's `__cause__` and suppresses its `__context__`.
+    RaiseFrom = 130,
+    /// One step of `from m import *`. Operand: u8 mode (`IMPORT_STAR_NAMES`,
+    /// `IMPORT_STAR_LOAD` or `IMPORT_STAR_BIND`); see `Compiler::compile_import_star`
+    /// for the loop the three modes form.
+    ImportStar = 131,
 }
+
+/// `LoadName` flag: the load is in call position, so an unresolved name under
+/// slot globals pushes an external function (see `LoadGlobalCallable`) rather
+/// than yielding `NameLookup`. Ignored under dict globals.
+pub(crate) const NAME_CALLABLE: u8 = 0x01;
+/// `*Name` flag: skip the frame's locals dict — a name declared `global` at a
+/// snippet's top level, or any global reference from a scope compiled under
+/// dict globals.
+pub(crate) const NAME_GLOBAL_ONLY: u8 = 0x02;
 // Samuel: do not remove this comment!
 // NOTE: opcodes serialize as a single byte, hard-capping this enum at 256
 // variants — roughly half are already taken. Spend slots sparingly: prefer a
@@ -578,6 +648,7 @@ enum OperandShape {
     U16U8U8 = 8,
     CallKw = 9,
     CallAttrKw = 10,
+    U16U16U8 = 11,
 }
 
 impl Opcode {
@@ -642,6 +713,7 @@ impl Opcode {
             | Self::StoreSubscr
             | Self::GetIter
             | Self::Raise
+            | Self::RaiseFrom
             | Self::Reraise
             | Self::ClearException
             | Self::CheckExcMatch
@@ -661,15 +733,20 @@ impl Opcode {
             | Self::DictSetItem
             | Self::CallFunction
             | Self::CallFunctionExtended
-            | Self::LoadModule
             | Self::UnpackSequence
             | Self::DictUpdate
             | Self::SetExtend
             | Self::LiftToTop
             | Self::Assert
-            | Self::AssertFailed => OperandShape::U8,
+            | Self::AssertFailed
+            | Self::MatchKeys
+            | Self::MatchClass
+            | Self::MatchAttr
+            | Self::SinkTop
+            | Self::ImportStar => OperandShape::U8,
             Self::LoadSmallInt => OperandShape::I8,
-            Self::LoadConst
+            Self::LoadModule
+            | Self::LoadConst
             | Self::LoadLocalW
             | Self::StoreLocalW
             | Self::LoadGlobal
@@ -686,7 +763,6 @@ impl Opcode {
             | Self::LoadAttr
             | Self::LoadAttrImport
             | Self::StoreAttr
-            | Self::RaiseImportError
             | Self::DeleteGlobal
             | Self::RaiseUnboundLocal
             | Self::MethodDictMerge => OperandShape::U16,
@@ -697,9 +773,10 @@ impl Opcode {
             | Self::JumpIfFalseOrPop
             | Self::ForIter => OperandShape::Offset,
             Self::CallBuiltinFunction | Self::CallBuiltinType | Self::UnpackEx => OperandShape::U8U8,
-            Self::CallAttr | Self::CallAttrExtended | Self::MakeFunction => OperandShape::U16U8,
-            Self::LoadGlobalCallable => OperandShape::U16U16,
+            Self::CallAttr | Self::CallAttrExtended | Self::MakeFunction | Self::MatchShape => OperandShape::U16U8,
+            Self::LoadGlobalCallable | Self::LoadSubmodule => OperandShape::U16U16,
             Self::MakeClosure => OperandShape::U16U8U8,
+            Self::LoadName | Self::StoreName | Self::DeleteName => OperandShape::U16U16U8,
             Self::CallFunctionKw => OperandShape::CallKw,
             Self::CallAttrKw => OperandShape::CallAttrKw,
         }
@@ -742,6 +819,8 @@ pub enum Operand<'a> {
     U16U8(u16, u8),
     /// Two u16 little-endian (e.g. `LoadGlobalCallable`).
     U16U16(u16, u16),
+    /// Two u16 little-endian then a u8 (the `*Name` opcodes: slot, name_id, flags).
+    U16U16U8(u16, u16, u8),
     /// u16 then two u8s (e.g. `MakeClosure`).
     U16U8U8(u16, u8, u8),
     /// `CallFunctionKw` shape: pos_count (u8), kw_count (u8), kw_count * name_id (u16 each).
@@ -766,6 +845,7 @@ impl Operand<'_> {
             Self::U8U8(..) => OperandShape::U8U8,
             Self::U16U8(..) => OperandShape::U16U8,
             Self::U16U16(..) => OperandShape::U16U16,
+            Self::U16U16U8(..) => OperandShape::U16U16U8,
             Self::U16U8U8(..) => OperandShape::U16U8U8,
             Self::CallKw { .. } => OperandShape::CallKw,
             Self::CallAttrKw { .. } => OperandShape::CallAttrKw,
@@ -846,6 +926,8 @@ impl Opcode {
 
             // === Variable-effect: U16U8 operand ===
             (MakeFunction, Operand::U16U8(_, defaults)) => 1 - i32::from(defaults),
+            // `MatchShape` pushes the test result above the subject it inspects.
+            (MatchShape, Operand::U16U8(..)) => 1,
             (CallAttr, Operand::U16U8(_, arg_count)) => -i32::from(arg_count),
             (CallAttrExtended, Operand::U16U8(_, flags)) => -(1 + i32::from(flags & 0x01)),
 
@@ -900,6 +982,7 @@ impl Opcode {
             (StoreSubscr, Operand::None) => -3,
             (GetIter | Await, Operand::None) => 0,
             (Raise, Operand::None) => -1,
+            (RaiseFrom, Operand::None) => -2,
             (Reraise | ClearException | CheckExcMatch, Operand::None) => 0,
             (ReturnValue, Operand::None) => -1,
             (Nop, Operand::None) => 0,
@@ -908,7 +991,7 @@ impl Opcode {
             (LoadSmallInt, Operand::I8(_)) => 1,
 
             // === Fixed-effect, U8 operand ===
-            (LoadLocal | LoadModule, Operand::U8(_)) => 1,
+            (LoadLocal, Operand::U8(_)) => 1,
             (StoreLocal, Operand::U8(_)) => -1,
             (DeleteLocal, Operand::U8(_)) => 0,
             // `ListAppend`/`SetAdd`/`DictSetItem` carry a u8 stack-depth operand
@@ -918,8 +1001,29 @@ impl Opcode {
             (DictSetItem, Operand::U8(_)) => -2,
             // `DictUpdate`/`SetExtend` also take a u8 stack-depth operand.
             (DictUpdate | SetExtend, Operand::U8(_)) => -1,
-            // `LiftToTop(n)` reorders the stack — net effect 0.
-            (LiftToTop, Operand::U8(_)) => 0,
+            // `LiftToTop(n)` / `SinkTop(n)` reorder the stack — net effect 0.
+            (LiftToTop | SinkTop, Operand::U8(_)) => 0,
+            // `MatchKeys` either pushes `[values_or_None, bool]` above the subject
+            // and keys, or replaces both with the `**rest` dict.
+            (MatchKeys, Operand::U8(mode)) => {
+                if mode == MATCH_KEYS_REST {
+                    -1
+                } else {
+                    2
+                }
+            }
+            // `MatchClass` pops the keyword names; pushes `[names_or_None, bool]` above subject and class.
+            (MatchClass, Operand::U8(_)) => 1,
+            // `MatchAttr` pushes `[value, bool]` above the subject, class and names.
+            (MatchAttr, Operand::U8(_)) => 2,
+            // `ImportStar` pushes the names or a value, or pops a name and its value.
+            (ImportStar, Operand::U8(mode)) => {
+                if mode == IMPORT_STAR_BIND {
+                    -2
+                } else {
+                    1
+                }
+            }
 
             // === Fixed-effect, no operand (context managers) ===
             // `BeforeWith` pushes the `__enter__` result on top of the existing ctx.
@@ -932,7 +1036,7 @@ impl Opcode {
             (WithExceptStart, Operand::None) => 1,
 
             // === Fixed-effect, U16 operand ===
-            (LoadConst, Operand::U16(_)) => 1,
+            (LoadConst | LoadModule, Operand::U16(_)) => 1,
             (LoadLocalW | LoadGlobal | LoadCell, Operand::U16(_)) => 1,
             (StoreLocalW | StoreGlobal | StoreCell, Operand::U16(_)) => -1,
             (DeleteGlobal | DeleteCell, Operand::U16(_)) => 0,
@@ -943,14 +1047,18 @@ impl Opcode {
             // the stack effect and additionally peeks the receiver under
             // the popped operands to qualify the error wording.
             (DictMerge | MethodDictMerge, Operand::U16(_)) => -1,
-            // `RaiseImportError` takes a u16 const_id naming the missing module.
-            (RaiseImportError, Operand::U16(_)) => 0,
             // `RaiseUnboundLocal(name_id)` always raises — fall-through is dead
             // code, but the tracker absorbs the bytes with effect 0 before the
             // following region starts.
             (RaiseUnboundLocal, Operand::U16(_)) => 0,
             // === Fixed-effect, U16U16 operand ===
             (LoadGlobalCallable, Operand::U16U16(..)) => 1,
+            (LoadSubmodule, Operand::U16U16(..)) => 0,
+
+            // === Fixed-effect, U16U16U8 operand ===
+            (LoadName, Operand::U16U16U8(..)) => 1,
+            (StoreName, Operand::U16U16U8(..)) => -1,
+            (DeleteName, Operand::U16U16U8(..)) => 0,
 
             // === Jumps: fall-through effect (what the tracker absorbs after the bytes are written).
             // Use `Offset` arguments to sanity check that jumps are correctly paired with offsets. ===
@@ -960,7 +1068,7 @@ impl Opcode {
             (Jump, Operand::Offset(_)) => 0,
             // Conditional jumps pop the condition on either path, so the tracker absorbs the pop immediately.
             (JumpIfTrue | JumpIfFalse | JumpIfTrueOrPop | JumpIfFalseOrPop, Operand::Offset(_)) => -1,
-            // `ForIter` adds the the value yielded by the iterator to the stack.
+            // `ForIter` adds the value yielded by the iterator to the stack.
             (ForIter, Operand::Offset(_)) => 1,
 
             // Catch-all: opcode emitted with the wrong operand variant, or a

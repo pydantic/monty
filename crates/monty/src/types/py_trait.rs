@@ -1,69 +1,18 @@
-use std::{cmp::Ordering, fmt::Write};
+use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
 
 use ahash::AHashSet;
-/// Trait for heap-allocated Python values that need common operations.
-///
-/// This trait abstracts over container types (List, Tuple, Str, Bytes) stored
-/// in the heap, providing a unified interface for operations like length,
-/// equality, reference counting support, and attribute dispatch.
-///
-/// The lifetime `'h` ties methods to the heap lifetime so that
-/// `HeapObjectRead<'h, T>` types can implement the trait with access to the `VM<'h, …>`.
-///
-/// The trait is designed to work with `enum_dispatch` for efficient virtual
-/// dispatch on `HeapData` without boxing overhead.
-use monty_types::OsFunctionCall;
 
-use super::{Type, allocate_string};
+use super::{TypeRef, allocate_string};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     expressions::CmpOperator,
     hash::HashValue,
-    heap::{DropWithContext, HeapId},
-    intern::StringId,
+    heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
+    identity::Identity,
     value::{EitherStr, Value},
 };
-
-/// Return type for attribute method calls on heap-allocated types.
-///
-/// Similar to `CallResult` but without the `FramePushed` variant, since attribute
-/// methods never push new frames directly. Used by `py_call_attr` implementations
-/// to signal the VM about what action to take after the call completes.
-///
-/// When needed for features like `list.sort(key=func)`, we can add:
-/// ```ignore
-/// CallFunction(Value, ArgValues)  // Call a callable, result becomes attr result
-/// ```
-#[derive(Debug)]
-pub enum AttrCallResult {
-    /// Call completed synchronously with a value to return.
-    Value(Value),
-
-    /// The method needs an OS operation. VM should yield `FrameExit::OsCall` to host.
-    ///
-    /// The host executes the OS operation and resumes the VM with the result.
-    /// Used by `Path` filesystem methods like `exists()`, `read_text()`, etc.
-    OsCall(OsFunctionCall),
-
-    /// The method needs to call an external function. VM should yield `FrameExit::ExternalCall`.
-    ///
-    /// Used when attribute methods delegate to registered external functions.
-    /// Currently unused - will be used when types need to call external functions from attribute methods.
-    #[expect(dead_code)]
-    ExternalCall(StringId, ArgValues),
-}
-
-impl From<AttrCallResult> for CallResult {
-    fn from(result: AttrCallResult) -> Self {
-        match result {
-            AttrCallResult::Value(v) => Self::Value(v),
-            AttrCallResult::OsCall(call) => Self::OsCall(call),
-            AttrCallResult::ExternalCall(ext_id, args) => Self::External(EitherStr::Interned(ext_id), args),
-        }
-    }
-}
 
 /// Outcome of an ordering comparison ([`PyTrait::py_cmp`] / [`Value::py_cmp`]).
 ///
@@ -121,27 +70,54 @@ impl CmpOrder {
     }
 }
 
-/// Common operations for Python values.
+/// Supplies the Python identity shared by `PyTrait`'s dynamic and concrete receivers.
 ///
-/// Implementers should provide Python-compatible semantics for all operations.
-/// Most methods take a `&VM` or `&mut VM` reference to access the heap and interned
-/// strings for nested lookups in containers holding `Value::Ref` values.
+/// Complete heap reads carry their arena identity directly, while `Value` also
+/// covers immediate identities. Keeping this as a supertrait lets default Python
+/// operations use identity without adding it to each method's arguments.
+pub(crate) trait PyObjectIdentity {
+    /// Returns the structural key exposed by Python's `is` and `id()` operations.
+    fn py_identity(&self) -> Identity;
+}
+
+impl<T: ?Sized> PyObjectIdentity for HeapObjectRead<'_, T> {
+    fn py_identity(&self) -> Identity {
+        Identity::from_heap_id(self.id())
+    }
+}
+
+impl PyObjectIdentity for HeapReadOutput<'_> {
+    fn py_identity(&self) -> Identity {
+        Identity::from_heap_id(self.id())
+    }
+}
+
+impl PyObjectIdentity for Value {
+    fn py_identity(&self) -> Identity {
+        Identity::new(self)
+    }
+}
+
+/// Common Python operations, with `'h` tying heap handles to their VM.
 ///
-/// This trait is used with `enum_dispatch` on `HeapData` to enable efficient
-/// virtual dispatch without boxing overhead.
-///
-/// Methods take the concrete [`VM`]/`Heap` types, which own the resource
-/// tracker enforcing time/memory/recursion limits.
-///
-/// The lifetime `'h` connects [`crate::heap::HeapObjectRead`] implementations
-/// to the VM's heap reference; immediate [`Value`] implementations use it only
-/// through the VM argument.
-pub(crate) trait PyTrait<'h> {
+/// [`PyValue`](crate::py_value::PyValue) normalizes representations for generic dispatch.
+/// [`Value`] retains fast paths, pairwise comparisons, and operation coordination.
+pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Returns the Python type name for this value (e.g., "list", "str").
     ///
     /// Used for error messages and the `type()` builtin.
     /// Takes heap reference for cases where nested Value lookups are needed.
-    fn py_type(&self, vm: &VM<'h>) -> Type;
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef;
+
+    /// The type name used in error messages (`'list'`, `'MutablePoint'`).
+    ///
+    /// Defaults to [`py_type`](Self::py_type)'s name; types whose [`TypeRef`]
+    /// is a native placeholder (host class instances, named tuples) override it
+    /// to name their real class.
+    /// Borrows only `vm.interns`, so it survives heap cleanup.
+    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
+        self.py_type(vm).name(vm.heap, vm.interns)
+    }
 
     /// Returns the number of elements in this container.
     ///
@@ -230,6 +206,19 @@ pub(crate) trait PyTrait<'h> {
         Ok(self.py_len(vm) != Some(0))
     }
 
+    /// Writes Python's identity-bearing default object representation.
+    ///
+    /// Custom `repr` implementations that apply only to some values can call
+    /// this for their remaining variants.
+    fn py_default_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>) -> RunResult<()> {
+        let type_name = self.py_type_name(vm);
+        Ok(write!(
+            f,
+            "<{type_name} object at 0x{:x}>",
+            self.py_identity().encoded()
+        )?)
+    }
+
     /// Writes the Python `repr()` string for this value to a formatter.
     ///
     /// This method enables cycle detection for self-referential structures by tracking
@@ -243,9 +232,7 @@ pub(crate) trait PyTrait<'h> {
     /// * `vm` - The VM for resolving value references and looking up interned strings
     /// * `heap_ids` - Set of heap IDs currently being repr'd (for cycle detection)
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        let type_name = self.py_type(vm).name(vm.heap, vm.interns);
-        write!(f, "<{type_name} object>")?;
-        Ok(())
+        self.py_default_repr_fmt(f, vm)
     }
 
     /// Returns the Python `repr()` string for this value as a heap `str` `Value`.
@@ -272,6 +259,64 @@ pub(crate) trait PyTrait<'h> {
     /// Returns the Python `str()` string for this value.
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         self.py_repr(vm)
+    }
+
+    /// Coerces this value to an `int` through the `__index__` protocol.
+    ///
+    /// `Ok(None)` — the default — means the type is not `__index__`-able, so
+    /// the caller raises its own `TypeError`; the wording differs per consumer
+    /// (`list indices must be integers`, `cannot be interpreted as an integer`,
+    /// `slice indices must be...`), which is why it is not raised here.
+    ///
+    /// The returned value is always a real `int` (`Int`/`InternLongInt`/heap `LongInt`),
+    /// with `bool` normalized to `Int`, so a caller may narrow it without
+    /// re-entering the protocol. Out-of-range policy stays with the caller,
+    /// since `as_int` and `as_index` disagree on it.
+    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python absolute value (`__abs__`); `None` means the operation is absent.
+    fn py_abs_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python bitwise inversion (`__invert__`); `None` means the operation is absent.
+    fn py_invert_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python rounding (`__round__`), receiving the uncoerced precision argument.
+    /// `None` means no precision was supplied; `Ok(None)` means no rounding hook.
+    fn py_round_impl(&self, _ndigits: Option<&Value>, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Integer conversion (`__int__`), returning a real integer or no hook.
+    /// The caller supplies the `__index__` fallback and string parsing.
+    fn py_int_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Float conversion (`__float__`), validating the result before unwrapping it.
+    /// The caller supplies the `__index__` fallback and string parsing.
+    fn py_float_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<f64>> {
+        Ok(None)
+    }
+
+    /// Python floor (`__floor__`); user hooks may return any Python value.
+    fn py_floor_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python ceiling (`__ceil__`); user hooks may return any Python value.
+    fn py_ceil_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python truncation (`__trunc__`); user hooks may return any Python value.
+    fn py_trunc_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
     }
 
     /// Python unary minus (`__neg__`).
@@ -361,6 +406,16 @@ pub(crate) trait PyTrait<'h> {
         Ok(None)
     }
 
+    /// One-sided implementation of Python `divmod()` (`__divmod__`).
+    fn py_divmod_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Reflected implementation of Python `divmod()` (`__rdivmod__`).
+    fn py_rdivmod_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
     /// One-sided implementation of Python power (`__pow__`).
     fn py_pow_impl(&self, _other: &Value, _modulus: Option<&Value>, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Ok(None)
@@ -425,11 +480,16 @@ pub(crate) trait PyTrait<'h> {
     ///
     /// # Returns
     ///
-    /// Returns `Ok(true)` if the operation was successful, `Ok(false)` if not supported
+    /// Returns `Ok(true)` if the operation was handled, `Ok(false)` if not supported
     /// (the VM then falls back to `py_add`), or `Err` if the operation raised — including
     /// types whose `+=` is `extend` (e.g. `deque`), which raise `TypeError` from the
     /// iterator protocol rather than a `ResourceError`.
     fn py_iadd_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(false)
+    }
+
+    /// Mutates in place for `*=`, or returns false to use ordinary multiplication.
+    fn py_imul_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
         Ok(false)
     }
 
@@ -449,6 +509,38 @@ pub(crate) trait PyTrait<'h> {
         Ok(false)
     }
 
+    /// Mutates in place for `^=`, or returns false to use binary XOR.
+    fn py_ixor_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(false)
+    }
+
+    /// Calls this value itself (`obj(...)`), the counterpart of
+    /// [`py_call_attr`](Self::py_call_attr) for the callable rather than one of
+    /// its methods.
+    ///
+    /// The same `CallResult` contract applies: a synchronous result is
+    /// `Value`, running a Python function is `FramePushed` (the VM's loop takes
+    /// over from there), and anything needing the host is the matching
+    /// suspension.
+    ///
+    /// Overriding this is what makes a type callable.
+    /// [`HeapData::is_callable`](crate::heap::HeapData::is_callable) is a
+    /// deliberate subset of the overrides, so a new one need not be added
+    /// there — but everything listed there must override this.
+    ///
+    /// A callable that dispatches onward holds its `HeapRead`, and so an active
+    /// reader count, for the whole nested call. That is sound only because every
+    /// caller of `VM::call_function` owns a reference to the callable meanwhile,
+    /// so it cannot be freed underneath. Such a callable must still not hold a
+    /// `get`/`get_mut` borrow across the dispatch, since the callee can reach
+    /// this same object again.
+    fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        // As in `py_call_attr`, the arguments are owned by this call and must
+        // be released before reporting that the value cannot take them.
+        args.drop_with(vm);
+        Err(ExcType::type_error_not_callable_object(&self.py_type_name(vm)))
+    }
+
     /// Calls an attribute method on this value (e.g., `list.append()`), returning a
     /// `CallResult` that may signal OS, external, or method calls.
     ///
@@ -465,8 +557,8 @@ pub(crate) trait PyTrait<'h> {
     ///
     /// - `Ok(CallResult::Value(v))` - Method completed synchronously with value `v`
     /// - `Ok(CallResult::OsCall(func, args))` - Method needs OS operation; VM yields to host
-    /// - `Ok(CallResult::External(name, args))` - Method needs external function call
-    /// - `Ok(CallResult::MethodCall(attr, args))` - Dataclass method call; VM yields to host
+    /// - `Ok(CallResult::External { .. })` - Method needs external function call
+    /// - `Ok(CallResult::MethodCall { .. })` - Host-class method call; VM yields to host
     /// - `Err(e)` - Method call failed with error
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
         // `py_call_attr` takes ownership of the argument bundle. Implementations that
@@ -475,10 +567,7 @@ pub(crate) trait PyTrait<'h> {
         // references on the error path (caught by `memory-model-checks`).
 
         args.drop_with(vm);
-        Err(ExcType::attribute_error(
-            self.py_type(vm).name(vm.heap, vm.interns),
-            attr.as_str(vm.interns),
-        ))
+        Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm.interns)))
     }
 
     /// Whether this type implements the context-manager protocol.
@@ -523,10 +612,7 @@ pub(crate) trait PyTrait<'h> {
     ///
     /// [`py_is_context_manager`]: PyTrait::py_is_context_manager
     fn py_enter(&mut self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Err(ExcType::attribute_error(
-            self.py_type(vm).name(vm.heap, vm.interns),
-            "__enter__",
-        ))
+        Err(ExcType::attribute_error(self.py_type_name(vm), "__enter__"))
     }
 
     /// Context-manager exit hook (`__exit__`).
@@ -549,10 +635,7 @@ pub(crate) trait PyTrait<'h> {
     ///
     /// [`py_is_context_manager`]: PyTrait::py_is_context_manager
     fn py_exit(&mut self, vm: &mut VM<'h>, _exc: Option<HeapId>) -> RunResult<CallResult> {
-        Err(ExcType::attribute_error(
-            self.py_type(vm).name(vm.heap, vm.interns),
-            "__exit__",
-        ))
+        Err(ExcType::attribute_error(self.py_type_name(vm), "__exit__"))
     }
 
     /// Python subscript get operation (`__getitem__`), e.g., `d[key]`.
@@ -565,7 +648,7 @@ pub(crate) trait PyTrait<'h> {
     ///
     /// Default implementation returns TypeError.
     fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        Err(ExcType::type_error_not_sub(&self.py_type(vm).name(vm.heap, vm.interns)))
+        Err(ExcType::type_error_not_sub(&self.py_type_name(vm)))
     }
 
     /// Python subscript set operation (`__setitem__`), e.g., `d[key] = value`.
@@ -579,10 +662,7 @@ pub(crate) trait PyTrait<'h> {
         value.drop_with(vm);
         Err(SimpleException::new_msg(
             ExcType::TypeError,
-            format!(
-                "'{}' object does not support item assignment",
-                self.py_type(vm).name(vm.heap, vm.interns)
-            ),
+            format!("'{}' object does not support item assignment", self.py_type_name(vm)),
         )
         .into())
     }
@@ -593,7 +673,7 @@ pub(crate) trait PyTrait<'h> {
     /// this method and are responsible for releasing any replaced value.
     fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        let type_name = self.py_type(vm).name(vm.heap, vm.interns);
+        let type_name = self.py_type_name(vm);
         Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm.interns)))
     }
 
@@ -604,7 +684,7 @@ pub(crate) trait PyTrait<'h> {
     /// `Err(AttributeError)` when an attribute is not found, not `Ok(None)`.
     ///
     /// The returned `Value` is always owned:
-    /// - For stored values (Dataclass, Module, NamedTuple fields): clone with `clone_with_heap`
+    /// - For stored values (HostClass, Module, NamedTuple fields): clone with `clone_with_heap`
     /// - For computed values (Exception.args, Slice.start, Path.name): return newly created value
     ///
     /// Takes `&mut VM` to allow:
@@ -637,35 +717,21 @@ pub(crate) trait PyTrait<'h> {
     /// Whether `next()` can drive this object, the counterpart to
     /// [`py_is_iterable`](PyTrait::py_is_iterable)'s "can `iter()` be called".
     ///
-    /// Mirrors CPython's `PyIter_Check`, used by `PyObject_GetIter` to reject an
-    /// `__iter__` returning a non-iterator — the one caller here, in
-    /// `Instance::py_iter`. A type overriding `py_next` MUST return `true`, or
-    /// a user `__iter__` returning it is wrongly rejected.
+    /// Rejects a user `__iter__` returning a non-iterator, like CPython's `PyIter_Check`.
+    /// A type overriding `py_next` must return `true` or its instances will be rejected.
     fn py_is_iterator(&self, _vm: &VM<'h>) -> bool {
         false
     }
 
-    /// Returns a Python iterator for this object (`__iter__`).
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Err(ExcType::type_error_not_iterable(
-            &self.py_type(vm).name(vm.heap, vm.interns),
-        ))
+    /// Invokes `__iter__`; use `Value::py_iter` to also validate a user method's eventual result.
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
     }
 
-    /// Advances this object using Python's iterator protocol (`__next__`).
-    ///
+    /// Advances an iterator synchronously for Rust consumers.
+    /// Public `next()` dispatches user methods separately so they can suspend.
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Err(ExcType::type_error_not_iterator(
-            &self.py_type(vm).name(vm.heap, vm.interns),
-        ))
-    }
-}
-
-/// Converts an attribute name into an owned dict key, preserving interned names.
-pub(crate) fn attribute_name_value(name: &EitherStr, vm: &VM<'_>) -> Value {
-    match name {
-        EitherStr::Interned(string_id) => Value::InternString(*string_id),
-        EitherStr::Heap(s) => allocate_string(s.as_str(), vm.heap),
+        Err(ExcType::type_error_not_iterator(&self.py_type_name(vm)))
     }
 }
 

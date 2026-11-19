@@ -1,17 +1,33 @@
 from __future__ import annotations
 
 import collections
+import copy
 import datetime
+import gc
+import itertools
+import json
 import pathlib
+import pickle
 import re
+import tracemalloc
+import types
 import zoneinfo
-from typing import NamedTuple
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 import pytest
 from conftest import RunMonty
 from inline_snapshot import snapshot
 
-from pydantic_monty import MontyConversionError, MontyRuntimeError
+from pydantic_monty import (
+    AsyncMonty,
+    MontyComplete,
+    MontyConversionError,
+    MontyNamedTuple,
+    MontyRuntimeError,
+    MontySession,
+    MontyStdTypeProxy,
+)
 
 
 def test_none_input(monty_run: RunMonty):
@@ -127,6 +143,27 @@ def test_set_output(monty_run: RunMonty):
     assert monty_run('{1, 2, 3}') == snapshot({1, 2, 3})
 
 
+def test_builtin_function_output(monty_run: RunMonty):
+    """A builtin function reaching the host is a `MontyStdTypeProxy` carrying its
+    name, never the host's own callable, and crosses back in as the builtin."""
+    proxy = monty_run('open')
+    assert isinstance(proxy, MontyStdTypeProxy)
+    assert (proxy.kind, proxy.name) == snapshot(('function', 'open'))
+    assert repr(proxy) == snapshot("MontyStdTypeProxy(kind='function', name='open')")
+    assert not callable(proxy)
+    assert [p.name for p in monty_run('[getattr, exec, object.__setattr__]')] == snapshot(
+        ['getattr', 'exec', 'object.__setattr__']
+    )
+    assert monty_run('x is open', inputs={'x': proxy}) is True
+    assert monty_run('x', inputs={'x': proxy}) == proxy
+    assert {proxy, monty_run('open')} == {proxy}
+
+    def check(f: object) -> bool:
+        return isinstance(f, MontyStdTypeProxy) and f.name == 'len'
+
+    assert monty_run('check(len)', external_lookup={'check': check}) is True
+
+
 def test_type_object_output(monty_run: RunMonty):
     """A type object returned from the sandbox reconstructs as the matching host
     class; modeled stdlib types resolve from their real module (`Path` → `PurePosixPath`)."""
@@ -135,9 +172,9 @@ import datetime, re
 from pathlib import Path
 from collections import deque
 [
-    int, str, type, type(None), type(...), type(iter([])), type(iter(lambda: 0, 0)),
+    int, str, complex, type, object, type(None), type(...), type(NotImplemented),
     type(Path('/x')), Path,
-    datetime.datetime, datetime.date, datetime.timedelta, datetime.timezone,
+    datetime.datetime, datetime.date, datetime.time, datetime.timedelta, datetime.timezone,
     type(re.compile('a')), type(re.match('a', 'a')),
     type(deque()),
 ]
@@ -146,15 +183,17 @@ from collections import deque
     assert monty_run(code) == [
         int,
         str,
+        complex,
         type,
+        object,
         type(None),
         type(...),
-        type(iter([])),
-        type(iter(lambda: 0, 0)),
+        type(NotImplemented),
         pathlib.PurePosixPath,
         pathlib.PurePosixPath,
         datetime.datetime,
         datetime.date,
+        datetime.time,
         datetime.timedelta,
         datetime.timezone,
         re.Pattern,
@@ -166,17 +205,18 @@ from collections import deque
 def test_type_object_input_roundtrip(monty_run: RunMonty):
     """A type object passed in as an input is preserved as a type (not degraded to
     a callable) and round-trips back out by identity."""
-    types: list[type[object]] = [
+    type_objects: list[type[object]] = [
         int,
         str,
         type,
+        object,
         bool,
         type(None),
         type(...),
-        type(iter([])),
-        type(iter(lambda: 0, 0)),
+        type(NotImplemented),
         datetime.datetime,
         datetime.date,
+        datetime.time,
         datetime.timedelta,
         datetime.timezone,
         pathlib.PurePosixPath,
@@ -185,12 +225,89 @@ def test_type_object_input_roundtrip(monty_run: RunMonty):
         re.Pattern,
         re.Match,
         collections.deque,
+        types.GenericAlias,
+        ValueError,
+        json.JSONDecodeError,
     ]
-    for ty in types:
+    for ty in type_objects:
         # The pathlib family all collapses to a single Monty path type, which
         # re-emerges as PurePosixPath; everything else round-trips by identity.
         expected: type[object] = pathlib.PurePosixPath if issubclass(ty, pathlib.PurePath) else ty
         assert monty_run('x', inputs={'x': ty}) is expected
+    # The type of `int | None`: `types.UnionType` on every host, which is
+    # `typing.Union` itself from 3.14 (and a `_SpecialForm` before it).
+    assert monty_run('x', inputs={'x': types.UnionType}) is types.UnionType
+    # an exception class passed in is usable as one
+    assert monty_run('isinstance(ValueError(), x)', inputs={'x': ValueError}) is True
+
+
+# Type objects outside the data-type allowlist, with the name each crosses out as.
+PROXIED_TYPES: list[tuple[str, str]] = [
+    ('type(print)', 'builtin_function_or_method'),
+    ('type(lambda: 0)', 'function'),
+    ('type({}.keys())', 'dict_keys'),
+    ('type(iter([]))', 'list_iterator'),
+    ('type(iter(lambda: 0, 0))', 'callable_iterator'),
+    ('type(itertools.chain([1]))', 'itertools.chain'),
+    ('functools.partial', 'functools.partial'),
+    ('type(sys.version_info)', 'namedtuple'),
+]
+
+
+@pytest.mark.parametrize(('expression', 'name'), PROXIED_TYPES, ids=[name for _, name in PROXIED_TYPES])
+def test_type_object_proxy_output(monty_run: RunMonty, expression: str, name: str):
+    """A type object outside the allowlist crosses out as a `MontyStdTypeProxy`
+    naming the type, never the host class, and re-enters as the sandbox type."""
+    proxy = monty_run(f'import functools, itertools, sys\n{expression}')
+    assert isinstance(proxy, MontyStdTypeProxy)
+    assert (proxy.kind, proxy.name) == ('type', name)
+    assert monty_run(f'import functools, itertools, sys\nx is {expression}', inputs={'x': proxy}) is True
+
+
+def test_proxied_type_input_becomes_callable(monty_run: RunMonty):
+    """A host class outside the allowlist is not modelled, so like any other
+    unmodelled class it enters as a host function."""
+    assert monty_run('(type(x).__name__, repr(x))', inputs={'x': itertools.chain}) == snapshot(
+        ('function', "<function 'chain' external>")
+    )
+
+
+def test_generic_alias_crosses_as_repr(monty_run: RunMonty):
+    """A `list[int]` built in the sandbox has no host counterpart that could be
+    rebuilt faithfully, so it crosses as its repr, while its type object is the
+    host's `types.GenericAlias` and its `__args__` are real type objects."""
+    assert monty_run('list[int]') == snapshot('list[int]')
+    assert monty_run('type(dict[str, int])') is types.GenericAlias
+    # A plain comparison: inline-snapshot reads `...` inside `snapshot()` as its placeholder.
+    assert monty_run('tuple[int, str, ...].__args__') == (int, str, ...)
+
+
+def test_union_crosses_as_repr(monty_run: RunMonty):
+    """`int | None` built in the sandbox crosses as its repr, its type object is
+    the host's `types.UnionType` (`typing.Union` itself from 3.14), and its
+    `__args__` are real type objects."""
+    assert monty_run('int | None') == snapshot('int | None')
+    assert monty_run('type(int | None)') is types.UnionType
+    assert monty_run('(int | None).__args__') == (int, type(None))
+
+
+def test_generic_alias_input_becomes_callable(monty_run: RunMonty):
+    """A host-built `list[int]` has no `MontyObject` form; being callable, it
+    degrades to an external function the way an unmodeled class does."""
+    assert monty_run('(type(x).__name__, repr(x))', inputs={'x': list[int]}) == snapshot(
+        ('function', "<function 'list' external>")
+    )
+
+
+def test_union_input_is_rejected(monty_run: RunMonty):
+    """A host-built `int | None` is not even callable, so it has no boundary form.
+    The message names the host's union type, which differs before 3.14."""
+    with pytest.raises(MontyConversionError) as exc_info:
+        monty_run('x', inputs={'x': int | None})
+    union_type = f'{types.UnionType.__module__}.{types.UnionType.__qualname__}'
+    assert str(exc_info.value) == (
+        f'Cannot convert {union_type} to Monty value — wrap class instances in pydantic_monty.ClassInstance(...)'
+    )
 
 
 def test_type_object_input_isinstance(monty_run: RunMonty):
@@ -226,6 +343,23 @@ def test_spoofed_builtin_type_not_recognized(monty_run: RunMonty):
     assert monty_run('type(x).__name__', inputs={'x': FakeInt}) == snapshot('function')
 
 
+def test_complex_output(monty_run: RunMonty):
+    result = monty_run('[1j, (1.5 - 2j) * 2, complex(float("nan"), float("-inf"))]')
+    assert [(type(z).__name__, repr(z)) for z in result] == snapshot(
+        [('complex', '1j'), ('complex', '(3-4j)'), ('complex', '(nan-infj)')]
+    )
+
+
+def test_complex_input_roundtrip(monty_run: RunMonty):
+    result = monty_run('x * 2', inputs={'x': complex(1.5, -2)})
+    assert (type(result).__name__, repr(result)) == snapshot(('complex', '(3-4j)'))
+
+
+def test_complex_negative_zero_roundtrip(monty_run: RunMonty):
+    result = monty_run('[x, complex(-0.0, -0.0)]', inputs={'x': complex(-0.0, -0.0)})
+    assert [repr(z) for z in result] == snapshot(['(-0-0j)', '(-0-0j)'])
+
+
 def test_date_input_roundtrip(monty_run: RunMonty):
     result = monty_run('x', inputs={'x': datetime.date(2024, 1, 15)})
     assert (type(result).__name__, repr(result)) == snapshot(('date', 'datetime.date(2024, 1, 15)'))
@@ -245,6 +379,52 @@ def test_aware_datetime_input_roundtrip(monty_run: RunMonty):
     assert (type(result).__name__, repr(result)) == snapshot(
         ('datetime', 'datetime.datetime(2024, 1, 15, 10, 30, 5, 123456, tzinfo=datetime.timezone.utc)')
     )
+
+
+def test_time_input_roundtrip(monty_run: RunMonty):
+    result = monty_run('x', inputs={'x': datetime.time(10, 30, 5, 123456)})
+    assert (type(result).__name__, repr(result)) == snapshot(('time', 'datetime.time(10, 30, 5, 123456)'))
+
+
+def test_aware_time_input_roundtrip(monty_run: RunMonty):
+    result = monty_run('x', inputs={'x': datetime.time(10, 30, tzinfo=datetime.timezone.utc)})
+    assert (type(result).__name__, repr(result)) == snapshot(
+        ('time', 'datetime.time(10, 30, tzinfo=datetime.timezone.utc)')
+    )
+
+
+def test_named_tz_time_input_roundtrip(monty_run: RunMonty):
+    tz = datetime.timezone(datetime.timedelta(hours=2), 'PLUS2')
+    result = monty_run('x', inputs={'x': datetime.time(1, 2, tzinfo=tz)})
+    assert (type(result).__name__, repr(result)) == snapshot(
+        ('time', "datetime.time(1, 2, tzinfo=datetime.timezone(datetime.timedelta(seconds=7200), 'PLUS2'))")
+    )
+
+
+def test_time_fold_survives_roundtrip(monty_run: RunMonty):
+    """`fold` is carried across the boundary rather than silently reset to 0."""
+    result = monty_run('x', inputs={'x': datetime.time(1, 2, fold=1)})
+    assert (repr(result), result.fold) == snapshot(('datetime.time(1, 2, fold=1)', 1))
+
+
+def test_time_output_from_sandbox(monty_run: RunMonty):
+    """A `time` built inside the sandbox comes back as a real `datetime.time`."""
+    result = monty_run('import datetime\ndatetime.time(23, 59, 59, 999999)')
+    assert (type(result).__name__, repr(result)) == snapshot(('time', 'datetime.time(23, 59, 59, 999999)'))
+
+
+def test_aware_time_output_from_sandbox(monty_run: RunMonty):
+    code = 'import datetime\ndatetime.time(6, 7, tzinfo=datetime.timezone(datetime.timedelta(hours=-5)))'
+    result = monty_run(code)
+    assert (type(result).__name__, repr(result)) == snapshot(
+        ('time', 'datetime.time(6, 7, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=68400)))')
+    )
+
+
+def test_time_in_container_roundtrip(monty_run: RunMonty):
+    """Nested `time` values convert like any other temporal type."""
+    result = monty_run('x', inputs={'x': {'t': [datetime.time(1, 2)]}})
+    assert result == snapshot({'t': [datetime.time(1, 2)]})
 
 
 def test_timedelta_input_roundtrip(monty_run: RunMonty):
@@ -379,10 +559,11 @@ def test_return_int(monty_run: RunMonty):
 def test_return_exception(monty_run: RunMonty):
     assert monty_run('x = ValueError()\ntype(x)') is ValueError
     assert monty_run('ValueError') is ValueError
-
-
-def test_return_builtin(monty_run: RunMonty):
-    assert monty_run('len') is len
+    # a stdlib exception class resolves from its module, not `builtins`, and
+    # one whose instances need a payload still resolves as its own class
+    assert monty_run('import re\nre.error') is re.error
+    assert monty_run('import json\njson.JSONDecodeError') is json.JSONDecodeError
+    assert monty_run('UnicodeDecodeError') is UnicodeDecodeError
 
 
 # === BigInt (arbitrary precision integers) ===
@@ -538,6 +719,189 @@ def test_namedtuple_sys_version_info_tuple_comparison(monty_run: RunMonty):
     assert result == snapshot((3, 14, 0))
 
 
+def test_namedtuple_types_share_one_class(monty_run: RunMonty):
+    """Every sandbox namedtuple type decodes to `MontyNamedTuple`, so the sandbox cannot make the host
+    build classes, however many types it uses."""
+    result = monty_run(
+        "from collections import namedtuple\nts = [namedtuple(f'T{i}', ['a']) for i in range(2000)]\n[t(i) for i, t in enumerate(ts)]"
+    )
+    assert len(result) == 2000
+    assert {r.__class__ for r in result} == {MontyNamedTuple}
+    assert (result[3]._type_name, result[3].a, result[3]._fields) == snapshot(('T3', 3, ('a',)))
+
+
+def test_namedtuple_same_type_shares_names(monty_run: RunMonty):
+    """Values of one type in a result share their type name and field names."""
+    result: Any = monty_run("from collections import namedtuple\nP = namedtuple('P', ['x'])\n[P(1), P(2)]")
+    first, second = result
+    assert (first.x, second.x) == (1, 2)
+    assert first._fields is second._fields
+    assert first._type_name is second._type_name
+
+
+def test_namedtuple_names_not_retained(monty_run: RunMonty):
+    """Decoded namedtuple names are freed with their values: `collections.namedtuple`
+    compiles field names into code, which makes them immortal on 3.12+."""
+    code = "from collections import namedtuple\nnamedtuple('T', ['f' + 'y' * 100_000 + str(i)])(i)"
+    monty_run(code, inputs={'i': 1000})  # warm up the pool
+    gc.collect()
+    tracemalloc.start()
+    try:
+        for i in range(30):
+            assert monty_run(code, inputs={'i': i}) == (i,)
+        gc.collect()
+        retained, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert retained < 1_000_000
+
+
+class P0(NamedTuple):
+    pass
+
+
+class P1(NamedTuple):
+    a: object
+
+
+class P2(NamedTuple):
+    a: object
+    b: object
+
+
+def _error(func: Callable[[], object]) -> str:
+    """The type and message of the exception `func` raises."""
+    with pytest.raises(Exception) as exc_info:
+        func()
+    return f'{type(exc_info.value).__name__}: {exc_info.value}'
+
+
+@pytest.mark.parametrize('real_type', [P0, P1, P2], ids=['no_fields', 'one_field', 'two_fields'])
+def test_namedtuple_matches_collections(monty_run: RunMonty, real_type: Any):
+    """A decoded namedtuple behaves like an instance of the host's own namedtuple class."""
+    fields = list(real_type._fields)
+    values = tuple(range(len(fields)))
+    code = f'from collections import namedtuple\nnamedtuple({real_type.__name__!r}, {fields!r})(*{values!r})'
+    decoded: Any = monty_run(code)
+    real: Any = real_type(*values)
+    assert decoded.__class__ is MontyNamedTuple
+    assert decoded == real
+    assert hash(decoded) == hash(real)
+    assert repr(decoded) == repr(real)
+    assert decoded._fields == real._fields
+    assert decoded._field_defaults == real._field_defaults
+    assert decoded._asdict() == real._asdict()
+    assert [getattr(decoded, f) for f in fields] == [getattr(real, f) for f in fields]
+    assert repr(decoded._make(reversed(values))) == repr(real._make(reversed(values)))
+    assert repr(decoded._replace(**dict.fromkeys(fields, 'r'))) == repr(real._replace(**dict.fromkeys(fields, 'r')))
+    assert _error(lambda: decoded._replace(z=1)) == _error(lambda: real._replace(z=1))
+    assert _error(lambda: decoded._make([*values, 9])) == _error(lambda: real._make([*values, 9]))
+    assert _error(lambda: decoded.z) == _error(lambda: real.z)
+    assert repr(copy.copy(decoded)) == repr(real)
+    assert repr(pickle.loads(pickle.dumps(decoded))) == repr(real)
+    assert hasattr(decoded, '__replace__') == hasattr(real, '__replace__')
+    assert decoded.__getnewargs__() == real.__getnewargs__()
+
+
+def test_namedtuple_fields_shadow_tuple_methods(monty_run: RunMonty):
+    """A field named like a tuple method wins, as on a real namedtuple; otherwise the method is there."""
+    code = "from collections import namedtuple\n[namedtuple('C', ['count', 'index'])(5, 6), namedtuple('D', ['a'])(1)]"
+    result: Any = monty_run(code)
+    with_fields, without = result
+    assert (with_fields.count, with_fields.index) == (5, 6)
+    assert (without.count(1), without.index(1)) == (1, 0)
+
+
+def test_namedtuple_is_immutable(monty_run: RunMonty):
+    p: Any = monty_run("from collections import namedtuple\nnamedtuple('Point', ['x'])(1)")
+    assert _error(lambda: setattr(p, 'x', 2)) == snapshot("AttributeError: 'Point' object is immutable")
+    assert _error(lambda: setattr(p, 'y', 2)) == snapshot("AttributeError: 'Point' object is immutable")
+
+
+def test_namedtuple_renamed_field(monty_run: RunMonty):
+    """`rename=True` gives fields starting with `_`, which a host namedtuple class could not have."""
+    p: Any = monty_run("from collections import namedtuple\nnamedtuple('P', ['a', 'a'], rename=True)(1, 2)")
+    assert (p.a, p._1, repr(p)) == snapshot((1, 2, 'P(a=1, _1=2)'))
+
+
+def test_namedtuple_keeps_type_name_back_into_sandbox(monty_run: RunMonty):
+    """A decoded namedtuple crosses back under its sandbox type name, not `MontyNamedTuple`."""
+    p = monty_run('import sys\nsys.version_info')
+    assert monty_run('import sys\n(repr(p), p.major, p == sys.version_info)', inputs={'p': p}) == snapshot(
+        (
+            "sys.version_info(major=3, minor=14, micro=0, releaselevel='final', serial=0)",
+            3,
+            True,
+        )
+    )
+
+
+def test_namedtuple_call_arguments_many_types(monty_run: RunMonty):
+    """Host-call arguments may use any number of namedtuple types."""
+    calls: list[tuple[object, ...]] = []
+
+    def f(*args: object) -> None:
+        calls.append(args)
+
+    code = "from collections import namedtuple\nf([namedtuple(f'T{i}', ['a'])(i) for i in range(2000)])"
+    monty_run(code, external_lookup={'f': f})
+    [(arg,)] = calls
+    items: Any = arg
+    assert (len(items), repr(items[1999])) == snapshot((2000, 'T1999(a=1999)'))
+
+
+# === Results the host cannot build ===
+
+# the sandbox reads the class-level default of a field `__init__` never set,
+# but class defaults do not cross, so the host proxy's hash cannot find it
+UNSET_FIELD_CODE = """
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class K:
+    x: int = 0
+
+    def __init__(self):
+        pass
+
+{K()}
+"""
+UNSET_FIELD_ERROR = (
+    "MontyRuntimeError(AttributeError: cannot convert the result to a Python value: 'K' object has no attribute 'x')"
+)
+
+UNDECODABLE_RESULTS = [
+    pytest.param(UNSET_FIELD_CODE, UNSET_FIELD_ERROR, id='dataclass_key_unset_field'),
+]
+
+
+@pytest.mark.parametrize(('code', 'expected'), UNDECODABLE_RESULTS)
+def test_undecodable_result_sync(monty_run: RunMonty, code: str, expected: str):
+    """A result CPython refuses to build raises `MontyRuntimeError`, not the
+    host's own exception with its traceback."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert exc_info.value.__cause__ is None
+    assert repr(exc_info.value) == expected
+
+
+@pytest.mark.parametrize(('code', 'expected'), UNDECODABLE_RESULTS)
+async def test_undecodable_result_async(code: str, expected: str):
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            with pytest.raises(MontyRuntimeError) as exc_info:
+                await session.feed_run(code)
+    assert repr(exc_info.value) == expected
+
+
+def test_undecodable_result_feed_start(session: MontySession):
+    complete = session.feed_start(UNSET_FIELD_CODE)
+    assert isinstance(complete, MontyComplete)
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        complete.output
+    assert repr(exc_info.value) == UNSET_FIELD_ERROR
+
+
 # === User-defined NamedTuple input ===
 
 
@@ -586,6 +950,16 @@ def test_namedtuple_custom_input_repr(monty_run: RunMonty):
     result = monty_run('repr(item)', inputs={'item': Item(name='widget', price=9.99)})
     # Monty uses the full qualified name (module.ClassName) for the type
     assert result == snapshot("test_types.Item(name='widget', price=9.99)")
+
+
+def test_namedtuple_custom_input_builtin_module(monty_run: RunMonty):
+    """A NamedTuple from `builtins` or a private module crosses without a module prefix."""
+
+    class Item(NamedTuple):
+        name: str
+
+    Item.__module__ = 'builtins'
+    assert monty_run('repr(item)', inputs={'item': Item(name='widget')}) == snapshot("Item(name='widget')")
 
 
 def test_namedtuple_custom_input_len(monty_run: RunMonty):

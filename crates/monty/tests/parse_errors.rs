@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use insta::assert_snapshot;
 use monty::MontyRun;
-use monty_types::{CompileOptions, ExcType, MontyException};
+use monty_types::{CompileOptions, ExcType, MontyException, MontyObject};
 
 /// Helper to extract the exception from a parse error.
 fn get_parse_err(code: impl Into<String>) -> MontyException {
@@ -11,17 +11,44 @@ fn get_parse_err(code: impl Into<String>) -> MontyException {
 }
 
 #[test]
-fn complex_numbers_return_not_implemented_error() {
-    let err = get_parse_err("1 + 2j");
-    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-    assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support complex constants");
-}
-
-#[test]
 fn yield_expressions_return_not_implemented_error() {
     let err = get_parse_err("def foo():\n    yield 1");
     assert_eq!(err.exc_type(), ExcType::NotImplementedError);
     assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support yield expressions");
+}
+
+#[test]
+fn repeated_class_keyword_returns_syntax_error() {
+    // CPython reports the repeat before considering the metaclass.
+    let err = get_parse_err("class C(metaclass=type, metaclass=type):\n    pass");
+    assert_eq!(err.exc_type(), ExcType::SyntaxError);
+    assert_snapshot!(err.message().unwrap(), @"keyword argument repeated: metaclass");
+}
+
+#[test]
+fn missing_nonlocal_binding_in_nested_function_returns_syntax_error() {
+    let err =
+        get_parse_err("def outer():\n    def inner():\n        nonlocal absent\n        absent += 1\n    inner()");
+    assert_eq!(err.exc_type(), ExcType::SyntaxError);
+    assert_snapshot!(err.message().unwrap(), @"no binding for nonlocal 'absent' found");
+}
+
+#[test]
+fn default_assignment_before_global_declaration_returns_syntax_error() {
+    let err = get_parse_err(
+        "def outer():\n    def inner(value=(bound := 0)):\n        return value\n    global bound\nouter()",
+    );
+    assert_eq!(err.exc_type(), ExcType::SyntaxError);
+    assert_snapshot!(err.message().unwrap(), @"name 'bound' is assigned to before global declaration");
+}
+
+#[test]
+fn default_assignment_before_nonlocal_declaration_returns_syntax_error() {
+    let err = get_parse_err(
+        "def outer():\n    bound = 10\n    def middle():\n        def inner(value=(bound := 0)):\n            return value\n        nonlocal bound\n    middle()\nouter()",
+    );
+    assert_eq!(err.exc_type(), ExcType::SyntaxError);
+    assert_snapshot!(err.message().unwrap(), @"name 'bound' is assigned to before nonlocal declaration");
 }
 
 #[test]
@@ -37,13 +64,24 @@ fn simple_classes_compile_successfully() {
 }
 
 #[test]
-fn class_inheritance_returns_not_implemented_error() {
-    let err = get_parse_err("class Foo(Bar): pass");
+fn class_metaclass_returns_not_implemented_error() {
+    let err = get_parse_err("class Foo(metaclass=Meta): pass");
     assert_eq!(err.exc_type(), ExcType::NotImplementedError);
     assert_snapshot!(
         err.message().unwrap(),
-        @"The monty syntax parser does not yet support class inheritance and metaclasses"
+        @"The monty syntax parser does not yet support metaclasses"
     );
+}
+
+#[test]
+fn class_inheritance_compiles_successfully() {
+    let result = MontyRun::new(
+        "class Foo(Bar): pass".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    );
+    assert!(result.is_ok(), "a class with base classes should compile");
 }
 
 #[test]
@@ -119,14 +157,29 @@ fn unknown_imports_compile_successfully_error_deferred_to_runtime() {
 
 #[test]
 fn explicit_class_annotations_assignment_returns_not_implemented_error() {
-    // The synthesized `__annotations__` is the last class-body statement, so an
-    // explicit assignment would be silently clobbered and its entries lost.
-    // CPython merges the two; Monty rejects rather than dropping them quietly.
-    let err = get_parse_err("class C:\n    __annotations__ = {'a': 'b'}\n    x: int");
+    // Under PEP 563 the synthesized `__annotations__` is the last class-body
+    // statement, so an explicit assignment would be silently clobbered and its
+    // entries lost. CPython merges the two; Monty rejects rather than dropping
+    // them quietly.
+    let err =
+        get_parse_err("from __future__ import annotations\nclass C:\n    __annotations__ = {'a': 'b'}\n    x: int");
     assert_eq!(err.exc_type(), ExcType::NotImplementedError);
     assert_snapshot!(
         err.message().unwrap(),
         @"The monty syntax parser does not yet support assigning `__annotations__` in a class body with annotated names"
+    );
+    // Without the import the annotations compile to `__annotate__`, so the
+    // binding is an ordinary member that wins, as in CPython.
+    let mut runner = MontyRun::new(
+        "class C:\n    __annotations__ = {'a': 'b'}\n    x: int\nC.__annotations__".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        runner.run_no_limits(vec![]).unwrap(),
+        MontyObject::dict([(MontyObject::string("a"), MontyObject::string("b"))]),
     );
 }
 
@@ -213,13 +266,13 @@ fn async_with_statement_returns_not_implemented_error() {
 #[test]
 fn error_display_format() {
     // Verify the Display format matches Python's exception output with traceback
-    let err = get_parse_err("1 + 2j");
+    let err = get_parse_err("type Alias = int");
     assert_snapshot!(err, @r#"
     Traceback (most recent call last):
       File "test.py", line 1, in <module>
-        1 + 2j
-            ~~
-    NotImplementedError: The monty syntax parser does not yet support complex constants
+        type Alias = int
+        ~~~~~~~~~~~~~~~~
+    NotImplementedError: The monty syntax parser does not yet support type aliases
     "#);
 }
 
@@ -577,22 +630,6 @@ fn deeply_nested_boolean_or_exceed_limit() {
     assert_snapshot!(err.message().unwrap(), @"Source is too deeply nested");
 }
 
-// === Runtime NotImplementedError tests ===
-// These test that unimplemented features return proper errors instead of panicking.
-
-/// Helper to run code and get the exception from a runtime error.
-fn run_and_get_err(code: &str) -> MontyException {
-    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).expect("should parse");
-    runner.run_no_limits(vec![]).expect_err("expected runtime error")
-}
-
-#[test]
-fn matrix_multiplication_returns_not_implemented_error() {
-    // The @ operator (matrix multiplication) is not supported at runtime
-    let err = run_and_get_err("1 @ 2");
-    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-}
-
 #[test]
 fn matrix_multiplication_augmented_assignment_returns_syntax_error() {
     // The @= operator (augmented matrix multiplication) is not supported at compile time
@@ -674,7 +711,7 @@ fn long_source_line_does_not_overflow_column() {
     //
     // (code locations was previously limited to u16 values for line / col)
     let code = format!("x = \"{}\"\nassert len(x) == 65530", "a".repeat(65530));
-    let run = MontyRun::new(code, "test.py", vec![], CompileOptions::default())
+    let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default())
         .expect("long line should parse without panicking");
     let result = run.run_no_limits(vec![]);
     assert!(result.is_ok(), "long line should run: {result:?}");
@@ -690,11 +727,11 @@ fn long_source_line_does_not_overflow_column() {
 #[test]
 fn starred_name_target_has_clean_message() {
     // `*a = [1, 2]`: Ruff parses the LHS as a bare starred target, which
-    // Monty rejects at `parse_identifier`.
+    // Monty rejects with CPython's message.
     let result = MontyRun::new("*a = [1, 2]".to_owned(), "test.py", vec![], CompileOptions::default());
     let exc = result.expect_err("expected parse error");
     assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(exc.message().expect("has message"), @"Expected name, got starred expression");
+    assert_snapshot!(exc.message().expect("has message"), @"starred assignment target must be in a list or tuple");
 }
 
 #[test]
@@ -704,7 +741,7 @@ fn starred_attribute_target_has_clean_message() {
     let result = MontyRun::new("*x.y = 1".to_owned(), "test.py", vec![], CompileOptions::default());
     let exc = result.expect_err("expected parse error");
     assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(exc.message().expect("has message"), @"Expected name, got starred expression");
+    assert_snapshot!(exc.message().expect("has message"), @"starred assignment target must be in a list or tuple");
 }
 
 #[test]
@@ -713,24 +750,69 @@ fn starred_subscript_target_has_clean_message() {
     let result = MontyRun::new("*x[0] = 1".to_owned(), "test.py", vec![], CompileOptions::default());
     let exc = result.expect_err("expected parse error");
     assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(exc.message().expect("has message"), @"Expected name, got starred expression");
+    assert_snapshot!(exc.message().expect("has message"), @"starred assignment target must be in a list or tuple");
+}
+
+/// A bare `*a` is rejected as the root target of `for`, `with ... as` and a
+/// comprehension, just like in a plain assignment; it stays valid inside a tuple.
+#[test]
+fn starred_root_targets_are_rejected() {
+    for code in [
+        "for *a in [[1, 2]]:\n    pass",
+        "with cm as *a:\n    pass",
+        "[a for *a in [[1, 2]]]",
+    ] {
+        let result = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default());
+        let exc = result.expect_err("expected parse error");
+        assert_eq!(exc.exc_type(), ExcType::SyntaxError, "{code}");
+        assert_eq!(
+            exc.message().expect("has message"),
+            "starred assignment target must be in a list or tuple",
+            "{code}"
+        );
+    }
+    let ok = MontyRun::new(
+        "for *a, in [[1, 2]]:\n    pass".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    );
+    ok.expect("starred target inside a tuple is valid");
 }
 
 #[test]
-fn for_loop_attribute_target_has_clean_message() {
-    // `for x.y in [1]: pass`: attribute as a for-loop target. CPython
-    // accepts this; Monty currently rejects at `parse_unpack_target_impl`.
-    // That rejection of valid Python is a separate issue; this test locks
-    // only that the error message does not leak `ExprAttribute` Debug.
+fn comprehension_attribute_target_is_rejected() {
+    // `[i for x.y in [1]]`: CPython allows an attribute as a comprehension
+    // target; Monty's comp vars are operand-stack slots, so it does not.
     let result = MontyRun::new(
-        "for x.y in [1]: pass".to_owned(),
+        "[i for x.y in [1]]".to_owned(),
         "test.py",
         vec![],
         CompileOptions::default(),
     );
     let exc = result.expect_err("expected parse error");
     assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(exc.message().expect("has message"), @"invalid unpacking target: attribute");
+    assert_snapshot!(
+        exc.message().expect("has message"),
+        @"comprehension target must be a name, not an attribute"
+    );
+}
+
+#[test]
+fn comprehension_subscript_target_is_rejected() {
+    // The subscript form of the same restriction.
+    let result = MontyRun::new(
+        "[i for x[0] in [1]]".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    );
+    let exc = result.expect_err("expected parse error");
+    assert_eq!(exc.exc_type(), ExcType::SyntaxError);
+    assert_snapshot!(
+        exc.message().expect("has message"),
+        @"comprehension target must be a name, not a subscript"
+    );
 }
 
 #[test]
@@ -916,10 +998,10 @@ fn module_with_too_many_names_returns_syntax_error() {
 
 #[test]
 fn module_with_too_many_interned_strings_returns_syntax_error() {
-    // 60 000 distinct attribute references push the user-intern pool past its
-    // `u16::MAX - INTERN_STRING_ID_OFFSET` cap.
+    // 66 000 distinct attribute references push the executor-local interner
+    // beyond the bytecode format's `u16` ID range.
     let mut code = "x = None\n".to_owned();
-    for i in 0..60_000 {
+    for i in 0..66_000 {
         writeln!(code, "x.a{i}").unwrap();
     }
     let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
@@ -929,6 +1011,18 @@ fn module_with_too_many_interned_strings_returns_syntax_error() {
         err.message(),
         Some("module has too many distinct names; the bytecode format supports up to 65536 interned strings"),
     );
+}
+
+#[test]
+fn dotted_import_with_too_many_components_returns_syntax_error() {
+    // each component interns the path through it, so the chain is capped
+    let code = format!("import a{}", ".a".repeat(32));
+    let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
+    let err = result.expect_err("expected compile error");
+    assert_eq!(err.exc_type(), ExcType::SyntaxError);
+    assert_eq!(err.message(), Some("dotted import has more than 32 components"));
+    let code = format!("from a{} import b", ".a".repeat(31));
+    MontyRun::new(code, "test.py", vec![], CompileOptions::default()).expect("32 components compile");
 }
 
 #[test]

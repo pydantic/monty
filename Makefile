@@ -16,8 +16,8 @@ endif
 
 .PHONY: install-py
 install-py: .uv ## Install python dependencies
-	# --only-dev avoids building the python packages; --inexact preserves builds installed by make dev-py
-	uv sync --all-packages --only-dev --inexact
+	# --only-group avoids building the python packages; --inexact preserves builds installed by make dev-py
+	uv sync --all-packages --only-group dev --only-group grpc --inexact
 
 .PHONY: install-js
 install-js: ## Install JS package dependencies
@@ -29,13 +29,25 @@ install: .cargo install-py install-js ## Install the package, dependencies, and 
 	uvx prek install --install-hooks
 
 .PHONY: dev-py
-dev-py: install-py ## Install python packages for development
+dev-py: dev-py-runtime dev-py-bindings ## Install python packages for development
+
+.PHONY: dev-py-runtime
+dev-py-runtime: install-py ## Install the debug worker for Python development
 	uv run maturin develop --uv -m crates/monty-runtime/Cargo.toml
+
+.PHONY: dev-py-bindings
+dev-py-bindings: install-py ## Install debug Python bindings without rebuilding the worker
 	uv run maturin develop --uv -m crates/monty-python/Cargo.toml
 
 .PHONY: dev-py-release
-dev-py-release: install-py ## Install python packages for development with a release build
+dev-py-release: dev-py-runtime-release dev-py-bindings-release ## Install python packages for development with a release build
+
+.PHONY: dev-py-runtime-release
+dev-py-runtime-release: install-py ## Install the release worker for Python development
 	uv run maturin develop --uv -m crates/monty-runtime/Cargo.toml --release
+
+.PHONY: dev-py-bindings-release
+dev-py-bindings-release: install-py ## Install release Python bindings without rebuilding the worker
 	uv run maturin develop --uv -m crates/monty-python/Cargo.toml --release
 
 .PHONY: build-js
@@ -43,7 +55,7 @@ build-js: install-js ## Build the JS package (napi debug build + TypeScript)
 	cd crates/monty-js && npm run build:debug
 
 .PHONY: lint-js
-lint-js: install-js ## Lint JS code with oxlint
+lint-js: install-js ## Lint JS code with oxlint and type-check the tests
 	cd crates/monty-js && npm run lint
 
 .PHONY: test-js
@@ -52,11 +64,25 @@ test-js: build-js ## Test the JS package (builds the monty binary the workers ru
 	cd crates/monty-js && MONTY_BIN="$${CARGO_TARGET_DIR:-../../target}/debug/monty$(EXE_EXT)" npm test
 
 .PHONY: build-wasm
-build-wasm: install-js ## Build the lean wasm worker module (requires the wasm32-wasip1 target)
+build-wasm: install-js ## Build the WASI 0.2 worker component (requires the wasm32-wasip1 target)
 	cd crates/monty-js && npm run build:wasm && npm run build:ts
 
+WASM_GENERATED_SOURCES := \
+	crates/monty-js/ts/worker/component \
+	crates/monty-js/ts/worker/componentModules.ts \
+	crates/monty-js/ts/worker/loadModule.browser.ts
+
+.PHONY: check-wasm-types
+check-wasm-types: build-wasm ## Verify checked-in component declarations and asset loaders match Jco output
+	git diff --exit-code -- $(WASM_GENERATED_SOURCES)
+	@untracked=$$(git ls-files --others --exclude-standard -- $(WASM_GENERATED_SOURCES)); \
+		test -z "$$untracked" || { echo "Untracked generated component files:"; echo "$$untracked"; exit 1; }
+	@# the published `dist` has to type-check for a strict consumer, and the
+	@# build cannot see that because it compiles from `ts`
+	cd crates/monty-js && npm run check:dist-types
+
 .PHONY: test-wasm
-test-wasm: install-js ## Test the wasm worker module from node, with no browser
+test-wasm: install-js ## Test the wasm worker component from node, with no browser
 	cd crates/monty-js && npm run build:wasm && npm run build:ts && npm run test:wasm
 
 .PHONY: test-browser
@@ -64,17 +90,11 @@ test-browser: install-js ## Browser (Vitest) test of the wasm path in a real hea
 	cd crates/monty-js && npm run build:wasm && npm run build:ts && npx playwright install chromium && npm run test:browser
 
 .PHONY: dev-py-pgo
-dev-py-pgo: install-py ## Install the python package for development with profile-guided optimization
-	$(eval PROFDATA := $(shell mktemp -d))
-	# the profiling run below spawns `monty` workers; build the runtime outside
-	# the instrumented build so only the client extension is profiled
-	uv run maturin develop --uv -m crates/monty-runtime/Cargo.toml --release
-	RUSTFLAGS='-Cprofile-generate=$(PROFDATA)' uv run maturin develop --uv -m crates/monty-python/Cargo.toml --release
-	uv run --package pydantic-monty-client --only-dev pytest crates/monty-python/tests -k "not test_parallel_exec"
-	$(eval LLVM_PROFDATA := $(shell rustup run stable bash -c 'echo $$RUSTUP_HOME/toolchains/$$RUSTUP_TOOLCHAIN/lib/rustlib/$$(rustc -Vv | grep host | cut -d " " -f 2)/bin/llvm-profdata'))
-	$(LLVM_PROFDATA) merge -o $(PROFDATA)/merged.profdata $(PROFDATA)
-	RUSTFLAGS='-Cprofile-use=$(PROFDATA)/merged.profdata' $(uv-run-no-sync) maturin develop --uv -m crates/monty-python/Cargo.toml --release
-	@rm -rf $(PROFDATA)
+dev-py-pgo: install-py ## Install the Python package with a PGO-optimized Monty interpreter
+	rustup component add llvm-tools --toolchain stable
+	rm -rf target/pgo-wheels
+	uv run maturin develop --uv -m crates/monty-runtime/Cargo.toml --pgo
+	uv run maturin develop --uv -m crates/monty-python/Cargo.toml --release
 
 .PHONY: format-rs
 format-rs:  ## Format Rust code with fmt
@@ -90,8 +110,22 @@ format-py: ## Format Python code - WARNING be careful about this command as it m
 format-js: install-js ## Format JS code with prettier
 	cd crates/monty-js && npm run format
 
+# tracked markdown, minus the vendored typeshed, the `.macroscope/` config files that only
+# look like markdown, the AGENTS.md symlink (CLAUDE.md is formatted directly), and the crate
+# READMEs: rustdoc embeds those and clippy's `doc_overindented_list_items` rejects the
+# four-space list continuations mdformat-mkdocs writes
+MD_FILES := $(shell git ls-files '*.md' ':!:crates/monty-typeshed/**' ':!:.macroscope/**' ':!:AGENTS.md' ':!:crates/*/README*.md')
+
+.PHONY: format-md
+format-md: ## Format markdown with mdformat (tables, mkdocs admonitions, frontmatter)
+	uv run mdformat $(MD_FILES)
+
+.PHONY: lint-md
+lint-md: ## Check markdown formatting with mdformat
+	uv run mdformat --check $(MD_FILES)
+
 .PHONY: format
-format: format-rs format-py format-js ## Format Rust code, this does not format Python code as we have to be careful with that
+format: format-rs format-py format-js format-md ## Format Rust code, this does not format Python code as we have to be careful with that
 
 .PHONY: lint-rs
 lint-rs:  ## Lint Rust code with clippy and import checks
@@ -113,20 +147,25 @@ generate-proto: ## Regenerate monty-proto's checked-in code from the .proto sche
 check-proto: generate-proto ## Verify monty-proto's checked-in code matches the .proto schema
 	git diff --exit-code crates/monty-proto/src/generated crates/monty-proto/tests/oracle
 
+.PHONY: generate-api-docs
+generate-api-docs: ## Generate the Rust API reference into docs/api/rust/ (gitignored) from rustdoc JSON
+	cargo run -p monty-apidoc
+
 .PHONY: lint-py
 lint-py: dev-py ## Lint Python code with ruff
 	uv run ruff format --check
 	uv run ruff check
-	uv run basedpyright
+	# basedpyright type-checks examples/, so it needs that group's packages installed
+	uv run --group examples basedpyright
 	# mypy-stubtest requires a build of the python package, hence dev-py
 	uv run -m mypy.stubtest pydantic_monty._monty --ignore-disjoint-bases
 
 .PHONY: lint
-lint: lint-rs lint-py ## Lint the code with ruff and clippy
+lint: lint-rs lint-py lint-md ## Lint the code with ruff, clippy and mdformat
 
 .PHONY: test-no-features
 test-no-features: ## Run rust tests without any features enabled
-	cargo test -p monty -p monty-fs
+	cargo test -p monty -p monty-fs -p monty-types
 	cargo run -p monty-datatest
 
 .PHONY: test-memory-model-checks
@@ -156,9 +195,17 @@ test-type-checking: ## Run rust tests on monty-type-checking
 	cargo test -p monty-type-checking -p monty-typeshed
 
 .PHONY: test-subprocess
-test-subprocess: ## Run subprocess protocol, child-mode, and worker-pool tests
+test-subprocess: ## Run subprocess protocol, worker-mode, and worker-pool tests
 	cargo build -p monty-runtime
-	cargo test -p monty-proto -p monty-runtime -p monty-pool
+	cargo test -p monty-proto -p monty-runtime -p monty-pool --features monty-pool/telemetry
+
+.PHONY: test-restore-policy
+test-restore-policy: ## Verify snapshot limits with tracker, protocol, and real-process regressions
+	cargo build -p monty-runtime
+	cargo test -p monty-types --test resource_limits
+	cargo test -p monty-proto --features worker --test dispatch restore_caps_idle_and_suspended_resource_limits
+	cargo test -p monty-pool --features telemetry --test pool_test restored_session_cannot_raise_the_destination_memory_budget
+	cargo test -p monty-pool --features telemetry --test pool_test a_load_reply_cannot_loosen_the_feed_backstop
 
 .PHONY: pytest
 pytest: ## Run Python tests with pytest
@@ -166,11 +213,24 @@ pytest: ## Run Python tests with pytest
 
 .PHONY: test-py
 test-py: dev-py pytest ## Build the python package (debug profile) and run tests
+	cargo test -p pydantic-monty-client --lib
 
 .PHONY: test-docs
-test-docs: dev-py ## Test docs examples only
+test-docs: dev-py ## Test docs examples only (docs/, README.md, crates/monty-python/README.md)
 	uv run --package pydantic-monty-client --only-dev pytest crates/monty-python/tests/test_readme_examples.py
-	cargo test --doc -p monty
+	cargo test --doc --workspace
+
+.PHONY: docs
+docs: generate-api-docs ## Build the docs site from docs/ and mkdocs.yml
+	uv run --group docs mkdocs build --strict
+
+.PHONY: docs-serve
+docs-serve: generate-api-docs ## Serve the docs site locally with live reload
+	uv run --group docs mkdocs serve
+
+.PHONY: docs-dev
+docs-dev: generate-api-docs ## Preview this checkout in a sibling pydantic/unified-docs checkout (../unified-docs)
+	pnpm --dir ../unified-docs docs:dev --library monty --source $(CURDIR)
 
 .PHONY: test
 test: test-memory-model-checks test-ref-count-return test-no-features test-type-checking test-subprocess test-py miri ## Run rust tests
@@ -180,7 +240,7 @@ testcov: ## Run Rust tests with coverage, print table, and generate HTML report
 	@cargo llvm-cov --version > /dev/null 2>&1 || echo 'Please run: `cargo install cargo-llvm-cov`'
 	cargo llvm-cov clean --workspace
 	echo "coverage for `make test-no-features`"
-	cargo llvm-cov --no-report -p monty
+	cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
 	cargo llvm-cov run --no-report -p monty-datatest
 	echo "coverage for `make test-memory-model-checks`"
 	cargo llvm-cov --no-report -p monty --features memory-model-checks
@@ -200,6 +260,14 @@ testcov: ## Run Rust tests with coverage, print table, and generate HTML report
 complete-tests: ## Fill in incomplete test expectations using CPython
 	uv run scripts/complete_tests.py
 
+.PHONY: generate-unicode-type
+generate-unicode-type: ## Regenerate the str character-property tables from the current CPython
+	uv run scripts/gen_unicode_type.py
+
+.PHONY: check-unicode-type
+check-unicode-type: generate-unicode-type ## Verify the checked-in str character-property tables match the current CPython
+	git diff --exit-code crates/monty/src/types/unicode_type_data.rs
+
 .PHONY: update-typeshed
 update-typeshed: ## Update vendored typeshed from upstream
 	uv run crates/monty-typeshed/update.py
@@ -209,6 +277,10 @@ update-typeshed: ## Update vendored typeshed from upstream
 .PHONY: check-typeshed
 check-typeshed: ## Check vendored typeshed stubs are in sync with upstream
 	uv run crates/monty-typeshed/check.py
+
+.PHONY: check-publish
+check-publish: ## Package and verify-build every publishable crate as `cargo publish` would, without uploading
+	cargo publish --workspace --dry-run
 
 .PHONY: bench
 bench: ## Run benchmarks
@@ -220,7 +292,7 @@ bench-pool: ## Run subprocess pool benchmarks (spawn, checkout, wire round-trips
 	MONTY_TEST_BIN=$(CURDIR)/target/release/monty cargo bench -p monty-bench --bench pool
 
 .PHONY: bench-decode
-bench-decode: ## Run child-frame protobuf decode benchmarks
+bench-decode: ## Run worker-frame protobuf decode benchmarks
 	cargo bench -p monty-bench --bench decode
 
 .PHONY: dev-bench

@@ -9,28 +9,61 @@
 // external future so other sandbox tasks keep executing, and results are
 // delivered when the worker reports everything is blocked (`resolveFutures`).
 
+import { context as ContextAPI, type Context } from '@opentelemetry/api'
+
 import type { NativeSession } from '../native-addon.js'
+import { isAsyncFunction } from './asyncFunction.js'
+import {
+  bindPrintCallback,
+  bindStreamedCallCallback,
+  getCallbackContext,
+  runWithCallbackContext,
+} from './callbackContext.js'
+import {
+  AttrNotExposed,
+  attributeErrorMessage,
+  HostModuleValue,
+  InstanceStore,
+  prepare,
+  restore,
+  type WalkMemo,
+} from './classInstance.js'
 import {
   MontyCrashedError,
+  MontyDisconnectError,
   MontyError,
   montyErrorFromNative,
+  MontyRefusedError,
+  MontyConfigurationError,
+  MontyConnectError,
+  MontyShutdown,
   MontyTypingError,
   notCallableMessage,
   ProtocolError,
+  type SourceRange,
 } from './errors.js'
 import { PYTHON_EXC_NAMES } from './errors.js'
+import { checkModuleName, ExternalModule, kindOf } from './externalModule.js'
 import { mountsToNative } from './mount.js'
 import type { MountDir } from './mountDir.js'
-import type {
-  FunctionCallTurn,
-  LoadedTurn,
-  NameLookupTurn,
-  NativeFutureResult,
-  NativeTurn,
-  OkTurn,
-  NotMountedTurn,
-  OsCallTurn,
-  ResolveFuturesTurn,
+import {
+  type CrashedTurn,
+  type DisconnectedTurn,
+  type DumpedTurn,
+  type EnterTurn,
+  type FunctionCallTurn,
+  type LoadedTurn,
+  type ModuleReadTurn,
+  type NameLookupTurn,
+  type NativeFutureResult,
+  type NativeStreamedCall,
+  type NativeTurn,
+  type OkTurn,
+  type NotMountedTurn,
+  type OsCallTurn,
+  type ResolveFuturesTurn,
+  type ShutdownTurn,
+  osCallAcceptsFuture,
 } from './native.js'
 import { CollectString, CollectStreams } from './print.js'
 
@@ -50,7 +83,7 @@ export type ExternalFunction = (...args: never[]) => unknown
  */
 export type OsCallback = (name: string, args: unknown[], kwargs: Record<string, unknown>) => unknown
 
-/** Receives sandbox `print()` output (line-buffered). */
+/** Receives sandbox `print()` output in batched chunks. */
 export type PrintCallback = (stream: 'stdout' | 'stderr', text: string) => void
 
 /**
@@ -77,6 +110,15 @@ export interface FeedOptions {
   printCallback?: PrintTargetInput
   /** Host directories mounted into the sandbox for this feed. */
   mount?: MountDir | MountDir[]
+  /**
+   * Switches the sandbox's working directory before this feed, an absolute
+   * virtual path. The directory persists across the session's feeds,
+   * including any `os.chdir()`, so leaving it unset keeps the current one;
+   * the session's first feed defaults to its first mount's virtual path, or
+   * `/` without mounts. `os.getcwd()` reports it and relative paths resolve
+   * against it before reaching a mount or the `os` handler.
+   */
+  cwd?: string
   /** Handler for OS calls not covered by mounts. */
   os?: OsCallback
   /** Skip type checking for this feed even when the session enables it. */
@@ -84,11 +126,9 @@ export interface FeedOptions {
 }
 
 /**
- * Options for [`MontySession.feedStart`]. Like [`FeedOptions`], but
- * `externalLookup` (and `os`) are *not* dispatched during the initial drive —
- * external calls and name lookups are surfaced as snapshots. They are captured
- * so [`snapshot.resumeAuto()`](FunctionSnapshot#resumeAuto) can answer each
- * suspension from them, letting a caller iterate to completion by hand.
+ * Options for [`MontySession.feedStart`]. External calls, imports and lookups return snapshots.
+ * [`snapshot.resumeAuto()`](FunctionSnapshot#resumeAuto) uses the captured `externalLookup`
+ * and `os`, and the session's `externalModules`, to answer each suspension.
  */
 export interface FeedStartOptions {
   /** Values bound as globals before the snippet runs. */
@@ -103,6 +143,9 @@ export interface FeedStartOptions {
   printCallback?: PrintTargetInput
   /** Host directories mounted into the sandbox for this feed. */
   mount?: MountDir | MountDir[]
+  /** Switches the sandbox's working directory before the feed, as in
+   *  [`FeedOptions.cwd`]; a dump taken mid-feed carries it. */
+  cwd?: string
   /** Handler for OS calls not covered by mounts. Consulted only by
    *  `resumeAuto()` — `feedStart` always surfaces OS calls as snapshots. */
   os?: OsCallback
@@ -144,12 +187,15 @@ interface PendingFuture {
 }
 
 /**
- * One worker process dedicated to one REPL session; created by
+ * One worker dedicated to one REPL session; created by
  * [`Monty.checkout`]. Session state (globals, functions) persists across
  * `feedRun` calls. Close it (or `await using`) to return the worker to the
  * pool.
  */
 export class MontySession {
+  /** Stable worker identity within its pool, retained during turns and after session close. */
+  readonly workerId: number | undefined
+
   private readonly native: NativeSession
   /** Set once the session is unusable: crashed worker or protocol error. */
   private broken: Error | null = null
@@ -157,37 +203,76 @@ export class MontySession {
   /** Set once the session has been fed or restored; `loadSession` /
    *  `loadSnapshot` are valid only while unset (a fresh session). */
   private driven = false
+  /** Session-scoped `ClassInstance` registry (mirrors pydantic_monty): every
+   *  wrapper sent through any boundary of this session lives here so method
+   *  calls, lazy lookups and returns route back to the original object. */
+  private readonly instances = new InstanceStore()
 
-  /** @internal — sessions are created by `Monty.checkout`. */
-  constructor(native: NativeSession) {
+  /** @internal — sessions are created by `Monty.checkout`, which validates the modules first. */
+  constructor(
+    native: NativeSession,
+    /** The checkout's `externalModules`, answering every feed's imports. */
+    private readonly modules: HostModules = new HostModules(undefined),
+  ) {
     this.native = native
+    this.workerId = native.workerId ?? undefined
   }
 
   /**
    * Executes one snippet in the worker, driving external function calls
    * (which may return promises), OS callbacks, and print callbacks in this
    * process. Returns the snippet's trailing expression value.
+   *
+   * Node callbacks preserve the caller's async context. With telemetry enabled,
+   * spans created inside callbacks nest under the corresponding Monty operation.
    */
   async feedRun(code: string, options: FeedOptions = {}): Promise<unknown> {
     this.ensureUsable()
     this.driven = true
     const printTarget = new PrintTarget(options.printCallback)
-    const onPrint = printTarget.write.bind(printTarget)
-    // A fresh answerer (and its pending-future map) per feed, so promises the
-    // worker never asks about again cannot accumulate across feeds.
-    const answerer = new TurnAnswerer(this.native, options.externalLookup, options.os)
+    // Discard pending futures between feeds.
+    const answerer = new TurnAnswerer(this.native, this.instances, options.externalLookup, this.modules, options.os)
+    const onPrint = bindPrintCallback((stream, text) => printTarget.write(stream, text))
+    // streamed calls arrive mid-turn, so each starts while the sandbox runs
+    const onStreamedCall = bindStreamedCallCallback((callId) => {
+      if (printTarget.hasFailed()) {
+        // a failed print ends the feed, so no host call may start after one;
+        // still take the call, or the session holds its arguments until it closes
+        this.native.takeStreamedCall(callId)
+      } else {
+        answerer.startStreamedCall(callId)
+      }
+    })
+    return this.driveFeed(code, options, printTarget, answerer, onPrint, onStreamedCall)
+  }
+
+  /** `feedRun`'s drive loop: feeds `code`, then answers each suspension until the turn ends. */
+  private async driveFeed(
+    code: string,
+    options: FeedOptions,
+    printTarget: PrintTarget,
+    answerer: TurnAnswerer,
+    onPrint: ReturnType<typeof bindPrintCallback>,
+    onStreamedCall: ReturnType<typeof bindStreamedCallCallback>,
+  ): Promise<unknown> {
     let turn = (await this.native.feed(
       code,
-      options.inputs ?? null,
+      prepareInputs(options.inputs, this.instances),
       mountsToNative(options.mount),
-      options.skipTypeCheck ?? false,
+      {
+        cwd: options.cwd,
+        skipTypeCheck: options.skipTypeCheck ?? false,
+        asyncFunctions: asyncFunctionNames(options.externalLookup),
+        // the native checkout keeps it for this feed's later turns and drops it with the session
+        onStreamedCall,
+      },
       onPrint,
     )) as NativeTurn
     for (;;) {
       switch (turn.kind) {
         case 'complete':
           printTarget.throwIfFailed()
-          return turn.value
+          return restore(turn.value, this.instances)
         case 'error':
           printTarget.throwIfFailed()
           throw montyErrorFromNative(turn.exception)
@@ -195,9 +280,13 @@ export class MontySession {
           printTarget.throwIfFailed()
           throw new MontyTypingError(turn.diagnostics)
         case 'crashed':
-          throw this.poison(new MontyCrashedError(turn.message, turn))
+        case 'disconnected':
+        case 'shutdown':
+          throw this.poison(lostSessionError(turn))
         case 'protocol':
           throw this.poison(new ProtocolError(turn.message))
+        case 'configuration':
+          throw this.poison(new MontyConfigurationError(turn.message))
       }
       // Print failures take precedence. On a suspension the worker is waiting
       // for a resume we will never send — poison so the next feed fails cleanly
@@ -247,9 +336,13 @@ export class MontySession {
     const driver = this.newDriver(options)
     const turn = (await this.native.feed(
       code,
-      options.inputs ?? null,
+      prepareInputs(options.inputs, this.instances),
       mountsToNative(options.mount),
-      options.skipTypeCheck ?? false,
+      {
+        cwd: options.cwd,
+        skipTypeCheck: options.skipTypeCheck ?? false,
+        // no `asyncFunctions`: every call suspends, so each reaches a snapshot
+      },
       driver.onPrint,
     )) as NativeTurn
     return driver.advance(turn)
@@ -261,22 +354,32 @@ export class MontySession {
    * taken mid-execution.
    *
    * Valid only on a fresh session, before any feed or load (it replaces the
-   * whole session); throws otherwise. The dump restores its own resource limits
-   * and type-check state. Throws if the dump is actually a suspended snapshot.
+   * whole session); throws otherwise. Checkout limits cap the restored limits.
+   * The execution clock must match the dump. Type-check state comes from the dump.
+   * The checkout's `osPolicy` replaces the dump's.
+   * Throws if the dump is actually a suspended snapshot.
+   *
+   * Only load unmodified bytes from a trusted, compatible Monty producer.
+   * The caller must establish provenance and integrity; Monty does not authenticate
+   * snapshots. Invalid snapshots have no correctness or availability guarantees.
+   * Successful loading does not establish validity.
    */
   async loadSession(state: Uint8Array): Promise<void> {
     this.claimFresh()
     const printTarget = new PrintTarget(undefined)
     const turn = (await this.native.restore(bytesForNative(state), [], printTarget.write.bind(printTarget))) as
-      | NativeTurn
-      | LoadedTurn
+      NativeTurn | LoadedTurn
     switch (turn.kind) {
       case 'loaded':
         return
       case 'crashed':
-        throw await this.failedLoad(new MontyCrashedError(turn.message, turn))
+      case 'disconnected':
+      case 'shutdown':
+        throw await this.failedLoad(lostSessionError(turn))
       case 'protocol':
         throw await this.failedLoad(new ProtocolError(turn.message))
+      case 'configuration':
+        throw await this.failedLoad(new MontyConfigurationError(turn.message))
       case 'error':
         throw await this.failedLoad(montyErrorFromNative(turn.exception))
       default:
@@ -287,19 +390,22 @@ export class MontySession {
   /**
    * Restores a dumped **suspended** snapshot — bytes from `feedStart` +
    * `snapshot.dump()` — and resolves to the snapshot to resume. Use
-   * [`loadSession`] for a dump taken between feeds.
+   * [`loadSession`] for a dump taken between feeds. Its snapshot trust requirements
+   * also apply here. Checkout limits cap the restored limits, and the execution
+   * clock must match the dump.
    *
    * Valid only on a fresh session, before any feed or load; throws otherwise.
    * Re-supply the same `mount`s the paused feed used (their host paths are not
    * in the dump), or its filesystem calls degrade into unhandled OS calls.
-   * Throws if the dump is actually an idle session.
+   * The checkout's `osPolicy` replaces the dump's, so the rest of the feed reads
+   * its clock, zone, sleep, process-time and random settings. Throws if the dump
+   * is actually an idle session.
    */
   async loadSnapshot(state: Uint8Array, options: LoadSnapshotOptions = {}): Promise<Snapshot> {
     this.claimFresh()
     const driver = this.newDriver(options)
     const turn = (await this.native.restore(bytesForNative(state), mountsToNative(options.mount), driver.onPrint)) as
-      | NativeTurn
-      | LoadedTurn
+      NativeTurn | LoadedTurn
     if (turn.kind === 'loaded') {
       throw await this.failedLoad(new Error('this dump is an idle session — use loadSession() to restore it'))
     }
@@ -338,22 +444,27 @@ export class MontySession {
     return err
   }
 
-  /** Builds the per-feed snapshot driver (print target, answerer, poison). The
-   *  captured `externalLookup` / `os` back `snapshot.resumeAuto()`. */
-  private newDriver(options: FeedStartOptions): SnapshotDriver {
+  /** Captures the feed's handlers for `snapshot.resumeAuto()`. */
+  private newDriver(options: FeedStartOptions | LoadSnapshotOptions): SnapshotDriver {
     const printTarget = new PrintTarget(options.printCallback)
-    const answerer = new TurnAnswerer(this.native, options.externalLookup, options.os)
-    return new SnapshotDriver(this.native, printTarget, answerer, (err) => this.poison(err))
+    const answerer = new TurnAnswerer(this.native, this.instances, options.externalLookup, this.modules, options.os)
+    return new SnapshotDriver(this.native, this.instances, printTarget, answerer, (err) => this.poison(err))
   }
 
   /**
    * Serializes the worker's session state into opaque bytes via monty's dump
    * format. The session stays usable; the bytes can only be restored by a
    * monty worker of the same version.
+   *
+   * Against a `MontyRemote` server that stores sessions, returns the ID of
+   * a record holding the current state instead; `loadSession` / `loadSnapshot`
+   * accept it like dump bytes. A server that stores nothing may refuse with
+   * `MontyRuntimeError`, and the session carries on.
    */
   async dump(): Promise<Buffer> {
     this.ensureUsable()
-    return bufferFrom(await this.native.dump())
+    const printTarget = new PrintTarget(undefined)
+    return dumpSession(this.native, printTarget.write.bind(printTarget), (err) => this.poison(err))
   }
 
   /**
@@ -374,17 +485,20 @@ export class MontySession {
     this.driven = true
     const printTarget = new PrintTarget(undefined)
     const turn = (await this.native.installDependencies(requirements, printTarget.write.bind(printTarget))) as
-      | NativeTurn
-      | OkTurn
+      NativeTurn | OkTurn
     switch (turn.kind) {
       case 'ok':
         return
       case 'error':
         throw montyErrorFromNative(turn.exception)
       case 'crashed':
-        throw this.poison(new MontyCrashedError(turn.message, turn))
+      case 'disconnected':
+      case 'shutdown':
+        throw this.poison(lostSessionError(turn))
       case 'protocol':
         throw this.poison(new ProtocolError(turn.message))
+      case 'configuration':
+        throw this.poison(new MontyConfigurationError(turn.message))
       default:
         throw this.poison(new ProtocolError(`unexpected turn kind: ${(turn as { kind: string }).kind}`))
     }
@@ -396,6 +510,54 @@ export class MontySession {
    */
   get workerPid(): number | undefined {
     return this.native.workerPid ?? undefined
+  }
+
+  /**
+   * The opaque ID a `MontyRemote` server that stores sessions gave this
+   * session, or `undefined`: local workers, ephemeral sessions and servers that
+   * store nothing. Pass it to `loadSession` / `loadSnapshot` on a fresh session
+   * to start a new session from the state stored under it. Changes when the
+   * pool resumes the session after a server shutdown.
+   *
+   * Before any request this opens the session, costing one round trip and
+   * raising what a refused first request would. Waits for a running turn;
+   * after `close()`, resolves to the last ID seen.
+   */
+  async getSessionId(): Promise<Buffer | undefined> {
+    if (!this.closed) {
+      const turn = (await this.native.open(() => {})) as NativeTurn | OkTurn
+      switch (turn.kind) {
+        case 'ok':
+          break
+        case 'error':
+          throw this.poison(montyErrorFromNative(turn.exception))
+        case 'crashed':
+        case 'disconnected':
+        case 'shutdown':
+          throw this.poison(lostSessionError(turn))
+        case 'protocol':
+          throw this.poison(new ProtocolError(turn.message))
+        case 'configuration':
+          throw this.poison(new MontyConfigurationError(turn.message))
+        default:
+          throw this.poison(new ProtocolError(`unexpected turn kind: ${(turn as { kind: string }).kind}`))
+      }
+    }
+    return this.cachedSessionId()
+  }
+
+  /**
+   * @deprecated `undefined` until the session's first request has been
+   * answered, so it races that request; use `await getSessionId()`.
+   */
+  get sessionId(): Buffer | undefined {
+    return this.cachedSessionId()
+  }
+
+  /** The ID as of the last completed turn, without opening the session. */
+  private cachedSessionId(): Buffer | undefined {
+    const id = this.native.sessionId
+    return id === undefined || id === null ? undefined : bufferFrom(id)
   }
 
   /**
@@ -443,15 +605,23 @@ export class MontySession {
 class TurnAnswerer {
   /** Pending async external calls, by call id. */
   readonly futures = new Map<number, PendingFuture>()
-
   constructor(
     private readonly native: NativeSession,
+    private readonly instances: InstanceStore,
     readonly externalLookup: Record<string, unknown> | undefined,
+    readonly modules: HostModules,
     readonly os: OsCallback | undefined,
   ) {}
 
   /** Answers one suspension turn and returns the resume turn it produces. */
-  async answer(
+  answer(
+    turn: FunctionCallTurn | OsCallTurn | ResolveFuturesTurn | NameLookupTurn,
+    onPrint: PrintCallback,
+  ): Promise<NativeTurn> {
+    return runWithCallbackContext(turn.callbackSpanKey, () => this.answerInContext(turn, onPrint))
+  }
+
+  private async answerInContext(
     turn: FunctionCallTurn | OsCallTurn | ResolveFuturesTurn | NameLookupTurn,
     onPrint: PrintCallback,
   ): Promise<NativeTurn> {
@@ -464,6 +634,10 @@ class TurnAnswerer {
         next = this.answerOsCall(turn, onPrint)
         break
       case 'nameLookup': {
+        if (turn.objectId !== undefined && turn.objectId !== null) {
+          next = this.answerObjectLookup(turn, turn.objectId, onPrint)
+          break
+        }
         // A callable entry resolves to a host function (by display name); any
         // other value is converted and returned directly; an absent name is
         // left undefined so the sandbox raises NameError. Only own keys count
@@ -476,10 +650,13 @@ class TurnAnswerer {
           next = this.native.resumeNameLookup(null, null, onPrint)
         } else {
           const v = lookup[turn.name]
-          if (typeof v === 'function') {
+          if (isAsyncFunction(v)) {
+            // by value, so the native converter sees that it is async
+            next = this.native.resumeNameLookup(null, { value: v }, onPrint)
+          } else if (typeof v === 'function') {
             next = this.native.resumeNameLookup((v as ExternalFunction).name || '<anonymous>', null, onPrint)
           } else {
-            next = this.native.resumeNameLookup(null, { value: v }, onPrint)
+            next = this.native.resumeNameLookup(null, { value: prepare(v, this.instances) }, onPrint)
           }
         }
         break
@@ -492,23 +669,22 @@ class TurnAnswerer {
   }
 
   /** Calls the matching external function and resumes with its result. */
-  private answerFunctionCall(call: FunctionCallTurn, onPrint: PrintCallback): Promise<object> {
-    if (call.methodCall) {
-      // Dataclass method dispatch needs host-side class objects, which this
-      // package has no registry for (unlike pydantic_monty).
-      return this.native.resumeError(
-        'RuntimeError',
-        `method calls on host objects are not supported: ${call.functionName}`,
-        onPrint,
-      )
+  private async answerFunctionCall(call: FunctionCallTurn, onPrint: PrintCallback): Promise<object> {
+    if (call.objectId !== undefined && call.objectId !== null) {
+      return this.answerMethodCall(call, call.objectId, onPrint)
     }
-    // Own keys only, as in the nameLookup branch: an inherited callable (e.g.
-    // `Object.prototype.toString`) must never be dispatched as a host function.
-    const externalLookup = this.externalLookup
-    if (externalLookup === undefined || !Object.prototype.hasOwnProperty.call(externalLookup, call.functionName)) {
+    let resolved: { value: unknown } | undefined
+    try {
+      resolved = await this.hostEntry(call.functionName)
+    } catch (err) {
+      // Raise getter errors at the sandbox call.
+      const { excType, message } = jsErrorParts(err)
+      return this.native.resumeError(excType, message, onPrint)
+    }
+    if (resolved === undefined) {
       return this.native.resumeNotFound(onPrint)
     }
-    const entry = externalLookup[call.functionName]
+    const entry = resolved.value
     if (typeof entry !== 'function') {
       // A cached function proxy whose entry was later replaced by a plain
       // value: raise what CPython would for calling that value, matching the
@@ -518,23 +694,330 @@ class TurnAnswerer {
     const fn = entry as ExternalFunction
     let returned: unknown
     try {
-      returned = fn(...(buildCallArgs(call) as never[]))
+      const [args, kwargs] = restoreCallArgs(call, this.instances)
+      returned = fn(...(buildCallArgs(args, kwargs) as never[]))
     } catch (err) {
       const { excType, message } = jsErrorParts(err)
       return this.native.resumeError(excType, message, onPrint)
     }
-    if (isThenable(returned)) {
-      this.registerFuture(call.callId, Promise.resolve(returned))
-      return this.native.resumeFuture(onPrint)
-    }
-    return this.native.resumeReturn(returned, onPrint)
+    return isThenable(returned)
+      ? this.answerAwaitedCall(call, returned, onPrint)
+      : this.resumeWithValue(returned, onPrint)
   }
 
   /**
-   * Answers an OS call: the feed's mounts get first refusal, then the `os`
-   * callback, then the sandbox's own no-handler default.
+   * Resolves an own property of `externalLookup` or a dotted module path.
+   * Inherited callables must never run. Box the result so this async return
+   * cannot invoke a plain value's `then` method.
+   */
+  private async hostEntry(functionName: string): Promise<{ value: unknown } | undefined> {
+    const dot = functionName.lastIndexOf('.')
+    if (dot < 0) {
+      return boxed(ownEntry(this.externalLookup, functionName))
+    }
+    const [top, ...rest] = functionName.slice(0, dot).split('.')
+    let resolved = await this.module(top as string)
+    for (const part of rest) {
+      if (resolved === undefined) break
+      resolved = submodule(resolved, part)
+    }
+    if (resolved === undefined) {
+      return undefined
+    }
+    // a module holds no `_` name, so a forged private name finds nothing
+    const attr = functionName.slice(dot + 1)
+    const entry = ownEntry(resolved.attrs, attr)
+    // Preserve the receiver of `module.attr(...)`.
+    return boxed(typeof entry === 'function' ? (entry as ExternalFunction).bind(resolved.receiver) : entry)
+  }
+
+  /**
+   * Starts a call the native session announced mid-turn to the feed's streamed-call
+   * callback (see `NativeSession::feed` in src/pool.rs), registering its future at once so a later `resolveFutures`
+   * finds it. Runs in the call's callback context, in order with the turn's prints.
+   */
+  startStreamedCall(callId: number): void {
+    const call = this.native.takeStreamedCall(callId) as NativeStreamedCall | null
+    if (call !== null) {
+      this.registerFuture(
+        call.callId,
+        this.startCall(call).then(({ promise }) => promise),
+      )
+    }
+  }
+
+  /** Resolves and calls one started call's function; the promise settles with its outcome. */
+  private async startCall(call: NativeStreamedCall): Promise<{ promise: Promise<unknown> }> {
+    let resolved: { value: unknown } | undefined
+    try {
+      resolved = await this.hostEntry(call.functionName)
+    } catch (err) {
+      return { promise: Promise.reject(err) }
+    }
+    if (resolved === undefined) {
+      // a future settles only with a value or an error, so "not found" is the NameError a suspension raises
+      return { promise: Promise.reject(pythonError('NameError', `name '${call.functionName}' is not defined`)) }
+    }
+    if (typeof resolved.value !== 'function') {
+      return { promise: Promise.reject(pythonError('TypeError', notCallableMessage(resolved.value))) }
+    }
+    return { promise: this.callAsPromise(resolved.value as ExternalFunction, call) }
+  }
+
+  /** Calls `fn` with the call's arguments, folding a synchronous return or throw into a promise. */
+  private callAsPromise(
+    fn: ExternalFunction,
+    call: { args: unknown[]; kwargs: [unknown, unknown][] },
+  ): Promise<unknown> {
+    try {
+      const [args, kwargs] = restoreCallArgs(call, this.instances)
+      return Promise.resolve(fn(...(buildCallArgs(args, kwargs) as never[])))
+    } catch (err) {
+      return Promise.reject(err)
+    }
+  }
+
+  /**
+   * Resolves a module, caching each factory's result for the session.
+   * Await only real Promises. Invalid results raise TypeError at the requesting
+   * import, call or stub request (see [`HostModules.install`]).
+   */
+  private async module(name: string): Promise<ExternalModule | undefined> {
+    const resolved = this.modules.resolved.get(name)
+    if (resolved !== undefined) {
+      return resolved
+    }
+    const entry = this.modules.entry(name)
+    if (entry === undefined) {
+      return undefined
+    }
+    if (entry instanceof ExternalModule) {
+      return entry
+    }
+    const returned = (entry as () => unknown)()
+    return this.modules.install(name, returned instanceof Promise ? await returned : returned)
+  }
+
+  /**
+   * Returns the host module, else the module's `.py` file from its search path
+   * (see `answerImportFile`), else not-found for `ModuleNotFoundError`.
+   */
+  private async answerImport(call: OsCallTurn, onPrint: PrintCallback): Promise<object> {
+    const [args] = restoreCallArgs(call, this.instances)
+    const name = args[0]
+    if (typeof name !== 'string') {
+      return this.native.resumeNotFound(onPrint)
+    }
+    let value: unknown
+    try {
+      // Raise factory and getter errors at the sandbox import.
+      const entry = await this.module(name)
+      if (entry === undefined) {
+        return this.answerImportFile(name, args[1], onPrint)
+      }
+      value = moduleValue(name, entry)
+    } catch (err) {
+      const { excType, message } = jsErrorParts(err)
+      return this.native.resumeError(excType, message, onPrint)
+    }
+    return this.resumeWithValue(value, onPrint)
+  }
+
+  /**
+   * Answers an import no host module serves with the module's `.py` file: each
+   * candidate on its search path is read through `os` first, then the feed's
+   * mounts. A call with no search path, from a worker predating file imports,
+   * gets not-found.
+   */
+  private async answerImportFile(name: string, searchPath: unknown, onPrint: PrintCallback): Promise<object> {
+    for (const path of importCandidates(name, searchPath)) {
+      const read = await this.readImportCandidate(path, onPrint)
+      switch (read.kind) {
+        case 'moduleText':
+          return this.native.resumeModuleFile(path, read.text, onPrint)
+        case 'moduleReadError':
+          return this.native.resumeError(read.excType, read.message, onPrint)
+        case 'moduleMissing':
+        case 'notMounted':
+          continue
+        default:
+          // the mount read lost the worker: that is the turn's outcome
+          return read
+      }
+    }
+    return this.native.resumeNotFound(onPrint)
+  }
+
+  /** Reads one candidate file of an import: `os` first, the feed's mounts when it declines. */
+  private async readImportCandidate(
+    path: string,
+    onPrint: PrintCallback,
+  ): Promise<ModuleReadTurn | NotMountedTurn | NativeTurn> {
+    if (this.os !== undefined) {
+      let returned: unknown
+      try {
+        // normalized as for any OS call, so a handler checking a prefix never sees `..`
+        returned = this.os(READ_TEXT_CALL, [normalizeVirtualPath(path)], kwargsToRecord([]))
+        if (isThenable(returned)) {
+          returned = await returned
+        }
+      } catch (err) {
+        const { excType, message } = jsErrorParts(err)
+        return MISSING_FILE_ERRORS.has(excType)
+          ? { kind: 'moduleMissing' }
+          : { kind: 'moduleReadError', excType, message }
+      }
+      if (returned !== NOT_HANDLED) {
+        return typeof returned === 'string'
+          ? { kind: 'moduleText', text: returned }
+          : {
+              kind: 'moduleReadError',
+              excType: 'RuntimeError',
+              message: 'invalid return type: Path.read_text for an import must return a str',
+            }
+      }
+    }
+    return (await this.native.readFromMounts(path, onPrint)) as ModuleReadTurn | NotMountedTurn | NativeTurn
+  }
+
+  /**
+   * Returns requested modules' `.pyi` stubs and their submodules by dotted path,
+   * using `null` for missing stubs. Run factories concurrently and reuse their
+   * results for the session's imports.
+   */
+  private async answerImportStubs(call: OsCallTurn, onPrint: PrintCallback): Promise<object> {
+    const [args] = restoreCallArgs(call, this.instances)
+    const names = args[0]
+    if (!Array.isArray(names) || !names.every((name) => typeof name === 'string')) {
+      return this.native.resumeNotFound(onPrint)
+    }
+    // a null prototype: a module named `__proto__` must land as an own key
+    const stubs: Record<string, string | null> = Object.create(null) as Record<string, string | null>
+    try {
+      const entries = await Promise.all((names as string[]).map((name) => this.module(name)))
+      for (const [index, entry] of entries.entries()) {
+        if (entry !== undefined) {
+          collectStubs(names[index] as string, entry, stubs)
+        }
+      }
+    } catch (err) {
+      const { excType, message } = jsErrorParts(err)
+      return this.native.resumeError(excType, message, onPrint)
+    }
+    return this.resumeWithValue(stubs, onPrint)
+  }
+
+  /**
+   * Dispatches a host-routed call on the object registered under `objectId` —
+   * a method on a class instance, or on a `ClassType` wrapper a classmethod
+   * or `__call__` construction (the wrapper's own `init` policy gates it).
+   * Denied/absent names raise `AttributeError` in the sandbox; a
+   * promise-returning method is registered as a pending future.
+   */
+  private answerMethodCall(call: FunctionCallTurn, objectId: string, onPrint: PrintCallback): Promise<object> {
+    const wrapper = this.instances.get(objectId)
+    if (call.functionName.startsWith('_') && call.functionName !== '__call__') {
+      // Defensive re-check of the sandbox's underscore rule (`__call__` is
+      // the one dunder legitimately routed): wire frames from a (possibly
+      // compromised) worker are untrusted.
+      return this.native.resumeError(
+        'AttributeError',
+        attributeErrorMessage(wrapper?.getName() ?? 'object', call.functionName),
+        onPrint,
+      )
+    }
+    if (wrapper === undefined) {
+      // A session restored into a process that never sent the object.
+      const message =
+        `no host object registered for method call '${call.functionName}' (id ${objectId}) — ` +
+        'the instance store is empty after loading a dump into a fresh session'
+      return this.native.resumeError('RuntimeError', message, onPrint)
+    }
+    let returned: unknown
+    try {
+      const [args, kwargs] = restoreCallArgs(call, this.instances)
+      returned = wrapper.callMethod(call.functionName, args, kwargsToRecord(kwargs))
+    } catch (err) {
+      if (err instanceof AttrNotExposed) {
+        return this.native.resumeError('AttributeError', err.message, onPrint)
+      }
+      const { excType, message } = jsErrorParts(err)
+      return this.native.resumeError(excType, message, onPrint)
+    }
+    return isThenable(returned)
+      ? this.answerAwaitedCall(call, returned, onPrint)
+      : this.resumeWithValue(returned, onPrint)
+  }
+
+  /**
+   * Answers a lazy attribute lookup on the host object registered under
+   * `objectId` (a class instance, or a class type for lazy class attrs). An
+   * undefined answer (`resumeNameLookup(null, null, ...)`) makes the sandbox
+   * raise `AttributeError` — used for underscore names, store misses, and
+   * names the wrapper's policy denies. Any other host error (a throwing
+   * getter, a `convertValue` failure, an unconvertible value) is raised in
+   * the sandbox where the lookup suspended, as `answerMethodCall` does for
+   * methods; the sandbox only swallows `AttributeError` for `hasattr` and
+   * `getattr` defaults, so the exception propagates through those too.
+   */
+  private answerObjectLookup(turn: NameLookupTurn, objectId: string, onPrint: PrintCallback): Promise<object> {
+    const wrapper = this.instances.get(objectId)
+    if (wrapper === undefined || turn.name.startsWith('_')) {
+      return this.native.resumeNameLookup(null, null, onPrint)
+    }
+    let outbound: unknown
+    try {
+      outbound = prepare(wrapper.lookupLazyAttr(turn.name), this.instances)
+    } catch (err) {
+      if (err instanceof AttrNotExposed) {
+        return this.native.resumeNameLookup(null, null, onPrint)
+      }
+      const { excType, message } = jsErrorParts(err)
+      return this.native.resumeNameLookupError(excType, message, onPrint)
+    }
+    // `resumeLazyAttr`, not `resumeNameLookup`: a native conversion failure
+    // must raise in the sandbox too, rather than reject the turn
+    return this.native.resumeLazyAttr(outbound, onPrint)
+  }
+
+  /**
+   * Resumes with a host return value, mapping a `prepare` rejection (e.g. an
+   * unwrapped non-plain object) to an in-sandbox error — the same surface a
+   * native conversion failure has — instead of poisoning the session.
+   */
+  private resumeWithValue(value: unknown, onPrint: PrintCallback): Promise<object> {
+    let outbound: unknown
+    try {
+      outbound = prepare(value, this.instances)
+    } catch (err) {
+      const { excType, message } = jsErrorParts(err)
+      return this.native.resumeError(excType, message, onPrint)
+    }
+    return this.native.resumeReturn(outbound, onPrint)
+  }
+
+  /**
+   * Handles imports, type hints and sleeps locally; other calls try mounts, `os`, then the sandbox default.
    */
   async answerOsCall(call: OsCallTurn, onPrint: PrintCallback): Promise<object> {
+    if (call.functionName === IMPORT_CALL) {
+      return this.answerImport(call, onPrint)
+    }
+    if (call.functionName === IMPORT_STUBS_CALL) {
+      return this.answerImportStubs(call, onPrint)
+    }
+    if (call.functionName === GET_TYPE_HINTS_CALL) {
+      // JavaScript functions and classes carry no type hints, which the sandbox reads as `{}`.
+      return this.native.resumeNotHandled(onPrint)
+    }
+    const wait = this.systemSleepFor(call)
+    if (wait !== null) {
+      if (osCallAcceptsFuture(call.functionName)) {
+        return await this.answerAwaitedCall(call, wait, onPrint)
+      }
+      await wait
+      return await this.resumeWithValue(null, onPrint)
+    }
     const mounted = (await this.native.resumeFromMounts(onPrint)) as NativeTurn | NotMountedTurn
     if (mounted.kind !== 'notMounted') {
       return mounted
@@ -544,8 +1027,14 @@ class TurnAnswerer {
     }
     let returned: unknown
     try {
-      returned = this.os(call.functionName, call.args, kwargsToRecord(call.kwargs))
+      const [args, kwargs] = restoreCallArgs(call, this.instances)
+      returned = this.os(call.functionName, args, kwargsToRecord(kwargs))
       if (isThenable(returned)) {
+        if (osCallAcceptsFuture(call.functionName)) {
+          return await this.answerAwaitedCall(call, returned, onPrint)
+        }
+        // The sandbox does not await any other OS call, so a future would be
+        // an error: the wait happens here and only this session is held up.
         returned = await returned
       }
     } catch (err) {
@@ -555,7 +1044,47 @@ class TurnAnswerer {
     if (returned === NOT_HANDLED) {
       return await this.native.resumeNotHandled(onPrint)
     }
-    return await this.native.resumeReturn(returned, onPrint)
+    return await this.resumeWithValue(returned, onPrint)
+  }
+
+  /**
+   * Uses the call's sleep marker, so restored sessions need no local copy of their sleep policy.
+   */
+  private systemSleepFor(call: OsCallTurn): Promise<void> | null {
+    return call.systemSleepSecs === undefined ? null : sleepMs(call.systemSleepSecs * 1000)
+  }
+
+  /**
+   * Answers a call the sandbox awaits with the promise a host callback
+   * returned: settled here when the sandbox has nothing else to run, otherwise
+   * registered as a future so its other tasks run meanwhile.
+   */
+  private answerAwaitedCall(
+    call: { callId: number; allowEagerAwait?: boolean },
+    promise: PromiseLike<unknown>,
+    onPrint: PrintCallback,
+  ): Promise<object> {
+    if (call.allowEagerAwait) {
+      return this.answerEagerCoroutine(call.callId, promise, onPrint)
+    }
+    this.registerFuture(call.callId, Promise.resolve(promise))
+    return this.native.resumeFuture(onPrint)
+  }
+
+  /** Settles an eligible coroutine at its call suspension, including conversion errors. */
+  private async answerEagerCoroutine(
+    callId: number,
+    promise: PromiseLike<unknown>,
+    onPrint: PrintCallback,
+  ): Promise<object> {
+    let result: NativeFutureResult
+    try {
+      result = { callId, ok: true, value: prepare(await promise, this.instances) }
+    } catch (err) {
+      const { excType, message } = jsErrorParts(err)
+      result = { callId, ok: false, excType, message }
+    }
+    return await this.native.resolveFutures([result], onPrint)
   }
 
   /** Tracks a promise so `resolveFutures` can later deliver its outcome. */
@@ -601,7 +1130,14 @@ class TurnAnswerer {
         this.futures.delete(f.callId)
         const outcome = f.outcome!
         if ('ok' in outcome) {
-          return { callId: f.callId, ok: true, value: outcome.ok }
+          // a prepare rejection is delivered as the future's error, matching
+          // how a sync return value's conversion failure surfaces
+          try {
+            return { callId: f.callId, ok: true, value: prepare(outcome.ok, this.instances) }
+          } catch (err) {
+            const { excType, message } = jsErrorParts(err)
+            return { callId: f.callId, ok: false, excType, message }
+          }
         }
         const { excType, message } = jsErrorParts(outcome.err)
         return { callId: f.callId, ok: false, excType, message }
@@ -614,6 +1150,7 @@ class TurnAnswerer {
 class PrintTarget {
   private readonly callback: PrintCallback | undefined
   private failure: unknown = null
+  private failed = false
 
   constructor(input: PrintTargetInput | undefined) {
     // Collectors adapt once to a function so the drive loop / native path stay typed as PrintCallback.
@@ -625,11 +1162,15 @@ class PrintTarget {
   }
 
   write(stream: 'stdout' | 'stderr', text: string): void {
-    if (this.failure !== null) {
+    if (this.failed) {
       return
     }
     if (this.callback === undefined) {
-      ;(stream === 'stdout' ? process.stdout : process.stderr).write(text)
+      if (typeof process !== 'undefined' && process.stdout && process.stderr) {
+        ;(stream === 'stdout' ? process.stdout : process.stderr).write(text)
+      } else {
+        ;(stream === 'stdout' ? console.log : console.error)(text)
+      }
       return
     }
     try {
@@ -638,13 +1179,19 @@ class PrintTarget {
       // Captured and re-thrown at the turn boundary: this function is called
       // from the native binding's threadsafe-function bridge, where a throw
       // would be an unhandled error rather than failing the feed.
+      this.failed = true
       this.failure = err
     }
   }
 
+  /** Whether a print callback has failed this feed. */
+  hasFailed(): boolean {
+    return this.failed
+  }
+
   /** Print failures take precedence over the turn's own outcome. */
   throwIfFailed(): void {
-    if (this.failure !== null) {
+    if (this.failed) {
       throw this.failure
     }
   }
@@ -657,17 +1204,23 @@ class PrintTarget {
  * produces, so they all answer the same worker with the same print sink.
  */
 class SnapshotDriver {
+  /** Captured before the first feed/load await and shared by the snapshot chain, never serialized. */
+  readonly traceBaseContext = ContextAPI.active()
+
   /** Exposed so the session's first turn can stream prints through it. */
-  readonly onPrint: PrintCallback
+  get onPrint(): PrintCallback {
+    return bindPrintCallback((stream, text) => this.printTarget.write(stream, text))
+  }
 
   constructor(
     private readonly native: NativeSession,
+    /** The owning session's instance registry, shared so snapshot resumes see
+     *  wrappers sent by earlier feeds. Read by the snapshot classes. */
+    readonly instances: InstanceStore,
     private readonly printTarget: PrintTarget,
     private readonly answerer: TurnAnswerer,
     private readonly poison: (err: Error) => Error,
-  ) {
-    this.onPrint = printTarget.write.bind(printTarget)
-  }
+  ) {}
 
   /** Resolves a turn to the next snapshot, answering nothing automatically. */
   async advance(turn: NativeTurn): Promise<Snapshot> {
@@ -675,7 +1228,7 @@ class SnapshotDriver {
       switch (turn.kind) {
         case 'complete':
           this.printTarget.throwIfFailed()
-          return new MontyComplete(turn.value)
+          return new MontyComplete(restore(turn.value, this.instances))
         case 'error':
           this.printTarget.throwIfFailed()
           throw montyErrorFromNative(turn.exception)
@@ -683,9 +1236,13 @@ class SnapshotDriver {
           this.printTarget.throwIfFailed()
           throw new MontyTypingError(turn.diagnostics)
         case 'crashed':
-          throw this.poison(new MontyCrashedError(turn.message, turn))
+        case 'disconnected':
+        case 'shutdown':
+          throw this.poison(lostSessionError(turn))
         case 'protocol':
           throw this.poison(new ProtocolError(turn.message))
+        case 'configuration':
+          throw this.poison(new MontyConfigurationError(turn.message))
         case 'osCall':
           // Every OS call surfaces; mounts and the `os` callback are consulted
           // only by `resumeAuto`.
@@ -734,10 +1291,23 @@ class SnapshotDriver {
     return this.advance(next)
   }
 
+  /** Whether host promises remain for automatic resolution. */
+  get hasPendingFutures(): boolean {
+    return this.answerer.futures.size > 0
+  }
+
   // resume primitives — each runs one turn, then advances to the next snapshot
 
   async resumeReturn(value: unknown): Promise<Snapshot> {
-    return this.advance((await this.native.resumeReturn(value, this.onPrint)) as NativeTurn)
+    // a prepare rejection surfaces as an in-sandbox error, like a native
+    // conversion failure would
+    let outbound: unknown
+    try {
+      outbound = prepare(value, this.instances)
+    } catch (err) {
+      return this.resumeError(err)
+    }
+    return this.advance((await this.native.resumeReturn(outbound, this.onPrint)) as NativeTurn)
   }
 
   async resumeError(err: unknown): Promise<Snapshot> {
@@ -758,27 +1328,60 @@ class SnapshotDriver {
   }
 
   async resumeNameLookup(functionName: string | null): Promise<Snapshot> {
-    // feedStart name-lookup snapshots only resolve to functions (by name).
     return this.advance((await this.native.resumeNameLookup(functionName, null, this.onPrint)) as NativeTurn)
   }
 
+  async resumeNameLookupValue(value: unknown): Promise<Snapshot> {
+    return this.advance(
+      (await this.native.resumeNameLookup(null, { value: prepare(value, this.instances) }, this.onPrint)) as NativeTurn,
+    )
+  }
+
   async resolveFutures(results: NativeFutureResult[]): Promise<Snapshot> {
-    return this.advance((await this.native.resolveFutures(results, this.onPrint)) as NativeTurn)
+    const next = (await this.native.resolveFutures(results, this.onPrint)) as NativeTurn
+    for (const result of results) {
+      this.answerer.futures.delete(result.callId)
+    }
+    return this.advance(next)
   }
 
   async dump(): Promise<Buffer> {
-    return bufferFrom(await this.native.dump())
+    return dumpSession(this.native, this.onPrint, this.poison)
   }
 }
 
-/** Marks a snapshot single-use: each may be resumed at most once. */
+/** Shares tracing context access and the single-resume check across snapshot kinds. */
 class SingleUse {
   private used = false
+
+  /** Retains the suspension's telemetry parent until the snapshot is resumed. */
+  protected constructor(
+    private readonly callbackSpanKey: string | undefined,
+    private readonly traceBaseContext: Context,
+  ) {}
+
+  /**
+   * Returns the suspension's OTel context without activating it or resuming execution.
+   * Preserves context entries captured at `feedStart` / `loadSnapshot`; without Monty tracing,
+   * returns that captured context unchanged. Access after resume throws; previously returned
+   * contexts remain usable but do not keep the suspension span open.
+   */
+  traceContext(): Context {
+    this.ensureUnused()
+    return getCallbackContext(this.callbackSpanKey, this.traceBaseContext)
+  }
+
+  /** Consumes the snapshot's single resume, independently of its tracing context. */
   protected claim(): void {
+    this.ensureUnused()
+    this.used = true
+  }
+
+  /** Rejects operations on a suspension the caller has already answered. */
+  protected ensureUnused(): void {
     if (this.used) {
       throw new Error('snapshot has already been resumed')
     }
-    this.used = true
   }
 }
 
@@ -795,7 +1398,14 @@ export class FunctionSnapshot extends SingleUse {
   readonly kwargs: Record<string, unknown>
   readonly callId: number
   readonly isOsFunction: boolean
-  readonly isMethodCall: boolean
+  /** `resumeAuto` may await a coroutine directly at this suspension. */
+  readonly allowEagerAwait: boolean
+  /** Set for host-routed calls: the receiver's store uuid — a class
+   *  instance, or a class type (a classmethod, or `__call__` construction).
+   *  The receiver is not in `args`; `null` for plain external calls. */
+  readonly objectId: string | null
+  /** Where the call expression is in the source. */
+  readonly position: SourceRange
 
   /** @internal */
   constructor(
@@ -803,13 +1413,16 @@ export class FunctionSnapshot extends SingleUse {
     private readonly turn: FunctionCallTurn | OsCallTurn,
     isOsFunction: boolean,
   ) {
-    super()
+    super(turn.callbackSpanKey, driver.traceBaseContext)
+    this.position = turn.position
     this.functionName = turn.functionName
-    this.args = turn.args
-    this.kwargs = kwargsToRecord(turn.kwargs)
+    const [args, kwargs] = restoreCallArgs(turn, driver.instances)
+    this.args = args
+    this.kwargs = kwargsToRecord(kwargs)
     this.callId = turn.callId
     this.isOsFunction = isOsFunction
-    this.isMethodCall = 'methodCall' in turn ? turn.methodCall : false
+    this.allowEagerAwait = turn.allowEagerAwait ?? false
+    this.objectId = 'objectId' in turn ? (turn.objectId ?? null) : null
   }
 
   /** Resumes with the call's return value. */
@@ -822,8 +1435,8 @@ export class FunctionSnapshot extends SingleUse {
    * Answers this call automatically from the `externalLookup` / `os` captured
    * at `feedStart` / `loadSnapshot`, then resolves to the next snapshot (or
    * `MontyComplete`). A name absent from `externalLookup` makes the sandbox
-   * raise `NameError`; a promise-returning external is registered as a future
-   * (settled later by [`FutureSnapshot.resumeAuto`]). Resumes at most once.
+   * raise `NameError`. Eligible promises are awaited directly; others settle
+   * later through [`FutureSnapshot.resumeAuto`]. Resumes at most once.
    */
   resumeAuto(): Promise<Snapshot> {
     this.claim()
@@ -867,21 +1480,39 @@ export class FunctionSnapshot extends SingleUse {
 /** A paused execution waiting for the value of an undefined name. */
 export class NameLookupSnapshot extends SingleUse {
   readonly variableName: string
+  /** Set for lazy attribute lookups on a host-backed object (a class
+   *  instance, or a class type): the receiver's store uuid. `null` for
+   *  plain name lookups. */
+  readonly objectId: string | null
+  /** Where the name (or attribute access) is in the source. */
+  readonly position: SourceRange
 
   /** @internal */
   constructor(
     private readonly driver: SnapshotDriver,
     private readonly turn: NameLookupTurn,
   ) {
-    super()
+    super(turn.callbackSpanKey, driver.traceBaseContext)
+    this.position = turn.position
     this.variableName = turn.name
+    this.objectId = turn.objectId ?? null
   }
 
-  /** Resolves the name to an external function by name, or — with no argument
-   *  — lets the sandbox raise `NameError`. */
+  /** Resolves the name to an external function by name, or — with no
+   *  argument — leaves it unresolved: the sandbox raises `NameError` for a
+   *  plain lookup, `AttributeError` when `objectId` is set. */
   resume(functionName?: string): Promise<Snapshot> {
     this.claim()
     return this.driver.resumeNameLookup(functionName ?? null)
+  }
+
+  /** Resolves the lookup to `value` directly (any convertible value,
+   *  including `null`/`undefined` → `None`) — the way to answer a lazy
+   *  `objectId` attribute lookup by hand, and the counterpart of
+   *  pydantic_monty's `resume(value=...)`. Resumes at most once. */
+  resumeValue(value: unknown): Promise<Snapshot> {
+    this.claim()
+    return this.driver.resumeNameLookupValue(value)
   }
 
   /**
@@ -903,13 +1534,16 @@ export class NameLookupSnapshot extends SingleUse {
 /** A paused execution where every sandbox task is blocked on external futures. */
 export class FutureSnapshot extends SingleUse {
   readonly pendingCallIds: number[]
+  /** Where the main task's blocked `await` is in the source. */
+  readonly position: SourceRange
 
   /** @internal */
   constructor(
     private readonly driver: SnapshotDriver,
     private readonly turn: ResolveFuturesTurn,
   ) {
-    super()
+    super(turn.callbackSpanKey, driver.traceBaseContext)
+    this.position = turn.position
     this.pendingCallIds = turn.pendingCallIds
   }
 
@@ -921,19 +1555,30 @@ export class FutureSnapshot extends SingleUse {
         const { excType, message } = jsErrorParts(result.error)
         return { callId: result.callId, ok: false, excType, message }
       }
-      return { callId: result.callId, ok: true, value: result.value }
+      // a prepare rejection is delivered as the future's error, like a sync
+      // return value's conversion failure
+      try {
+        return { callId: result.callId, ok: true, value: prepare(result.value, this.driver.instances) }
+      } catch (err) {
+        const { excType, message } = jsErrorParts(err)
+        return { callId: result.callId, ok: false, excType, message }
+      }
     })
     return this.driver.resolveFutures(native)
   }
 
   /**
-   * Waits for one or more of the pending promises registered by earlier
-   * `resumeAuto` calls to settle, delivers them, and resolves to the next
-   * snapshot. Throws if there are no tracked promises for these ids — e.g. on a
-   * snapshot restored via `loadSnapshot`, whose promises lived in the previous
-   * process (resolve those manually with `resume([...])`). Resumes at most once.
+   * Waits for registered host promises, delivers their outcomes, and returns
+   * the next snapshot. With no registered promises (e.g. after `loadSnapshot`),
+   * rejects without consuming the snapshot or invalidating the session;
+   * use `resume([...])` instead. Once automatic resolution starts, the snapshot
+   * is consumed even if it fails.
    */
   resumeAuto(): Promise<Snapshot> {
+    this.ensureUnused()
+    if (this.turn.pendingCallIds.length > 0 && !this.driver.hasPendingFutures) {
+      return Promise.reject(new Error('no pending host promises to resume; use resume([...])'))
+    }
     this.claim()
     return this.driver.resumeAuto(this.turn)
   }
@@ -949,25 +1594,203 @@ export class MontyComplete {
   constructor(readonly output: unknown) {}
 }
 
-/** Positional args, with kwargs appended as an object when present. */
-function buildCallArgs(call: FunctionCallTurn): unknown[] {
-  const args = [...call.args]
-  if (call.kwargs.length > 0) {
-    args.push(kwargsToRecord(call.kwargs))
+/** The OS call the sandbox makes for an `import` it cannot resolve itself. */
+const IMPORT_CALL = 'import'
+
+/** The OS call a type-checked feed makes for the stubs of the host modules it imports. */
+const IMPORT_STUBS_CALL = 'import_stubs'
+
+/** The OS call `typing.get_type_hints()` makes for a host function or class. */
+const GET_TYPE_HINTS_CALL = 'typing.get_type_hints'
+
+/** Modules keyed by import name, read when a snippet first imports one: invalid identifiers, keywords
+ *  and sandbox-provided names throw there. Factories run at most once per session and may return a Promise. */
+export type ExternalModules = Record<string, ExternalModule | (() => ExternalModule | Promise<ExternalModule>)>
+
+/**
+ * A session's modules and cached factory results. The checkout's record is read
+ * live and an entry is validated when a snippet first reaches it, so the host may
+ * add modules during the session.
+ * @internal
+ */
+export class HostModules {
+  /** Factory results cached for this session. */
+  readonly resolved = new Map<string, ExternalModule>()
+
+  /** The checkout's record, kept by reference so later additions are importable. */
+  private readonly entries: ExternalModules
+
+  constructor(entries: ExternalModules | undefined) {
+    const proto = entries !== undefined && typeof entries === 'object' ? Object.getPrototypeOf(entries) : undefined
+    if (entries !== undefined && proto !== Object.prototype && proto !== null) {
+      throw new TypeError(
+        `externalModules must be a plain object of module name to ExternalModule, got ${kindOf(entries)}`,
+      )
+    }
+    this.entries = entries ?? {}
   }
-  return args
+
+  /** Checks and caches a factory result. */
+  install(name: string, returned: unknown): ExternalModule {
+    if (!(returned instanceof ExternalModule)) {
+      throw new TypeError(`externalModules.${name}() returned ${kindOf(returned)}, not an ExternalModule`)
+    }
+    this.resolved.set(name, returned)
+    return returned
+  }
+
+  /**
+   * The top-level entry for `name` (own keys only), validated now that a snippet
+   * reaches it: a module name the sandbox does not provide, mapped to an
+   * `ExternalModule` or a factory.
+   */
+  entry(name: string): ExternalModules[string] | undefined {
+    // an own key holding `undefined` is a bad entry, not an absent one
+    if (!Object.prototype.hasOwnProperty.call(this.entries, name)) {
+      return undefined
+    }
+    const entry = this.entries[name] as unknown
+    checkModuleName(`externalModules.${name}`, name)
+    if (!(entry instanceof ExternalModule) && typeof entry !== 'function') {
+      throw new TypeError(`externalModules.${name} must be an ExternalModule or a function returning one`)
+    }
+    return entry as ExternalModules[string]
+  }
+}
+
+/** `value` wrapped so an async return cannot await it; `undefined` stays absent. */
+function boxed(value: unknown): { value: unknown } | undefined {
+  return value === undefined ? undefined : { value }
+}
+
+function ownEntry(record: unknown, key: string): unknown {
+  return record !== null && typeof record === 'object' && Object.prototype.hasOwnProperty.call(record, key)
+    ? (record as Record<string, unknown>)[key]
+    : undefined
+}
+
+/** The submodule `name` of `module`: the `ExternalModule` under that key, if any. */
+function submodule(module: ExternalModule, name: string): ExternalModule | undefined {
+  const value = ownEntry(module.attrs, name)
+  return value instanceof ExternalModule ? value : undefined
+}
+
+/** A module's attributes in order (all public: the module never holds a `_` name). */
+function publicAttrs(module: ExternalModule): [string, unknown][] {
+  return Object.keys(module.attrs).map((key) => [key, module.attrs[key]])
+}
+
+/** Collects stubs by dotted path, using `null` for modules without stubs. */
+function collectStubs(path: string, entry: ExternalModule, stubs: Record<string, string | null>): void {
+  stubs[path] = entry.stubs ?? null
+  for (const [key, value] of publicAttrs(entry)) {
+    if (value instanceof ExternalModule) {
+      collectStubs(`${path}.${key}`, value, stubs)
+    }
+  }
+}
+
+/**
+ * The module value an import binds: the module's public attrs, with functions
+ * as host functions named by their dotted path (which [`TurnAnswerer.hostEntry`]
+ * resolves back through the module) and nested modules as submodules.
+ */
+function moduleValue(path: string, entry: ExternalModule): HostModuleValue {
+  const attrs = publicAttrs(entry).map(([key, value]): [string, unknown] => {
+    const sent =
+      value instanceof ExternalModule
+        ? moduleValue(`${path}.${key}`, value)
+        : typeof value === 'function'
+          ? namedHostFunction(`${path}.${key}`, value as ExternalFunction)
+          : value
+    return [key, sent]
+  })
+  return new HostModuleValue(path, entry.id, attrs)
+}
+
+/** A proxy named by its dotted path; async when `fn` is, so its calls still start without waiting. */
+function namedHostFunction(name: string, fn: ExternalFunction): ExternalFunction {
+  const proxy: ExternalFunction = isAsyncFunction(fn)
+    ? async (...args: unknown[]) => await fn(...(args as never[]))
+    : (...args: unknown[]) => fn(...(args as never[]))
+  Object.defineProperty(proxy, 'name', { value: name })
+  return proxy
+}
+
+/**
+ * The own `externalLookup` keys holding async functions, sent with the feed so
+ * a bare call to one starts without waiting for the host.
+ * Reads data properties only: a getter runs lazily, when the sandbox reads its
+ * name, and the converter checks the value it returns then.
+ */
+function asyncFunctionNames(lookup: Record<string, unknown> | undefined): string[] {
+  if (lookup === undefined) {
+    return []
+  }
+  return Object.entries(Object.getOwnPropertyDescriptors(lookup))
+    .filter(([, descriptor]) => 'value' in descriptor && isAsyncFunction(descriptor.value))
+    .map(([key]) => key)
+}
+
+/** A JS error the sandbox re-raises as Python's `excType` (see [`jsErrorParts`]). */
+function pythonError(excType: string, message: string): Error {
+  const err = new Error(message)
+  err.name = excType
+  return err
+}
+
+/** Positional args, with kwargs appended as an object when present. */
+function buildCallArgs(args: unknown[], kwargs: [unknown, unknown][]): unknown[] {
+  if (kwargs.length === 0) {
+    return args
+  }
+  return [...args, kwargsToRecord(kwargs)]
+}
+
+/** Prepares each input value for the wire (feed's `inputs` record) with one
+ *  memo, so an object passed under two names is one sandbox object. */
+function prepareInputs(
+  inputs: Record<string, unknown> | undefined,
+  store: InstanceStore,
+): Record<string, unknown> | null {
+  if (inputs === undefined) {
+    return null
+  }
+  // null prototype so an exotic input name (e.g. `__proto__`) stays a plain
+  // property of the rebuilt record
+  const prepared: Record<string, unknown> = Object.create(null)
+  const memo: WalkMemo = new Map()
+  let changed = false
+  for (const [name, value] of Object.entries(inputs)) {
+    prepared[name] = prepare(value, store, memo)
+    changed ||= prepared[name] !== value
+  }
+  return changed ? prepared : inputs
+}
+
+/** Restores a call's args and the values of its `[key, value]` kwarg pairs
+ *  with one memo, so an object the sandbox passed twice is one host object. */
+function restoreCallArgs(
+  call: { args: unknown[]; kwargs: [unknown, unknown][] },
+  store: InstanceStore,
+): [unknown[], [unknown, unknown][]] {
+  const memo: WalkMemo = new Map()
+  const args = call.args.map((value) => restore(value, store, memo))
+  const kwargs = call.kwargs.map(([key, value]): [unknown, unknown] => [key, restore(value, store, memo)])
+  return [args, kwargs]
 }
 
 /**
  * Converts `[key, value]` kwarg pairs into a record (string keys only). The
- * record has a null prototype: keys are sandbox-controlled, and assigning a
- * key like `__proto__` to a normal object would replace its prototype
- * instead of creating a property.
+ * record has a null prototype and a `__proto__` key is dropped: keys are
+ * sandbox-controlled, and a host copying the record with `Object.assign`
+ * or `{...kwargs}` onto an ordinary object must not have its prototype
+ * replaced.
  */
 function kwargsToRecord(pairs: [unknown, unknown][]): Record<string, unknown> {
   const kwargs: Record<string, unknown> = Object.create(null)
   for (const [key, value] of pairs) {
-    if (typeof key === 'string') {
+    if (typeof key === 'string' && key !== '__proto__') {
       kwargs[key] = value
     }
   }
@@ -992,8 +1815,145 @@ function jsErrorParts(err: unknown): { excType: string; message: string } {
   return { excType: 'RuntimeError', message: String(err) }
 }
 
+/** The OS call an import's candidate file is read with, as `open()`'s handler sees it. */
+const READ_TEXT_CALL = 'Path.read_text'
+
+/** The most search-path directories an import searches, as `MAX_SEARCH_DIRS` in monty-types. */
+const MAX_SEARCH_DIRS = 32
+
+/** Errors reading a candidate that mean its file is not there, so the search moves on. */
+const MISSING_FILE_ERRORS = new Set(['FileNotFoundError', 'NotADirectoryError', 'IsADirectoryError', 'PermissionError'])
+
+/**
+ * An import's candidate files, mirroring `ImportArgs::candidates` in
+ * monty-types: per directory, the package `name/__init__.py` before the module
+ * `name.py`. The call comes from an untrusted worker, so a name that is not
+ * dotted identifiers, or a directory that is not absolute, yields nothing, and
+ * only the first `MAX_SEARCH_DIRS` remaining directories are searched. The
+ * paths are built one at a time, so a long name times many directories never
+ * sits in memory, and kept as sent, so mounts check them before collapsing `..`.
+ */
+function* importCandidates(name: string, searchPath: unknown): Generator<string> {
+  if (!Array.isArray(searchPath) || !name.split('.').every((part) => IDENTIFIER.test(part))) {
+    return
+  }
+  const leaf = name.slice(name.lastIndexOf('.') + 1)
+  let searched = 0
+  for (const dir of searchPath) {
+    if (searched === MAX_SEARCH_DIRS) {
+      return
+    }
+    if (typeof dir === 'string' && dir.startsWith('/') && !dir.includes('\0')) {
+      searched++
+      const base = dir.endsWith('/') ? dir.slice(0, -1) : dir
+      yield `${base}/${leaf}/__init__.py`
+      yield `${base}/${leaf}.py`
+    }
+  }
+}
+
+/** An absolute POSIX path with `.` removed and `..` resolved, stopping at `/`, as `normalize_virtual_path` in monty-types. */
+function normalizeVirtualPath(path: string): string {
+  const parts: string[] = []
+  for (const segment of path.split('/')) {
+    if (segment === '..') {
+      parts.pop()
+    } else if (segment !== '' && segment !== '.') {
+      parts.push(segment)
+    }
+  }
+  return `/${parts.join('/')}`
+}
+
+/** A Python identifier, as far as a module name component needs one. */
+const IDENTIFIER = /^[\p{XID_Start}_]\p{XID_Continue}*$/u
+
 function isThenable(value: unknown): value is PromiseLike<unknown> {
   return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function'
+}
+
+/**
+ * Checks `native` out of its pool, raising what a turn would for the same
+ * failure: `MontyRuntimeError` when the server rejects the session's
+ * configuration, `MontyRefusedError` when a remote server refuses to open
+ * the stream at all (no session existed, so retrying is safe),
+ * `MontyCrashedError` / `MontyDisconnectError` / `MontyShutdown` when the worker
+ * is lost, and a `TimeoutError` `DOMException` when no worker became available
+ * within the checkout timeout. Remote connection failures raise `MontyConnectError`;
+ * incompatible client settings raise `MontyConfigurationError`.
+ */
+export async function enterSession(
+  native: NativeSession,
+  telemetryContext: unknown,
+  metadata?: { name: string; value: string }[],
+): Promise<void> {
+  const turn = (await native.enter(telemetryContext, metadata)) as EnterTurn
+  switch (turn.kind) {
+    case 'ok':
+      return
+    case 'exhausted':
+      throw new DOMException(turn.message, 'TimeoutError')
+    case 'error':
+      throw montyErrorFromNative(turn.exception)
+    case 'crashed':
+    case 'disconnected':
+    case 'shutdown':
+      throw lostSessionError(turn)
+    case 'refused':
+      throw new MontyRefusedError(turn.message, turn)
+    case 'connect':
+      throw new MontyConnectError(turn.message, turn)
+    case 'configuration':
+      throw new MontyConfigurationError(turn.message)
+    case 'typingError':
+      throw new Error(turn.diagnostics)
+    case 'protocol':
+      throw new Error(turn.message)
+  }
+}
+
+/**
+ * The error for a turn that lost the session's worker: a crash, a dropped
+ * remote connection, or a remote server shutting down.
+ */
+function lostSessionError(turn: CrashedTurn | DisconnectedTurn | ShutdownTurn): MontyError {
+  switch (turn.kind) {
+    case 'crashed':
+      return new MontyCrashedError(turn.message, turn)
+    case 'disconnected':
+      return new MontyDisconnectError(turn.message, turn)
+    case 'shutdown':
+      return new MontyShutdown(turn.message, turn.dump === undefined ? null : bufferFrom(turn.dump))
+  }
+}
+
+/**
+ * Runs a dump turn, resolving to the session's state or a storing server's
+ * record ID. A refused dump throws `MontyRuntimeError` and leaves the session
+ * usable; a lost worker or protocol failure poisons it.
+ */
+async function dumpSession(
+  native: NativeSession,
+  onPrint: PrintCallback,
+  poison: (err: Error) => Error,
+): Promise<Buffer> {
+  const turn = (await native.dump(onPrint)) as NativeTurn | DumpedTurn
+  switch (turn.kind) {
+    case 'dumped':
+      return bufferFrom(turn.state)
+    case 'error':
+      throw montyErrorFromNative(turn.exception)
+    case 'crashed':
+    case 'disconnected':
+    case 'shutdown':
+      throw poison(lostSessionError(turn))
+    case 'protocol':
+      throw poison(new ProtocolError(turn.message))
+    case 'configuration':
+      throw poison(new MontyConfigurationError(turn.message))
+    default:
+      throw poison(new ProtocolError(`unexpected turn kind: ${(turn as { kind: string }).kind}`))
+  }
 }
 
 function bytesForNative(bytes: Uint8Array): Buffer {
@@ -1002,4 +1962,18 @@ function bytesForNative(bytes: Uint8Array): Buffer {
 
 function bufferFrom(bytes: Uint8Array): Buffer {
   return (typeof Buffer === 'undefined' ? bytes : Buffer.from(bytes)) as Buffer
+}
+
+/**
+ * Resolves after `ms` milliseconds. `setTimeout` takes a signed 32-bit
+ * millisecond count, so a longer wait is chained rather than cut short.
+ */
+async function sleepMs(ms: number): Promise<void> {
+  const MAX_TIMEOUT_MS = 2 ** 31 - 1
+  let left = ms
+  while (left > MAX_TIMEOUT_MS) {
+    await new Promise<void>((resolve) => setTimeout(resolve, MAX_TIMEOUT_MS))
+    left -= MAX_TIMEOUT_MS
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, left))
 }
