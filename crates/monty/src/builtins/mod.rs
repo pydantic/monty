@@ -21,6 +21,7 @@ mod len;
 mod map;
 mod min_max; // min and max share implementation
 mod next;
+pub(crate) mod object_setattr;
 mod oct;
 pub(crate) mod open;
 mod ord;
@@ -42,6 +43,7 @@ use crate::{
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     types::Type,
+    value::Value,
 };
 
 /// Enumerates every interpreter-native Python builtins
@@ -59,6 +61,16 @@ pub(crate) enum Builtins {
 }
 
 impl Builtins {
+    /// Resolves builtin names that evaluate directly to singleton values.
+    #[must_use]
+    pub fn value_from_name(name: &str) -> Option<Value> {
+        match name {
+            "Ellipsis" => Some(Value::Ellipsis),
+            "NotImplemented" => Some(Value::NotImplemented),
+            _ => name.parse::<Self>().ok().map(Value::Builtin),
+        }
+    }
+
     /// Calls this builtin, allowing builtins that need host involvement to yield.
     ///
     /// Most builtins complete synchronously and produce a [`CallResult::Value`].
@@ -149,6 +161,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Reversed => reversed::builtin_reversed(vm, args),
             Self::Round => round::builtin_round(vm, args),
             Self::Setattr => setattr::builtin_setattr(vm, args),
+            Self::ObjectSetattr => object_setattr::builtin_object_setattr(vm, args),
             Self::Sorted => sorted::builtin_sorted(vm, args),
             Self::Sum => sum::builtin_sum(vm, args),
             Self::Type => type_::builtin_type(vm, args),

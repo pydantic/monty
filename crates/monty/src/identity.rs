@@ -4,12 +4,11 @@
 //! must distinguish every identity category. Compact identities remain inline
 //! Python integers; only encodings outside `i64` require a heap `LongInt`.
 
-use monty_types::ResourceError;
 use serde::Serialize;
 
 use crate::{
     builtins::Builtins,
-    heap::HeapReader,
+    heap::Heap,
     modules::ModuleFunctions,
     types::{LongInt, Property},
     value::{Marker, Value},
@@ -30,6 +29,8 @@ pub(crate) enum Identity {
     Undefined,
     /// Python's `Ellipsis` singleton.
     Ellipsis,
+    /// Python's `NotImplemented` singleton.
+    NotImplemented,
     /// Python's `None` singleton.
     None,
     /// Boolean singleton identity.
@@ -64,6 +65,7 @@ impl Identity {
         match value {
             Value::Undefined => Self::Undefined,
             Value::Ellipsis => Self::Ellipsis,
+            Value::NotImplemented => Self::NotImplemented,
             Value::None => Self::None,
             Value::Bool(value) => Self::Bool(*value),
             Value::Int(value) => Self::Int(*value),
@@ -85,9 +87,9 @@ impl Identity {
     /// Encodes this key as a nonnegative Python integer.
     ///
     /// Returns an immediate integer when possible, otherwise allocating a `LongInt`.
-    pub(crate) fn into_value(self, heap: &HeapReader<'_>) -> Result<Value, ResourceError> {
+    pub(crate) fn into_value(self, heap: &Heap) -> Value {
         let payload = match &self {
-            Self::Undefined | Self::Ellipsis | Self::None => 0,
+            Self::Undefined | Self::Ellipsis | Self::NotImplemented | Self::None => 0,
             Self::Bool(value) => u128::from(*value),
             Self::Int(value) => u128::from(zigzag_i64(*value)),
             Self::Float(bits) => u128::from(compact_float_bits(*bits)),
@@ -110,6 +112,7 @@ impl Identity {
         match self {
             Self::Undefined => 0,
             Self::Ellipsis => 1,
+            Self::NotImplemented => 2,
             Self::None => 3,
             Self::Bool(_) => 4,
             Self::Int(_) => 5,

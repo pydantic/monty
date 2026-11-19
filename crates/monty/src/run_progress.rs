@@ -16,6 +16,7 @@ use crate::{
     exception_private::{ExcTypeExt, RunError, RunResult},
     heap::{Heap, HeapReader},
     object_bridge::MontyObjectExt,
+    os_dispatch::release_pending_effect,
     run::Executor,
 };
 
@@ -89,26 +90,6 @@ impl RunProgress {
     }
 }
 
-impl RunProgress {
-    /// Serializes the execution state to a binary format.
-    ///
-    /// # Errors
-    /// Returns an error if serialization fails.
-    pub fn dump(&self) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_allocvec(self)
-    }
-}
-
-impl RunProgress {
-    /// Deserializes execution state from binary format.
-    ///
-    /// # Errors
-    /// Returns an error if deserialization fails.
-    pub fn load(bytes: &[u8]) -> Result<Self, postcard::Error> {
-        postcard::from_bytes(bytes)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // FunctionCall
 // ---------------------------------------------------------------------------
@@ -168,8 +149,7 @@ impl FunctionCall {
         &mut self.snapshot.tracker
     }
 
-    /// Returns the resource tracker, letting hosts inspect resource usage
-    /// (e.g. [`ResourceTracker::current_memory`]) while execution is suspended.
+    /// Returns the resource tracker while execution is suspended.
     #[must_use]
     pub fn tracker(&self) -> &ResourceTracker {
         &self.snapshot.tracker
@@ -269,10 +249,7 @@ impl OsCall {
         self.snapshot.run(result, print)
     }
 
-    /// Returns the resource tracker, letting hosts inspect resource usage
-    /// (e.g. [`ResourceTracker::current_memory`]) while execution is suspended —
-    /// for example verifying that a `read()` counts the file buffer against
-    /// `max_memory` between OS-call resumes.
+    /// Returns the resource tracker while execution is suspended.
     #[must_use]
     pub fn tracker(&self) -> &ResourceTracker {
         &self.snapshot.tracker
@@ -315,8 +292,7 @@ impl NameLookup {
         }
     }
 
-    /// Returns the resource tracker, letting hosts inspect resource usage
-    /// (e.g. [`ResourceTracker::current_memory`]) while execution is suspended.
+    /// Returns the resource tracker while execution is suspended.
     #[must_use]
     pub fn tracker(&self) -> &ResourceTracker {
         &self.snapshot.tracker
@@ -449,8 +425,7 @@ impl ResolveFutures {
         &self.pending_call_ids
     }
 
-    /// Returns the resource tracker, letting hosts inspect resource usage
-    /// (e.g. [`ResourceTracker::current_memory`]) while execution is suspended.
+    /// Returns the resource tracker while execution is suspended.
     #[must_use]
     pub fn tracker(&self) -> &ResourceTracker {
         &self.tracker
@@ -614,10 +589,8 @@ impl Snapshot {
                     ExtFunctionResult::Error(exc) => vm.resume_with_exception(exc.into()),
                     ExtFunctionResult::Future(raw_call_id) => {
                         let call_id = CallId::new(raw_call_id);
-                        match vm.add_pending_call(call_id) {
-                            Ok(()) => vm.run_external(),
-                            Err(err) => vm.resume_with_exception(err),
-                        }
+                        vm.add_pending_call(call_id);
+                        vm.run_external()
                     }
                     ExtFunctionResult::NotFound(function_name) => {
                         vm.resume_with_exception(ExtFunctionResult::not_found_exc(&function_name))
@@ -698,6 +671,13 @@ impl ConvertedExit {
 /// All `Value` → `MontyObject` and `StringId` → `String` conversions happen here,
 /// while the VM (and its heap/interns) are still accessible.
 pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) -> ConvertedExit {
+    // An effect still armed on arrival belongs to an OS call that was answered
+    // without consuming it — a host may reply `ExtFunctionResult::Future`,
+    // whose resume never takes it. It can never apply to whatever suspends
+    // next, so release it here rather than let it reshape an unrelated result
+    // (or leak its file pin when the next OS call overwrites the slot).
+    // Arming for *this* exit happens below, after the slot is clear.
+    release_pending_effect(vm.pending_os_effect.take(), vm.heap);
     match result {
         Ok(FrameExit::Return(value)) => ConvertedExit::Complete(MontyObject::new(value, vm)),
         Ok(FrameExit::ExternalCall {
@@ -716,10 +696,19 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
                 method_call: false,
             }
         }
-        Ok(FrameExit::OsCall { function_call, call_id }) => ConvertedExit::OsCall {
+        Ok(FrameExit::OsCall {
             function_call,
-            call_id: call_id.raw(),
-        },
+            call_id,
+            effect,
+        }) => {
+            // The point of no return: the call is the host's, so a matching
+            // `resume` is guaranteed. Every other destination drops it.
+            vm.pending_os_effect = effect;
+            ConvertedExit::OsCall {
+                function_call,
+                call_id: call_id.raw(),
+            }
+        }
         Ok(FrameExit::MethodCall {
             method_name,
             args,

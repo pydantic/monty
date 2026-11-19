@@ -7,13 +7,12 @@ use std::{
     collections::hash_map::DefaultHasher,
     fmt::Write,
     hash::{Hash, Hasher},
-    mem,
 };
 
 use chrono::{
     Datelike, FixedOffset, NaiveDateTime, NaiveTime, TimeDelta as ChronoTimeDelta, Timelike, format::StrftimeItems,
 };
-use monty_types::{MontyTimeZone, OsFunctionCall, ResourceError};
+use monty_types::{MontyTimeZone, OsFunctionCall};
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -21,7 +20,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapRead, HeapReadOutput, HeapReader},
+    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
     types::{
         AttrCallResult, CmpOrder, LazyHeapSet, PyTrait, TimeDelta, TimeZone, Type,
@@ -149,7 +148,7 @@ pub(crate) fn from_components(
         }
     }
 
-    attach_or_allocate_tzinfo_ref(&mut datetime, tzinfo_ref, heap)?;
+    attach_or_allocate_tzinfo_ref(&mut datetime, tzinfo_ref, heap);
     Ok(datetime)
 }
 
@@ -219,7 +218,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let (tz, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
     let dt = from_components(year, month, day, hour, minute, second, microsecond, tz, tz_ref, vm.heap)?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::DateTime(dt))?))
+    Ok(Value::Ref(vm.heap.allocate(HeapData::DateTime(dt))))
 }
 
 /// Argument shape for `datetime(year, month, day, hour=0, minute=0, second=0,
@@ -318,7 +317,7 @@ pub(crate) fn class_strptime(heap: &mut HeapReader<'_>, args: ArgValues, interns
         timezone_name: None,
         tzinfo_ref: None,
     };
-    Ok(Value::Ref(heap.allocate(HeapData::DateTime(dt))?))
+    Ok(Value::Ref(heap.allocate(HeapData::DateTime(dt))))
 }
 
 /// Classmethod `datetime.fromisoformat(date_string)`.
@@ -338,7 +337,7 @@ pub(crate) fn class_fromisoformat(heap: &mut HeapReader<'_>, args: ArgValues, in
     let dt = parse_iso_datetime(&s, heap)
         .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
 
-    Ok(Value::Ref(heap.allocate(HeapData::DateTime(dt))?))
+    Ok(Value::Ref(heap.allocate(HeapData::DateTime(dt))))
 }
 
 /// Parses an ISO 8601 datetime string into a `DateTime`.
@@ -452,93 +451,59 @@ fn chrono_strptime_formats(fmt: &str) -> Vec<String> {
 }
 
 /// `datetime + timedelta`
-pub(crate) fn py_add(
-    datetime: &DateTime,
-    delta: &TimeDelta,
-    heap: &mut HeapReader<'_>,
-) -> Result<Option<Value>, ResourceError> {
+pub(crate) fn py_add(datetime: &DateTime, delta: &TimeDelta, heap: &mut HeapReader<'_>) -> Option<Value> {
     let chrono_delta = timedelta::chrono_delta(delta);
 
     let next = if let Some(offset) = datetime.offset_seconds {
-        let Some(utc) = to_utc_naive(datetime) else {
-            return Ok(None);
-        };
-        let Some(next_utc) = utc.checked_add_signed(chrono_delta) else {
-            return Ok(None);
-        };
+        let utc = to_utc_naive(datetime)?;
+        let next_utc = utc.checked_add_signed(chrono_delta)?;
         from_utc_naive_with_timezone_parts(next_utc, offset, datetime.timezone_name.clone())
     } else {
-        let Some(next_local) = datetime.naive.checked_add_signed(chrono_delta) else {
-            return Ok(None);
-        };
+        let next_local = datetime.naive.checked_add_signed(chrono_delta)?;
         from_local_naive(next_local)
     };
 
-    let Some(mut next) = next else {
-        return Ok(None);
-    };
-    attach_or_allocate_tzinfo_ref(&mut next, datetime.tzinfo_ref, heap)?;
-    Ok(Some(Value::Ref(heap.allocate(HeapData::DateTime(next))?)))
+    let mut next = next?;
+    attach_or_allocate_tzinfo_ref(&mut next, datetime.tzinfo_ref, heap);
+    Some(Value::Ref(heap.allocate(HeapData::DateTime(next))))
 }
 
 /// `datetime - timedelta`
-pub(crate) fn py_sub_timedelta(
-    datetime: &DateTime,
-    delta: &TimeDelta,
-    heap: &mut HeapReader<'_>,
-) -> Result<Option<Value>, ResourceError> {
+pub(crate) fn py_sub_timedelta(datetime: &DateTime, delta: &TimeDelta, heap: &mut HeapReader<'_>) -> Option<Value> {
     let chrono_delta = timedelta::chrono_delta(delta);
 
     let next = if let Some(offset) = datetime.offset_seconds {
-        let Some(utc) = to_utc_naive(datetime) else {
-            return Ok(None);
-        };
-        let Some(next_utc) = utc.checked_sub_signed(chrono_delta) else {
-            return Ok(None);
-        };
+        let utc = to_utc_naive(datetime)?;
+        let next_utc = utc.checked_sub_signed(chrono_delta)?;
         from_utc_naive_with_timezone_parts(next_utc, offset, datetime.timezone_name.clone())
     } else {
-        let Some(next_local) = datetime.naive.checked_sub_signed(chrono_delta) else {
-            return Ok(None);
-        };
+        let next_local = datetime.naive.checked_sub_signed(chrono_delta)?;
         from_local_naive(next_local)
     };
 
-    let Some(mut next) = next else {
-        return Ok(None);
-    };
-    attach_or_allocate_tzinfo_ref(&mut next, datetime.tzinfo_ref, heap)?;
-    Ok(Some(Value::Ref(heap.allocate(HeapData::DateTime(next))?)))
+    let mut next = next?;
+    attach_or_allocate_tzinfo_ref(&mut next, datetime.tzinfo_ref, heap);
+    Some(Value::Ref(heap.allocate(HeapData::DateTime(next))))
 }
 
 /// `datetime - datetime` returns a timedelta with the difference.
 ///
-/// Both datetimes must be either aware or naive; mixing returns `Ok(None)`.
-pub(crate) fn py_sub_datetime(
-    a: &DateTime,
-    b: &DateTime,
-    heap: &mut HeapReader<'_>,
-) -> Result<Option<Value>, ResourceError> {
+/// Both datetimes must be either aware or naive; mixing returns `None`.
+pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &HeapReader<'_>) -> Option<Value> {
     if is_aware(a) != is_aware(b) {
-        return Ok(None);
+        return None;
     }
 
     let diff = if is_aware(a) {
-        let Some(lhs_utc) = to_utc_naive(a) else {
-            return Ok(None);
-        };
-        let Some(rhs_utc) = to_utc_naive(b) else {
-            return Ok(None);
-        };
+        let lhs_utc = to_utc_naive(a)?;
+        let rhs_utc = to_utc_naive(b)?;
         lhs_utc.signed_duration_since(rhs_utc)
     } else {
         a.naive.signed_duration_since(b.naive)
     };
 
-    let Ok(delta) = timedelta::from_chrono(diff) else {
-        return Ok(None);
-    };
-    Ok(Some(Value::Ref(heap.allocate(HeapData::TimeDelta(delta))?)))
+    let delta = timedelta::from_chrono(diff).ok()?;
+    Some(Value::Ref(heap.allocate(HeapData::TimeDelta(delta))))
 }
 
 fn tzinfo_from_value(value: &Value, heap: &Heap, interns: &Interns) -> RunResult<(Option<TimeZone>, Option<HeapId>)> {
@@ -561,37 +526,32 @@ fn attach_or_allocate_tzinfo_ref(
     datetime: &mut DateTime,
     preferred_tzinfo_ref: Option<HeapId>,
     heap: &mut HeapReader<'_>,
-) -> Result<(), ResourceError> {
+) {
     let Some(offset_seconds) = datetime.offset_seconds else {
         datetime.tzinfo_ref = None;
-        return Ok(());
+        return;
     };
 
     let tzinfo_ref = if let Some(tzinfo_ref) = preferred_tzinfo_ref {
         heap.inc_ref(tzinfo_ref);
         tzinfo_ref
     } else {
-        allocate_tzinfo_ref(offset_seconds, datetime.timezone_name.clone(), heap)?
+        allocate_tzinfo_ref(offset_seconds, datetime.timezone_name.clone(), heap)
     };
     datetime.tzinfo_ref = Some(tzinfo_ref);
-    Ok(())
 }
 
 /// Allocates a timezone object for datetime storage, canonicalizing UTC to the
 /// shared singleton object.
-fn allocate_tzinfo_ref(
-    offset_seconds: i32,
-    timezone_name: Option<String>,
-    heap: &mut HeapReader<'_>,
-) -> Result<HeapId, ResourceError> {
+fn allocate_tzinfo_ref(offset_seconds: i32, timezone_name: Option<String>, heap: &mut HeapReader<'_>) -> HeapId {
     if offset_seconds == 0 && timezone_name.is_none() {
-        let utc = heap.get_timezone_utc()?;
+        let utc = heap.get_timezone_utc();
         defer_drop!(utc, heap);
         let Value::Ref(id) = utc else {
             unreachable!("timezone.utc must be heap-allocated");
         };
         heap.inc_ref(*id);
-        return Ok(*id);
+        return *id;
     }
     let tz = TimeZone {
         offset_seconds,
@@ -758,7 +718,7 @@ fn extract_datetime_replace_kwargs(args: ArgValues, dt: &DateTime, vm: &mut VM<'
         new_tz_ref,
         vm.heap,
     )?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::DateTime(new_dt))?))
+    Ok(Value::Ref(vm.heap.allocate(HeapData::DateTime(new_dt))))
 }
 
 /// Keyword arguments for `datetime.replace()`. All keyword-only; absent fields
@@ -787,10 +747,6 @@ struct DatetimeReplaceArgs {
 }
 
 impl HeapItem for DateTime {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Self>() + self.timezone_name.as_ref().map_or(0, String::len)
-    }
-
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         if let Some(tzinfo_ref) = self.tzinfo_ref {
             stack.push(tzinfo_ref);
@@ -800,7 +756,7 @@ impl HeapItem for DateTime {
 
 /// `HeapRead`-based dispatch for `DateTime`, enabling the `HeapReadOutput` enum to
 /// delegate `PyTrait` calls to heap-resident datetimes.
-impl<'h> PyTrait<'h> for HeapRead<'h, DateTime> {
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
     fn py_type(&self, _vm: &VM<'h>) -> Type {
         Type::DateTime
     }
@@ -824,7 +780,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, DateTime> {
         }))
     }
 
-    fn py_hash(&self, _self_id: HeapId, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         let mut hasher = DefaultHasher::new();
         self.get(vm.heap).hash(&mut hasher);
         Ok(Some(HashValue::new(hasher.finish())))
@@ -845,8 +801,8 @@ impl<'h> PyTrait<'h> for HeapRead<'h, DateTime> {
         Ok(CmpOrder::Ordered(local_micros(a).cmp(&local_micros(b))))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> bool {
-        true
+    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -882,7 +838,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, DateTime> {
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let dt = self.get(vm.heap);
         let Some((year, month, day, hour, minute, second, microsecond)) = to_components(dt) else {
-            return Ok(allocate_string("<out of range>", vm.heap)?);
+            return Ok(allocate_string("<out of range>", vm.heap));
         };
         let mut s = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}");
         if microsecond != 0 {
@@ -891,28 +847,47 @@ impl<'h> PyTrait<'h> for HeapRead<'h, DateTime> {
         if let Some(offset) = offset_seconds(dt) {
             s.push_str(&timezone::format_offset_hms(offset));
         }
-        Ok(allocate_string(s, vm.heap)?)
+        Ok(allocate_string(s, vm.heap))
     }
 
-    fn py_call_attr(
-        &mut self,
-        _self_id: HeapId,
-        vm: &mut VM<'h>,
-        attr: &EitherStr,
-        args: ArgValues,
-    ) -> RunResult<CallResult> {
+    fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let Some(HeapReadOutput::TimeDelta(other)) = other.read_heap(vm) else {
+            return Ok(None);
+        };
+        let value = self.get(vm.heap).clone();
+        let other = *other.get(vm.heap);
+        Ok(py_add(&value, &other, vm.heap))
+    }
+
+    fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        match other.read_heap(vm) {
+            Some(HeapReadOutput::DateTime(other)) => {
+                let value = self.get(vm.heap).clone();
+                let other = other.get(vm.heap).clone();
+                Ok(py_sub_datetime(&value, &other, vm.heap))
+            }
+            Some(HeapReadOutput::TimeDelta(other)) => {
+                let value = self.get(vm.heap).clone();
+                let other = *other.get(vm.heap);
+                Ok(py_sub_timedelta(&value, &other, vm.heap))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
         let dt = self.get(vm.heap).clone();
         match attr.string_id() {
             Some(id) if id == StaticStrings::Isoformat => {
                 args.check_zero_args("datetime.isoformat", vm.heap)?;
                 let s = format_isoformat(&dt, 'T');
-                Ok(CallResult::Value(allocate_string_no_interning(s, vm.heap)?))
+                Ok(CallResult::Value(allocate_string_no_interning(s, vm.heap)))
             }
             Some(id) if id == StaticStrings::Strftime => {
                 let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
                 defer_drop!(format, vm);
                 let formatted = format_datetime_strftime(&dt, format.as_str(vm))?;
-                Ok(CallResult::Value(allocate_string(formatted, vm.heap)?))
+                Ok(CallResult::Value(allocate_string(formatted, vm.heap)))
             }
             Some(id) if id == StaticStrings::Replace => {
                 let result = extract_datetime_replace_kwargs(args, &dt, vm)?;
@@ -937,7 +912,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, DateTime> {
                     i32::try_from(dt.naive.date().month()).expect("month in 1..12"),
                     i32::try_from(dt.naive.date().day()).expect("day in 1..31"),
                 )?;
-                Ok(CallResult::Value(Value::Ref(vm.heap.allocate(HeapData::Date(d))?)))
+                Ok(CallResult::Value(Value::Ref(vm.heap.allocate(HeapData::Date(d)))))
             }
             Some(id) if id == StaticStrings::Timestamp => {
                 args.check_zero_args("datetime.timestamp", vm.heap)?;
@@ -981,10 +956,10 @@ impl<'h> PyTrait<'h> for HeapRead<'h, DateTime> {
                 }
                 if let Some(tz) = timezone_info(&dt) {
                     if tz.offset_seconds == 0 && tz.name.is_none() {
-                        return Ok(Some(CallResult::Value(vm.heap.get_timezone_utc()?)));
+                        return Ok(Some(CallResult::Value(vm.heap.get_timezone_utc())));
                     }
                     return Ok(Some(CallResult::Value(Value::Ref(
-                        vm.heap.allocate(HeapData::TimeZone(tz))?,
+                        vm.heap.allocate(HeapData::TimeZone(tz)),
                     ))));
                 }
                 Ok(Some(CallResult::Value(Value::None)))

@@ -7,8 +7,6 @@
 //! Other asyncio functions (`create_task`, `sleep`, `wait`, etc.) are not implemented.
 //! The host acts as the event loop - Monty yields control when tasks are blocked.
 
-use monty_types::ResourceError;
-
 use crate::{
     args::{ArgValues, FromArgs},
     asyncio::GatherFuture,
@@ -35,12 +33,9 @@ pub(crate) enum AsyncioFunctions {
 /// The module contains only the `gather` function. Other asyncio functions
 /// are not implemented as they would require additional VM/scheduler features.
 ///
-/// # Returns
-/// A HeapId pointing to the newly allocated module.
-///
 /// # Panics
 /// Panics if the required strings have not been pre-interned during prepare phase.
-pub fn create_module(vm: &mut VM<'_>) -> Result<HeapId, ResourceError> {
+pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     let mut module = Module::new(StaticStrings::Asyncio);
 
     module.set_attr(
@@ -54,7 +49,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Result<HeapId, ResourceError> {
         vm,
     );
 
-    vm.heap.allocate(HeapData::Module(module))
+    vm.heap.allocate(HeapData::Module(Box::new(module)))
 }
 pub(super) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues) -> RunResult<CallResult> {
     match functions {
@@ -103,44 +98,29 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let GatherArgs { awaitables } = GatherArgs::from_args(args, vm)?;
     defer_drop_mut!(awaitables, vm);
 
-    // Validate all positional args are awaitable and collect their heap ids.
-    // Both coroutines and external futures live on the heap; transfer
-    // ownership of each arg's HeapId into `items` and forget the `Value` so
-    // its `Drop` doesn't dec_ref the entry we just handed to the gather.
-    let mut items: Vec<HeapId> = Vec::new();
-
-    #[cfg_attr(not(feature = "memory-model-checks"), expect(unused_mut))]
-    for mut arg in awaitables.drain(..) {
-        let id = match &arg {
+    // Validate every argument before transferring any references to the gather,
+    // so an invalid later argument needs no raw-HeapId rollback.
+    for arg in awaitables.iter() {
+        if !matches!(
+            arg,
             Value::Ref(id)
                 if matches!(
                     vm.heap.get(*id),
                     HeapData::Coroutine(_) | HeapData::ExternalFuture(_) | HeapData::GatherFuture(_)
-                ) =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        };
-
-        if let Some(id) = id {
-            items.push(id);
-            // Transfer ownership of the heap ref to the gather.
-            #[cfg(feature = "memory-model-checks")]
-            arg.dec_ref_forget();
-        } else {
-            arg.drop_with(vm.heap);
-            for id in items {
-                vm.heap.dec_ref(id);
-            }
+                )
+        ) {
             return Err(ExcType::type_error(
                 "An asyncio.Future, a coroutine or an awaitable is required",
             ));
         }
     }
 
+    let items = awaitables
+        .drain(..)
+        .map(|arg| arg.into_ref_id().expect("validated gather awaitable is heap-backed"))
+        .collect();
     let gather_future = GatherFuture::new(items);
-    let id = vm.heap.allocate(HeapData::GatherFuture(gather_future))?;
+    let id = vm.heap.allocate(HeapData::GatherFuture(Box::new(gather_future)));
     Ok(Value::Ref(id))
 }
 

@@ -17,10 +17,15 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError},
     function::Function,
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::CellValue,
     intern::{FunctionId, StaticStrings, StringId},
-    types::{Dict, Instance, PyTrait, Type, bytes::call_bytes_method, instance::class_name, str::call_str_method},
+    modules::dataclasses,
+    os_dispatch::{PendingOsEffect, release_pending_effect},
+    types::{
+        Dict, Instance, PyTrait, Type, bytes::call_bytes_method, construct_namedtuple, instance::class_name,
+        str::call_str_method,
+    },
     value::{EitherStr, Value},
 };
 
@@ -59,23 +64,17 @@ pub(crate) enum CallResult {
     /// Used by `asyncio.run()` to execute a coroutine without an explicit `await`.
     /// The VM will push the value onto the stack and execute `exec_get_awaitable`.
     AwaitValue(Value),
-    /// OS call whose result must be stored into a heap [`OpenFile`](crate::types::OpenFile)'s
-    /// buffer rather than pushed onto the operand stack.
+    /// OS call whose result must be post-processed on resume via a
+    /// [`PendingOsEffect`] instead of being pushed onto the operand stack raw.
     ///
-    /// Used by `read(N)` / `readline()` / `readlines()` / `seek()` on the first
-    /// operation that needs the full file content. The host services the OS
-    /// call (always `ReadText` or `ReadBytes` against the file referenced by
-    /// `file_id`); on resume the VM stores the returned content into
-    /// `OpenFile::buffer` and then consumes the file's `pending_read`
-    /// [`ReadSpec`](crate::types::ReadSpec) to compute the slice that becomes
-    /// the call's return value.
-    ///
-    /// The OS-call payload is a [`OsFunctionCall::ReadText`] /
-    /// [`OsFunctionCall::ReadBytes`] (the only legal variants here) carrying
-    /// the file's virtual path; the per-call slice spec lives on the
-    /// `OpenFile` itself (in `pending_read`), so this variant only needs to
-    /// carry the typed call plus the file id used to look up the buffer slot.
-    OsCallStoreBuffer { call: OsFunctionCall, file_id: HeapId },
+    /// Used by buffered file reads (`BufferStore`), buffered writes
+    /// (`WritePosition`), and `os.listdir` (`ListdirNames`). The effect stays
+    /// *in* the value, handed on to `FrameExit::OsCall`, so a call rejected on
+    /// the way out cannot corrupt the next OS call's resume.
+    OsCallWithEffect {
+        call: OsFunctionCall,
+        effect: PendingOsEffect,
+    },
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for CallResult {
@@ -87,12 +86,10 @@ impl<C: ContainsHeap> DropWithContext<C> for CallResult {
             }
             Self::OsCall(call) => call.drop_with(heap),
             Self::FramePushed => {}
-            Self::OsCallStoreBuffer { call, file_id } => {
+            Self::OsCallWithEffect { call, effect } => {
                 call.drop_with(heap);
-                // Single pin (see `inc_ref_for_pending_oscall`): release one ref
-                // if the call is discarded before dispatch routes it to a
-                // `pending_file_effect`.
-                heap.dec_ref(file_id);
+                // Discarded before it ever became a `FrameExit`.
+                release_pending_effect(Some(effect), heap);
             }
         }
     }
@@ -338,7 +335,7 @@ impl VM<'_> {
         match obj {
             Value::Ref(heap_id) => {
                 defer_drop!(obj, this);
-                this.heap.read(heap_id).py_call_attr(heap_id, this, &attr, args)
+                this.heap.read(heap_id).py_call_attr(this, &attr, args)
             }
             Value::InternString(string_id) => {
                 // Call string method on interned string literal using the unified dispatcher
@@ -426,7 +423,7 @@ impl VM<'_> {
                 "{ctx}: OS function '{}' is not yet supported in this context",
                 function_call.name()
             )),
-            CallResult::OsCallStoreBuffer { call, .. } => ExcType::not_implemented(format!(
+            CallResult::OsCallWithEffect { call, .. } => ExcType::not_implemented(format!(
                 "{ctx}: OS function '{}' is not yet supported in this context",
                 call.name()
             )),
@@ -511,6 +508,10 @@ impl VM<'_> {
 
         let (func_id, cells, defaults) = match self.heap.get(heap_id) {
             HeapData::Class(_) => return self.instantiate_class(heap_id, args),
+            // Calling a namedtuple class constructs a `NamedTuple` instance.
+            HeapData::NamedTupleClass(_) => {
+                return construct_namedtuple(heap_id, self, args).map(CallResult::Value);
+            }
             HeapData::BoundMethod(bm) => {
                 let instance = bm.instance.clone_with_heap(self);
                 let func = bm.func.clone_with_heap(self);
@@ -786,12 +787,12 @@ impl VM<'_> {
         func.signature.bind(args, defaults, this, func.name, namespace)?;
 
         // 3. Install owned cells and captured free-var cells at their slots.
-        this.install_closure_cells(func, cells, namespace)?;
+        this.install_closure_cells(func, cells, namespace);
 
         // 4. Create Coroutine on heap
         let (namespace, this) = namespace_guard.into_parts();
         let coroutine = Coroutine::new(func_id, namespace);
-        let coroutine_id = this.heap.allocate(HeapData::Coroutine(coroutine))?;
+        let coroutine_id = this.heap.allocate(HeapData::Coroutine(coroutine));
 
         Ok(CallResult::Value(Value::Ref(coroutine_id)))
     }
@@ -812,12 +813,7 @@ impl VM<'_> {
     /// during preparation, outside the contiguous param/cell/free region — so a
     /// positional `push` would place it wrong. Shared by sync calls and
     /// coroutine creation.
-    fn install_closure_cells(
-        &mut self,
-        func: &Function,
-        cells: &[HeapId],
-        namespace: &mut Vec<Value>,
-    ) -> Result<(), RunError> {
+    fn install_closure_cells(&mut self, func: &Function, cells: &[HeapId], namespace: &mut Vec<Value>) {
         namespace.resize_with(func.namespace_size, || Value::Undefined);
 
         for (i, &slot) in func.cell_var_slots.iter().enumerate() {
@@ -825,7 +821,7 @@ impl VM<'_> {
                 Some(param_idx) => namespace[param_idx].clone_with_heap(self),
                 None => Value::Undefined,
             };
-            let cell_id = self.heap.allocate(HeapData::Cell(CellValue(cell_value)))?;
+            let cell_id = self.heap.allocate(HeapData::Cell(CellValue(cell_value)));
             namespace[slot.index()] = Value::Ref(cell_id);
         }
 
@@ -833,8 +829,6 @@ impl VM<'_> {
             self.heap.inc_ref(cell_id);
             namespace[func.free_var_slots[i].index()] = Value::Ref(cell_id);
         }
-
-        Ok(())
     }
 
     /// Calls a sync function by pushing a new frame.
@@ -859,13 +853,6 @@ impl VM<'_> {
         let namespace_size = func.namespace_size;
         let locals_count = u16::try_from(namespace_size).expect("function namespace size exceeds u16");
 
-        // Track memory for this frame's locals. Symmetric with
-        // `cleanup_frame_state`. Comprehension variables live on the operand
-        // stack (pushed per-comp), not in any frame-level region, so they
-        // don't enter this accounting.
-        let size = namespace_size * mem::size_of::<Value>();
-        self.heap.tracker().on_grow(|| size)?;
-
         // 1. Build the namespace in the reusable scratch buffer to avoid a
         //    per-call allocation. On error `DropGuard` drops the buffer, so the
         //    pool just restarts empty next call.
@@ -878,14 +865,11 @@ impl VM<'_> {
         {
             let bind_result = func.signature.bind(args, defaults, this, func.name, namespace);
 
-            if let Err(e) = bind_result {
-                this.heap.tracker().on_free(|| size);
-                return Err(e);
-            }
+            bind_result?;
         }
 
         // 3. Install owned cells and captured free-var cells at their slots.
-        this.install_closure_cells(func, cells, namespace)?;
+        this.install_closure_cells(func, cells, namespace);
 
         let code = &func.code;
 
@@ -935,17 +919,9 @@ impl VM<'_> {
     /// on external/OS calls; the `is_initializer` flag is threaded through frame
     /// serialization so a suspended initializer resumes correctly.
     fn instantiate_class(&mut self, class_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
-        // Allocate the instance. On allocation failure drop the args we own.
-        let instance_id = match self
+        let instance_id = self
             .heap
-            .allocate(HeapData::Instance(Instance::new(class_id, Dict::new())))
-        {
-            Ok(id) => id,
-            Err(e) => {
-                args.drop_with(self);
-                return Err(e.into());
-            }
-        };
+            .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))));
         // The instance now owns a reference to its class object.
         self.heap.inc_ref(class_id);
 
@@ -959,15 +935,22 @@ impl VM<'_> {
         };
 
         match init {
+            // A dataclass with no user-defined `__init__` binds its fields
+            // natively off `__dataclass_fields__`, with no generated bytecode.
+            // The read hands it the class it already knows this is, and the
+            // instance's own reference keeps that class alive throughout.
+            None if dataclasses::is_dataclass_class(class_id, self) => {
+                let HeapReadOutput::Class(class) = self.heap.read(class_id) else {
+                    unreachable!("instantiate_class is only reached with a class")
+                };
+                dataclasses::dataclass_init(self, &class, Value::Ref(instance_id), args)
+            }
+            None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(Value::Ref(instance_id))),
             None => {
-                if matches!(args, ArgValues::Empty) {
-                    Ok(CallResult::Value(Value::Ref(instance_id)))
-                } else {
-                    args.drop_with(self);
-                    let name = class_name(class_id, self.heap, self.interns);
-                    Value::Ref(instance_id).drop_with(self);
-                    Err(ExcType::type_error(format!("{name}() takes no arguments")))
-                }
+                args.drop_with(self);
+                let name = class_name(class_id, self.heap, self.interns);
+                Value::Ref(instance_id).drop_with(self);
+                Err(ExcType::type_error(format!("{name}() takes no arguments")))
             }
             Some(init_func) => {
                 let this = self;
@@ -1095,7 +1078,7 @@ fn dispatch_dunder(
         StaticStrings::Enter => {
             let args = args.take().expect("dispatch_dunder called with empty args slot");
             args.check_zero_args("__enter__", vm.heap)
-                .and_then(|()| vm.heap.read(heap_id).py_enter(heap_id, vm))
+                .and_then(|()| vm.heap.read(heap_id).py_enter(vm))
         }
         StaticStrings::Exit => {
             let args = args.take().expect("dispatch_dunder called with empty args slot");
@@ -1135,5 +1118,5 @@ fn dispatch_exit(heap_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> Result<Ca
         Value::Ref(id) => Some(*id),
         _ => None,
     };
-    vm.heap.read(heap_id).py_exit(heap_id, vm, exc)
+    vm.heap.read(heap_id).py_exit(vm, exc)
 }

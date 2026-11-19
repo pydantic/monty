@@ -9,7 +9,6 @@ use std::{
     collections::hash_map::DefaultHasher,
     fmt::Write,
     hash::{Hash, Hasher},
-    mem,
 };
 
 use monty_types::MontyPath;
@@ -22,7 +21,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
-    heap::{DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapRead, HeapReadOutput, HeapReader},
+    heap::{DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
     os_dispatch::{build_path_os_call, is_path_os_method},
     types::{LazyHeapSet, List, PyTrait, Type, allocate_tuple, str::allocate_string},
@@ -299,7 +298,7 @@ impl Path {
                 fold_joinpath(base, rest, vm)?
             }
         };
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Path(path))?))
+        Ok(Value::Ref(vm.heap.allocate(HeapData::Path(path))))
     }
 }
 
@@ -322,17 +321,6 @@ fn value_as_path_str<'a>(val: &Value, heap: &'a Heap, interns: &'a Interns) -> O
     }
 }
 
-/// Returns the `Path` behind `value` if it is a heap-allocated `Path`.
-fn value_as_path<'a>(value: &Value, heap: &'a Heap) -> Option<&'a Path> {
-    match value {
-        Value::Ref(id) => match heap.get(*id) {
-            HeapData::Path(p) => Some(p),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 fn fold_joinpath(mut path: Path, parts: &[Value], vm: &VM<'_>) -> RunResult<Path> {
     for part in parts {
         path = Path::new(path.joinpath(extract_path_string(part, vm)?));
@@ -340,29 +328,18 @@ fn fold_joinpath(mut path: Path, parts: &[Value], vm: &VM<'_>) -> RunResult<Path
     Ok(path)
 }
 
-/// Handles the `/` operator when either operand is a `Path` (path concatenation).
-///
-/// Covers both `Path / (str | Path)` and the reflected `str / Path` form,
-/// matching CPython's `PurePath.__truediv__` / `__rtruediv__`. Returns
-/// `Ok(None)` when neither combination applies so the caller can raise the
-/// standard unsupported-operand `TypeError`.
-pub(crate) fn path_div(lhs: &Value, rhs: &Value, heap: &HeapReader<'_>, interns: &Interns) -> RunResult<Option<Value>> {
-    let result = if let Some(path) = value_as_path(lhs, heap) {
-        // Path / (str | Path)
-        match value_as_path_str(rhs, heap, interns) {
-            Some(other) => path.joinpath(other),
-            None => return Ok(None),
-        }
-    } else if let Some(path) = value_as_path(rhs, heap) {
-        // str / Path — CPython's __rtruediv__: the left operand becomes the base
-        match value_as_path_str(lhs, heap, interns) {
-            Some(base) => Path::new(base.to_owned()).joinpath(path.as_str()),
-            None => return Ok(None),
-        }
-    } else {
-        return Ok(None);
-    };
-    Ok(Some(Value::Ref(heap.allocate(HeapData::Path(Path::new(result)))?)))
+/// Joins a `Path` with a path-like right operand for `Path.__truediv__`.
+fn path_div(path: &Path, other: &Value, heap: &Heap, interns: &Interns) -> Option<Value> {
+    let other = value_as_path_str(other, heap, interns)?;
+    let result = path.joinpath(other);
+    Some(Value::Ref(heap.allocate(HeapData::Path(Path::new(result)))))
+}
+
+/// Prepends a path-like left operand for `Path.__rtruediv__`.
+fn path_rdiv(path: &Path, other: &Value, heap: &Heap, interns: &Interns) -> Option<Value> {
+    let base = value_as_path_str(other, heap, interns)?;
+    let result = Path::new(base.to_owned()).joinpath(path.as_str());
+    Some(Value::Ref(heap.allocate(HeapData::Path(Path::new(result)))))
 }
 
 /// Normalizes a path string to POSIX format, matching CPython's `pathlib.PurePosixPath`.
@@ -417,48 +394,48 @@ fn normalize_path(mut path: String) -> String {
 impl Path {
     /// Resolves a known attribute by its `StaticStrings` variant.
     ///
-    /// Returns `Ok(Some(value))` for recognized property names (`name`, `parent`,
-    /// `stem`, `suffix`, `suffixes`, `parts`), or `Ok(None)` if the variant doesn't
+    /// Returns `Some(value)` for recognized property names (`name`, `parent`,
+    /// `stem`, `suffix`, `suffixes`, `parts`), or `None` if the variant doesn't
     /// correspond to a Path attribute. Used by `py_getattr` to share logic between
     /// the interned fast path and the heap string slow path.
-    pub(crate) fn getattr_by_static(&self, ss: StaticStrings, heap: &HeapReader<'_>) -> RunResult<Option<Value>> {
+    pub(crate) fn getattr_by_static(&self, ss: StaticStrings, heap: &HeapReader<'_>) -> Option<Value> {
         let v = match ss {
-            StaticStrings::Name => allocate_string(self.name(), heap)?,
+            StaticStrings::Name => allocate_string(self.name(), heap),
             StaticStrings::Parent => {
                 if let Some(parent) = self.parent() {
                     let parent_path = Self::new(parent.to_owned());
-                    Value::Ref(heap.allocate(HeapData::Path(parent_path))?)
+                    Value::Ref(heap.allocate(HeapData::Path(parent_path)))
                 } else {
                     // Return self when there's no parent (root or relative path)
                     let same_path = Self::new(self.as_str().to_owned());
-                    Value::Ref(heap.allocate(HeapData::Path(same_path))?)
+                    Value::Ref(heap.allocate(HeapData::Path(same_path)))
                 }
             }
-            StaticStrings::Stem => allocate_string(self.stem(), heap)?,
-            StaticStrings::Suffix => allocate_string(self.suffix(), heap)?,
+            StaticStrings::Stem => allocate_string(self.stem(), heap),
+            StaticStrings::Suffix => allocate_string(self.suffix(), heap),
             StaticStrings::Suffixes => {
                 let suffixes = self.suffixes();
                 let mut items = Vec::with_capacity(suffixes.len());
                 for suffix in suffixes {
-                    items.push(allocate_string(suffix, heap)?);
+                    items.push(allocate_string(suffix, heap));
                 }
-                Value::Ref(heap.allocate(HeapData::List(List::new(items)))?)
+                Value::Ref(heap.allocate(HeapData::List(List::new(items))))
             }
             StaticStrings::Parts => {
                 let parts = self.parts();
                 let mut items = SmallVec::with_capacity(parts.len());
                 for part in parts {
-                    items.push(allocate_string(part, heap)?);
+                    items.push(allocate_string(part, heap));
                 }
-                allocate_tuple(items, heap)?
+                allocate_tuple(items, heap)
             }
-            _ => return Ok(None),
+            _ => return None,
         };
-        Ok(Some(v))
+        Some(v)
     }
 }
 
-impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     fn py_type(&self, _vm: &VM<'h>) -> Type {
         Type::Path
     }
@@ -475,7 +452,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
         Ok(Some(self.get(vm.heap).path == other.get(vm.heap).path))
     }
 
-    fn py_hash(&self, _self_id: HeapId, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         let p = self.get(vm.heap);
         if let Some(cached) = p.cached_hash.get() {
             return Ok(Some(cached));
@@ -487,9 +464,21 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
         Ok(Some(hash))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> bool {
+    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
         // Paths are always truthy (even empty paths)
-        true
+        Ok(true)
+    }
+
+    fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(path_div(self.get(vm.heap), other, vm.heap, vm.interns))
+    }
+
+    fn py_rtruediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(path_rdiv(self.get(vm.heap), other, vm.heap, vm.interns))
+    }
+
+    fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(allocate_string(self.get(vm.heap).as_str(), vm.heap))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -503,13 +492,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
     /// OS methods (exists, read_text, etc.) are detected via `OsFunction::try_from`
     /// and returned as `CallResult::OsCall` for the VM to yield to the host.
     /// Pure methods (is_absolute, joinpath, etc.) are handled directly.
-    fn py_call_attr(
-        &mut self,
-        self_id: HeapId,
-        vm: &mut VM<'h>,
-        attr: &EitherStr,
-        args: ArgValues,
-    ) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
         let Some(method) = attr.static_string() else {
             args.drop_with(vm);
             return Err(ExcType::attribute_error(Type::Path, attr.as_str(vm.interns)));
@@ -523,7 +506,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
         if is_path_os_method(method) {
             let path = MontyPath::new(self.get(vm.heap).as_str().to_owned());
             // SAFETY: builder owns `args` and is responsible for dropping it
-            // on every error path; `self_id` is a separate heap entry that
+            // on every error path; `self` is a separate heap entry that
             // we don't transfer here.
             return match build_path_os_call(method, path, args, vm)? {
                 Some(call) => Ok(CallResult::OsCall(call)),
@@ -541,7 +524,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
                 let pos_args = args.into_pos_only("joinpath", vm.heap)?;
                 defer_drop!(pos_args, vm);
                 let path = fold_joinpath(self.get(vm.heap).clone(), pos_args.as_slice(), vm)?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Path(path))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Path(path))))
             }
             StaticStrings::WithName => {
                 let name_val = args.get_one_arg("with_name", vm.heap)?;
@@ -551,7 +534,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
                     .get(vm.heap)
                     .with_name(&name)
                     .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(result)))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(result)))))
             }
             StaticStrings::WithStem => {
                 let stem_val = args.get_one_arg("with_stem", vm.heap)?;
@@ -561,7 +544,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
                     .get(vm.heap)
                     .with_stem(&stem)
                     .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(result)))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(result)))))
             }
             StaticStrings::WithSuffix => {
                 let suffix_val = args.get_one_arg("with_suffix", vm.heap)?;
@@ -571,11 +554,11 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
                     .get(vm.heap)
                     .with_suffix(&suffix)
                     .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(result)))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(result)))))
             }
             StaticStrings::AsPosix | StaticStrings::Fspath => {
                 args.check_zero_args(method.into(), vm.heap)?;
-                Ok(allocate_string(self.get(vm.heap).as_posix(), vm.heap)?)
+                Ok(allocate_string(self.get(vm.heap).as_posix(), vm.heap))
             }
             StaticStrings::Open => {
                 // `Path.open(mode='r', ...)` is `open(self, mode, ...)` with
@@ -587,8 +570,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
                 // The `inc_ref` is required because the prepended `Value::Ref`
                 // is dropped by `builtin_open` via `defer_drop!` once the path
                 // string has been extracted, balancing the refcount.
-                vm.heap.inc_ref(self_id);
-                let args = args.prepend(Value::Ref(self_id));
+                let args = args.prepend(self.clone_value(vm.heap));
                 return builtin_open(vm, args);
             }
             _ => {
@@ -602,7 +584,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         // Fast path: interned strings can be matched by ID without string comparison
         if let Some(ss) = attr.static_string() {
-            if let Some(v) = self.get(vm.heap).getattr_by_static(ss, vm.heap)? {
+            if let Some(v) = self.get(vm.heap).getattr_by_static(ss, vm.heap) {
                 return Ok(Some(CallResult::Value(v)));
             }
             return Err(ExcType::attribute_error(Type::Path, attr.as_str(vm.interns)));
@@ -620,17 +602,13 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Path> {
         };
         let v = self
             .get(vm.heap)
-            .getattr_by_static(ss, vm.heap)?
+            .getattr_by_static(ss, vm.heap)
             .expect("matched attribute must produce a value");
         Ok(Some(CallResult::Value(v)))
     }
 }
 
 impl HeapItem for Path {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Self>() + self.path.capacity()
-    }
-
     fn py_dec_ref_ids(&mut self, _stack: &mut Vec<HeapId>) {
         // Path doesn't contain heap references, nothing to do
     }

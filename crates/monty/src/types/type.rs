@@ -4,17 +4,19 @@ use num_bigint::BigInt;
 
 use crate::{
     args::{ArgValues, FromArgs, is_long_int},
+    builtins::object_setattr::builtin_object_setattr,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, Heap, HeapData, HeapId, HeapReader},
     intern::{Interns, StaticStrings, StringId},
+    modules::collections,
     types::{
-        AttrCallResult, Bytes, Dict, FrozenSet, List, LongInt, MontyIter, Path, PyTrait, Range, Set, Slice, Str,
-        TimeZone, Tuple,
+        AttrCallResult, Bytes, Deque, Dict, FrozenSet, List, LongInt, Path, PyTrait, Range, Set, Slice, Str, TimeZone,
+        Tuple,
         bytes::{bytes_fromhex, bytes_repr},
         date, datetime,
-        dict::dict_fromkeys,
+        dict::{DictKind, dict_fromkeys},
         instance::class_name,
         long_int::INT_MAX_STR_DIGITS,
         str::StringRepr,
@@ -48,6 +50,8 @@ use crate::{
 )]
 pub enum Type {
     Ellipsis,
+    #[strum(serialize = "NotImplementedType")]
+    NotImplementedType,
     Type,
     #[strum(serialize = "NoneType")]
     NoneType,
@@ -67,6 +71,13 @@ pub enum Type {
     Tuple,
     NamedTuple,
     Dict,
+    /// `collections.defaultdict` — a `dict` with a `default_factory` (stored as
+    /// a `DictKind` on the `Dict`, not a separate heap type).
+    #[strum(serialize = "collections.defaultdict")]
+    DefaultDict,
+    /// `collections.Counter` — a `dict` subclass (also a `DictKind`).
+    #[strum(serialize = "Counter")]
+    Counter,
     #[strum(serialize = "dict_keys")]
     DictKeys,
     #[strum(serialize = "dict_items")]
@@ -138,6 +149,67 @@ pub enum Type {
     /// A regex match result from `re.match()` / `re.search()` etc. - displays as "re.Match"
     #[strum(serialize = "re.Match")]
     ReMatch,
+    // Serialized enum variants are append-only to preserve postcard discriminants.
+    #[strum(serialize = "tuple_iterator")]
+    TupleIterator,
+    #[strum(serialize = "str_ascii_iterator")]
+    StrAsciiIterator,
+    #[strum(serialize = "str_iterator")]
+    StrIterator,
+    #[strum(serialize = "bytes_iterator")]
+    BytesIterator,
+    #[strum(serialize = "range_iterator")]
+    RangeIterator,
+    #[strum(serialize = "dict_keyiterator")]
+    DictKeyIterator,
+    #[strum(serialize = "dict_itemiterator")]
+    DictItemIterator,
+    #[strum(serialize = "dict_valueiterator")]
+    DictValueIterator,
+    #[strum(serialize = "set_iterator")]
+    SetIterator,
+    #[strum(serialize = "itertools.count")]
+    ItertoolsCount,
+    #[strum(serialize = "itertools.repeat")]
+    ItertoolsRepeat,
+    /// A `dataclasses.Field` from a class's `__dataclass_fields__` — displays
+    /// as "Field", the name CPython's `Field.__name__` reports.
+    #[strum(serialize = "Field")]
+    DataclassField,
+    /// `collections.deque` — qualified like `datetime.datetime`/`re.Pattern` so
+    /// the name matches CPython's `repr` and error messages; only `__name__`
+    /// diverges from CPython's bare `'deque'`. See `limitations/collections.md`.
+    #[strum(serialize = "collections.deque")]
+    Deque,
+    /// `iter(deque(...))` — CPython's `_collections._deque_iterator`.
+    #[strum(serialize = "_collections._deque_iterator")]
+    DequeIterator,
+    #[strum(serialize = "itertools.pairwise")]
+    ItertoolsPairwise,
+    #[strum(serialize = "itertools.compress")]
+    ItertoolsCompress,
+    #[strum(serialize = "itertools.islice")]
+    ItertoolsIslice,
+    #[strum(serialize = "itertools.chain")]
+    ItertoolsChain,
+    #[strum(serialize = "itertools.cycle")]
+    ItertoolsCycle,
+    /// The `__dataclass_params__` of a `@dataclass`, named as CPython's
+    /// private `dataclasses._DataclassParams` reports itself.
+    #[strum(serialize = "_DataclassParams")]
+    DataclassParams,
+    #[strum(serialize = "itertools.takewhile")]
+    ItertoolsTakeWhile,
+    #[strum(serialize = "itertools.dropwhile")]
+    ItertoolsDropWhile,
+    #[strum(serialize = "itertools.filterfalse")]
+    ItertoolsFilterFalse,
+    #[strum(serialize = "itertools.starmap")]
+    ItertoolsStarMap,
+    /// `object` — the builtin name only, not a base class: Monty has no
+    /// inheritance, so it exists to carry `object.__setattr__`, the write that
+    /// bypasses a class's attribute hooks. Constructing it is unsupported.
+    Object,
 }
 
 /// Writes the canonical static name of every non-[`Instance`](Type::Instance)
@@ -248,8 +320,40 @@ impl Type {
             "iter" => Some(Self::Iterator),
             "type" => Some(Self::Type),
             "property" => Some(Self::Property),
+            "object" => Some(Self::Object),
             _ => None,
         }
+    }
+
+    /// Returns whether this is one of Python's concrete iterator types.
+    #[must_use]
+    pub(crate) const fn is_iterator(self) -> bool {
+        matches!(
+            self,
+            Self::ListIterator
+                | Self::DequeIterator
+                | Self::TupleIterator
+                | Self::StrAsciiIterator
+                | Self::StrIterator
+                | Self::BytesIterator
+                | Self::RangeIterator
+                | Self::DictKeyIterator
+                | Self::DictItemIterator
+                | Self::DictValueIterator
+                | Self::SetIterator
+                | Self::CallableIterator
+                | Self::ItertoolsCount
+                | Self::ItertoolsRepeat
+                | Self::ItertoolsPairwise
+                | Self::ItertoolsCompress
+                | Self::ItertoolsIslice
+                | Self::ItertoolsChain
+                | Self::ItertoolsCycle
+                | Self::ItertoolsTakeWhile
+                | Self::ItertoolsDropWhile
+                | Self::ItertoolsFilterFalse
+                | Self::ItertoolsStarMap
+        )
     }
 
     /// Checks if a value of type `self` is an instance of `other`.
@@ -261,11 +365,21 @@ impl Type {
     pub fn is_instance_of(self, other: Self) -> bool {
         if self == other {
             true
+        } else if other == Self::Object {
+            // `object` is the universal base: every value is an instance of it,
+            // even though Monty stores it in no MRO (see `types/class.rs`).
+            true
         } else if self == Self::Bool && other == Self::Int {
             // bool is a subtype of int in Python
             true
         } else if self == Self::DateTime && other == Self::Date {
             // datetime is a subtype of date in Python
+            true
+        } else if (self == Self::DefaultDict || self == Self::Counter) && other == Self::Dict {
+            // collections.defaultdict and collections.Counter subclass dict
+            true
+        } else if self == Self::NamedTuple && other == Self::Tuple {
+            // a namedtuple class is generated as a tuple subclass
             true
         } else {
             false
@@ -331,7 +445,20 @@ impl Type {
         vm: &mut VM<'_>,
     ) -> RunResult<AttrCallResult> {
         match (self, method_id) {
-            (Self::Dict, m) if m == StaticStrings::Fromkeys => dict_fromkeys(args, vm).map(AttrCallResult::Value),
+            // Type-level `dict.fromkeys(...)`, so the result is a plain dict.
+            (Self::Dict, m) if m == StaticStrings::Fromkeys => {
+                dict_fromkeys(args, DictKind::plain(), vm).map(AttrCallResult::Value)
+            }
+            // `defaultdict.fromkeys(...)` builds `cls()`, i.e. a defaultdict with no
+            // factory — matching CPython's inherited `dict.fromkeys` classmethod.
+            (Self::DefaultDict, m) if m == StaticStrings::Fromkeys => {
+                dict_fromkeys(args, DictKind::defaultdict(None), vm).map(AttrCallResult::Value)
+            }
+            // Counter deliberately disables the inherited classmethod.
+            (Self::Counter, m) if m == StaticStrings::Fromkeys => {
+                args.drop_with(vm);
+                Err(ExcType::not_implemented("Counter.fromkeys() is undefined.  Use Counter(iterable) instead.").into())
+            }
             (Self::Bytes, m) if m == StaticStrings::Fromhex => bytes_fromhex(args, vm).map(AttrCallResult::Value),
             (Self::Date, m) if m == StaticStrings::Today => date::class_today(vm.heap, args),
             (Self::Date, m) if m == StaticStrings::Fromisoformat => {
@@ -343,6 +470,12 @@ impl Type {
             }
             (Self::DateTime, m) if m == StaticStrings::Fromisoformat => {
                 datetime::class_fromisoformat(vm.heap, args, vm.interns).map(AttrCallResult::Value)
+            }
+            // `object.__setattr__(obj, name, value)` called directly, which is
+            // how it is nearly always reached; `object.__setattr__` as a value
+            // is handled by `Value::py_getattr`.
+            (Self::Object, m) if vm.interns.get_str(m) == "__setattr__" => {
+                builtin_object_setattr(vm, args).map(AttrCallResult::Value)
             }
             _ => {
                 let method_name = vm.interns.get_str(method_id);
@@ -360,8 +493,11 @@ impl Type {
         match self {
             // Container types - delegate to init methods
             Self::List => List::init(vm, args),
+            Self::Deque => Deque::init(vm, args),
             Self::Tuple => Tuple::init(vm, args),
             Self::Dict => Dict::init(vm, args),
+            Self::DefaultDict => collections::defaultdict_init(vm, args),
+            Self::Counter => collections::counter_init(vm, args),
             Self::Set => Set::init(vm, args),
             Self::FrozenSet => FrozenSet::init(vm, args),
             Self::Str => Str::init(vm, args),
@@ -372,7 +508,7 @@ impl Type {
             Self::DateTime => datetime::init(vm, args),
             Self::TimeDelta => timedelta::init(vm, args),
             Self::TimeZone => TimeZone::init(vm, args),
-            Self::Iterator => MontyIter::init(vm, args),
+            Self::Iterator => super::iter::init(vm, args),
             Self::Path => Path::init(vm, args),
 
             // Primitive types - inline implementation
@@ -402,7 +538,7 @@ impl Type {
                     return Ok(Value::Bool(false));
                 };
                 defer_drop!(v, vm);
-                Ok(Value::Bool(v.py_bool(vm)))
+                Ok(Value::Bool(v.py_bool(vm)?))
             }
 
             // Non-callable types - raise TypeError
@@ -543,18 +679,14 @@ fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// lands in the range error, not `OverflowError`; non-integers raise
 /// `TypeError` before the range is checked.
 fn int_base(base: Value, vm: &mut VM<'_>) -> RunResult<u32> {
-    let n = match &base {
+    defer_drop!(base, vm);
+    let n = match base {
         Value::Bool(b) => i64::from(*b),
         Value::Int(i) => *i,
         // Clamped by PyNumber_AsSsize_t: any i64-overflowing int is out of range.
-        _ if is_long_int(&base, vm) => i64::MAX,
-        _ => {
-            let err = ExcType::type_error_not_integer(&base.py_type_name(vm));
-            base.drop_with(vm);
-            return Err(err);
-        }
+        _ if is_long_int(base, vm) => i64::MAX,
+        _ => return Err(ExcType::type_error_not_integer(&base.py_type_name(vm))),
     };
-    base.drop_with(vm);
     match u32::try_from(n) {
         Ok(0) => Ok(0),
         Ok(b @ 2..=36) => Ok(b),
@@ -695,7 +827,7 @@ fn parse_int_digits(
         return Err(ExcType::value_error_int_str_too_large(digit_count));
     }
     match BigInt::parse_bytes(cleaned.as_bytes(), effective_base) {
-        Some(bi) => Ok(LongInt::new(bi).into_value(heap)?),
+        Some(bi) => Ok(LongInt::new(bi).into_value(heap)),
         // Unreachable in practice: every char was validated as a digit above.
         None => Err(invalid()),
     }

@@ -6,31 +6,38 @@ use std::{
     ops::Deref,
 };
 
-use monty_types::{ExcType, ResourceError};
-use num_integer::Integer;
+use monty_types::ExcType;
 
 use crate::{
     args::ArgValues,
-    asyncio::{Awaiter, Coroutine, ExternalFuture, ExternalFutureState, GatherFuture, GatherState, awaited_state_size},
+    asyncio::{Awaiter, Coroutine, ExternalFuture, ExternalFutureState, GatherFuture, GatherState},
     bytecode::{CallResult, VM},
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
+    expressions::CmpOperator,
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapId, HeapItem, HeapReadOutput},
     intern::FunctionId,
-    types::{
-        BoundMethod, Bytes, Class, Dataclass, Dict, DictItemsView, DictKeysView, DictValuesView, ExtFunction,
-        FrozenSet, Instance, LazyHeapSet, List, LongInt, Module, MontyIter, NamedTuple, OpenFile, Path, PyTrait, Range,
-        ReMatch, RePattern, Set, Slice, Str, Tuple, Type,
-        callable_iterator::CallableIterator,
-        date, datetime,
-        list::ListIterator,
-        str::{allocate_string, concat_allocate_str},
-        timedelta, timezone,
+    modules::{
+        collections::defaultdict::defaultdict_missing,
+        dataclasses::{DataclassField, DataclassParams},
     },
-    value::{EitherStr, Value, eq_bigint, eq_bytes, eq_str},
+    types::{
+        BoundMethod, Bytes, BytesIterator, Class, Dataclass, Deque, Dict, DictItemIterator, DictItemsView,
+        DictKeyIterator, DictKeysView, DictValueIterator, DictValuesView, ExtFunction, FrozenSet, Instance,
+        ItertoolsIter, LazyHeapSet, List, LongInt, Module, NamedTuple, NamedTupleClass, OpenFile, Path, PyTrait, Range,
+        RangeIterator, ReMatch, RePattern, Set, SetIterator, Slice, Str, StringIterator, Tuple, TupleIterator, Type,
+        callable_iterator::CallableIterator, date, datetime, deque::DequeIterator, list::ListIterator,
+        str::allocate_string, timedelta, timezone,
+    },
+    value::{EitherStr, Value},
 };
 
 /// HeapData captures every runtime value that must live in the arena.
+///
+/// The enum is moved by value on every heap allocate and free, so its inline
+/// size is a direct memcpy cost on those hot paths. Variants larger than
+/// [`Dict`] (the largest hot variant) are therefore `Box`ed — see the size
+/// assertion below the enum before adding or growing a variant.
 ///
 /// Each variant wraps a type that implements `PyTrait`, providing
 /// Python-compatible operations. The trait is manually implemented to dispatch
@@ -40,8 +47,12 @@ pub(crate) enum HeapData {
     Str(Str),
     Bytes(Bytes),
     List(List),
+    /// `collections.deque` — a double-ended queue with an optional `maxlen`.
+    Deque(Deque),
     Tuple(Tuple),
-    NamedTuple(NamedTuple),
+    NamedTuple(Box<NamedTuple>),
+    /// A `collections.namedtuple` class object (the callable that builds instances).
+    NamedTupleClass(Box<NamedTupleClass>),
     Dict(Dict),
     DictKeysView(DictKeysView),
     DictItemsView(DictItemsView),
@@ -76,25 +87,41 @@ pub(crate) enum HeapData {
     ///
     /// Contains a class name, a Dict of field name -> value mappings, and a set
     /// of method names that trigger external function calls when invoked.
-    Dataclass(Dataclass),
+    Dataclass(Box<Dataclass>),
     /// A user-defined class object created by `class Foo: ...`.
     ///
     /// Holds the class name and a namespace of methods + class variables. Its own
     /// `HeapId` is the type identity used by `type()`/`isinstance`.
-    Class(Class),
+    Class(Box<Class>),
     /// An instance of a user-defined class.
     ///
     /// Holds a reference to its `Class` and an `attrs` dict (the instance `__dict__`).
-    Instance(Instance),
+    Instance(Box<Instance>),
     /// A method bound to an instance, produced by `obj.method` without calling it.
     BoundMethod(BoundMethod),
-    /// An iterator for for-loop iteration and the `iter()` type constructor.
-    ///
-    /// Created by the `GetIter` opcode or `iter()` builtin, advanced by `ForIter`.
-    /// Stores iteration state for lists, tuples, strings, ranges, dicts, and sets.
-    Iter(MontyIter),
-    /// `list_iterator` object
+    /// One `dataclasses.Field` of a `@dataclass`, held by the class's
+    /// `__dataclass_fields__` dict.
+    DataclassField(DataclassField),
+    /// `list_iterator` object.
     ListIterator(ListIterator),
+    /// `_collections._deque_iterator` object.
+    DequeIterator(DequeIterator),
+    /// `tuple_iterator` object.
+    TupleIterator(TupleIterator),
+    /// `str_ascii_iterator` or `str_iterator` object.
+    StringIterator(StringIterator),
+    /// `bytes_iterator` object.
+    BytesIterator(BytesIterator),
+    /// `range_iterator` object.
+    RangeIterator(RangeIterator),
+    /// `dict_keyiterator` object.
+    DictKeyIterator(DictKeyIterator),
+    /// `dict_itemiterator` object.
+    DictItemIterator(DictItemIterator),
+    /// `dict_valueiterator` object.
+    DictValueIterator(DictValueIterator),
+    /// `set_iterator` object.
+    SetIterator(SetIterator),
     /// `callable_iterator` object, from `iter(callable, sentinel)`
     CallableIterator(CallableIterator),
     /// An arbitrary precision integer (LongInt).
@@ -108,7 +135,7 @@ pub(crate) enum HeapData {
     ///
     /// Modules have a name and a dictionary of attributes. They are created by
     /// import statements and can have refs to other heap values in their attributes.
-    Module(Module),
+    Module(Box<Module>),
     /// A coroutine object from an async function call.
     ///
     /// Contains pre-bound arguments and captured cells, ready to be awaited.
@@ -117,13 +144,13 @@ pub(crate) enum HeapData {
     /// A gather() result tracking multiple coroutines/tasks.
     ///
     /// Created by asyncio.gather() and spawns tasks when awaited.
-    GatherFuture(GatherFuture),
+    GatherFuture(Box<GatherFuture>),
     /// An external future driven by the host.
     ///
     /// Created when the host returns `ExtFunctionResult::Future(call_id)`.
     /// Holds its own state machine (`Pending`/`Resolved`/`Failed`) so
     /// re-await yields cached results, matching CPython's Future semantics.
-    ExternalFuture(ExternalFuture),
+    ExternalFuture(Box<ExternalFuture>),
     /// A filesystem path from `pathlib.Path`.
     ///
     /// Stored on the heap to provide Python-compatible path operations.
@@ -134,7 +161,7 @@ pub(crate) enum HeapData {
     ///
     /// The object stores only virtual path and mode state.  Reads and writes are
     /// full-file OS calls; no native file descriptor is kept while Monty runs.
-    OpenFile(OpenFile),
+    OpenFile(Box<OpenFile>),
     /// A compiled regex pattern from `re.compile()`.
     ///
     /// Contains the original pattern string, flags, and compiled regex engine.
@@ -144,7 +171,7 @@ pub(crate) enum HeapData {
     ///
     /// Contains the matched text, capture groups, positions, and input string.
     /// Leaf type: no heap references, not GC-tracked.
-    ReMatch(ReMatch),
+    ReMatch(Box<ReMatch>),
     /// Reference to an external function supplied by the host or synthesized for a call.
     ExtFunction(ExtFunction),
     /// A `datetime.date` value stored with `chrono::NaiveDate`.
@@ -155,7 +182,23 @@ pub(crate) enum HeapData {
     TimeDelta(timedelta::TimeDelta),
     /// A fixed-offset `datetime.timezone` value.
     TimeZone(timezone::TimeZone),
+    // Append-only: this enum is dumped as part of the heap, so a mid-enum
+    // insertion makes every later variant decode as its neighbour.
+    /// Any `itertools` iterator (`count`, `repeat`, ...).
+    ///
+    /// One variant for the whole family — nothing outside `types::itertools`
+    /// dispatches on which adaptor it is.
+    Itertools(ItertoolsIter),
+    /// The `@dataclass(...)` options of a `@dataclass`, held by the class's
+    /// `__dataclass_params__` entry.
+    DataclassParams(DataclassParams),
 }
+
+// `HeapData` is memcpy'd on every allocate and free, so its inline size is paid on
+// the hottest heap paths. `Dict` — far too hot to box — sets the 72-byte payload
+// ceiling (currently tag-free thanks to niche packing); if this assertion fails a
+// variant has outgrown it and should be boxed (or, for `Dict` itself, slimmed down).
+const _: () = assert!(mem::size_of::<HeapData>() <= 80);
 
 impl HeapData {
     /// Returns whether this heap data type can participate in reference cycles.
@@ -171,9 +214,12 @@ impl HeapData {
     #[inline]
     pub(crate) fn is_gc_tracked(&self) -> bool {
         match self {
+            Self::Itertools(iter) => iter.is_gc_tracked(),
             Self::List(_)
+            | Self::Deque(_)
             | Self::Tuple(_)
             | Self::NamedTuple(_)
+            | Self::NamedTupleClass(_)
             | Self::Dict(_)
             | Self::DictKeysView(_)
             | Self::DictItemsView(_)
@@ -187,21 +233,30 @@ impl HeapData {
             | Self::Class(_)
             | Self::Instance(_)
             | Self::BoundMethod(_)
-            | Self::Iter(_)
+            | Self::DataclassField(_)
             | Self::ListIterator(_)
+            | Self::DequeIterator(_)
+            | Self::TupleIterator(_)
+            | Self::DictKeyIterator(_)
+            | Self::DictItemIterator(_)
+            | Self::DictValueIterator(_)
+            | Self::SetIterator(_)
             | Self::CallableIterator(_)
             | Self::Module(_)
             | Self::Coroutine(_)
             | Self::GatherFuture(_)
             | Self::ExternalFuture(_) => true,
-            // Leaf types, plus three whose heap refs can only point at leaves and so
-            // cannot close a cycle: `OpenFile` (→ Str/Bytes), `ReMatch` (→ Str),
-            // `DateTime` (→ TimeZone). Move up if any gains a container-valued field.
+            // Leaf types, plus iterators whose heap refs only point at leaves and so
+            // cannot close a cycle. Move one up if it gains a container-valued field.
             Self::Str(_)
             | Self::Bytes(_)
             | Self::Range(_)
             | Self::Slice(_)
             | Self::Exception(_)
+            | Self::DataclassParams(_)
+            | Self::StringIterator(_)
+            | Self::BytesIterator(_)
+            | Self::RangeIterator(_)
             | Self::LongInt(_)
             | Self::Path(_)
             | Self::OpenFile(_)
@@ -238,7 +293,9 @@ impl HeapData {
             Self::Str(_) => Type::Str,
             Self::Bytes(_) => Type::Bytes,
             Self::List(_) => Type::List,
+            Self::Deque(_) => Type::Deque,
             Self::Tuple(_) | Self::NamedTuple(_) => Type::Tuple,
+            Self::NamedTupleClass(_) => Type::Type,
             Self::Dict(_) => Type::Dict,
             Self::DictKeysView(_) => Type::DictKeys,
             Self::DictItemsView(_) => Type::DictItems,
@@ -255,7 +312,8 @@ impl HeapData {
             Self::Class(_) => Type::Type,
             Self::Instance(instance) => Type::Instance(instance.class()),
             Self::BoundMethod(_) => Type::Function,
-            Self::Iter(_) => Type::Iterator,
+            Self::DataclassField(_) => Type::DataclassField,
+            Self::DataclassParams(_) => Type::DataclassParams,
             Self::LongInt(_) => Type::Int,
             Self::Module(_) => Type::Module,
             Self::Coroutine(_) | Self::GatherFuture(_) | Self::ExternalFuture(_) => Type::Coroutine,
@@ -268,50 +326,17 @@ impl HeapData {
             Self::TimeDelta(_) => Type::TimeDelta,
             Self::TimeZone(_) => Type::TimeZone,
             Self::ListIterator(_) => Type::ListIterator,
+            Self::DequeIterator(_) => Type::DequeIterator,
+            Self::TupleIterator(_) => Type::TupleIterator,
+            Self::StringIterator(iter) => iter.py_type(),
+            Self::BytesIterator(_) => Type::BytesIterator,
+            Self::RangeIterator(_) => Type::RangeIterator,
+            Self::DictKeyIterator(_) => Type::DictKeyIterator,
+            Self::DictItemIterator(_) => Type::DictItemIterator,
+            Self::DictValueIterator(_) => Type::DictValueIterator,
+            Self::SetIterator(_) => Type::SetIterator,
             Self::CallableIterator(_) => Type::CallableIterator,
-        }
-    }
-
-    pub fn py_estimate_size(&self) -> usize {
-        match self {
-            Self::Str(s) => s.py_estimate_size(),
-            Self::Bytes(b) => b.py_estimate_size(),
-            Self::List(l) => l.py_estimate_size(),
-            Self::Tuple(t) => t.py_estimate_size(),
-            Self::NamedTuple(nt) => nt.py_estimate_size(),
-            Self::Dict(d) => d.py_estimate_size(),
-            Self::DictKeysView(view) => view.py_estimate_size(),
-            Self::DictItemsView(view) => view.py_estimate_size(),
-            Self::DictValuesView(view) => view.py_estimate_size(),
-            Self::Set(s) => s.py_estimate_size(),
-            Self::FrozenSet(fs) => fs.py_estimate_size(),
-            Self::Closure(closure) => closure.py_estimate_size(),
-            Self::FunctionDefaults(fd) => fd.py_estimate_size(),
-            Self::Cell(cell) => cell.py_estimate_size(),
-            Self::Range(r) => r.py_estimate_size(),
-            Self::Slice(s) => s.py_estimate_size(),
-            Self::Exception(e) => e.py_estimate_size(),
-            Self::Dataclass(dc) => dc.py_estimate_size(),
-            Self::Class(class) => class.py_estimate_size(),
-            Self::Instance(instance) => instance.py_estimate_size(),
-            Self::BoundMethod(bm) => bm.py_estimate_size(),
-            Self::Iter(iter) => iter.py_estimate_size(),
-            Self::LongInt(li) => li.py_estimate_size(),
-            Self::Module(m) => m.py_estimate_size(),
-            Self::Coroutine(coro) => coro.py_estimate_size(),
-            Self::GatherFuture(gather) => gather.py_estimate_size(),
-            Self::ExternalFuture(fut) => fut.py_estimate_size(),
-            Self::Path(p) => p.py_estimate_size(),
-            Self::OpenFile(file) => file.py_estimate_size(),
-            Self::ReMatch(m) => m.py_estimate_size(),
-            Self::RePattern(p) => p.py_estimate_size(),
-            Self::ExtFunction(function) => function.py_estimate_size(),
-            Self::Date(d) => d.py_estimate_size(),
-            Self::DateTime(d) => d.py_estimate_size(),
-            Self::TimeDelta(d) => d.py_estimate_size(),
-            Self::TimeZone(d) => d.py_estimate_size(),
-            Self::ListIterator(d) => d.py_estimate_size(),
-            Self::CallableIterator(d) => d.py_estimate_size(),
+            Self::Itertools(i) => i.py_type(),
         }
     }
 }
@@ -362,22 +387,12 @@ pub(crate) struct FunctionDefaults {
 }
 
 impl HeapItem for CellValue {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Value>()
-    }
-
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         self.0.py_dec_ref_ids(stack);
     }
 }
 
 impl HeapItem for Closure {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Self>()
-            + self.cells.len() * mem::size_of::<HeapId>()
-            + self.defaults.len() * mem::size_of::<Value>()
-    }
-
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         // Decrement ref count for captured cells
         stack.extend(self.cells.iter().copied());
@@ -389,10 +404,6 @@ impl HeapItem for Closure {
 }
 
 impl HeapItem for FunctionDefaults {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Self>() + self.defaults.len() * mem::size_of::<Value>()
-    }
-
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         // Decrement ref count for default values that are heap references
         for default in &mut self.defaults {
@@ -402,30 +413,18 @@ impl HeapItem for FunctionDefaults {
 }
 
 impl HeapItem for SimpleException {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Self>() + self.arg().map_or(0, String::len) + self.data().estimate_size()
-    }
-
     fn py_dec_ref_ids(&mut self, _stack: &mut Vec<HeapId>) {
         // Exceptions don't contain heap references
     }
 }
 
 impl HeapItem for LongInt {
-    fn py_estimate_size(&self) -> usize {
-        self.estimate_size()
-    }
-
     fn py_dec_ref_ids(&mut self, _stack: &mut Vec<HeapId>) {
         // LongInt doesn't contain heap references
     }
 }
 
 impl HeapItem for Coroutine {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Self>() + self.namespace.len() * mem::size_of::<Value>()
-    }
-
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         // Decrement ref count for namespace values that are heap references
         for value in &mut self.namespace {
@@ -435,14 +434,6 @@ impl HeapItem for Coroutine {
 }
 
 impl HeapItem for GatherFuture {
-    fn py_estimate_size(&self) -> usize {
-        let state_size = match &self.state {
-            GatherState::Awaited(awaited) => awaited_state_size(&awaited.pending_children, &awaited.results),
-            GatherState::Pending | GatherState::Completed(_) | GatherState::Failed(_) => 0,
-        };
-        mem::size_of::<Self>() + self.items.len() * mem::size_of::<HeapId>() + state_size
-    }
-
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         // Decrement ref count for items the gather owns (every entry in
         // `items` is inc_ref'd at construction time).
@@ -467,10 +458,6 @@ impl HeapItem for GatherFuture {
 }
 
 impl HeapItem for ExternalFuture {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Self>()
-    }
-
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         // `Pending { awaiter: Some(Awaiter::GatherSlot { gather, .. }) }`
         // owns an inc_ref on `gather` — release it when this entry is
@@ -489,128 +476,241 @@ impl HeapItem for ExternalFuture {
     }
 }
 
-impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
-    fn py_bool(&self, vm: &mut VM<'h>) -> bool {
-        match self {
-            Self::Str(s) => s.py_bool(vm),
-            Self::Bytes(b) => b.py_bool(vm),
-            Self::List(l) => l.py_bool(vm),
-            Self::ListIterator(l) => l.py_bool(vm),
-            Self::CallableIterator(c) => c.py_bool(vm),
-            Self::Tuple(t) => t.py_bool(vm),
-            Self::NamedTuple(nt) => nt.py_bool(vm),
-            Self::Dict(d) => d.py_bool(vm),
-            Self::DictKeysView(view) => view.py_bool(vm),
-            Self::DictItemsView(view) => view.py_bool(vm),
-            Self::DictValuesView(view) => view.py_bool(vm),
-            Self::Set(s) => s.py_bool(vm),
-            Self::FrozenSet(fs) => fs.py_bool(vm),
-            Self::Closure(_) | Self::FunctionDefaults(_) | Self::ExtFunction(_) => true,
-            Self::Cell(_) => true,
-            Self::Range(r) => r.py_bool(vm),
-            Self::Slice(s) => s.py_bool(vm),
-            Self::Exception(_) => true,
-            Self::Dataclass(dc) => dc.py_bool(vm),
-            // Classes, instances and bound methods are always truthy.
-            Self::Class(_) | Self::Instance(_) | Self::BoundMethod(_) => true,
-            Self::Iter(_) => true,
-            Self::LongInt(li) => !li.get(vm.heap).is_zero(),
-            Self::Module(_) => true,
-            Self::Coroutine(_) => true,
-            Self::GatherFuture(_) => true,
-            Self::ExternalFuture(_) => true,
-            Self::Path(p) => p.py_bool(vm),
-            Self::OpenFile(file) => file.py_bool(vm),
-            Self::ReMatch(m) => m.py_bool(vm),
-            Self::RePattern(p) => p.py_bool(vm),
-            Self::TimeDelta(td) => td.py_bool(vm),
-            Self::Date(_) | Self::DateTime(_) | Self::TimeZone(_) => true,
-        }
-    }
-
-    fn py_call_attr(
-        &mut self,
-        self_id: HeapId,
-        vm: &mut VM<'h>,
-        attr: &EitherStr,
-        args: ArgValues,
-    ) -> Result<CallResult, RunError> {
-        match self {
-            HeapReadOutput::Str(s) => Ok(s.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Bytes(b) => Ok(b.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::List(list) => Ok(list.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Tuple(t) => Ok(t.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Dict(dict) => Ok(dict.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::DictKeysView(view) => Ok(view.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::DictItemsView(view) => Ok(view.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::DictValuesView(view) => Ok(view.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Set(s) => Ok(s.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::FrozenSet(fs) => Ok(fs.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Dataclass(dc) => Ok(dc.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Class(class) => Ok(class.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Instance(instance) => Ok(instance.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Path(p) => Ok(p.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::OpenFile(file) => Ok(file.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Module(m) => Ok(m.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::ReMatch(m) => Ok(m.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::RePattern(p) => Ok(p.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::TimeDelta(td) => Ok(td.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::Date(d) => Ok(d.py_call_attr(self_id, vm, attr, args)?),
-            HeapReadOutput::DateTime(dt) => Ok(dt.py_call_attr(self_id, vm, attr, args)?),
-            // Types without methods — return AttributeError
-            _ => {
-                args.drop_with(vm);
-                let type_name = vm.heap.read(self_id).py_type(vm).name(vm.heap, vm.interns);
-                Err(ExcType::attribute_error(type_name, attr.as_str(vm.interns)))
-            }
-        }
-    }
-
-    fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
-        // Exhaustive, mirroring `py_iter`: each type answers for itself, so a new
-        // heap variant cannot silently default to "not iterable" — it fails to
-        // compile until it says which it is.
-        match self {
-            Self::Str(value) => value.py_is_iterable(vm),
-            Self::Bytes(value) => value.py_is_iterable(vm),
-            Self::List(value) => value.py_is_iterable(vm),
-            Self::ListIterator(value) => value.py_is_iterable(vm),
-            Self::CallableIterator(value) => value.py_is_iterable(vm),
-            Self::Tuple(value) => value.py_is_iterable(vm),
-            Self::NamedTuple(value) => value.py_is_iterable(vm),
-            Self::Dict(value) => value.py_is_iterable(vm),
-            Self::DictKeysView(value) => value.py_is_iterable(vm),
-            Self::DictItemsView(value) => value.py_is_iterable(vm),
-            Self::DictValuesView(value) => value.py_is_iterable(vm),
-            Self::Set(value) => value.py_is_iterable(vm),
-            Self::FrozenSet(value) => value.py_is_iterable(vm),
-            Self::Range(value) => value.py_is_iterable(vm),
-            Self::Slice(value) => value.py_is_iterable(vm),
-            Self::Dataclass(value) => value.py_is_iterable(vm),
-            Self::Class(value) => value.py_is_iterable(vm),
-            Self::Instance(value) => value.py_is_iterable(vm),
-            Self::BoundMethod(value) => value.py_is_iterable(vm),
-            Self::Iter(value) => value.py_is_iterable(vm),
-            Self::Path(value) => value.py_is_iterable(vm),
-            Self::OpenFile(value) => value.py_is_iterable(vm),
-            Self::ReMatch(value) => value.py_is_iterable(vm),
-            Self::RePattern(value) => value.py_is_iterable(vm),
-            Self::Date(value) => value.py_is_iterable(vm),
-            Self::DateTime(value) => value.py_is_iterable(vm),
-            Self::TimeDelta(value) => value.py_is_iterable(vm),
-            Self::TimeZone(value) => value.py_is_iterable(vm),
-            // Types `py_iter` cannot build an iterator for.
+macro_rules! heap_read_output_py_trait_forward {
+    ($self:expr, |$value:ident| $body:expr, else $fallback:expr) => {
+        match $self {
+            Self::Str($value) => $body,
+            Self::Bytes($value) => $body,
+            Self::List($value) => $body,
+            Self::Deque($value) => $body,
+            Self::ListIterator($value) => $body,
+            Self::DequeIterator($value) => $body,
+            Self::TupleIterator($value) => $body,
+            Self::StringIterator($value) => $body,
+            Self::BytesIterator($value) => $body,
+            Self::RangeIterator($value) => $body,
+            Self::DictKeyIterator($value) => $body,
+            Self::DictItemIterator($value) => $body,
+            Self::DictValueIterator($value) => $body,
+            Self::SetIterator($value) => $body,
+            Self::CallableIterator($value) => $body,
+            Self::Itertools($value) => $body,
+            Self::Tuple($value) => $body,
+            Self::NamedTuple($value) => $body,
+            Self::NamedTupleClass($value) => $body,
+            Self::Dict($value) => $body,
+            Self::DictKeysView($value) => $body,
+            Self::DictItemsView($value) => $body,
+            Self::DictValuesView($value) => $body,
+            Self::Set($value) => $body,
+            Self::FrozenSet($value) => $body,
+            Self::Range($value) => $body,
+            Self::Slice($value) => $body,
+            Self::Dataclass($value) => $body,
+            Self::Class($value) => $body,
+            Self::Instance($value) => $body,
+            Self::BoundMethod($value) => $body,
+            Self::DataclassField($value) => $body,
+            Self::DataclassParams($value) => $body,
+            Self::LongInt($value) => $body,
+            Self::Path($value) => $body,
+            Self::OpenFile($value) => $body,
+            Self::RePattern($value) => $body,
+            Self::ReMatch($value) => $body,
+            Self::Date($value) => $body,
+            Self::DateTime($value) => $body,
+            Self::TimeDelta($value) => $body,
+            Self::TimeZone($value) => $body,
             Self::Closure(_)
             | Self::FunctionDefaults(_)
             | Self::ExtFunction(_)
             | Self::Cell(_)
             | Self::Exception(_)
-            | Self::LongInt(_)
             | Self::Module(_)
             | Self::Coroutine(_)
             | Self::GatherFuture(_)
-            | Self::ExternalFuture(_) => false,
+            | Self::ExternalFuture(_) => $fallback,
         }
+    };
+}
+
+/// Subscripts the heap value `id`, routing a `defaultdict` miss through
+/// `__missing__` and everything else — Counter included — to `py_getitem`.
+///
+/// A defaultdict's miss stores `factory()`, and calling the factory re-enters
+/// the VM, which is impossible both while a `HeapRead` handle is alive and
+/// behind [`PyTrait::py_getitem`]'s `&self`. Taking the [`HeapId`] here keeps
+/// that one mutating case out of the read-only trait; `Value::py_getitem`'s
+/// `Ref` arm calls this instead of reading the heap itself.
+pub(crate) fn heap_subscript(id: HeapId, key: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    if matches!(vm.heap.get(id), HeapData::Dict(d) if d.is_defaultdict()) {
+        // The read handle is scoped to the lookup: `defaultdict_missing` runs the
+        // factory, which re-enters the VM and can drop the last reference to this
+        // dict — and `dec_ref` asserts that an entry has no active readers when it
+        // is freed.
+        let found = {
+            let HeapReadOutput::Dict(dict) = vm.heap.read(id) else {
+                unreachable!("a defaultdict is a dict");
+            };
+            dict.dict_get(key, vm)?
+        };
+        match found {
+            Some(value) => Ok(value),
+            None => defaultdict_missing(id, key, vm),
+        }
+    } else {
+        vm.heap.read(id).py_getitem(key, vm)
+    }
+}
+
+impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
+    /// Delegates to the types defining their own `in`; the rest keep the trait
+    /// default (`None`), leaving `Value::py_contains` to iterate or raise.
+    fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_contains_impl(item, vm), else Ok(None))
+    }
+
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_bool(vm),
+            else {
+                match self {
+                    Self::Closure(_)
+                    | Self::FunctionDefaults(_)
+                    | Self::ExtFunction(_)
+                    | Self::Cell(_)
+                    | Self::Exception(_)
+                    | Self::Module(_)
+                    | Self::Coroutine(_)
+                    | Self::GatherFuture(_)
+                    | Self::ExternalFuture(_) => Ok(true),
+                    _ => unreachable!("py-trait variants handled by heap_read_output_py_trait_forward"),
+                }
+            }
+        )
+    }
+
+    fn py_radd_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_radd_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rsub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rsub_impl(other, vm), else Ok(None))
+    }
+
+    fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_mul_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rmul_impl(other, vm), else Ok(None))
+    }
+
+    fn py_matmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_matmul_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rmatmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rmatmul_impl(other, vm), else Ok(None))
+    }
+
+    fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_truediv_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rtruediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rtruediv_impl(other, vm), else Ok(None))
+    }
+
+    fn py_floordiv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_floordiv_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rfloordiv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rfloordiv_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rmod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rmod_impl(other, vm), else Ok(None))
+    }
+
+    fn py_pow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_pow_impl(other, modulus, vm), else Ok(None))
+    }
+
+    fn py_rpow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rpow_impl(other, modulus, vm), else Ok(None))
+    }
+
+    fn py_and_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_and_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rand_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rand_impl(other, vm), else Ok(None))
+    }
+
+    fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_or_impl(other, vm), else Ok(None))
+    }
+
+    fn py_ror_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_ror_impl(other, vm), else Ok(None))
+    }
+
+    fn py_xor_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_xor_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rxor_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rxor_impl(other, vm), else Ok(None))
+    }
+
+    fn py_lshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_lshift_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rlshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rlshift_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rshift_impl(other, vm), else Ok(None))
+    }
+
+    fn py_rrshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_rrshift_impl(other, vm), else Ok(None))
+    }
+
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> Result<CallResult, RunError> {
+        if let Self::Module(module) = self {
+            Ok(module.py_call_attr(vm, attr, args)?)
+        } else {
+            heap_read_output_py_trait_forward!(
+                self,
+                |value| Ok(value.py_call_attr(vm, attr, args)?),
+                else {
+                    args.drop_with(vm);
+                    let type_name = self.py_type(vm).name(vm.heap, vm.interns);
+                    Err(ExcType::attribute_error(type_name, attr.as_str(vm.interns)))
+                }
+            )
+        }
+    }
+
+    fn py_is_iterator(&self, vm: &VM<'h>) -> bool {
+        match self {
+            // A user-defined class is an iterator only if it defines `__next__`.
+            Self::Instance(inst) => inst.py_is_iterator(vm),
+            // Every built-in iterator is identified by its type, so there is no
+            // list to keep in step with new iterator types here.
+            other => other.py_type(vm).is_iterator(),
+        }
+    }
+
+    fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
+        heap_read_output_py_trait_forward!(self, |value| value.py_is_iterable(vm), else false)
     }
 
     fn py_is_context_manager(&self, vm: &VM<'h>) -> bool {
@@ -619,492 +719,295 @@ impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
         // / `py_exit` on this check, so a real context manager whose
         // `__enter__` happens to raise `AttributeError` is no longer
         // misdiagnosed as "not a context manager".
-        match self {
-            HeapReadOutput::OpenFile(file) => file.py_is_context_manager(vm),
-            HeapReadOutput::Instance(inst) => inst.py_is_context_manager(vm),
-            _ => false,
-        }
+        heap_read_output_py_trait_forward!(self, |value| value.py_is_context_manager(vm), else false)
     }
 
-    fn py_enter(&mut self, self_id: HeapId, vm: &mut VM<'h>) -> RunResult<CallResult> {
+    fn py_enter(&mut self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         // Only types that override the trait default need explicit arms; all
         // others fall through to the catch-all `AttributeError`, matching how
         // `py_call_attr` is structured.
-        match self {
-            HeapReadOutput::OpenFile(file) => file.py_enter(self_id, vm),
-            HeapReadOutput::Instance(inst) => inst.py_enter(self_id, vm),
-            _ => Err(ExcType::attribute_error(
-                self.py_type(vm).name(vm.heap, vm.interns),
-                "__enter__",
-            )),
-        }
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_enter(vm),
+            else { Err(ExcType::attribute_error(self.py_type(vm).name(vm.heap, vm.interns), "__enter__")) }
+        )
     }
 
-    fn py_exit(&mut self, self_id: HeapId, vm: &mut VM<'h>, exc: Option<HeapId>) -> RunResult<CallResult> {
-        match self {
-            HeapReadOutput::OpenFile(file) => file.py_exit(self_id, vm, exc),
-            HeapReadOutput::Instance(inst) => inst.py_exit(self_id, vm, exc),
-            _ => Err(ExcType::attribute_error(
-                self.py_type(vm).name(vm.heap, vm.interns),
-                "__exit__",
-            )),
-        }
+    fn py_exit(&mut self, vm: &mut VM<'h>, exc: Option<HeapId>) -> RunResult<CallResult> {
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_exit(vm, exc),
+            else { Err(ExcType::attribute_error(self.py_type(vm).name(vm.heap, vm.interns), "__exit__")) }
+        )
     }
 
     fn py_type(&self, vm: &VM<'h>) -> Type {
-        match self {
-            Self::Str(s) => s.py_type(vm),
-            Self::Bytes(b) => b.py_type(vm),
-            Self::List(l) => l.py_type(vm),
-            Self::ListIterator(li) => li.py_type(vm),
-            Self::CallableIterator(ci) => ci.py_type(vm),
-            Self::Tuple(t) => t.py_type(vm),
-            Self::NamedTuple(nt) => nt.py_type(vm),
-            Self::Dict(d) => d.py_type(vm),
-            Self::DictKeysView(v) => v.py_type(vm),
-            Self::DictItemsView(v) => v.py_type(vm),
-            Self::DictValuesView(v) => v.py_type(vm),
-            Self::Set(s) => s.py_type(vm),
-            Self::FrozenSet(fs) => fs.py_type(vm),
-            Self::Closure(_) | Self::FunctionDefaults(_) | Self::ExtFunction(_) => Type::Function,
-            Self::Cell(_) => Type::Cell,
-            Self::Range(r) => r.py_type(vm),
-            Self::Slice(s) => s.py_type(vm),
-            Self::Exception(e) => e.py_type(vm),
-            Self::Dataclass(dc) => dc.py_type(vm),
-            Self::Class(class) => class.py_type(vm),
-            Self::Instance(instance) => instance.py_type(vm),
-            Self::BoundMethod(bm) => bm.py_type(vm),
-            Self::Iter(_) => Type::Iterator,
-            Self::LongInt(_) => Type::Int,
-            Self::Module(_) => Type::Module,
-            Self::Coroutine(_) | Self::GatherFuture(_) | Self::ExternalFuture(_) => Type::Coroutine,
-            Self::Path(p) => p.py_type(vm),
-            Self::OpenFile(file) => file.py_type(vm),
-            Self::ReMatch(re) => re.py_type(vm),
-            Self::RePattern(p) => p.py_type(vm),
-            Self::Date(d) => d.py_type(vm),
-            Self::DateTime(d) => d.py_type(vm),
-            Self::TimeDelta(d) => d.py_type(vm),
-            Self::TimeZone(d) => d.py_type(vm),
-        }
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_type(vm),
+            else {
+                match self {
+                    Self::Closure(_) | Self::FunctionDefaults(_) | Self::ExtFunction(_) => Type::Function,
+                    Self::Cell(_) => Type::Cell,
+                    Self::Exception(e) => e.py_type(vm),
+                    Self::Module(_) => Type::Module,
+                    Self::Coroutine(_) | Self::GatherFuture(_) | Self::ExternalFuture(_) => Type::Coroutine,
+                    _ => unreachable!("py-trait variants handled by heap_read_output_py_trait_forward"),
+                }
+            }
+        )
     }
 
     fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        match self {
-            Self::Str(s) => s.py_len(vm),
-            Self::Bytes(b) => b.py_len(vm),
-            Self::List(l) => l.py_len(vm),
-            Self::Tuple(t) => t.py_len(vm),
-            Self::NamedTuple(nt) => nt.py_len(vm),
-            Self::Dict(d) => d.py_len(vm),
-            Self::DictKeysView(view) => view.py_len(vm),
-            Self::DictItemsView(view) => view.py_len(vm),
-            Self::DictValuesView(view) => view.py_len(vm),
-            Self::Set(s) => s.py_len(vm),
-            Self::FrozenSet(fs) => fs.py_len(vm),
-            Self::Range(r) => r.py_len(vm),
-            Self::Slice(s) => s.py_len(vm),
-            Self::Dataclass(dc) => dc.py_len(vm),
-            Self::ReMatch(m) => m.py_len(vm),
-            Self::RePattern(p) => p.py_len(vm),
-            // Types without length — return None
-            _ => None,
-        }
+        heap_read_output_py_trait_forward!(self, |value| value.py_len(vm), else None)
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        match self {
-            HeapReadOutput::Str(a) => Ok(eq_str(a.get(vm.heap).as_str(), other, vm)),
-            HeapReadOutput::Bytes(a) => Ok(eq_bytes(a.get(vm.heap).as_slice(), other, vm)),
-            HeapReadOutput::LongInt(a) => Ok(eq_bigint(a.get(vm.heap).inner(), other, vm)),
-            // `Closure`/`FunctionDefaults` have no per-type `py_eq_impl`; their
-            // value-equality (by `func_id`, and captured cells for closures) is
-            // inlined here.
-            HeapReadOutput::Closure(a) => Ok(match other.read_heap(vm) {
-                Some(HeapReadOutput::Closure(b)) => {
-                    let a = a.get(vm.heap);
-                    let b = b.get(vm.heap);
-                    Some(a.func_id == b.func_id && a.cells == b.cells)
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_eq_impl(other, vm),
+            else {
+                match self {
+                    Self::Closure(a) => Ok(match other.read_heap(vm) {
+                        Some(Self::Closure(b)) => {
+                            let a = a.get(vm.heap);
+                            let b = b.get(vm.heap);
+                            Some(a.func_id == b.func_id && a.cells == b.cells)
+                        }
+                        _ => None,
+                    }),
+                    Self::FunctionDefaults(a) => Ok(match other.read_heap(vm) {
+                        Some(Self::FunctionDefaults(b)) => Some(a.get(vm.heap).func_id == b.get(vm.heap).func_id),
+                        _ => None,
+                    }),
+                    Self::ExtFunction(_)
+                    | Self::Cell(_)
+                    | Self::Exception(_)
+                    | Self::Module(_)
+                    | Self::Coroutine(_)
+                    | Self::GatherFuture(_)
+                    | Self::ExternalFuture(_) => Ok(None),
+                    _ => unreachable!("py-trait variants handled by heap_read_output_py_trait_forward"),
                 }
-                _ => None,
-            }),
-            HeapReadOutput::FunctionDefaults(a) => Ok(match other.read_heap(vm) {
-                Some(HeapReadOutput::FunctionDefaults(b)) => Some(a.get(vm.heap).func_id == b.get(vm.heap).func_id),
-                _ => None,
-            }),
-            HeapReadOutput::List(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::ListIterator(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::CallableIterator(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::Tuple(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::NamedTuple(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::Dict(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::Set(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::FrozenSet(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::DictKeysView(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::DictItemsView(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::DictValuesView(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::Range(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::Slice(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::Dataclass(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::Path(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::RePattern(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::ReMatch(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::OpenFile(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::Date(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::DateTime(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::TimeDelta(a) => a.py_eq_impl(other, vm),
-            HeapReadOutput::TimeZone(a) => a.py_eq_impl(other, vm),
-            // Identity-only types: equality is pure identity (handled before the
-            // heap read in `Value::py_eq_impl`), so they never define `==` themselves.
-            HeapReadOutput::Cell(_)
-            | HeapReadOutput::Exception(_)
-            | HeapReadOutput::Iter(_)
-            | HeapReadOutput::Module(_)
-            | HeapReadOutput::Coroutine(_)
-            | HeapReadOutput::GatherFuture(_)
-            | HeapReadOutput::ExternalFuture(_)
-            // User classes, instances and bound methods compare by identity, which
-            // `Value::py_eq_impl` resolves before reaching here.
-            | HeapReadOutput::Class(_)
-            | HeapReadOutput::Instance(_)
-            | HeapReadOutput::BoundMethod(_)
-            | HeapReadOutput::ExtFunction(_) => Ok(None),
-        }
+            }
+        )
     }
 
-    /// Dispatches `py_hash` to the variant's per-type `PyTrait` implementation.
-    ///
-    /// For types that lack a dedicated `HeapRead` trait impl (`Closure`,
-    /// `FunctionDefaults`, `Cell`, `LongInt`, `ExtFunction`), the hash is
-    /// computed inline here. Variants left in the catch-all `_ => Ok(None)`
-    /// arm are unhashable.
-    fn py_hash(&self, self_id: HeapId, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        match self {
-            Self::Str(s) => s.py_hash(self_id, vm),
-            Self::Bytes(b) => b.py_hash(self_id, vm),
-            Self::Tuple(t) => t.py_hash(self_id, vm),
-            Self::NamedTuple(nt) => nt.py_hash(self_id, vm),
-            Self::FrozenSet(fs) => fs.py_hash(self_id, vm),
-            Self::Dataclass(dc) => dc.py_hash(self_id, vm),
-            // Classes, instances and bound methods hash by identity.
-            Self::Class(class) => class.py_hash(self_id, vm),
-            Self::Instance(instance) => instance.py_hash(self_id, vm),
-            Self::BoundMethod(bm) => bm.py_hash(self_id, vm),
-            Self::Range(r) => r.py_hash(self_id, vm),
-            Self::Slice(s) => s.py_hash(self_id, vm),
-            Self::Path(p) => p.py_hash(self_id, vm),
-            Self::Date(d) => d.py_hash(self_id, vm),
-            Self::DateTime(d) => d.py_hash(self_id, vm),
-            Self::TimeDelta(d) => d.py_hash(self_id, vm),
-            Self::TimeZone(d) => d.py_hash(self_id, vm),
-            // Closure / FunctionDefaults: hash by function ID. Two equal
-            // closures share the same `func_id`, so this is sufficient.
-            Self::Closure(c) => {
-                let mut hasher = DefaultHasher::new();
-                c.get(vm.heap).func_id.hash(&mut hasher);
-                Ok(Some(HashValue::new(hasher.finish())))
+    /// Dispatches hashing to per-type `PyTrait` implementations where possible.
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_hash(vm),
+            else {
+                match self {
+                    Self::Closure(c) => {
+                        let mut hasher = DefaultHasher::new();
+                        c.get(vm.heap).func_id.hash(&mut hasher);
+                        Ok(Some(HashValue::new(hasher.finish())))
+                    }
+                    Self::FunctionDefaults(fd) => {
+                        let mut hasher = DefaultHasher::new();
+                        fd.get(vm.heap).func_id.hash(&mut hasher);
+                        Ok(Some(HashValue::new(hasher.finish())))
+                    }
+                    Self::Cell(value) => Ok(Some(identity_hash(value.id()))),
+                    Self::ExtFunction(value) => Ok(Some(identity_hash(value.id()))),
+                    Self::Exception(_)
+                    | Self::Module(_)
+                    | Self::Coroutine(_)
+                    | Self::GatherFuture(_)
+                    | Self::ExternalFuture(_) => Ok(None),
+                    _ => unreachable!("py-trait variants handled by heap_read_output_py_trait_forward"),
+                }
             }
-            Self::FunctionDefaults(fd) => {
-                let mut hasher = DefaultHasher::new();
-                fd.get(vm.heap).func_id.hash(&mut hasher);
-                Ok(Some(HashValue::new(hasher.finish())))
-            }
-            // Cell uses identity hashing (matches Python's default for cell objects).
-            Self::Cell(_) => Ok(Some(identity_hash(self_id))),
-            // LongInt's hash matches `Value::InternLongInt`'s, since they are
-            // both Python `int` values and must hash equally when equal.
-            Self::LongInt(li) => Ok(Some(li.get(vm.heap).hash())),
-            Self::ExtFunction(_) => Ok(Some(identity_hash(self_id))),
-            // Unhashable: List, Dict, Set, the dict views, Iter, Module,
-            // Exception, Coroutine, GatherFuture, RePattern, ReMatch.
-            _ => Ok(None),
-        }
+        )
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        match self {
-            Self::Str(s) => s.py_repr_fmt(f, vm, heap_ids),
-            Self::Bytes(b) => b.py_repr_fmt(f, vm, heap_ids),
-            Self::List(l) => l.py_repr_fmt(f, vm, heap_ids),
-            Self::ListIterator(li) => li.py_repr_fmt(f, vm, heap_ids),
-            Self::CallableIterator(ci) => ci.py_repr_fmt(f, vm, heap_ids),
-            Self::Tuple(t) => t.py_repr_fmt(f, vm, heap_ids),
-            Self::NamedTuple(nt) => nt.py_repr_fmt(f, vm, heap_ids),
-            Self::Dict(d) => d.py_repr_fmt(f, vm, heap_ids),
-            Self::DictKeysView(view) => view.py_repr_fmt(f, vm, heap_ids),
-            Self::DictItemsView(view) => view.py_repr_fmt(f, vm, heap_ids),
-            Self::DictValuesView(view) => view.py_repr_fmt(f, vm, heap_ids),
-            Self::Set(s) => s.py_repr_fmt(f, vm, heap_ids),
-            Self::FrozenSet(fs) => fs.py_repr_fmt(f, vm, heap_ids),
-            Self::Closure(closure) => Ok(vm
-                .interns
-                .get_function(closure.get(vm.heap).func_id)
-                .py_repr_fmt(f, vm.interns, 0)?),
-            Self::FunctionDefaults(fd) => Ok(vm
-                .interns
-                .get_function(fd.get(vm.heap).func_id)
-                .py_repr_fmt(f, vm.interns, 0)?),
-            Self::Cell(cell) => Ok(write!(f, "<cell: {} object>", cell.get(vm.heap).0.py_type_name(vm))?),
-            Self::Range(r) => r.py_repr_fmt(f, vm, heap_ids),
-            Self::Slice(s) => s.py_repr_fmt(f, vm, heap_ids),
-            Self::Exception(e) => Ok(e.get(vm.heap).py_repr_fmt(f)?),
-            Self::Dataclass(dc) => dc.py_repr_fmt(f, vm, heap_ids),
-            Self::Class(class) => class.py_repr_fmt(f, vm, heap_ids),
-            Self::Instance(instance) => instance.py_repr_fmt(f, vm, heap_ids),
-            Self::BoundMethod(bm) => bm.py_repr_fmt(f, vm, heap_ids),
-            Self::Iter(_) => Ok(write!(f, "<iterator>")?),
-            Self::LongInt(li) => {
-                let li = li.get(vm.heap);
-                li.check_str_digits_limit()?;
-                Ok(write!(f, "{li}")?)
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_repr_fmt(f, vm, heap_ids),
+            else {
+                match self {
+                    Self::Closure(closure) => Ok(vm
+                        .interns
+                        .get_function(closure.get(vm.heap).func_id)
+                        .py_repr_fmt(f, vm.interns, 0)?),
+                    Self::FunctionDefaults(fd) => Ok(vm
+                        .interns
+                        .get_function(fd.get(vm.heap).func_id)
+                        .py_repr_fmt(f, vm.interns, 0)?),
+                    Self::Cell(cell) => Ok(write!(f, "<cell: {} object>", cell.get(vm.heap).0.py_type_name(vm))?),
+                    Self::Exception(e) => Ok(e.get(vm.heap).py_repr_fmt(f)?),
+                    Self::Module(m) => Ok(write!(f, "<module '{}'>", vm.interns.get_str(m.get(vm.heap).name()))?),
+                    Self::Coroutine(coro) => {
+                        let func = vm.interns.get_function(coro.get(vm.heap).func_id);
+                        let name = vm.interns.get_str(func.name.name_id);
+                        Ok(write!(f, "<coroutine object {name}>")?)
+                    }
+                    Self::GatherFuture(gather) => Ok(write!(f, "<gather({})>", gather.get(vm.heap).item_count())?),
+                    Self::ExternalFuture(fut) => Ok(write!(
+                        f,
+                        "<coroutine external_future({})>",
+                        fut.get(vm.heap).call_id.raw()
+                    )?),
+                    Self::ExtFunction(function) => {
+                        Ok(write!(f, "<function '{}' external>", function.get(vm.heap).as_str())?)
+                    }
+                    _ => unreachable!("py-trait variants handled by heap_read_output_py_trait_forward"),
+                }
             }
-            Self::Module(m) => Ok(write!(f, "<module '{}'>", vm.interns.get_str(m.get(vm.heap).name()))?),
-            Self::Coroutine(coro) => {
-                let func = vm.interns.get_function(coro.get(vm.heap).func_id);
-                let name = vm.interns.get_str(func.name.name_id);
-                Ok(write!(f, "<coroutine object {name}>")?)
-            }
-            Self::GatherFuture(gather) => Ok(write!(f, "<gather({})>", gather.get(vm.heap).item_count())?),
-            Self::ExternalFuture(fut) => Ok(write!(
-                f,
-                "<coroutine external_future({})>",
-                fut.get(vm.heap).call_id.raw()
-            )?),
-            Self::Path(p) => p.py_repr_fmt(f, vm, heap_ids),
-            Self::ReMatch(m) => m.py_repr_fmt(f, vm, heap_ids),
-            Self::RePattern(p) => p.py_repr_fmt(f, vm, heap_ids),
-            Self::ExtFunction(function) => Ok(write!(f, "<function '{}' external>", function.get(vm.heap).as_str())?),
-            Self::OpenFile(file) => file.py_repr_fmt(f, vm, heap_ids),
-            Self::Date(d) => d.py_repr_fmt(f, vm, heap_ids),
-            Self::DateTime(d) => d.py_repr_fmt(f, vm, heap_ids),
-            Self::TimeDelta(d) => d.py_repr_fmt(f, vm, heap_ids),
-            Self::TimeZone(d) => d.py_repr_fmt(f, vm, heap_ids),
-        }
+        )
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        match self {
-            // Strings return their value directly without quotes
-            Self::Str(s) => Ok(allocate_string(s.get(vm.heap).as_str(), vm.heap)?),
-            // LongInt returns its string representation
-            Self::LongInt(li) => {
-                let li = li.get(vm.heap);
-                li.check_str_digits_limit()?;
-                Ok(allocate_string(li.to_string(), vm.heap)?)
-            }
-            // Exceptions return just the message (or empty string if no message)
-            Self::Exception(e) => Ok(allocate_string(e.get(vm.heap).py_str(), vm.heap)?),
-            // Paths return the path string without the PosixPath() wrapper
-            Self::Path(p) => Ok(allocate_string(p.get(vm.heap).as_str(), vm.heap)?),
-            // Datetime types have their own str output
-            Self::Date(d) => d.py_str(vm),
-            Self::DateTime(d) => d.py_str(vm),
-            Self::TimeDelta(d) => d.py_str(vm),
-            Self::TimeZone(d) => d.py_str(vm),
-            // All other types use repr
-            _ => self.py_repr(vm),
-        }
-    }
-
-    fn py_add(&self, other: &Self, vm: &mut VM<'h>) -> Result<Option<Value>, ResourceError> {
-        match (self, other) {
-            (HeapReadOutput::Str(a), HeapReadOutput::Str(b)) => Ok(Some(concat_allocate_str(
-                a.get(vm.heap).as_str(),
-                b.get(vm.heap).as_str(),
-                vm.heap,
-            )?)),
-            (HeapReadOutput::Bytes(a), HeapReadOutput::Bytes(b)) => {
-                let a_bytes = a.get(vm.heap).as_slice();
-                let b_bytes = b.get(vm.heap).as_slice();
-                let mut result = Vec::with_capacity(a_bytes.len() + b_bytes.len());
-                result.extend_from_slice(a_bytes);
-                result.extend_from_slice(b_bytes);
-                Ok(Some(Value::Ref(vm.heap.allocate(HeapData::Bytes(result.into()))?)))
-            }
-            (HeapReadOutput::List(a), HeapReadOutput::List(b)) => a.py_add(b, vm),
-            (HeapReadOutput::Tuple(a), HeapReadOutput::Tuple(b)) => a.py_add(b, vm),
-            (HeapReadOutput::LongInt(a), HeapReadOutput::LongInt(b)) => {
-                let bi = a.get(vm.heap).inner() + b.get(vm.heap).inner();
-                Ok(LongInt::new(bi).into_value(vm.heap).map(Some)?)
-            }
-            // Datetime arithmetic: copy small values to release the borrow before allocating
-            (HeapReadOutput::Date(d), HeapReadOutput::TimeDelta(td))
-            | (HeapReadOutput::TimeDelta(td), HeapReadOutput::Date(d)) => {
-                let d = *d.get(vm.heap);
-                let td = *td.get(vm.heap);
-                date::py_add(d, td, vm.heap)
-            }
-            (HeapReadOutput::DateTime(dt), HeapReadOutput::TimeDelta(td))
-            | (HeapReadOutput::TimeDelta(td), HeapReadOutput::DateTime(dt)) => {
-                let dt = dt.get(vm.heap).clone();
-                let td = *td.get(vm.heap);
-                datetime::py_add(&dt, &td, vm.heap)
-            }
-            (HeapReadOutput::TimeDelta(a), HeapReadOutput::TimeDelta(b)) => {
-                let total = timedelta::total_microseconds(a.get(vm.heap))
-                    .checked_add(timedelta::total_microseconds(b.get(vm.heap)));
-                let Some(total) = total else { return Ok(None) };
-                let Ok(result) = timedelta::from_total_microseconds(total) else {
-                    return Ok(None);
-                };
-                Ok(Some(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(result))?)))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    fn py_sub(&self, other: &Self, vm: &mut VM<'h>) -> Result<Option<Value>, ResourceError> {
-        match (self, other) {
-            (HeapReadOutput::LongInt(a), HeapReadOutput::LongInt(b)) => {
-                let bi = a.get(vm.heap).inner() - b.get(vm.heap).inner();
-                Ok(LongInt::new(bi).into_value(vm.heap).map(Some)?)
-            }
-            // Datetime same-type subtraction: copy small values to release borrow before allocating
-            (HeapReadOutput::Date(a), HeapReadOutput::Date(b)) => {
-                let a = *a.get(vm.heap);
-                let b = *b.get(vm.heap);
-                date::py_sub_date(a, b, vm.heap)
-            }
-            (HeapReadOutput::DateTime(a), HeapReadOutput::DateTime(b)) => {
-                let a = a.get(vm.heap).clone();
-                let b = b.get(vm.heap).clone();
-                datetime::py_sub_datetime(&a, &b, vm.heap)
-            }
-            (HeapReadOutput::TimeDelta(a), HeapReadOutput::TimeDelta(b)) => {
-                let total = timedelta::total_microseconds(a.get(vm.heap))
-                    .checked_sub(timedelta::total_microseconds(b.get(vm.heap)));
-                let Some(total) = total else { return Ok(None) };
-                let Ok(result) = timedelta::from_total_microseconds(total) else {
-                    return Ok(None);
-                };
-                Ok(Some(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(result))?)))
-            }
-            // Cross-type datetime subtraction
-            (HeapReadOutput::Date(d), HeapReadOutput::TimeDelta(td)) => {
-                let d = *d.get(vm.heap);
-                let td = *td.get(vm.heap);
-                date::py_sub_timedelta(d, td, vm.heap)
-            }
-            (HeapReadOutput::DateTime(dt), HeapReadOutput::TimeDelta(td)) => {
-                let dt = dt.get(vm.heap).clone();
-                let td = *td.get(vm.heap);
-                datetime::py_sub_timedelta(&dt, &td, vm.heap)
-            }
-            _ => Ok(None),
-        }
-    }
-
-    fn py_mod(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        match (self, other) {
-            (HeapReadOutput::LongInt(a), HeapReadOutput::LongInt(b)) => {
-                if b.get(vm.heap).is_zero() {
-                    Err(ExcType::zero_division().into())
-                } else {
-                    let bi = a.get(vm.heap).inner().mod_floor(b.get(vm.heap).inner());
-                    Ok(LongInt::new(bi).into_value(vm.heap).map(Some)?)
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_str(vm),
+            else {
+                match self {
+                    Self::Exception(e) => Ok(allocate_string(e.get(vm.heap).py_str(), vm.heap)),
+                    _ => self.py_repr(vm),
                 }
             }
-            _ => Ok(None),
-        }
+        )
     }
 
-    fn py_iadd(&mut self, other: &Value, vm: &mut VM<'h>, self_id: Option<HeapId>) -> Result<bool, ResourceError> {
-        match self {
-            HeapReadOutput::List(list) => list.py_iadd(other, vm, self_id),
-            _ => Ok(false),
-        }
+    fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_add_impl(other, vm), else Ok(None))
+    }
+
+    fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_sub_impl(other, vm), else Ok(None))
+    }
+
+    fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_mod_impl(other, vm), else Ok(None))
+    }
+
+    fn py_neg_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_neg_impl(vm), else Ok(None))
+    }
+
+    fn py_pos_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_pos_impl(vm), else Ok(None))
+    }
+
+    fn py_iadd_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_iadd_impl(other, vm), else Ok(false))
+    }
+
+    fn py_isub_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_isub_impl(other, vm), else Ok(false))
+    }
+
+    fn py_iand_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_iand_impl(other, vm), else Ok(false))
+    }
+
+    fn py_ior_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_ior_impl(other, vm), else Ok(false))
+    }
+
+    fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        heap_read_output_py_trait_forward!(self, |value| value.py_cmp_op(other, op, vm), else Ok(None))
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        match self {
-            Self::Str(s) => s.py_getitem(key, vm),
-            Self::Bytes(b) => b.py_getitem(key, vm),
-            Self::List(l) => l.py_getitem(key, vm),
-            Self::Tuple(t) => t.py_getitem(key, vm),
-            Self::NamedTuple(nt) => nt.py_getitem(key, vm),
-            Self::Dict(d) => d.py_getitem(key, vm),
-            Self::Range(r) => r.py_getitem(key, vm),
-            Self::ReMatch(m) => m.py_getitem(key, vm),
-            _ => Err(ExcType::type_error_not_sub(&self.py_type(vm).name(vm.heap, vm.interns))),
-        }
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_getitem(key, vm),
+            else { Err(ExcType::type_error_not_sub(&self.py_type(vm).name(vm.heap, vm.interns))) }
+        )
     }
 
     fn py_setitem(&mut self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        match self {
-            Self::List(l) => l.py_setitem(key, value, vm),
-            Self::Dict(d) => d.py_setitem(key, value, vm),
-            _ => {
+        heap_read_output_py_trait_forward!(
+            self,
+            |item| item.py_setitem(key, value, vm),
+            else {
                 key.drop_with(vm);
                 value.drop_with(vm);
                 Err(ExcType::type_error_not_sub_assignment(
                     &self.py_type(vm).name(vm.heap, vm.interns),
                 ))
             }
-        }
+        )
+    }
+
+    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        heap_read_output_py_trait_forward!(
+            self,
+            |item| item.py_set_attr(name, value, vm),
+            else {
+                value.drop_with(vm);
+                let type_name = self.py_type(vm).name(vm.heap, vm.interns);
+                Err(ExcType::attribute_error_no_setattr(
+                    &type_name,
+                    name.as_str(vm.interns),
+                ))
+            }
+        )
     }
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        match self {
-            Self::Str(s) => s.py_getattr(attr, vm),
-            Self::Bytes(b) => b.py_getattr(attr, vm),
-            Self::List(l) => l.py_getattr(attr, vm),
-            Self::Tuple(t) => t.py_getattr(attr, vm),
-            Self::NamedTuple(nt) => nt.py_getattr(attr, vm),
-            Self::Dict(d) => d.py_getattr(attr, vm),
-            Self::DictKeysView(view) => view.py_getattr(attr, vm),
-            Self::DictItemsView(view) => view.py_getattr(attr, vm),
-            Self::DictValuesView(view) => view.py_getattr(attr, vm),
-            Self::Set(s) => s.py_getattr(attr, vm),
-            Self::FrozenSet(fs) => fs.py_getattr(attr, vm),
-            Self::Range(r) => r.py_getattr(attr, vm),
-            Self::Slice(s) => s.py_getattr(attr, vm),
-            Self::Dataclass(dc) => dc.py_getattr(attr, vm),
-            Self::Class(class) => class.py_getattr(attr, vm),
-            Self::ReMatch(m) => m.py_getattr(attr, vm),
-            Self::RePattern(p) => p.py_getattr(attr, vm),
-            Self::Module(m) => Ok(m.py_getattr(attr, vm)),
-            Self::Exception(e) => e.py_getattr(attr, vm),
-            Self::Path(p) => p.py_getattr(attr, vm),
-            Self::OpenFile(file) => file.py_getattr(attr, vm),
-            Self::Date(d) => d.py_getattr(attr, vm),
-            Self::DateTime(dt) => dt.py_getattr(attr, vm),
-            Self::TimeDelta(td) => td.py_getattr(attr, vm),
-            _ => Ok(None),
-        }
+        heap_read_output_py_trait_forward!(
+            self,
+            |value| value.py_getattr(attr, vm),
+            else {
+                match self {
+                    Self::Module(m) => Ok(m.py_getattr(attr, vm)),
+                    Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
+                    _ => Ok(None),
+                }
+            }
+        )
     }
 
-    fn py_iter(&self, self_id: Option<HeapId>, vm: &mut VM<'h>) -> RunResult<Value> {
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         match self {
-            Self::Str(value) => value.py_iter(self_id, vm),
-            Self::Bytes(value) => value.py_iter(self_id, vm),
-            Self::List(value) => value.py_iter(self_id, vm),
-            Self::ListIterator(value) => value.py_iter(self_id, vm),
-            Self::CallableIterator(value) => value.py_iter(self_id, vm),
-            Self::Tuple(value) => value.py_iter(self_id, vm),
-            Self::NamedTuple(value) => value.py_iter(self_id, vm),
-            Self::Dict(value) => value.py_iter(self_id, vm),
-            Self::DictKeysView(value) => value.py_iter(self_id, vm),
-            Self::DictItemsView(value) => value.py_iter(self_id, vm),
-            Self::DictValuesView(value) => value.py_iter(self_id, vm),
-            Self::Set(value) => value.py_iter(self_id, vm),
-            Self::FrozenSet(value) => value.py_iter(self_id, vm),
-            Self::Range(value) => value.py_iter(self_id, vm),
-            Self::Slice(value) => value.py_iter(self_id, vm),
-            Self::Dataclass(value) => value.py_iter(self_id, vm),
-            Self::Class(value) => value.py_iter(self_id, vm),
-            Self::Instance(value) => value.py_iter(self_id, vm),
-            Self::BoundMethod(value) => value.py_iter(self_id, vm),
-            Self::Iter(value) => value.py_iter(self_id, vm),
-            Self::Path(value) => value.py_iter(self_id, vm),
-            Self::OpenFile(value) => value.py_iter(self_id, vm),
-            Self::ReMatch(value) => value.py_iter(self_id, vm),
-            Self::RePattern(value) => value.py_iter(self_id, vm),
-            Self::Date(value) => value.py_iter(self_id, vm),
-            Self::DateTime(value) => value.py_iter(self_id, vm),
-            Self::TimeDelta(value) => value.py_iter(self_id, vm),
-            Self::TimeZone(value) => value.py_iter(self_id, vm),
-            Self::Closure(_)
+            Self::Str(value) => value.py_iter(vm),
+            Self::Bytes(value) => value.py_iter(vm),
+            Self::List(value) => value.py_iter(vm),
+            Self::Deque(value) => value.py_iter(vm),
+            Self::ListIterator(value) => value.py_iter(vm),
+            Self::DequeIterator(value) => value.py_iter(vm),
+            Self::TupleIterator(value) => value.py_iter(vm),
+            Self::StringIterator(value) => value.py_iter(vm),
+            Self::BytesIterator(value) => value.py_iter(vm),
+            Self::RangeIterator(value) => value.py_iter(vm),
+            Self::DictKeyIterator(value) => value.py_iter(vm),
+            Self::DictItemIterator(value) => value.py_iter(vm),
+            Self::DictValueIterator(value) => value.py_iter(vm),
+            Self::SetIterator(value) => value.py_iter(vm),
+            Self::CallableIterator(value) => value.py_iter(vm),
+            Self::Itertools(value) => value.py_iter(vm),
+            Self::Tuple(value) => value.py_iter(vm),
+            Self::NamedTuple(value) => value.py_iter(vm),
+            Self::Dict(value) => value.py_iter(vm),
+            Self::DictKeysView(value) => value.py_iter(vm),
+            Self::DictItemsView(value) => value.py_iter(vm),
+            Self::DictValuesView(value) => value.py_iter(vm),
+            Self::Set(value) => value.py_iter(vm),
+            Self::FrozenSet(value) => value.py_iter(vm),
+            Self::Range(value) => value.py_iter(vm),
+            Self::Slice(value) => value.py_iter(vm),
+            Self::Dataclass(value) => value.py_iter(vm),
+            Self::Class(value) => value.py_iter(vm),
+            Self::Instance(value) => value.py_iter(vm),
+            Self::BoundMethod(value) => value.py_iter(vm),
+            Self::DataclassField(value) => value.py_iter(vm),
+            Self::DataclassParams(value) => value.py_iter(vm),
+            Self::Path(value) => value.py_iter(vm),
+            Self::OpenFile(value) => value.py_iter(vm),
+            Self::ReMatch(value) => value.py_iter(vm),
+            Self::RePattern(value) => value.py_iter(vm),
+            Self::Date(value) => value.py_iter(vm),
+            Self::DateTime(value) => value.py_iter(vm),
+            Self::TimeDelta(value) => value.py_iter(vm),
+            Self::TimeZone(value) => value.py_iter(vm),
+            Self::NamedTupleClass(_)
+            | Self::Closure(_)
             | Self::FunctionDefaults(_)
             | Self::ExtFunction(_)
             | Self::Cell(_)
@@ -1113,13 +1016,9 @@ impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
             | Self::Module(_)
             | Self::Coroutine(_)
             | Self::GatherFuture(_)
-            | Self::ExternalFuture(_) => {
-                let self_id = self_id.expect("heap values have an id");
-                vm.heap.inc_ref(self_id);
-                let iter = MontyIter::new(Value::Ref(self_id), vm)?;
-                let iter_id = vm.heap.allocate(HeapData::Iter(iter))?;
-                Ok(Value::Ref(iter_id))
-            }
+            | Self::ExternalFuture(_) => Err(ExcType::type_error_not_iterable(
+                &self.py_type(vm).name(vm.heap, vm.interns),
+            )),
         }
     }
 
@@ -1129,7 +1028,17 @@ impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
             Self::Bytes(value) => value.py_next(vm),
             Self::List(value) => value.py_next(vm),
             Self::ListIterator(value) => value.py_next(vm),
+            Self::DequeIterator(value) => value.py_next(vm),
+            Self::TupleIterator(value) => value.py_next(vm),
+            Self::StringIterator(value) => value.py_next(vm),
+            Self::BytesIterator(value) => value.py_next(vm),
+            Self::RangeIterator(value) => value.py_next(vm),
+            Self::DictKeyIterator(value) => value.py_next(vm),
+            Self::DictItemIterator(value) => value.py_next(vm),
+            Self::DictValueIterator(value) => value.py_next(vm),
+            Self::SetIterator(value) => value.py_next(vm),
             Self::CallableIterator(value) => value.py_next(vm),
+            Self::Itertools(value) => value.py_next(vm),
             Self::Tuple(value) => value.py_next(vm),
             Self::NamedTuple(value) => value.py_next(vm),
             Self::Dict(value) => value.py_next(vm),
@@ -1144,7 +1053,8 @@ impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
             Self::Class(value) => value.py_next(vm),
             Self::Instance(value) => value.py_next(vm),
             Self::BoundMethod(value) => value.py_next(vm),
-            Self::Iter(value) => value.py_next(vm),
+            Self::DataclassField(value) => value.py_next(vm),
+            Self::DataclassParams(value) => value.py_next(vm),
             Self::Path(value) => value.py_next(vm),
             Self::OpenFile(value) => value.py_next(vm),
             Self::ReMatch(value) => value.py_next(vm),

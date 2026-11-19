@@ -17,8 +17,7 @@ use crate::{
     bytecode::{VM, VMSnapshot},
     defer_drop,
     exception_private::{ExcTypeExt, RunError},
-    heap::{DropWithContext, Heap, HeapReader},
-    heap_data::HeapData,
+    heap::{DropWithContext, Heap, HeapData, HeapReader},
     intern::{InternerBuilder, Interns},
     name_map::NameMap,
     object_bridge::MontyObjectExt,
@@ -108,6 +107,13 @@ impl MontyRepl {
     /// async cancellation flags, before calling `feed_start()`.
     pub fn tracker_mut(&mut self) -> &mut ResourceTracker {
         &mut self.tracker
+    }
+
+    /// Number of live heap entries (excluding the empty-tuple singleton).
+    #[cfg(feature = "ref-count-return")]
+    #[must_use]
+    pub fn heap_entry_count(&self) -> usize {
+        self.heap.entry_count()
     }
 
     /// Starts executing a new snippet and returns suspendable REPL progress.
@@ -330,9 +336,13 @@ impl MontyRepl {
                 // advances (and accumulates) during the call. This cannot go
                 // through `VM::run_external` because `evaluate_function` must
                 // push and run a single function frame itself.
-                vm.heap.tracker().on_execution_start();
+                vm.heap.tracker.on_execution_start();
                 let eval_result = vm.evaluate_function("MontyRepl::call_function", callable, arg_values);
-                vm.heap.tracker().on_execution_stop();
+                vm.heap.tracker.on_execution_stop();
+                // Same host-boundary epilogue as `run_external`: a limit
+                // overshoot the call swallowed must fail the call, not
+                // return a truncated value.
+                let eval_result = vm.finish_host_turn(eval_result);
 
                 let result = match eval_result {
                     Ok(value) => Ok(MontyObject::new(value, vm)),
@@ -398,29 +408,6 @@ impl MontyRepl {
         let input_id = self.next_input_id;
         self.next_input_id += 1;
         format!("<python-input-{input_id}>")
-    }
-}
-
-impl MontyRepl {
-    /// Serializes the REPL session state to bytes.
-    ///
-    /// This includes heap + globals + global slot mapping, allowing snapshot/restore
-    /// of interactive state between process runs.
-    ///
-    /// # Errors
-    /// Returns an error if serialization fails.
-    pub fn dump(&self) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_allocvec(self)
-    }
-}
-
-impl MontyRepl {
-    /// Restores a REPL session from bytes produced by `MontyRepl::dump`.
-    ///
-    /// # Errors
-    /// Returns an error if deserialization fails.
-    pub fn load(bytes: &[u8]) -> Result<Self, postcard::Error> {
-        postcard::from_bytes(bytes)
     }
 }
 
@@ -543,26 +530,6 @@ impl ReplProgress {
             Self::NameLookup(lookup) => lookup.snapshot.repl.tracker(),
             Self::Complete { repl, .. } => repl.tracker(),
         }
-    }
-}
-
-impl ReplProgress {
-    /// Serializes the REPL execution progress to a binary format.
-    ///
-    /// # Errors
-    /// Returns an error if serialization fails.
-    pub fn dump(&self) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_allocvec(self)
-    }
-}
-
-impl ReplProgress {
-    /// Deserializes REPL execution progress from a binary format.
-    ///
-    /// # Errors
-    /// Returns an error if deserialization fails.
-    pub fn load(bytes: &[u8]) -> Result<Self, postcard::Error> {
-        postcard::from_bytes(bytes)
     }
 }
 
@@ -1000,10 +967,8 @@ impl ReplSnapshot {
                     ExtFunctionResult::Error(exc) => vm.resume_with_exception(exc.into()),
                     ExtFunctionResult::Future(raw_call_id) => {
                         let call_id = CallId::new(raw_call_id);
-                        match vm.add_pending_call(call_id) {
-                            Ok(()) => vm.run_external(),
-                            Err(err) => vm.resume_with_exception(err),
-                        }
+                        vm.add_pending_call(call_id);
+                        vm.run_external()
                     }
                     ExtFunctionResult::NotFound(function_name) => {
                         vm.resume_with_exception(ExtFunctionResult::not_found_exc(&function_name))
@@ -1191,11 +1156,14 @@ fn convert_args(args: Vec<MontyObject>, vm: &mut VM<'_>) -> Result<ArgValues, Mo
 /// Whether a session global should be surfaced as a "function" by
 /// [`function_names`](MontyRepl::function_names) / [`has_function`](MontyRepl::has_function).
 ///
-/// Deliberately narrower than [`Value::is_callable`]: it omits `Class` and
-/// `BoundMethod`, which are not what a host means by "a function it can invoke".
+/// Deliberately narrower than [`Value::is_callable`]: it keeps only plain
+/// function-like values and omits `Class`, `NamedTupleClass`, and `BoundMethod`,
+/// which are callable but not what a host means by "a function it can invoke".
 fn is_callable(value: &Value, heap: &Heap) -> bool {
     match value {
-        Value::DefFunction(_) | Value::Builtin(_) | Value::ModuleFunction(_) => true,
+        Value::Builtin(_) | Value::ModuleFunction(_) | Value::DefFunction(_) => true,
+        // A `Class`, `NamedTupleClass`, or `BoundMethod` is also callable but is
+        // not a function, so keep only the function-like heap variants.
         Value::Ref(id) => matches!(
             heap.get(*id),
             HeapData::Closure(_) | HeapData::FunctionDefaults(_) | HeapData::ExtFunction(_)

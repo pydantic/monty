@@ -42,7 +42,8 @@ pub(crate) trait MontyObjectExt: Sized {
 
     /// Converts this `MontyObject` into a `Value`, allocating on the heap if
     /// needed. Fails with `InvalidInputError` on output-only variants
-    /// (`Repr`, `Cycle`, sandbox class `Type`s) or when a resource limit is hit.
+    /// (`Repr`, `Cycle`, sandbox class `Type`s) and malformed input; memory
+    /// overshoot surfaces at the next soft-limit checkpoint, not here.
     fn to_value(self, vm: &mut VM<'_>) -> Result<Value, InvalidInputError>;
 
     /// Top-level entry into [`from_value_inner`](Self::from_value_inner),
@@ -78,20 +79,21 @@ impl MontyObjectExt for MontyObject {
     fn to_value(self, vm: &mut VM<'_>) -> Result<Value, InvalidInputError> {
         match self {
             Self::Ellipsis => Ok(Value::Ellipsis),
+            Self::NotImplemented => Ok(Value::NotImplemented),
             Self::None => Ok(Value::None),
             Self::Bool(b) => Ok(Value::Bool(b)),
             Self::Int(i) => Ok(Value::Int(i)),
-            Self::BigInt(bi) => Ok(LongInt::new(bi).into_value(vm.heap)?),
+            Self::BigInt(bi) => Ok(LongInt::new(bi).into_value(vm.heap)),
             Self::Float(f) => Ok(Value::Float(f)),
-            Self::String(s) => Ok(allocate_string(s, vm.heap)?),
-            Self::Bytes(b) => Ok(Value::Ref(vm.heap.allocate(HeapData::Bytes(Bytes::new(b)))?)),
+            Self::String(s) => Ok(allocate_string(s, vm.heap)),
+            Self::Bytes(b) => Ok(Value::Ref(vm.heap.allocate(HeapData::Bytes(Bytes::new(b))))),
             Self::List(items) => {
                 let values = convert_values(items, vm)?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(values)))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(values)))))
             }
             Self::Tuple(items) => {
                 let values = convert_values(items, vm)?;
-                allocate_tuple(values.into(), vm.heap).map_err(InvalidInputError::Resource)
+                Ok(allocate_tuple(values.into(), vm.heap))
             }
             Self::NamedTuple {
                 type_name,
@@ -108,27 +110,27 @@ impl MontyObjectExt for MontyObject {
                 let values = convert_values(values, vm)?;
                 let field_name_strs: Vec<EitherStr> = field_names.into_iter().map(Into::into).collect();
                 let nt = NamedTuple::new(type_name, field_name_strs, values);
-                Ok(Value::Ref(vm.heap.allocate(HeapData::NamedTuple(nt))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(nt)))))
             }
             Self::Dict(map) => {
                 let pairs = convert_pairs(map, vm)?;
                 let dict =
                     Dict::from_pairs(pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable dict keys"))?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
             }
             Self::Set(items) => {
                 let set = convert_set(items, vm, "unhashable set element")?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Set(set))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Set(set))))
             }
             Self::FrozenSet(items) => {
                 let set = convert_set(items, vm, "unhashable frozenset element")?;
                 let frozenset = FrozenSet::from_set(set);
-                Ok(Value::Ref(vm.heap.allocate(HeapData::FrozenSet(frozenset))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::FrozenSet(frozenset))))
             }
             Self::Date(date) => {
                 let value = date_type::from_ymd(date.year, i32::from(date.month), i32::from(date.day))
                     .map_err(|_| InvalidInputError::invalid_type("date"))?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Date(value))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Date(value))))
             }
             Self::DateTime(datetime) => {
                 let MontyDateTime {
@@ -162,27 +164,25 @@ impl MontyObjectExt for MontyObject {
                     vm.heap,
                 )
                 .map_err(|_| InvalidInputError::invalid_type("datetime"))?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::DateTime(value))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::DateTime(value))))
             }
             Self::TimeDelta(delta) => {
                 let delta = timedelta_type::new(delta.days, delta.seconds, delta.microseconds)
                     .map_err(|_| InvalidInputError::invalid_type("timedelta"))?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(delta))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(delta))))
             }
             Self::TimeZone(tz) => {
                 if tz.offset_seconds == 0 && tz.name.is_none() {
-                    vm.heap
-                        .get_timezone_utc()
-                        .map_err(|_| InvalidInputError::invalid_type("timezone"))
+                    Ok(vm.heap.get_timezone_utc())
                 } else {
                     let tz = TimeZone::new(tz.offset_seconds, tz.name)
                         .map_err(|_| InvalidInputError::invalid_type("timezone"))?;
-                    Ok(Value::Ref(vm.heap.allocate(HeapData::TimeZone(tz))?))
+                    Ok(Value::Ref(vm.heap.allocate(HeapData::TimeZone(tz))))
                 }
             }
             Self::Exception { exc_type, arg } => {
                 let exc = SimpleException::new(exc_type, arg);
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Exception(exc))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Exception(exc))))
             }
             Self::Dataclass {
                 name,
@@ -195,12 +195,12 @@ impl MontyObjectExt for MontyObject {
                 let dict = Dict::from_pairs(pairs, vm)
                     .map_err(|_| InvalidInputError::invalid_type("unhashable dataclass attr keys"))?;
                 let dc = Dataclass::new(name, type_id, field_names, dict, frozen);
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Dataclass(dc))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::Dataclass(Box::new(dc)))))
             }
-            Self::Path(s) => Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(s)))?)),
+            Self::Path(s) => Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(s))))),
             Self::FileHandle(handle) => {
                 let file = OpenFile::with_state(handle.path, handle.mode, handle.position);
-                Ok(Value::Ref(vm.heap.allocate(HeapData::OpenFile(file))?))
+                Ok(Value::Ref(vm.heap.allocate(HeapData::OpenFile(Box::new(file)))))
             }
             Self::Type(t) => match t.to_internal() {
                 Some(ty) => Ok(Value::Builtin(Builtins::Type(ty))),
@@ -212,7 +212,7 @@ impl MontyObjectExt for MontyObject {
                 )),
             },
             Self::BuiltinFunction(f) => Ok(Value::Builtin(Builtins::Function(f))),
-            Self::Function { name, .. } => Ok(vm.heap.get_ext_function(&name)?),
+            Self::Function { name, .. } => Ok(vm.heap.get_ext_function(&name)),
             Self::Repr(_) => Err(InvalidInputError::invalid_type("'Repr' is not a valid input value")),
             Self::Cycle(_, _) => Err(InvalidInputError::invalid_type("'Cycle' is not a valid input value")),
         }
@@ -249,6 +249,7 @@ impl MontyObjectExt for MontyObject {
         match object {
             Value::Undefined => panic!("Undefined found while converting to MontyObject"),
             Value::Ellipsis => Self::Ellipsis,
+            Value::NotImplemented => Self::NotImplemented,
             Value::None => Self::None,
             Value::Bool(b) => Self::Bool(*b),
             Value::Int(i) => Self::Int(*i),
@@ -261,7 +262,9 @@ impl MontyObjectExt for MontyObject {
                 if visited.contains(id) {
                     // Cycle detected - return appropriate placeholder
                     return match vm.heap.get(*id) {
-                        HeapData::List(_) => Self::Cycle(id.index(), "[...]".to_owned()),
+                        // A deque exports as a list, so it takes a list's placeholder
+                        // (as its repr does too).
+                        HeapData::List(_) | HeapData::Deque(_) => Self::Cycle(id.index(), "[...]".to_owned()),
                         HeapData::Tuple(_) | HeapData::NamedTuple(_) => Self::Cycle(id.index(), "(...)".to_owned()),
                         HeapData::Dict(_) => Self::Cycle(id.index(), "{...}".to_owned()),
                         _ => Self::Cycle(id.index(), "...".to_owned()),
@@ -279,6 +282,22 @@ impl MontyObjectExt for MontyObject {
                         let children: Vec<Value> = list
                             .get(vm.heap)
                             .as_slice()
+                            .iter()
+                            .map(|item| item.clone_with_heap(vm.heap))
+                            .collect();
+                        defer_drop!(children, vm);
+                        Self::List(values_to_objects(children, vm, visited))
+                    }
+                    // A deque exports as a host list: there is no host-side deque
+                    // *value* type, so it degrades to the nearest structural one
+                    // rather than to a repr string, matching how defaultdict and
+                    // Counter degrade to `dict`. `maxlen` does not survive, and the
+                    // host cannot round-trip it back into a deque.
+                    HeapReadOutput::Deque(deque) => {
+                        // Snapshot before recursing: a deque is mutable, so a nested
+                        // `__repr__` may shorten it and invalidate index-based access.
+                        let children: Vec<Value> = deque
+                            .get(vm.heap)
                             .iter()
                             .map(|item| item.clone_with_heap(vm.heap))
                             .collect();
@@ -433,7 +452,23 @@ impl MontyObjectExt for MontyObject {
                     }
                     // Iterators are internal objects — represent as a fixed type
                     // string rather than recursing.
-                    HeapReadOutput::Iter(_) => Self::Repr("<iterator>".to_owned()),
+                    HeapReadOutput::ListIterator(_) => Self::Repr("<list_iterator object>".to_owned()),
+                    HeapReadOutput::TupleIterator(_) => Self::Repr("<tuple_iterator object>".to_owned()),
+                    HeapReadOutput::StringIterator(iter) => {
+                        Self::Repr(format!("<{} object>", iter.py_type(vm).name(vm.heap, vm.interns)))
+                    }
+                    HeapReadOutput::BytesIterator(_) => Self::Repr("<bytes_iterator object>".to_owned()),
+                    HeapReadOutput::RangeIterator(_) => Self::Repr("<range_iterator object>".to_owned()),
+                    HeapReadOutput::DictKeyIterator(_) => Self::Repr("<dict_keyiterator object>".to_owned()),
+                    HeapReadOutput::DictItemIterator(_) => Self::Repr("<dict_itemiterator object>".to_owned()),
+                    HeapReadOutput::DictValueIterator(_) => Self::Repr("<dict_valueiterator object>".to_owned()),
+                    HeapReadOutput::SetIterator(_) => Self::Repr("<set_iterator object>".to_owned()),
+                    HeapReadOutput::CallableIterator(_) => Self::Repr("<callable_iterator object>".to_owned()),
+                    // A placeholder despite the real in-sandbox repr (`count(0)`),
+                    // which would recurse into `repeat`'s arbitrary object.
+                    HeapReadOutput::Itertools(iter) => {
+                        Self::Repr(format!("<{} object>", iter.py_type(vm).name(vm.heap, vm.interns)))
+                    }
                     HeapReadOutput::LongInt(li) => Self::BigInt(li.get(vm.heap).inner().clone()),
                     HeapReadOutput::Module(m) => {
                         Self::Repr(format!("<module '{}'>", vm.interns.get_str(m.get(vm.heap).name())))
@@ -503,6 +538,7 @@ impl MontyTypeExt for MontyType {
     fn to_internal(&self) -> Option<Type> {
         match self {
             Self::Ellipsis => Some(Type::Ellipsis),
+            Self::NotImplementedType => Some(Type::NotImplementedType),
             Self::Type => Some(Type::Type),
             Self::NoneType => Some(Type::NoneType),
             Self::Bool => Some(Type::Bool),
@@ -517,8 +553,29 @@ impl MontyTypeExt for MontyType {
             Self::Str => Some(Type::Str),
             Self::Bytes => Some(Type::Bytes),
             Self::List => Some(Type::List),
+            Self::Deque => Some(Type::Deque),
             Self::ListIterator => Some(Type::ListIterator),
+            Self::TupleIterator => Some(Type::TupleIterator),
+            Self::StrAsciiIterator => Some(Type::StrAsciiIterator),
+            Self::StrIterator => Some(Type::StrIterator),
+            Self::BytesIterator => Some(Type::BytesIterator),
+            Self::RangeIterator => Some(Type::RangeIterator),
+            Self::DictKeyIterator => Some(Type::DictKeyIterator),
+            Self::DictItemIterator => Some(Type::DictItemIterator),
+            Self::DictValueIterator => Some(Type::DictValueIterator),
+            Self::SetIterator => Some(Type::SetIterator),
             Self::CallableIterator => Some(Type::CallableIterator),
+            Self::ItertoolsPairwise => Some(Type::ItertoolsPairwise),
+            Self::ItertoolsCompress => Some(Type::ItertoolsCompress),
+            Self::ItertoolsIslice => Some(Type::ItertoolsIslice),
+            Self::ItertoolsChain => Some(Type::ItertoolsChain),
+            Self::ItertoolsCycle => Some(Type::ItertoolsCycle),
+            Self::ItertoolsTakeWhile => Some(Type::ItertoolsTakeWhile),
+            Self::ItertoolsDropWhile => Some(Type::ItertoolsDropWhile),
+            Self::ItertoolsFilterFalse => Some(Type::ItertoolsFilterFalse),
+            Self::ItertoolsStarMap => Some(Type::ItertoolsStarMap),
+            Self::ItertoolsCount => Some(Type::ItertoolsCount),
+            Self::ItertoolsRepeat => Some(Type::ItertoolsRepeat),
             Self::Tuple => Some(Type::Tuple),
             Self::NamedTuple => Some(Type::NamedTuple),
             Self::Dict => Some(Type::Dict),
@@ -543,8 +600,11 @@ impl MontyTypeExt for MontyType {
             Self::SpecialForm => Some(Type::SpecialForm),
             Self::Path => Some(Type::Path),
             Self::Property => Some(Type::Property),
+            Self::Object => Some(Type::Object),
             Self::RePattern => Some(Type::RePattern),
             Self::ReMatch => Some(Type::ReMatch),
+            Self::Field => Some(Type::DataclassField),
+            Self::DataclassParams => Some(Type::DataclassParams),
         }
     }
 
@@ -558,6 +618,7 @@ impl MontyTypeExt for MontyType {
     fn from_internal_static(ty: Type) -> Self {
         match ty {
             Type::Ellipsis => Self::Ellipsis,
+            Type::NotImplementedType => Self::NotImplementedType,
             Type::Type => Self::Type,
             Type::NoneType => Self::NoneType,
             Type::Bool => Self::Bool,
@@ -572,11 +633,38 @@ impl MontyTypeExt for MontyType {
             Type::Str => Self::Str,
             Type::Bytes => Self::Bytes,
             Type::List => Self::List,
+            Type::Deque => Self::Deque,
+            // No dedicated host-side deque-iterator type; it crosses as the
+            // generic `iterator`, like any iterator without a MontyType variant.
+            Type::DequeIterator => Self::Iterator,
             Type::ListIterator => Self::ListIterator,
+            Type::TupleIterator => Self::TupleIterator,
+            Type::StrAsciiIterator => Self::StrAsciiIterator,
+            Type::StrIterator => Self::StrIterator,
+            Type::BytesIterator => Self::BytesIterator,
+            Type::RangeIterator => Self::RangeIterator,
+            Type::DictKeyIterator => Self::DictKeyIterator,
+            Type::DictItemIterator => Self::DictItemIterator,
+            Type::DictValueIterator => Self::DictValueIterator,
+            Type::SetIterator => Self::SetIterator,
             Type::CallableIterator => Self::CallableIterator,
+            Type::ItertoolsPairwise => Self::ItertoolsPairwise,
+            Type::ItertoolsCompress => Self::ItertoolsCompress,
+            Type::ItertoolsIslice => Self::ItertoolsIslice,
+            Type::ItertoolsChain => Self::ItertoolsChain,
+            Type::ItertoolsCycle => Self::ItertoolsCycle,
+            Type::ItertoolsTakeWhile => Self::ItertoolsTakeWhile,
+            Type::ItertoolsDropWhile => Self::ItertoolsDropWhile,
+            Type::ItertoolsFilterFalse => Self::ItertoolsFilterFalse,
+            Type::ItertoolsStarMap => Self::ItertoolsStarMap,
+            Type::ItertoolsCount => Self::ItertoolsCount,
+            Type::ItertoolsRepeat => Self::ItertoolsRepeat,
             Type::Tuple => Self::Tuple,
             Type::NamedTuple => Self::NamedTuple,
             Type::Dict => Self::Dict,
+            // No host-side defaultdict/Counter type; both degrade to `dict`,
+            // consistent with their values crossing as `MontyObject::Dict`.
+            Type::DefaultDict | Type::Counter => Self::Dict,
             Type::DictKeys => Self::DictKeys,
             Type::DictItems => Self::DictItems,
             Type::DictValues => Self::DictValues,
@@ -598,8 +686,11 @@ impl MontyTypeExt for MontyType {
             Type::SpecialForm => Self::SpecialForm,
             Type::Path => Self::Path,
             Type::Property => Self::Property,
+            Type::Object => Self::Object,
             Type::RePattern => Self::RePattern,
             Type::ReMatch => Self::ReMatch,
+            Type::DataclassField => Self::Field,
+            Type::DataclassParams => Self::DataclassParams,
         }
     }
 

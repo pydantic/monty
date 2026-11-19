@@ -7,7 +7,6 @@ use std::{
     collections::hash_map::DefaultHasher,
     fmt::Write,
     hash::{Hash, Hasher},
-    mem,
 };
 
 use num_integer::div_ceil;
@@ -18,7 +17,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
-    heap::{HeapData, HeapId, HeapItem, HeapRead, HeapReadOutput, HeapReader},
+    heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     types::{LazyHeapSet, PyTrait, Type},
     value::Value,
 };
@@ -143,7 +142,7 @@ impl Range {
             _ => return Err(ExcType::type_error_at_most("range", 3, pos_args.len())),
         };
 
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Range(range))?))
+        Ok(Value::Ref(vm.heap.allocate(HeapData::Range(range))))
     }
 
     /// Handles slice-based indexing for ranges.
@@ -176,7 +175,7 @@ impl Range {
         let new_stop = i64::try_from(new_stop_i128).map_err(|_| ExcType::overflow_c_ssize_t())?;
 
         let new_range = Self::new(new_start, new_stop, new_step);
-        Ok(Value::Ref(heap.allocate(HeapData::Range(new_range))?))
+        Ok(Value::Ref(heap.allocate(HeapData::Range(new_range))))
     }
 }
 
@@ -186,13 +185,43 @@ impl Default for Range {
     }
 }
 
-impl<'h> PyTrait<'h> for HeapRead<'h, Range> {
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
         true
     }
 
+    /// O(1) containment: bounds plus step alignment, no iteration. Non-integral
+    /// items can never be members, matching CPython's fast path.
+    fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        let range = self.get(vm.heap);
+        let n = match item {
+            Value::Int(i) => *i,
+            Value::Bool(b) => i64::from(*b),
+            Value::Float(f) => {
+                if f.fract() != 0.0 {
+                    return Ok(Some(false));
+                }
+                let int_val = f.trunc();
+                // Exclusive upper bound: `i64::MAX as f64` rounds up to 2^63, which
+                // `int_val as i64` would saturate back down to `i64::MAX`.
+                if int_val < i64::MIN as f64 || int_val >= i64::MAX as f64 {
+                    return Ok(Some(false));
+                }
+                #[expect(clippy::cast_possible_truncation)]
+                let n = int_val as i64;
+                n
+            }
+            _ => return Ok(Some(false)),
+        };
+        Ok(Some(range.contains(n)))
+    }
+
     fn py_type(&self, _vm: &VM<'h>) -> Type {
         Type::Range
+    }
+
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(RangeIterator::allocate(*self.get(vm.heap), vm))
     }
 
     fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
@@ -260,7 +289,7 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Range> {
         }))
     }
 
-    fn py_hash(&self, _self_id: HeapId, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         // Ranges are equal by the sequence they produce, so the hash must depend
         // only on what equality compares: length, then start (if non-empty), then
         // step (only if length > 1). Hashing the raw `start`/`stop`/`step` fields
@@ -279,8 +308,8 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Range> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> bool {
-        !self.get(vm.heap).is_empty()
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(!self.get(vm.heap).is_empty())
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -294,11 +323,71 @@ impl<'h> PyTrait<'h> for HeapRead<'h, Range> {
 }
 
 impl HeapItem for Range {
-    fn py_estimate_size(&self) -> usize {
-        mem::size_of::<Self>()
-    }
-
     fn py_dec_ref_ids(&mut self, _stack: &mut Vec<HeapId>) {
         // Range doesn't contain heap references, nothing to do
+    }
+}
+
+/// Iterator over the arithmetic progression represented by a range.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RangeIterator {
+    next: i64,
+    step: i64,
+    remaining: usize,
+}
+
+impl RangeIterator {
+    /// Allocates independent iteration state copied from `range`.
+    fn allocate(range: Range, vm: &mut VM<'_>) -> Value {
+        Value::Ref(vm.heap.allocate(HeapData::RangeIterator(Self {
+            next: range.start,
+            step: range.step,
+            remaining: range.len(),
+        })))
+    }
+
+    /// Returns the exact number of values not yet yielded.
+    pub(crate) fn size_hint(&self) -> usize {
+        self.remaining
+    }
+}
+
+impl HeapItem for RangeIterator {
+    fn py_dec_ref_ids(&mut self, _: &mut Vec<HeapId>) {}
+}
+
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, RangeIterator> {
+    fn py_is_iterable(&self, _: &VM<'h>) -> bool {
+        true
+    }
+
+    fn py_type(&self, _: &VM<'h>) -> Type {
+        Type::RangeIterator
+    }
+
+    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
+        None
+    }
+
+    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(None)
+    }
+
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(self.clone_value(vm.heap))
+    }
+
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let iter = self.get_mut(vm.heap);
+        if iter.remaining == 0 {
+            Ok(None)
+        } else {
+            let value = iter.next;
+            iter.remaining -= 1;
+            if iter.remaining > 0 {
+                iter.next += iter.step;
+            }
+            Ok(Some(Value::Int(value)))
+        }
     }
 }

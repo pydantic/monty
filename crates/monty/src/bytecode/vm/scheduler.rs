@@ -9,7 +9,7 @@
 use std::{collections::VecDeque, mem};
 
 use ahash::AHashMap;
-use monty_types::ResourceError;
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     asyncio::{Awaiter, CallId, ExternalFutureState, TaskId},
@@ -18,14 +18,6 @@ use crate::{
     intern::FunctionId,
     value::Value,
 };
-
-/// Per-spawn scheduler overhead charged against the tracker so memory
-/// budgets bound recursive gathers. The exact value isn't load-bearing
-/// — it just needs to be non-zero. HashMap bucket overhead is elided to
-/// match `py_estimate_size` conventions elsewhere; the `(TaskId, Task)`
-/// entry covers the `Task` value, so it isn't summed in separately.
-pub(crate) const SCHEDULER_TASK_OVERHEAD: usize =
-    mem::size_of::<(TaskId, Task)>() + mem::size_of::<(HeapId, TaskId)>() + mem::size_of::<TaskId>();
 
 /// Task execution state for async scheduling.
 ///
@@ -97,12 +89,8 @@ pub(crate) struct Task {
 
 impl<C: ContainsHeap> DropWithContext<C> for Task {
     fn drop_with(mut self, heap: &mut C) {
-        for value in self.stack.drain(..) {
-            value.drop_with(heap);
-        }
-        for value in self.exception_stack.drain(..) {
-            value.drop_with(heap);
-        }
+        self.stack.drain(..).drop_with(heap);
+        self.exception_stack.drain(..).drop_with(heap);
         self.state.drop_with(heap);
         if let Some(coro_id) = self.coroutine_id.take() {
             heap.dec_ref(coro_id);
@@ -162,16 +150,6 @@ impl Task {
     #[inline]
     pub fn is_finished(&self) -> bool {
         matches!(self.state, TaskState::Completed(_) | TaskState::Failed(_))
-    }
-
-    /// Estimated bytes occupied by this task's saved VM context — the
-    /// charge `save_task_context` takes and `load_or_init_task` /
-    /// `cancel_task` release. Vec capacity overhead is elided to match
-    /// `py_estimate_size`'s len-based estimates elsewhere.
-    pub(crate) fn saved_context_size(&self) -> usize {
-        mem::size_of_val(self.frames.as_slice())
-            + mem::size_of_val(self.stack.as_slice())
-            + mem::size_of_val(self.exception_stack.as_slice())
     }
 }
 
@@ -321,31 +299,18 @@ impl Scheduler {
 
     /// Spawns a new task from a coroutine, enforcing one-task-per-coroutine.
     ///
-    /// Returns `Ok(None)` if `coroutine_id` is already driving a task —
+    /// Returns `None` if `coroutine_id` is already driving a task —
     /// caught here because cross-gather reuse can hit two spawns while
     /// both coroutine states are still `New`, so the state check in
     /// `await_coroutine` doesn't catch it. Callers translate `None`
     /// into a `RuntimeError: cannot reuse already awaited coroutine`.
-    /// Returns `Err(ResourceError)` if charging
-    /// [`SCHEDULER_TASK_OVERHEAD`] would exceed the memory limit.
-    ///
     /// Both `coroutine_id` and `gather_id` (when present) become **owning**
     /// references held by the new task; the matching `dec_ref` happens in
     /// [`Scheduler::cancel_task`].
-    pub fn spawn(
-        &mut self,
-        heap: &HeapReader<'_>,
-        coroutine_id: HeapId,
-        gather_id: Option<HeapId>,
-    ) -> Result<Option<TaskId>, ResourceError> {
+    pub fn spawn(&mut self, heap: &Heap, coroutine_id: HeapId, gather_id: Option<HeapId>) -> Option<TaskId> {
         if self.coroutine_to_task.contains_key(&coroutine_id) {
-            return Ok(None);
+            return None;
         }
-
-        // Charge the per-spawn scheduler overhead *before* mutating any
-        // state, so an over-budget spawn leaves the scheduler untouched
-        // and the caller's error path doesn't have to undo half a spawn.
-        heap.track_growth(SCHEDULER_TASK_OVERHEAD)?;
 
         let task_id = TaskId::new(self.next_task_id);
         self.next_task_id += 1;
@@ -362,7 +327,7 @@ impl Scheduler {
         self.coroutine_to_task.insert(coroutine_id, task_id);
         self.ready_queue.push_back(task_id);
 
-        Ok(Some(task_id))
+        Some(task_id)
     }
 
     /// Returns the task driving `coroutine_id`, if any.
@@ -379,17 +344,6 @@ impl Scheduler {
     /// Returns `None` if no tasks are ready.
     pub fn next_ready_task(&mut self) -> Option<TaskId> {
         self.ready_queue.pop_front()
-    }
-
-    /// Pushes `task_id` back onto the front of the ready queue.
-    ///
-    /// Used by error-recovery paths that popped a task via
-    /// [`Scheduler::next_ready_task`] and then hit a fallible step
-    /// (e.g. `save_task_context`'s growth charge) — re-queueing at the
-    /// front keeps the original scheduling order intact instead of
-    /// sending the task to the back.
-    pub fn requeue_ready_front(&mut self, task_id: TaskId) {
-        self.ready_queue.push_front(task_id);
     }
 
     /// Replaces a task's state, properly releasing any heap references owned
@@ -431,21 +385,29 @@ impl Scheduler {
     /// result, and tears down any inner gather it was blocked on. After this
     /// call the task no longer exists in `Scheduler::tasks`; its owning
     /// references to its coroutine and (outer) gather are released by the
-    /// `Task::drop_with` call at the end.
+    /// `Task::drop_with` in [`Scheduler::cancel_one`].
+    ///
+    /// Drains a worklist rather than recursing into inner gathers: a chain of
+    /// blocked tasks costs no native stack to *build*, so recursive teardown
+    /// turned that stored depth back into frames and overflowed.
     pub fn cancel_task(&mut self, task_id: TaskId, heap: &mut HeapReader<'_>) {
+        let mut pending: SmallVec<[TaskId; 4]> = smallvec![task_id];
+        while let Some(task_id) = pending.pop() {
+            self.cancel_one(task_id, heap, &mut pending);
+        }
+    }
+
+    /// Cancels one task, queueing the tasks spawned under any gather it was
+    /// blocked on for [`Scheduler::cancel_task`] to drain.
+    ///
+    /// Dropping this task ahead of the children it queued is sound: each owns
+    /// an inc_ref on that same gather (see [`Scheduler::spawn`]).
+    fn cancel_one(&mut self, task_id: TaskId, heap: &mut HeapReader<'_>, pending: &mut SmallVec<[TaskId; 4]>) {
         // No-op if the task has already been removed (idempotent — finalization
         // sites may iterate task ids that include already-cancelled siblings).
         let Some(task) = self.tasks.remove(&task_id) else {
             return;
         };
-
-        // The main task is pre-created in `Scheduler::new`, not via `spawn`,
-        // so it was never charged for `SCHEDULER_TASK_OVERHEAD`; skipping
-        // its decrement keeps cleanup balanced across VM drops.
-        if task_id != TaskId::default() {
-            heap.track_shrink(SCHEDULER_TASK_OVERHEAD);
-        }
-        heap.track_shrink(task.saved_context_size());
 
         // If we're cancelling the current task, clear `current_task` so callers
         // don't try to look up a task that's about to be dropped (e.g.
@@ -462,35 +424,49 @@ impl Scheduler {
         if !task.is_finished() {
             self.ready_queue.retain(|&id| id != task_id);
 
-            // If blocked on an awaitable, dispatch by kind via `heap.read`.
-            // For a gather: recursively cancel its task children — external
-            // children manage themselves via the owning `Awaiter::GatherSlot`
-            // (the gather stays alive until each external resolves and
-            // releases its inc_ref), but spawned tasks have no such anchor
-            // and would otherwise linger in `self.tasks` holding inc_refs.
-            // For an external future: no extra teardown.
-            if let TaskState::Blocked(blocked_id) = task.state
-                && let HeapReadOutput::GatherFuture(gather) = heap.read(blocked_id)
-            {
-                let inner_task_ids: Vec<TaskId> = gather
-                    .get(heap)
-                    .as_awaited()
-                    .map(|awaited| {
-                        awaited
-                            .pending_children
-                            .keys()
-                            .filter_map(|id| self.coroutine_to_task.get(id).copied())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                drop(gather);
-                for inner_task_id in inner_task_ids {
-                    self.cancel_task(inner_task_id, heap);
-                }
+            // Blocked on a gather: queue the tasks spawned under it. An
+            // external future needs no extra teardown.
+            if let TaskState::Blocked(blocked_id) = task.state {
+                self.queue_gather_tasks(blocked_id, heap, pending);
             }
         }
 
         task.drop_with(heap);
+    }
+
+    /// Queues every task spawned under the gather `root`, walking nested
+    /// gathers iteratively.
+    ///
+    /// A gather item can itself be a gather (`gather(gather(coro()))`), whose
+    /// tasks are just as orphaned as direct coroutine children if left in
+    /// `self.tasks` — they would keep running and then deliver a result to the
+    /// task cancelled here. External children *are* left alone: the owning
+    /// `Awaiter::GatherSlot` anchors them.
+    ///
+    /// Must run while the cancelled task still holds its `Blocked` inc_ref on
+    /// `root`, since the walk takes no references of its own: each nested
+    /// gather is kept alive by its parent's `items`, and the parent in turn by
+    /// the `Awaiter::GatherSlot` inc_ref that nested child holds.
+    fn queue_gather_tasks(&self, root: HeapId, heap: &HeapReader<'_>, pending: &mut SmallVec<[TaskId; 4]>) {
+        // Gathers nest as a tree — a gather may only be awaited once, so the
+        // walk cannot revisit a node and terminates.
+        let mut gathers: SmallVec<[HeapId; 4]> = smallvec![root];
+        while let Some(gather_id) = gathers.pop() {
+            // Coroutine and external children land here too; only gathers have
+            // children of their own to walk.
+            let HeapReadOutput::GatherFuture(gather) = heap.read(gather_id) else {
+                continue;
+            };
+            if let Some(awaited) = gather.get(heap).as_awaited() {
+                for child_id in awaited.pending_children.keys() {
+                    match self.coroutine_to_task.get(child_id) {
+                        Some(&task_id) => pending.push(task_id),
+                        None => gathers.push(*child_id),
+                    }
+                }
+            }
+            drop(gather);
+        }
     }
 
     /// Records a host-side failure for `call_id` and returns the awaiter the

@@ -4,7 +4,7 @@ version = "0"
 requires-python = ">=3.10"
 
 [tool.uv.workspace]
-members = ["crates/monty-python", "crates/monty-runtime"]
+members = ["crates/monty-python", "crates/monty-runtime", "packages/pydantic-monty"]
 
 [dependency-groups]
 dev = [
@@ -102,6 +102,13 @@ known-first-party = ["pydantic_monty"]
     "F403", # unable to detect undefined names
     "F821", # Undefined name
 ]
+# Monty's narrowed replacement stubs keep upstream typeshed's structure verbatim
+# (e.g. the `from _collections_abc import *` fallback branch), so mirror the
+# vendored exemptions rather than diverging from upstream.
+"crates/monty-typeshed/custom/**/*.pyi" = [
+    "F403", # unable to detect undefined names
+    "F821", # Undefined name
+]
 "crates/monty-type-checking/tests/good_types.py" = [
     "F704", # await outside function - needed for testing top-level async/await
 ]
@@ -123,6 +130,11 @@ exclude = [
     # annotation quote-normalization test: `e: "it's"` is a string literal under
     # test, which pyright reads as a malformed forward reference
     "crates/monty/test_cases/class__annotations.py",
+    # `break`/`return`/`continue` exiting a `finally` block (PEP 765) is the
+    # behavior under test; basedpyright rejects it unconditionally
+    "crates/monty/test_cases/async__control_flow.py",
+    "crates/monty/test_cases/refcount__finally_swallow.py",
+    "crates/monty/test_cases/try_finally__control_flow.py",
     # break/continue outside loop tests intentionally test error handling
     "crates/monty/test_cases/loop__break_outside_error.py",
     "crates/monty/test_cases/loop__continue_outside_error.py",
@@ -183,6 +195,8 @@ reportWildcardImportFromLibrary = false
 reportIndexIssue = false
 # dunder tests intentionally return the wrong type (e.g. `__repr__` returning int)
 reportIncompatibleMethodOverride = false
+# collections.namedtuple factory tests use the functional form, not class-based NamedTuple
+reportUntypedNamedTuple = false
 # `break`/`return`/`continue` inside `with` tests bind through Optional outer
 # variables that pyright can't narrow.
 reportOptionalMemberAccess = false
@@ -206,7 +220,7 @@ exclude = [
 
 [tool.codespell]
 # Ref: https://github.com/codespell-project/codespell#using-a-config-file
-ignore-words-list = 'crate,NotIn,ser,IST,Nd,afterAll,beforeAll'
+ignore-words-list = 'crate,NotIn,ser,IST,Nd,afterAll,beforeAll,deques'
 skip = [
     "Cargo.lock",
     "crates/monty-js/package-lock.json",

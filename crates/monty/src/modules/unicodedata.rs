@@ -24,7 +24,6 @@
 //! they return `Value` directly (wrapped in `CallResult::Value` by the dispatch
 //! in [`super`]).
 
-use monty_types::ResourceError;
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
 
@@ -33,7 +32,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{HeapData, HeapId, HeapReader},
+    heap::{DropGuard, HeapData, HeapId, HeapReader},
     intern::StaticStrings,
     modules::ModuleFunctions,
     string_builder::StringBuilder,
@@ -75,17 +74,17 @@ const UNICODEDATA_FUNCTIONS: &[(StaticStrings, UnicodedataFunctions)] = &[
 ///
 /// # Panics
 /// Panics if the required strings have not been pre-interned during prepare phase.
-pub fn create_module(vm: &mut VM<'_>) -> Result<HeapId, ResourceError> {
+pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     let mut module = Module::new(StaticStrings::Unicodedata);
 
     for (name, func) in UNICODEDATA_FUNCTIONS {
         module.set_attr(*name, Value::ModuleFunction(ModuleFunctions::Unicodedata(*func)), vm);
     }
 
-    let version = allocate_string(UNIDATA_VERSION, vm.heap)?;
+    let version = allocate_string(UNIDATA_VERSION, vm.heap);
     module.set_attr(StaticStrings::UnidataVersion, version, vm);
 
-    vm.heap.allocate(HeapData::Module(module))
+    vm.heap.allocate(HeapData::Module(Box::new(module)))
 }
 
 /// Dispatches a call to a `unicodedata` module function.
@@ -110,7 +109,7 @@ fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("category", vm.heap)?;
     defer_drop!(value, vm);
     let c = single_char(value, "category", None, vm)?;
-    Ok(allocate_string(category_abbrev(get_general_category(c)), vm.heap)?)
+    Ok(allocate_string(category_abbrev(get_general_category(c)), vm.heap))
 }
 
 /// `unicodedata.name(chr[, default])` — the Unicode name of a character.
@@ -123,28 +122,14 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         default: default_val,
     } = NameArgs::from_args(args, vm)?;
     defer_drop!(chr_val, vm);
-
-    // `default_val` is not covered by `defer_drop!` (it's an `Option` we may
-    // return by value), so drop it explicitly on every path that doesn't.
-    let c = match single_char(chr_val, "name", Some(1), vm) {
-        Ok(c) => c,
-        Err(e) => {
-            if let Some(d) = default_val {
-                d.drop_with(vm);
-            }
-            return Err(e);
-        }
-    };
+    let mut default_guard = DropGuard::new(default_val, vm);
+    let vm = default_guard.ctx();
+    let c = single_char(chr_val, "name", Some(1), vm)?;
 
     match unicode_names2::name(c) {
-        Some(name) => {
-            if let Some(d) = default_val {
-                d.drop_with(vm);
-            }
-            Ok(allocate_string(name.to_string(), vm.heap)?)
-        }
-        None => match default_val {
-            Some(d) => Ok(d),
+        Some(name) => Ok(allocate_string(name.to_string(), vm.heap)),
+        None => match default_guard.into_inner() {
+            Some(default) => Ok(default),
             None => Err(SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
         },
     }
@@ -159,7 +144,7 @@ fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(value, vm);
     let name = value.to_str(vm)?;
     match unicode_names2::character(name) {
-        Some(c) => Ok(allocate_string(c.to_string(), vm.heap)?),
+        Some(c) => Ok(allocate_string(c.to_string(), vm.heap)),
         None => Err(SimpleException::new_msg(ExcType::KeyError, format!("undefined character name '{name}'")).into()),
     }
 }
@@ -271,7 +256,7 @@ impl NormForm {
 ///
 /// The output length is not bounded by the input (decomposition can expand a
 /// single code point into several), so the result is built through
-/// [`StringBuilder`] which reserves bytes with the resource tracker as it grows.
+/// [`StringBuilder`] which preflights allocator-backed usage as it grows.
 fn normalize_with(form: NormForm, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
     let mut builder = StringBuilder::new(heap.tracker());
     match form {
