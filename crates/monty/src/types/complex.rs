@@ -9,7 +9,7 @@
 
 use std::fmt::Write;
 
-use monty_macros::pyattrs;
+use monty_macros::{py_signature, pyattrs};
 use monty_types::FormatComplex;
 
 use crate::{
@@ -455,8 +455,9 @@ impl FromValue for Part {
 }
 
 /// `complex.from_number(x)`: a number or complex, never a string.
-pub(crate) fn class_from_number(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("complex.from_number", vm.heap)?;
+#[py_signature("from_number(number, /)", error_name = "complex.from_number")]
+pub(crate) fn class_from_number(vm: &mut VM<'_>, params: &mut ComplexFromNumberArgs) -> RunResult<Value> {
+    let ComplexFromNumberArgsFields { number: value } = params.take_all();
     if let Value::Ref(id) = &value
         && matches!(vm.heap.get(*id), HeapData::Complex(_))
     {

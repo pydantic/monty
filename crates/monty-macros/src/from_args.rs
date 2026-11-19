@@ -26,11 +26,11 @@ use syn::{Data, DataStruct, DeriveInput, Expr, Fields, Ident, LitStr, Token, Typ
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let signature = Signature::parse(input)?;
-    Ok(signature.render())
+    Ok(signature.render(None))
 }
 
 /// Parsed, validated signature for a single struct deriving `FromArgs`.
-struct Signature {
+pub(super) struct Signature {
     struct_ident: Ident,
     /// Function name embedded in error messages (the `{name}()` prefix).
     func_name: String,
@@ -100,6 +100,7 @@ enum Style {
 /// (`open`, `str.encode`, `bytes.decode`, …).
 #[derive(Clone, Copy)]
 enum BadArgStyle {
+    MethodDefault,
     /// `{name}() argument {pos} must be {expected}, not {got}`.
     Positional,
     /// `{name}() argument '{arg_name}' must be {expected}, not {got}`.
@@ -115,6 +116,7 @@ struct Field {
     default: Option<DefaultExpr>,
     /// Override for the `StaticStrings` variant used in kwarg dispatch.
     static_string: Option<Ident>,
+    extract_with: Option<syn::Path>,
     /// 1-indexed slot in the positional region, used by "pos N" error
     /// messages. `None` for kw_only / varargs / varkwargs.
     pos_index: Option<usize>,
@@ -160,7 +162,7 @@ impl DefaultExpr {
 }
 
 impl Signature {
-    fn parse(input: &DeriveInput) -> syn::Result<Self> {
+    pub(super) fn parse(input: &DeriveInput) -> syn::Result<Self> {
         let DeriveInput {
             ident: struct_ident,
             data,
@@ -201,6 +203,7 @@ impl Signature {
                 kind: opts.kind,
                 default: opts.default,
                 static_string: opts.static_string,
+                extract_with: opts.extract_with,
                 pos_index: None,
                 slot_index: None,
             });
@@ -377,7 +380,32 @@ impl Signature {
         Ok(())
     }
 
-    fn render(&self) -> TokenStream {
+    #[cfg(feature = "native-signatures")]
+    pub(super) fn drop_bound_args(&self) -> TokenStream {
+        let name = &self.struct_ident;
+        let fields = self.fields.iter().map(|field| {
+            let ident = &field.ident;
+            let ty = &field.ty;
+            match field.kind {
+                FieldKind::Varargs | FieldKind::Varkwargs => {
+                    quote!(crate::heap::DropWithContext::drop_with(self.#ident, heap);)
+                }
+                _ => quote!(<#ty as crate::args::FromValue>::drop_extracted(self.#ident, heap);),
+            }
+        });
+        quote! {
+            #[automatically_derived]
+            impl<C: crate::heap::ContainsHeap> crate::heap::DropWithContext<C> for #name {
+                fn drop_with(self, heap: &mut C) { #(#fields)* }
+            }
+        }
+    }
+
+    pub(super) fn render(mut self, method_receiver: Option<bool>) -> TokenStream {
+        let is_method = method_receiver.is_some();
+        if method_receiver == Some(true) {
+            self.bad_arg.get_or_insert(BadArgStyle::MethodDefault);
+        }
         let struct_ident = &self.struct_ident;
         // Dedicated owning-slots struct: holds the raw `Bound` returned by the
         // runtime binder plus one typed `Option` per named field. A `DropGuard`
@@ -413,12 +441,11 @@ impl Signature {
         let fast_one = if self.varargs_idx.is_none() && n_required_positional <= 1 && !positional.is_empty() {
             let f0 = positional[0];
             let f0_ident = &f0.ident;
-            let f0_ty = &f0.ty;
-            let f0_ctx = self.render_err_ctx(f0);
+            let extract0 = self.render_extract_value(f0, &quote!(__v0));
             let default_inits = self.default_field_inits(&positional, 1);
             quote! {
                 if let crate::args::ArgValues::One(__v0) = args {
-                    let __arg0 = <#f0_ty as crate::args::FromValue>::extract(__v0, vm, #f0_ctx)?;
+                    let __arg0 = #extract0?;
                     return ::std::result::Result::Ok(Self {
                         #f0_ident: __arg0,
                         #(#default_inits,)*
@@ -433,24 +460,23 @@ impl Signature {
             let f0 = positional[0];
             let f0_ident = &f0.ident;
             let f0_ty = &f0.ty;
-            let f0_ctx = self.render_err_ctx(f0);
+            let extract0 = self.render_extract_value(f0, &quote!(__v0));
 
             let f1 = positional[1];
             let f1_ident = &f1.ident;
-            let f1_ty = &f1.ty;
-            let f1_ctx = self.render_err_ctx(f1);
+            let extract1 = self.render_extract_value(f1, &quote!(__v1));
 
             let default_inits = self.default_field_inits(&positional, 2);
             quote! {
                 if let crate::args::ArgValues::Two(__v0, __v1) = args {
-                    let __arg0 = match <#f0_ty as crate::args::FromValue>::extract(__v0, vm, #f0_ctx) {
+                    let __arg0 = match #extract0 {
                         ::core::result::Result::Ok(__val) => __val,
                         ::core::result::Result::Err(__err) => {
                             crate::heap::DropWithContext::drop_with(__v1, vm);
                             return ::core::result::Result::Err(__err);
                         }
                     };
-                    let __arg1 = match <#f1_ty as crate::args::FromValue>::extract(__v1, vm, #f1_ctx) {
+                    let __arg1 = match #extract1 {
                         ::core::result::Result::Ok(__val) => __val,
                         ::core::result::Result::Err(__err) => {
                             <#f0_ty as crate::args::FromValue>::drop_extracted(__arg0, vm);
@@ -468,7 +494,8 @@ impl Signature {
             quote!()
         };
 
-        let spec = self.render_spec(&named);
+        let spec = self.render_spec(&named, method_receiver);
+        let finish = (!is_method).then(|| quote!(__slots.raw.finish()?;));
         let conversions = named.iter().map(|f| self.render_conversion(f));
         let build_fields = self.fields.iter().map(render_build_field);
 
@@ -526,7 +553,7 @@ impl Signature {
                     crate::args::bind::<#n_slots>(&__SPEC, &mut __slots.raw, args, vm)?;
 
                     #(#conversions)*
-                    __slots.raw.finish()?;
+                    #finish
 
                     ::std::result::Result::Ok(Self {
                         #(#build_fields)*
@@ -568,13 +595,18 @@ impl Signature {
     }
 
     /// The `static __SPEC: ParamSpec` literal interpreted by the runtime binder.
-    fn render_spec(&self, named: &[&Field]) -> TokenStream {
+    fn render_spec(&self, named: &[&Field], method_receiver: Option<bool>) -> TokenStream {
         let func_name = self.func_name.as_str();
         // Under `kwargs_not_supported_yet` no kwarg is ever dispatched (they
         // are all rejected up front), so no field needs a matchable id — this
         // also spares the `StaticStrings` variants those names would require.
-        let params = named.iter().map(|f| f.render_param(self.kwargs_not_supported_yet));
-        let family = self.render_family(named);
+        let params = named
+            .iter()
+            .map(|f| f.render_param(self.kwargs_not_supported_yet, method_receiver.is_some()));
+        let family = match method_receiver {
+            Some(bound_receiver) => quote!(crate::args::ErrorFamily::Method { bound_receiver: #bound_receiver }),
+            None => self.render_family(named),
+        };
         let n_positional = named
             .iter()
             .filter(|f| matches!(f.kind, FieldKind::PosOnly | FieldKind::PosOrKeyword))
@@ -638,20 +670,39 @@ impl Signature {
     /// missing/conflict errors with conversion, exactly like CPython.
     fn render_conversion(&self, field: &Field) -> TokenStream {
         let ident = &field.ident;
-        let ty = &field.ty;
         let slot_index = field.slot_index.expect("named field has a slot");
-        let ctx = self.render_err_ctx(field);
+        let extract = self.render_extract(field, &quote!(__slots.#ident));
         if field.default.is_none() {
             quote! {
                 let __v = __slots.raw.require(#slot_index)?;
-                <#ty as crate::args::FromValue>::extract_into(__v, &mut __slots.#ident, vm, #ctx)?;
+                #extract
             }
         } else {
             quote! {
                 if let ::std::option::Option::Some(__v) = __slots.raw.take(#slot_index) {
-                    <#ty as crate::args::FromValue>::extract_into(__v, &mut __slots.#ident, vm, #ctx)?;
+                    #extract
                 }
             }
+        }
+    }
+
+    fn render_extract_value(&self, field: &Field, value: &TokenStream) -> TokenStream {
+        let ctx = self.render_err_ctx(field);
+        if let Some(path) = &field.extract_with {
+            quote!(#path(#value, vm, #ctx))
+        } else {
+            let ty = &field.ty;
+            quote!(<#ty as crate::args::FromValue>::extract(#value, vm, #ctx))
+        }
+    }
+
+    fn render_extract(&self, field: &Field, slot: &TokenStream) -> TokenStream {
+        let ctx = self.render_err_ctx(field);
+        if let Some(path) = &field.extract_with {
+            quote! { #slot = ::std::option::Option::Some(#path(__v, vm, #ctx)?); }
+        } else {
+            let ty = &field.ty;
+            quote! { <#ty as crate::args::FromValue>::extract_into(__v, &mut #slot, vm, #ctx)?; }
         }
     }
 
@@ -661,7 +712,10 @@ impl Signature {
         let func_name = self.func_name.as_str();
         match self.bad_arg {
             None => quote! { crate::args::ArgErrCtx::Plain },
-            Some(BadArgStyle::Positional) => {
+            Some(BadArgStyle::MethodDefault) if field.extract_with.is_some() => {
+                quote! { crate::args::ArgErrCtx::Plain }
+            }
+            Some(BadArgStyle::Positional | BadArgStyle::MethodDefault) => {
                 // kw_only fields have no positional index; CPython
                 // `_PyArg_BadArgument` callers don't use kw_only, so 0 is fine.
                 let pos = field.pos_index.unwrap_or(0);
@@ -795,9 +849,9 @@ fn render_build_field(field: &Field) -> TokenStream {
 
 impl Field {
     /// The `Param` literal for the runtime spec.
-    fn render_param(&self, never_matchable: bool) -> TokenStream {
+    fn render_param(&self, never_matchable: bool, is_method: bool) -> TokenStream {
         let name = self.ident.to_string();
-        let keyword_name = self.keyword_name_expr(never_matchable);
+        let keyword_name = self.keyword_name_expr(never_matchable, is_method);
         let kind = match self.kind {
             FieldKind::PosOnly => quote! { crate::args::ParamKind::PosOnly },
             FieldKind::PosOrKeyword => quote! { crate::args::ParamKind::PosOrKeyword },
@@ -816,9 +870,15 @@ impl Field {
     }
 
     /// Executor-independent tag used to match this parameter by keyword.
-    fn keyword_name_expr(&self, never_matchable: bool) -> TokenStream {
+    fn keyword_name_expr(&self, never_matchable: bool, is_method: bool) -> TokenStream {
         if never_matchable || matches!(self.kind, FieldKind::PosOnly) && self.static_string.is_none() {
             quote! { ::std::option::Option::None }
+        } else if is_method && self.static_string.is_none() {
+            let name = self.ident.to_string();
+            let message = format!("add the keyword `{name}` to StaticStrings");
+            quote! { ::std::option::Option::Some(const {
+                crate::intern::StaticStrings::from_keyword(#name).expect(#message)
+            }) }
         } else {
             let variant = self.static_string_variant();
             quote! { ::std::option::Option::Some(crate::intern::StaticStrings::#variant) }
@@ -986,6 +1046,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) kind: FieldKind,
     pub(crate) default: Option<DefaultExpr>,
     pub(crate) static_string: Option<Ident>,
+    pub(super) extract_with: Option<syn::Path>,
 }
 
 pub(crate) fn parse_field_attrs(attrs: &[syn::Attribute]) -> syn::Result<FieldAttrs> {
@@ -1026,6 +1087,12 @@ pub(crate) fn parse_field_attrs(attrs: &[syn::Attribute]) -> syn::Result<FieldAt
                     out.default = Some(DefaultExpr::DefaultTrait);
                 }
                 Ok(())
+            } else if meta.path.is_ident("extract_with") {
+                if out.extract_with.is_some() {
+                    return Err(meta.error("duplicate `extract_with` attribute"));
+                }
+                out.extract_with = Some(meta.value()?.parse()?);
+                Ok(())
             } else if meta.path.is_ident("static_string") {
                 let value: LitStr = meta.value()?.parse()?;
                 out.static_string = Some(Ident::new(&value.value(), value.span()));
@@ -1034,6 +1101,14 @@ pub(crate) fn parse_field_attrs(attrs: &[syn::Attribute]) -> syn::Result<FieldAt
                 Err(meta.error("unknown field attribute"))
             }
         })?;
+    }
+    if let Some(path) = &out.extract_with
+        && matches!(out.kind, FieldKind::Varargs | FieldKind::Varkwargs)
+    {
+        return Err(syn::Error::new_spanned(
+            path,
+            "`extract_with` requires a named parameter slot",
+        ));
     }
     Ok(out)
 }
@@ -1329,5 +1404,25 @@ mod tests {
             });
             assert!(err.starts_with("unknown struct attribute"), "{old_flag}: {err}");
         }
+    }
+    #[test]
+    fn rejects_invalid_custom_extractors() {
+        let err = expand_err(&parse_quote! {
+            #[from_args(name = "f")]
+            struct S {
+                #[from_args(extract_with = first, extract_with = second)]
+                value: Value,
+            }
+        });
+        assert_snapshot!(err, @"duplicate `extract_with` attribute");
+
+        let err = expand_err(&parse_quote! {
+            #[from_args(name = "f")]
+            struct S {
+                #[from_args(varargs, extract_with = convert)]
+                values: Vec<Value>,
+            }
+        });
+        assert_snapshot!(err, @"`extract_with` requires a named parameter slot");
     }
 }

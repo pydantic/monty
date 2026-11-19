@@ -161,7 +161,7 @@ fn bind_slow<const N: usize>(
     // unexpected-kwarg and multiple-values errors beat too-many-positional —
     // so for `Def` the check is deferred to after the kwarg loop below.
     let positional_overflow = n_pos > spec.n_positional && !spec.varargs;
-    if positional_overflow && !matches!(spec.family, ErrorFamily::Def) {
+    if positional_overflow && !matches!(spec.family, ErrorFamily::Def | ErrorFamily::Method { .. }) {
         return Err(positional_overflow_error(spec, n_pos, n_kw));
     }
     for slot in bound.slots.iter_mut().take(n_pos.min(spec.n_positional)) {
@@ -241,6 +241,15 @@ fn bind_slow<const N: usize>(
     // suffix, N = keyword-only slots *filled by the call* (CPython's
     // `too_many_positional` scans localsplus before defaults are applied).
     if positional_overflow {
+        if let ErrorFamily::Method { bound_receiver } = spec.family {
+            let receiver = usize::from(bound_receiver);
+            return Err(ExcType::type_error_takes_at_most(
+                spec.func_name,
+                spec.n_positional + receiver,
+                n_pos + receiver,
+                spec.varkwargs || spec.n_positional < spec.params.len(),
+            ));
+        }
         let kwonly_given = bound.slots[spec.n_positional..].iter().filter(|s| s.is_some()).count();
         return Err(ExcType::type_error_too_many_positional_range(
             spec.func_name,
@@ -321,7 +330,11 @@ impl ParamSpec {
     /// required pos-only params (e.g. `json.loads(s, /)`); `unpack` has its
     /// own range pre-check.
     fn uses_c_method_arity(&self) -> bool {
-        self.n_required_pos_only > 0 && !matches!(self.family, ErrorFamily::Def | ErrorFamily::Unpack)
+        self.n_required_pos_only > 0
+            && !matches!(
+                self.family,
+                ErrorFamily::Def | ErrorFamily::Unpack | ErrorFamily::Method { .. }
+            )
     }
 
     /// True when `_PyArg_UnpackKeywords` words arity as `takes exactly N
@@ -358,6 +371,8 @@ pub(crate) enum ParamKind {
 /// attribute maps onto this 1:1 (with `C`'s pivot computed from the fields).
 #[derive(Clone, Copy)]
 pub(crate) enum ErrorFamily {
+    /// Python signatures on native methods bind the entire call before conversion.
+    Method { bound_receiver: bool },
     /// Pure-Python `def` binding (`style = def`). Too-many-positional counts
     /// positionals only and appends CPython's `(and N keyword-only
     /// argument(s))` suffix; all binding errors fire before the function body
@@ -572,13 +587,19 @@ impl<C: ContainsHeap> DropWithContext<C> for IterState {
 
 /// Finds the parameter named by a keyword in declaration order.
 ///
-/// Plain positional-only parameters have no keyword identity and do not match.
+/// Method signatures recognize positional-only names for diagnostics.
 fn find_param<'s>(spec: &'s ParamSpec, key: &EitherStr, interns: &Interns) -> Option<(usize, &'s Param)> {
-    let name = key.static_string(interns)?;
-    spec.params
-        .iter()
-        .enumerate()
-        .find(|(_, param)| param.keyword_name == Some(name))
+    let tag = key.static_string(interns);
+    let positional_name = if matches!(spec.family, ErrorFamily::Method { .. }) && !spec.varkwargs {
+        Some(key.as_str(interns))
+    } else {
+        tag?;
+        None
+    };
+    spec.params.iter().enumerate().find(|(_, param)| {
+        (tag.is_some() && param.keyword_name == tag)
+            || (param.kind == ParamKind::PosOnly && positional_name == Some(param.name))
+    })
 }
 
 /// How a duplicate (slot already filled) kwarg should be reported.
@@ -612,7 +633,7 @@ fn duplicate_error(spec: &ParamSpec, idx: usize, param: &Param) -> DuplicateOutc
         ErrorFamily::CNamed { .. } => DuplicateOutcome::Defer(named_conflict()),
         ErrorFamily::Clinic => DuplicateOutcome::Raise(named_conflict()),
         // `Unpack`/`ParseTuple` accept no keywords, so they never get here.
-        ErrorFamily::Def | ErrorFamily::Unpack | ErrorFamily::ParseTuple => {
+        ErrorFamily::Def | ErrorFamily::Unpack | ErrorFamily::ParseTuple | ErrorFamily::Method { .. } => {
             DuplicateOutcome::Raise(ExcType::type_error_duplicate_arg(spec.func_name, param.name))
         }
     }
@@ -670,7 +691,9 @@ fn positional_overflow_error(spec: &ParamSpec, n_pos: usize, n_kw: usize) -> Run
         // Unreachable: `def` defers, and the positional-only pre-check already
         // covered both directions. Match their wording anyway rather than panicking.
         ErrorFamily::ParseTuple => ExcType::type_error_method_at_most(spec.func_name, max, n_pos, false),
-        ErrorFamily::Def | ErrorFamily::Unpack => ExcType::type_error_at_most(spec.func_name, max, n_pos),
+        ErrorFamily::Def | ErrorFamily::Unpack | ErrorFamily::Method { .. } => {
+            ExcType::type_error_at_most(spec.func_name, max, n_pos)
+        }
         // The exact form again outranks the generic C-method wording for
         // required positional-only slots; the total-count fallback below still
         // applies once the overflow exceeds every slot.

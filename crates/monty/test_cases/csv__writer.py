@@ -256,12 +256,18 @@ try:
     writer.writerow()
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'writer.writerow() takes exactly one argument (0 given)'
+    if is_monty:
+        assert str(exc) == "writer.writerow() missing 1 required positional argument: 'row'"
+    else:
+        assert str(exc) == 'writer.writerow() takes exactly one argument (0 given)'
 try:
     writer.writerow([], [])
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'writer.writerow() takes exactly one argument (2 given)'
+    if is_monty:
+        assert str(exc) == 'writer.writerow() takes at most 2 arguments (3 given)'
+    else:
+        assert str(exc) == 'writer.writerow() takes exactly one argument (2 given)'
 
 
 # === A write attribute can be a callable user instance ===

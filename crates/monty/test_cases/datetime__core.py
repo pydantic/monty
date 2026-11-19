@@ -6,6 +6,11 @@ import sys
 
 _monty = 'Monty' in sys.version
 
+
+def expected_error(*, monty, cpython):
+    return monty if _monty else cpython
+
+
 # === now/today from deterministic OS callback ===
 today = datetime.date.today()
 assert isinstance(today, datetime.date)
@@ -202,7 +207,10 @@ try:
     _aware.astimezone(tz=datetime.timezone.utc, x=1)
     assert False, 'astimezone with an unknown kwarg should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'astimezone() takes at most 1 keyword argument (2 given)'
+    if _monty:
+        assert str(e) == "astimezone() got an unexpected keyword argument 'x'"
+    else:
+        assert str(e) == 'astimezone() takes at most 1 keyword argument (2 given)'
 
 # === timezone validations and constant ===
 assert datetime.timezone.utc == datetime.timezone(datetime.timedelta(0))
@@ -479,8 +487,15 @@ for _args, _kwargs, _msg in [
     (('TT',), {}, 'isoformat() argument 1 must be a unicode character, not a string of length 2'),
     (('T', 5), {}, 'isoformat() argument 2 must be str, not int'),
     (('T', 'minutes', 'x'), {}, 'isoformat() takes at most 2 arguments (3 given)'),
-    # a duplicate counts towards the total rather than reporting the conflict
-    (('T',), {'timespec': 'minutes', 'sep': 'x'}, 'isoformat() takes at most 2 arguments (3 given)'),
+    # CPython counts the duplicate towards total arity.
+    (
+        ('T',),
+        {'timespec': 'minutes', 'sep': 'x'},
+        expected_error(
+            monty="isoformat() got multiple values for argument 'sep'",
+            cpython='isoformat() takes at most 2 arguments (3 given)',
+        ),
+    ),
     ((), {'bogus': 1}, "isoformat() got an unexpected keyword argument 'bogus'"),
 ]:
     try:
@@ -929,7 +944,10 @@ try:
     datetime.datetime.now(datetime.timezone.utc, badkw=1)
     assert False, 'datetime.now(utc, badkw=1) should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'now() takes at most 1 argument (2 given)'
+    if _monty:
+        assert str(e) == "now() got an unexpected keyword argument 'badkw'"
+    else:
+        assert str(e) == 'now() takes at most 1 argument (2 given)'
 
 # === datetime.now() error: bad keyword argument (lines 370-374) ===
 
@@ -953,7 +971,10 @@ try:
     datetime.datetime.now(datetime.timezone.utc, tz=datetime.timezone.utc)
     assert False, 'datetime.now(utc, tz=utc) should raise TypeError for duplicate tz'
 except TypeError as e:
-    assert str(e) == 'now() takes at most 1 argument (2 given)', f'datetime.now dup tz message: {e}'
+    if _monty:
+        assert str(e) == "now() got multiple values for argument 'tz'"
+    else:
+        assert str(e) == 'now() takes at most 1 argument (2 given)'
 
 # === datetime.now() with tz=None ===
 
@@ -1594,7 +1615,13 @@ assert datetime.datetime.combine(datetime.datetime(2020, 5, 6, 7, 8), datetime.t
 )
 
 for _args, _msg in [
-    ((_d,), "combine() missing required argument 'time' (pos 2)"),
+    (
+        (_d,),
+        expected_error(
+            monty="combine() missing 1 required positional argument: 'time'",
+            cpython="combine() missing required argument 'time' (pos 2)",
+        ),
+    ),
     ((_d, _t, utc, 1), 'combine() takes at most 3 arguments (4 given)'),
     (('x', _t), 'combine() argument 1 must be datetime.date, not str'),
     ((_d, 'x'), 'combine() argument 2 must be datetime.time, not str'),
@@ -1694,7 +1721,14 @@ for _bad, _exc, _msg in [
     ((float('inf'),), OverflowError, 'timestamp out of range for platform time_t'),
     ((float('nan'),), ValueError, 'Invalid value NaN (not a number)'),
     ((1, 5), TypeError, "tzinfo argument must be None or of a tzinfo subclass, not type 'int'"),
-    ((), TypeError, "fromtimestamp() missing required argument 'timestamp' (pos 1)"),
+    (
+        (),
+        TypeError,
+        expected_error(
+            monty="fromtimestamp() missing 1 required positional argument: 'timestamp'",
+            cpython="fromtimestamp() missing required argument 'timestamp' (pos 1)",
+        ),
+    ),
     ((1, 2, 3), TypeError, 'fromtimestamp() takes at most 2 arguments (3 given)'),
 ]:
     try:
@@ -1707,7 +1741,10 @@ try:
     datetime.datetime.fromtimestamp(1, datetime.timezone.utc, tz=datetime.timezone.utc)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'fromtimestamp() takes at most 2 arguments (3 given)'
+    if _monty:
+        assert str(e) == "fromtimestamp() got multiple values for argument 'tz'"
+    else:
+        assert str(e) == 'fromtimestamp() takes at most 2 arguments (3 given)'
 
 for _bad, _exc, _msg in [
     (('x',), TypeError, "'str' object cannot be interpreted as an integer"),
@@ -1853,38 +1890,56 @@ try:
     datetime.date.fromordinal(ordinal=1)
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes no keyword arguments'
+    assert str(e) == expected_error(
+        monty="fromordinal() got some positional-only arguments passed as keyword arguments: 'ordinal'",
+        cpython='fromordinal() takes no keyword arguments',
+    )
 
 try:
     datetime.datetime.fromordinal(ordinal=1)
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes no keyword arguments'
+    assert str(e) == expected_error(
+        monty="fromordinal() got some positional-only arguments passed as keyword arguments: 'ordinal'",
+        cpython='fromordinal() takes no keyword arguments',
+    )
 
 # Error: Arity checks
 try:
     datetime.date.fromordinal()
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes exactly 1 argument (0 given)'
+    assert str(e) == expected_error(
+        monty="fromordinal() missing 1 required positional argument: 'ordinal'",
+        cpython='fromordinal() takes exactly 1 argument (0 given)',
+    )
 
 try:
     datetime.date.fromordinal(1, 2)
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes exactly 1 argument (2 given)'
+    assert str(e) == expected_error(
+        monty='fromordinal() takes at most 1 argument (2 given)',
+        cpython='fromordinal() takes exactly 1 argument (2 given)',
+    )
 
 try:
     datetime.datetime.fromordinal()
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes exactly 1 argument (0 given)'
+    assert str(e) == expected_error(
+        monty="fromordinal() missing 1 required positional argument: 'ordinal'",
+        cpython='fromordinal() takes exactly 1 argument (0 given)',
+    )
 
 try:
     datetime.datetime.fromordinal(1, 2)
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes exactly 1 argument (2 given)'
+    assert str(e) == expected_error(
+        monty='fromordinal() takes at most 1 argument (2 given)',
+        cpython='fromordinal() takes exactly 1 argument (2 given)',
+    )
 
 try:
     datetime.date(2020, 1, 1).toordinal(1)

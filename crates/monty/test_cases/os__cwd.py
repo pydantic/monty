@@ -5,6 +5,9 @@ import os
 import sys
 from pathlib import Path
 
+is_monty = sys.platform == 'monty'
+
+
 is_windows = sys.platform == 'win32'
 
 # root is injected by the test runner:
@@ -91,17 +94,26 @@ try:
         Path.cwd('unexpected')
         assert False, 'expected TypeError'
     except TypeError as e:
-        assert str(e) == 'Path.cwd() takes 1 positional argument but 2 were given'
+        if is_monty:
+            assert str(e) == 'Path.cwd() takes at most 1 argument (2 given)'
+        else:
+            assert str(e) == 'Path.cwd() takes 1 positional argument but 2 were given'
     try:
         Path('.').cwd('unexpected')
         assert False, 'expected TypeError'
     except TypeError as e:
-        assert str(e) == 'Path.cwd() takes 1 positional argument but 2 were given'
+        if is_monty:
+            assert str(e) == 'Path.cwd() takes at most 1 argument (2 given)'
+        else:
+            assert str(e) == 'Path.cwd() takes 1 positional argument but 2 were given'
     try:
         Path.cwd(1, 2)
         assert False, 'expected TypeError'
     except TypeError as e:
-        assert str(e) == 'Path.cwd() takes 1 positional argument but 3 were given'
+        if is_monty:
+            assert str(e) == 'Path.cwd() takes at most 1 argument (3 given)'
+        else:
+            assert str(e) == 'Path.cwd() takes 1 positional argument but 3 were given'
     try:
         Path.cwd(x=1)
         assert False, 'expected TypeError'

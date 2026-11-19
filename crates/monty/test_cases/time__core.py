@@ -1,4 +1,8 @@
+import sys
+
 from datetime import date, datetime, time, timedelta, timezone
+
+is_monty = sys.platform == 'monty'
 
 # === construction / defaults ===
 assert isinstance(time(), time), 'time() builds a time'
@@ -277,7 +281,10 @@ try:
     time(1).strftime()
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == "strftime() missing required argument 'format' (pos 1)"
+    if is_monty:
+        assert str(e) == "strftime() missing 1 required positional argument: 'format'"
+    else:
+        assert str(e) == "strftime() missing required argument 'format' (pos 1)"
 
 try:
     time(1).strftime('%H', '%M')
