@@ -1825,7 +1825,7 @@ items";
             }
             heap.with(&mut values, |heap, values| {
             let list = List::from_values(mem::take(values), heap);
-            assert!(list.storage.packing() == Packing::Float { nullable });
+            assert_eq!(list.storage.packing(), Packing::Float { nullable });
             for (index, expected) in bits.into_iter().enumerate() {
                 let Some(Value::Float(value)) = list.get_cloned(index, &heap) else {
                     panic!("expected a float at {index}");
@@ -1866,7 +1866,7 @@ items";
                 list_clear(&list, vm);
                 do_list_sort(&list, ArgValues::Empty, vm).unwrap();
                 let storage = &list.get(vm.heap).storage;
-                assert!(storage.packing() == packing);
+                assert_eq!(storage.packing(), packing);
                 assert_eq!(storage.capacity(), capacity);
             });
             Value::Ref(id).drop_with(&mut heap);
