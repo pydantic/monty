@@ -966,7 +966,7 @@ pow(base, -1, modulus)
 /// The `list()` constructor drains its concrete Python iterator.
 #[test]
 fn timeout_in_list_constructor() {
-    assert_timeout_in_builtin("list(range(10**18))", "list(range(10**18))");
+    assert_timeout_in_builtin("list(iter(range(10**18)))", "list(iter(range(10**18)))");
 }
 
 /// Calibrate parsing separately so this measures traversal polling, not host speed.
