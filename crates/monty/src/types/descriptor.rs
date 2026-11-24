@@ -373,7 +373,14 @@ pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(owner, vm);
     let instance = match instance {
         Value::None => None,
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_) | HeapData::Class(_)) => Some(*id),
+        Value::Ref(id)
+            if matches!(
+                vm.heap.get(*id),
+                HeapData::Instance(_) | HeapData::Class(_) | HeapData::Exception(_)
+            ) =>
+        {
+            Some(*id)
+        }
         _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
     };
     if let Value::Ref(owner) = owner

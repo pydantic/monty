@@ -2,7 +2,7 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
+use super::{Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
@@ -598,7 +598,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                     unreachable!("Instance py_exit called with a non-exception heap id");
                 };
                 vm.heap.inc_ref(exc_id);
-                (Value::from(Type::from(e.exc_type())), Value::Ref(exc_id))
+                (e.class().borrow().to_value(vm.heap), Value::Ref(exc_id))
             }
             None => (Value::None, Value::None),
         };
@@ -790,7 +790,11 @@ pub(crate) fn instance_str(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value>
 /// re-enters the VM on the *Rust* stack; `evaluate_function`'s re-entry guard
 /// bounds it with a catchable `RecursionError` — lower than CPython's depth for
 /// deep-but-finite chains, a documented divergence (`limitations/classes.md`).
-fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+pub(crate) fn instance_call_str_dunder(
+    self_id: HeapId,
+    dunder: &'static str,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
     let Some(result) = instance_call_dunder_sync(self_id, dunder, None, vm)? else {
         return Ok(None);
     };
@@ -1029,9 +1033,13 @@ fn heap_subclass_overrides(lhs_id: HeapId, rhs_id: HeapId, dunder: Option<&str>,
 }
 
 /// Returns the `HeapId` of `self_id`'s class object.
-fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
+pub(crate) fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
     match vm.heap.get(self_id) {
         HeapData::Instance(inst) => inst.class,
+        HeapData::Exception(exc) => match exc.class {
+            OwnedTypeRef::Class(id) => id,
+            _ => unreachable!("instance_class called on native exception"),
+        },
         _ => unreachable!("instance_class called on non-instance heap value"),
     }
 }

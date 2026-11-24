@@ -26,7 +26,7 @@ use crate::{
     intern::{Interns, StaticStrings, StringId},
     string_builder::StringBuilder,
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef, descriptor,
+        LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
         host_class::write_dataclass_repr,
         instance::{class_dunder, class_name, instance_attr},
         key_hash::plain_hash,
@@ -548,12 +548,25 @@ fn store_fields(
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
     defer_drop_mut!(values, vm);
-    let HeapReadOutput::Instance(instance) = vm.heap.read(instance_id) else {
-        unreachable!("init_instance runs on an instance")
+    let (instance, exception) = match vm.heap.read(instance_id) {
+        HeapReadOutput::Instance(inst) => (Some(inst), None),
+        HeapReadOutput::Exception(exc) => (None, Some(exc)),
+        _ => unreachable!("init_instance runs on an instance or exception"),
     };
     for i in 0..values.len() {
         let name = Value::InternString(names[i]);
-        if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), vm.interns.get_str(names[i]), vm) {
+        let class_id = if let Some(inst) = &instance {
+            Some(inst.get(vm.heap).class())
+        } else if let Some(exc) = &exception
+            && let OwnedTypeRef::Class(cid) = exc.get(vm.heap).class()
+        {
+            Some(cid)
+        } else {
+            None
+        };
+        if let Some(class_id) = class_id
+            && let Some(member) = descriptor::data_member(class_id, vm.interns.get_str(names[i]), vm)
+        {
             defer_drop!(member, vm);
             let value = mem::replace(&mut values[i], Value::None);
             vm.heap.inc_ref(instance_id);
@@ -564,12 +577,22 @@ fn store_fields(
             continue;
         }
         let value = mem::replace(&mut values[i], Value::None);
-        let replaced = if frozen {
-            instance.set_attr_unchecked(name, value, vm)?
-        } else {
-            instance.set_attr(name, value, vm)?
-        };
-        replaced.drop_with(vm);
+        if let Some(inst) = &instance {
+            let replaced = if frozen {
+                inst.set_attr_unchecked(name, value, vm)?
+            } else {
+                inst.set_attr(name, value, vm)?
+            };
+            replaced.drop_with(vm);
+        } else if let Some(exc) = &exception {
+            name.drop_with(vm);
+            let name_str = vm.interns.get_str(names[i]);
+            if frozen {
+                exc.set_attr_unchecked(name_str, value, vm)?;
+            } else {
+                exc.set_attr_by_str(name_str, value, vm)?;
+            }
+        }
     }
     Ok(())
 }
