@@ -60,13 +60,14 @@ A plain function defined as `__class_getitem__` in the class body becomes a clas
 
 ## Inheritance
 
-- **Native bases are limited to `object` and `type`.** Subclassing a native type CPython
-    allows (`int`, `list`, `dict`, `Exception`, `ValueError`, `datetime.date`, a
+- **Native bases are limited to built-in exception types, `object`, and `type`.** Subclassing a native type CPython
+    allows (`int`, `list`, `dict`, `datetime.date`, a
     `namedtuple` class, a host class, ...) raises
     `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python, object and type`.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
-    `type 'bool' is not an acceptable base type`. In particular there are no
-    user-defined exception classes yet (see [exceptions.md](exceptions.md)).
+    `type 'bool' is not an acceptable base type`. Built-in exception types
+    can be subclassed (see [exceptions.md](exceptions.md)), subject to CPython's
+    instance layout conflict rules.
 - **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
     Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
 - **Default class creation raises `NotImplementedError` for metaclasses that override `__init__` or `mro`.**
