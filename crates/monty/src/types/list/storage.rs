@@ -112,7 +112,7 @@ mod tests {
     use monty_types::ResourceTracker;
 
     use super::*;
-    use crate::types::list::packed::IntWidth;
+    use crate::{heap::TrackedHeap, types::list::packed::IntWidth};
 
     #[test]
     fn packed_lists_match_the_legacy_cbor_encoding() {
@@ -125,7 +125,7 @@ mod tests {
             contains_refs: bool,
         }
 
-        let heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let bytes = |nullable| Packing::Int {
             width: IntWidth::Byte,
             nullable,
@@ -157,7 +157,9 @@ mod tests {
                 contains_refs: false,
             };
             let old_bytes = minicbor_serde::to_vec(&legacy).unwrap();
-            let list = List::from_values(legacy.items, &heap);
+            let list = heap.with(&mut Some(legacy.items), |heap, items| {
+                List::from_values(items.take().unwrap(), heap)
+            });
             assert_eq!(list.storage.packing(), expected);
             let new_bytes = minicbor_serde::to_vec(&list).unwrap();
             assert_eq!(new_bytes, old_bytes);

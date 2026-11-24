@@ -1456,7 +1456,7 @@ fn booleans_and_nulls_fit_in_bitmaps() {
     assert_eq!(expect_error(event).exc_type, "MemoryError");
     assert_eq!(
         child.feed_complete(
-            "values = ['ab'] * 1_000_000\nvalues[0] = True\nlen(values) == 1_000_000 and values[0] is True and values[-1] is None and flags[-1] is None"
+            "values = [None] * 1_000_000\nvalues[0] = True\nlen(values) == 1_000_000 and values[0] is True and values[-1] is None and flags[-1] is None"
         ),
         MontyObject::bool(true),
     );
@@ -1626,7 +1626,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // `Literal` copies its values to deduplicate them, `Callable` its
         // parameter list; both copies are preflighted.
         ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_325_349),
-        ("from typing import Callable\nCallable[['ab'] * 40_000, int]", 1_325_369),
+        ("from typing import Callable\nCallable[[int] * 40_000, int]", 1_325_369),
         // `__metadata__` copies an `Annotated` alias's metadata, preflighted too.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\na = Annotated[(int,) + meta]\njunk = ['ab'] * 30_000\na.__metadata__",
@@ -1778,7 +1778,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // dict copy.
         (
             "import csv\nnames = list(range(30_000))\nnext(csv.DictReader(['x'], fieldnames=names))",
-            1_968_218,
+            1_728_730,
         ),
         // A list `fieldnames` is copied per row, and the keys of a row dict are copied for
         // the `extrasaction='raise'` check: both bulk copies are preflighted.
@@ -1834,6 +1834,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(1024 * 1024));
         let (_, event) = child.feed(code);
+        assert!(matches!(&event, pb::worker_event::Kind::Error(_)), "{code}: {event:?}");
         let error = expect_error(event);
         assert_eq!(error.exc_type, "MemoryError", "{code}");
         let message = error.message.expect("MemoryError should have a message");
@@ -2017,7 +2018,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // The input and pending steps fit; materializing the integer-only location does not.
         (
             "from pydantic import ValidationError\nloc = [0] * 1_000_000\ntry:\n    ValidationError.from_exception_data('T', [{'type': 'missing', 'loc': loc}])\nexcept ValidationError:\n    pass",
-            55 * 1024 * 1024,
+            41 * 1024 * 1024,
         ),
         // Location parsing copies text before the final error is built.
         (
@@ -2138,6 +2139,7 @@ asyncio.run(main())",
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(max_memory));
         let (_, event) = child.feed(code);
+        assert!(matches!(&event, pb::worker_event::Kind::Error(_)), "{code}: {event:?}");
         let error = expect_error(event);
         assert_eq!(error.exc_type, "MemoryError", "{code}");
         assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");

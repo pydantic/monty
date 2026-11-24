@@ -112,14 +112,14 @@ impl<'a> SequenceItems<'a> {
         Ok(())
     }
 
-    pub(crate) fn extend_cloned_reversed(self, output: &mut Vec<Value>, heap: &Heap) {
+    pub(crate) fn extend_cloned_reversed(self, output: &mut Vec<Value>, heap: &HeapReader<'_>) {
         match self {
             Self::Values(items) => output.extend(items.iter().rev().map(|item| item.clone_with_heap(heap))),
             Self::Packed(items) => items.extend_reversed(output),
         }
     }
 
-    pub(crate) fn cloned(self, heap: &Heap) -> impl DoubleEndedIterator<Item = Value> + ExactSizeIterator {
+    pub(crate) fn cloned(self, heap: &HeapReader<'_>) -> impl DoubleEndedIterator<Item = Value> + ExactSizeIterator {
         self.map(|item| item.clone_with_heap(heap))
     }
 }

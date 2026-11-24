@@ -93,7 +93,6 @@ impl<C: ContainsHeap> DropWithContext<C> for ListBuilder<'_> {
 }
 const INITIAL_INT_CAPACITY: usize = 4;
 
-
 /// A Python list keeps its heap identity when its storage changes.
 #[derive(Debug, Default)]
 pub(crate) struct List {
@@ -189,7 +188,7 @@ impl List {
         reason = "keeps storage dispatch inside the integer subscript read"
     )]
     #[inline(always)]
-    fn get_cloned(&self, index: usize, heap: &Heap) -> Option<Value> {
+    fn get_cloned(&self, index: usize, heap: &impl ContainsHeap) -> Option<Value> {
         match &self.storage {
             ListStorage::Packed(items) => items.get(index),
             ListStorage::Generic(items) => items.get(index).map(|item| item.clone_with_heap(heap)),
@@ -197,7 +196,7 @@ impl List {
     }
 
     #[inline]
-    pub(crate) fn getitem_int(&self, index: i64, heap: &Heap) -> RunResult<Value> {
+    pub(crate) fn getitem_int(&self, index: i64, heap: &HeapReader<'_>) -> RunResult<Value> {
         let index = if index < 0 {
             index + i64::try_from(self.len()).expect("list length exceeds i64::MAX")
         } else {
@@ -324,34 +323,38 @@ impl<'h> HeapReadMut<'h, List> {
 
     fn try_extend_packed(&self, vm: &mut VM<'h>, source: &HeapRead<'h, List>) -> RunResult<bool> {
         let target = self.get(vm.heap);
-        let source = source.get(vm.heap);
-        if source.len() == 0 {
+        let source_list = source.get(vm.heap);
+        let additional = source_list.len();
+        if additional == 0 {
             return Ok(true);
         }
-        let ListStorage::Packed(items) = &source.storage else {
+        let ListStorage::Packed(items) = &source_list.storage else {
             return Ok(false);
         };
         let packing = items.packing();
-        if target.len() != 0 && target.storage.packing().merge(packing) == Packing::Generic {
+        let len = target.len();
+        if len != 0 && target.storage.packing().merge(packing) == Packing::Generic {
             return Ok(false);
         }
 
-        let additional = items.len();
-        if ptr::eq(target, source) {
-            self.reserve_bulk(vm, additional, packing)?;
-            let ListStorage::Packed(target) = &mut self.get_mut(vm.heap).storage else {
-                unreachable!("reserved packed storage");
-            };
-            target.extend_from_within(0..additional);
+        let extend_self = ptr::eq(target, source_list);
+        self.reserve_bulk(vm, additional, packing)?;
+        let ListStorage::Packed(mut target) = mem::take(&mut self.get_mut(vm.heap).storage) else {
+            unreachable!("reserved packed storage");
+        };
+        let result = if extend_self {
+            target.repeat_prefix(len + additional, vm.heap.tracker())
         } else {
-            let snapshot = items.copy(vm.heap.tracker())?;
-            // Finish fallible work before writing to the target.
-            self.reserve_bulk(vm, additional, packing)?;
-            let ListStorage::Packed(target) = &mut self.get_mut(vm.heap).storage else {
-                unreachable!("reserved packed storage");
+            let ListStorage::Packed(items) = &source.get(vm.heap).storage else {
+                unreachable!("distinct source retains its storage");
             };
-            target.append_range(&snapshot, 0..additional);
+            target.copy_range(items, 0..additional, vm.heap.tracker())
+        };
+        if result.is_err() {
+            target.delete_range(len..target.len());
         }
+        self.get_mut(vm.heap).storage = ListStorage::Packed(target);
+        result?;
         Ok(true)
     }
 
@@ -529,14 +532,15 @@ impl<'h> HeapReadMut<'h, List> {
         }
         let list = self.get_mut(vm.heap);
         if let ListStorage::Packed(items) = &mut list.storage {
-            let first = if step > 0 { start } else {
-                i64::try_from(i128::from(start) + (count as i128 - 1) * i128::from(step))
-                    .expect("slice index fits i64")
+            let first = if step > 0 {
+                start
+            } else {
+                i64::try_from(i128::from(start) + (count as i128 - 1) * i128::from(step)).expect("slice index fits i64")
             };
             let first = usize::try_from(first).expect("slice index is non-negative");
             let stride = usize::try_from(step.unsigned_abs()).unwrap_or(usize::MAX);
             if stride == 1 {
-                items.splice(first..first + count, SequenceItems::from_slice(&[]));
+                items.delete_range(first..first + count);
             } else {
                 let mut write = first;
                 for read in first + 1..items.len() {
@@ -546,7 +550,7 @@ impl<'h> HeapReadMut<'h, List> {
                         write += 1;
                     }
                 }
-                items.splice(write..items.len(), SequenceItems::from_slice(&[]));
+                items.delete_range(write..items.len());
             }
             return Ok(());
         }
@@ -678,14 +682,10 @@ impl List {
     fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {
         let mut input = DropGuard::new(iterable, vm);
         let (source, vm) = input.as_parts_mut();
-        let packed = match source.read_heap(vm) {
-            Some(HeapReadOutput::Bytes(bytes)) => {
-                Some(PackedList::from_bytes(bytes.get(vm.heap).as_slice(), vm.heap.tracker())?)
-            }
-            Some(HeapReadOutput::Range(range)) => {
-                Some(PackedList::from_range(range.get(vm.heap), vm.heap.tracker())?)
-            }
-            Some(HeapReadOutput::List(list)) => return list.copy_for_constructor(vm),
+        let packed = match source.py_value(vm) {
+            PyValue::Bytes(bytes) => Some(PackedList::from_bytes(bytes.as_slice(vm), vm.heap.tracker())?),
+            PyValue::Range(range) => Some(PackedList::from_range(range.get(vm.heap), vm.heap.tracker())?),
+            PyValue::List(list) => return list.copy_for_constructor(vm),
             _ => None,
         };
         if let Some(items) = packed {
@@ -1810,16 +1810,60 @@ items";
                 values.push(Value::None);
             }
             heap.with(&mut values, |heap, values| {
-            let list = List::from_values(mem::take(values), heap);
-            assert_eq!(list.storage.packing(), Packing::Float { nullable });
-            for (index, expected) in bits.into_iter().enumerate() {
-                let Some(Value::Float(value)) = list.get_cloned(index, &heap) else {
-                    panic!("expected a float at {index}");
-                };
-                assert_eq!(value.to_bits(), expected);
-            }
+                let list = List::from_values(mem::take(values), heap);
+                assert_eq!(list.storage.packing(), Packing::Float { nullable });
+                for (index, expected) in bits.into_iter().enumerate() {
+                    let Some(Value::Float(value)) = list.get_cloned(index, heap) else {
+                        panic!("expected a float at {index}");
+                    };
+                    assert_eq!(value.to_bits(), expected);
+                }
             });
         }
+    }
+
+    #[test]
+    fn packed_extension_checks_the_deadline_with_spare_capacity() {
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+        let flags = |heap: &HeapReader<'_>| {
+            List::from_values(
+                (0..2049)
+                    .map(|i| if i % 2 == 0 { Value::None } else { Value::Bool(true) })
+                    .collect(),
+                heap,
+            )
+        };
+        let (target_id, source_id) = heap.with(&mut (), |heap, ()| {
+            (
+                heap.allocate(HeapData::List(flags(heap))),
+                heap.allocate(HeapData::List(flags(heap))),
+            )
+        });
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        heap.tracker.set_max_feed_duration(Duration::ZERO);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let target = vm.heap.read_as::<List>(target_id).unwrap();
+            let len = target.get(vm.heap).len();
+            target.reserve_bulk(vm, len, Packing::Bool { nullable: true }).unwrap();
+            let tracker = vm.heap.tracker();
+            tracker.on_execution_start();
+            while tracker.check_time().is_ok() {
+                spin_loop();
+            }
+            tracker.on_execution_stop();
+
+            for id in [target_id, source_id] {
+                let source = vm.heap.read_as::<List>(id).unwrap();
+                let result = target.try_extend_packed(vm, &source);
+                assert!(
+                    matches!(result, Err(RunError::UncatchableExc(exc)) if exc.exc.exc_type() == ExcType::TimeoutError)
+                );
+                assert_eq!(target.get(vm.heap).len(), len);
+            }
+        });
+        Value::Ref(target_id).drop_with(&mut heap);
+        Value::Ref(source_id).drop_with(&mut heap);
     }
 
     #[test]
@@ -1861,17 +1905,16 @@ items";
 
     #[test]
     fn drained_generic_list_can_switch_to_packed_storage() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         let id = heap.allocate(HeapData::List(List::new(vec![Value::Ellipsis])));
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let mut vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let HeapReadOutput::List(list) = vm.heap.read(id) else {
                 panic!("expected list");
             };
-            list_clear(&list, &mut vm);
-            list.append(&mut vm, Value::Float(0.5)).unwrap();
+            list_clear(&list, vm);
+            list.append(vm, Value::Float(0.5)).unwrap();
             assert_eq!(list.get(vm.heap).storage.packing(), Packing::Float { nullable: false });
         });
         Value::Ref(id).drop_with(&mut heap);
