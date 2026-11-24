@@ -208,3 +208,13 @@ class BigIndex:
 
 
 assert random.Random(42).randrange(BigIndex()) == first_draw
+
+# Use the same permutation for packed nullable elements and generic heap references.
+for original in ([True, None, False] * 43, [[i] for i in range(129)]):
+    indices = list(range(len(original)))
+    random.seed(19)
+    random.shuffle(indices)
+    shuffled = original[:]
+    random.seed(19)
+    random.shuffle(shuffled)
+    assert all(shuffled[i] is original[j] for i, j in enumerate(indices))
