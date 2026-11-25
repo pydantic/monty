@@ -3248,24 +3248,23 @@ pub(crate) struct SimpleException {
     /// through catch/re-raise so it reaches the public `MontyException` when
     /// the exception escapes the sandbox.
     data: ExcData,
+    /// Offending name (`NameError`/`ImportError`) and/or custom class name
+    /// (user-defined exception subclasses). Boxed together as a single
+    /// `Option<Box<ExceptionNames>>` (8 bytes) to keep `RunError` under
+    /// Clippy's `result_large_err` limit and `DirScan` under `large_enum_variant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    names: Option<Box<ExceptionNames>>,
+}
+
+/// Optional boxed names carried by a [`SimpleException`].
+#[derive(Debug, Clone, Default, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+struct ExceptionNames {
     /// Offending name or module name for VM-raised `NameError` / `ImportError`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[expect(
-        clippy::box_collection,
-        reason = "thin pointer keeps RunError wrappers under the result_large_err limit"
-    )]
-    pub(crate) name: Option<Box<String>>,
+    name: Option<String>,
     /// Custom type name for user-defined exception subclasses.
-    ///
-    /// Boxed as `Box<String>` (8 bytes) rather than `String` (24 bytes)
-    /// to keep `SimpleException` small enough to prevent `clippy::result_large_err` on `RunError`
-    /// and `clippy::large_enum_variant` on `DirScan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[expect(
-        clippy::box_collection,
-        reason = "8-byte thin pointer keeps SimpleException small to prevent clippy::result_large_err"
-    )]
-    pub(crate) custom_type_name: Option<Box<String>>,
+    custom_type_name: Option<String>,
 }
 
 /// An exception's `__cause__`, `__context__` and `__suppress_context__`.
@@ -3299,12 +3298,17 @@ impl fmt::Display for SimpleException {
 }
 impl From<MontyException> for SimpleException {
     fn from(mut exc: MontyException) -> Self {
+        let custom_type_name = exc.custom_type_name().map(str::to_owned);
         Self {
             exc_type: exc.exc_type(),
             data: exc.take_data(),
-            custom_type_name: exc.custom_type_name().map(|s| Box::new(s.to_owned())),
+            names: custom_type_name.map(|c| {
+                Box::new(ExceptionNames {
+                    name: None,
+                    custom_type_name: Some(c),
+                })
+            }),
             arg: exc.into_message(),
-            name: None,
         }
     }
 }
@@ -3317,8 +3321,7 @@ impl SimpleException {
             exc_type,
             arg,
             data: ExcData::None,
-            name: None,
-            custom_type_name: None,
+            names: None,
         }
     }
 
@@ -3329,8 +3332,7 @@ impl SimpleException {
             exc_type,
             arg: Some(arg.to_string()),
             data: ExcData::None,
-            name: None,
-            custom_type_name: None,
+            names: None,
         }
     }
 
@@ -3341,8 +3343,7 @@ impl SimpleException {
             exc_type,
             arg: None,
             data: ExcData::None,
-            name: None,
-            custom_type_name: None,
+            names: None,
         }
     }
 
@@ -3356,14 +3357,21 @@ impl SimpleException {
     /// Attaches the offending name or module name for `NameError` / `ImportError`.
     #[must_use]
     pub fn with_name(mut self, name: &str) -> Self {
-        self.name = Some(Box::new(name.to_owned()));
+        self.names.get_or_insert_with(Box::default).name = Some(name.to_owned());
         self
     }
 
     /// Attaches a custom type name for user-defined exception subclasses.
     #[must_use]
     pub fn with_custom_type_name(mut self, name: Option<String>) -> Self {
-        self.custom_type_name = name.map(Box::new);
+        if let Some(name) = name {
+            self.names.get_or_insert_with(Box::default).custom_type_name = Some(name);
+        } else if let Some(names) = &mut self.names {
+            names.custom_type_name = None;
+            if names.name.is_none() {
+                self.names = None;
+            }
+        }
         self
     }
     #[must_use]
@@ -3399,9 +3407,10 @@ impl SimpleException {
             return f.write_char(')');
         }
         let type_str: &str = self
-            .custom_type_name
+            .names
             .as_deref()
-            .map_or_else(|| self.exc_type.into(), String::as_str);
+            .and_then(|n| n.custom_type_name.as_deref())
+            .unwrap_or_else(|| self.exc_type.into());
         write!(f, "{type_str}(")?;
 
         if let Some(arg) = &self.arg {
@@ -3669,10 +3678,10 @@ impl PyException {
     #[must_use]
     pub(crate) fn from_simple_exception(exc: &SimpleException, vm: &mut VM<'_>) -> Self {
         let mut attrs: Option<Dict> = None;
-        if let Some(name) = exc.name.as_deref() {
+        if let Some(name) = exc.names.as_deref().and_then(|n| n.name.as_deref()) {
             let dict = attrs.get_or_insert_with(Dict::new);
             let key = Value::from_str("name", vm.heap);
-            let val = Value::from_str(name.as_str(), vm.heap);
+            let val = Value::from_str(name, vm.heap);
             match dict.set_without_growth_check(key, val, vm) {
                 Ok(old) => old.drop_with(vm),
                 Err(err) => err.drop_with(vm),
@@ -3728,8 +3737,7 @@ impl PyException {
             exc_type,
             arg,
             data,
-            name: None,
-            custom_type_name: None,
+            names: None,
         })
     }
 
@@ -4232,36 +4240,6 @@ impl<'h> HeapObjectRead<'h, PyException> {
         Some(CallResult::Value(tuple_val))
     }
 
-    /// Sets an attribute on this exception without checking dataclass frozen restrictions.
-    pub fn set_attr_unchecked(&self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        let name_str = name.as_str(vm.interns);
-        if name_str == "__class__" {
-            self.assign_class(value, vm)
-        } else {
-            let key = name.as_value(vm.heap);
-            let mut attrs = {
-                let exc = self.get_mut(vm.heap);
-                exc.attrs.take().unwrap_or_default()
-            };
-            let old_val = match attrs.set(key, value, vm) {
-                Ok(old) => old,
-                Err(err) => {
-                    let exc = self.get_mut(vm.heap);
-                    exc.attrs = Some(attrs);
-                    return Err(err);
-                }
-            };
-            {
-                let exc = self.get_mut(vm.heap);
-                exc.attrs = Some(attrs);
-            }
-            if let Some(old) = old_val {
-                old.drop_with(vm);
-            }
-            Ok(())
-        }
-    }
-
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let OwnedTypeRef::Class(self_class_id) = self.get(vm.heap).class else {
             value.drop_with(vm);
@@ -4277,9 +4255,8 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 if self_nearest.is_some() && self_nearest == new_nearest {
                     let previous = {
                         let exc = self.get_mut(vm.heap);
-                        let old = match exc.class {
-                            OwnedTypeRef::Class(old_id) => old_id,
-                            _ => unreachable!(),
+                        let OwnedTypeRef::Class(old) = exc.class else {
+                            unreachable!()
                         };
                         exc.class = OwnedTypeRef::Class(new_class_id);
                         old
@@ -4318,9 +4295,9 @@ impl<'h> HeapObjectRead<'h, PyException> {
     }
 
     /// Sets an attribute on this exception.
-    /// Sets an attribute on this exception.
     fn set_attr_inner(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        self.set_attr_by_str(name.as_str(vm), value, vm)
+        let name_str = name.as_str(vm).to_owned();
+        self.set_attr_by_str(&name_str, value, vm)
     }
 
     /// Sets an attribute on this exception by name string.
@@ -4401,8 +4378,11 @@ impl<'h> HeapObjectRead<'h, PyException> {
         }
     }
 
-    /// Writes an attribute directly into `attrs`, bypassing frozen checks.
+    /// Writes an attribute directly into `attrs` (or `__class__`), bypassing frozen checks.
     pub(crate) fn set_attr_unchecked(&self, name_str: &str, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        if name_str == "__class__" {
+            return self.assign_class(value, vm);
+        }
         let key = Value::from_str(name_str, vm.heap);
         let mut attrs = {
             let exc = self.get_mut(vm.heap);
@@ -4424,7 +4404,6 @@ impl<'h> HeapObjectRead<'h, PyException> {
             old.drop_with(vm);
         }
         Ok(())
-    }
     }
 }
 
@@ -4758,7 +4737,11 @@ impl ExceptionRaise {
             .arg
             .as_deref()
             .map_or(0, str::len)
-            .saturating_add(self.exc.name.as_deref().map_or(0, String::len))
+            .saturating_add(self.exc.names.as_deref().map_or(0, |n| {
+                mem::size_of::<ExceptionNames>()
+                    .saturating_add(n.name.as_deref().map_or(0, str::len))
+                    .saturating_add(n.custom_type_name.as_deref().map_or(0, str::len))
+            }))
             .saturating_add(exc_data_clone_size(&self.exc.data))
             .saturating_add(self.frame.as_ref().map_or(0, RawStackFrame::clone_allocation_size))
             .saturating_add(self.snippet_frame.as_ref().map_or(0, |frame| {
@@ -4857,7 +4840,7 @@ impl ExceptionRaise {
 
         MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback)
             .with_data(self.exc.data)
-            .with_custom_type_name(self.exc.custom_type_name.map(|b| *b))
+            .with_custom_type_name(self.exc.names.and_then(|n| n.custom_type_name))
         // drop-lint: ignore drop std::option::Option<std::boxed::Box<value::Value>> -- instance is None when escaping sandbox
     }
 }

@@ -747,7 +747,7 @@ fn class_with_native_base_raises_type_error() {
     for (code, base) in [
         ("type('A', (int,), {})", "int"),
         ("class B(bytearray):\n    pass", "bytearray"),
-        ("class E(ValueError):\n    pass", "ValueError"),
+        ("class E(list):\n    pass", "list"),
     ] {
         let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
         let err = ex.run_no_limits(vec![]).unwrap_err();

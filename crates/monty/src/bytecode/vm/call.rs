@@ -1469,10 +1469,13 @@ impl<'h> VM<'h> {
         this.heap.inc_ref(class_id);
         let instance = this.evaluate_function(new_func, args.prepend(Value::Ref(class_id)))?;
         let (init_args, this) = init_args.into_parts();
+        let is_class_storage = matches!(
+            instance,
+            Value::Ref(id) if matches!(this.heap.get(id), HeapData::Instance(_) | HeapData::Exception(_))
+        );
         let instance_class = match instance.py_type(this) {
             TypeRef::Class(actual)
-                if instance.is_instance(this.heap)
-                    && TypeRef::Class(actual).is_subclass_of(TypeRef::Class(class_id), this.heap) =>
+                if is_class_storage && TypeRef::Class(actual).is_subclass_of(TypeRef::Class(class_id), this.heap) =>
             {
                 actual
             }

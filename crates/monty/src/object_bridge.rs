@@ -392,7 +392,11 @@ impl GraphExporter {
                     && class_dunder(cid, "__str__", vm).is_some()
                 {
                     match exc.py_str(vm) {
-                        Ok(s) => Some(s),
+                        Ok(s_val) => {
+                            let s = s_val.as_str(vm).map(str::to_owned);
+                            s_val.drop_with(vm);
+                            s
+                        }
                         Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => {
                             self.error = Some(err);
                             None

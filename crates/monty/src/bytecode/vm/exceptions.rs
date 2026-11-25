@@ -144,10 +144,10 @@ impl VM<'_> {
             HeapData::Exception(e) => {
                 let name = match e.class {
                     OwnedTypeRef::Class(cid) => match self.heap.get(cid) {
-                        HeapData::Class(c) => Some(c.name().as_str(self.interns).to_owned()),
+                        HeapData::Class(c) => Some(c.name().as_str(self.heap, self.interns).to_owned()),
                         _ => None,
                     },
-                    _ => None,
+                    OwnedTypeRef::Native(_) => None,
                 };
                 (e.exc_type, e.args.clone_with_heap(self.heap), e.data.clone(), name)
             }
@@ -177,10 +177,10 @@ impl VM<'_> {
                     };
                     let custom_type_name = match e.class {
                         OwnedTypeRef::Class(id) => match self.heap.get(id) {
-                            HeapData::Class(c) => Some(c.name().as_str(self.interns).to_owned()),
+                            HeapData::Class(c) => Some(c.name().as_str(self.heap, self.interns).to_owned()),
                             _ => None,
                         },
-                        _ => None,
+                        OwnedTypeRef::Native(_) => None,
                     };
                     SimpleException::new(e.exc_type, arg)
                         .with_data(e.data.clone())
@@ -216,14 +216,13 @@ impl VM<'_> {
 
     /// Instantiates a user exception class with no arguments if `value` is one.
     pub(super) fn instantiate_if_user_class(&mut self, value: Value) -> RunResult<Value> {
-        if let Value::Ref(id) = value {
-            if matches!(self.heap.get(id), HeapData::Class(_))
-                && TypeRef::Class(id).nearest_exc_type(self.heap).is_some()
-            {
-                let this = self;
-                defer_drop!(value, this);
-                return this.evaluate_function(&value, ArgValues::Empty);
-            }
+        if let Value::Ref(id) = value
+            && matches!(self.heap.get(id), HeapData::Class(_))
+            && TypeRef::Class(id).nearest_exc_type(self.heap).is_some()
+        {
+            let this = self;
+            defer_drop!(value, this);
+            return this.evaluate_function(value, ArgValues::Empty);
         }
         Ok(value)
     }

@@ -21,7 +21,7 @@ use crate::{
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
     py_value::PyValue,
-    types::{PyTrait, Tuple, TypeRef},
+    types::{OwnedTypeRef, PyTrait, Tuple, TypeRef},
     value::Value,
 };
 
@@ -174,14 +174,24 @@ impl AttributeResolution<'_> {
 
 /// Apply read precedence once: data getter, instance storage, then the class member.
 pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
-    let HeapData::Instance(instance) = vm.heap.get(id) else {
-        unreachable!("instance resolver requires an instance")
+    let (class_id, stored) = match vm.heap.get(id) {
+        HeapData::Instance(instance) => (instance.class(), instance.attrs().get_by_str(name, vm.heap, vm.interns)),
+        HeapData::Exception(exc) => {
+            let OwnedTypeRef::Class(class_id) = exc.class() else {
+                unreachable!("instance resolver requires a class-backed exception")
+            };
+            (
+                class_id,
+                exc.attrs
+                    .as_ref()
+                    .and_then(|attrs| attrs.get_by_str(name, vm.heap, vm.interns)),
+            )
+        }
+        _ => unreachable!("instance resolver requires an instance"),
     };
-    let class_id = instance.class();
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
@@ -237,6 +247,10 @@ pub(crate) fn descriptor_class(value: &Value, vm: &VM<'_>) -> Option<HeapId> {
     match value {
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Instance(instance) => Some(instance.class()),
+            HeapData::Exception(exc) => match exc.class() {
+                OwnedTypeRef::Class(class_id) => Some(class_id),
+                OwnedTypeRef::Native(_) => None,
+            },
             _ => None,
         },
         _ => None,

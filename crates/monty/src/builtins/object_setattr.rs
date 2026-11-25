@@ -8,7 +8,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, HeapReadOutput},
-    types::{Instance, OwnedTypeRef, descriptor, str::PyStr},
+    types::{OwnedTypeRef, descriptor, str::PyStr},
     value::Value,
 };
 
@@ -75,7 +75,8 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
                 defer_drop!(member, vm);
                 return descriptor::mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
             }
-            exc.set_attr_unchecked(name.as_str(vm), value.clone_with_heap(vm), vm)?;
+            let name_str = name.as_str(vm).to_owned();
+            exc.set_attr_unchecked(&name_str, value.clone_with_heap(vm), vm)?;
             Ok(CallResult::Value(Value::None))
         }
         _ => Err(no_dict_error(object, &name, vm)),
