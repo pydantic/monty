@@ -118,6 +118,7 @@ const SANDBOX_MODULES = new Set([
   '_io',
   '_stat',
   'annotationlib',
+  'ast',
   'asyncio',
   'base64',
   'binascii',
