@@ -21,7 +21,7 @@ use crate::{
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
         long_int::INT_MAX_STR_DIGITS,
-        str::{StringRepr, allocate_string, string_repr_fmt},
+        str::{StringRepr, string_repr_fmt},
     },
     value::{EitherStr, Value},
 };
@@ -3138,7 +3138,7 @@ impl ExceptionValue {
     pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
         match (&self.value, &self.exception.arg) {
             (Some(value), _) => value.clone_with_heap(vm.heap),
-            (None, Some(message)) => allocate_string(message.as_str(), vm.heap),
+            (None, Some(message)) => Value::from_str(message.as_str(), vm.heap),
             (None, None) => Value::None,
         }
     }
@@ -3401,7 +3401,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
     /// `str(exc)`: a `StopIteration` value's own `str`, else the message.
     pub(crate) fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let Some(value) = self.stop_value(vm) else {
-            return Ok(allocate_string(self.get(vm.heap).exception.py_str(), vm.heap));
+            return Ok(Value::from_str(self.get(vm.heap).exception.py_str(), vm.heap));
         };
         defer_drop!(value, vm);
         let mut guard = vm.recursion_guard()?;
@@ -3420,7 +3420,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
 /// `exc.args`: a tuple holding the message, or empty.
 fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
     let elements = match arg {
-        Some(arg) => smallvec![allocate_string(arg, vm.heap)],
+        Some(arg) => smallvec![Value::from_str(arg, vm.heap)],
         None => smallvec![],
     };
     allocate_tuple(elements, vm.heap)

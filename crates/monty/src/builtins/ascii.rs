@@ -5,14 +5,8 @@ use std::fmt::Write as _;
 use monty_types::ResourceTracker;
 
 use crate::{
-    args::ArgValues,
-    bytecode::VM,
-    defer_drop,
-    exception_private::RunResult,
-    heap::DropGuard,
-    string_builder::StringBuilder,
-    types::{PyTrait, str::allocate_string},
-    value::Value,
+    args::ArgValues, bytecode::VM, defer_drop, exception_private::RunResult, heap::DropGuard,
+    string_builder::StringBuilder, types::PyTrait, value::Value,
 };
 
 /// Implementation of `ascii(object, /)`.
@@ -29,7 +23,7 @@ pub fn builtin_ascii(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if text.is_ascii() {
         Ok(repr_guard.into_inner())
     } else {
-        Ok(allocate_string(escape_non_ascii(text, &vm.heap.tracker)?, vm.heap))
+        Ok(Value::from_str(escape_non_ascii(text, &vm.heap.tracker)?, vm.heap))
     }
 }
 

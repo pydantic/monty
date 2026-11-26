@@ -23,11 +23,8 @@ use crate::{
     py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple,
-        bytes::bytes_repr,
-        instance::BoundMethod,
-        long_int::INT_MAX_STR_DIGITS,
-        str::{StringRepr, allocate_string},
+        GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple, bytes::bytes_repr, instance::BoundMethod,
+        long_int::INT_MAX_STR_DIGITS, str::StringRepr,
     },
     value::{EitherStr, Value},
 };
@@ -170,8 +167,8 @@ impl Type {
     pub(crate) fn class_getattr(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
         let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
         Some(match attr.as_str(vm.interns) {
-            "__name__" | "__qualname__" => allocate_string(self.dunder_name(), vm.heap),
-            "__module__" => allocate_string(self.dunder_module(), vm.heap),
+            "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
+            "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
             "__bases__" => allocate_tuple(self.def().bases.iter().copied().map(type_value).collect(), vm.heap),
             "__mro__" => allocate_tuple(self.mro().map(type_value).collect(), vm.heap),

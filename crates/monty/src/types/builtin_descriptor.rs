@@ -111,7 +111,7 @@ struct AccessorArgs {
 pub(crate) fn property_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let PropertyArgs { fget, fset, fdel, doc } = PropertyArgs::from_args(args, vm)?;
     let name = fget.as_ref().and_then(|f| function_name(f, vm));
-    let name = name.map(|name| super::str::allocate_string(name, vm.heap));
+    let name = name.map(|name| Value::from_str(name, vm.heap));
     Ok(allocate(
         BuiltinDescriptor::Property {
             fget: fget.unwrap_or(Value::None),
@@ -429,8 +429,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
                 "__get__" => DescriptorMethod::Get,
                 "__func__" | "__wrapped__" => return Ok(Some(CallResult::Value(function.clone_with_heap(vm.heap)))),
                 "__name__" => {
-                    return Ok(function_name(function, vm)
-                        .map(|name| CallResult::Value(super::str::allocate_string(name, vm.heap))));
+                    return Ok(
+                        function_name(function, vm).map(|name| CallResult::Value(Value::from_str(name, vm.heap)))
+                    );
                 }
                 _ => return Ok(None),
             },
