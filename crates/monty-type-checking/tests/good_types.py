@@ -1,4 +1,5 @@
 import _io
+import ast
 import asyncio
 import bisect
 import datetime
@@ -865,6 +866,10 @@ assert_type(cast('list[int]', get_type_hints(annotated)), list[int])
 
 assert_type(this.s, str)
 assert_type(this.d, dict[str, str])
+
+# === ast ===
+
+assert_type(ast.literal_eval(node_or_string='[1, 2]'), Any)
 
 # === statistics ===
 

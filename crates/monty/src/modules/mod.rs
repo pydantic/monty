@@ -17,6 +17,7 @@ use crate::{
 
 pub(crate) mod _io;
 pub(crate) mod annotationlib;
+pub(crate) mod ast;
 pub(crate) mod asyncio;
 pub(crate) mod base64;
 pub(crate) mod binascii;
@@ -119,6 +120,8 @@ pub(crate) enum StandardLib {
     /// The `_io` module, the native half of `io`: `StringIO`, `BytesIO`, the file classes,
     /// `open` and the io exceptions. `io` itself is CPython's vendored `io.py`.
     UnderIo,
+    /// The `ast` module providing `literal_eval()`.
+    Ast,
     /// The `gc` module exposing a single `collect()` for tests. Only present
     /// under the `test-hooks` feature so production sandboxes never see it.
     ///
@@ -160,6 +163,7 @@ impl StandardLib {
             StaticStrings::Annotationlib => Some(Self::Annotationlib),
             StaticStrings::Statistics => Some(Self::Statistics),
             StaticStrings::UnderIo => Some(Self::UnderIo),
+            StaticStrings::Ast => Some(Self::Ast),
             #[cfg(feature = "test-hooks")]
             StaticStrings::Gc => Some(Self::Gc),
             _ => None,
@@ -208,6 +212,7 @@ impl StandardLib {
             Self::Annotationlib => annotationlib::create_module(vm),
             Self::Statistics => statistics::create_module(vm),
             Self::UnderIo => _io::create_module(vm),
+            Self::Ast => ast::create_module(vm),
             #[cfg(feature = "test-hooks")]
             Self::Gc => gc::create_module(vm),
         };
@@ -222,7 +227,8 @@ impl StandardLib {
     /// when CPython defines none, so `from m import *` binds every public name.
     fn excluded_from_all(self) -> Option<&'static [StaticStrings]> {
         match self {
-            Self::Sys
+            Self::Ast
+            | Self::Sys
             | Self::Math
             | Self::Unicodedata
             | Self::Itertools
@@ -263,7 +269,7 @@ impl StandardLib {
 /// Every dump reaches these through `Value::ModuleFunction`, encoded by variant
 /// name, so renaming a variant needs `#[serde(alias)]` (see `DUMP_VERSION`).
 /// Explicit discriminants are permanent module identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0xd95b_d548_e8bd_d94c)]
+#[monty_macros::explicit_discriminants(checksum = 0xdccb_3d66_242e_05f5)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, strum::EnumDiscriminants)]
 #[repr(u8)]
 pub(crate) enum ModuleFunctions {
@@ -296,6 +302,7 @@ pub(crate) enum ModuleFunctions {
     Statistics(statistics::StatisticsFunctions) = 25,
     /// `_io` module functions, which the vendored `io` re-exports.
     Io(_io::IoFunctions) = 28,
+    Ast(ast::AstFunctions) = 30,
     /// `gc` module functions — only present under the `test-hooks` feature.
     /// See [`gc`] for why it is gated; test-only variants are grouped last.
     #[cfg(feature = "test-hooks")]
@@ -340,6 +347,7 @@ impl fmt::Display for ModuleFunctions {
             Self::Annotationlib(func) => write!(f, "{func}"),
             Self::Statistics(func) => write!(f, "{func}"),
             Self::Io(func) => write!(f, "{func}"),
+            Self::Ast(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
             Self::Gc(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
@@ -383,6 +391,7 @@ impl ModuleFunctions {
             Self::Annotationlib(functions) => annotationlib::call(vm, functions, args),
             Self::Statistics(functions) => statistics::call(vm, functions, args).map(CallResult::Value),
             Self::Io(functions) => _io::call(vm, functions, args),
+            Self::Ast(functions) => ast::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]
             Self::Gc(functions) => gc::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]
