@@ -34,11 +34,10 @@ These raise `NameError`:
 
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
     when reading `__class__`. Use `type(x)`.
-- **Reading builtin methods.** Methods registered on a native type can be saved or passed as callbacks.
-    For example, `list.append` takes the list as its first argument, and `items.append` retains `items` as its receiver.
-    Some operations have only a direct-call implementation, including `list.__class_getitem__` and `int.bit_length`.
-    Reading those attributes raises `AttributeError`.
+- **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
+    even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
     (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
     hold lone surrogates.
