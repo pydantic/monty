@@ -1,0 +1,93 @@
+Monty cannot read a builtin method without calling it, so `merge` keeps each iterator in its heap entry and calls `next(it)` where CPython binds `h.append` and `it.__next__` (and reaches the iterator back through `__self__`).
+Monty cannot create `object()` instances, so the `n == 1` paths of `nlargest` and `nsmallest` use a fresh `[]` as the `max()`/`min()` default sentinel.
+
+--- a/heapq.py
++++ b/heapq.py
+@@ -346,7 +346,6 @@
+     '''
+ 
+     h = []
+-    h_append = h.append
+ 
+     if reverse:
+         _heapify = heapify_max
+@@ -362,50 +361,48 @@
+     if key is None:
+         for order, it in enumerate(map(iter, iterables)):
+             try:
+-                next = it.__next__
+-                h_append([next(), order * direction, next])
++                h.append([next(it), order * direction, it])
+             except StopIteration:
+                 pass
+         _heapify(h)
+         while len(h) > 1:
+             try:
+                 while True:
+-                    value, order, next = s = h[0]
++                    value, order, it = s = h[0]
+                     yield value
+-                    s[0] = next()           # raises StopIteration when exhausted
++                    s[0] = next(it)         # raises StopIteration when exhausted
+                     _heapreplace(h, s)      # restore heap condition
+             except StopIteration:
+                 _heappop(h)                 # remove empty iterator
+         if h:
+             # fast case when only a single iterator remains
+-            value, order, next = h[0]
++            value, order, it = h[0]
+             yield value
+-            yield from next.__self__
++            yield from it
+         return
+ 
+     for order, it in enumerate(map(iter, iterables)):
+         try:
+-            next = it.__next__
+-            value = next()
+-            h_append([key(value), order * direction, value, next])
++            value = next(it)
++            h.append([key(value), order * direction, value, it])
+         except StopIteration:
+             pass
+     _heapify(h)
+     while len(h) > 1:
+         try:
+             while True:
+-                key_value, order, value, next = s = h[0]
++                key_value, order, value, it = s = h[0]
+                 yield value
+-                value = next()
++                value = next(it)
+                 s[0] = key(value)
+                 s[2] = value
+                 _heapreplace(h, s)
+         except StopIteration:
+             _heappop(h)
+     if h:
+-        key_value, order, value, next = h[0]
++        key_value, order, value, it = h[0]
+         yield value
+-        yield from next.__self__
++        yield from it
+ 
+ 
+ # Algorithm notes for nlargest() and nsmallest()
+@@ -483,7 +480,7 @@
+     # Short-cut for n==1 is to use min()
+     if n == 1:
+         it = iter(iterable)
+-        sentinel = object()
++        sentinel = []
+         result = min(it, default=sentinel, key=key)
+         return [] if result is sentinel else [result]
+ 
+@@ -543,7 +540,7 @@
+     # Short-cut for n==1 is to use max()
+     if n == 1:
+         it = iter(iterable)
+-        sentinel = object()
++        sentinel = []
+         result = max(it, default=sentinel, key=key)
+         return [] if result is sentinel else [result]
+ 
