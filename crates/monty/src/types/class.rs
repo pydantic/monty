@@ -21,7 +21,7 @@ use crate::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
         HeapReader, heap_read_ref_as_field_mut,
     },
-    intern::{Interns, StaticStrings, StringId},
+    symbols::{StaticStrings, SymbolId, SymbolTable},
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -36,7 +36,7 @@ use crate::{
 /// Attribute lookup follows the stored C3 method resolution order.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Class {
-    /// Owned name identity for `repr` and `__name__`: interned for compiled
+    /// Owned name identity for `repr` and `__name__`: symbol for compiled
     /// `class` statements, or a retained string from `type(name, bases, dict)`.
     name: EitherStr,
     /// Members: method name / class-variable name -> value.
@@ -134,7 +134,7 @@ impl Class {
         self.uuid
     }
 
-    /// Returns the class name (interned or heap-owned).
+    /// Returns the class name (symbol-backed or heap-owned).
     #[must_use]
     pub fn name(&self) -> &EitherStr {
         &self.name
@@ -166,15 +166,15 @@ impl Class {
     /// Looks `name` up in this class's namespace, then in each ancestor class's
     /// in MRO order. Native ancestors carry no namespace, so they are skipped.
     #[must_use]
-    pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.try_lookup(name, heap, interns, |_| Ok(()))
+    pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, symbols: &SymbolTable) -> Option<&'h Value> {
+        self.try_lookup(name, heap, symbols, |_| Ok(()))
             .unwrap_or_else(|never: Infallible| match never {})
     }
 
     /// Select the same member for attribute reads and direct calls. A metaclass
     /// member binds to the class as its instance, so return its owner too.
     fn lookup_attr<'a>(&'a self, name: &str, vm: &'a VM<'_>) -> Option<(&'a Value, Option<HeapId>)> {
-        let member = self.lookup(name, vm.heap, vm.interns);
+        let member = self.lookup(name, vm.heap, vm.symbols);
         if name == "__class_getitem__"
             && let Some(meta) = self.metaclass
             && let Some(hook) = class_dunder(meta, name, vm)
@@ -190,17 +190,17 @@ impl Class {
         &'h self,
         name: &str,
         heap: &'h Heap,
-        interns: &Interns,
+        symbols: &SymbolTable,
         mut poll: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Option<&'h Value>, E> {
-        if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
+        if let Some(value) = self.namespace.get_by_str(name, heap, symbols) {
             return Ok(Some(value));
         }
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
             if let TypeRef::Class(id) = ancestor
                 && let HeapData::Class(class) = heap.get(*id)
-                && let Some(value) = class.namespace.get_by_str(name, heap, interns)
+                && let Some(value) = class.namespace.get_by_str(name, heap, symbols)
             {
                 return Ok(Some(value));
             }
@@ -247,7 +247,7 @@ impl<'h> HeapReadMut<'h, Class> {
                 Err(ExcType::attribute_error_not_writable("__mro__", "type"))
             }
             Some("__qualname__") if !value.is_str(vm.heap) => {
-                let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns).to_owned();
+                let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.symbols).to_owned();
                 let value_type = value.py_type_name(vm).into_owned();
                 [name, value].drop_with(vm);
                 Err(ExcType::type_error(format!(
@@ -259,13 +259,13 @@ impl<'h> HeapReadMut<'h, Class> {
     }
 
     /// [`set_attr`](Self::set_attr) for a dump upgrade, which has no VM and
-    /// cannot fail: see `HeapRead::<Dict>::set_interned_str`.
-    pub(crate) fn set_interned_attr(
+    /// cannot fail: see `HeapRead::<Dict>::set_symbol`.
+    pub(crate) fn set_symbol_attr(
         &self,
-        name: StringId,
+        name: SymbolId,
         value: Value,
         heap: &mut HeapReader<'h>,
-        interns: &Interns,
+        symbols: &SymbolTable,
     ) -> Option<Value> {
         // Dump upgrades currently write native methods; keep other future writers conservative too.
         if descriptor::may_be_descriptor(&value, heap) {
@@ -274,7 +274,7 @@ impl<'h> HeapReadMut<'h, Class> {
         if descriptor::may_be_data_descriptor(&value, heap) {
             self.get_mut(heap).data_descriptor_free = false;
         }
-        self.namespace_mut().set_interned_str(name, value, heap, interns)
+        self.namespace_mut().set_symbol(name, value, heap, symbols)
     }
 
     /// Removes a class attribute, returning it for the caller to drop.
@@ -343,7 +343,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         } else {
             // An absent hook or an explicit None disables subscription. Only
             // AttributeError during lookup counts as absence, never one from the call.
-            let attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::ClassGetitem));
+            let attr = PyStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::ClassGetitem));
             let lookup = class_getattr(self.id(), &attr, vm)
                 .and_then(|result| result.map(|call| call.require_synchronous(vm)).transpose());
             let hook = match lookup {
@@ -359,7 +359,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
                 }
             };
             hook.filter(|value| !matches!(value, Value::None)).ok_or_else(|| {
-                ExcType::type_error_type_not_subscriptable(self.get(vm.heap).name.as_str(vm.heap, vm.interns))
+                ExcType::type_error_type_not_subscriptable(self.get(vm.heap).name.as_str(vm.heap, vm.symbols))
             })?
         };
         defer_drop!(callable, vm);
@@ -388,7 +388,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         Ok(write!(
             f,
             "<class '{}'>",
-            self.get(vm.heap).name.as_str(vm.heap, vm.interns)
+            self.get(vm.heap).name.as_str(vm.heap, vm.symbols)
         )?)
     }
 
@@ -401,7 +401,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         match class_getattr(self.id(), attr, vm)? {
             Some(call) => Ok(Some(call)),
             None => Err(ExcType::attribute_error_type(
-                self.get(vm.heap).name.as_str(vm.heap, vm.interns),
+                self.get(vm.heap).name.as_str(vm.heap, vm.symbols),
                 attr.as_str(vm),
             )),
         }
@@ -459,13 +459,13 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
         "__qualname__" => class
             .namespace
-            .get_by_str("__qualname__", vm.heap, vm.interns)
+            .get_by_str("__qualname__", vm.heap, vm.symbols)
             .map_or_else(
                 || class.name.clone_with_heap(vm.heap).into_value(),
                 |value| value.clone_with_heap(vm.heap),
             ),
         "__module__" => {
-            if let Some(member) = class.namespace.get_by_str("__module__", vm.heap, vm.interns) {
+            if let Some(member) = class.namespace.get_by_str("__module__", vm.heap, vm.symbols) {
                 let member = member.clone_with_heap(vm.heap);
                 if descriptor::has_get(&member, vm) {
                     defer_drop!(member, vm);
@@ -473,7 +473,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 }
                 member
             } else {
-                Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))
+                Value::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::DunderMain))
             }
         }
         "__bases__" => bases_tuple(class, vm.heap),
@@ -481,7 +481,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
             .namespace
-            .get_by_str(attr_str, vm.heap, vm.interns)
+            .get_by_str(attr_str, vm.heap, vm.symbols)
             .map_or(Value::None, |value| value.clone_with_heap(vm.heap)),
         _ => {
             if let Some((member, meta)) = class.lookup_attr(attr_str, vm) {

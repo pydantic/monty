@@ -26,8 +26,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{
         LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, numeric::float_exact_ratio, str::PyStr,
     },

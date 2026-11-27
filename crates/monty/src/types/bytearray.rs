@@ -14,10 +14,10 @@ use crate::{
         DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput,
         heap_read_ref_as_field,
     },
-    intern::StaticStrings,
     percent_format::percent_format_bytes,
     py_attrs::PyAttrs,
     py_value::PyValue,
+    symbols::StaticStrings,
     types::{
         BytesIterator, LazyHeapSet, PyTrait, Slice, Type, TypeRef,
         bytes::{

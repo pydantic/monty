@@ -25,7 +25,6 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    intern::StaticStrings,
     modules::{
         dataclasses::is_dataclass_class,
         pydantic::{
@@ -36,6 +35,7 @@ use crate::{
         },
     },
     string_builder::StringBuilder,
+    symbols::StaticStrings,
     types::{
         Bytes, Dict, List, Set, Tuple, TypeRef, date as date_type, datetime as datetime_type, set::FrozenSet,
         time as time_type, timedelta as timedelta_type,
@@ -350,8 +350,8 @@ impl<'a> Serializer<'a> {
                 Value::Int(i) => sink.int(*i),
                 Value::Float(f) if f.is_finite() || self.options.mode == Mode::Python => sink.float(*f),
                 Value::Float(_) => sink.none(),
-                Value::InternBytes(id) => sink.bytes(value, vm.interns.get_bytes(*id), vm),
-                Value::InternLongInt(id) => sink.bigint(value, vm.interns.get_long_int(*id), vm),
+                Value::InternBytes(id) => sink.bytes(value, vm.symbols.get_bytes(*id), vm),
+                Value::InternLongInt(id) => sink.bigint(value, vm.symbols.get_long_int(*id), vm),
                 Value::Ref(id) => match vm.heap.get(*id) {
                     HeapData::Bytes(bytes) => sink.bytes(value, bytes.as_slice(), vm),
                     HeapData::LongInt(big) => sink.bigint(value, big.inner(), vm),
@@ -552,8 +552,8 @@ impl<'a> Serializer<'a> {
         self.defined(id, sink, |this, sink| {
             sink.begin_map()?;
             for field in &dataclass.fields {
-                let name = vm.interns.get_str(field.name);
-                let Some(value) = instance.attrs().get_by_str(name, vm.heap, vm.interns) else {
+                let name = vm.symbols.get_str(field.name);
+                let Some(value) = instance.attrs().get_by_str(name, vm.heap, vm.symbols) else {
                     continue;
                 };
                 if this.options.exclude_none && matches!(value, Value::None) {
@@ -602,7 +602,7 @@ impl<'a> Serializer<'a> {
         };
         let fields_attr: &'static str = StaticStrings::DataclassFields.into();
         let fields = match vm.heap.get(class_id) {
-            HeapData::Class(class) => class.namespace().get_by_str(fields_attr, vm.heap, vm.interns),
+            HeapData::Class(class) => class.namespace().get_by_str(fields_attr, vm.heap, vm.symbols),
             _ => None,
         };
         let Some((_, HeapData::Dict(fields))) = fields.and_then(|fields| heap_data(fields, vm)) else {
@@ -612,7 +612,7 @@ impl<'a> Serializer<'a> {
             sink.begin_map()?;
             for (name, _) in fields {
                 let Some(name) = name.as_str(vm) else { continue };
-                let Some(value) = instance.attrs().get_by_str(name, vm.heap, vm.interns) else {
+                let Some(value) = instance.attrs().get_by_str(name, vm.heap, vm.symbols) else {
                     continue;
                 };
                 sink.key(Key::Text(name), vm)?;
@@ -692,8 +692,8 @@ impl<'a> Serializer<'a> {
                 Value::Bool(b) => out.push_str(bool_text(*b))?,
                 Value::Int(i) => out.push_str(itoa::Buffer::new().format(*i))?,
                 Value::Float(f) => out.push_str(&float_key(*f, InfNan::Null))?,
-                Value::InternBytes(id) => out.push_str(self.surface.utf8_key(vm.interns.get_bytes(*id))?)?,
-                Value::InternLongInt(id) => out.push_str(&self.surface.bigint_key(vm.interns.get_long_int(*id))?)?,
+                Value::InternBytes(id) => out.push_str(self.surface.utf8_key(vm.symbols.get_bytes(*id))?)?,
+                Value::InternLongInt(id) => out.push_str(&self.surface.bigint_key(vm.symbols.get_long_int(*id))?)?,
                 Value::Ref(id) => match vm.heap.get(*id) {
                     HeapData::Bytes(bytes) => out.push_str(self.surface.utf8_key(bytes.as_slice())?)?,
                     HeapData::LongInt(big) => out.push_str(&self.surface.bigint_key(big.inner())?)?,
@@ -762,7 +762,7 @@ fn int_as_float(value: &Value, vm: &VM<'_>) -> Option<RunResult<f64>> {
     match value {
         Value::Bool(b) => Some(Ok(f64::from(u8::from(*b)))),
         Value::Int(i) => Some(Ok(*i as f64)),
-        Value::InternLongInt(id) => Some(big_as_float(vm.interns.get_long_int(*id))),
+        Value::InternLongInt(id) => Some(big_as_float(vm.symbols.get_long_int(*id))),
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::LongInt(big) => Some(big_as_float(big.inner())),
             _ => None,
@@ -797,7 +797,7 @@ fn literal_equal(choice: &Value, value: &Value, vm: &VM<'_>) -> bool {
 /// The contents of a `bytes` value.
 fn bytes_of<'v>(value: &Value, vm: &'v VM<'_>) -> Option<&'v [u8]> {
     match value {
-        Value::InternBytes(id) => Some(vm.interns.get_bytes(*id)),
+        Value::InternBytes(id) => Some(vm.symbols.get_bytes(*id)),
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Bytes(bytes) => Some(bytes.as_slice()),
             _ => None,

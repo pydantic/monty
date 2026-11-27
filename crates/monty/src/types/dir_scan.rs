@@ -29,8 +29,8 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{
         LazyHeapSet, List, Path, PyTrait, Tuple, Type, TypeRef,
         list::ListIterator,
@@ -431,12 +431,12 @@ fn descend_into_dirnames<'h>(
     let items = list.items();
     let total = items
         .map(|item| {
-            let Some(name) = item.as_str_heap(vm.heap, vm.interns) else {
+            let Some(name) = item.as_str_heap(vm.heap, vm.symbols) else {
                 return Err(ExcType::binary_type_error(
                     "+",
                     Type::Str.into(),
                     "str",
-                    item.py_type_name_heap(vm.heap, vm.interns),
+                    item.py_type_name_heap(vm.heap, vm.symbols),
                 ));
             };
             Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())
@@ -445,7 +445,7 @@ fn descend_into_dirnames<'h>(
         .try_fold(0_usize, |total, size| size.map(|size| total.saturating_add(size)))?;
     vm.heap.tracker().check_allocation(total)?;
     let names: Vec<String> = items
-        .filter_map(|item| item.as_str_heap(vm.heap, vm.interns).map(str::to_owned))
+        .filter_map(|item| item.as_str_heap(vm.heap, vm.symbols).map(str::to_owned))
         .collect();
     let walk = walk_mut(this, vm);
     for name in names.iter().rev() {

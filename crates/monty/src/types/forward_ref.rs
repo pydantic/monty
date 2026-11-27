@@ -28,10 +28,10 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
-    intern::StaticStrings,
     modules::typing,
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
+    symbols::StaticStrings,
     types::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
         generic_alias::repr_type_arg,
@@ -844,7 +844,7 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
     let container = match value {
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::ForwardRef(forward_ref) if forward_ref.is_stringifier() => {
-                let inner = forward_ref.arg.as_str_heap(vm.heap, vm.interns).unwrap_or_default();
+                let inner = forward_ref.arg.as_str_heap(vm.heap, vm.symbols).unwrap_or_default();
                 return write_operand_text(inner, demanded > forward_ref.precedence, text);
             }
             HeapData::Tuple(tuple) => Container::Tuple(SequenceItems::from_slice(tuple.as_slice()).to_vec(vm.heap)?),

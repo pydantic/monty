@@ -38,8 +38,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
@@ -484,7 +484,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HashObject> {
         );
         if readonly {
             value.drop_with(vm);
-            let type_name = self.py_type(vm).name(vm.heap, vm.interns);
+            let type_name = self.py_type(vm).name(vm.heap, vm.symbols);
             Err(ExcType::attribute_error_not_writable(name.as_str(vm), &type_name))
         } else {
             value.drop_with(vm);

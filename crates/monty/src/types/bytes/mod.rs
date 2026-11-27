@@ -26,13 +26,13 @@ use crate::{
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapReader, heap_read_ref_as_field},
     identity::Identity,
-    intern::{BytesId, StaticStrings},
     modules::ModuleFunctions,
     percent_format::percent_format_bytes,
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{check_repeat_size, try_vec_with_capacity},
     string_builder::BytesBuilder,
+    symbols::{BytesId, StaticStrings},
     types::{iter::checked_preallocation_hint, py_trait::PyObjectIdentity},
     value::{Value, eq_bytes},
 };
@@ -320,7 +320,7 @@ impl<'h> PyBytes<'h> {
     /// Borrows the buffer only for the duration of the heap borrow.
     pub(crate) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {
-            Self::Interned(id) => vm.interns.get_bytes(*id),
+            Self::Interned(id) => vm.symbols.get_bytes(*id),
             Self::Heap(value) => value.get(vm.heap).as_slice(),
         }
     }
@@ -361,7 +361,7 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         match self {
-            Self::Interned(id) => Ok(Some(vm.interns.bytes_hash(*id))),
+            Self::Interned(id) => Ok(Some(vm.symbols.bytes_hash(*id))),
             Self::Heap(value) => Ok(Some(value.get(vm.heap).hash())),
         }
     }
@@ -417,7 +417,7 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         match self {
-            Self::Interned(id) => percent_format_bytes(&*vm.heap.protect(vm.interns.get_bytes(*id)), other, vm),
+            Self::Interned(id) => percent_format_bytes(&*vm.heap.protect(vm.symbols.get_bytes(*id)), other, vm),
             Self::Heap(bytes) => {
                 let template = heap_read_ref_as_field!(bytes, Bytes, 0);
                 percent_format_bytes(&template.as_slice(), other, vm)

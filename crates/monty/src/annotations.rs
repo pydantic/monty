@@ -15,7 +15,7 @@ use crate::{
     function,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::FunctionDefaults,
-    intern::{FunctionId, StaticStrings},
+    symbols::{FunctionId, StaticStrings},
     types::{Dict, dict, str::PyStr},
     value::Value,
 };
@@ -46,11 +46,11 @@ pub(crate) fn function_getattr<'h>(
 ) -> Option<RunResult<CallResult>> {
     match attr.as_str(vm) {
         "__defaults__" => {
-            let sig = &vm.interns.get_function(func_id).signature;
+            let sig = &vm.symbols.get_function(func_id).signature;
             Some(Ok(CallResult::Value(sig.defaults_tuple(defaults, vm.heap))))
         }
         "__kwdefaults__" => {
-            let sig = &vm.interns.get_function(func_id).signature;
+            let sig = &vm.symbols.get_function(func_id).signature;
             Some(sig.kwdefaults_dict(defaults, vm).map(CallResult::Value))
         }
         "__annotate__" => Some(Ok(CallResult::Value(function_annotate(func_id, globals, vm)))),
@@ -101,7 +101,7 @@ fn function_annotations(func_id: FunctionId, globals: Option<HeapId>, vm: &mut V
 /// The function value of a `def`'s `__annotate__`, sharing the `def`'s exec
 /// globals so it resolves names where the `def` does; `None` when unannotated.
 pub(crate) fn function_annotate(func_id: FunctionId, globals: Option<HeapId>, vm: &mut VM<'_>) -> Value {
-    let Some(annotate_id) = vm.interns.get_function(func_id).annotate else {
+    let Some(annotate_id) = vm.symbols.get_function(func_id).annotate else {
         return Value::None;
     };
     match globals {
@@ -298,7 +298,7 @@ fn class_member(class_id: HeapId, name: StaticStrings, vm: &VM<'_>) -> Option<Va
     };
     class
         .namespace()
-        .get_by_str(name.into(), vm.heap, vm.interns)
+        .get_by_str(name.into(), vm.heap, vm.symbols)
         .map(|value| value.clone_with_heap(vm.heap))
 }
 
@@ -307,7 +307,7 @@ fn has_class_member(class_id: HeapId, name: StaticStrings, vm: &VM<'_>) -> bool 
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("has_class_member takes a class");
     };
-    class.namespace().get_by_str(name.into(), vm.heap, vm.interns).is_some()
+    class.namespace().get_by_str(name.into(), vm.heap, vm.symbols).is_some()
 }
 
 /// Binds `name` to `value` in the class namespace, taking ownership of `value`.
@@ -315,7 +315,7 @@ fn set_class_attr(class_id: HeapId, name: StaticStrings, value: Value, vm: &mut 
     let HeapReadOutput::Class(class) = vm.heap.read(class_id) else {
         unreachable!("set_class_attr takes a class");
     };
-    let name = Value::InternString(vm.interns.intern_static(name));
+    let name = Value::Symbol(vm.symbols.get_or_insert_static_symbol(name));
     let replaced = class.set_attr(name, value, vm)?;
     replaced.drop_with(vm);
     Ok(())

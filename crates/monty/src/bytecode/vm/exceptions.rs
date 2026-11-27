@@ -14,7 +14,7 @@ use crate::{
     },
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    intern::{StaticStrings, StringId},
+    symbols::{StaticStrings, SymbolId},
     types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef},
     value::Value,
 };
@@ -71,10 +71,10 @@ enum ExceptionHandlingResult {
 
 impl VM<'_> {
     /// Returns the current function name, or `<module>` outside a function.
-    fn current_frame_name(&self) -> StringId {
+    fn current_frame_name(&self) -> SymbolId {
         match self.current_frame().function_id {
-            Some(func_id) => self.interns.get_function(func_id).name.name_id,
-            None => self.interns.intern_static(StaticStrings::Module),
+            Some(func_id) => self.symbols.get_function(func_id).name.name_id,
+            None => self.symbols.get_or_insert_static_symbol(StaticStrings::Module),
         }
     }
 
@@ -89,7 +89,7 @@ impl VM<'_> {
     pub(super) fn current_frame_is_frozen(&self) -> bool {
         self.current_frame()
             .function_id
-            .is_some_and(|id| self.interns.is_internal_function(id))
+            .is_some_and(|id| self.symbols.is_internal_function(id))
     }
 
     /// Import resolver failures appear at the read that invoked them.
@@ -102,7 +102,7 @@ impl VM<'_> {
     fn current_frame_is_coroutine(&self) -> bool {
         self.current_frame()
             .function_id
-            .is_some_and(|id| self.interns.get_function(id).is_async)
+            .is_some_and(|id| self.symbols.get_function(id).is_async)
     }
 
     /// Attaches initial frame information to an error if it doesn't have any.

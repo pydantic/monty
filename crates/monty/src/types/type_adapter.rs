@@ -20,7 +20,6 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
-    intern::StaticStrings,
     modules::pydantic::{
         arena::{Arena, ValidatorId},
         build,
@@ -33,6 +32,7 @@ use crate::{
         validate::validate,
     },
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef,
         decimal::py_context::{current_context, settings_of},
@@ -227,7 +227,7 @@ fn json_document(data: &Value, vm: &VM<'_>) -> Option<Vec<u8>> {
         return Some(text.as_bytes().to_vec());
     }
     match data {
-        Value::InternBytes(id) => Some(vm.interns.get_bytes(*id).to_vec()),
+        Value::InternBytes(id) => Some(vm.symbols.get_bytes(*id).to_vec()),
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Bytes(bytes) => Some(bytes.as_slice().to_vec()),
             _ => None,

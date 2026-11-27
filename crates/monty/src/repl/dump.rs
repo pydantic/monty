@@ -7,7 +7,7 @@ use ahash::AHashMap;
 use monty_types::SourceRange;
 use serde::{Deserialize, Serialize, Serializer, de::IgnoredAny, ser::SerializeStruct};
 
-use super::{CompileOptions, Executor, Interns, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot};
+use super::{CompileOptions, Executor, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot, SymbolTable};
 use crate::{
     bytecode::{ExecutionState, LazyImports, ModuleCache, SnapshotDumpRef, SuspendedExecution},
     heap::TrackedHeap,
@@ -22,7 +22,8 @@ pub(super) struct DumpedRepl<C = Arc<str>, R = SessionRandom, M = ModuleCache, L
     script_name: Arc<str>,
     next_input_id: u64,
     global_names: NameMap,
-    interns: Interns,
+    #[serde(rename = "interns")]
+    symbols: SymbolTable,
     sources: AHashMap<String, Arc<str>>,
     options: CompileOptions,
     os_policy: Arc<OsPolicy>,
@@ -51,7 +52,7 @@ impl<C, R, M, L, G> DumpedRepl<C, R, M, L, G> {
             script_name: self.script_name,
             next_input_id: self.next_input_id,
             global_names: self.global_names,
-            interns: self.interns,
+            symbols: self.symbols,
             sources: self.sources,
             options: self.options,
             os_policy: self.os_policy,
@@ -99,7 +100,7 @@ impl Serialize for ReplDumpRef<'_> {
         map.serialize_field("script_name", &repl.script_name)?;
         map.serialize_field("next_input_id", &repl.next_input_id)?;
         map.serialize_field("global_names", &repl.global_names)?;
-        map.serialize_field("interns", &repl.interns)?;
+        map.serialize_field("interns", &repl.symbols)?;
         map.serialize_field("sources", &repl.sources)?;
         map.serialize_field("options", &repl.options)?;
         map.serialize_field("os_policy", &repl.os_policy)?;

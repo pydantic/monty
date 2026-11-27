@@ -4,8 +4,8 @@ use super::Module;
 use crate::{
     defer_drop,
     heap::{ContainsHeap, TrackedHeap},
-    intern::StaticStrings,
     run::{Program, SessionTables},
+    symbols::StaticStrings,
     types::List,
     value::Value,
 };
@@ -14,7 +14,7 @@ use crate::{
 fn replacing_a_module_attribute_releases_its_old_value() {
     let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     Program::for_tests().with_test_vm(&mut heap, &mut SessionTables::default(), |vm| {
-        let mut module = Module::new(StaticStrings::Sys, vm.interns);
+        let mut module = Module::new(StaticStrings::Sys, vm.symbols);
         let value = Value::allocate(List::new(Vec::new()), vm.heap);
         defer_drop!(value, vm);
         let id = value.ref_id().unwrap();

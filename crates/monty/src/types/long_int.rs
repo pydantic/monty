@@ -35,12 +35,12 @@ use crate::{
     heap::{Heap, HeapObjectRead, HeapReader},
     heap_data::HeapData,
     identity::Identity,
-    intern::{LongIntId, StaticStrings},
     py_attrs::{MethodCall, PyAttrs},
     py_value::PyValue,
     resource_checks::{
         check_div_size, check_lshift_size, check_mult_size, check_pow_size, check_repeat_size, try_vec_with_capacity,
     },
+    symbols::{LongIntId, StaticStrings},
     types::{
         Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         bytes::{collect_iterator, index_byte},
@@ -118,7 +118,7 @@ impl<'h> PyInt<'h> {
     pub(crate) fn write_decimal(&self, out: &mut impl Write, vm: &VM<'h>) -> RunResult<()> {
         match self {
             Self::Small(value) => Ok(out.write_str(itoa::Buffer::new().format(*value))?),
-            Self::Interned(id) => bigint_repr_fmt(vm.interns.get_long_int(*id), out),
+            Self::Interned(id) => bigint_repr_fmt(vm.symbols.get_long_int(*id), out),
             Self::Heap(value) => bigint_repr_fmt(value.get(vm.heap).inner(), out),
         }
     }
@@ -183,7 +183,7 @@ impl<'h> PyInt<'h> {
     pub(crate) fn with_value<R>(&self, vm: &VM<'h>, small: impl FnOnce(i64) -> R, big: impl FnOnce(&BigInt) -> R) -> R {
         match self {
             Self::Small(value) => small(*value),
-            Self::Interned(id) => big(vm.interns.get_long_int(*id)),
+            Self::Interned(id) => big(vm.symbols.get_long_int(*id)),
             Self::Heap(value) => big(value.get(vm.heap).inner()),
         }
     }
@@ -314,7 +314,7 @@ impl<'h> PyInt<'h> {
                 }
                 Self::Interned(id) => {
                     fill_buf_checked(&mut buf, length, 0x00_u8, tracker)?;
-                    let big = vm.interns.get_long_int(*id);
+                    let big = vm.symbols.get_long_int(*id);
                     copy_bigint_to_buf(big, is_neg, order, &mut buf, tracker)?;
                 }
                 Self::Heap(value) => {
@@ -336,7 +336,7 @@ macro_rules! int_binary {
         fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
             match self {
                 Self::Small(value) => IntArithmetic::$operation(value, other, vm, $reflected),
-                Self::Interned(id) => IntArithmetic::$operation(vm.interns.get_long_int(*id), other, vm, $reflected),
+                Self::Interned(id) => IntArithmetic::$operation(vm.symbols.get_long_int(*id), other, vm, $reflected),
                 Self::Heap(value) => value.$method(other, vm),
             }
         }
@@ -346,7 +346,7 @@ macro_rules! int_binary {
         fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
             match self {
                 Self::Small(value) => Ok(value.bitwise(other, vm, |a, b| a $operator b, |a, b| a $operator b)),
-                Self::Interned(id) => Ok(vm.interns.get_long_int(*id).bitwise(other, vm, |a, b| a $operator b, |a, b| a $operator b)),
+                Self::Interned(id) => Ok(vm.symbols.get_long_int(*id).bitwise(other, vm, |a, b| a $operator b, |a, b| a $operator b)),
                 Self::Heap(value) => value.$method(other, vm),
             }
         }
@@ -371,7 +371,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         match self {
             Self::Small(value) => Value::Int(*value).py_hash(vm),
-            Self::Interned(id) => Ok(Some(vm.interns.long_int_hash(*id))),
+            Self::Interned(id) => Ok(Some(vm.symbols.long_int_hash(*id))),
             Self::Heap(value) => value.py_hash(vm),
         }
     }
@@ -483,7 +483,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
                 Some(value) => Value::Int(value),
                 None => wide_i128_into_value(-i128::from(*value), vm.heap),
             })),
-            Self::Interned(id) => Ok(Some(LongInt::new(-vm.interns.get_long_int(*id)).into_value(vm.heap))),
+            Self::Interned(id) => Ok(Some(LongInt::new(-vm.symbols.get_long_int(*id)).into_value(vm.heap))),
             Self::Heap(value) => value.py_neg_impl(vm),
         }
     }
@@ -506,8 +506,8 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
                 None => IntArithmetic::pow(value, other, vm, false),
             },
             Self::Interned(id) => match modulus {
-                Some(modulus) => modular_pow(vm.interns.get_long_int(*id), other, modulus, vm),
-                None => IntArithmetic::pow(vm.interns.get_long_int(*id), other, vm, false),
+                Some(modulus) => modular_pow(vm.symbols.get_long_int(*id), other, modulus, vm),
+                None => IntArithmetic::pow(vm.symbols.get_long_int(*id), other, vm, false),
             },
             Self::Heap(value) => value.py_pow_impl(other, modulus, vm),
         }
@@ -518,7 +518,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
             Self::Heap(value) => value.py_rpow_impl(other, modulus, vm),
             _ if modulus.is_some() => Ok(None),
             Self::Small(value) => IntArithmetic::pow(value, other, vm, true),
-            Self::Interned(id) => IntArithmetic::pow(vm.interns.get_long_int(*id), other, vm, true),
+            Self::Interned(id) => IntArithmetic::pow(vm.symbols.get_long_int(*id), other, vm, true),
         }
     }
 
@@ -553,7 +553,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
                     None => wide_i128_into_value(i128::from(*lhs) * i128::from(rhs), vm.heap),
                 }))
             }
-            Self::Interned(id) => multiply_bigint(vm.interns.get_long_int(*id), other, vm),
+            Self::Interned(id) => multiply_bigint(vm.symbols.get_long_int(*id), other, vm),
             Self::Heap(value) => value.py_mul_impl(other, vm),
         }
     }
@@ -561,7 +561,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         match self {
             Self::Heap(value) => value.py_rmul_impl(other, vm),
-            Self::Interned(id) => multiply_bigint(vm.interns.get_long_int(*id), other, vm),
+            Self::Interned(id) => multiply_bigint(vm.symbols.get_long_int(*id), other, vm),
             Self::Small(_) => Ok(None),
         }
     }
@@ -581,7 +581,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
                     None => wide_i128_into_value(i128::from(*lhs) + i128::from(rhs), vm.heap),
                 }))
             }
-            Self::Interned(id) => add_bigint(vm.interns.get_long_int(*id), other, vm),
+            Self::Interned(id) => add_bigint(vm.symbols.get_long_int(*id), other, vm),
             Self::Heap(value) => value.py_add_impl(other, vm),
         }
     }

@@ -44,7 +44,7 @@ pub fn builtin_hasattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
         other => return Err(ExcType::type_error_arg_count("hasattr", 2, other.len())),
     };
 
-    let Some(name) = PyStr::from_value(name, vm).map(|s| s.resolve_interned(vm)) else {
+    let Some(name) = PyStr::from_value(name, vm).map(|s| s.resolve_symbol(vm)) else {
         return Err(SimpleException::new_msg(
             ExcType::TypeError,
             format!("attribute name must be string, not '{}'", name.py_type_name(vm)),

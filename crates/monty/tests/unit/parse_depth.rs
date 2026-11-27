@@ -1,14 +1,14 @@
 use super::*;
-use crate::intern::Interns;
+use crate::symbols::SymbolTable;
 
 fn assert_depth_limit(code: &str, required_depth: u16) {
     let parse = |budget| {
         let parsed = parse_shallow(code, Mode::Module).expect("expected a shallow AST");
         assert!(parsed.errors().is_empty(), "{:?}", parsed.errors());
         let parsed = parsed.try_into_module().expect("expected a module");
-        let mut interns = Interns::new(code);
-        let mut interner = CompileInterns::direct(&mut interns);
-        let mut parser = Parser::new(code, StringId::EMPTY, &mut interner, Vec::new(), false);
+        let mut symbols = SymbolTable::new(code);
+        let mut symbols = CompileSymbols::direct(&mut symbols);
+        let mut parser = Parser::new(code, SymbolId::EMPTY, &mut symbols, Vec::new(), false);
         parser.depth_remaining = budget;
         let result = parser.parse_statements(parsed.into_syntax().body);
         if result.is_ok() {

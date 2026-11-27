@@ -30,8 +30,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{
         LazyHeapSet, PyTrait, TimeZone, Type, TypeRef,
         date::{self, StrftimeArgs},
@@ -205,7 +205,7 @@ pub(crate) fn allocate(
     let time = from_components(hour, minute, second, microsecond, fold)?;
     // Only the reference is kept: the `timezone` object itself carries the offset
     // and name, so `tzinfo_from_value`'s decoded copy is used for validation only.
-    let (_, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
+    let (_, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.symbols)?;
     Ok(allocate_with_tz(vm, time, tz_ref))
     // drop-lint: ignore drop types::time::Time -- TODO: triage
 }
@@ -711,7 +711,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         let value = args
             .reject_kwargs("time.fromisoformat", vm.heap)?
             .get_one_arg("time.fromisoformat", vm.heap)?;
-        let s = date::extract_str_arg(&value, "fromisoformat", vm.heap, vm.interns);
+        let s = date::extract_str_arg(&value, "fromisoformat", vm.heap, vm.symbols);
         value.drop_with(vm.heap);
         let s = s?;
 

@@ -21,7 +21,7 @@ static DECLARATION: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?m)^([ \t]*)(?:pub(?:\([^)]*\))? )?(enum|struct|union) ([A-Z]\w*)(?:<[^{}\n]+>)? \{"));
 static VARIANT_NAME: LazyLock<Regex> = LazyLock::new(|| regex(r"\A([A-Z]\w*)\s*"));
 static DETACHED_FIELDS: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"\A(?:bool|[ui](?:8|16|32|64|size)|String|StringId|InlineStr|Vec<CallId>)\z"));
+    LazyLock::new(|| regex(r"\A(?:bool|[ui](?:8|16|32|64|size)|String|SymbolId|InlineStr|Vec<CallId>)\z"));
 static PRIMITIVE_FIELD: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:\(\)|bool|char|f32|f64|[ui](?:8|16|32|64|128|size))\z"));
 static VALUE_CONSTRUCTION: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:value::)?Value::(\w+)(?:\(.+\))?\z"));

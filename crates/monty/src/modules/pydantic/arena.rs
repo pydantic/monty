@@ -17,9 +17,9 @@ use crate::{
     bytecode::VM,
     exception_private::RunResult,
     heap::{ContainsHeap, DropWithContext, HeapId},
-    intern::StringId,
     modules::pydantic::MAX_NATIVE_DEPTH,
     string_builder::StringBuilder,
+    symbols::SymbolId,
     value::Value,
 };
 
@@ -97,7 +97,7 @@ pub(crate) struct DataclassValidator {
 /// One dataclass field.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct FieldValidator {
-    pub(crate) name: StringId,
+    pub(crate) name: SymbolId,
     pub(crate) validator: ValidatorId,
     pub(crate) default: FieldDefault,
 }

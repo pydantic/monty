@@ -22,9 +22,9 @@ use crate::{
         ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
         HeapReader,
     },
-    intern::{FunctionId, Interns, StaticStrings},
     py_attrs::PyAttrs,
     py_value::PyValue,
+    symbols::{FunctionId, StaticStrings, SymbolTable},
     types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
@@ -101,13 +101,13 @@ impl Generator {
     }
 
     /// What the host sees when one crosses the boundary: the sandbox `repr` without its address.
-    pub(crate) fn boundary_repr(&self, interns: &Interns) -> String {
-        format!("<generator object {}>", self.name(interns))
+    pub(crate) fn boundary_repr(&self, symbols: &SymbolTable) -> String {
+        format!("<generator object {}>", self.name(symbols))
     }
 
     /// The generator function's `__qualname__`, which both reprs show.
-    fn name<'a>(&self, interns: &'a Interns) -> Cow<'a, str> {
-        interns.get_function(self.function_id).qualname().render(interns)
+    fn name<'a>(&self, symbols: &'a SymbolTable) -> Cow<'a, str> {
+        symbols.get_function(self.function_id).qualname().render(symbols)
     }
 
     /// Visits every owned heap reference, for cycle collection.
@@ -166,7 +166,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
-        let name = self.get(vm.heap).name(vm.interns);
+        let name = self.get(vm.heap).name(vm.symbols);
         let identity = self.py_identity().encoded();
         Ok(write!(f, "<generator object {name} at 0x{identity:x}>")?)
     }
@@ -368,7 +368,7 @@ impl VM<'_> {
 
         this.heap.inc_ref(id);
         let mut frame = CallFrame::new_function(
-            &this.interns.get_function(function_id).code,
+            &this.symbols.get_function(function_id).code,
             stack_base,
             saved.locals_count,
             exception_stack_base,
@@ -502,7 +502,7 @@ impl VM<'_> {
             self.resume_generator(id, sent)
         } else {
             // As in CPython, other delegates receive a sent value through their own `send`.
-            let send = PyStr::Interned(self.interns.intern_static(StaticStrings::Send));
+            let send = PyStr::Symbol(self.symbols.get_or_insert_static_symbol(StaticStrings::Send));
             PyValue::from_heap(id, self.heap)
                 .py_call_attr(self, &send, ArgValues::One(sent))
                 .map(Some)

@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::{
     heap::{HeapData, HeapReadMut, HeapReadOutput, HeapReader, TrackedHeap},
-    intern::StringId,
+    symbols::SymbolId,
     value::EitherStr,
 };
 
@@ -61,7 +61,7 @@ fn upgrade_names<'h>(value: &HeapReadMut<'h, impl StoredNames>, heap: &mut HeapR
         .names_mut()
         .map(|name| {
             if matches!(name, EitherStr::LegacyText(_)) {
-                let EitherStr::LegacyText(text) = mem::replace(name, EitherStr::Interned(StringId::EMPTY)) else {
+                let EitherStr::LegacyText(text) = mem::replace(name, EitherStr::Symbol(SymbolId::EMPTY)) else {
                     unreachable!("matched legacy text")
                 };
                 Some(text)
