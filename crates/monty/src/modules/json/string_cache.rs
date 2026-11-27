@@ -1,7 +1,7 @@
 //! Per-run string cache for `json.loads()`.
 //!
 //! This cache deduplicates repeated strings of 16–64 UTF-8 bytes across
-//! `json.loads()` calls within one execution. Shorter strings are interned or
+//! `json.loads()` calls within one execution. Shorter strings are stored as symbols or
 //! stored inline. Cache hits return a `clone_with_heap` of the existing `Value`.
 //!
 //! The design is modelled on jiter's `PyStringCache`: a fixed-capacity

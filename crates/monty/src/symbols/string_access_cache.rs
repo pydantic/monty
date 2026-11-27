@@ -1,4 +1,4 @@
-//! Lazy storage for the cursor caches of interned strings.
+//! Lazy storage for the cursor caches of symbols.
 
 use std::{
     array,
@@ -15,23 +15,23 @@ use crate::{
 
 const PAGE_SIZE: usize = 256;
 
-/// Lazily populated cache slots for one contiguous range of intern IDs.
+/// Lazily populated cache slots for one contiguous range of symbol IDs.
 /// Boxing individual caches avoids initializing their cursor state for untouched slots.
 type AccessCachePage = [OnceCell<Box<AccessCache>>; PAGE_SIZE];
 
-/// Allocates pages on demand for interned strings that use Unicode cursors.
+/// Allocates pages on demand for symbols that use Unicode cursors.
 /// Cache addresses remain stable while runtime compilation adds strings; cloning creates an empty store.
 #[derive(Debug, Default)]
 pub(super) struct AccessCacheStore(OnceCell<Box<Directory>>);
 
-/// Sparse directory entries avoid reserving the gap before a late Unicode intern slot.
+/// Sparse directory entries avoid reserving the gap before a late Unicode symbol slot.
 #[derive(Debug)]
 struct Directory {
     /// Logical page number to its stable arena slot; absent pages allocate nothing.
     slots: RefCell<AHashMap<usize, HeapId>>,
     /// Append-only pages: no arena slot is freed while a cache may be borrowed.
     pages: StableHeap<Box<AccessCachePage>>,
-    /// Last logical page and arena slot, avoiding a hash lookup for nearby intern IDs.
+    /// Last logical page and arena slot, avoiding a hash lookup for nearby symbol IDs.
     last: Cell<Option<(usize, HeapId)>>,
 }
 
@@ -57,7 +57,7 @@ impl AccessCacheStore {
         self.0.get().is_some()
     }
 
-    /// Returns the cache for an intern slot, allocating its page and cache shell on first access.
+    /// Returns the cache for a symbol slot, allocating its page and cache shell on first access.
     /// The caller filters ASCII and reserved strings; returned borrows survive later insertions.
     /// Refused allocations return `None` so the caller can scan directly without retaining state.
     pub(super) fn get(&self, index: usize, tracker: &ResourceTracker) -> Option<&AccessCache> {

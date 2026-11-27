@@ -18,7 +18,7 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     let [object, name] = args.as_slice() else {
         return Err(ExcType::type_error_arg_count("delattr", 2, args.len()));
     };
-    let Some(attr) = PyStr::from_value(name, vm).map(|s| s.resolve_interned(vm)) else {
+    let Some(attr) = PyStr::from_value(name, vm).map(|s| s.resolve_symbol(vm)) else {
         return Err(ExcType::type_error(format!(
             "attribute name must be string, not '{}'",
             name.py_type_name(vm)
@@ -55,7 +55,7 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         && matches!(vm.heap.get(*id), HeapData::Class(_))
     {
         Err(deletion_error(ExcType::attribute_error_type(
-            &class_name(*id, vm.heap, vm.interns),
+            &class_name(*id, vm.heap, vm.symbols),
             attr.as_str(vm),
         )))
     } else {

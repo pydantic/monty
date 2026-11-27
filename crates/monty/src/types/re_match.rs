@@ -13,8 +13,8 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, re_text::ReInput, str::PyStr},
     value::Value,
 };
@@ -353,7 +353,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
 
 impl HeapItem for ReMatch {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        // Release the shared subject reference (no-op for an interned subject).
+        // Release the shared subject reference (no-op for a symbol subject).
         // `dec_ref_forget` neutralises the `Ref` so the struct's own `Drop`
         // does not trip the `memory-model-checks` leak assertion.
         if let Value::Ref(id) = &mut self.subject {

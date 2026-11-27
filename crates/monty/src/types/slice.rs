@@ -20,8 +20,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
     value::Value,
 };

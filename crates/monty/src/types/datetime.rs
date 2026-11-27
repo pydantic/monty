@@ -25,10 +25,10 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
     heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
-    intern::{Interns, StaticStrings},
     modules::time as time_module,
     py_attrs::PyAttrs,
     py_value::PyValue,
+    symbols::{StaticStrings, SymbolTable},
     types::{
         CmpOrder, LazyHeapSet, PyTrait, TimeDelta, TimeZone, Type, TypeRef,
         date::{self, StrftimeArgs},
@@ -291,7 +291,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let fold = date::c_int(fold, vm)?;
 
     let naive = civil_datetime(year, month, day, hour, minute, second, microsecond, fold)?;
-    let (tz, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
+    let (tz, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.symbols)?;
     let dt = datetime_with_zone(naive, tz, tz_ref, vm.heap)?;
     Ok(Value::allocate(dt, vm.heap))
 }
@@ -335,7 +335,7 @@ struct DatetimeInitArgs {
 pub(crate) fn class_now(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let NowArgs { tz } = NowArgs::from_args(args, vm)?;
     defer_drop!(tz, vm);
-    let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
+    let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.symbols)?;
     // Invalid fixed instants raise; only CallHost falls back to the host's clock.
     let Some(utc) = sandbox_instant(vm)? else {
         let tz = tz.map(|tz| MontyTimeZone {
@@ -509,7 +509,7 @@ pub(crate) fn epoch_duration(datetime: CivilDateTime) -> SignedDuration {
 fn astimezone(dt: &DateTime, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let AstimezoneArgs { tz } = AstimezoneArgs::from_args(args, vm)?;
     defer_drop!(tz, vm);
-    let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
+    let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.symbols)?;
     let zone = &vm.env.os_policy.timezone;
     // CPython forms `self - utcoffset()` as a datetime, so the UTC intermediate
     // must be in range as well as the result.
@@ -632,7 +632,7 @@ fn combine_date_part(date: &Value, vm: &mut VM<'_>) -> RunResult<(i32, i32, i32)
             "combine",
             "date",
             "datetime.date",
-            date.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.interns),
+            date.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.symbols),
         )
     })?;
     Ok((
@@ -659,7 +659,7 @@ fn combine_bad_time_arg(time: &Value, vm: &VM<'_>) -> RunError {
         "combine",
         "time",
         "datetime.time",
-        time.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.interns),
+        time.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.symbols),
     )
 }
 
@@ -767,13 +767,13 @@ pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut HeapReader<
 pub(crate) fn tzinfo_from_value(
     value: &Value,
     heap: &Heap,
-    interns: &Interns,
+    symbols: &SymbolTable,
 ) -> RunResult<(Option<TimeZone>, Option<HeapId>)> {
     match value {
         Value::None => Ok((None, None)),
         Value::Ref(id) => match heap.get(*id) {
             HeapData::TimeZone(tz) => Ok((Some(tz.clone()), Some(*id))),
-            other => Err(ExcType::type_error_tzinfo(&other.py_type().name(heap, interns))),
+            other => Err(ExcType::type_error_tzinfo(&other.py_type().name(heap, symbols))),
         },
         _ => Err(ExcType::type_error_tzinfo(value.py_type_shallow().name())),
     }
@@ -948,7 +948,7 @@ fn isoformat_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<char> {
     let Some(sep) = sep else { return Ok('T') };
     // `try_as_str_heap`'s own message is the generic `expected string, not X`, so
     // only its success is used and the rejection is reworded here.
-    match sep.try_as_str_heap(vm.heap, vm.interns).ok() {
+    match sep.try_as_str_heap(vm.heap, vm.symbols).ok() {
         Some(s) if s.chars().count() == 1 => Ok(s.chars().next().expect("just counted one char")),
         Some(s) => Err(ExcType::type_error(format!(
             "isoformat(): argument 'sep' must be a unicode character, not a string of length {}",
@@ -958,7 +958,7 @@ fn isoformat_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<char> {
             "isoformat",
             "sep",
             "a unicode character",
-            sep.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.interns),
+            sep.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.symbols),
         )),
     }
 }
@@ -1212,7 +1212,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
         )?;
         let (new_tz, new_tz_ref) = match &*tzinfo {
             None => (current_tz, current_tz_ref),
-            Some(tzinfo_value) => tzinfo_from_value(tzinfo_value, vm.heap, vm.interns)?,
+            Some(tzinfo_value) => tzinfo_from_value(tzinfo_value, vm.heap, vm.symbols)?,
         };
 
         let new_dt = datetime_with_zone(new_naive, new_tz, new_tz_ref, vm.heap)?;
@@ -1423,7 +1423,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         let FromtimestampArgs { timestamp, tz } = FromtimestampArgs::from_args(args, vm)?;
         defer_drop!(timestamp, vm);
         defer_drop!(tz, vm);
-        let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
+        let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.symbols)?;
         let (seconds, micros) = timestamp_parts(timestamp, TimestampRounding::HalfEven, vm)?
             .ok_or_else(|| ExcType::type_error_not_real_number(&timestamp.py_type_name(vm)))?;
         let mut dt = if let Some(tz) = tz {
@@ -1477,11 +1477,11 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     #[pyclassmethod(Strptime)]
     fn strptime(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let heap = &mut *vm.heap;
-        let interns = vm.interns;
+        let symbols = vm.symbols;
         let (date_string_val, format_val) = args.get_two_args("datetime.strptime", heap)?;
 
-        let date_string = date::extract_str_arg(&date_string_val, "strptime", heap, interns);
-        let fmt = date::extract_str_arg(&format_val, "strptime", heap, interns);
+        let date_string = date::extract_str_arg(&date_string_val, "strptime", heap, symbols);
+        let fmt = date::extract_str_arg(&format_val, "strptime", heap, symbols);
         date_string_val.drop_with(heap);
         format_val.drop_with(heap);
         let date_string = date_string?;
@@ -1517,11 +1517,11 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     #[pyclassmethod(Fromisoformat)]
     fn fromisoformat(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let heap = &mut *vm.heap;
-        let interns = vm.interns;
+        let symbols = vm.symbols;
         let value = args
             .reject_kwargs("datetime.fromisoformat", heap)?
             .get_one_arg("datetime.fromisoformat", heap)?;
-        let s = date::extract_str_arg(&value, "fromisoformat", heap, interns);
+        let s = date::extract_str_arg(&value, "fromisoformat", heap, symbols);
         value.drop_with(heap);
         let s = s?;
 
@@ -1553,7 +1553,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
                 combine_allocate(vm, date_part, &time_part, tz)
             }
             Some(tzinfo) => {
-                let tz = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
+                let tz = tzinfo_from_value(tzinfo, vm.heap, vm.symbols)?;
                 combine_allocate(vm, date_part, &time_part, tz)
             }
         }

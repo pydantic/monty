@@ -20,7 +20,6 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropGuard, HeapData, HeapId},
-    intern::StaticStrings,
     modules::{
         ModuleFunctions,
         dataclasses::is_dataclass_class,
@@ -36,6 +35,7 @@ use crate::{
         typing::TypingFunctions,
     },
     string_builder::StringBuilder,
+    symbols::StaticStrings,
     types::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef,
         generic_alias::AliasOrigin,
@@ -151,12 +151,12 @@ impl Builder<'_> {
                     .enumerate()
                     .map(|(index, name)| {
                         vm.heap.tracker().check_memory_time_every(index)?;
-                        Ok(name.as_str(vm.heap, vm.interns).to_owned())
+                        Ok(name.as_str(vm.heap, vm.symbols).to_owned())
                     })
                     .collect::<RunResult<_>>()?;
                 let validator = NamedTupleValidator {
                     class: hint.clone_with_heap(vm.heap),
-                    name: class.name(vm.heap, vm.interns).to_owned(),
+                    name: class.name(vm.heap, vm.symbols).to_owned(),
                     field_names,
                     defaults: class.defaults().len(),
                 };
@@ -285,7 +285,7 @@ impl Builder<'_> {
         let HeapData::Class(class) = vm.heap.get(class_id) else {
             unreachable!("is_dataclass_class checked a class")
         };
-        let name = class.name().as_str(vm.heap, vm.interns).to_owned();
+        let name = class.name().as_str(vm.heap, vm.symbols).to_owned();
         let post_init = class_dunder(class_id, StaticStrings::PostInit.into(), vm).is_some();
         let Some(fields_dict) = class_dunder(class_id, StaticStrings::DataclassFields.into(), vm)
             .map(|fields| fields.clone_with_heap(vm.heap))
@@ -300,12 +300,12 @@ impl Builder<'_> {
         let mut fields = DropGuard::new(Vec::with_capacity(pairs.len()), vm);
         for (key, field) in pairs {
             let (fields, vm) = fields.as_parts_mut();
-            // Field names come from the class's annotations, which are always interned.
-            let Value::InternString(field_name) = key else {
+            // Field names come from the class's annotations, which are always symbols.
+            let Value::Symbol(field_name) = key else {
                 return Err(schema_error(hint, vm));
             };
             let field_hint = dict_of(hints, vm)
-                .get_by_str(vm.interns.get_str(*field_name), vm.heap, vm.interns)
+                .get_by_str(vm.symbols.get_str(*field_name), vm.heap, vm.symbols)
                 .map(|value| value.clone_with_heap(vm.heap));
             let validator = match field_hint {
                 Some(field_hint) => {
@@ -352,7 +352,7 @@ fn typing_container(form: Marker) -> Option<Type> {
 /// `class_id` resolves: itself, or the first dataclass among its bases.
 fn fields_owner(class_id: HeapId, vm: &VM<'_>) -> HeapId {
     let name: &str = StaticStrings::DataclassFields.into();
-    let declares = |id: HeapId| namespace_member(id, name, vm.heap, vm.interns).is_some();
+    let declares = |id: HeapId| namespace_member(id, name, vm.heap, vm.symbols).is_some();
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("is_dataclass_class checked a class")
     };
@@ -393,7 +393,7 @@ fn type_hints(class_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
     let args = ArgValues::ArgsKargs {
         args: vec![Value::Ref(class_id)],
         kwargs: KwargsValues::Inline(vec![(
-            vm.interns.intern_static(StaticStrings::IncludeExtras),
+            vm.symbols.get_or_insert_static_symbol(StaticStrings::IncludeExtras),
             Value::Bool(true),
         )]),
     };
@@ -481,8 +481,8 @@ fn display(
                 }
                 f.write_char(']')?;
             }
-            HeapData::Class(class) => f.write_str(class.name().as_str(vm.heap, vm.interns))?,
-            HeapData::NamedTupleClass(class) => f.write_str(class.name(vm.heap, vm.interns))?,
+            HeapData::Class(class) => f.write_str(class.name().as_str(vm.heap, vm.symbols))?,
+            HeapData::NamedTupleClass(class) => f.write_str(class.name(vm.heap, vm.symbols))?,
             _ => display_value(hint, f, vm)?,
         },
         _ => display_value(hint, f, vm)?,
@@ -503,7 +503,7 @@ fn display_value(value: &Value, f: &mut impl Write, vm: &VM<'_>) -> RunResult<()
         _ => None,
     };
     match (function, value) {
-        (Some(id), _) => f.write_str(vm.interns.get_str(vm.interns.get_function(id).name.name_id))?,
+        (Some(id), _) => f.write_str(vm.symbols.get_str(vm.symbols.get_function(id).name.name_id))?,
         (None, Value::Builtin(Builtins::Function(function))) => write!(f, "{function}")?,
         (None, Value::ModuleFunction(function)) => write!(f, "{function}")?,
         (None, _) => f.write_str(&type_name(value, vm))?,

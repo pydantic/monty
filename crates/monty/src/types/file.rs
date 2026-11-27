@@ -94,11 +94,11 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput},
-    intern::StaticStrings,
     os_dispatch::{PostConversionEffect, stat_result_field},
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::check_estimated_size,
+    symbols::StaticStrings,
     types::str::{PyStr, StringRepr},
     value::Value,
     virtual_path::posix_join,
@@ -1055,7 +1055,7 @@ fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut 
     };
 
     let replacement = match &*result {
-        Value::InternString(_) | Value::InlineString(_) => {
+        Value::Symbol(_) | Value::InlineString(_) => {
             let text = result.as_str(vm).expect("string result checked above");
             let text = if translate {
                 translate_newlines(text)
@@ -1065,7 +1065,7 @@ fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut 
             Some(allocate_string_on_heap(text, vm.heap))
         }
         Value::InternBytes(bytes_id) => {
-            let bytes = vm.interns.get_bytes(*bytes_id).to_vec();
+            let bytes = vm.symbols.get_bytes(*bytes_id).to_vec();
             Some(Bytes::allocate(bytes, vm.heap))
         }
         Value::Ref(id) => match vm.heap.get(*id) {

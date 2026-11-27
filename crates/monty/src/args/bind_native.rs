@@ -39,7 +39,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropWithContext},
-    intern::StaticStrings,
+    symbols::StaticStrings,
     types::str::PyStr,
     value::Value,
 };

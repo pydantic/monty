@@ -974,7 +974,7 @@ fn fill_fields<I: Input>(
     let mut line_errors = Vec::new();
     for (slot, field) in slots.iter_mut().zip(fields) {
         if let FieldSlot::Invalid(lines) = slot {
-            let name = vm.interns.get_str(field.name);
+            let name = vm.symbols.get_str(field.name);
             line_errors.extend(
                 mem::take(lines)
                     .into_iter()
@@ -985,17 +985,17 @@ fn fill_fields<I: Input>(
     Ok(line_errors)
 }
 
-/// The field `key` names, if any: an interned key by id, since field names are
-/// interned and equal text interns once; any other string by text.
+/// The field `key` names, if any: a symbol key by id, since field names are
+/// symbols and equal text has one ID; any other string by text.
 fn field_position<I: Input>(fields: &[FieldValidator], key: &I, vm: &VM<'_>) -> Option<usize> {
     let key = key.key_value()?;
     let by_id = match key {
-        Value::InternString(id) => fields.iter().position(|field| field.name == *id),
+        Value::Symbol(id) => fields.iter().position(|field| field.name == *id),
         _ => None,
     };
     by_id.or_else(|| {
         let name = key.as_str(vm)?;
-        fields.iter().position(|field| vm.interns.get_str(field.name) == name)
+        fields.iter().position(|field| vm.symbols.get_str(field.name) == name)
     })
 }
 
@@ -1007,13 +1007,13 @@ fn build_instance(
     values: Vec<Value>,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    // Field names are distinct interned strings, so each is appended without a probe.
+    // Field names are distinct symbols, so each is appended without a probe.
     // The values not yet moved stay guarded, so a failed append releases them.
     let mut parts = DropGuard::new((Dict::with_capacity(dataclass.fields.len()), values), vm);
     {
         let ((attrs, values), vm) = parts.as_parts_mut();
         for (field, value) in dataclass.fields.iter().zip(values.iter_mut()) {
-            attrs.set_new_interned(field.name, mem::replace(value, Value::None), vm)?;
+            attrs.set_new_symbol(field.name, mem::replace(value, Value::None), vm)?;
         }
     }
     let ((attrs, _), vm) = parts.into_parts();

@@ -3,7 +3,7 @@ use monty_types::ResourceTracker;
 use super::TypeRef;
 use crate::{
     heap::{HeapData, TrackedHeap},
-    intern::StringId,
+    symbols::SymbolId,
     types::{Class, Dict, Type},
     value::{EitherStr, Value},
 };
@@ -11,7 +11,7 @@ use crate::{
 #[test]
 fn subclass_mro_scan_propagates_poll_error() {
     let mut heap = TrackedHeap::new(16, ResourceTracker::default());
-    let class = Class::new(EitherStr::Interned(StringId::EMPTY), Dict::new(), &heap);
+    let class = Class::new(EitherStr::Symbol(SymbolId::EMPTY), Dict::new(), &heap);
     let id = heap.allocate(HeapData::Class(Box::new(class)));
     let ty = TypeRef::Class(id);
     let other = TypeRef::Native(Type::Type);

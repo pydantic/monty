@@ -70,7 +70,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         let bound = self.get(vm.heap);
         if let Value::NativeMethod(method) = bound.func
             && let Some(class) = TypeRef::from_value(&bound.instance, vm.heap)
-            && let Some((_, AttrDef::ClassMethod(call))) = method.owner.lookup_attr(&PyStr::Interned(method.name), vm)
+            && let Some((_, AttrDef::ClassMethod(call))) = method.owner.lookup_attr(&PyStr::Symbol(method.name), vm)
         {
             return call(class, args, vm);
         }
@@ -116,7 +116,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
             write!(
                 f,
                 "<built-in method {} of {} object at 0x{:x}>",
-                vm.interns.get_str(method.name),
+                vm.symbols.get_str(method.name),
                 bound.instance.py_type_name(vm),
                 Identity::new(&bound.instance).encoded()
             )?;

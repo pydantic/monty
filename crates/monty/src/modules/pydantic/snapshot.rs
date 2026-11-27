@@ -142,11 +142,11 @@ impl Snapshotter {
             }
             HeapReadOutput::NamedTuple(nt) => {
                 let nt = nt.get(vm.heap);
-                let type_name = nt.name(vm.heap, vm.interns).to_owned();
+                let type_name = nt.name(vm.heap, vm.symbols).to_owned();
                 let field_names: Vec<String> = nt
                     .field_names()
                     .iter()
-                    .map(|name| name.as_str(vm.heap, vm.interns).to_owned())
+                    .map(|name| name.as_str(vm.heap, vm.symbols).to_owned())
                     .collect();
                 self.charge(type_name.len() + field_names.iter().map(String::len).sum::<usize>());
                 let items = nt.items();
@@ -233,10 +233,10 @@ impl Snapshotter {
             Value::Bool(b) => MontyObject::bool(*b),
             Value::Int(i) => MontyObject::int(*i),
             Value::Float(f) => MontyObject::float(*f),
-            Value::InternString(id) => self.string(vm.interns.get_str(*id), tracker)?,
+            Value::Symbol(id) => self.string(vm.symbols.get_str(*id), tracker)?,
             Value::InlineString(text) => self.string(text.as_str(), tracker)?,
-            Value::InternBytes(id) => self.bytes(vm.interns.get_bytes(*id), tracker)?,
-            Value::InternLongInt(id) => self.bigint(vm.interns.get_long_int(*id), tracker)?,
+            Value::InternBytes(id) => self.bytes(vm.symbols.get_bytes(*id), tracker)?,
+            Value::InternLongInt(id) => self.bigint(vm.symbols.get_long_int(*id), tracker)?,
             _ => self.repr(value, vm)?,
         })
     }
@@ -376,9 +376,9 @@ pub(crate) fn type_name(value: &Value, vm: &VM<'_>) -> String {
     match value {
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Instance(_) | HeapData::HostClass(_) => value.py_type_name(vm).into_owned(),
-            data => data.py_type().dunder_name(vm.heap, vm.interns).into_owned(),
+            data => data.py_type().dunder_name(vm.heap, vm.symbols).into_owned(),
         },
-        other => other.py_type(vm).dunder_name(vm.heap, vm.interns).into_owned(),
+        other => other.py_type(vm).dunder_name(vm.heap, vm.symbols).into_owned(),
     }
 }
 

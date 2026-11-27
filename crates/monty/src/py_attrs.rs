@@ -11,8 +11,8 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, DropWithContext},
-    intern::{StaticStrings, StringId},
     py_value::PyValue,
+    symbols::{StaticStrings, SymbolId},
     types::{BoundMethod, PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
@@ -53,8 +53,8 @@ pub(crate) enum AttrDef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NativeMethod {
     pub owner: Type,
-    pub name: StringId,
-    /// Type queries and descriptor checks can run without access to the intern table.
+    pub name: SymbolId,
+    /// Type queries and descriptor checks can run without access to the symbol table.
     /// Older dumps omit this flag and only contain descriptors in this representation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_static: bool,
@@ -69,7 +69,7 @@ impl NativeMethod {
         } else {
             Value::NativeMethod(Self {
                 owner,
-                name: vm.interns.intern_static(key),
+                name: vm.symbols.get_or_insert_static_symbol(key),
                 is_static: true,
             })
         }
@@ -80,7 +80,7 @@ impl NativeMethod {
     pub(crate) fn descriptor(owner: Type, key: StaticStrings, receiver: Option<Value>, vm: &VM<'_>) -> Value {
         let method = Value::NativeMethod(Self {
             owner,
-            name: vm.interns.intern_static(key),
+            name: vm.symbols.get_or_insert_static_symbol(key),
             is_static: false,
         });
         match receiver {
@@ -115,14 +115,14 @@ impl NativeMethod {
     /// Reuses class-attribute dispatch when calling a saved method descriptor.
     /// A bound method prepends its receiver, so both call forms share argument handling and validation.
     pub(crate) fn call_unbound(self, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        self.owner.call_on_class(&PyStr::Interned(self.name), args, vm)
+        self.owner.call_on_class(&PyStr::Symbol(self.name), args, vm)
     }
 
     /// Implements instance binding for the descriptor's `__get__`.
     /// A compatible receiver is retained by the bound method for `__self__` and later calls.
     pub(crate) fn bind(self, receiver: &Value, vm: &VM<'_>) -> RunResult<Value> {
         let receiver_type = receiver.py_type(vm);
-        check_receiver(self.owner, &PyStr::Interned(self.name), receiver_type, receiver, vm)?;
+        check_receiver(self.owner, &PyStr::Symbol(self.name), receiver_type, receiver, vm)?;
         Ok(BoundMethod::allocate(
             receiver.clone_with_heap(vm),
             Value::NativeMethod(self),
@@ -134,10 +134,10 @@ impl NativeMethod {
     /// The qualified name uses the accessing class, including when it inherited the method.
     pub(crate) fn bound_attr(self, receiver: &Value, name: &str, vm: &VM<'_>) -> Option<Value> {
         match name {
-            "__name__" => Some(Value::InternString(self.name)),
+            "__name__" => Some(Value::Symbol(self.name)),
             "__qualname__" => {
                 let ty = TypeRef::from_value(receiver, vm.heap).unwrap_or_else(|| receiver.py_type(vm));
-                let name = ty.name(vm.heap, vm.interns);
+                let name = ty.name(vm.heap, vm.symbols);
                 Some(self.qualname(name.rsplit_once('.').map_or(&*name, |(_, bare)| bare), vm))
             }
             _ => None,
@@ -145,14 +145,14 @@ impl NativeMethod {
     }
 
     fn qualname(self, owner: &str, vm: &VM<'_>) -> Value {
-        Value::from_str(format!("{owner}.{}", vm.interns.get_str(self.name)), vm.heap)
+        Value::from_str(format!("{owner}.{}", vm.symbols.get_str(self.name)), vm.heap)
     }
 
     /// Both forms include the defining class in `__qualname__`, but only descriptors
     /// such as `list.append` expose it separately as `__objclass__`.
     pub(crate) fn attr(self, name: &str, vm: &VM<'_>) -> Option<Value> {
         Some(match name {
-            "__name__" => Value::InternString(self.name),
+            "__name__" => Value::Symbol(self.name),
             "__qualname__" => self.qualname(self.owner.dunder_name(), vm),
             "__objclass__" if self.is_descriptor() => Value::from(self.owner),
             // CPython exposes `str.maketrans` and `bytes.maketrans` as functions in

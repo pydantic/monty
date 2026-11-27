@@ -9,8 +9,8 @@ use crate::{
     bytecode::{Code, VM},
     expressions::Identifier,
     heap::{HeapData, HeapId},
-    intern::{FunctionId, Interns, StaticStrings, StringId},
     namespace::NamespaceId,
+    symbols::{FunctionId, StaticStrings, SymbolId, SymbolTable},
     value::Value,
 };
 
@@ -26,7 +26,7 @@ pub(crate) enum ExactPositionalCall {
 /// A defined function once compiled and ready for execution.
 ///
 /// Contains compiled code, parameter metadata and closure layout.
-/// Committed functions have stable addresses in `Interns` and are referenced by `FunctionId`.
+/// Committed functions have stable addresses in `SymbolTable` and are referenced by `FunctionId`.
 ///
 /// # Namespace Layout
 ///
@@ -109,10 +109,10 @@ pub(crate) struct Function {
     /// What precedes the name in its `__qualname__` (`C.`, `f.<locals>.`), shared by every function
     /// defined in the same scope; `None` when the qualname is the bare name.
     #[serde(rename = "Q", default, skip_serializing_if = "Option::is_none")]
-    pub qualname_prefix: Option<StringId>,
+    pub qualname_prefix: Option<SymbolId>,
     /// `__doc__`: the cleaned docstring, `None` without one (or from a dump that predates it).
     #[serde(rename = "O", default, skip_serializing_if = "Option::is_none")]
-    pub doc: Option<StringId>,
+    pub doc: Option<SymbolId>,
     /// Compiled body borrowed by active frames, which track body-relative instruction offsets.
     #[serde(rename = "B")]
     pub code: Code,
@@ -182,14 +182,14 @@ impl Function {
 
     /// Attaches the parsed `__qualname__` prefix; `None` means the qualname is the name.
     #[must_use]
-    pub fn with_qualname_prefix(mut self, prefix: Option<StringId>) -> Self {
+    pub fn with_qualname_prefix(mut self, prefix: Option<SymbolId>) -> Self {
         self.qualname_prefix = prefix;
         self
     }
 
     /// Attaches the cleaned docstring.
     #[must_use]
-    pub fn with_doc(mut self, doc: Option<StringId>) -> Self {
+    pub fn with_doc(mut self, doc: Option<SymbolId>) -> Self {
         self.doc = doc;
         self
     }
@@ -228,8 +228,8 @@ impl Function {
 
     /// Writes the Python repr() string for this function to a formatter, as
     /// CPython does: `<function qualname at 0x...>`, with the name unquoted.
-    pub fn py_repr_fmt<W: Write>(&self, f: &mut W, interns: &Interns, py_id: impl fmt::LowerHex) -> fmt::Result {
-        write!(f, "<function {} at 0x{:x}>", self.qualname().render(interns), py_id)
+    pub fn py_repr_fmt<W: Write>(&self, f: &mut W, symbols: &SymbolTable, py_id: impl fmt::LowerHex) -> fmt::Result {
+        write!(f, "<function {} at 0x{:x}>", self.qualname().render(symbols), py_id)
     }
 }
 
@@ -237,17 +237,17 @@ impl Function {
 /// paths can carry it cheaply and build the string only when they report it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Qualname {
-    pub prefix: Option<StringId>,
-    pub name: StringId,
+    pub prefix: Option<SymbolId>,
+    pub name: SymbolId,
 }
 
 impl Qualname {
     /// The `__qualname__` text.
-    pub fn render(self, interns: &Interns) -> Cow<'_, str> {
-        let name = interns.get_str(self.name);
+    pub fn render(self, symbols: &SymbolTable) -> Cow<'_, str> {
+        let name = symbols.get_str(self.name);
         match self.prefix {
             None => Cow::Borrowed(name),
-            Some(prefix) => Cow::Owned(format!("{}{name}", interns.get_str(prefix))),
+            Some(prefix) => Cow::Owned(format!("{}{name}", symbols.get_str(prefix))),
         }
     }
 }
@@ -255,10 +255,10 @@ impl Qualname {
 /// How CPython's call errors name the `def` or `lambda` `func_id` (`_PyObject_FunctionStr`):
 /// `module.qualname`, or the bare `__qualname__` when `__module__` is not a string or is `'builtins'`.
 pub(crate) fn display_name(func_id: FunctionId, globals: Option<HeapId>, vm: &VM<'_>) -> String {
-    let qualname = vm.interns.get_function(func_id).qualname().render(vm.interns);
+    let qualname = vm.symbols.get_function(func_id).qualname().render(vm.symbols);
     let module = match globals.map(|globals| vm.heap.get(globals)) {
-        Some(HeapData::Dict(dict)) => match dict.get_by_str("__name__", vm.heap, vm.interns) {
-            Some(Value::InternString(id)) => Some(vm.interns.get_str(*id)),
+        Some(HeapData::Dict(dict)) => match dict.get_by_str("__name__", vm.heap, vm.symbols) {
+            Some(Value::Symbol(id)) => Some(vm.symbols.get_str(*id)),
             Some(Value::InlineString(text)) => Some(text.as_str()),
             Some(Value::Ref(id)) => match vm.heap.get(*id) {
                 HeapData::Str(text) => Some(text.as_str()),
@@ -280,19 +280,19 @@ pub(crate) fn display_name(func_id: FunctionId, globals: Option<HeapId>, vm: &VM
 /// `__module__` is the `__name__` of the globals dict the function was made under (`None`
 /// if it has none, as in CPython), or `'__main__'` for module code without one.
 pub(crate) fn metadata_attr(func_id: FunctionId, globals: Option<HeapId>, attr: &str, vm: &VM<'_>) -> Option<Value> {
-    let function = vm.interns.get_function(func_id);
+    let function = vm.symbols.get_function(func_id);
     match attr {
-        "__name__" => Some(Value::InternString(function.name.name_id)),
+        "__name__" => Some(Value::Symbol(function.name.name_id)),
         "__qualname__" => Some(match function.qualname_prefix {
-            None => Value::InternString(function.name.name_id),
-            Some(_) => Value::from_str(&*function.qualname().render(vm.interns), vm.heap),
+            None => Value::Symbol(function.name.name_id),
+            Some(_) => Value::from_str(&*function.qualname().render(vm.symbols), vm.heap),
         }),
-        "__doc__" => Some(function.doc.map_or(Value::None, Value::InternString)),
+        "__doc__" => Some(function.doc.map_or(Value::None, Value::Symbol)),
         "__module__" => Some(match globals.map(|globals| vm.heap.get(globals)) {
             Some(HeapData::Dict(dict)) => dict
-                .get_by_str("__name__", vm.heap, vm.interns)
+                .get_by_str("__name__", vm.heap, vm.symbols)
                 .map_or(Value::None, |name| name.clone_with_heap(vm.heap)),
-            _ => Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)),
+            _ => Value::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::DunderMain)),
         }),
         _ => None,
     }

@@ -23,9 +23,9 @@ use crate::{
     heap::{DropWithContext, Heap, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
     heap_data::heap_payloads,
     identity::Identity,
-    intern::{FunctionId, StaticStrings},
     modules::{ModuleFunctions, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
+    symbols::{FunctionId, StaticStrings},
     types::{
         GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
@@ -379,9 +379,9 @@ impl<'h> PyValue<'h> {
                 // CPython shows the defining type's address in `repr(str.maketrans)`
                 // even though `__self__` is None. Use Monty's `id(str)` in its place.
                 let owner_id = Identity::new(&Value::from(method.owner)).encoded();
-                Ok(write!(f, "<built-in method {} of type object at 0x{owner_id:x}>", vm.interns.get_str(method.name))?)
+                Ok(write!(f, "<built-in method {} of type object at 0x{owner_id:x}>", vm.symbols.get_str(method.name))?)
             }
-            Self::NativeMethod(method) => Ok(write!(f, "<method '{}' of '{}' objects>", vm.interns.get_str(method.name), method.owner.name())?),
+            Self::NativeMethod(method) => Ok(write!(f, "<method '{}' of '{}' objects>", vm.symbols.get_str(method.name), method.owner.name())?),
             Self::ModuleFunction(function) => {
                 let py_id = self.py_identity().into_value(vm.heap);
                 defer_drop!(py_id, vm);
@@ -390,19 +390,19 @@ impl<'h> PyValue<'h> {
             Self::DefFunction(id) => {
                 let py_id = self.py_identity().into_value(vm.heap);
                 defer_drop!(py_id, vm);
-                Ok(vm.interns
+                Ok(vm.symbols
                     .get_function(*id)
-                    .py_repr_fmt(f, vm.interns, PythonIdDisplay::new(py_id, vm.heap))?)
+                    .py_repr_fmt(f, vm.symbols, PythonIdDisplay::new(py_id, vm.heap))?)
             }
             Self::Marker(value) => Ok(value.py_repr_fmt(f)?),
             Self::Property(value) => Ok(write!(f, "<property {value:?}>")?),
             Self::Cell(cell) => Ok(write!(f, "<cell: {} object>", cell.get(vm.heap).0.py_type_name(vm))?),
             Self::Exception(e) => e.py_repr_fmt(f, vm, heap_ids),
-            Self::Module(m) => Ok(f.write_str(&m.get(vm.heap).repr(vm.interns))?),
+            Self::Module(m) => Ok(f.write_str(&m.get(vm.heap).repr(vm.symbols))?),
             Self::Coroutine(coro) => {
-                let func = vm.interns.get_function(coro.get(vm.heap).func_id);
+                let func = vm.symbols.get_function(coro.get(vm.heap).func_id);
                 let identity = coro.py_identity().encoded();
-                Ok(write!(f, "<coroutine object {} at 0x{identity:x}>", func.qualname().render(vm.interns))?)
+                Ok(write!(f, "<coroutine object {} at 0x{identity:x}>", func.qualname().render(vm.symbols))?)
             }
             Self::GatherFuture(gather) => Ok(write!(f, "<gather({})>", gather.get(vm.heap).item_count())?),
             Self::ExternalFuture(fut) => Ok(write!(f, "<coroutine external_future({})>", fut.get(vm.heap).call_id.raw())?),
@@ -619,7 +619,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     }
 
     fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
-        forward_py_value!(self, |value| value.py_type_name(vm), else self.py_type(vm).name(vm.heap, vm.interns))
+        forward_py_value!(self, |value| value.py_type_name(vm), else self.py_type(vm).name(vm.heap, vm.symbols))
     }
 
     fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
@@ -1001,9 +1001,9 @@ mod tests {
         exception_private::ExceptionValue,
         heap::{DropGuard, HeapData, TrackedHeap},
         heap_data::CellValue,
-        intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
         run::Executor,
+        symbols::{BytesId, CompileSymbols, LongIntId, SymbolId},
         types::{
             Bytes, List,
             property::ZeroArgOsProperty,
@@ -1012,7 +1012,7 @@ mod tests {
     };
 
     struct TestIds {
-        string: StringId,
+        string: SymbolId,
         bytes: BytesId,
         integer: LongIntId,
         function: FunctionId,
@@ -1027,11 +1027,11 @@ mod tests {
         )
         .unwrap();
         let ids = {
-            let mut interns = CompileInterns::direct(&mut executor.tables.interns);
+            let mut symbols = CompileSymbols::direct(&mut executor.tables.symbols);
             TestIds {
-                string: interns.intern("aé🐍b"),
-                bytes: interns.intern_bytes(b"a\0\xff"),
-                integer: interns.intern_long_int(BigInt::from(1_u128 << 100)),
+                string: symbols.get_or_insert_symbol("aé🐍b"),
+                bytes: symbols.intern_bytes(b"a\0\xff"),
+                integer: symbols.intern_long_int(BigInt::from(1_u128 << 100)),
                 function: FunctionId::from_index(0),
             }
         };
@@ -1062,7 +1062,7 @@ mod tests {
                 Value::Int(42),
                 Value::InternLongInt(ids.integer),
                 LongInt::new(BigInt::from(1_u128 << 100)).into_value(vm.heap),
-                Value::InternString(ids.string),
+                Value::Symbol(ids.string),
                 Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
                 allocate_string_on_heap("aé🐍b", vm.heap),
                 Value::InternBytes(ids.bytes),
@@ -1093,7 +1093,7 @@ mod tests {
     #[test]
     fn native_method_descriptor_preserves_its_value_semantics() {
         with_vm(|vm, _| {
-            let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Append));
+            let name = PyStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Append));
             let descriptor = Type::List.class_getattr(&name, vm).unwrap();
             defer_drop!(descriptor, vm);
             let view = descriptor.py_value(vm);
@@ -1110,7 +1110,7 @@ mod tests {
     fn normalized_iterators_retain_their_source_and_preserve_items() {
         with_vm(|vm, ids| {
             let values = vec![
-                Value::InternString(ids.string),
+                Value::Symbol(ids.string),
                 Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
                 allocate_string_on_heap("aé🐍b", vm.heap),
                 Value::InternBytes(ids.bytes),
