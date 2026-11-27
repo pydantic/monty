@@ -18,10 +18,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, Heap},
-    intern::{Interns, StaticStrings},
     modules::collections,
     py_attrs::{self, AttrDef},
     py_value::PyValue,
+    symbols::{StaticStrings, SymbolTable},
     types::{
         GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple, bytes::bytes_repr, instance::BoundMethod,
         long_int::INT_MAX_STR_DIGITS, str::StringRepr,
@@ -107,8 +107,8 @@ impl Type {
 
     /// Returns the first definition in the MRO and the native namespace that owns it.
     /// The owner validates descriptors; class methods bind to the accessing class.
-    pub(crate) fn lookup_attr(self, attr: &EitherStr, interns: &Interns) -> Option<(Self, AttrDef)> {
-        let name = attr.static_string(interns)?;
+    pub(crate) fn lookup_attr(self, attr: &EitherStr, symbols: &SymbolTable) -> Option<(Self, AttrDef)> {
+        let name = attr.static_string(symbols)?;
         self.mro()
             .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
     }
@@ -121,7 +121,7 @@ impl Type {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        match self.lookup_attr(attr, vm.interns) {
+        match self.lookup_attr(attr, vm.symbols) {
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(classmethod))) => classmethod(obj.py_type(vm), args, vm),
             _ => obj.call_dynamic_attr(vm, attr, args),
@@ -134,7 +134,7 @@ impl Type {
     /// other name is looked up as a plain attribute and the result called, so
     /// `list.__name__()` raises `'str' object is not callable`.
     pub(crate) fn call_class_method(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        match self.lookup_attr(attr, vm.interns) {
+        match self.lookup_attr(attr, vm.symbols) {
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
             }
@@ -146,7 +146,7 @@ impl Type {
             }
             _ => {}
         }
-        if self.has_class_getitem() && attr.static_string(vm.interns) == Some(StaticStrings::ClassGetitem) {
+        if self.has_class_getitem() && attr.static_string(vm.symbols) == Some(StaticStrings::ClassGetitem) {
             // `list.__class_getitem__(int)` is `list[int]`; the error names the
             // bare type as CPython does (`deque.__class_getitem__()`).
             let name = format!("{}.__class_getitem__", self.dunder_name());
@@ -166,7 +166,7 @@ impl Type {
     /// there is no such member so the caller raises [`Self::attribute_error`].
     pub(crate) fn class_getattr(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
         let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
-        Some(match attr.as_str(vm.interns) {
+        Some(match attr.as_str(vm.symbols) {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
@@ -192,7 +192,7 @@ impl Type {
     /// Every lookup allocates a fresh object, so `date.min is date.min` is
     /// `False` where CPython caches (see limitations/datetime.md).
     pub(crate) fn class_constant(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-        match self.lookup_attr(attr, vm.interns) {
+        match self.lookup_attr(attr, vm.symbols) {
             Some((_, AttrDef::Value(get))) => Some(get(vm)),
             _ => None,
         }
@@ -203,7 +203,7 @@ impl Type {
     /// CPython names the class rather than the metaclass here:
     /// `type object 'list' has no attribute 'nonexistent'`.
     pub(crate) fn attribute_error(self, attr: &EitherStr, vm: &VM<'_>) -> RunError {
-        ExcType::attribute_error_type(self.name(), attr.as_str(vm.interns))
+        ExcType::attribute_error_type(self.name(), attr.as_str(vm.symbols))
     }
 
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).

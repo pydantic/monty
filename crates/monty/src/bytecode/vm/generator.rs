@@ -22,9 +22,9 @@ use crate::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
         HeapReader,
     },
-    intern::{FunctionId, Interns},
     py_attrs::PyAttrs,
     py_value::PyValue,
+    symbols::{FunctionId, SymbolTable},
     types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity},
     value::{EitherStr, Value},
 };
@@ -101,13 +101,13 @@ impl Generator {
     }
 
     /// What the host sees when one crosses the boundary: the sandbox `repr` without its address.
-    pub(crate) fn boundary_repr(&self, interns: &Interns) -> String {
-        format!("<generator object {}>", self.name(interns))
+    pub(crate) fn boundary_repr(&self, symbols: &SymbolTable) -> String {
+        format!("<generator object {}>", self.name(symbols))
     }
 
     /// The generator function's name, which both reprs show.
-    fn name<'a>(&self, interns: &'a Interns) -> &'a str {
-        interns.get_str(interns.get_function(self.function_id).name.name_id)
+    fn name<'a>(&self, symbols: &'a SymbolTable) -> &'a str {
+        symbols.get_str(symbols.get_function(self.function_id).name.name_id)
     }
 
     /// Visits every owned heap reference, for cycle collection.
@@ -170,7 +170,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
-        let name = self.get(vm.heap).name(vm.interns);
+        let name = self.get(vm.heap).name(vm.symbols);
         let identity = self.py_identity().encoded();
         Ok(write!(f, "<generator object {name} at 0x{identity:x}>")?)
     }
@@ -363,7 +363,7 @@ impl VM<'_> {
 
         this.heap.inc_ref(id);
         let mut frame = CallFrame::new_function(
-            &this.interns.get_function(function_id).code,
+            &this.symbols.get_function(function_id).code,
             stack_base,
             saved.locals_count,
             exception_stack_base,

@@ -18,8 +18,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
-    intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
+    symbols::StaticStrings,
     value::{EitherStr, Value},
 };
 
@@ -162,7 +162,9 @@ impl AttributeResolution<'_> {
                 vm.heap.inc_ref(class);
                 Some(Value::Ref(class))
             }
-            Self::DefaultModule => Some(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))),
+            Self::DefaultModule => Some(Value::Symbol(
+                vm.symbols.get_or_insert_static_symbol(StaticStrings::DunderMain),
+            )),
             Self::Getter(_) | Self::Missing => None,
         }
     }
@@ -177,7 +179,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
+    let stored = instance.attrs().get_by_str(name, vm.heap, vm.symbols);
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
@@ -187,7 +189,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
         // `__qualname__` belongs to the type object, never inherited by instances.
         "__qualname__" => None,
         // Each class defines its own `__module__`; older dumps without one fall back below.
-        "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
+        "__module__" => class.namespace().get_by_str(name, vm.heap, vm.symbols),
         _ => class_dunder(class_id, name, vm),
     };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
@@ -313,7 +315,7 @@ pub(crate) fn get_attribute(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
     let Some(name) = name.as_either_str(vm.heap) else {
         return Err(ExcType::type_error("attribute name must be a string"));
     };
-    let name = name.resolve_interned(vm.interns);
+    let name = name.resolve_symbol(vm.symbols);
     object.py_getattr(&name, vm)
 }
 
@@ -427,7 +429,7 @@ pub(crate) fn set_attr(object: &Value, name: &EitherStr, value: Value, vm: &mut 
         }
     }
     if let Some(class) = descriptor_class(object, vm)
-        && let Some(member) = data_member(class, name.as_str(vm.interns), vm)
+        && let Some(member) = data_member(class, name.as_str(vm.symbols), vm)
     {
         defer_drop!(member, vm);
         return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
