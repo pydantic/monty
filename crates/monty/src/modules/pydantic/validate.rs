@@ -1070,7 +1070,7 @@ fn build_instance(
     vm.heap.inc_ref(class_id);
     let id = vm
         .heap
-        .allocate(HeapData::Instance(Box::new(Instance::new(class_id, attrs))));
+        .allocate(HeapData::Instance(Box::new(Instance::new(class_id, attrs, vm.heap))));
     let instance = Value::Ref(id);
     if dataclass.post_init {
         let mut guard = DropGuard::new(instance, vm);

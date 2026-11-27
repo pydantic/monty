@@ -103,8 +103,7 @@ order and error wording, but with these divergences:
     that is not a type raises a metaclass-conflict error.
 - Only `__doc__`, `__module__` (and `__hash__ = None` beside an `__eq__`) are synthesized into
     the namespace when absent, matching CPython. `Foo.__qualname__` resolves to `Foo.__name__` unless bound in the
-    namespace. CPython also exposes `__dict__`, `__weakref__`, etc.; those attributes raise `AttributeError`
-    in Monty, as for compiled classes.
+    namespace. Monty omits the `__dict__` and `__weakref__` descriptors from the class namespace.
 - The namespace must be a `dict`; CPython 3.15 also accepts a `frozendict`, which Monty does not implement.
 - **Non-string namespace keys raise `TypeError`**
     (`non-string key (int) in the namespace of class 'A'`). CPython accepts
@@ -428,10 +427,9 @@ every construction request. Divergences:
 - Subclassing native types and exceptions (see "Inheritance" above).
 - `__slots__`.
 - Abstract base classes (`abc.ABC`, `@abstractmethod`).
-- **Classes are barely introspectable**: `__dict__` and `dir()` are
-    unavailable (`cls.__name__`, `cls.__qualname__`, `cls.__module__`, `cls.__doc__` and `cls.__annotations__` work, see
-    [typing.md](typing.md#annotations)). A class decorator can therefore
-    inspect those attributes and annotated fields, but cannot enumerate the class namespace.
+- `dir()` is unavailable.
+    Instance attribute reads only match string keys in `obj.__dict__`.
+    CPython also matches non-string keys that hash and compare equal to the attribute name.
 - **Tracebacks from decorator application point at the whole `class` statement**
     (a span from the first decorator through the body, with the body elided as
     `...<N lines>...`), where CPython pins the individual decorator that raised.
@@ -477,8 +475,7 @@ every construction request. Divergences:
     `@dataclass(frozen=True)` instance, which it writes to and `obj.x = v`
     refuses — the same escape hatch CPython's generated `__init__` uses. On a
     class object it does not write at all, where `Foo.x = v` sets a class member.
-- `Foo.__dict__` and `obj.__dict__` raise `AttributeError`, as do explicit `obj.__repr__()` and `obj.__str__()`
-    calls when the class does not define those methods.
+- Explicit `obj.__repr__()` and `obj.__str__()` calls raise `AttributeError` when the class does not define those methods.
     See [typing.md](typing.md#annotations) for `Foo.__annotate__`.
 - Class-body statements other than a `def`, a nested `class`, a simple
     `name [: T] = <expr>` variable assignment, `del`, `pass`, `...`, or a docstring,
@@ -501,8 +498,8 @@ every construction request. Divergences:
 
 - **Only some members resolve.** `__init__`, `__new__`, `__init_subclass__`, `__setattr__`, `__name__`,
     `__qualname__`, `__module__`, `__doc__` (always `None`, as on all native types),
-    `__bases__`, `__mro__` and `mro()` work; the rest of what CPython's `object` carries (`__eq__`,
-    `__getattribute__`, `__dict__`, ...) raises
+    `__bases__`, `__dict__`, `__mro__` and `mro()` work; the rest of what CPython's `object` carries (`__eq__`,
+    `__getattribute__`, ...) raises
     `AttributeError: type object 'object' has no attribute '...'`.
 - **`object.__setattr__` accepts only instances of sandbox-defined classes.**
     Anything else raises CPython's

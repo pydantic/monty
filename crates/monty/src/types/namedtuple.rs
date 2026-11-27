@@ -984,7 +984,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 Value::from_str(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
-            Some(StaticStrings::DunderIter) => return Ok(Type::Tuple.class_getattr(attr, vm).map(CallResult::Value)),
+            Some(StaticStrings::DunderIter) => {
+                return Type::Tuple.class_getattr(attr, vm).map(|v| Some(CallResult::Value(v)));
+            }
             _ if attr.as_str(vm) == "__class__" => Value::from(Type::Type),
             _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::from(Type::Tuple), vm.heap),
             _ if attr.as_str(vm) == "__mro__" => {

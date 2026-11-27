@@ -485,6 +485,8 @@ impl Type {
             Self::ByteArray => 182,
             Self::ByteArrayIterator => 183,
             Self::BufferError => 184,
+            Self::MappingProxy => 185,
+            Self::ClassMethodDescriptor => 186,
         }
     }
 
@@ -1410,6 +1412,8 @@ native_types! {
         .sync_iterable()
         .attrs(IteratorMethods::TABLE),
     BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
+    MappingProxy("mappingproxy").attrs(<super::MappingProxy as PyAttrs<'static>>::TABLE),
+    ClassMethodDescriptor("classmethod_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
 }
 
 #[cfg(test)]

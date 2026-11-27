@@ -10,7 +10,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext},
+    heap::{DropGuard, DropWithContext, HeapData},
     intern::{StaticStrings, StringId},
     py_value::PyValue,
     types::{
@@ -141,6 +141,9 @@ pub(crate) struct NativeMethod {
     /// Older dumps omit this flag and only contain descriptors in this representation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_static: bool,
+    /// Raw classmethod descriptors obtained from a native class namespace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    class_method: bool,
 }
 
 impl NativeMethod {
@@ -154,6 +157,7 @@ impl NativeMethod {
                 owner,
                 name: vm.interns.intern_static(key),
                 is_static: true,
+                class_method: false,
             })
         }
     }
@@ -165,6 +169,7 @@ impl NativeMethod {
             owner,
             name: vm.interns.intern_static(key),
             is_static: false,
+            class_method: false,
         });
         match receiver {
             Some(receiver) => BoundMethod::allocate(receiver, method, vm.heap),
@@ -190,6 +195,8 @@ impl NativeMethod {
     pub(crate) fn kind(self) -> Type {
         if self.is_static {
             Type::BuiltinFunction
+        } else if self.class_method {
+            Type::ClassMethodDescriptor
         } else {
             Type::MethodDescriptor
         }
@@ -198,19 +205,81 @@ impl NativeMethod {
     /// Reuses class-attribute dispatch when calling a saved method descriptor.
     /// A bound method prepends its receiver, so both call forms share argument handling and validation.
     pub(crate) fn call_unbound(self, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        self.owner.call_on_class(&PyStr::Interned(self.name), args, vm)
+        let attr = PyStr::Interned(self.name);
+        if self.class_method {
+            let (receiver, args) = take_receiver(args).map_err(|args| {
+                args.drop_with(vm);
+                ExcType::type_error(format!(
+                    "descriptor '{}' of '{}' object needs an argument",
+                    attr.as_str(vm),
+                    self.owner.dunder_name()
+                ))
+            })?;
+            defer_drop!(receiver, vm);
+            let class = match self.descriptor_class(receiver, vm) {
+                Ok(class) => class,
+                Err(error) => {
+                    args.drop_with(vm);
+                    return Err(error);
+                }
+            };
+            let Some((_, AttrDef::ClassMethod(call))) = self.owner.lookup_attr(&attr, vm) else {
+                args.drop_with(vm);
+                return Err(self.owner.attribute_error(&attr, vm));
+            };
+            return call(class, args, vm);
+        }
+        self.owner.call_on_class(&attr, args, vm)
     }
 
-    /// Implements instance binding for the descriptor's `__get__`.
-    /// A compatible receiver is retained by the bound method for `__self__` and later calls.
-    pub(crate) fn bind(self, receiver: &Value, vm: &VM<'_>) -> RunResult<Value> {
-        let receiver_type = receiver.py_type(vm);
-        check_receiver(self.owner, &PyStr::Interned(self.name), receiver_type, receiver, vm)?;
-        Ok(BoundMethod::allocate(
-            receiver.clone_with_heap(vm),
-            Value::NativeMethod(self),
-            vm.heap,
-        ))
+    fn validate_class(self, class: TypeRef, vm: &VM<'_>) -> RunResult<TypeRef> {
+        if class.is_subclass_of(self.owner.into(), vm.heap)
+            || (self.owner == Type::NamedTuple
+                && matches!(class, TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::NamedTupleClass(_))))
+        {
+            Ok(class)
+        } else {
+            Err(ExcType::type_error(format!(
+                "descriptor '{}' requires a subtype of '{}' but received '{}'",
+                vm.interns.get_str(self.name),
+                self.owner.dunder_name(),
+                class.name(vm.heap, vm.interns)
+            )))
+        }
+    }
+
+    fn descriptor_class(self, value: &Value, vm: &VM<'_>) -> RunResult<TypeRef> {
+        let class = TypeRef::from_value(value, vm.heap).ok_or_else(|| {
+            ExcType::type_error(format!(
+                "descriptor '{}' for type '{}' needs a type, not a '{}' as arg 2",
+                vm.interns.get_str(self.name),
+                self.owner.dunder_name(),
+                value.py_type_name(vm)
+            ))
+        })?;
+        self.validate_class(class, vm)
+    }
+
+    pub(crate) fn bind(self, instance: Option<&Value>, owner: Option<&Value>, vm: &VM<'_>) -> RunResult<Value> {
+        let receiver = match (instance, owner) {
+            (None, None) => return Err(ExcType::type_error("__get__(None, None) is invalid")),
+            (_, Some(owner)) if self.class_method => self.descriptor_class(owner, vm)?.to_value(vm.heap),
+            (Some(instance), None) if self.class_method => {
+                self.validate_class(instance.py_type(vm), vm)?.to_value(vm.heap)
+            }
+            (None, Some(_)) => return Ok(Value::NativeMethod(self)),
+            (Some(instance), _) => {
+                check_receiver(
+                    self.owner,
+                    &PyStr::Interned(self.name),
+                    instance.py_type(vm),
+                    instance,
+                    vm,
+                )?;
+                instance.clone_with_heap(vm)
+            }
+        };
+        Ok(BoundMethod::allocate(receiver, Value::NativeMethod(self), vm.heap))
     }
 
     /// Exposes a bound method's name and qualified name.
@@ -258,11 +327,29 @@ impl PyAttrs<'_> for NativeMethod {
     fn __get__(method: NativeMethod, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         let pair = args.get_one_two_args("__get__", vm.heap)?;
         defer_drop!(pair, vm);
-        match pair {
-            (Value::None, None | Some(Value::None)) => Err(ExcType::type_error("__get__(None, None) is invalid")),
-            (Value::None, _) => Ok(Value::NativeMethod(method)),
-            (instance, _) => method.bind(instance, vm),
-        }
+        let (instance, owner) = pair;
+        method.bind(
+            (!matches!(instance, Value::None)).then_some(instance),
+            owner.as_ref().filter(|v| !matches!(v, Value::None)),
+            vm,
+        )
+    }
+}
+
+impl AttrDef {
+    /// Return the unbound namespace entry without invoking instance getters.
+    pub(crate) fn namespace_value(self, owner: Type, key: StaticStrings, vm: &mut VM<'_>) -> Option<Value> {
+        Some(match self {
+            Self::StaticMethod(_) => NativeMethod::static_method(owner, key, vm),
+            Self::Value(get) => get(vm),
+            Self::Accessor(accessor) => return accessor.class_descriptor(owner, key, vm),
+            Self::Method(_) | Self::ClassMethod(_) => Value::NativeMethod(NativeMethod {
+                owner,
+                name: vm.interns.intern_static(key),
+                is_static: false,
+                class_method: matches!(self, Self::ClassMethod(_)),
+            }),
+        })
     }
 }
 

@@ -195,6 +195,7 @@ macro_rules! forward_py_value {
             Self::NamedTuple($value) => $body,
             Self::NamedTupleClass($value) => $body,
             Self::Dict($value) => $body,
+            Self::MappingProxy($value) => $body,
             Self::DictKeysView($value) => $body,
             Self::DictItemsView($value) => $body,
             Self::DictValuesView($value) => $body,

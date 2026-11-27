@@ -1161,10 +1161,7 @@ impl Value {
             // `__name__`, class constants and the members handed out as values
             // all live with the type, including the `AttributeError`.
             Self::Builtin(Builtins::Type(t)) => {
-                return t
-                    .class_getattr(attr, vm)
-                    .map(CallResult::Value)
-                    .ok_or_else(|| t.attribute_error(attr, vm));
+                return t.class_getattr(attr, vm).map(CallResult::Value);
             }
             Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
                 // `object.__new__` keeps its builtin identity for dump compatibility.

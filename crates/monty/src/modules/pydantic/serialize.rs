@@ -553,7 +553,7 @@ impl<'a> Serializer<'a> {
             sink.begin_map()?;
             for field in &dataclass.fields {
                 let name = vm.interns.get_str(field.name);
-                let Some(value) = instance.attrs().get_by_str(name, vm.heap, vm.interns) else {
+                let Some(value) = instance.attrs(vm.heap).get_by_str(name, vm.heap, vm.interns) else {
                     continue;
                 };
                 if this.options.exclude_none && matches!(value, Value::None) {
@@ -602,7 +602,7 @@ impl<'a> Serializer<'a> {
         };
         let fields_attr: &'static str = StaticStrings::DataclassFields.into();
         let fields = match vm.heap.get(class_id) {
-            HeapData::Class(class) => class.namespace().get_by_str(fields_attr, vm.heap, vm.interns),
+            HeapData::Class(class) => class.namespace(vm.heap).get_by_str(fields_attr, vm.heap, vm.interns),
             _ => None,
         };
         let Some((_, HeapData::Dict(fields))) = fields.and_then(|fields| heap_data(fields, vm)) else {
@@ -612,7 +612,7 @@ impl<'a> Serializer<'a> {
             sink.begin_map()?;
             for (name, _) in fields {
                 let Some(name) = name.as_str(vm) else { continue };
-                let Some(value) = instance.attrs().get_by_str(name, vm.heap, vm.interns) else {
+                let Some(value) = instance.attrs(vm.heap).get_by_str(name, vm.heap, vm.interns) else {
                     continue;
                 };
                 sink.key(Key::Text(name), vm)?;

@@ -140,8 +140,8 @@ pub(crate) enum AttributeResolution<'a> {
     ObjectMethod(BuiltinsFunctions, Option<HeapId>),
     /// A descriptor whose getter may suspend.
     Getter(&'a Value),
-    /// The synthesized instance __class__ attribute.
-    Class(HeapId),
+    /// The instance's class or live attribute dictionary.
+    Reference(HeapId),
     /// The `'__main__'` fallback for `__module__` on classes loaded from older dumps.
     DefaultModule,
     /// Neither storage nor the class provides this name.
@@ -162,9 +162,9 @@ impl AttributeResolution<'_> {
                 })
                 // drop-lint: ignore drop value::Value -- method is a builtin function, even when bound to a receiver.
             }
-            Self::Class(class) => {
-                vm.heap.inc_ref(class);
-                Some(Value::Ref(class))
+            Self::Reference(id) => {
+                vm.heap.inc_ref(id);
+                Some(Value::Ref(id))
             }
             Self::DefaultModule => Some(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))),
             Self::Getter(_) | Self::Missing => None,
@@ -181,7 +181,15 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
+    // The implicit data descriptors take precedence over instance storage unless the MRO overrides them.
+    if matches!(name, "__class__" | "__dict__") && class.lookup(name, vm.heap, vm.interns).is_none() {
+        return AttributeResolution::Reference(if name == "__class__" {
+            class_id
+        } else {
+            instance.attrs.id()
+        });
+    }
+    let stored = instance.attrs(vm.heap).get_by_str(name, vm.heap, vm.interns);
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
@@ -191,7 +199,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
         // `__qualname__` belongs to the type object, never inherited by instances.
         "__qualname__" => None,
         // Each class defines its own `__module__`; older dumps without one fall back below.
-        "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
+        "__module__" => class.namespace(vm.heap).get_by_str(name, vm.heap, vm.interns),
         _ => class_dunder(class_id, name, vm),
     };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
@@ -212,7 +220,6 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
                 None => AttributeResolution::Value(member),
             },
             Some(member) => AttributeResolution::Value(member),
-            None if name == "__class__" => AttributeResolution::Class(class_id),
             None if name == "__module__" => AttributeResolution::DefaultModule,
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
                 AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
@@ -271,13 +278,14 @@ pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &m
     if let Value::NativeMethod(method) = value
         && method.is_descriptor()
     {
-        let Some(id) = instance else {
-            return Ok(CallResult::Value(Value::NativeMethod(*method)));
-        };
-        vm.heap.inc_ref(id);
-        let receiver = Value::Ref(id);
+        let receiver = instance.map(|id| {
+            vm.heap.inc_ref(id);
+            Value::Ref(id)
+        });
         defer_drop!(receiver, vm);
-        return method.bind(receiver, vm).map(CallResult::Value);
+        let owner = TypeRef::Class(owner).to_value(vm.heap);
+        defer_drop!(owner, vm);
+        return method.bind(receiver.as_ref(), Some(owner), vm).map(CallResult::Value);
     }
     if let Value::Ref(id) = value
         && matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_))
@@ -516,7 +524,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         unreachable!()
     };
     let members = cls
-        .namespace()
+        .namespace(vm.heap)
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
         .map(|(name, member)| {
