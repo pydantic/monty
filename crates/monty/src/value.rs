@@ -805,8 +805,7 @@ impl<'h> PyTrait<'h> for Value {
     }
 
     fn py_is_iterator(&self, vm: &VM<'_>) -> bool {
-        // No immediate value is an iterator; interned `str`/`bytes` are iterable
-        // but, as in CPython, are not their own iterators.
+        // All iterators are heap objects.
         match self {
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap).py_is_iterator(vm),
             _ => false,
