@@ -27,6 +27,7 @@ fn character_lengths_survive_text_only_serialization() {
     for (index, text) in RESERVED_STRS.iter().enumerate() {
         let id = SymbolId(index.try_into().unwrap());
         assert_eq!(symbols.known_str_char_len(id), Some(text.chars().count()));
+        assert_eq!(symbols.static_string(id).map(<&str>::from), Some(*text));
         assert!(symbols.str_is_ascii(id));
     }
 
@@ -69,7 +70,7 @@ fn uncached_symbol_character_lengths_are_recounted() {
     let texts = ["ascii", "aé🦀", "e\u{301}"];
     let ids = texts.map(|text| {
         let mut entry = Symbol::owned(Arc::from(text));
-        // Stand in for a count that exceeds the symbols's u32 cache.
+        // Stand in for a count that exceeds the symbol table's u32 cache.
         entry.char_len = None;
         let id = next_symbol_id(tables.symbols.strings.len());
         tables.symbols.strings.push(entry);
