@@ -20,8 +20,11 @@ Bytes paths are rejected with `TypeError`.
 A backslash is read as a separator, so `Path('a\\b')` is `a/b` and `Path('a').with_name('b\\c')` is `b/c`.
 On POSIX, CPython keeps the backslash as part of the name.
 
-Two leading slashes are collapsed to one (`Path('//a')` becomes `Path('/a')` with `root == '/'`), whereas POSIX CPython preserves `//` as a distinct root.
-As a result, `Path('//a') == Path('/a')` (`Path('//a') < Path('/a')` is `False` and `Path('//a') <= Path('/a')` is `True`), `Path('//a/b').is_relative_to('/a')` is `True`, and `Path('//a/b').relative_to('/a')` returns `Path('b')` instead of raising `ValueError`.
+Two leading slashes are collapsed to one (`Path('//a')` becomes `Path('/a')` with `root == '/'`),
+whereas POSIX CPython preserves `//` as a distinct root.
+As a result, `Path('//a') == Path('/a')` and ordering compares them as equal.
+`Path('//a/b').is_relative_to('/a')` is `True`, and `Path('//a/b').relative_to('/a')` returns `Path('b')`
+instead of raising `ValueError`.
 
 `Path.cwd()`, on the class or any instance, returns the sandbox's virtual working directory without a host
 round-trip; the host sets it per feed and relative paths are resolved against
@@ -41,7 +44,8 @@ Any other argument raises `TypeError: expected string, not <type>`, where CPytho
 `argument of type 'int' is not a container or iterable` from `with_name`, for example, or an `AttributeError` about
 `startswith` from `with_suffix`.
 
-`relative_to`, `is_relative_to` and `match` accept `str`, `Path` and `os.DirEntry`, but do not invoke `__fspath__` on user-defined classes (see [os.md](os.md)).
+`relative_to`, `is_relative_to` and `match` accept `str`, `Path` and `os.DirEntry`,
+but do not invoke `__fspath__` on user-defined classes (see [os.md](os.md)).
 
 The `/` operator works in both directions (`Path("a") / "b"`,
 `Path("a") / Path("b")`, `"a" / Path("b")`).
@@ -71,8 +75,10 @@ A relative target remains relative in the returned value; the host receives an a
 Both methods use the same host rename operation, so overwrite behavior depends on the backend
 (see [os.md](os.md)).
 
-`Path.glob()`, `Path.rglob()`, `Path.walk()`, `Path.match()`, `Path.relative_to()` and `Path.is_relative_to()` count only the visible parameters in positional-arity errors, excluding bound `self`.
-Calling an instance method unbound on `Path` requires passing `self` positionally (`Path.relative_to(p, '/a')`), not as `self=...`.
+`Path.glob()`, `Path.rglob()`, `Path.walk()`, `Path.match()`, `Path.relative_to()` and `Path.is_relative_to()`
+count only the visible parameters in positional-arity errors, excluding bound `self`.
+Calling an instance method unbound on `Path` requires passing `self` positionally
+(`Path.relative_to(p, '/a')`), not as `self=...`.
 
 Not implemented: `touch`, `chmod`, `lchmod`, `owner`,
 `group`, `symlink_to`, `hardlink_to`, `link_to`, `readlink`, `lstat`,
