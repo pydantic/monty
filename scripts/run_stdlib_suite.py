@@ -1,6 +1,7 @@
 """Discover and run the adapted CPython suites with native unittest."""
 
 import io
+import os
 import sys
 import unittest
 from collections.abc import Generator, Iterator
@@ -28,7 +29,14 @@ def _test_modules() -> list[str]:
 @contextmanager
 def _load_suite(root: str, path: str, name: str) -> Generator[tuple[ModuleType, unittest.TestSuite]]:
     # Use the pinned test.support and fixtures, but keep interpreter-provided unittest and the rest of Lib.
+    # Restore the real environment while upstream suites run, in case test_fixtures installed VirtualEnviron.
     previous = {name: sys.modules.pop(name) for name in _test_modules()}
+    saved_environ = os.environ
+    saved_getenv = os.getenv
+    if hasattr(os, '_monty_original_environ'):
+        os.environ = os._monty_original_environ  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType]
+    if hasattr(os, '_monty_original_getenv'):
+        os.getenv = os._monty_original_getenv  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType]
     try:
         _load_module('test', Path(root) / '__init__.py')
         import_module(name.rpartition('.')[0])
@@ -41,6 +49,8 @@ def _load_suite(root: str, path: str, name: str) -> Generator[tuple[ModuleType, 
             raise RuntimeError(f'{name}: unittest discovered no tests')
         yield module, suite
     finally:
+        os.environ = saved_environ
+        os.getenv = saved_getenv
         for name in _test_modules():
             del sys.modules[name]
         sys.modules.update(previous)

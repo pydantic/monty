@@ -106,6 +106,7 @@ The following modules are present:
 | `posixpath`     | [os.md](os.md)                                    |
 | `random`        | [random.md](random.md)                            |
 | `re`            | [re.md](re.md)                                    |
+| `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `stat`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)                    |
 | `sys`           | [sys.md](sys.md)                                  |
@@ -115,7 +116,8 @@ The following modules are present:
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
-Each covers only part of its CPython surface — often a small part. `colorsys`, `keyword`, `stat` and `textwrap` run CPython's own source, and `io` a patched copy of it.
+Each covers only part of its CPython surface — often a small part.
+`colorsys`, `keyword`, `shlex`, `stat` and `textwrap` run CPython's own source, and `io` a patched copy of it.
 `itertools`, `hashlib`, `tomllib` and `fnmatch` are the other exceptions: `itertools` implements every name it exports, `hashlib` every
 guaranteed algorithm, and `tomllib` and `fnmatch` their whole three- and four-name surfaces.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as

@@ -49,6 +49,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `posixpath`     | [os.md](os.md)                        |
 | `random`        | [random.md](random.md)                |
 | `re`            | [re.md](re.md)                        |
+| `shlex`         | [vendored](#vendored-cpython-modules) |
 | `stat`          | [vendored](#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)        |
 | `sys`           | [sys.md](sys.md)                      |
@@ -100,7 +101,7 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `stat` and `textwrap` run CPython 3.14's own `Lib/*.py`, copied from the release pinned in
+`colorsys`, `io`, `keyword`, `shlex`, `stat` and `textwrap` run CPython 3.14's own `Lib/*.py`, copied from the release pinned in
 `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
 They differ from CPython's modules in how they are loaded:
 
@@ -144,6 +145,13 @@ and `TextWrapper.whitespace` exist as class attributes (CPython deletes them), a
 `dedent()` is also patched to name a non-`str` argument's type by `__name__` in its `TypeError`, because Monty types
 have no `__qualname__` (see [classes.md](classes.md)): a class defined inside a function shows as `'Adder'` where
 CPython shows `'make.<locals>.Adder'`.
+
+`shlex` is unpatched, but `shlex.shlex()` with `instream=None` (the default) raises `AttributeError` because Monty has
+no `sys.stdin` (see [sys.md](sys.md)).
+`shlex.split(f)` and `list(lex)` on an unread file from `open()` raise `NotImplementedError` because `list()` cannot
+suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
+Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`
+or a comprehension (bare `shlex.shlex(f)` defaults to `posix=False`, `whitespace_split=False` and `commenters='#'`).
 
 ## Star imports
 
