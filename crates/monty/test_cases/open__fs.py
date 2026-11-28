@@ -830,6 +830,22 @@ with open(root / 'iter.txt') as f:
         ((1 << 70) + 2, 'third'),
     ]
 assert events == ['index', 'iter']
+
+
+class SmallStartIndex:
+    def __index__(self):
+        return 5
+
+
+class BoolStartIndex:
+    def __index__(self):
+        return True
+
+
+with open(root / 'iter.txt') as f:
+    assert list(enumerate(f, SmallStartIndex())) == [(5, 'first\n'), (6, 'second\n'), (7, 'third')]
+with open(root / 'iter.txt') as f:
+    assert list(enumerate(f, BoolStartIndex())) == [(1, 'first\n'), (2, 'second\n'), (3, 'third')]
 with open(root / 'iter.txt') as f:
     assert list(enumerate(f, True)) == [(1, 'first\n'), (2, 'second\n'), (3, 'third')]
 with open(root / 'lines.bin', 'rb') as f:
@@ -869,6 +885,16 @@ if is_monty:
     f.seek(0)
     assert list(f) == ['first\n', 'second\n', 'third']
     f.close()
+
+    class StdoutWrapper:
+        def __iter__(self):
+            return sys.stdout
+
+    try:
+        iter(StdoutWrapper())
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == "iter() returned non-iterator of type '_io.TextIOWrapper'"
 # Advancing a generator expression with `next()` can suspend to read the file.
 with open(root / 'iter.txt') as f:
     lines = (line.strip() for line in f)
