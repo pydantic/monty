@@ -107,12 +107,12 @@ impl TypeAdapter {
             title,
             hint,
         };
-        Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
+        Ok(Value::allocate(adapter, vm.heap))
     }
 
     /// Invokes `on_child` for every heap id the adapter owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Value::Ref(id) = self.hint {
+        if let Value::Ref(_, id) = self.hint {
             on_child(id);
         }
         self.arena.for_each_child_id(on_child);
@@ -194,7 +194,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
             title: Rc::clone(&this.title),
             hint: this.hint.clone_with_heap(vm.heap),
         };
-        Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
+        Ok(Value::allocate(adapter, vm.heap))
     }
 
     /// `validate_python(object, /, *, strict=None)`.
@@ -323,7 +323,7 @@ fn json_document(data: &Value, vm: &VM<'_>) -> Option<Vec<u8>> {
     }
     match data {
         Value::InternBytes(id) => Some(vm.interns.get_bytes(*id).to_vec()),
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(_, id) => match vm.heap.get(*id) {
             HeapData::Bytes(bytes) => Some(bytes.as_slice().to_vec()),
             _ => None,
         },

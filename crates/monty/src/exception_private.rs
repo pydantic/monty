@@ -14,6 +14,7 @@ use crate::{
     defer_drop,
     fstring::{FormatError, ascii_escape},
     heap::{DropWithContext, Heap, HeapId, HeapRead},
+    heap_data::HeapKind,
     intern::{Interns, StaticStrings, StringId},
     modules::pydantic,
     parse::CodeRange,
@@ -3539,7 +3540,7 @@ fn chained_value(id: Option<HeapId>, vm: &VM<'_>) -> Value {
     match id {
         Some(id) => {
             vm.heap.inc_ref(id);
-            Value::Ref(id)
+            Value::Ref(HeapKind::Exception, id)
         }
         None => Value::None,
     }

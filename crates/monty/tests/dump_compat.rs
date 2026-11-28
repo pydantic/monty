@@ -428,6 +428,7 @@ assert host_type.__name__ is saved[3]",
         .unwrap();
         let roundtripped = dump("legacy_names.py", None, &[], SessionRef::Idle(&repl)).unwrap();
         Dump::load(&roundtripped).expect("upgraded names re-encode and reload");
+        minicbor_serde::from_slice::<Dump>(&roundtripped[8..]).expect("direct serde reads tagged refs too");
         repl.feed_run(
             "Dynamic.self_ref = None\nDynamic = Named = named = host_type = host_tuple = None\nassert saved == (name, name, name, 'LegacyHostTypeName')",
             vec![],

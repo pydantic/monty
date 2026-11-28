@@ -126,7 +126,7 @@ impl Tuple {
         if items.is_empty() {
             Self::empty(heap)
         } else {
-            let contains_refs = items.iter().any(|v| matches!(v, Value::Ref(_)));
+            let contains_refs = items.iter().any(|v| matches!(v, Value::Ref(..)));
             Value::allocate(
                 Self {
                     items,
@@ -571,7 +571,7 @@ impl HeapItem for Tuple {
             return;
         }
         for obj in &mut self.items {
-            if let Value::Ref(id) = obj {
+            if let Value::Ref(_, id) = obj {
                 stack.push(*id);
                 #[cfg(feature = "memory-model-checks")]
                 obj.dec_ref_forget();
