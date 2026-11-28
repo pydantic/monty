@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use monty::{Dump, MontyRun, Session, SessionRef, dump};
+use monty::{Dump, MontyRepl, MontyRun, ReplProgress, Session, SessionRef, dump};
 use monty_types::{
     CompileOptions, ExcType, ExtFunctionResult, FileMode, MontyException, MontyFileHandle, MontyObject, PrintWriter,
     ResourceLimits, ResourceTracker,
@@ -823,4 +823,232 @@ fn invalid_utf8_byte_paths_fail_before_an_os_call() {
         let error = runner.run_no_limits(vec![]).unwrap_err();
         assert_eq!(error.exc_type(), ExcType::UnicodeDecodeError);
     }
+}
+
+#[test]
+fn text_errors_handler_survives_dump_across_open_and_read() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let open_progress = repl
+        .feed_start("f = open('/x.txt', errors='replace')", vec![], PrintWriter::Disabled)
+        .unwrap();
+    // Dump while suspended on `open`, so `PostConversionEffect::OpenName` round-trips `errors`.
+    let open_dump = dump("test.py", None, &[], SessionRef::Suspended(&open_progress)).unwrap();
+    let Session::Suspended(loaded_open) = Dump::load(&open_dump).unwrap().state else {
+        panic!("expected suspended session");
+    };
+    for progress in [open_progress, *loaded_open] {
+        let ReplProgress::OsCall(open_call) = progress else {
+            panic!("expected Open OsCall");
+        };
+        let (repl, _) = open_call
+            .resume(
+                MontyObject::file_handle(file_handle("/x.txt", "r")),
+                PrintWriter::Disabled,
+            )
+            .unwrap()
+            .into_complete()
+            .unwrap();
+
+        // Dump idle so `OpenFile::errors` round-trips on the heap before reading.
+        let idle_dump = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+        let Session::Idle(loaded_idle) = Dump::load(&idle_dump).unwrap().state else {
+            panic!("expected idle session");
+        };
+        for repl in [repl, *loaded_idle] {
+            let read_progress = repl
+                .feed_start("(f.errors, f.read())", vec![], PrintWriter::Disabled)
+                .unwrap();
+            // Dump while suspended on `Path.read_bytes`.
+            let read_dump = dump("test.py", None, &[], SessionRef::Suspended(&read_progress)).unwrap();
+            let Session::Suspended(loaded_read) = Dump::load(&read_dump).unwrap().state else {
+                panic!("expected suspended session");
+            };
+            for progress in [read_progress, *loaded_read] {
+                let ReplProgress::OsCall(read_call) = progress else {
+                    panic!("expected ReadBytes OsCall");
+                };
+                assert_eq!(read_call.function_call.name(), "Path.read_bytes");
+                let (_, result) = read_call
+                    .resume(MontyObject::bytes(b"hi\xff\r\n".to_vec()), PrintWriter::Disabled)
+                    .unwrap()
+                    .into_complete()
+                    .unwrap();
+                assert_eq!(
+                    result,
+                    MontyObject::tuple([
+                        MontyObject::string("replace".to_owned()),
+                        MontyObject::string("hi\u{fffd}\n".to_owned()),
+                    ])
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn text_decode_error_clears_pending_read_and_allows_retry() {
+    let code = r"
+f = open('/x.txt', errors='bogus')
+try:
+    f.read(3)
+except LookupError as exc:
+    first = str(exc)
+(first, f.read())
+";
+    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let progress = runner
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let progress = progress
+        .into_os_call()
+        .expect("expected Open OsCall")
+        .resume(
+            MontyObject::file_handle(file_handle("/x.txt", "r")),
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let read_call = progress.into_os_call().expect("expected ReadBytes OsCall");
+    assert_eq!(read_call.function_call.name(), "Path.read_bytes");
+    let progress = read_call
+        .resume(MontyObject::bytes(vec![0xff]), PrintWriter::Stdout)
+        .unwrap();
+    let retry_call = progress.into_os_call().expect("expected retry ReadBytes OsCall");
+    assert_eq!(retry_call.function_call.name(), "Path.read_bytes");
+    let result = retry_call
+        .resume(MontyObject::bytes(b"ok\n".to_vec()), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .expect("expected Complete");
+    assert_eq!(
+        result,
+        MontyObject::tuple([
+            MontyObject::string("unknown error handler name 'bogus'".to_owned()),
+            MontyObject::string("ok\n".to_owned()),
+        ])
+    );
+}
+
+#[test]
+fn text_errors_handles_empty_bytes_via_intern() {
+    let result = run_with_open_then_io(
+        "open('/empty.txt', errors='replace').read(5)",
+        "Path.read_bytes",
+        file_handle("/empty.txt", "r"),
+        MontyObject::bytes(Vec::new()).into(),
+    )
+    .expect("script should complete");
+    assert_eq!(result, MontyObject::string(String::new()));
+}
+
+#[test]
+fn non_strict_text_read_rejects_future_reply_and_allows_retry() {
+    let code = r"
+f = open('/x.txt', errors='replace')
+try:
+    f.read(3)
+except RuntimeError as exc:
+    first = str(exc)
+(first, f.read())
+";
+    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let progress = runner
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let progress = progress
+        .into_os_call()
+        .expect("expected Open OsCall")
+        .resume(
+            MontyObject::file_handle(file_handle("/x.txt", "r")),
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let read_call = progress.into_os_call().expect("expected ReadBytes OsCall");
+    assert_eq!(read_call.function_call.name(), "Path.read_bytes");
+    let progress = read_call
+        .resume(ExtFunctionResult::Future(7), PrintWriter::Stdout)
+        .unwrap();
+    let retry_call = progress.into_os_call().expect("expected retry ReadBytes OsCall");
+    assert_eq!(retry_call.function_call.name(), "Path.read_bytes");
+    let result = retry_call
+        .resume(MontyObject::bytes(b"ok\xff\r\n".to_vec()), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .expect("expected Complete");
+    assert_eq!(
+        result,
+        MontyObject::tuple([
+            MontyObject::string("file.read cannot be answered with a future".to_owned()),
+            MontyObject::string("ok\u{fffd}\n".to_owned()),
+        ])
+    );
+}
+
+#[test]
+fn non_strict_buffer_decode_runs_under_execution_clock() {
+    // An uncaught `LookupError` during decode goes straight through `resume_with_exception`
+    // to `finish_host_turn` without entering `run_external()`, so a zero turn budget only
+    // trips `TimeoutError` (instead of `LookupError`) when the decode itself ran on-clock.
+    for code in [
+        "open('/x.txt', errors='bogus').read()",
+        "next(open('/x.txt', errors='bogus'))",
+        "import csv\nlist(csv.reader(open('/x.txt', errors='bogus', newline='')))",
+        "import json\njson.load(open('/x.txt', errors='bogus'))",
+    ] {
+        let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        let progress = repl.feed_start(code, vec![], PrintWriter::Disabled).unwrap();
+        let ReplProgress::OsCall(open_call) = progress else {
+            panic!("expected Open OsCall");
+        };
+        let mut progress = open_call
+            .resume(
+                MontyObject::file_handle(file_handle("/x.txt", "r")),
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        progress.tracker_mut().set_max_turn_duration(Duration::ZERO);
+        let ReplProgress::OsCall(read_call) = progress else {
+            panic!("expected ReadBytes OsCall");
+        };
+        assert_eq!(read_call.function_call.name(), "Path.read_bytes");
+        let mut payload = vec![b'a'; 16 * 1024];
+        payload.push(0xff);
+        let err = match read_call.resume(MontyObject::bytes(payload), PrintWriter::Disabled) {
+            Ok(_) => panic!("expected zero-budget turn to time out after decode"),
+            Err(err) => err.error,
+        };
+        assert_eq!(err.exc_type(), ExcType::TimeoutError);
+    }
+}
+
+#[test]
+fn install_buffer_rejects_wrong_host_reply_types() {
+    // Binary read receiving a non-bytes value.
+    let err = run_with_open_then_io(
+        "open('/x.bin', 'rb').read()",
+        "Path.read_bytes",
+        file_handle("/x.bin", "rb"),
+        MontyObject::int(1).into(),
+    )
+    .expect_err("non-bytes binary reply should fail");
+    assert_eq!(err.exc_type(), ExcType::RuntimeError);
+
+    // Text read receiving a non-string/non-bytes immediate scalar.
+    let err = run_with_open_then_io(
+        "open('/x.txt', errors='replace').read()",
+        "Path.read_bytes",
+        file_handle("/x.txt", "r"),
+        MontyObject::int(1).into(),
+    )
+    .expect_err("non-str/bytes scalar reply should fail");
+    assert_eq!(err.exc_type(), ExcType::RuntimeError);
+
+    // Text read receiving a heap value that is neither str nor bytes.
+    let err = run_with_open_then_io(
+        "open('/x.txt', errors='replace').read()",
+        "Path.read_bytes",
+        file_handle("/x.txt", "r"),
+        MontyObject::list(Vec::new()).into(),
+    )
+    .expect_err("non-str/bytes heap reply should fail");
+    assert_eq!(err.exc_type(), ExcType::RuntimeError);
 }

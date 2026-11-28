@@ -43,3 +43,12 @@ reader.close()
 # β encodes as 0xCE 0xB2 in UTF-8 — verifies the file really was written as UTF-8
 # rather than the host's default text encoding.
 assert (root / 'open_write.txt').read_bytes() == b'alpha\xce\xb2!'
+
+# === errors handler with explicit utf-8 encoding ===
+(root / 'open_errors.txt').write_bytes(b'hi\xff\xfe!')
+with open(root / 'open_errors.txt', 'r', encoding='utf-8', errors='replace') as f:
+    assert f.errors == 'replace'
+    assert f.read() == 'hi\ufffd\ufffd!'
+with open(root / 'open_errors.txt', 'r', encoding='utf-8', errors='ignore') as f:
+    assert f.errors == 'ignore'
+    assert f.read() == 'hi!'

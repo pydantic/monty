@@ -54,10 +54,10 @@
 //!   exception. The file is closed on exit on both the success and exception
 //!   paths.
 //! - Update modes other than binary `w+b` / `wb+` are rejected at parse time.
-//! - The `encoding` and `errors` arguments to `open()` are accepted only at
-//!   their CPython defaults (with `encoding="utf-8"` as a documented no-op).
-//!   Text I/O is whole-file UTF-8 with no error handlers; `newline` is
-//!   honoured in full ([`Newline`]).
+//! - The `encoding` argument to `open()` accepts only `None`, `"utf-8"`,
+//!   `"utf8"` and `"locale"` (all UTF-8). `errors` and `newline` ([`Newline`])
+//!   are honoured for text reads (`surrogateescape` and `surrogatepass` raise
+//!   `NotImplementedError` on decode); text writes always use strict UTF-8.
 //! - Bytes paths are decoded as UTF-8 instead of using CPython's
 //!   `os.fsdecode` / filesystem-encoding behavior.
 //! - `tell()` in text mode returns a char index, not CPython's opaque byte
@@ -90,6 +90,7 @@ use super::{
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
+    codecs::Codec,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput},
@@ -190,6 +191,9 @@ pub(crate) struct OpenFile {
     /// Filename passed to `open()`; host-injected handles default to their path.
     name: Option<FileName>,
     mode: FileMode,
+    /// Error handler name passed to `open()`, or `None` for the default `'strict'`.
+    #[serde(default)]
+    errors: Option<String>,
     /// The `newline` argument to `open()`. Binary files keep the default and
     /// ignore it (their lines end at `\n`), as do host-injected handles.
     #[serde(default)]
@@ -302,6 +306,7 @@ impl OpenFile {
             path,
             name: None,
             mode,
+            errors: None,
             newline: Newline::default(),
             first_write_done: mode.truncate(),
             closed: false,
@@ -472,6 +477,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
             StaticStrings::Mode => allocate_string(file.mode.as_str().to_owned(), vm.heap),
             StaticStrings::Closed => Value::Bool(file.closed),
             StaticStrings::Encoding if !file.mode.is_binary() => allocate_string("utf-8", vm.heap),
+            StaticStrings::Errors if !file.mode.is_binary() => allocate_string(file.errors_str(), vm.heap),
             _ => {
                 return Err(ExcType::attribute_error(
                     self.py_type(vm).name(vm.heap, vm.interns),
@@ -582,7 +588,14 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     /// Shared dispatch for any operation that needs the buffer loaded
     /// (`read`, `readline`, `readlines`, `seek`).
     fn read_with_spec(&mut self, vm: &mut VM<'h>, spec: ReadSpec) -> RunResult<CallResult> {
-        self.read_with_effect(vm, spec, |file_id| PostConversionEffect::BufferStore { file_id })
+        let decode_bytes = {
+            let file = self.get(vm.heap);
+            !file.mode.is_binary() && file.errors_str() != "strict"
+        };
+        self.read_with_effect(vm, spec, move |file_id| PostConversionEffect::BufferStore {
+            file_id,
+            decode_bytes,
+        })
     }
 
     /// `json.load`'s `fp.read()`: the rest of the buffer when it is loaded,
@@ -592,7 +605,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     pub(crate) fn read_all_with(
         &mut self,
         vm: &mut VM<'h>,
-        effect: fn(HeapId) -> PostConversionEffect,
+        effect: impl FnOnce(HeapId) -> PostConversionEffect,
     ) -> RunResult<CallResult> {
         self.read_with_effect(vm, ReadSpec::All, effect)
     }
@@ -605,7 +618,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
         &mut self,
         vm: &mut VM<'h>,
         spec: ReadSpec,
-        effect: fn(HeapId) -> PostConversionEffect,
+        effect: impl FnOnce(HeapId) -> PostConversionEffect,
     ) -> RunResult<CallResult> {
         self.check_readable(vm)?;
         let buffer_loaded = self.get(vm.heap).buffer.is_some();
@@ -661,7 +674,8 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     pub(crate) fn buffer_load_call(&self, vm: &mut VM<'h>, effect: PostConversionEffect) -> CallResult {
         let file = self.get(vm.heap);
         let path = MontyPath::new(file.path().to_owned());
-        let call = if file.mode.is_binary() {
+        // Non-strict text handlers need raw bytes so `install_buffer` can run `Codec::Utf8.decode`.
+        let call = if file.mode.is_binary() || file.errors_str() != "strict" {
             OsFunctionCall::ReadBytes(path)
         } else {
             OsFunctionCall::ReadText(path)
@@ -890,6 +904,11 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
 }
 
 impl OpenFile {
+    /// Effective text error-handler name (`'strict'` when `errors=None`).
+    fn errors_str(&self) -> &str {
+        self.errors.as_deref().unwrap_or("strict")
+    }
+
     /// Raises the CPython-style error used for operations after `close()`.
     fn ensure_open(&self) -> RunResult<()> {
         if self.closed {
@@ -934,14 +953,15 @@ fn inc_ref_for_pending_oscall(vm: &VM<'_>, file_id: HeapId) {
     vm.heap.inc_ref(file_id);
 }
 
-/// Attaches the caller's filename and `newline` mode to the host-returned file
-/// without changing its I/O target.
+/// Attaches the caller's filename, `errors` handler, and `newline` mode to the
+/// host-returned file without changing its I/O target.
 ///
 /// CPython validates `newline` while building the `TextIOWrapper`, after the
 /// file is open, so an illegal value still creates or truncates the file and
 /// a missing file raises `FileNotFoundError` first; checking here matches that.
 pub(crate) fn apply_open_name(
     name: FileName,
+    errors: Option<String>,
     newline: Option<String>,
     value: Value,
     vm: &mut VM<'_>,
@@ -955,6 +975,7 @@ pub(crate) fn apply_open_name(
             file.path = posix_join(&vm.env.cwd, &file.path);
         }
         file.name = Some(name);
+        file.errors = errors;
         file.newline = parsed;
         Ok(value)
     } else {
@@ -1054,39 +1075,68 @@ pub(crate) fn apply_file_next(
 }
 
 /// Installs a host read result as a heap-backed buffer and builds the position cache.
-/// Translates universal newlines once. If a buffer is already present, keeps it and drops the result.
+/// Decodes raw bytes for non-strict text files and translates universal newlines once.
+/// If a buffer is already present, keeps it and drops the result.
 fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut VM<'h>) -> RunResult<()> {
     let mut result_guard = DropGuard::new(result, vm);
     let (result, vm) = result_guard.as_parts_mut();
-    let translate = {
+    let (binary, translate) = {
         let f = file.get(vm.heap);
-        !f.mode.is_binary() && f.newline.translates_on_read()
+        (
+            f.mode.is_binary(),
+            !f.mode.is_binary() && f.newline.translates_on_read(),
+        )
     };
 
-    let replacement = match &*result {
-        Value::InternString(_) | Value::InlineString(_) => {
-            let text = result.as_str(vm).expect("string result checked above");
-            let text = if translate {
-                translate_newlines(text)
-            } else {
-                text.to_owned()
-            };
-            Some(allocate_string_on_heap(text, vm.heap))
-        }
-        Value::InternBytes(bytes_id) => {
-            let bytes = vm.interns.get_bytes(*bytes_id).to_vec();
-            Some(Value::allocate(Bytes::new(bytes), vm.heap))
-        }
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Str(text) if translate && text.as_str().contains('\r') => {
-                Some(allocate_string_on_heap(translate_newlines(text.as_str()), vm.heap))
+    let replacement = if binary {
+        match &*result {
+            Value::InternBytes(bytes_id) => {
+                let bytes = vm.interns.get_bytes(*bytes_id).to_vec();
+                Some(Value::allocate(Bytes::new(bytes), vm.heap))
             }
-            _ => None,
-        },
-        _ => {
-            return Err(RunError::internal(
-                "install_buffer: OS result must be a string or bytes value",
-            ));
+            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Bytes(_)) => None,
+            _ => {
+                return Err(RunError::internal(
+                    "install_buffer: binary OS result must be a bytes value",
+                ));
+            }
+        }
+    } else {
+        match &*result {
+            Value::InternString(_) | Value::InlineString(_) => {
+                let text = result.as_str(vm).expect("string result checked above");
+                let text = if translate {
+                    translate_newlines(text)
+                } else {
+                    text.to_owned()
+                };
+                Some(allocate_string_on_heap(text, vm.heap))
+            }
+            Value::Ref(id) => match vm.heap.get(*id) {
+                HeapData::Str(text) => {
+                    if translate && text.as_str().contains('\r') {
+                        Some(allocate_string_on_heap(translate_newlines(text.as_str()), vm.heap))
+                    } else {
+                        None
+                    }
+                }
+                HeapData::Bytes(bytes) => Some(decode_text_buffer(
+                    bytes.as_slice(),
+                    file.get(vm.heap).errors_str(),
+                    translate,
+                    vm.heap,
+                )?),
+                _ => {
+                    return Err(RunError::internal(
+                        "install_buffer: OS result must be a string or bytes value",
+                    ));
+                }
+            },
+            _ => {
+                return Err(RunError::internal(
+                    "install_buffer: OS result must be a string or bytes value",
+                ));
+            }
         }
     };
     if let Some(replacement) = replacement {
@@ -1106,6 +1156,17 @@ fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut 
     // Populate the cache so the upcoming slice (and every later read) starts
     // from a known byte position and length without re-scanning the buffer.
     populate_buffer_meta(file, vm)
+}
+
+/// Decodes raw file bytes as UTF-8 with `errors` and applies universal newline translation.
+fn decode_text_buffer(bytes: &[u8], errors: &str, translate: bool, heap: &Heap) -> RunResult<Value> {
+    let decoded = Codec::Utf8.decode(bytes, errors)?;
+    let text = if translate && decoded.contains('\r') {
+        translate_newlines(&decoded)
+    } else {
+        decoded
+    };
+    Ok(allocate_string_on_heap(text, heap))
 }
 
 /// The next line of a loaded buffer for the iterator protocol: `None` at EOF
