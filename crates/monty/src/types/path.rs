@@ -62,17 +62,10 @@ impl PartialEq for Path {
     }
 }
 
-impl Eq for Path {}
-
-impl PartialOrd for Path {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Path {
+impl Path {
     /// Lexicographic ordering over `/`-split segments (`_parts_normcase` in CPython's `PurePosixPath`).
-    fn cmp(&self, other: &Self) -> Ordering {
+    #[must_use]
+    pub fn cmp_parts(&self, other: &Self) -> Ordering {
         self.path.split('/').cmp(other.path.split('/'))
     }
 }
@@ -738,7 +731,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::Ordered(self.get(vm.heap).cmp(other.get(vm.heap))))
+        Ok(CmpOrder::Ordered(self.get(vm.heap).cmp_parts(other.get(vm.heap))))
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

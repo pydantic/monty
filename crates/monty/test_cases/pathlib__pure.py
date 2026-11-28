@@ -2,6 +2,7 @@
 # skip-cpython-windows = true  # pathlib uses POSIX paths in Monty's sandbox, Windows CPython resolves differently
 # ///
 # === Path constructor ===
+import sys
 from pathlib import Path
 
 p = Path('/usr/local/bin/python')
@@ -578,3 +579,10 @@ try:
     assert False, 'expected TypeError'
 except TypeError as e:
     assert str(e) == "PurePath.relative_to() got multiple values for argument 'other'"
+
+if sys.platform == 'monty':
+    try:
+        Path('/a').joinpath(123)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == 'expected str or Path, got int'
