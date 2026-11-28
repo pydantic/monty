@@ -11,8 +11,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{
-        DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput,
-        heap_read_ref_as_field,
+        DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput, heap_read_ref_as_field,
     },
     intern::StaticStrings,
     percent_format::percent_format_bytes,
@@ -57,7 +56,7 @@ impl ByteArray {
 
     /// Transfers an already-budgeted buffer into the heap without copying its contents.
     pub(crate) fn allocate(bytes: Vec<u8>, heap: &Heap) -> Value {
-        Value::Ref(heap.allocate(HeapData::ByteArray(Self::new(bytes))))
+        Value::allocate(Self::new(bytes), heap)
     }
 
     /// Constructs from encoded text, a zero-filled size, a buffer, or an iterable of byte values.
@@ -343,7 +342,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
     /// Extends from bytes/bytearray, preserving identity; reflected addition has already been tried.
     fn py_iadd_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
         // CPython holds a buffer export during extension, so nonempty self-extension cannot resize.
-        if matches!(other, Value::Ref(id) if *id == self.id()) && !self.get(vm.heap).bytes.is_empty() {
+        if matches!(other, Value::Ref(_, id) if *id == self.id()) && !self.get(vm.heap).bytes.is_empty() {
             return Err(ExcType::buffer_error_resize());
         }
 

@@ -718,7 +718,7 @@ pub(super) fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Vec<u
         let Some(digit) = hex_digit_value(byte) else {
             // CPython checks text for non-ASCII characters first. Only scan the rest on a decoding error.
             let mut position = index;
-            if hex_value.is_str(vm.heap) {
+            if hex_value.is_str() {
                 for (i, b) in input.iter().enumerate().skip(index) {
                     vm.heap.tracker().check_time_every(i)?;
                     if !b.is_ascii() {

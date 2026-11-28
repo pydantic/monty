@@ -137,7 +137,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
         // Keep the source alive across `__getitem__`. A recursive `next()` can
         // exhaust this iterator and release its reference before the call returns.
         vm.heap.inc_ref(id);
-        let source = Value::Ref(id);
+        let source = Value::Ref(vm.heap.get(id).kind(), id);
         defer_drop!(source, vm);
         match source.py_getitem(&Value::Int(index), vm) {
             Ok(item) => {

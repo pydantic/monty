@@ -30,6 +30,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
+    heap_data::HeapKind,
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
@@ -503,7 +504,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
         if op.is_equality() {
             return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
-        let Some(HeapReadOutput::Time(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<Time>(vm.heap) else {
             return Ok(Value::NotImplemented);
         };
         let (a, b) = (self.get(vm.heap), other.get(vm.heap));
@@ -568,7 +569,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
                     return Ok(Some(CallResult::Value(Value::None)));
                 };
                 vm.heap.inc_ref(tzinfo_ref);
-                Ok(Some(CallResult::Value(Value::Ref(tzinfo_ref))))
+                Ok(Some(CallResult::Value(Value::Ref(HeapKind::TimeZone, tzinfo_ref))))
             }
             _ => Ok(None),
         }

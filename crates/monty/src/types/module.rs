@@ -8,6 +8,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap_data::HeapKind,
     intern::{Interns, StaticStrings, StringId},
     types::{Dict, List, descriptor, str::PyStr},
     value::Value,
@@ -206,10 +207,10 @@ impl Module {
         }
         if self.attrs.has_refs() {
             for (k, v) in &self.attrs {
-                if let Value::Ref(id) = k {
+                if let Value::Ref(_, id) = k {
                     on_child(*id);
                 }
-                if let Value::Ref(id) = v {
+                if let Value::Ref(_, id) = v {
                     on_child(*id);
                 }
             }
@@ -290,7 +291,7 @@ impl<'h> HeapObjectRead<'h, Module> {
     ) -> RunResult<CallResult> {
         let (args, vm) = args_guard.into_parts();
         vm.heap.inc_ref(self.id());
-        descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
+        descriptor::call_attr(Value::Ref(HeapKind::Module, self.id()), attr, args, vm)
     }
 
     /// An owned copy of the stored attribute.

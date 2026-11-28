@@ -481,7 +481,7 @@ pub(in crate::types) trait ByteSequence<'h> {
             })
         };
 
-        if let Some(tuple) = value.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) {
+        if let Some(tuple) = SequenceItems::from_tuple(value, vm.heap) {
             for candidate in tuple.map(|item| item.try_as_buffer(vm)) {
                 if matches(candidate?) {
                     return Ok(Value::Bool(true));

@@ -33,7 +33,7 @@ use crate::{
     bytecode::{CallResult, PendingImport, VM},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReader},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapReader},
     intern::{Interns, StaticStrings},
     modules::{
         os::{PathArgError, check_mode},
@@ -45,7 +45,7 @@ use crate::{
         time::ClockReading,
     },
     types::{
-        Path, Type, bytes::copy_buffer, dir_scan::ScanEffect, file::FileName, io::translate_newlines,
+        DirScan, Path, Type, bytes::copy_buffer, dir_scan::ScanEffect, file::FileName, io::translate_newlines,
         random::RandomTarget,
     },
     value::Value,
@@ -911,12 +911,9 @@ pub(crate) fn value_as_path_str<'a>(value: &'a Value, heap: &'a Heap, interns: &
         return Some(text);
     }
 
-    match value {
-        Value::Ref(id) => match heap.get(*id) {
-            HeapData::Path(p) => Some(p.as_str()),
-            HeapData::DirScan(scan) => scan.fspath(),
-            _ => None,
-        },
-        _ => None,
+    if let Some(path) = value.get_as::<Path>(heap) {
+        Some(path.as_str())
+    } else {
+        value.get_as::<DirScan>(heap)?.fspath()
     }
 }

@@ -142,7 +142,7 @@ fn int_value(digits: Digits, heap: &Heap) -> Value {
 pub(crate) fn bigint_value(value: BigInt, heap: &Heap) -> Value {
     match i64::try_from(&value) {
         Ok(small) => Value::Int(small),
-        Err(_) => Value::Ref(heap.allocate(HeapData::LongInt(LongInt::new(value)))),
+        Err(_) => Value::allocate(LongInt::new(value), heap),
     }
 }
 
@@ -378,7 +378,7 @@ fn checked_duration_value(duration: Result<Duration, ParseError>, heap: &Heap) -
 fn date_value(date: SpeedDate, heap: &Heap) -> Result<Value, ErrorType> {
     // drop-lint: ignore call std::result::Result<types::date::Date, exception_private::RunError> -- TODO: triage
     date_type::from_ymd(i32::from(date.year), i32::from(date.month), i32::from(date.day))
-        .map(|date| Value::Ref(heap.allocate(HeapData::Date(date))))
+        .map(|date| Value::allocate(date, heap))
         .map_err(|_| ErrorType::DateParsing {
             error: year_out_of_range(date.year),
             // drop-lint: ignore drop RunError -- TODO: triage
@@ -430,13 +430,13 @@ fn duration_value(duration: &Duration, heap: &Heap) -> RunResult<Value> {
         + i128::from(duration.second) * 1_000_000
         + i128::from(duration.microsecond);
     let delta = timedelta_type::from_total_microseconds(if duration.positive { micros } else { -micros })?;
-    Ok(Value::Ref(heap.allocate(HeapData::TimeDelta(delta))))
+    Ok(Value::allocate(delta, heap))
 }
 
 /// A `date` value as the naive `datetime` at its midnight, as a lax `datetime`
 /// reads a date; `None` for any other value.
 pub(crate) fn date_at_midnight(value: &Value, vm: &mut VM<'_>) -> Option<Value> {
-    let Value::Ref(id) = value else { return None };
+    let Value::Ref(_, id) = value else { return None };
     let HeapData::Date(date) = vm.heap.get(*id) else {
         return None;
     };
@@ -450,7 +450,7 @@ pub(crate) fn date_at_midnight(value: &Value, vm: &mut VM<'_>) -> Option<Value> 
 /// Whether a `datetime` value is at midnight with no sub-second part, for
 /// `date` validation of a datetime input.
 pub(crate) fn datetime_is_midnight(value: &Value, vm: &VM<'_>) -> bool {
-    let Value::Ref(id) = value else { return false };
+    let Value::Ref(_, id) = value else { return false };
     let HeapData::DateTime(dt) = vm.heap.get(*id) else {
         return false;
     };

@@ -15,6 +15,7 @@ use crate::{
     function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap_data::HeapKind,
     intern::{FunctionId, StringId},
     py_attrs::{self, Accessor, AttrDef, DescriptorKind, PyAttrs},
     value::Value,
@@ -55,7 +56,7 @@ impl BuiltinDescriptor {
     /// Include every owned edge, including names installed by __set_name__, in cycle collection.
     pub(crate) fn visit_children(&self, on_child: &mut impl FnMut(HeapId)) {
         let mut visit = |value: &Value| {
-            if let Value::Ref(id) = value {
+            if let Value::Ref(_, id) = value {
                 on_child(*id);
             }
         };
@@ -184,11 +185,11 @@ fn native_access<'h>(owner: Type, name: StringId, instance: &Value, vm: &VM<'h>)
 pub(crate) fn get(id: HeapId, instance: Option<HeapId>, owner: HeapId, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let instance = instance.map_or(Value::None, |id| {
         vm.heap.inc_ref(id);
-        Value::Ref(id)
+        Value::Ref(vm.heap.get(id).kind(), id)
     });
     defer_drop!(instance, vm);
     vm.heap.inc_ref(owner);
-    let owner = Value::Ref(owner);
+    let owner = Value::Ref(vm.heap.get(owner).kind(), owner);
     defer_drop!(owner, vm);
     protocol_get(id, instance, Some(owner), vm)
 }
@@ -213,7 +214,7 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
         }
         BuiltinDescriptor::Property { .. } | BuiltinDescriptor::Accessor { .. } if matches!(instance, Value::None) => {
             vm.heap.inc_ref(id);
-            Ok(CallResult::Value(Value::Ref(id)))
+            Ok(CallResult::Value(Value::Ref(HeapKind::BuiltinDescriptor, id)))
         }
         BuiltinDescriptor::Accessor { owner, name, .. } => {
             let (_, accessor) = native_access(*owner, *name, instance, vm)?;
@@ -337,7 +338,7 @@ impl DescriptorMethod {
             let AccessorArgs { receiver, function } = AccessorArgs::from_args(args, vm)?;
             defer_drop!(receiver, vm);
             defer_drop!(function, vm);
-            if let Value::Ref(id) = receiver
+            if let Value::Ref(_, id) = receiver
                 && let HeapData::BuiltinDescriptor(descriptor) = vm.heap.get(*id)
                 && let BuiltinDescriptor::Property {
                     fget,
@@ -370,7 +371,7 @@ impl DescriptorMethod {
         };
         let args = args.into_pos_only(keyword_name, vm.heap)?;
         defer_drop!(args, vm);
-        let Some(Value::Ref(id)) = args.as_slice().first() else {
+        let Some(Value::Ref(_, id)) = args.as_slice().first() else {
             return Err(ExcType::type_error("invalid descriptor receiver"));
         };
         if !matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)) {
@@ -656,7 +657,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
 pub(crate) fn def_function(function: &Value, vm: &VM<'_>) -> Option<(FunctionId, Option<HeapId>)> {
     match function {
         Value::DefFunction(id) => Some((*id, None)),
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(_, id) => match vm.heap.get(*id) {
             HeapData::Closure(f) => Some((f.func_id, f.globals)),
             HeapData::FunctionDefaults(f) => Some((f.func_id, f.globals)),
             _ => None,

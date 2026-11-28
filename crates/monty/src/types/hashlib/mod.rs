@@ -520,7 +520,7 @@ fn xof_length(length: u64, bytes_per_output: usize, vm: &VM<'_>) -> RunResult<us
 /// `str` is told to encode first, anything else is not a buffer.
 pub(crate) fn hash_input<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
     value.as_buffer(vm).ok_or_else(|| {
-        if value.is_str(vm.heap) {
+        if value.is_str() {
             ExcType::type_error("Strings must be encoded before hashing")
         } else {
             ExcType::type_error("object supporting the buffer API required")

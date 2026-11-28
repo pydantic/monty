@@ -28,12 +28,13 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap_data::HeapKind,
     intern::StaticStrings,
     modules::typing,
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
     types::{
-        Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
+        Dict, LazyHeapSet, PyTrait, Slice, Tuple, Type, TypeRef, Union,
         generic_alias::repr_type_arg,
         sequence::SequenceItems,
         str::{PyStr, StringRepr},
@@ -241,7 +242,7 @@ impl ForwardRef {
     /// Invokes `on_child` for each heap id this reference owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for value in [&self.arg, &self.module, &self.owner] {
-            if let Value::Ref(id) = value {
+            if let Value::Ref(_, id) = value {
                 on_child(*id);
             }
         }
@@ -422,14 +423,14 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
         // `__globals__` (the dict a stringifier was composed against), then the owner's.
         let globals = if let Some(id) = globals {
             vm.heap.inc_ref(id);
-            Value::Ref(id)
+            Value::Ref(HeapKind::Dict, id)
         } else if let Some(module_globals) = module_globals(module, vm)? {
             module_globals
         } else {
             match own_globals {
                 Some(FrameGlobals::Dict(id)) => {
                     vm.heap.inc_ref(id);
-                    Value::Ref(id)
+                    Value::Ref(HeapKind::Dict, id)
                 }
                 Some(FrameGlobals::Slots) => Value::None,
                 None => typing::owner_globals(owner, vm),
@@ -439,7 +440,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
         let locals = match locals {
             Some(id) => {
                 vm.heap.inc_ref(id);
-                Value::Ref(id)
+                Value::Ref(HeapKind::Dict, id)
             }
             None => typing::owner_locals(owner, vm)?,
         };
@@ -480,7 +481,7 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
         Ok(Some(Value::None))
     } else if let Some(namespace) = file_namespace {
         vm.heap.inc_ref(namespace);
-        Ok(Some(Value::Ref(namespace)))
+        Ok(Some(Value::Ref(HeapKind::Dict, namespace)))
     } else if let Some(id) = StaticStrings::from_str(name)
         .ok()
         .and_then(|name| vm.import_native(name))
@@ -493,7 +494,7 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
 
 /// A copy of a native module's attributes for annotation evaluation.
 fn bundled_module_dict(module_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
-    let module = Value::Ref(module_id);
+    let module = Value::Ref(HeapKind::Module, module_id);
     defer_drop!(module, vm);
     let HeapData::Module(module) = vm.heap.get(module_id) else {
         unreachable!("import_native returns a module");
@@ -697,7 +698,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
         match key {
             // A tuple key lists its items bare, as `ast.unparse` writes a subscript,
             // keeping the `()` and trailing comma that make `Later[()]` and `Later[int,]` tuples.
-            Value::Ref(id) if let HeapData::Tuple(tuple) = vm.heap.get(*id) => {
+            value if let Some(tuple) = value.get_as::<Tuple>(vm.heap) => {
                 let items = SequenceItems::from_slice(tuple.as_slice()).to_vec(vm.heap)?;
                 defer_drop!(items, vm);
                 if items.is_empty() {
@@ -709,7 +710,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
                     }
                 }
             }
-            Value::Ref(id) if let HeapData::Slice(slice) = vm.heap.get(*id) => {
+            value if let Some(slice) = value.get_as::<Slice>(vm.heap) => {
                 let (start, stop, step) = (slice.start, slice.stop, slice.step);
                 for (index, bound) in [start, stop].into_iter().enumerate() {
                     if index > 0 {
@@ -842,7 +843,7 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
     let mut guard = vm.recursion_guard()?;
     let vm = &mut *guard;
     let container = match value {
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(_, id) => match vm.heap.get(*id) {
             HeapData::ForwardRef(forward_ref) if forward_ref.is_stringifier() => {
                 let inner = forward_ref.arg.as_str_heap(vm.heap, vm.interns).unwrap_or_default();
                 return write_operand_text(inner, demanded > forward_ref.precedence, text);

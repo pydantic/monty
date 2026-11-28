@@ -11,6 +11,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
+    heap_data::HeapKind,
     py_attrs::PyAttrs,
     types::{OwnedTypeRef, Type, TypeRef},
     value::Value,
@@ -147,7 +148,7 @@ pub(crate) fn init_exception_instance(
             ExceptionArgs::OneStr(s) => Some(Value::from_str(s.as_str(), vm.heap)),
             ExceptionArgs::Tuple(id) => {
                 vm.heap.inc_ref(*id);
-                Some(Value::Ref(*id))
+                Some(Value::Ref(HeapKind::Tuple, *id))
             }
         };
         if let Some(v) = code {
@@ -216,7 +217,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
     let cls = pos_vec.remove(0);
     defer_drop!(cls, vm);
 
-    let Some(type_ref) = TypeRef::from_value(cls, vm.heap) else {
+    let Some(type_ref) = TypeRef::from_value(cls) else {
         let actual = cls.py_type_name(vm).into_owned();
         pos_vec.drop_with(vm);
         return Err(ExcType::type_error_base_exception_new_not_type(&actual));
@@ -243,7 +244,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
     let exc_args = ExceptionArgs::from_values(pos_vec, vm);
     let exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
     let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
-    Ok(Value::Ref(heap_id))
+    Ok(Value::Ref(HeapKind::Exception, heap_id))
 }
 
 /// `BaseException.__init__(self, /, *args, **kwargs)`
@@ -257,18 +258,15 @@ pub(crate) fn builtin_base_exception_init(vm: &mut VM<'_>, args: ArgValues) -> R
     let instance = pos_vec.remove(0);
     defer_drop!(instance, vm);
 
-    let heap_id = match *instance {
-        Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Exception(_)) => id,
-        _ => {
-            pos_vec.drop_with(vm);
-            kwargs.drop_with(vm);
-            let actual = instance.py_type_name(vm).into_owned();
-            return Err(ExcType::type_error_descriptor_requires(
-                "__init__",
-                "BaseException",
-                &actual,
-            ));
-        }
+    let Value::Ref(HeapKind::Exception, heap_id) = *instance else {
+        pos_vec.drop_with(vm);
+        kwargs.drop_with(vm);
+        let actual = instance.py_type_name(vm).into_owned();
+        return Err(ExcType::type_error_descriptor_requires(
+            "__init__",
+            "BaseException",
+            &actual,
+        ));
     };
 
     init_exception_instance(heap_id, pos_vec, kwargs, vm)?;

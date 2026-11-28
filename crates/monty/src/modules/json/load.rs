@@ -14,11 +14,11 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapReadOutput, HeapReader},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
-        Dict, List, LongInt, PyTrait,
+        ByteArray, Bytes, Dict, HeapStr, List, LongInt, PyTrait,
         bytes::copy_buffer,
         file::apply_buffer_store,
         list::ListBuilder,
@@ -170,12 +170,13 @@ fn json_input_bytes<'a, 'h: 'a>(value: &'a Value, vm: &VM<'h>) -> RunResult<Cow<
         Value::InternString(string_id) => (Cow::Borrowed(vm.interns.get_str(*string_id).as_bytes()), true),
         Value::InlineString(text) => (Cow::Borrowed(text.as_str().as_bytes()), true),
         Value::InternBytes(bytes_id) => (Cow::Borrowed(vm.interns.get_bytes(*bytes_id)), false),
-        Value::Ref(heap_id) => match vm.heap.get(*heap_id) {
-            HeapData::Str(s) => (Cow::Owned(copy_buffer(s.as_str().as_bytes(), vm.heap)?), true),
-            HeapData::Bytes(b) => (Cow::Owned(copy_buffer(b.as_slice(), vm.heap)?), false),
-            HeapData::ByteArray(b) => (Cow::Owned(copy_buffer(b.as_slice(), vm.heap)?), false),
-            _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
-        },
+        _ if let Some(s) = value.get_as::<HeapStr>(vm.heap) => {
+            (Cow::Owned(copy_buffer(s.as_str().as_bytes(), vm.heap)?), true)
+        }
+        _ if let Some(b) = value.get_as::<Bytes>(vm.heap) => (Cow::Owned(copy_buffer(b.as_slice(), vm.heap)?), false),
+        _ if let Some(b) = value.get_as::<ByteArray>(vm.heap) => {
+            (Cow::Owned(copy_buffer(b.as_slice(), vm.heap)?), false)
+        }
         _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
     };
     if is_str && bytes.starts_with(UTF8_BOM) {

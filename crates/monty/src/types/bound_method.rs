@@ -69,7 +69,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
 
         let bound = self.get(vm.heap);
         if let Value::NativeMethod(method) = bound.func
-            && let Some(class) = TypeRef::from_value(&bound.instance, vm.heap)
+            && let Some(class) = TypeRef::from_value(&bound.instance)
             && let Some((_, AttrDef::ClassMethod(call))) = method.owner.lookup_attr(&PyStr::Interned(method.name), vm)
         {
             return call(class, args, vm);
@@ -195,7 +195,11 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, BoundMethod> {
 /// Binds a callable to an owned reference to its receiver.
 pub(crate) fn bind_method(func: &Value, receiver: HeapId, vm: &VM<'_>) -> Value {
     vm.heap.inc_ref(receiver);
-    BoundMethod::allocate(Value::Ref(receiver), func.clone_with_heap(vm.heap), vm.heap)
+    BoundMethod::allocate(
+        Value::Ref(vm.heap.get(receiver).kind(), receiver),
+        func.clone_with_heap(vm.heap),
+        vm.heap,
+    )
 }
 
 /// Attributes of a Python function that a bound method reads from its `__func__`.

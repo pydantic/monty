@@ -11,6 +11,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     heap::{HEAP_ENTRY_SIZE, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
+    heap_data::HeapKind,
     heap_traits::{DropGuard, DropWithContext},
     py_attrs::PyAttrs,
     types::PyTrait,
@@ -75,7 +76,7 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         TaskStart::WaitFuture(wait) => vm.start_wait_task(wait, handle)?,
     }
 
-    Ok(Value::Ref(handle))
+    Ok(Value::Ref(HeapKind::Task, handle))
 }
 
 /// Typed access to the awaitable validated by `create_task`.
@@ -147,7 +148,7 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
         let id = task.get(vm.heap).coroutine_id;
         vm.heap.inc_ref(id);
 
-        Ok(Value::Ref(id))
+        Ok(Value::Ref(vm.heap.get(id).kind(), id))
     }
 
     #[pymethod(Result)]

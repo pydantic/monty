@@ -7,9 +7,8 @@ use crate::{
     defer_drop,
     exception_private::{RunError, RunResult},
     expressions::CmpOperator,
-    heap::HeapReadOutput,
     truthiness::call_not,
-    types::{PyTrait, long_int::i64_cmp_f64},
+    types::{Instance, PyTrait, long_int::i64_cmp_f64},
     value::Value,
 };
 
@@ -73,7 +72,7 @@ impl VM<'_> {
         defer_drop!(container, this);
         let item = this.pop();
         defer_drop!(item, this);
-        let raw = if let Some(HeapReadOutput::Instance(instance)) = container.read_heap(this) {
+        let raw = if let Some(instance) = container.read_as::<Instance>(this.heap) {
             instance.contains_result(item, this)?
         } else {
             None

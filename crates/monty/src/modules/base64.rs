@@ -224,7 +224,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let bytes = decode_input(altchars, vm)?;
         let Ok(pair) = bytes.try_into() else {
             // CPython converts ASCII strings to bytes but keeps bytearray arguments intact.
-            let repr = if altchars.is_str(vm.heap) {
+            let repr = if altchars.is_str() {
                 bytes_repr(bytes)
             } else {
                 altchars.py_repr_string(vm)?

@@ -30,6 +30,7 @@ use crate::{
         ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut,
         HeapReadOutput, HeapReader,
     },
+    heap_data::HeapKind,
     intern::{FunctionId, StaticStrings},
     object_bridge::MontyObjectExt,
     run_progress::{ExtFunctionResult, ExtFunctionResultExt},
@@ -87,7 +88,14 @@ impl<'h> VM<'h> {
             .expect("exec_get_awaitable called without a current task");
 
         match awaitable {
-            Value::Ref(heap_id) => {
+            Value::Ref(
+                HeapKind::Coroutine
+                | HeapKind::GatherFuture
+                | HeapKind::ExternalFuture
+                | HeapKind::Task
+                | HeapKind::WaitFuture,
+                heap_id,
+            ) => {
                 let heap_id = *heap_id;
 
                 let poll = match this.heap.read(heap_id) {
@@ -381,7 +389,7 @@ impl<'h> VM<'h> {
                 .into_iter()
                 .map(|r| r.expect("all results filled for synchronous gather completion"))
                 .collect();
-            let list = Value::Ref(self.heap.allocate(HeapData::List(List::new(results))));
+            let list = Value::allocate(List::new(results), self.heap);
             let cached = list.clone_with_heap(self.heap);
             frame.awaiter.drop_with(self.heap);
             (GatherState::Completed(cached), Poll::Ready(list))
@@ -616,7 +624,7 @@ impl<'h> VM<'h> {
         // CPython's order: the single-awaitable check, `if not fs`,
         // `return_when`, then the elements.
         let fs = args.fs.as_ref().expect("wait arguments hold the input set");
-        if let Some(label) = single_waitable_label(fs, this.heap) {
+        if let Some(label) = single_waitable_label(fs) {
             return Err(ExcType::type_error(format!("expect a list of futures, not {label}")));
         }
         if !fs.py_bool_sync(this)? {
@@ -642,7 +650,7 @@ impl<'h> VM<'h> {
             if seen.insert(id) {
                 inputs.push(id);
             } else {
-                Value::Ref(id).drop_with(this);
+                this.heap.dec_ref(id);
             }
         }
         if inputs.is_empty() {
@@ -711,7 +719,7 @@ impl<'h> VM<'h> {
         let mut pending_set = Set::with_capacity(inputs.len().saturating_sub(done.len()));
 
         for id in inputs {
-            let value = Value::Ref(id);
+            let value = Value::Ref(self.heap.get(id).kind(), id);
 
             if done_ids.contains(&id) {
                 done_set.add(value, self)?;
@@ -1311,7 +1319,7 @@ impl<'h> VM<'h> {
         };
 
         // Ensure future cleaned up on all paths
-        let fut_val = Value::Ref(future_id);
+        let fut_val = Value::Ref(HeapKind::ExternalFuture, future_id);
         let this = self;
         defer_drop!(fut_val, this);
 
@@ -1419,7 +1427,7 @@ impl<'h> VM<'h> {
             *awaiter = Some(slot);
         }
 
-        Value::Ref(wait_id)
+        Value::Ref(HeapKind::WaitFuture, wait_id)
     }
 
     /// Pushes `value` onto a blocked task's stack and queues it, returning the awakened task.
@@ -1497,7 +1505,7 @@ impl<'h> VM<'h> {
                             break;
                         };
                         awaiter = success.awaiter;
-                        value = Value::Ref(success.list_id);
+                        value = Value::Ref(HeapKind::List, success.list_id);
                     }
                     Awaiter::WaitSlot { wait, source } => {
                         let Some((next, result)) = this.resolve_wait_child_success(wait, source, value)? else {
@@ -1608,7 +1616,7 @@ impl<'h> VM<'h> {
         let Some(future_id) = self.scheduler.take_pending_external(CallId::new(call_id)) else {
             return Ok(());
         };
-        let fut_val = Value::Ref(future_id);
+        let fut_val = Value::Ref(HeapKind::ExternalFuture, future_id);
         let this = self;
         defer_drop!(fut_val, this);
 
@@ -1670,7 +1678,7 @@ impl<'h> VM<'h> {
                 sleep_result,
             ))));
         self.scheduler.add_pending_external(call_id, future_id, self.heap);
-        Value::Ref(future_id)
+        Value::Ref(HeapKind::ExternalFuture, future_id)
     }
 
     /// Allocates an `ExternalFuture` already resolved with `value`, for an OS
@@ -1969,7 +1977,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
         let state @ GatherState::Awaited(_) = &mut self.get_mut(vm.heap).state else {
             unreachable!("gather was awaited when collecting its results");
         };
-        let previous = mem::replace(state, GatherState::Completed(Value::Ref(list_id)));
+        let previous = mem::replace(state, GatherState::Completed(Value::Ref(HeapKind::List, list_id)));
         let GatherState::Awaited(AwaitedGather {
             results,
             awaiter,
@@ -2037,17 +2045,14 @@ impl<'h> DropWithContext<VM<'h>> for WaitCommitArgs {
 }
 
 /// Names a single awaitable passed where `asyncio.wait` expects an iterable.
-fn single_waitable_label(value: &Value, heap: &HeapReader<'_>) -> Option<&'static str> {
-    let Value::Ref(id) = value else {
-        return None;
-    };
-    Some(match heap.read(*id) {
-        HeapReadOutput::Task(_) => "Task",
-        HeapReadOutput::ExternalFuture(_) => "Future",
-        HeapReadOutput::Coroutine(_) | HeapReadOutput::WaitFuture(_) => "coroutine",
-        HeapReadOutput::GatherFuture(_) => "GatheringFuture",
-        _ => return None,
-    })
+fn single_waitable_label(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::Ref(HeapKind::Task, _) => Some("Task"),
+        Value::Ref(HeapKind::ExternalFuture, _) => Some("Future"),
+        Value::Ref(HeapKind::Coroutine | HeapKind::WaitFuture, _) => Some("coroutine"),
+        Value::Ref(HeapKind::GatherFuture, _) => Some("GatheringFuture"),
+        _ => None,
+    }
 }
 
 /// Rejects `asyncio.wait` elements that cannot be waited on, in CPython's order.
@@ -2057,21 +2062,15 @@ fn single_waitable_label(value: &Value, heap: &HeapReader<'_>) -> Option<&'stati
 /// future another task already awaits has no free awaiter slot.
 fn validate_wait_entries(entries: &[Value], vm: &VM<'_>) -> RunResult<()> {
     let kind = |value: &Value| match value {
-        Value::Ref(id) => match vm.heap.read(*id) {
-            HeapReadOutput::Coroutine(_) | HeapReadOutput::WaitFuture(_) => WaitEntry::Coroutine,
-            HeapReadOutput::Task(_) => WaitEntry::Input,
-            HeapReadOutput::ExternalFuture(future) => {
-                if matches!(
-                    future.get(vm.heap).state,
-                    ExternalFutureState::Pending { awaiter: Some(_) }
-                ) {
-                    WaitEntry::Busy
-                } else {
-                    WaitEntry::Input
-                }
+        Value::Ref(HeapKind::Coroutine | HeapKind::WaitFuture, _) => WaitEntry::Coroutine,
+        Value::Ref(HeapKind::Task, _) => WaitEntry::Input,
+        _ if let Some(future) = value.get_as::<ExternalFuture>(vm.heap) => {
+            if matches!(future.state, ExternalFutureState::Pending { awaiter: Some(_) }) {
+                WaitEntry::Busy
+            } else {
+                WaitEntry::Input
             }
-            _ => WaitEntry::Other,
-        },
+        }
         _ => WaitEntry::Other,
     };
 
