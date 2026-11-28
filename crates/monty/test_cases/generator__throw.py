@@ -120,3 +120,85 @@ try:
     assert False, 'expected ValueError'
 except ValueError as exc:
     assert str(exc) == 'generator already executing'
+
+# === throw reaches a yield from delegate ===
+
+
+def leaf():
+    try:
+        yield 1
+    except ValueError as exc:
+        return ('leaf caught', str(exc))
+
+
+def delegating():
+    got = yield from leaf()
+    return got
+
+
+d = delegating()
+next(d)
+try:
+    d.throw(ValueError('deep'))
+    assert False, 'expected StopIteration'
+except StopIteration as exc:
+    assert exc.value == ('leaf caught', 'deep')
+
+# === the delegate's handler may yield, and that value is the throw's result ===
+
+
+def yielding_handler():
+    try:
+        yield 1
+    except ValueError as exc:
+        yield ('handled', str(exc))
+
+
+def wrapper():
+    yield from yielding_handler()
+
+
+w = wrapper()
+next(w)
+assert w.throw(ValueError('mid')) == ('handled', 'mid')
+assert next(w, 'end') == 'end'
+
+# === an outer handler catches what the delegate lets escape ===
+
+
+def bare_leaf():
+    yield 1
+
+
+def catching():
+    try:
+        yield from bare_leaf()
+    except KeyError as exc:
+        yield ('outer caught', str(exc))
+
+
+c = catching()
+next(c)
+assert c.throw(KeyError('k')) == ('outer caught', "'k'")
+
+
+def bare_middle():
+    yield 1
+
+
+def outer_finally():
+    try:
+        yield from bare_middle()
+    finally:
+        throw_order.append('finally')
+
+
+throw_order = []
+f = outer_finally()
+next(f)
+try:
+    f.throw(KeyError('k'))
+    assert False, 'expected KeyError'
+except KeyError:
+    pass
+assert throw_order == ['finally']

@@ -121,3 +121,73 @@ try:
     assert False, 'expected ValueError'
 except ValueError as exc:
     assert str(exc) == 'generator already executing'
+
+# === close reaches a yield from delegate ===
+order = []
+
+
+def inner():
+    try:
+        yield 'inner'
+    finally:
+        order.append('inner')
+
+
+def outer():
+    try:
+        yield from inner()
+    finally:
+        order.append('outer')
+
+
+g = outer()
+next(g)
+assert g.close() is None
+assert order == ['inner', 'outer']
+
+
+def level(name, delegate):
+    try:
+        if delegate is None:
+            yield name
+            return
+        yield from delegate()
+    finally:
+        order.append(name)
+
+
+def middle():
+    yield from level('middle', None)
+
+
+def top():
+    yield from level('top', middle)
+
+
+order.clear()
+t = top()
+next(t)
+assert t.close() is None
+assert order == ['middle', 'top']
+
+# === a delegate that yields while closing is still an error ===
+
+
+def ignores():
+    try:
+        yield 1
+    except GeneratorExit:
+        yield 'ignored'
+
+
+def delegating_ignores():
+    yield from ignores()
+
+
+i = delegating_ignores()
+next(i)
+try:
+    i.close()
+    assert False, 'expected RuntimeError'
+except RuntimeError as exc:
+    assert str(exc) == 'generator ignored GeneratorExit'

@@ -16,7 +16,7 @@ use super::{CallFrame, VM, exceptions::CaughtException, namespace::function_name
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::Builtins,
-    bytecode::{CallResult, FrameExit},
+    bytecode::{CallResult, FrameExit, Opcode, code::Code, op::YIELD_FROM},
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{
@@ -325,8 +325,18 @@ impl GeneratorRole {
         matches!(self, Self::Delegate | Self::DelegateGenerator(_))
     }
 
-    /// The generator this frame's body runs, for the `close()` checks.
+    /// The generator any generator frame runs, including one whose body is its
+    /// caller's delegate.
     pub(super) fn running_id(&self) -> Option<HeapId> {
+        match self {
+            Self::Generator(running) | Self::DelegateGenerator(running) => Some(running.id()),
+            Self::Plain | Self::Delegate => None,
+        }
+    }
+
+    /// The generator whose own body is paused at a `yield`, excluding a body
+    /// advanced as its caller's delegate.
+    pub(super) fn body_id(&self) -> Option<HeapId> {
         match self {
             Self::Generator(running) => Some(running.id()),
             Self::Plain | Self::Delegate | Self::DelegateGenerator(_) => None,
@@ -387,6 +397,30 @@ impl RunningGenerator {
     }
 }
 
+/// Where a generator's frame is, for the `throw()`/`close()` walk down a `yield from` chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeneratorPhase {
+    /// Its frame is on the VM stacks; advancing it again is an error.
+    Running,
+    /// Bound arguments, body never started.
+    Created,
+    /// Paused at a `yield`, resumable.
+    Suspended,
+    /// Returned or raised.
+    Completed,
+}
+
+/// Whether a suspension saved at `ip` is a `yield from`, whose delegate the
+/// `throw()` and `close()` walks follow.
+///
+/// A plain `yield` saves the instruction after itself, and the compiler always
+/// loads the delegate before a `yield from`, so the opcode at the saved pointer
+/// is a `yield from` only when the frame is paused in one.
+fn paused_in_yield_from(code: &Code, ip: usize) -> bool {
+    code.bytecode().get(ip).and_then(|&byte| Opcode::from_repr(byte)) == Some(Opcode::Yield)
+        && code.bytecode().get(ip + 1) == Some(&YIELD_FROM)
+}
+
 /// Replaces a generator's state through a short-lived heap reader.
 fn set_state(heap: &mut Heap, id: HeapId, state: GeneratorState) {
     HeapReader::with(heap, &mut (), |heap, ()| {
@@ -439,41 +473,151 @@ impl VM<'_> {
     /// Raises `exception` at a suspended generator's `yield`, as `throw()` and `close()` do.
     ///
     /// A created or finished generator has no frame left to raise in, so the
-    /// exception goes to the caller. Otherwise the frame is pushed back at the
-    /// `yield` and the exception is handled there, running the generator's own
-    /// `except` and `finally` clauses.
+    /// exception goes to the caller. Otherwise the frames from it down to the
+    /// generator its `yield from` chain ends in are pushed and the exception is
+    /// handled at the innermost `yield`, running every `except` and `finally` in
+    /// between.
     ///
     /// Returns `CallerRestored` when a frame handled the exception and execution
     /// continues in whatever frame is now current.
     pub(crate) fn throw_into_generator(&mut self, id: HeapId, exception: Value) -> RunResult<CallResult> {
         let mut exception = DropGuard::new(exception, self);
-        let suspended_ip = {
+        let chain = {
             let (_, this) = exception.as_parts();
-            let HeapReadOutput::Generator(generator) = this.heap.read(id) else {
-                unreachable!("throw_into_generator requires a generator")
-            };
-            match &generator.get(this.heap).state {
-                GeneratorState::Running { .. } => return Err(ExcType::value_error("generator already executing")),
-                GeneratorState::Completed | GeneratorState::Created(_) => None,
-                GeneratorState::Suspended(saved) => Some(saved.ip),
-            }
+            this.raise_chain(id)?
         };
         let (exception, this) = exception.into_parts();
-        if let Some(ip) = suspended_ip {
-            this.push_generator_frame(id, None)?;
-            // Raise at the `yield` itself, so the handler search and the traceback
-            // caret both land on the statement that was suspended.
-            this.current_frame_mut().ip = ip.saturating_sub(YIELD_INSTRUCTION_LEN);
-            this.instruction_ip = this.current_frame().ip;
-        } else {
-            // A generator that never ran releases its arguments unread.
+        let Some(chain) = chain else {
+            // No frame is left to raise in; a generator that never ran releases
+            // its arguments unread.
             this.discard_unstarted_generator(id);
+            let error = this.make_exception(&exception, false);
+            return match this.handle_exception_with_value(error, Some(exception)) {
+                Some(error) => Err(error),
+                None => Ok(CallResult::CallerRestored),
+            };
+        };
+        this.raise_in_chain(&chain, exception)
+    }
+
+    /// The generators a raise at `id`'s `yield` passes through: itself, then each
+    /// generator its `yield from` delegates to, outermost first.
+    ///
+    /// `None` when `id` has no frame to raise in: it never started or it finished.
+    fn raise_chain(&mut self, id: HeapId) -> RunResult<Option<Vec<HeapId>>> {
+        let mut chain = Vec::new();
+        let mut current = id;
+        loop {
+            match self.generator_phase(current) {
+                GeneratorPhase::Running => return Err(ExcType::value_error("generator already executing")),
+                // A finished delegate leaves nothing to raise in, so the exception
+                // lands at the `yield from` of the generator that delegated to it.
+                GeneratorPhase::Created | GeneratorPhase::Completed => {
+                    return Ok((!chain.is_empty()).then_some(chain));
+                }
+                GeneratorPhase::Suspended => chain.push(current),
+            }
+            match self.yield_from_delegate(current) {
+                Some(delegate) => current = delegate,
+                None => return Ok(Some(chain)),
+            }
         }
-        let error = this.make_exception(&exception, false);
-        match this.handle_exception_with_value(error, Some(exception)) {
+    }
+
+    /// Pushes `chain`'s generator frames and raises `exception` at the innermost
+    /// one's suspended `yield`, which ends up being the `throw()` call's outcome:
+    /// a value it yields, or the exception it lets escape.
+    fn raise_in_chain(&mut self, chain: &[HeapId], exception: Value) -> RunResult<CallResult> {
+        // Charge every frame before pushing any: a `RecursionError` part way
+        // through would leave the VM running frames the raise cannot unwind.
+        let innermost = *chain.last().expect("raise_in_chain needs at least one generator");
+        let (yield_ip, yield_from) = self
+            .suspended_yield(innermost)
+            .expect("raise_in_chain requires a suspended generator");
+        self.reserve_generator_frames(chain.len())?;
+        for (index, &generator) in chain.iter().enumerate() {
+            self.push_generator_frame(generator, None)?;
+            // Sync the frame's own `yield` as the call site the next frame is
+            // pushed at, so unwinding into it finds its handlers.
+            self.instruction_ip = self.current_frame_mut().ip;
+            if index > 0 {
+                // Each frame hands what it yields on to the generator above it.
+                self.current_frame_mut().generator.mark_delegate();
+            }
+        }
+        // Raise at the suspended `yield` itself, so the handler search and the
+        // traceback caret both land on the statement that was paused.
+        let ip = if yield_from {
+            yield_ip
+        } else {
+            yield_ip.saturating_sub(YIELD_INSTRUCTION_LEN)
+        };
+        self.current_frame_mut().ip = ip;
+        self.instruction_ip = ip;
+        let error = self.make_exception(&exception, false);
+        match self.handle_exception_with_value(error, Some(exception)) {
             Some(error) => Err(error),
             None => Ok(CallResult::CallerRestored),
         }
+    }
+
+    /// What kind of frame, if any, a generator's state has on the VM stacks.
+    fn generator_phase(&mut self, id: HeapId) -> GeneratorPhase {
+        let HeapReadOutput::Generator(generator) = self.heap.read(id) else {
+            unreachable!("generator_phase requires a generator")
+        };
+        match &generator.get(self.heap).state {
+            GeneratorState::Running { .. } => GeneratorPhase::Running,
+            GeneratorState::Created(_) => GeneratorPhase::Created,
+            GeneratorState::Suspended(_) => GeneratorPhase::Suspended,
+            GeneratorState::Completed => GeneratorPhase::Completed,
+        }
+    }
+
+    /// The saved instruction pointer of a suspended generator and whether it is
+    /// paused in a `yield from`.
+    fn suspended_yield(&mut self, id: HeapId) -> Option<(usize, bool)> {
+        let HeapReadOutput::Generator(generator) = self.heap.read(id) else {
+            return None;
+        };
+        let generator = generator.get(self.heap);
+        let GeneratorState::Suspended(saved) = &generator.state else {
+            return None;
+        };
+        let code = &self.interns.get_function(generator.function_id).code;
+        Some((saved.ip, paused_in_yield_from(code, saved.ip)))
+    }
+
+    /// The generator a suspended generator's `yield from` is advancing, when the
+    /// delegate it paused on is a generator.
+    fn yield_from_delegate(&mut self, id: HeapId) -> Option<HeapId> {
+        let (ip, yield_from) = self.suspended_yield(id)?;
+        if !yield_from {
+            return None;
+        }
+        let HeapReadOutput::Generator(generator) = self.heap.read(id) else {
+            return None;
+        };
+        let GeneratorState::Suspended(saved) = &generator.get(self.heap).state else {
+            return None;
+        };
+        debug_assert_eq!(saved.ip, ip);
+        let Value::Ref(delegate) = saved.stack.last()? else {
+            return None;
+        };
+        matches!(self.heap.get(*delegate), HeapData::Generator(_)).then_some(*delegate)
+    }
+
+    /// Reserves `count` generator frames at once, so pushing a delegation chain
+    /// cannot fail after part of it is in place.
+    fn reserve_generator_frames(&mut self, count: usize) -> RunResult<()> {
+        if count > 0 {
+            self.heap
+                .tracker
+                .check_recursion_depth(self.recursion_depth + count - 1)
+                .map_err(RunError::from)?;
+        }
+        Ok(())
     }
 
     /// Completes a generator and reports whether `close()` was unwinding it.
@@ -491,28 +635,22 @@ impl VM<'_> {
     /// A generator that stops or returns completes quietly and `close()` gives
     /// `None` or its return value; one that yields raises `RuntimeError:
     /// generator ignored GeneratorExit`, and any other exception propagates.
+    /// The generators it is `yield from`-ing are closed too, as CPython does.
     pub(crate) fn close_generator(&mut self, id: HeapId) -> RunResult<CallResult> {
-        let state = {
-            let HeapReadOutput::Generator(generator) = self.heap.read(id) else {
-                unreachable!("close_generator requires a generator")
-            };
-            match &generator.get(self.heap).state {
-                GeneratorState::Running { .. } => return Err(ExcType::value_error("generator already executing")),
-                GeneratorState::Completed => return Ok(CallResult::Value(Value::None)),
-                GeneratorState::Created(_) => None,
-                GeneratorState::Suspended(_) => Some(()),
-            }
-        };
-        if state.is_none() {
+        let Some(chain) = self.raise_chain(id)? else {
             // Closing a generator that never started runs none of its body.
             self.discard_unstarted_generator(id);
             return Ok(CallResult::Value(Value::None));
-        }
-        if let HeapReadOutput::Generator(generator) = self.heap.read(id) {
-            generator.get_mut(self.heap).closing = true;
+        };
+        // Every generator in the chain must stop when the exit reaches it rather
+        // than resume the `yield from` that is being abandoned.
+        for &generator in &chain {
+            if let HeapReadOutput::Generator(generator) = self.heap.read(generator) {
+                generator.get_mut(self.heap).closing = true;
+            }
         }
         let exit = ExcType::GeneratorExit.call(self, ArgValues::Empty)?;
-        self.throw_into_generator(id, exit)
+        self.raise_in_chain(&chain, exit)
     }
 
     /// Whether the frame now suspended at a `yield` is a generator `close()` is
@@ -529,9 +667,9 @@ impl VM<'_> {
         })
     }
 
-    /// Whether the current frame runs a generator that `close()` is unwinding.
+    /// Whether the current frame is the body of a generator `close()` is unwinding.
     pub(super) fn current_generator_is_closing(&mut self) -> bool {
-        let Some(id) = self.current_frame.generator.running_id() else {
+        let Some(id) = self.current_frame.generator.body_id() else {
             return false;
         };
         match self.heap.read(id) {
@@ -730,6 +868,17 @@ impl VM<'_> {
 
         if closing {
             debug_assert!(!should_return, "close() runs a generator frame through the run loop");
+            if delegate {
+                // A delegate stopped by `close()` hands `GeneratorExit` on to the
+                // `yield from` that was advancing it, as CPython's template does.
+                value.drop_with(self);
+                let exit = match ExcType::GeneratorExit.call(self, ArgValues::Empty) {
+                    Ok(exit) => exit,
+                    Err(error) => return Some(error),
+                };
+                let error = self.make_exception(&exit, false);
+                return self.handle_exception_with_value(error, Some(exit));
+            }
             // `close()` raised `GeneratorExit`: returning stops it quietly, and
             // since Python 3.14 the call gives what it returned, `None` when the
             // generator does not return a value.

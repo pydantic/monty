@@ -481,3 +481,91 @@ next(b)
         MontyObject::tuple([MontyObject::string("value"), MontyObject::none()])
     );
 }
+
+/// Closing or throwing through a deep `yield from` chain charges each frame and
+/// fails cleanly at the recursion limit, leaving the generator resumable.
+#[test]
+fn delegation_chain_respects_the_recursion_limit() {
+    let limits = ResourceLimits {
+        max_recursion_depth: 40,
+        ..ResourceLimits::default()
+    };
+    let code = r"
+def chain(n):
+    if n == 0:
+        yield 'bottom'
+        return
+    yield from chain(n - 1)
+g = chain(200)
+next(g)
+";
+    let error = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run(vec![], ResourceTracker::new(limits.clone()), PrintWriter::Stdout)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::RecursionError);
+
+    let code = r"
+g = None
+def chain(n):
+    if n == 0:
+        yield 'bottom'
+        return
+    yield from chain(n - 1)
+def start():
+    global g
+    g = chain(20)
+    next(g)
+start()
+g.close()
+";
+    MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+        .unwrap();
+}
+
+/// A dump taken while `close()` unwinds a `yield from` chain keeps every frame
+/// closing, so the restored session finishes the close instead of resuming.
+#[test]
+fn close_through_a_delegate_round_trips_through_a_dump() {
+    let progress = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default())
+        .feed_start(
+            r"
+def leaf():
+    try:
+        yield 1
+    finally:
+        host_call()
+def outer():
+    try:
+        yield from leaf()
+    finally:
+        closed.append('outer')
+closed = []
+g = outer()
+next(g)
+closed_result = g.close()
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(snapshot) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a suspended session")
+    };
+    let (mut repl, _) = snapshot
+        .into_function_call()
+        .unwrap()
+        .resume(MontyObject::none(), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    repl.feed_run(
+        "assert closed == ['outer']\nassert closed_result is None\nassert next(g, 'end') == 'end'",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+}

@@ -15,9 +15,8 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
 
 ## Behaviour that differs
 
-- **`throw()` and `close()` do not reach a `yield from` delegate.** They raise at the delegating generator's own
-    `yield from` statement, so a delegate's `finally` blocks do not run and its `close()` is never called.
-    `throw()` is also not routed through a `__next__` written in Python.
+- **`throw()` is not routed through a delegate `__next__` written in Python.** It reaches a generator its `yield from`
+    is advancing, but a delegate that is a plain iterator object with a Python `__next__` receives nothing.
 - **`throw()` keeps an exception instance, but not its traceback.** `throw(ValueError, obj)` builds the exception from
     `str(obj)` when `obj` is not an exception, so `args` holds the text rather than the object.
     Monty has no traceback objects, so a third argument is accepted and dropped.
