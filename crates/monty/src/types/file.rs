@@ -1112,12 +1112,6 @@ fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut 
                 };
                 Some(allocate_string_on_heap(text, vm.heap))
             }
-            Value::InternBytes(bytes_id) => Some(decode_text_buffer(
-                vm.interns.get_bytes(*bytes_id),
-                file.get(vm.heap).errors_str(),
-                translate,
-                vm.heap,
-            )?),
             Value::Ref(id) => match vm.heap.get(*id) {
                 HeapData::Str(text) => {
                     if translate && text.as_str().contains('\r') {

@@ -900,6 +900,11 @@ with open(root / 'errors_bw.bin', 'wb', errors=None) as bwf:
         assert False, 'expected AttributeError for BufferedWriter.errors'
     except AttributeError as exc:
         assert str(exc) == "'_io.BufferedWriter' object has no attribute 'errors'"
+    try:
+        bwf.encoding
+        assert False, 'expected AttributeError for BufferedWriter.encoding'
+    except AttributeError as exc:
+        assert str(exc) == "'_io.BufferedWriter' object has no attribute 'encoding'"
 with open(root / 'errors_bw.bin', 'wb+', errors=None) as brf:
     try:
         brf.errors

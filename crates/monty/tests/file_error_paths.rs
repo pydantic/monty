@@ -1019,3 +1019,36 @@ fn non_strict_buffer_decode_runs_under_execution_clock() {
         assert_eq!(err.exc_type(), ExcType::TimeoutError);
     }
 }
+
+#[test]
+fn install_buffer_rejects_wrong_host_reply_types() {
+    // Binary read receiving a non-bytes value.
+    let err = run_with_open_then_io(
+        "open('/x.bin', 'rb').read()",
+        "Path.read_bytes",
+        file_handle("/x.bin", "rb"),
+        MontyObject::int(1).into(),
+    )
+    .expect_err("non-bytes binary reply should fail");
+    assert_eq!(err.exc_type(), ExcType::RuntimeError);
+
+    // Text read receiving a non-string/non-bytes immediate scalar.
+    let err = run_with_open_then_io(
+        "open('/x.txt', errors='replace').read()",
+        "Path.read_bytes",
+        file_handle("/x.txt", "r"),
+        MontyObject::int(1).into(),
+    )
+    .expect_err("non-str/bytes scalar reply should fail");
+    assert_eq!(err.exc_type(), ExcType::RuntimeError);
+
+    // Text read receiving a heap value that is neither str nor bytes.
+    let err = run_with_open_then_io(
+        "open('/x.txt', errors='replace').read()",
+        "Path.read_bytes",
+        file_handle("/x.txt", "r"),
+        MontyObject::list(Vec::new()).into(),
+    )
+    .expect_err("non-str/bytes heap reply should fail");
+    assert_eq!(err.exc_type(), ExcType::RuntimeError);
+}
