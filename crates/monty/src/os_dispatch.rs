@@ -107,8 +107,16 @@ impl PendingEffect {
             // The replayed call expects its argument loaded; a future would stand in for the call's result.
             Self::Post(PostConversionEffect::LoadThenCall { .. }) => Some("file loading"),
             Self::Post(PostConversionEffect::FileSeekEnd { .. }) => Some("file.seek"),
+            // Non-strict text reads fetch raw bytes that `install_buffer` must decode;
+            // a future would hand those undecoded `bytes` straight to Python.
+            Self::Post(PostConversionEffect::BufferStore { decode_bytes: true, .. }) => Some("file.read"),
             // A future strands these instead: the awaited value is the raw host reply.
-            Self::Post(PostConversionEffect::BufferStore { .. } | PostConversionEffect::WritePosition { .. }) => None,
+            Self::Post(
+                PostConversionEffect::BufferStore {
+                    decode_bytes: false, ..
+                }
+                | PostConversionEffect::WritePosition { .. },
+            ) => None,
             // The sleeps want the future: `resume_with_result` moves the
             // result onto the pending awaitable instead.
             Self::Post(PostConversionEffect::SleepResult { .. }) => None,
@@ -327,7 +335,13 @@ pub(crate) fn invalid_reply(operation: &str, expected: &str, value: &MontyObject
 pub(crate) enum PostConversionEffect {
     /// Store a full-file read result into the file buffer, then compute the
     /// pending read/seek slice (see `types/file.rs`).
-    BufferStore { file_id: HeapId },
+    BufferStore {
+        file_id: HeapId,
+        /// Non-strict text reads fetch raw bytes that `install_buffer` must decode,
+        /// so a future reply cannot stand in for the result.
+        #[serde(default)]
+        decode_bytes: bool,
+    },
     /// [`BufferStore`](Self::BufferStore), then parse the rest of the file as
     /// JSON: `json.load(fp)` on a file whose buffer is not loaded yet.
     JsonLoad { file_id: HeapId },
@@ -371,9 +385,11 @@ pub(crate) enum PostConversionEffect {
         args: ArgValues,
     },
     /// Preserve `open()`'s filename while the returned handle supplies the I/O target,
-    /// and apply the `newline` argument, whose value CPython validates after the open.
+    /// and apply the `errors` and `newline` arguments (`newline` is validated after the open).
     OpenName {
         name: FileName,
+        #[serde(default)]
+        errors: Option<String>,
         #[serde(default)]
         newline: Option<String>,
     },
@@ -424,7 +440,7 @@ impl PostConversionEffect {
                 heap.heap_mut().dec_ref(file_id);
                 default.drop_with(heap);
             }
-            Self::BufferStore { file_id }
+            Self::BufferStore { file_id, .. }
             | Self::JsonLoad { file_id }
             | Self::BufferLoad { file_id }
             | Self::FileSeekEnd { file_id, .. }

@@ -2319,10 +2319,14 @@ impl<'h> VM<'h> {
             }
         };
         let result = match self.pending_effect.take() {
-            Some(PendingEffect::Post(PostConversionEffect::BufferStore { file_id })) => {
-                apply_buffer_store(file_id, value, self)
+            // Buffer decoding/newline translation and JSON parsing run outside `run_external`,
+            // so each arm opens its own execution-clock window (`JsonLoad` calls `apply_buffer_store`).
+            Some(PendingEffect::Post(PostConversionEffect::BufferStore { file_id, .. })) => {
+                self.heap.tracker.on_execution_start();
+                let stored = apply_buffer_store(file_id, value, self);
+                self.heap.tracker.on_execution_stop();
+                stored
             }
-            // Parsing runs outside `run_external`, so it needs its own execution-clock window.
             Some(PendingEffect::Post(PostConversionEffect::JsonLoad { file_id })) => {
                 self.heap.tracker.on_execution_start();
                 let parsed = apply_json_load(file_id, value, self);
@@ -2330,13 +2334,19 @@ impl<'h> VM<'h> {
                 parsed
             }
             Some(PendingEffect::Post(PostConversionEffect::BufferLoad { file_id })) => {
-                return match apply_buffer_load(file_id, value, self) {
+                self.heap.tracker.on_execution_start();
+                let loaded = apply_buffer_load(file_id, value, self);
+                self.heap.tracker.on_execution_stop();
+                return match loaded {
                     Ok(()) => self.run_external(),
                     Err(error) => self.resume_with_exception(error),
                 };
             }
             Some(PendingEffect::Post(PostConversionEffect::FileNext { file_id, default })) => {
-                apply_file_next(file_id, default, value, self)
+                self.heap.tracker.on_execution_start();
+                let next = apply_file_next(file_id, default, value, self);
+                self.heap.tracker.on_execution_stop();
+                next
             }
             Some(PendingEffect::Post(PostConversionEffect::WritePosition {
                 file_id,
@@ -2353,8 +2363,8 @@ impl<'h> VM<'h> {
                 callable,
                 args,
             })) => return self.resume_load_then_call(file_id, callable, args, value),
-            Some(PendingEffect::Post(PostConversionEffect::OpenName { name, newline })) => {
-                apply_open_name(name, newline, value, self)
+            Some(PendingEffect::Post(PostConversionEffect::OpenName { name, errors, newline })) => {
+                apply_open_name(name, errors, newline, value, self)
             }
             Some(PendingEffect::Post(PostConversionEffect::SeedRandom { target, retry })) => {
                 apply_seed_random(target, retry, value, self)
@@ -2390,14 +2400,15 @@ impl<'h> VM<'h> {
         args: ArgValues,
         value: Value,
     ) -> Result<FrameExit, RunError> {
+        // Buffer decoding and the replayed Python call (`fieldnames` iterator, dialect
+        // attributes) both run outside `run_external`, so they share an execution-clock window.
+        self.heap.tracker.on_execution_start();
         if let Err(err) = apply_buffer_load(file_id, value, self) {
+            self.heap.tracker.on_execution_stop();
             callable.drop_with(self);
             args.drop_with(self);
             return self.resume_with_exception(err);
         }
-        // The replay runs Python (a `fieldnames` iterator, a dialect object's attributes)
-        // outside `run_external`, so it needs its own execution-clock window.
-        self.heap.tracker.on_execution_start();
         let result = self.call_function(&callable, args);
         self.heap.tracker.on_execution_stop();
         callable.drop_with(self);
@@ -2457,7 +2468,7 @@ impl<'h> VM<'h> {
                     return self.run_external();
                 }
                 PendingEffect::Post(
-                    PostConversionEffect::BufferStore { file_id } | PostConversionEffect::JsonLoad { file_id },
+                    PostConversionEffect::BufferStore { file_id, .. } | PostConversionEffect::JsonLoad { file_id },
                 ) => {
                     if let HeapReadOutput::OpenFile(file) = self.heap.read(file_id) {
                         file.get_mut(self.heap).clear_pending_read();

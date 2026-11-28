@@ -4,6 +4,8 @@
 # # Windows-specific coverage lives in open__fs_windows.py.
 # skip-cpython-windows = true
 # ///
+import csv
+import json
 import sys
 
 is_monty = sys.platform == 'monty'
@@ -99,7 +101,7 @@ assert bytes_path_file.read() == 'hello world\n'
 bytes_path_file.close()
 
 # === All eight positional args accepted at CPython defaults ===
-# Monty only honors `file`, `mode` and `newline`; the other five must be at their
+# Monty honors `file`, `mode`, `errors` and `newline`; the other four must be at their
 # CPython defaults (encoding='utf-8' is also accepted as a documented no-op since
 # Monty already uses UTF-8).
 positional = open(root / 'hello.txt', 'r', -1, 'utf-8', None, None, True, None)
@@ -116,7 +118,6 @@ if is_monty:
     for kwarg_name, kwarg_value in (
         ('buffering', 0),
         ('encoding', 'latin-1'),
-        ('errors', 'strict'),
         ('closefd', False),
     ):
         try:
@@ -842,3 +843,278 @@ try:
 except OSError as exc:
     assert str(exc) == 'not readable'
 w.close()
+
+# === errors argument and TextIOWrapper.errors ===
+(root / 'errors_valid.txt').write_bytes(b'hello\r\nworld\n')
+(root / 'errors_bad.txt').write_bytes(b'ab\xffcd\r\nef\xfe\x80gh\n\xc3(')
+
+with open(root / 'errors_valid.txt') as f:
+    assert f.errors == 'strict'
+assert f.errors == 'strict'
+
+for err_arg, expected_attr in (
+    (None, 'strict'),
+    ('strict', 'strict'),
+    ('replace', 'replace'),
+    ('ignore', 'ignore'),
+    ('backslashreplace', 'backslashreplace'),
+    ('STRICT', 'STRICT'),
+    ('bogus', 'bogus'),
+    ('', ''),
+):
+    with open(root / 'errors_valid.txt', 'r', errors=err_arg) as f:
+        assert f.errors == expected_attr
+        # Valid UTF-8 never consults the error handler, even for unknown names.
+        assert f.read() == 'hello\nworld\n'
+    assert f.errors == expected_attr
+
+with open(root / 'errors_valid.txt', 'r', -1, 'utf-8', 'replace') as f:
+    assert f.errors == 'replace'
+    assert f.read() == 'hello\nworld\n'
+
+
+# Non-interned inline and heap-allocated strings both work.
+inline_replace = 'rep' + 'lace'
+heap_backslashreplace = 'backslash' + 'replace'
+heap_unknown = 'unknown_handler_' + 'x' * 20
+with open(root / 'errors_bad.txt', errors=inline_replace) as f:
+    assert f.errors == 'replace'
+    assert f.read() == 'ab\ufffdcd\nef\ufffd\ufffdgh\n\ufffd('
+with open(root / 'errors_bad.txt', errors=heap_backslashreplace) as f:
+    assert f.errors == 'backslashreplace'
+    assert f.read() == 'ab\\xffcd\nef\\xfe\\x80gh\n\\xc3('
+with open(root / 'errors_valid.txt', errors=heap_unknown) as f:
+    assert f.errors == heap_unknown
+    assert f.read() == 'hello\nworld\n'
+
+# Binary files reject non-None errors and expose no .errors attribute.
+with open(root / 'errors_valid.txt', 'rb', errors=None) as bf:
+    try:
+        bf.errors
+        assert False, 'expected AttributeError for BufferedReader.errors'
+    except AttributeError as exc:
+        assert str(exc) == "'_io.BufferedReader' object has no attribute 'errors'"
+with open(root / 'errors_bw.bin', 'wb', errors=None) as bwf:
+    try:
+        bwf.errors
+        assert False, 'expected AttributeError for BufferedWriter.errors'
+    except AttributeError as exc:
+        assert str(exc) == "'_io.BufferedWriter' object has no attribute 'errors'"
+with open(root / 'errors_bw.bin', 'wb+', errors=None) as brf:
+    try:
+        brf.errors
+        assert False, 'expected AttributeError for BufferedRandom.errors'
+    except AttributeError as exc:
+        assert str(exc) == "'_io.BufferedRandom' object has no attribute 'errors'"
+
+(root / 'errors_keep.bin').write_bytes(b'keep')
+for err_val in ('strict', 'replace', ''):
+    try:
+        open(root / 'errors_keep.bin', 'wb', errors=err_val)
+        assert False, 'expected ValueError for binary mode with errors'
+    except ValueError as exc:
+        assert str(exc) == "binary mode doesn't take an errors argument"
+assert (root / 'errors_keep.bin').read_bytes() == b'keep'
+
+try:
+    open(root / 'errors_missing.bin', 'rb', errors='strict')
+    assert False, 'expected ValueError before FileNotFoundError'
+except ValueError as exc:
+    assert str(exc) == "binary mode doesn't take an errors argument"
+
+# Check order across mode, encoding, errors, newline, embedded NULs, and path type.
+try:
+    open(root / 'errors_valid.txt', 'rb', encoding='utf-8', errors='strict', newline='\n')
+    assert False, 'expected ValueError for encoding first'
+except ValueError as exc:
+    assert str(exc) == "binary mode doesn't take an encoding argument"
+
+try:
+    open(root / 'errors_valid.txt', 'rb', encoding='latin-1', errors='ignore')
+    assert False, 'expected binary-mode ValueError before unsupported-encoding TypeError'
+except ValueError as exc:
+    assert str(exc) == "binary mode doesn't take an encoding argument"
+
+# Embedded NULs in C-string arguments fail during Argument Clinic conversion,
+# before opening or truncating an existing file and even in binary mode.
+(root / 'errors_keep_nul.txt').write_text('keep')
+for nul_call in (
+    lambda: open(root / 'errors_missing_nul.txt', 'r', errors='bad\0name'),
+    lambda: open(root / 'errors_keep_nul.txt', 'w', errors='bad\0name'),
+    lambda: open(root / 'errors_keep_nul.txt', 'rb', errors='bad\0name'),
+    lambda: open(root / 'errors_missing_nul.txt', 'r', newline='\n\0'),
+    lambda: open(root / 'errors_keep_nul.txt', 'rb', newline='\n\0'),
+    lambda: open(root / 'errors_missing_nul.txt', 'r', encoding='utf-8\0'),
+    lambda: open(root / 'errors_keep_nul.txt', 'rb', encoding='utf-8\0'),
+    lambda: open(root / 'errors_missing_nul.txt', 'r\0'),
+    lambda: open(root / 'errors_missing_nul.txt', 'r', encoding='utf-8\0', errors=123),
+    lambda: open([], 'r', errors='bad\0name'),
+):
+    try:
+        nul_call()
+        assert False, 'expected ValueError for embedded null character'
+    except ValueError as exc:
+        assert str(exc) == 'embedded null character'
+assert (root / 'errors_keep_nul.txt').read_text() == 'keep'
+
+try:
+    open(root / 'errors_missing_nul.txt', 'r', encoding=123, errors='bad\0name')
+    assert False, 'expected encoding TypeError before errors NUL check'
+except TypeError as exc:
+    assert str(exc) == "open() argument 'encoding' must be str or None, not int"
+
+try:
+    open(root / 'errors_valid.txt', 'rb', errors='strict', newline='\n')
+    assert False, 'expected ValueError for errors before newline'
+except ValueError as exc:
+    assert str(exc) == "binary mode doesn't take an errors argument"
+
+try:
+    open(root / 'errors_valid.txt', 'z', errors='strict')
+    assert False, 'expected ValueError for invalid mode before binary check'
+except ValueError as exc:
+    assert str(exc) == "invalid mode: 'z'"
+try:
+    open(root / 'errors_valid.txt', 'rwb', errors='strict')
+    assert False, 'expected ValueError for conflicting mode before binary check'
+except ValueError as exc:
+    assert str(exc) == 'must have exactly one of create/read/write/append mode'
+
+try:
+    open([], 'rb', errors='strict')
+    assert False, 'expected TypeError for invalid path type'
+except TypeError as exc:
+    assert str(exc) == 'expected str, bytes or os.PathLike object, not list'
+
+for bad_errors, expected_type in ((123, 'int'), (b'strict', 'bytes'), (['strict'], 'list'), (True, 'bool')):
+    try:
+        open(root / 'errors_valid.txt', errors=bad_errors)
+        assert False, 'expected TypeError for invalid errors type'
+    except TypeError as exc:
+        assert str(exc) == f"open() argument 'errors' must be str or None, not {expected_type}"
+    try:
+        open(root / 'errors_valid.txt', 'rb', -1, None, bad_errors)
+        assert False, 'expected TypeError for positional invalid errors type'
+    except TypeError as exc:
+        assert str(exc) == f"open() argument 'errors' must be str or None, not {expected_type}"
+
+# Unknown handler is not checked at open time: missing file raises FileNotFoundError,
+# illegal newline raises ValueError, and UTF-8 text writes succeed.
+try:
+    open(root / 'errors_missing.txt', 'r', errors='bogus')
+    assert False, 'expected FileNotFoundError'
+except FileNotFoundError:
+    pass
+
+try:
+    open(root / 'errors_valid.txt', 'r', errors='bogus', newline='bad')
+    assert False, 'expected ValueError for illegal newline'
+except ValueError as exc:
+    assert str(exc) == 'illegal newline value: bad'
+
+with open(root / 'errors_write.txt', 'w', encoding='utf-8', errors='bogus') as f:
+    assert f.errors == 'bogus'
+    assert f.write('alpha β') == 7
+assert (root / 'errors_write.txt').read_bytes() == b'alpha \xce\xb2'
+
+# Decoding invalid UTF-8 with strict, replace, ignore, and backslashreplace.
+for strict_arg in (None, 'strict'):
+    with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors=strict_arg) as f:
+        assert f.read(0) == ''
+        try:
+            f.read()
+            assert False, 'expected UnicodeDecodeError'
+        except UnicodeDecodeError as exc:
+            assert str(exc) == "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte"
+
+with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors='replace') as f:
+    assert f.read(4) == 'ab\ufffdc'
+    pos = f.tell()
+    assert f.readline() == 'd\n'
+    assert f.readlines() == ['ef\ufffd\ufffdgh\n', '\ufffd(']
+    f.seek(pos)
+    assert f.read() == 'd\nef\ufffd\ufffdgh\n\ufffd('
+
+with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors='replace') as f:
+    lines = []
+    for line in f:
+        lines.append(line)
+    assert lines == ['ab\ufffdcd\n', 'ef\ufffd\ufffdgh\n', '\ufffd(']
+
+with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors='ignore') as f:
+    assert f.read() == 'abcd\nefgh\n('
+with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors='ignore') as f:
+    assert f.readline() == 'abcd\n'
+    assert [line for line in f] == ['efgh\n', '(']
+
+with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors='backslashreplace') as f:
+    assert f.readlines() == ['ab\\xffcd\n', 'ef\\xfe\\x80gh\n', '\\xc3(']
+
+# Universal newline translation runs after error handling.
+(root / 'errors_crlf.txt').write_bytes(b'a\r\xff\nb\rc')
+with open(root / 'errors_crlf.txt', 'r', encoding='utf-8', errors='ignore', newline=None) as f:
+    assert f.read() == 'a\nb\nc'
+with open(root / 'errors_crlf.txt', 'r', encoding='utf-8', errors='ignore', newline='') as f:
+    assert f.read() == 'a\r\nb\rc'
+with open(root / 'errors_crlf.txt', 'r', encoding='utf-8', errors='replace', newline='') as f:
+    assert f.readlines() == ['a\r', '\ufffd\n', 'b\r', 'c']
+
+# Encode-only handlers and unknown handlers fail on decode error.
+for encode_only in ('xmlcharrefreplace', 'namereplace'):
+    with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors=encode_only) as f:
+        try:
+            f.read()
+            assert False, 'expected TypeError for encode-only handler'
+        except TypeError as exc:
+            assert str(exc) == "don't know how to handle UnicodeDecodeError in error callback"
+
+for unknown_name in ('bogus', 'STRICT', ''):
+    with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors=unknown_name) as f:
+        try:
+            f.read()
+            assert False, 'expected LookupError for unknown handler'
+        except LookupError as exc:
+            assert str(exc) == f"unknown error handler name '{unknown_name}'"
+
+# surrogatepass re-raises UnicodeDecodeError on non-surrogate invalid UTF-8 in both.
+with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors='surrogatepass') as f:
+    try:
+        f.read()
+        assert False, 'expected UnicodeDecodeError for non-surrogate invalid byte'
+    except UnicodeDecodeError as exc:
+        assert str(exc) == "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte"
+
+# Monty strings cannot hold lone surrogates, so surrogateescape and CESU-8 surrogatepass raise NotImplementedError.
+if is_monty:
+    with open(root / 'errors_bad.txt', 'r', encoding='utf-8', errors='surrogateescape') as f:
+        try:
+            f.read()
+            assert False, 'expected NotImplementedError for surrogateescape'
+        except NotImplementedError as exc:
+            assert (
+                str(exc)
+                == "the 'surrogateescape' error handler is not supported by Monty for decoding: Monty strings cannot contain the lone surrogate characters it produces"
+            )
+    (root / 'errors_cesu8.txt').write_bytes(b'x\xed\xa0\x80y')
+    with open(root / 'errors_cesu8.txt', 'r', encoding='utf-8', errors='surrogatepass') as f:
+        try:
+            f.read()
+            assert False, 'expected NotImplementedError for surrogatepass on CESU-8 surrogate'
+        except NotImplementedError as exc:
+            assert (
+                str(exc)
+                == "the 'surrogatepass' error handler is not supported by Monty for decoding: Monty strings cannot contain the lone surrogate characters it produces"
+            )
+
+# Path.open(), csv.reader(), and json.load() share the same errors decoding path.
+with (root / 'errors_bad.txt').open('r', encoding='utf-8', errors='replace') as f:
+    assert f.errors == 'replace'
+    assert f.readline() == 'ab\ufffdcd\n'
+
+(root / 'errors_data.csv').write_bytes(b'k,v\r\na,b\xffc\r\n')
+with open(root / 'errors_data.csv', 'r', encoding='utf-8', errors='replace', newline='') as f:
+    assert list(csv.reader(f)) == [['k', 'v'], ['a', 'b\ufffdc']]
+
+(root / 'errors_data.json').write_bytes(b'{"msg": "hi\xff"}')
+with open(root / 'errors_data.json', 'r', encoding='utf-8', errors='ignore') as f:
+    assert json.load(f) == {'msg': 'hi'}

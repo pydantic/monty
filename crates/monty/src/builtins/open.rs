@@ -5,7 +5,7 @@
 //! effect (truncate / create / existence-check) and returns a
 //! [`MontyNode::FileHandle`](monty_types::MontyNode::FileHandle), which the
 //! resume path converts into the heap [`OpenFile`](crate::types::OpenFile)
-//! wrapper and attaches the original filename and `newline` mode. `read()`/`write()` use the host's
+//! wrapper and attaches the original filename, `errors` and `newline` settings. `read()`/`write()` use the host's
 //! returned path for full-file OS calls, so filesystem access remains behind `OsFunction`.
 
 use std::str;
@@ -54,27 +54,41 @@ pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
     defer_drop!(closefd, vm);
     defer_drop!(opener, vm);
 
-    // Reject non-default values for ignored kwargs so caller code can't
-    // silently rely on (e.g.) `buffering=0` semantics Monty doesn't model.
-    validate_ignored_open_kwarg("buffering", buffering, vm)?;
-    validate_ignored_open_kwarg("encoding", encoding, vm)?;
-    validate_ignored_open_kwarg("errors", errors, vm)?;
-    let newline = newline_argument(newline, vm)?;
-    validate_ignored_open_kwarg("closefd", closefd, vm)?;
-    validate_ignored_open_kwarg("opener", opener, vm)?;
+    // Match Argument Clinic's left-to-right C-string conversion (including NUL rejection)
+    // and reject non-default values for kwargs Monty does not model (`buffering`, `closefd`, `opener`).
+    let mode_str = mode.as_ref().map_or("r", |m| m.as_str(vm));
+    if mode_str.contains('\0') {
+        return Err(ExcType::value_error("embedded null character"));
+    }
+    validate_ignored_open_kwarg("buffering", buffering)?;
+    let encoding = str_or_none_argument("encoding", encoding, vm)?;
+    let errors = str_or_none_argument("errors", errors, vm)?;
+    let newline = str_or_none_argument("newline", newline, vm)?;
+    validate_ignored_open_kwarg("closefd", closefd)?;
+    validate_ignored_open_kwarg("opener", opener)?;
 
     let path = extract_path_string(file, vm)?;
     // Parse here purely to reject malformed modes before the OS round-trip;
     // the file wrapper itself is built from the host's returned FileHandle.
-    let file_mode = mode
-        .as_ref()
-        .map_or("r", |m| m.as_str(vm))
+    let file_mode = mode_str
         .parse::<FileMode>()
         .map_err(|e| RunError::from(SimpleException::new_msg(ExcType::ValueError, e)))?;
-    // CPython rejects this pairing before opening; the value itself it checks
-    // only after (see `apply_open_name`).
-    if file_mode.is_binary() && newline.is_some() {
-        return Err(ExcType::value_error("binary mode doesn't take a newline argument"));
+    // Match CPython's check order (`encoding`, `errors`, `newline`) before opening,
+    // then restrict text `encoding` to the UTF-8 spellings Monty honours.
+    if file_mode.is_binary() {
+        if encoding.is_some() {
+            return Err(ExcType::value_error("binary mode doesn't take an encoding argument"));
+        }
+        if errors.is_some() {
+            return Err(ExcType::value_error("binary mode doesn't take an errors argument"));
+        }
+        if newline.is_some() {
+            return Err(ExcType::value_error("binary mode doesn't take a newline argument"));
+        }
+    } else if let Some(enc) = encoding.as_deref()
+        && !is_supported_text_encoding(enc)
+    {
+        return Err(ExcType::type_error("'encoding' argument is not yet supported"));
     }
     if vm.env.legacy_binary_writes && matches!(file_mode, FileMode::WriteUpdate(true)) {
         return Err(ExcType::not_implemented("binary update mode requires positional filesystem writes").into());
@@ -90,7 +104,7 @@ pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
             path: MontyPath::new(path),
             mode: file_mode,
         }),
-        effect: PostConversionEffect::OpenName { name, newline }.into(),
+        effect: PostConversionEffect::OpenName { name, errors, newline }.into(),
     })
 }
 
@@ -104,8 +118,8 @@ pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
 /// because they have monty-specific validation (`validate_ignored_open_kwarg`)
 /// that the macro doesn't model — Monty rejects any *non-default* value to
 /// avoid silently dropping semantics it doesn't honour (e.g. `buffering=0`,
-/// `opener=my_opener`); `newline` is honoured and extracted by
-/// `newline_argument`. `file` is also raw because `open()`'s file-path
+/// `opener=my_opener`); `errors` and `newline` are honoured and extracted by
+/// `str_or_none_argument`. `file` is also raw because `open()`'s file-path
 /// error wording (`expected str, bytes or os.PathLike object, not …`) doesn't
 /// follow the `_PyArg_BadArgument` shape that `bad_arg_named` emits.
 #[derive(FromArgs)]
@@ -177,65 +191,36 @@ fn decode_utf8_path(bytes: &[u8]) -> RunResult<Option<&str>> {
     }
 }
 
-/// Extracts `newline` as the raw string CPython sees: `None` stays `None` and
-/// a non-str raises the clinic `TypeError`. The value itself is validated
-/// after the open, in `apply_open_name`, where CPython validates it.
-fn newline_argument(value: &Value, vm: &VM<'_>) -> RunResult<Option<String>> {
+/// Extracts a `str | None` argument (`encoding`, `errors` or `newline`), matching
+/// Argument Clinic's C-string converter: non-`str` raises `TypeError` and embedded NUL
+/// raises `ValueError: embedded null character` before opening or truncating.
+fn str_or_none_argument(name: &str, value: &Value, vm: &VM<'_>) -> RunResult<Option<String>> {
     if matches!(value, Value::None) {
         Ok(None)
     } else {
-        extract_str_payload(value, vm)
-            .map(Some)
-            .ok_or_else(|| kwarg_type_error("newline", value, vm))
+        let s = extract_str_payload(value, vm).ok_or_else(|| kwarg_type_error(name, value, vm))?;
+        if s.contains('\0') {
+            Err(ExcType::value_error("embedded null character"))
+        } else {
+            Ok(Some(s))
+        }
     }
 }
 
-/// Validates `open()` kwargs that Monty does not actually honor.
-///
-/// Monty only models the `file`, `mode` and `newline` arguments. Any other argument set
-/// to a non-default value would silently be ignored if accepted, hiding bugs
-/// in user code that passes (for example) `buffering=0` expecting an
-/// unbuffered file or `opener=my_opener` expecting a custom open hook. To
-/// avoid that, the only accepted values are the CPython defaults plus, for
-/// `encoding`, `"utf-8"` — which is what Monty already uses — and `"locale"`,
-/// the sandbox's locale encoding being UTF-8 (what `io.text_encoding(None)` returns).
-///
-/// Non-default values raise `TypeError` ("'<name>' argument is not yet
-/// supported"). A wrong *type* (e.g. `encoding=123`) is reported as a
-/// dedicated type error so it remains diagnosable.
-fn validate_ignored_open_kwarg(name: &str, value: &Value, vm: &VM<'_>) -> Result<(), RunError> {
+/// Whether `enc` names Monty's UTF-8 text encoding (`"utf-8"`, `"utf8"` or `"locale"`).
+fn is_supported_text_encoding(enc: &str) -> bool {
+    enc.eq_ignore_ascii_case("utf-8") || enc.eq_ignore_ascii_case("utf8") || enc == "locale"
+}
+
+/// Validates `open()` kwargs that Monty does not honor (`buffering`, `closefd`, `opener`).
+/// Non-default values raise `TypeError: '<name>' argument is not yet supported`.
+fn validate_ignored_open_kwarg(name: &str, value: &Value) -> Result<(), RunError> {
     let is_default = match name {
-        // CPython default is -1 (sentinel for "interpreter picks the
-        // buffer size"). Monty has no buffering layer to tune.
+        // CPython default is -1 (sentinel for "interpreter picks the buffer size").
         "buffering" => matches!(value, Value::Int(-1)),
-        // None is the CPython default; "utf-8" is the encoding Monty
-        // already uses and "locale" names it, so accept both as documented no-ops.
-        "encoding" => {
-            if matches!(value, Value::None) {
-                true
-            } else {
-                let Some(s) = value.as_str(vm) else {
-                    return Err(kwarg_type_error(name, value, vm));
-                };
-                s.eq_ignore_ascii_case("utf-8") || s.eq_ignore_ascii_case("utf8") || s == "locale"
-            }
-        }
-        // `errors` accepts str or None in CPython; only the default (None)
-        // is honored by Monty.
-        "errors" => {
-            if matches!(value, Value::None) {
-                true
-            } else if value.is_str(vm.heap) {
-                false
-            } else {
-                return Err(kwarg_type_error(name, value, vm));
-            }
-        }
-        // CPython default is True; False requires int-fd open semantics
-        // Monty does not model.
+        // CPython default is True; False requires int-fd open semantics Monty does not model.
         "closefd" => matches!(value, Value::Bool(true)),
-        // CPython default is None; a custom opener would run host-side code
-        // outside the sandbox boundary, which Monty does not support.
+        // CPython default is None; a custom opener would run host-side code.
         "opener" => matches!(value, Value::None),
         _ => unreachable!("validated open keyword name"),
     };

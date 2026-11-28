@@ -46,20 +46,21 @@ after `open()` succeeded, unlike access through CPython's retained descriptor.
 
 ## `open()` arguments
 
-Only `file`, `mode` and `newline` are honored. The other five arguments
-(`buffering`, `encoding`, `errors`, `closefd`, `opener`) must be
-at their CPython defaults; passing any non-default value raises
+Only `file`, `mode`, `errors` and `newline` are honored.
+`buffering`, `closefd` and `opener` must be at their CPython defaults; passing any non-default value raises
 `TypeError: '<name>' argument is not yet supported`.
+In text mode, `encoding` also raises `TypeError: 'encoding' argument is not yet supported` for any string other than
+the accepted UTF-8 spellings below (binary mode rejects any non-`None` `encoding` with CPython's `ValueError`).
 
-Two exceptions:
+Two notes on `encoding`:
 
-- `encoding="utf-8"` (any case, also `"utf8"`) is accepted as a documented
-    no-op because Monty already uses UTF-8 for all text I/O.
+- `encoding="utf-8"` (any case, also `"utf8"`) is accepted in text mode as a documented no-op because Monty already
+    uses UTF-8 for all text I/O.
     So is `encoding="locale"`, the marker `io.text_encoding(None)` returns.
     Monty reads it as UTF-8; CPython uses the host's locale encoding.
-- A wrong *type* for `encoding`/`errors`/`newline` (e.g. `encoding=123`)
-    raises a typed `TypeError: open() argument '<name>' must be str or None, not <type>` rather than the generic "not
-    yet supported" message.
+- A wrong *type* for `encoding` (e.g. `encoding=123`) or an embedded NUL raises CPython's `TypeError` /
+    `ValueError: embedded null character` rather than the generic "not yet supported" message
+    (`errors` and `newline` validate the same way).
 
 Bytes paths are accepted but decoded as **strict** UTF-8, not via CPython's
 `os.fsdecode` / PEP 383 `surrogateescape` behavior. A non-UTF-8 bytes path
@@ -77,6 +78,18 @@ replacement was also rejected because it would silently re-route an
 If you have non-UTF-8 bytes you need to pass as a path, decode them
 explicitly on the caller side (e.g. via `os.fsdecode` outside the sandbox)
 before handing them to Monty.
+
+### `errors`
+
+- Text reads support the built-in decode handlers `'strict'`, `'ignore'`, `'replace'` and `'backslashreplace'`.
+- `'surrogateescape'` and `'surrogatepass'` raise `NotImplementedError` when undecodable bytes would produce lone
+    surrogates, which Monty's strict-UTF-8 strings cannot hold (see [encoding.md](encoding.md#error-handlers)).
+- Custom handlers from `codecs.register_error` are unavailable; any name outside CPython's built-in set raises
+    `LookupError: unknown error handler name '<name>'` when a byte fails to decode.
+- Monty strings are strict UTF-8 and text files always encode as UTF-8, so `write()` never encounters unencodable
+    characters and never invokes `errors`.
+- With a non-`'strict'` `errors` value, the first buffered read issues a host `Path.read_bytes` call rather than
+    `Path.read_text` so Monty can apply the handler in the sandbox.
 
 ### `newline`
 
@@ -114,7 +127,7 @@ methods and attributes are:
 - `__enter__()` / `__exit__()` — `with open(...) as f:` works; see
     [with.md](with.md) for the shared protocol divergences.
 - `name`, `mode`, `closed` attributes.
-- `encoding` attribute on text files (always `"utf-8"`).
+- `encoding` (always `"utf-8"`) and `errors` attributes on text files.
 
 `open('data.txt').name` is `'data.txt'`, matching the supplied filename rather than the absolute path sent to the host.
 Bytes filenames remain bytes, and `Path.open()` uses the path's string spelling.
@@ -157,8 +170,8 @@ Everything else raises `AttributeError`, including: `truncate()`,
     `iter(callable, sentinel)`, `defaultdict`'s `default_factory`, and dunder
     methods that cannot suspend (see [classes.md](classes.md)).
     The first read that needs the host raises
-    `NotImplementedError: OS function 'Path.read_text' cannot suspend in this synchronous context` where CPython
-    would simply read.
+    `NotImplementedError: OS function 'Path.read_text' cannot suspend in this synchronous context`
+    (`'Path.read_bytes'` in binary mode or when `errors` is not `'strict'`) where CPython would simply read.
 - A read that *fails* in the host leaves the file in a retry-safe state:
     `pending_read` is cleared, the buffer stays empty, and `eof` is not
     flipped. A user-caught exception followed by a retry will re-attempt
@@ -192,8 +205,8 @@ Everything else raises `AttributeError`, including: `truncate()`,
     `bytes`. The error messages match CPython
     (`a bytes-like object is required, not '<type>'` /
     `write() argument must be str, not <type>`).
-- Text reads decode the whole file as UTF-8 with no error handlers; newline handling
-    follows the `newline` argument (see above).
+- Text reads decode the whole file as UTF-8 on the first read (applying `errors`), so a decode error later in the file
+    raises on the first `read(N)`, `readline()` or iteration step rather than when reading reaches that offset.
 - `io.UnsupportedOperation` (raised by `read()` on `'w'` files, `write()`
     on `'r'` files, etc.) inherits from both `OSError` and `ValueError` for
     catch purposes, so `except OSError:` and `except ValueError:` both work as
