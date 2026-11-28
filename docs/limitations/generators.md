@@ -1,21 +1,26 @@
 # Generators
 
-Generator functions and expressions, `yield`, `yield from`, `send()` and `StopIteration.value` are supported.
+Generator functions and expressions, `yield`, `yield from`, `send()`, `throw()`, `close()` and
+`StopIteration.value` are supported.
 See [comprehensions.md](comprehensions.md) for restrictions on generator expression targets and clauses.
 
 ## Missing methods and attributes
 
-- `throw()` and `close()` raise `AttributeError`, e.g. `'generator' object has no attribute 'close'`.
-    `GeneratorExit` is not an exception class in Monty either (see [exceptions.md](exceptions.md)).
 - `gi_frame`, `gi_code`, `gi_running`, `gi_suspended`, `gi_yieldfrom`, `__name__` and `__qualname__` raise
     `AttributeError`.
-- `send()` and `__next__()` work only as calls: reading `g.send` without calling it raises `AttributeError`, as the
-    dunders of other built-in iterators do (see [iter.md](iter.md)).
+- `throw()`, `close()`, `send()` and `__next__()` work only as calls: reading `g.throw` without calling it raises
+    `AttributeError`, as the dunders of other built-in iterators do (see [iter.md](iter.md)).
 - `repr()` uses the function's name, not its qualified name: `<generator object inner at 0x...>` where CPython gives
     `<generator object outer.<locals>.inner at 0x...>`.
 
 ## Behaviour that differs
 
+- **`throw()` and `close()` do not reach a `yield from` delegate.** They raise at the delegating generator's own
+    `yield from` statement, so a delegate's `finally` blocks do not run and its `close()` is never called.
+    `throw()` is also not routed through a `__next__` written in Python.
+- **`throw()` keeps an exception instance, but not its traceback.** `throw(ValueError, obj)` builds the exception from
+    `str(obj)` when `obj` is not an exception, so `args` holds the text rather than the object.
+    Monty has no traceback objects, so a third argument is accepted and dropped.
 - **An unfinished generator never runs its pending `finally` blocks or `with` exits.**
     CPython closes a generator that is garbage collected, raising `GeneratorExit` at the paused `yield`.
     Monty releases its references without resuming it.

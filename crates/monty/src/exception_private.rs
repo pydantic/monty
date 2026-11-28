@@ -2854,6 +2854,13 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::RuntimeError, "deque mutated during iteration").into()
     }
 
+    /// `RuntimeError: generator ignored GeneratorExit`, raised when a generator
+    /// being closed yields instead of stopping.
+    #[must_use]
+    fn runtime_error_generator_ignored_exit() -> RunError {
+        SimpleException::new_msg(ExcType::RuntimeError, "generator ignored GeneratorExit").into()
+    }
+
     /// Creates an IndexError for a user `__eq__` mutating a deque during
     /// `deque.remove` — CPython quirkily raises IndexError there, with the
     /// same message its RuntimeError sibling uses.
@@ -3715,7 +3722,12 @@ impl RunError {
     ///
     /// Matching only `Exc` prevents uncatchable errors being mistaken for exhaustion.
     pub(crate) fn is_stop_iteration(&self) -> bool {
-        matches!(self, Self::Exc(raise) if matches!(raise.exc.exc_type(), ExcType::StopIteration))
+        self.is_catchable(ExcType::StopIteration)
+    }
+
+    /// Whether this is a catchable `GeneratorExit` raised by `close()`.
+    pub(crate) fn is_generator_exit(&self) -> bool {
+        self.is_catchable(ExcType::GeneratorExit)
     }
 
     /// Wraps a host exception so it builds a traceback but bypasses `except`.

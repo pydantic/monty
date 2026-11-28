@@ -373,3 +373,111 @@ fn exported_generator_repr_names_its_function() {
         .unwrap();
     assert_eq!(result, MontyObject::repr("<generator object numbers>"));
 }
+
+/// `close()` runs a `finally` block that calls the host, so the generator suspends
+/// to the host mid-close and the call finishes on resume.
+#[test]
+fn close_suspends_on_a_host_call_in_finally() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            r"
+def generate():
+    try:
+        yield 1
+    finally:
+        host_call()
+g = generate()
+next(g)
+closed = g.close()
+finished = True
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    progress
+        .into_function_call()
+        .unwrap()
+        .resume(MontyObject::none(), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .unwrap()
+        .0
+        .feed_run(
+            "assert closed is None and finished\nassert next(g, 'end') == 'end'",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+}
+
+/// A dump taken while `close()` unwinds a generator at a host call keeps the
+/// generator closing, so the restored session completes rather than yielding.
+#[test]
+fn suspended_close_round_trips_through_a_dump() {
+    let progress = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default())
+        .feed_start(
+            r"
+def generate():
+    try:
+        yield 1
+    finally:
+        host_call()
+g = generate()
+next(g)
+closed = g.close()
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(snapshot) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a suspended session")
+    };
+    let (mut repl, _) = snapshot
+        .into_function_call()
+        .unwrap()
+        .resume(MontyObject::none(), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    repl.feed_run(
+        "assert closed is None\nassert next(g, 'end') == 'end'",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+}
+
+/// Since Python 3.14, `close()` gives the value the generator returned, and `None`
+/// when it runs out of its body without one.
+#[test]
+fn close_returns_the_generators_return_value() {
+    let code = r"
+def caught():
+    try:
+        yield 1
+    except GeneratorExit:
+        return 'value'
+def plain():
+    try:
+        yield 1
+    finally:
+        pass
+a = caught()
+next(a)
+b = plain()
+next(b)
+(a.close(), b.close())
+";
+    let result = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run_no_limits(vec![])
+        .unwrap();
+    assert_eq!(
+        result,
+        MontyObject::tuple([MontyObject::string("value"), MontyObject::none()])
+    );
+}

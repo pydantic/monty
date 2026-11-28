@@ -2001,6 +2001,11 @@ impl<'h> VM<'h> {
                 }
                 Opcode::Yield => {
                     let mode = self.current_frame.fetch_u8();
+                    // A generator yielding while `close()` unwinds it must stop instead.
+                    if let Some(error) = self.generator_ignored_close() {
+                        catch!(self, error);
+                        continue;
+                    }
                     let exit = if mode == YIELD_FROM {
                         match self.yield_from() {
                             Ok(exit) => exit,

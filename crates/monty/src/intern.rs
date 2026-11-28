@@ -3021,6 +3021,8 @@ pub enum StaticStrings {
     Tanh,
     /// Destination keyword for Path.rename and Path.replace.
     Target,
+    /// `generator.throw(tb=...)` keyword.
+    Tb,
     /// `asyncio.Task` class.
     #[strum(serialize = "Task")]
     Task,
@@ -3069,6 +3071,8 @@ pub enum StaticStrings {
     Timezone,
     /// `title()` method, shared by `str` and `bytes`.
     Title,
+    /// `generator.throw()` method.
+    Throw,
     /// `struct_time.tm_gmtoff` field.
     TmGmtoff,
     /// `struct_time.tm_hour` field.

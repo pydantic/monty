@@ -10,6 +10,7 @@ these built-ins; `raise MyClass()` on a plain user class raises
 ## Implemented exception classes
 
 `BaseException`, `Exception`, `SystemExit`, `KeyboardInterrupt`,
+`GeneratorExit` (a `BaseException` subclass, raised by `generator.close()`),
 `ArithmeticError`, `OverflowError`, `ZeroDivisionError`, `LookupError`,
 `IndexError`, `KeyError`, `RuntimeError`, `NotImplementedError`,
 `RecursionError`, `AttributeError`, `NameError`,
@@ -29,7 +30,7 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 ## Exception classes NOT implemented
 
 `Warning` and all its subclasses (`DeprecationWarning`, etc.),
-`BufferError`, `EOFError`, `FloatingPointError`, `GeneratorExit`,
+`BufferError`, `EOFError`, `FloatingPointError`,
 `ConnectionError` and subclasses (`ConnectionAbortedError`,
 `ConnectionRefusedError`, `ConnectionResetError`,
 `BrokenPipeError`), `BlockingIOError`, `ChildProcessError`,

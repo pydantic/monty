@@ -436,6 +436,7 @@ impl Type {
             Self::Filter => 164,
             Self::Task => 165,
             Self::InvalidStateError => 166,
+            Self::GeneratorExit => 172,
             Self::StringIo => 167,
             Self::BytesIo => 168,
             Self::BlockingIOError => 169,
@@ -986,6 +987,10 @@ native_types! {
     KeyboardInterrupt("KeyboardInterrupt", BaseException)
         .builtin()
         .exc(ExcType::KeyboardInterrupt),
+    /// Raised inside a generator being closed; not an `Exception`, as in CPython.
+    GeneratorExit("GeneratorExit", BaseException)
+        .builtin()
+        .exc(ExcType::GeneratorExit),
     ArithmeticError("ArithmeticError", Exception)
         .builtin()
         .exc(ExcType::ArithmeticError),

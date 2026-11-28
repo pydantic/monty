@@ -568,6 +568,16 @@ impl VM<'_> {
                 }
             }
 
+            // A `close()` unwinds its generator quietly: `GeneratorExit` and a
+            // `StopIteration` the generator lets escape stop it, and `close()`
+            // then gives `None` instead of raising.
+            if (error.is_stop_iteration() || error.is_generator_exit()) && this.current_generator_is_closing() {
+                let (raised, this) = exc_guard.into_parts();
+                raised.drop_with(this);
+                this.finish_closing_generator();
+                return ExceptionHandlingResult::Caught;
+            }
+
             // No handler in this frame - pop frame and try outer
             if this.suspended_frames.is_empty() {
                 // No more frames - exception is unhandled
