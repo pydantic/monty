@@ -108,20 +108,11 @@ pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
     })
 }
 
-/// Argument shape for `open(file, mode='r', buffering=-1, encoding=None,
-/// errors=None, newline=None, closefd=True, opener=None)`.
+/// Argument shape for `open(file, mode='r', buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None)`.
 ///
-/// `mode` is a zero-copy [`StrArg`] (absent → `"r"`) so wrong-type errors
-/// flow through the macro's `bad_arg_named` path and match CPython's
-/// `open() argument 'mode' must be str, not …` wording verbatim, without
-/// copying the mode string. The other kwargs stay as raw `Value`
-/// because they have monty-specific validation (`validate_ignored_open_kwarg`)
-/// that the macro doesn't model — Monty rejects any *non-default* value to
-/// avoid silently dropping semantics it doesn't honour (e.g. `buffering=0`,
-/// `opener=my_opener`); `errors` and `newline` are honoured and extracted by
-/// `str_or_none_argument`. `file` is also raw because `open()`'s file-path
-/// error wording (`expected str, bytes or os.PathLike object, not …`) doesn't
-/// follow the `_PyArg_BadArgument` shape that `bad_arg_named` emits.
+/// `mode` uses zero-copy [`StrArg`] (absent → `"r"`) for verbatim `bad_arg_named` errors.
+/// `encoding`, `errors`, and `newline` stay raw for `str_or_none_argument` (NUL and type checks);
+/// `buffering`, `closefd`, and `opener` use `validate_ignored_open_kwarg`, and `file` has custom path-type wording.
 #[derive(FromArgs)]
 #[from_args(name = "open", bad_arg_named)]
 struct OpenArgs {
