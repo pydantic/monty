@@ -321,3 +321,260 @@ try:
     assert False, 'expected TypeError'
 except TypeError as e:
     assert "got an unexpected keyword argument 'extra'" in str(e)
+
+# === rich ordering (<, <=, >, >=) ===
+# Compares '/'-split segments lexicographically, not raw strings ('/' > '-' in ASCII).
+assert (Path('a/b') < Path('a-b')) is True
+assert (Path('a/b') <= Path('a-b')) is True
+assert (Path('a/b') > Path('a-b')) is False
+assert (Path('a/b') >= Path('a-b')) is False
+
+# Prefix and equal comparisons
+assert (Path('a') < Path('a/b')) is True
+assert (Path('/a') < Path('/a/b')) is True
+assert (Path('/') < Path('/a')) is True
+assert (Path('a/./b/') < Path('a/b')) is False
+assert (Path('a/./b/') <= Path('a/b')) is True
+assert (Path('a/./b/') > Path('a/b')) is False
+assert (Path('a/./b/') >= Path('a/b')) is True
+assert (Path('') <= Path('.')) is True
+assert (Path('///a') <= Path('/a')) is True
+assert (Path('///a') < Path('/a')) is False
+
+# Root, dot, and ASCII punctuation before '/' and '.' ('!' is 0x21, '.' is 0x2e, '/' is 0x2f)
+assert (Path('/') < Path('!')) is True
+assert (Path('/a') < Path('!')) is True
+assert (Path('/') < Path('.')) is True
+assert (Path('/a') < Path('.')) is True
+assert (Path('/') < Path('a')) is True
+assert (Path('/a') < Path('a')) is True
+assert (Path('!') < Path('.')) is True
+assert (Path('.') < Path('!')) is False
+assert (Path('.') < Path('/')) is False
+assert (Path('.') < Path('/a')) is False
+assert (Path('.') < Path('..')) is True
+assert (Path('.') < Path('a')) is True
+
+# Unicode segments
+assert (Path('α/b') < Path('α-b')) is True
+assert (Path('α') < Path('β')) is True
+
+# Chained comparisons, sorting, min/max, and tuple comparisons
+assert Path('/') < Path('/a') < Path('/a/b') < Path('!') < Path('.') < Path('..') < Path('a/b') < Path('a-b'), (
+    'expected strict chain order'
+)
+
+unsorted_paths = [Path('a-b'), Path('a/b'), Path('.'), Path('/a'), Path('/'), Path('!'), Path('a')]
+expected_sorted = [Path('/'), Path('/a'), Path('!'), Path('.'), Path('a'), Path('a/b'), Path('a-b')]
+assert sorted(unsorted_paths) == expected_sorted
+copy_paths = list(unsorted_paths)
+copy_paths.sort()
+assert copy_paths == expected_sorted
+assert min(unsorted_paths) == Path('/')
+assert max(unsorted_paths) == Path('a-b')
+assert ((Path('a/b'), 1) < (Path('a-b'), 0)) is True
+
+# Cross-type ordering raises TypeError in both directions
+for bad_other in ['a', 1, None, ('a',), ['a'], b'a', True]:
+    tname = type(bad_other).__name__
+    for op_sym, cmp_fn in [
+        ('<', lambda x, y: x < y),
+        ('<=', lambda x, y: x <= y),
+        ('>', lambda x, y: x > y),
+        ('>=', lambda x, y: x >= y),
+    ]:
+        try:
+            cmp_fn(Path('a'), bad_other)
+            assert False, f'expected TypeError for Path {op_sym} {tname}'
+        except TypeError as e:
+            assert str(e) == f"'{op_sym}' not supported between instances of 'PosixPath' and '{tname}'"
+        try:
+            cmp_fn(bad_other, Path('a'))
+            assert False, f'expected TypeError for {tname} {op_sym} Path'
+        except TypeError as e:
+            assert str(e) == f"'{op_sym}' not supported between instances of '{tname}' and 'PosixPath'"
+
+# === is_relative_to method ===
+assert Path('/etc/passwd').is_relative_to('/etc') is True
+assert Path('/etc/passwd').is_relative_to(Path('/etc')) is True
+assert Path('/etc/passwd').is_relative_to('/etc/') is True
+assert Path('/etc/passwd').is_relative_to('/') is True
+assert Path('/etc/passwd').is_relative_to('/etc/passwd') is True
+assert Path('/etc/passwd').is_relative_to('/etc/passwd/extra') is False
+assert Path('/etc/passwd').is_relative_to('/et') is False
+assert Path('/etc/passwd').is_relative_to('/usr') is False
+assert Path('/').is_relative_to('/') is True
+assert Path('/').is_relative_to('/a') is False
+
+assert Path('a/b/c').is_relative_to('a') is True
+assert Path('a/b/c').is_relative_to('a/b') is True
+assert Path('a/b/c').is_relative_to('a/b/c') is True
+assert Path('a/b/c').is_relative_to('.') is True
+assert Path('a/b/c').is_relative_to('') is True
+assert Path('.').is_relative_to('.') is True
+assert Path('.').is_relative_to('') is True
+assert Path('.').is_relative_to('a') is False
+assert Path('ab/c').is_relative_to('a') is False
+
+# Anchor mismatch and '..' segments
+assert Path('/a/b').is_relative_to('a') is False
+assert Path('a/b').is_relative_to('/a') is False
+assert Path('/a').is_relative_to('.') is False
+assert Path('.').is_relative_to('/') is False
+assert Path('../a').is_relative_to('..') is True
+assert Path('a/..').is_relative_to('a') is True
+assert Path('a').is_relative_to('a/..') is False
+
+# Keyword and unbound calls
+assert Path('/a/b').is_relative_to(other='/a') is True
+assert Path.is_relative_to(Path('/a/b'), '/a') is True
+
+# is_relative_to error cases
+for bad_arg in [123, b'/a', None, ['/a']]:
+    try:
+        Path('/a').is_relative_to(bad_arg)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert (
+            str(e)
+            == f"argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type(bad_arg).__name__}'"
+        )
+
+try:
+    Path('/a').is_relative_to()
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "PurePath.is_relative_to() missing 1 required positional argument: 'other'"
+
+try:
+    Path('/a').is_relative_to('/a', 'b')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) in (
+        'PurePath.is_relative_to() takes 1 positional argument but 2 were given',
+        'PurePath.is_relative_to() takes 2 positional arguments but 3 were given',
+    )
+
+try:
+    Path('/a').is_relative_to('/a', walk_up=True)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "PurePath.is_relative_to() got an unexpected keyword argument 'walk_up'"
+
+try:
+    Path('/a').is_relative_to('/a', other='/b')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "PurePath.is_relative_to() got multiple values for argument 'other'"
+
+# === relative_to method ===
+assert Path('/etc/passwd').relative_to('/etc') == Path('passwd')
+assert Path('/etc/passwd').relative_to(Path('/etc')) == Path('passwd')
+assert Path('/etc/passwd').relative_to('/etc/') == Path('passwd')
+assert Path('/etc/passwd').relative_to('/') == Path('etc/passwd')
+assert Path('/etc/passwd').relative_to('/etc/passwd') == Path('.')
+assert Path('/').relative_to('/') == Path('.')
+
+assert Path('a/b/c').relative_to('a') == Path('b/c')
+assert Path('a/b/c').relative_to('a/b') == Path('c')
+assert Path('a/b/c').relative_to('a/b/c') == Path('.')
+assert Path('a/b/c').relative_to('.') == Path('a/b/c')
+assert Path('a/b/c').relative_to('') == Path('a/b/c')
+assert Path('.').relative_to('.') == Path('.')
+assert Path('.').relative_to('') == Path('.')
+assert Path('../a').relative_to('..') == Path('a')
+assert Path('a/..').relative_to('a') == Path('..')
+
+# Keyword arguments, truthiness of walk_up, and unbound call
+assert Path('/a/b').relative_to(other='/a') == Path('b')
+assert Path.relative_to(Path('/a/b'), '/a') == Path('b')
+assert Path('/etc/passwd').relative_to('/usr', walk_up=True) == Path('../etc/passwd')
+assert Path('/etc/passwd').relative_to(other='/usr', walk_up=1) == Path('../etc/passwd')
+assert Path('/etc/passwd').relative_to('/usr', walk_up='yes') == Path('../etc/passwd')
+# walk_up is not truth-tested when self is already in other's subpath
+assert Path('/a/b').relative_to('/a', walk_up=NotImplemented) == Path('b')
+
+# walk_up=True traversal cases
+assert Path('/a/b').relative_to('/a/c/d/e', walk_up=True) == Path('../../../b')
+assert Path('/').relative_to('/a', walk_up=True) == Path('..')
+assert Path('/').relative_to('/a/b', walk_up=True) == Path('../..')
+assert Path('.').relative_to('a', walk_up=True) == Path('..')
+assert Path('.').relative_to('a/b', walk_up=True) == Path('../..')
+assert Path('a/b').relative_to('c/d', walk_up=True) == Path('../../a/b')
+assert Path('../a/c').relative_to('../a/b', walk_up=True) == Path('../c')
+assert Path('a/..').relative_to('a/b', walk_up=True) == Path('../..')
+deep_prefix = '/'.join(f'p{i}' for i in range(60))
+deep_other = deep_prefix + '/' + '/'.join(f'q{i}' for i in range(40))
+assert Path(deep_prefix + '/leaf').relative_to(deep_other, walk_up=True) == Path('/'.join(['..'] * 40 + ['leaf']))
+
+# relative_to ValueError cases
+rel_value_errors = [
+    ('/etc/passwd', '/usr', False, "'/etc/passwd' is not in the subpath of '/usr'"),
+    ('/etc2/passwd', '/etc', False, "'/etc2/passwd' is not in the subpath of '/etc'"),
+    ('/etc/passwd', 'etc', False, "'/etc/passwd' is not in the subpath of 'etc'"),
+    ('etc/passwd', '/etc', False, "'etc/passwd' is not in the subpath of '/etc'"),
+    ('.', 'a', False, "'.' is not in the subpath of 'a'"),
+    ('/', '/a', False, "'/' is not in the subpath of '/a'"),
+    ('/a', 'b/..', False, "'/a' is not in the subpath of 'b/..'"),
+    ('/etc/passwd', '/usr', 0, "'/etc/passwd' is not in the subpath of '/usr'"),
+    ('/etc/passwd', '/usr', '', "'/etc/passwd' is not in the subpath of '/usr'"),
+    ('/etc/passwd', 'etc', True, "'/etc/passwd' and 'etc' have different anchors"),
+    ('etc/passwd', '/etc', True, "'etc/passwd' and '/etc' have different anchors"),
+    ('a/c', 'a/../b', True, "'..' segment in 'a/../b' cannot be walked"),
+    ('a', '..', True, "'..' segment in '..' cannot be walked"),
+    ('a', '../b', True, "'..' segment in '../b' cannot be walked"),
+    ('/a', 'b/..', True, "'..' segment in 'b/..' cannot be walked"),
+    ("it's/a", "it's/b", False, '"it\'s/a" is not in the subpath of "it\'s/b"'),
+    ("it's/a", "/other's", True, '"it\'s/a" and "/other\'s" have different anchors'),
+    ('/a', "it's/..", True, "'..' segment in \"it's/..\" cannot be walked"),
+]
+for self_s, other_s, wu, expected_msg in rel_value_errors:
+    try:
+        Path(self_s).relative_to(other_s, walk_up=wu)
+        assert False, f'expected ValueError for ({self_s!r}, {other_s!r}, walk_up={wu!r})'
+    except ValueError as e:
+        assert str(e) == expected_msg
+
+# relative_to TypeError cases
+for bad_arg in [123, b'/a', None, ['/a']]:
+    try:
+        Path('/a').relative_to(bad_arg, walk_up=NotImplemented)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert (
+            str(e)
+            == f"argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type(bad_arg).__name__}'"
+        )
+
+try:
+    Path('/a').relative_to('/b', walk_up=NotImplemented)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'NotImplemented should not be used in a boolean context'
+
+try:
+    Path('/a').relative_to()
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "PurePath.relative_to() missing 1 required positional argument: 'other'"
+
+try:
+    Path('/a').relative_to('/b', True)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) in (
+        'PurePath.relative_to() takes 1 positional argument but 2 were given',
+        'PurePath.relative_to() takes 2 positional arguments but 3 were given',
+    )
+
+try:
+    Path('/a').relative_to('/a', extra=1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "PurePath.relative_to() got an unexpected keyword argument 'extra'"
+
+try:
+    Path('/a').relative_to('/a', other='/b')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "PurePath.relative_to() got multiple values for argument 'other'"

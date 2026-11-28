@@ -6,13 +6,15 @@
 
 use std::{
     cell::Cell,
+    cmp::Ordering,
     collections::hash_map::DefaultHasher,
     fmt::Write,
     hash::{Hash, Hasher},
+    iter::repeat_n,
 };
 
 use monty_macros::pyattrs;
-use monty_types::{MontyPath, scan::SegmentPattern};
+use monty_types::{MontyPath, ResourceTracker, scan::SegmentPattern};
 use smallvec::SmallVec;
 
 use crate::{
@@ -26,8 +28,9 @@ use crate::{
     intern::{Interns, StaticStrings},
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
+    string_builder::StringBuilder,
     types::{
-        LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
+        CmpOrder, LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
         dir_scan::{glob_call, walk_call},
         str::{StringRepr, allocate_string},
     },
@@ -56,6 +59,21 @@ impl PartialEq for Path {
     /// Compares only the path string — `cached_hash` is a pure optimisation.
     fn eq(&self, other: &Self) -> bool {
         self.path == other.path
+    }
+}
+
+impl Eq for Path {}
+
+impl PartialOrd for Path {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Path {
+    /// Lexicographic ordering over `/`-split segments (`_parts_normcase` in CPython's `PurePosixPath`).
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.path.split('/').cmp(other.path.split('/'))
     }
 }
 
@@ -199,6 +217,94 @@ impl Path {
     #[expect(clippy::unused_self, reason = "mirrors Path method signature")]
     pub fn is_reserved(&self) -> bool {
         false
+    }
+
+    /// Returns `true` if `self` equals `other` or has `other` among its logical parents.
+    #[must_use]
+    pub fn is_relative_to(&self, other: &Self) -> bool {
+        self.subpath_of(other).is_some()
+    }
+
+    /// Direct relative path slice when `self` is equal to or beneath `other`, else `None`.
+    fn subpath_of(&self, other: &Self) -> Option<&str> {
+        if self.is_absolute() != other.is_absolute() {
+            None
+        } else if self.path == other.path {
+            Some(".")
+        } else if other.path == "." {
+            Some(&self.path)
+        } else if other.path == "/" {
+            Some(&self.path[1..])
+        } else {
+            self.path
+                .strip_prefix(&other.path)
+                .and_then(|rest| rest.strip_prefix('/'))
+        }
+    }
+
+    /// Computes `self.relative_to(other, walk_up=...)` once the direct subpath case has missed.
+    fn relative_to_walk(&self, other: &Self, walk_up: bool, tracker: &ResourceTracker) -> RunResult<String> {
+        if !walk_up {
+            return Err(SimpleException::new_msg(
+                ExcType::ValueError,
+                format!(
+                    "{} is not in the subpath of {}",
+                    StringRepr(&self.path),
+                    StringRepr(&other.path)
+                ),
+            )
+            .into());
+        }
+
+        let same_anchor = self.is_absolute() == other.is_absolute();
+        let self_tail = if same_anchor { self.tail() } else { Vec::new() };
+        let other_tail = other.tail();
+        let common_len = if same_anchor {
+            self_tail.iter().zip(&other_tail).take_while(|(a, b)| a == b).count()
+        } else {
+            0
+        };
+        if other_tail[common_len..].contains(&"..") {
+            return Err(SimpleException::new_msg(
+                ExcType::ValueError,
+                format!("'..' segment in {} cannot be walked", StringRepr(&other.path)),
+            )
+            .into());
+        }
+        if !same_anchor {
+            return Err(SimpleException::new_msg(
+                ExcType::ValueError,
+                format!(
+                    "{} and {} have different anchors",
+                    StringRepr(&self.path),
+                    StringRepr(&other.path)
+                ),
+            )
+            .into());
+        }
+
+        let step = other_tail.len() - common_len;
+        let mut builder = StringBuilder::new(tracker);
+        for (i, part) in repeat_n("..", step)
+            .chain(self_tail[common_len..].iter().copied())
+            .enumerate()
+        {
+            if i > 0 {
+                builder.push('/')?;
+            }
+            builder.push_str(part)?;
+        }
+        builder.finish_raw()
+    }
+
+    /// Non-root components of this path (`_tail` in CPython's `PurePath`).
+    fn tail(&self) -> Vec<&str> {
+        if self.path.is_empty() || self.path == "." || self.path == "/" {
+            Vec::new()
+        } else {
+            let rest = self.path.strip_prefix('/').unwrap_or(&self.path);
+            rest.split('/').filter(|s| !s.is_empty()).collect()
+        }
     }
 
     /// Returns `true` if this path matches the given glob pattern.
@@ -417,6 +523,22 @@ struct PathMatchArgs {
     case_sensitive: Value,
 }
 
+/// `PurePath.relative_to(other, *, walk_up=False)`.
+#[derive(FromArgs)]
+#[from_args(name = "PurePath.relative_to", style = def)]
+struct PathRelativeToArgs {
+    other: Value,
+    #[from_args(kw_only, default = Value::Bool(false))]
+    walk_up: Value,
+}
+
+/// `PurePath.is_relative_to(other)`.
+#[derive(FromArgs)]
+#[from_args(name = "PurePath.is_relative_to", style = def)]
+struct PathIsRelativeToArgs {
+    other: Value,
+}
+
 /// `Path.walk(top_down=True, on_error=None, follow_symlinks=False)`.
 #[derive(FromArgs)]
 #[from_args(name = "Path.walk", style = def)]
@@ -473,6 +595,11 @@ fn path_glob(
 fn extract_path_string<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
     value_as_path_str(val, vm.heap, vm.interns)
         .ok_or_else(|| ExcType::type_error(format!("expected str or Path, got {}", val.py_type_name(vm))))
+}
+
+/// Extracts a path-like string (`str`, `Path`, or `DirEntry`), raising CPython's `PurePath` `TypeError`.
+fn extract_pure_path_str<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
+    value_as_path_str(val, vm.heap, vm.interns).ok_or_else(|| ExcType::type_error_pathlike_str(&val.py_type_name(vm)))
 }
 
 fn fold_joinpath(mut path: Path, parts: &[Value], vm: &VM<'_>) -> RunResult<Path> {
@@ -610,6 +737,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         Ok(Some(self.get(vm.heap).path == other.get(vm.heap).path))
     }
 
+    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(CmpOrder::Ordered(self.get(vm.heap).cmp(other.get(vm.heap))))
+    }
+
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         let p = self.get(vm.heap);
         if let Some(cached) = p.cached_hash.get() {
@@ -745,14 +876,33 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
             Value::None => true,
             value => value.py_bool(vm)?,
         };
-        let Some(pattern_text) = value_as_path_str(path_pattern, vm.heap, vm.interns) else {
-            return Err(ExcType::type_error(format!(
-                "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
-                path_pattern.py_type_name(vm)
-            )));
-        };
+        let pattern_text = extract_pure_path_str(path_pattern, vm)?;
         let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
         Ok(Value::Bool(matched))
+    }
+
+    #[pymethod(IsRelativeTo)]
+    fn is_relative_to<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let PathIsRelativeToArgs { other } = PathIsRelativeToArgs::from_args(args, vm)?;
+        defer_drop!(other, vm);
+        let other_path = Path::new(extract_pure_path_str(other, vm)?.to_owned());
+        Ok(Value::Bool(this.get(vm.heap).is_relative_to(&other_path)))
+    }
+
+    #[pymethod(RelativeTo)]
+    fn relative_to<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let PathRelativeToArgs { other, walk_up } = PathRelativeToArgs::from_args(args, vm)?;
+        defer_drop!(other, vm);
+        defer_drop!(walk_up, vm);
+        let other_path = Path::new(extract_pure_path_str(other, vm)?.to_owned());
+        let relative = if let Some(subpath) = this.get(vm.heap).subpath_of(&other_path) {
+            subpath.to_owned()
+        } else {
+            let allow_walk_up = walk_up.py_bool(vm)?;
+            this.get(vm.heap)
+                .relative_to_walk(&other_path, allow_walk_up, &vm.heap.tracker)?
+        };
+        Ok(Value::allocate(Path::new(relative), vm.heap))
     }
 
     #[pymethod(IsReserved)]

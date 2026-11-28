@@ -812,7 +812,7 @@ impl<'h> PyTrait<'h> for Value {
     }
 }
 
-/// Orders two heap values of the same kind: long ints, strings, bytes, sequences and
+/// Orders two heap values of the same kind: long ints, strings, bytes, sequences, paths and
 /// temporal values; `Incomparable` for any other pair.
 ///
 /// Separate from `py_cmp` so its read guards are released before the caller's
@@ -859,6 +859,7 @@ fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrde
         (HeapReadOutput::TimeDelta(a), HeapReadOutput::TimeDelta(b)) => {
             Ok(CmpOrder::from_total(a.get(vm.heap).partial_cmp(b.get(vm.heap))))
         }
+        (HeapReadOutput::Path(a), HeapReadOutput::Path(b)) => a.py_cmp(&b, vm),
         _ => Ok(CmpOrder::Incomparable),
     }
 }
