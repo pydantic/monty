@@ -4,6 +4,7 @@
 # # Windows-specific coverage lives in open__fs_windows.py.
 # skip-cpython-windows = true
 # ///
+import io
 import sys
 
 is_monty = sys.platform == 'monty'
@@ -783,6 +784,72 @@ with open(root / 'iter_empty.txt') as f:
     for line in f:
         assert False, 'empty file yielded a line'
 
+# enumerate() loads an unread file before building its result.
+with open(root / 'iter.txt') as f:
+    assert list(enumerate(f)) == [(0, 'first\n'), (1, 'second\n'), (2, 'third')]
+    assert f.read() == ''
+with open(root / 'iter.txt') as f:
+    numbered = []
+    for i, line in enumerate(f, 1):
+        numbered.append((i, line.strip()))
+    assert numbered == [(1, 'first'), (2, 'second'), (3, 'third')]
+with open(root / 'iter.txt') as f:
+    assert list(enumerate(f, start=10)) == [(10, 'first\n'), (11, 'second\n'), (12, 'third')]
+with open(root / 'iter.txt') as f:
+    assert list(enumerate(start=-1, iterable=f)) == [(-1, 'first\n'), (0, 'second\n'), (1, 'third')]
+with open(root / 'iter.txt') as f:
+    assert list(enumerate(f, (1 << 63) - 1)) == [
+        ((1 << 63) - 1, 'first\n'),
+        (1 << 63, 'second\n'),
+        ((1 << 63) + 1, 'third'),
+    ]
+
+
+events = []
+
+
+class BigStartIndex:
+    def __index__(self):
+        events.append('index')
+        return 1 << 70
+
+
+class FileWrapper:
+    def __init__(self, handle):
+        self.handle = handle
+
+    def __iter__(self):
+        events.append('iter')
+        return self.handle
+
+
+with open(root / 'iter.txt') as f:
+    assert list(enumerate(FileWrapper(f), BigStartIndex())) == [
+        (1 << 70, 'first\n'),
+        ((1 << 70) + 1, 'second\n'),
+        ((1 << 70) + 2, 'third'),
+    ]
+assert events == ['index', 'iter']
+with open(root / 'iter.txt') as f:
+    assert list(enumerate(f, True)) == [(1, 'first\n'), (2, 'second\n'), (3, 'third')]
+with open(root / 'lines.bin', 'rb') as f:
+    assert list(enumerate(f, 1)) == [(1, b'a\n'), (2, b'b\n'), (3, b'c')]
+with open(root / 'iter_empty.txt') as f:
+    assert list(enumerate(f, 5)) == []
+with open(root / 'iter.txt') as f:
+    assert f.readline() == 'first\n'
+    assert list(enumerate(f, 2)) == [(2, 'second\n'), (3, 'third')]
+    assert list(enumerate(f)) == []
+    f.seek(0)
+    assert list(enumerate(f)) == [(0, 'first\n'), (1, 'second\n'), (2, 'third')]
+with open(root / 'iter.txt') as f:
+    try:
+        enumerate(f, 'not_an_int')
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == "'str' object cannot be interpreted as an integer"
+    assert list(enumerate(f, 1)) == [(1, 'first\n'), (2, 'second\n'), (3, 'third')]
+
 # Consumers that cannot yield to the host see an unread file as not loaded yet.
 if is_monty:
     f = open(root / 'iter.txt')
@@ -794,6 +861,11 @@ if is_monty:
             str(exc)
             == 'iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it'
         )
+    try:
+        enumerate(map(str, f))
+        assert False, 'expected NotImplementedError'
+    except NotImplementedError as exc:
+        assert str(exc) == "OS function 'Path.read_text' cannot suspend in this synchronous context"
     f.seek(0)
     assert list(f) == ['first\n', 'second\n', 'third']
     f.close()
@@ -823,6 +895,11 @@ try:
 except ValueError as exc:
     assert str(exc) == 'I/O operation on closed file.'
 try:
+    enumerate(f)
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'I/O operation on closed file.'
+try:
     for line in f:
         pass
     assert False, 'expected ValueError'
@@ -833,12 +910,17 @@ assert iter(w) is w
 try:
     next(w)
     assert False, 'expected UnsupportedOperation'
-except OSError as exc:
+except io.UnsupportedOperation as exc:
+    assert str(exc) == 'not readable'
+try:
+    list(enumerate(w))
+    assert False, 'expected UnsupportedOperation'
+except io.UnsupportedOperation as exc:
     assert str(exc) == 'not readable'
 try:
     for line in w:
         pass
     assert False, 'expected UnsupportedOperation'
-except OSError as exc:
+except io.UnsupportedOperation as exc:
     assert str(exc) == 'not readable'
 w.close()

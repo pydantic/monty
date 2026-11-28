@@ -1,58 +1,115 @@
 //! Implementation of the enumerate() builtin function.
 
+use num_bigint::BigInt;
 use smallvec::smallvec;
 
 use crate::{
     args::ArgValues,
-    bytecode::VM,
+    builtins::{Builtins, BuiltinsFunctions},
+    bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext},
-    types::{List, allocate_tuple},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    heap::{DropGuard, DropWithContext, Heap},
+    os_dispatch::PostConversionEffect,
+    types::{List, LongInt, OpenFile, allocate_tuple},
     value::Value,
 };
 
-/// Implementation of the enumerate() builtin function.
+/// Implementation of the `enumerate()` builtin function.
 ///
-/// Returns a list of (index, value) tuples.
-/// Note: In Python this returns an iterator, but we return a list for simplicity.
-pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+/// Returns a list of `(index, value)` tuples; on an unread file, yields the
+/// host read that loads its buffer and replays the call.
+pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (iterable, start) = extract_enumerate_args(args, vm)?;
-    // Guard `start` before building the iterator: a non-iterable `iterable`
-    // errors out of `py_iter`, and a heap-backed start must not leak.
-    defer_drop!(start, vm);
+    // CPython validates `start` before acquiring the iterator.
+    let mut iterable_guard = DropGuard::new(iterable, vm);
+    let (_, vm) = iterable_guard.as_parts_mut();
+    let mut index = {
+        defer_drop!(start, vm);
+        EnumIndex::from_start(start.as_ref(), vm)?
+    };
+    let (iterable, vm) = iterable_guard.into_parts();
     let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(iter, vm);
+
+    if let Some(file) = iter.read_as::<OpenFile>(vm.heap)
+        && file.needs_buffer_load(vm)
+    {
+        let effect = PostConversionEffect::LoadThenCall {
+            file_id: file.id(),
+            callable: Value::Builtin(Builtins::Function(BuiltinsFunctions::Enumerate)),
+            args: ArgValues::Two(iter.clone_with_heap(vm.heap), index.into_value(vm.heap)),
+        };
+        return Ok(file.buffer_load_call(vm, effect));
+    }
+
     let mut iter = iter.read(vm);
-
-    // Get start index (default 0)
-    let mut index: i64 = match start {
-        Some(Value::Int(n)) => *n,
-        Some(Value::Bool(b)) => i64::from(*b),
-        Some(v) => {
-            let type_name = v.py_type_name(vm);
-            return Err(SimpleException::new_msg(
-                ExcType::TypeError,
-                format!("'{type_name}' object cannot be interpreted as an integer"),
-            )
-            .into());
-        }
-        None => 0,
-    };
-
     let result: Vec<Value> = Vec::new();
     let mut result_guard = DropGuard::new(result, vm);
     let (result, vm) = result_guard.as_parts_mut();
 
     while let Some(item) = iter.py_next(vm)? {
-        // Create tuple (index, item)
-        let tuple_val = allocate_tuple(smallvec![Value::Int(index), item], vm.heap);
+        let idx = index.next_value(vm.heap);
+        let tuple_val = allocate_tuple(smallvec![idx, item], vm.heap);
         result.push(tuple_val);
-        index += 1;
     }
 
     let (result, vm) = result_guard.into_parts();
-    Ok(Value::allocate(List::new(result), vm.heap))
+    Ok(CallResult::Value(Value::allocate(List::new(result), vm.heap)))
+}
+
+/// Counter for `enumerate()`, staying in `i64` until it crosses `i64::MAX`.
+enum EnumIndex {
+    Small(i64),
+    Big(BigInt),
+}
+
+impl EnumIndex {
+    fn from_start(start: Option<&Value>, vm: &mut VM<'_>) -> RunResult<Self> {
+        match start {
+            None => Ok(Self::Small(0)),
+            Some(Value::Int(n)) => Ok(Self::Small(*n)),
+            Some(Value::Bool(b)) => Ok(Self::Small(i64::from(*b))),
+            Some(v) => {
+                let indexed = v.py_index(vm)?;
+                defer_drop!(indexed, vm);
+                Ok(match indexed {
+                    Value::Int(n) => Self::Small(*n),
+                    Value::Bool(b) => Self::Small(i64::from(*b)),
+                    other => {
+                        let big = other.as_long_int(vm).expect("py_index returned an integer");
+                        Self::Big(big.clone())
+                    }
+                })
+            }
+        }
+    }
+
+    fn into_value(self, heap: &Heap) -> Value {
+        match self {
+            Self::Small(n) => Value::Int(n),
+            Self::Big(n) => LongInt::new(n).into_value(heap),
+        }
+    }
+
+    fn next_value(&mut self, heap: &Heap) -> Value {
+        match self {
+            Self::Small(n) => {
+                let current = Value::Int(*n);
+                if let Some(next) = n.checked_add(1) {
+                    *n = next;
+                } else {
+                    *self = Self::Big(BigInt::from(*n) + 1);
+                }
+                current
+            }
+            Self::Big(n) => {
+                let current = LongInt::new(n.clone()).into_value(heap);
+                *n += 1;
+                current
+            }
+        }
+    }
 }
 
 /// Extracts `enumerate(iterable, start=0)` arguments, faithfully mirroring

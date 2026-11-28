@@ -27,7 +27,8 @@
 //!
 //! Suspendable advancement loads an unread file through [`buffer_load_call`]
 //! with a `FileNext` effect, then returns the first line. This applies to
-//! `next()`, loops and lazy `map`/`filter` consumers. For synchronous consumers,
+//! `next()`, loops and lazy `map`/`filter` consumers; `enumerate()` loads an
+//! unread file with `LoadThenCall`. For synchronous consumers,
 //! [`PyValue::next_sync`](crate::py_value::PyValue::next_sync) rejects an unread file with `NotImplementedError`.
 //!
 //! [`buffer_load_call`]: HeapObjectRead::buffer_load_call
@@ -64,7 +65,7 @@
 //!   cookie. Round-trips through `seek()` correctly.
 //! - `seek(N)` in text mode accepts any char-index offset, where CPython
 //!   restricts it to `seek(0)`, `seek(0, 2)`, or a cookie from `tell()`.
-//! - Iterating an unread file through a synchronous consumer (`list(f)`, `enumerate(f)`) raises
+//! - Iterating an unread file through a synchronous consumer (`list(f)`, `zip(f, …)`) raises
 //!   `NotImplementedError` until a read or `seek()` has loaded the buffer.
 //!
 //! Any code path that needs one of these should be added explicitly
