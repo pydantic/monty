@@ -125,33 +125,33 @@ def add_label(label):
     return decorator
 
 
+def make_dynamic_base(tag_val):
+    class DynamicBase:
+        dyn_tag = tag_val
+
+    return DynamicBase
+
+
 class HeaderScope:
     prefix = 'hdr'
+    base_arg = 'from-outer-var'
     recorded = []
 
     class TrackedBase:
         def __init_subclass__(cls, tag='none'):
             cls.recorded_tag = tag
 
-    def make_base(tag_val):
-        HeaderScope_tag = tag_val
-
-        class DynamicBase:
-            dyn_tag = HeaderScope_tag
-
-        return DynamicBase
-
     @add_label(prefix + '-decorated')
     class Child(TrackedBase, tag=prefix + '-kw'):
         pass
 
-    class DynChild(make_base('from-outer-fn')):
+    class DynChild(make_dynamic_base(base_arg)):
         pass
 
 
 assert HeaderScope.Child.recorded_tag == 'hdr-kw'
 assert HeaderScope.Child.label == 'hdr-decorated'
-assert HeaderScope.DynChild.dyn_tag == 'from-outer-fn'
+assert HeaderScope.DynChild.dyn_tag == 'from-outer-var'
 
 
 # === Lexical scope isolation: outer class vars are NOT visible inside inner class bodies or methods ===
@@ -404,7 +404,7 @@ assert env == Envelope('alice', Envelope.Payload('hello', 5))
 
 # === Rebinding / overwriting a nested class name in the outer class body ===
 class ReboundInner:
-    class Item:
+    class Item:  # pyright: ignore[reportRedeclaration]
         version = 1
 
     first_item_cls = Item

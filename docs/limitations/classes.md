@@ -35,7 +35,7 @@ CPython-matching features: instance methods, `__init__` (full parameter
 shapes), instance and class attribute get/set (including `setattr(Foo, ...)`
 and function-attributes-become-methods), bound methods, class variables
 (arbitrary expressions, evaluated in a real suspendable class-body scope),
-nested class definitions (`class Outer: class Inner: ...`),
+nested class definitions,
 class and method decorators (including `property`, `classmethod`, and `staticmethod`),
 `__repr__`/`__str__`/`__enter__`/`__exit__`/`__eq__`/`__hash__` dispatch,
 `__call__`, `__getitem__`/`__setitem__`, unary `+`/`-`, and binary numeric operators
@@ -175,8 +175,9 @@ order and error wording, but with these divergences:
     (`[n + offset for n in nums]` referencing a class variable `offset` raises
     `NameError` in CPython but succeeds in Monty).
 - **Same-name collision is rejected, not resolved.** When an enclosing-function
-    local and a class variable share a name *and* a method captures the enclosing
-    one, CPython keeps the two distinct (a class-dict entry vs. a closure cell).
+    local and a class variable share a name *and* a method or nested class
+    captures the enclosing one (e.g. `def f(): x = 1; class Outer: x = 2; class Inner: y = x`),
+    CPython keeps the two distinct (a class-dict entry vs. a closure cell).
     Monty maps one name to a single slot and so cannot represent both; it raises
     `NotImplementedError` at compile time ("class member 'x' that shadows a
     captured variable of the same name from an enclosing scope") rather than
