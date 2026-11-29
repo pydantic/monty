@@ -3,6 +3,7 @@
 # ///
 # add_ints is a host function, so each call suspends Monty until the host returns.
 from collections import Counter, defaultdict, deque
+from itertools import islice
 
 
 class Source:
@@ -30,7 +31,7 @@ assert tuple(map(lambda x: add_ints(x, 1), [1, 2])) == (2, 3)
 original = (1, 2)
 assert tuple(original) is original
 assert tuple() is tuple([])
-assert list(map(lambda x: add_ints(x, 1), [1, 2])) == [2, 3]
+assert list(map(lambda x: add_ints(x, 1), islice(range(4), 1, 3))) == [2, 3]
 assert list(filter(lambda x: add_ints(x, 0), [0, 1, 2])) == [1, 2]
 
 

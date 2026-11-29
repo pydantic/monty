@@ -904,7 +904,7 @@ impl Set {
     /// Runs synchronously when iteration needs no Python execution or suspension.
     /// `Ok(None)` leaves the source for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
-        if source.py_type(vm).is_sync_iterable() {
+        if source.is_sync_iterable(vm.heap) {
             let source = mem::replace(source, Value::Undefined);
             let set = Self::from_iterable(source, vm)?;
             return Ok(Some(Value::allocate(set, vm.heap)));
@@ -945,8 +945,10 @@ impl Set {
         // colliding `__eq__` that raises — so the half-built set rides in a
         // guard until it is handed back whole.
         let mut set_guard = DropGuard::new(Self::with_capacity(capacity), vm);
-        loop {
+        for index in 0.. {
             let (set, vm) = set_guard.as_parts_mut();
+            // A source can keep yielding the same item without growing the set.
+            vm.heap.tracker().check_memory_time_every(index)?;
             let Some(item) = iterator.py_next(vm)? else {
                 break;
             };
@@ -1537,7 +1539,7 @@ impl FrozenSet {
         if source.get_as::<Self>(vm.heap).is_some() {
             return Ok(Some(mem::replace(source, Value::Undefined)));
         }
-        if source.py_type(vm).is_sync_iterable() {
+        if source.is_sync_iterable(vm.heap) {
             let source = mem::replace(source, Value::Undefined);
             let set = Set::from_iterable(source, vm)?;
             return Ok(Some(Value::allocate(Self::from_set(set), vm.heap)));

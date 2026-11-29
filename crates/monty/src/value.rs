@@ -988,6 +988,29 @@ impl Value {
         }
     }
 
+    /// Whether acquiring and advancing an iterator over this value can run entirely in Rust.
+    #[must_use]
+    pub(crate) fn is_sync_iterable(&self, heap: &Heap) -> bool {
+        self.sync_iterable_type(heap).is_some()
+    }
+
+    /// Returns the native type if its iterator can be driven synchronously.
+    #[must_use]
+    pub(crate) fn sync_iterable_type(&self, heap: &Heap) -> Option<Type> {
+        let ty = if let Self::Ref(id) = self {
+            let data = heap.get(*id);
+            if let HeapData::Itertools(iter) = data
+                && iter.has_sync_sources()
+            {
+                return Some(iter.py_type());
+            }
+            data.py_type().native()?
+        } else {
+            self.py_type_shallow()
+        };
+        ty.is_sync_iterable().then_some(ty)
+    }
+
     /// Resolved display name of this value's type for error messages and
     /// reprs — user-class instances, named tuples, and host class instances
     /// render as their real class name rather than a generic placeholder.

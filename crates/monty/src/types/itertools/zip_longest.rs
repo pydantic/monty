@@ -6,7 +6,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
+    heap::{DropGuard, DropWithContext, Heap, HeapId, HeapReadMut},
     types::{
         Tuple, TupleVec,
         itertools::{ItertoolsIter, step::next_source},
@@ -27,13 +27,16 @@ pub(crate) struct ZipLongest {
     fillvalue: Value,
     /// How many slots are still live.
     active: usize,
+    #[serde(default)]
+    pub(super) sources_are_sync: bool,
 }
 
 impl ZipLongest {
     /// Takes the sources already resolved by `py_iter`, unlike `chain`'s lazy
     /// arguments: CPython resolves every `zip_longest` argument up front.
-    pub(crate) fn new(sources: Vec<Value>, fillvalue: Value) -> Self {
+    pub(crate) fn new(sources: Vec<Value>, fillvalue: Value, heap: &Heap) -> Self {
         Self {
+            sources_are_sync: sources.iter().all(|source| source.is_sync_iterable(heap)),
             active: sources.len(),
             sources: sources.into_iter().map(Some).collect(),
             fillvalue,

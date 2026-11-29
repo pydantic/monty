@@ -3666,3 +3666,34 @@ sources = [
         serde_json::json!({})
     );
 }
+
+#[test]
+fn sync_iterable_adaptors_need_no_iteration_frame_after_restore() {
+    let (repl, _) = init_repl(
+        r"
+from itertools import batched, chain, cycle, islice, pairwise, tee, zip_longest
+
+rows = zip_longest(pairwise(range(4)), [10, 20])
+left, right = tee(rows)
+(fork,) = tee(left, 1)
+source = batched(islice(chain(fork, [((3, 4), 40)]), 4), 2)
+",
+    );
+    let mut repl = round_trip_repl(&repl);
+    feed_run_print(
+        &mut repl,
+        r"
+assert list(source) == [(((0, 1), 10), ((1, 2), 20)), (((2, 3), None), ((3, 4), 40))]
+assert tuple(right) == (((0, 1), 10), ((1, 2), 20), ((2, 3), None))
+assert bytes(islice(cycle([1, 2]), 5)) == bytes([1, 2, 1, 2, 1])
+assert next(islice(range(1), 0), 'done') == 'done'
+assert next(map(abs, islice([-2, -3], 1))) == 2
+assert next(filter(None, islice([0, 3], 2))) == 3
+",
+    )
+    .unwrap();
+    assert_eq!(
+        to_value(&repl).unwrap()["interns"]["frozen_functions"],
+        serde_json::json!({})
+    );
+}
