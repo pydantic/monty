@@ -19,7 +19,7 @@ use crate::{
     value::Value,
 };
 
-/// Calls `callable()` for each item until a result compares `==` to `sentinel`.
+/// Calls `callable()` for each item until `sentinel == result`.
 ///
 /// `callable` and `sentinel` are OWNED refs held directly here — not in a
 /// referenced container — so `py_dec_ref_ids` and `for_each_child_id` must both
@@ -28,7 +28,7 @@ use crate::{
 pub(crate) struct CallableIterator {
     /// Invoked with no arguments to produce each item.
     callable: Value,
-    /// Iteration stops once a result compares `==` to this.
+    /// The left operand of the equality check that ends iteration.
     sentinel: Value,
     /// Latches on exhaustion so a spent iterator never calls `callable` again.
     done: bool,
@@ -87,7 +87,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CallableIterator> {
         Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
 
-    /// Calls `callable()` and yields the result unless it `==` `sentinel`.
+    /// Calls `callable()` and yields the result unless `sentinel == result`.
     ///
     /// The heap borrow is resolved to owned clones and released BEFORE the call:
     /// `callable` re-enters Python and may reach this same iterator through a
