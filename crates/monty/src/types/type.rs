@@ -89,7 +89,8 @@ impl Type {
         self.def().iterator
     }
 
-    /// Whether iteration can be collected without calling Python or suspending.
+    /// Whether this native iterable can be drained without running Python or suspending.
+    /// Suspendable constructors use a frame for other types, including iterators that wrap callbacks or files.
     pub(crate) fn is_sync_iterable(self) -> bool {
         self.def().sync_iterable
     }

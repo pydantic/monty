@@ -3,6 +3,7 @@
 # ///
 from collections import Counter, defaultdict, deque
 
+
 class Source:
     def __init__(self):
         self.i = 0
@@ -17,6 +18,7 @@ class Source:
             raise StopIteration
         return self.i
 
+
 assert list(Source()) == [1, 2, 3]
 assert tuple(Source()) == (1, 2, 3)
 assert set(Source()) == {1, 2, 3}
@@ -30,12 +32,15 @@ assert tuple() is tuple([])
 assert list(map(lambda x: add_ints(x, 1), [1, 2])) == [2, 3]
 assert list(filter(lambda x: add_ints(x, 0), [0, 1, 2])) == [1, 2]
 
+
 def generate():
     yield add_ints(1, 2)
     yield add_ints(2, 3)
 
+
 assert list(generate()) == [3, 5]
 assert tuple(generate()) == (3, 5)
+
 
 class Bad(Source):
     def __next__(self):
@@ -43,6 +48,7 @@ class Bad(Source):
         if self.i == 2:
             raise ValueError('failed')
         return self.i
+
 
 try:
     list(Bad())
@@ -58,15 +64,18 @@ except ValueError as exc:
 
 for constructor in (set, frozenset):
     events = []
+
     class Key:
         def __hash__(self):
             events.append('hash')
             return 1
+
     def keys():
         events.append('first')
         yield Key()
         events.append('second')
         yield add_ints(1, 0)
+
     constructor(keys())
     assert events == ['first', 'hash', 'second']
 
@@ -75,6 +84,7 @@ def pairs():
     yield ('first', add_ints(1, 0))
     yield ('second', add_ints(2, 0))
 
+
 assert dict(pairs(), third=3) == {'first': 1, 'second': 2, 'third': 3}
 try:
     dict(iter([('ok', 1), ('short',)]))
@@ -82,20 +92,26 @@ try:
 except ValueError as exc:
     assert str(exc) == 'dictionary update sequence element #1 has length 1; 2 is required'
 
+
 class Pair:
     def __iter__(self):
         yield 'inner'
         yield add_ints(3, 4)
 
+
 assert dict([Pair()]) == {'inner': 7}
 
 assert bytes(Source()) == b'\x01\x02\x03'
 events = []
+
+
 def bad_bytes():
     events.append('first')
     yield 256
     events.append('second')
     yield add_ints(1, 0)
+
+
 try:
     bytes(bad_bytes())
     assert False
