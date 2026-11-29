@@ -101,8 +101,7 @@ methods and attributes are:
     backing buffer as `read()`.
 - `readline()` — one line from the shared buffer; `''`/`b''` at EOF.
 - `readlines()` — a `list` of all remaining lines.
-- `__iter__()` / `__next__()` — loading an unread file is possible only from `for` loops and `next()`; see the
-    divergences below.
+- `__iter__()` / `__next__()` — iterates the remaining lines. Loading an unread file requires a consumer that can suspend.
 - `tell()` — current position. **Text-mode divergence**: returns a
     char-index, not CPython's opaque byte cookie. Round-trips through
     `seek()` correctly.
@@ -145,7 +144,9 @@ Everything else raises `AttributeError`, including: `truncate()`,
     They raise `NotImplementedError: iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it`
     (`_io.BufferedReader` in binary mode).
     This also applies when they consume the file through `map` or `filter`.
-    Load the buffer first with a read or `seek()`, or use `next()`, a loop or a comprehension.
+    Use `next()`, a `for` loop, a comprehension, or a [collection constructor that accepts lines](iter.md), such as
+    `list(f)`, `tuple(f)`, `set(f)`, `frozenset(f)`, `collections.deque(f)`, or `collections.Counter(f)`.
+    To use a synchronous consumer, load the buffer first with a read or `seek()`.
 - `close()` releases the cached buffer (matching CPython), returning its memory
     when no other value, such as `data = f.read()`, retains it.
 - Reading a closed file always raises `ValueError: I/O operation on closed file.`,

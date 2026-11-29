@@ -141,8 +141,8 @@ Each links to the page that owns it, which is where the full account lives:
     ([assert.md](assert.md)).
 - **`enumerate`, `zip` and `reversed` are eager**, not lazy.
     So `enumerate(itertools.count())` runs until a resource limit trips ([builtins.md](builtins.md)).
-    `map` and `filter` are lazy, but synchronous consumers such as `sorted()` cannot suspend in their callbacks
-    ([iter.md](iter.md)).
+    `map` and `filter` are lazy. Their callbacks can suspend when driven by `list()` or `for`.
+    `sorted()` runs those callbacks synchronously ([iter.md](iter.md)).
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine: no `bytes` patterns, and some error messages
     differ ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise

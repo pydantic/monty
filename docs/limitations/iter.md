@@ -8,7 +8,7 @@
     `__iter__` or `__next__` methods, in generator bodies (see [generators.md](generators.md)), or in callbacks
     reached through `map` and `filter`.
     An external or OS call raises `NotImplementedError` inside the method or callback, where it can be caught.
-    An iterator driven by a suspendable consumer can still call synchronous callbacks internally.
+    When `list()` or `for` advances `map` or `filter`, their callbacks can suspend.
 
 - `iter(callable, sentinel)` runs `callable` synchronously, so one that calls an external/OS function cannot suspend and
     raises `NotImplementedError`, like `sorted(key=...)`.
