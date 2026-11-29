@@ -68,7 +68,7 @@ pub(crate) struct TypeDef {
     pub sequence_repeat: bool,
     /// Whether this is one of CPython's concrete iterator types.
     pub iterator: bool,
-    /// Iteration can be collected without calling Python or suspending.
+    /// Every instance can acquire and advance its iterator without running Python or suspending.
     pub sync_iterable: bool,
     /// How calling the type constructs an instance.
     pub ctor: Constructor,
@@ -1288,12 +1288,20 @@ mod tests {
     use monty_types::{BuiltinsFunctions, MontyType, ResourceTracker};
     use strum::{IntoEnumIterator, VariantNames};
 
-    use super::{ExcType, Type};
+    use super::{ExcType, Type, TypeDef};
     use crate::{
         builtins::Builtins,
         object_bridge::MontyTypeExt,
         types::{TypeRef, type_ref::c3_merge},
     };
+
+    #[test]
+    fn sync_iterable_requires_opt_in() {
+        let iterator = TypeDef::new("example_iterator", &[Type::Object]).iterator();
+        assert!(iterator.iterator);
+        assert!(!iterator.sync_iterable);
+        assert!(iterator.sync_iterable().sync_iterable);
+    }
 
     /// Types hash by name and dicts persist the hash, so every name must stay
     /// the one the pre-table enums gave it; types added since are not listed.

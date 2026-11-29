@@ -156,7 +156,7 @@ impl Tuple {
         // Unknown iterables use a frame that collects items before constructing the tuple.
         match value {
             None => Ok(CallResult::Value(Self::empty(vm.heap))),
-            // Named tuples still need conversion to a plain tuple.
+            // Only plain tuples are returned by identity. Named tuples are copied into a plain tuple.
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(CallResult::Value(v)),
             Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
                 let items = collect_owned_iterable(v, vm)?;
