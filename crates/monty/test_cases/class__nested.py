@@ -141,6 +141,12 @@ class HeaderScope:
         def __init_subclass__(cls, tag='none'):
             cls.recorded_tag = tag
 
+    def make_base(tag_val):  # pyright: ignore[reportSelfClsParameterName]
+        class DynamicBase:
+            dyn_tag = tag_val
+
+        return DynamicBase
+
     @add_label(prefix + '-decorated')
     class Child(TrackedBase, tag=prefix + '-kw'):
         pass
@@ -148,10 +154,14 @@ class HeaderScope:
     class DynChild(make_dynamic_base(base_arg)):
         pass
 
+    class LocalFnChild(make_base('from-outer-fn')):
+        pass
+
 
 assert HeaderScope.Child.recorded_tag == 'hdr-kw'
 assert HeaderScope.Child.label == 'hdr-decorated'
 assert HeaderScope.DynChild.dyn_tag == 'from-outer-var'
+assert HeaderScope.LocalFnChild.dyn_tag == 'from-outer-fn'
 
 
 # === Lexical scope isolation: outer class vars are NOT visible inside inner class bodies or methods ===
