@@ -109,8 +109,8 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
         ));
     }
 
-    // None contributes no counts, dicts supply counts directly, and known native iterables cannot suspend.
-    // All other sources need a frame so iteration can suspend between counting items.
+    // Omitted input and None contribute no counts. Dict-backed sources supply counts without iteration.
+    // Other sources need a frame unless their native type guarantees synchronous iteration.
     if source.as_ref().is_some_and(|v| {
         !matches!(v, Value::None)
             && !v.py_type(vm).native().is_some_and(Type::is_sync_iterable)

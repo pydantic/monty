@@ -236,8 +236,8 @@ jobs:
       - run: python3 -V
       - run: cargo llvm-cov clean --workspace
 
-      # coverage for `make test-type-checking`
-      - run: cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed
+      # Type checker and proc-macro coverage.
+      - run: cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed -p monty-macros
       # subprocess protocol + worker mode + worker pool. The pool tests spawn a
       # real `monty` binary: build it plainly first (outside the llvm-cov
       # target dir) and point the tests at it explicitly.

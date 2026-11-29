@@ -1,17 +1,26 @@
 # `iter()` and iterators
 
-- `list()`, `tuple()`, `set()`, `frozenset()`, `dict()`, `bytes()`, `collections.deque()`,
-    `collections.Counter()` and `collections.defaultdict()` can suspend while consuming an iterable.
-    For iterables that may suspend, `tuple()` builds a temporary list before allocating the tuple, increasing peak memory.
-    `frozenset()` builds a temporary set, and `bytes()` uses a temporary byte buffer.
-    Other synchronous native consumers such as `sum`, `sorted` and `itertools` adaptors cannot suspend in user
-    `__iter__` or `__next__` methods, in generator bodies (see [generators.md](generators.md)), or in callbacks
-    reached through `map` and `filter`.
-    An external or OS call raises `NotImplementedError` inside the method or callback, where it can be caught.
-    When `list()` or `for` advances `map` or `filter`, their callbacks can suspend.
+## Suspension
 
-- `iter(callable, sentinel)` runs `callable` synchronously, so one that calls an external/OS function cannot suspend and
-    raises `NotImplementedError`, like `sorted(key=...)`.
+`iter(obj)` can suspend in `obj.__iter__()`.
+`for` loops, comprehensions, and `functools.reduce()` can suspend while acquiring or advancing an iterator.
+`next()` can suspend while advancing an iterator.
+
+`list()`, `tuple()`, `set()`, `frozenset()`, `dict()`, `bytes()`, `collections.deque()`, `collections.Counter()`,
+and `collections.defaultdict()` can suspend while consuming an iterable.
+On the suspendable path, `tuple()` builds a temporary list, `frozenset()` builds a temporary set, and `bytes()` fills
+a temporary byte buffer.
+
+A `map()` or `filter()` callback can suspend when the consumer supports suspension while advancing the adaptor.
+Synchronous consumers such as `sum()`, `sorted()`, and `itertools.islice()` drive inputs without yielding to the host.
+A host call made in a Python iterator method, generator body, or callback they drive raises `NotImplementedError`
+inside that Python code.
+
+## Two-argument `iter()`
+
+- `iter(callable, sentinel)` calls `callable` synchronously. An external or OS call raises `NotImplementedError`.
+
+## Other differences
 
 - The vendored type stub is upstream typeshed's verbatim, so `-t` accepts `iter(obj)` for an object with only
     `__getitem__`; Monty has no `__getitem__` iteration fallback and raises `TypeError` at runtime.

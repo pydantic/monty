@@ -195,3 +195,52 @@ fn inferred_lifetimes(mut owner: Type) -> Type {
     }
     owner
 }
+
+#[cfg(test)]
+mod tests {
+    use super::expand;
+
+    #[test]
+    fn rejects_invalid_attribute_declarations() {
+        for (members, expected) in [
+            ("", "declare type Receiver"),
+            ("type Receiver = &bool;", "expected a named receiver type"),
+            ("type Receiver = i32;", "unsupported native receiver type"),
+            ("type Receiver = HeapRead;", "expected a heap payload type"),
+            ("type Receiver = HeapRead<'h>;", "expected a heap payload type"),
+            (
+                "type Receiver = bool; const KEY: u8 = 0;",
+                "#[pyattrs] supports Receiver and associated functions only",
+            ),
+            (
+                "type Receiver = bool; #[pymethod()] fn first() {}",
+                "expected a StaticStrings key",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A, B)] fn first() {}",
+                "expected one StaticStrings key",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] #[pyvalue(B)] fn first() {}",
+                "use one Python attribute annotation per function",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] #[cfg_attr(test, cfg(any()))] fn first() {}",
+                "use #[cfg] for conditional Python attributes",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] fn first() {} #[pyvalue(A)] fn second() {}",
+                "duplicate Python attribute name",
+            ),
+        ] {
+            let input = syn::parse_str(&format!("impl PyAttrs for Methods {{ {members} }}")).unwrap();
+            assert_eq!(expand(input).unwrap_err().to_string(), expected, "{members}");
+        }
+
+        let inherent = syn::parse_quote!(impl Methods {});
+        assert_eq!(
+            expand(inherent).unwrap_err().to_string(),
+            "#[pyattrs] requires a trait implementation"
+        );
+    }
+}

@@ -133,7 +133,7 @@ impl Tuple {
                 // Use empty tuple singleton
                 Ok(CallResult::Value(vm.heap.get_empty_tuple()))
             }
-            // Named tuples still need conversion to a plain tuple.
+            // Only plain tuples are returned by identity. Named tuples are copied into a plain tuple.
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(CallResult::Value(v)),
             Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
                 let items = collect_owned_iterable(v, vm)?;
