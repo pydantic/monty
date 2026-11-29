@@ -1911,7 +1911,7 @@ class Iterator:
 #[test]
 fn repl_native_iteration_needs_no_additional_frame() {
     let (mut repl, _) = init_repl(
-        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(map(abs, [-1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(filter(None, [[], [1]]))) == 1\n    return 42",
+        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    return 42",
     );
     *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(1));
     assert_eq!(feed_run_print(&mut repl, "consume()").unwrap(), MontyObject::int(42));
@@ -3560,4 +3560,21 @@ fn resume_pending_in_turn_keeps_the_turn_clock() {
         second < first,
         "a new turn should restart the clock: {second:?} >= {first:?}"
     );
+}
+
+#[test]
+fn list_iterator_survives_dumps() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl.feed_start("list(source)", vec![], PrintWriter::Disabled).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("iter", vec![]),
+            ("next", vec![1]),
+            ("next", vec![2]),
+            ("next", vec![3]),
+            ("next", vec![4]),
+        ],
+    );
+    assert_eq!(value, MontyObject::list([1, 2, 3].into_iter().map(MontyObject::int)));
 }

@@ -1,10 +1,11 @@
 # `iter()` and iterators
 
-- Collection constructors and synchronous native consumers such as `sum`, `sorted` and `itertools` adaptors cannot
-    suspend in user `__iter__` or `__next__` methods, in generator bodies (see [generators.md](generators.md)), or in
-    callbacks reached through `map` and `filter`.
+- Collection constructors other than `list()` and synchronous native consumers such as `sum`, `sorted` and
+    `itertools` adaptors cannot suspend in user `__iter__` or `__next__` methods, in generator bodies
+    (see [generators.md](generators.md)), or in callbacks reached through `map` and `filter`.
     An external or OS call raises `NotImplementedError` inside the method or callback, where it can be caught.
-    This restriction does not apply to `for`, comprehensions, direct `iter()`/`next()`, or `functools.reduce()`.
+    `list()`, `for`, comprehensions, direct `iter()`/`next()`, and `functools.reduce()` can suspend, but an
+    iterator they drive can still use synchronous callbacks internally.
 
 - `iter(callable, sentinel)` runs `callable` synchronously, so one that calls an external/OS function cannot suspend and
     raises `NotImplementedError`, like `sorted(key=...)`.

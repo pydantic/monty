@@ -242,9 +242,9 @@ def generate():
         yield host_call()
     except NotImplementedError as exc:
         yield str(exc)
-assert list(generate()) == [
-    "external function 'host_call' cannot suspend in this synchronous context"
-]
+assert tuple(generate()) == (
+    "external function 'host_call' cannot suspend in this synchronous context",
+)
 "#;
     MontyRun::new(
         code.to_owned(),
