@@ -1240,6 +1240,9 @@ pub enum StaticStrings {
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__setattr__")]
     DunderSetattr,
+    /// `sys.__stdin__` attribute.
+    #[strum(serialize = "__stdin__")]
+    DunderStdin,
     /// `__suppress_context__` of an exception, set by `raise ... from`.
     #[strum(serialize = "__suppress_context__")]
     DunderSuppressContext,
@@ -2946,6 +2949,8 @@ pub enum StaticStrings {
     StatisticsError,
     /// `sys.stderr` attribute and the marker it holds.
     Stderr,
+    /// `sys.stdin` attribute.
+    Stdin,
     /// `statistics.stdev()` function.
     Stdev,
     /// `sys.stdout` attribute and the marker it holds.
