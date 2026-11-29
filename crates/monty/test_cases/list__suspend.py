@@ -100,7 +100,7 @@ class Pair:
         yield add_ints(3, 4)
 
 
-assert dict([Pair()]) == {'inner': 7}
+assert dict([('first', 1), Pair(), ('last', 3)]) == {'first': 1, 'inner': 7, 'last': 3}
 assert defaultdict(int, [Pair()]) == {'inner': 7}
 
 

@@ -786,23 +786,27 @@ impl<'h> HeapReadMut<'h, Dict> {
     }
 }
 
-/// Validates and inserts each pair before advancing the source.
+/// Unpacks native sequence pairs directly and iterates other pairs with suspension support.
 pub(crate) const DICT_SOURCE: &str = r"
 def __monty_dict(object, extras, dict_type, value_error):
     result = dict_type()
     index = 0
     for item in object:
-        length = 0
-        key = None
-        value = None
-        for part in item:
-            if length == 0:
-                key = part
-            elif length == 1:
-                value = part
-            length += 1
-        if length != 2:
-            raise value_error(f'dictionary update sequence element #{index} has length {length}; 2 is required')
+        match item:
+            case (key, value):
+                pass
+            case _:
+                length = 0
+                key = None
+                value = None
+                for part in item:
+                    if length == 0:
+                        key = part
+                    elif length == 1:
+                        value = part
+                    length += 1
+                if length != 2:
+                    raise value_error(f'dictionary update sequence element #{index} has length {length}; 2 is required')
         result[key] = value
         index += 1
     result.update(extras)
