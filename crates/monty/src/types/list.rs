@@ -9,6 +9,8 @@ use super::{
     CmpOrder, PyTrait,
     iter::{collect_owned_iterable, collect_python_iterator},
 };
+#[cfg(feature = "test-hooks")]
+use crate::intern::StaticStrings;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
@@ -365,11 +367,15 @@ impl List {
         match value {
             None => Ok(CallResult::Value(Self::empty(vm.heap))),
             Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
-                let items = collect_owned_iterable(v, vm)?;
-                Ok(CallResult::Value(Self::allocate(items, vm.heap)))
+                Self::collect_sync(v, vm).map(CallResult::Value)
             }
             Some(v) => vm.call_frozen_exact(FrozenFunction::List, [v]),
         }
+    }
+
+    fn collect_sync(iterable: Value, vm: &mut VM<'_>) -> RunResult<Value> {
+        let items = collect_owned_iterable(iterable, vm)?;
+        Ok(Self::allocate(items, vm.heap))
     }
 }
 
@@ -1114,6 +1120,13 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
             list.py_iadd_impl(iterable, vm)?;
         }
         Ok(Value::None)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[pyclassmethod(ListSync)]
+    fn sync(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let iterable = args.get_one_arg("list._sync", vm.heap)?;
+        List::collect_sync(iterable, vm).map(CallResult::Value)
     }
 
     #[pymethod(Append)]

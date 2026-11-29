@@ -234,6 +234,7 @@ assert next(g, None) is None
 
 /// A consumer that advances in Rust cannot suspend, so a host call in the generator
 /// body raises a catchable `NotImplementedError` there; `for` and `next()` suspend normally.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn synchronous_consumers_cannot_suspend_generators() {
     let code = r#"
@@ -242,7 +243,7 @@ def generate():
         yield host_call()
     except NotImplementedError as exc:
         yield str(exc)
-assert sorted(generate()) == [
+assert list._sync(generate()) == [
     "external function 'host_call' cannot suspend in this synchronous context"
 ]
 "#;
