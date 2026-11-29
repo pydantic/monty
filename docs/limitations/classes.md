@@ -459,7 +459,7 @@ every construction request. Divergences:
     does.
 - `__contains__` cannot suspend on an external or OS call; it raises `NotImplementedError` inside the method.
     `__iter__` and `__next__` have the same restriction in synchronous native iterator consumers such as `sorted()`,
-    but not in `list()`, `tuple()`, `for`, comprehensions, direct `iter()`/`next()`, or `functools.reduce()` calls.
+    Collection constructors and `for`, comprehensions, direct `iter()`/`next()`, and `functools.reduce()` can suspend.
     See [iter.md](iter.md) for other iteration restrictions.
     Two related protocols are still not dispatched:
     - the legacy `__getitem__`-only fallback: CPython iterates a class defining

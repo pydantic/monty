@@ -3595,3 +3595,33 @@ fn tuple_iterator_survives_dumps() {
     );
     assert_eq!(value, MontyObject::tuple([1, 2, 3].into_iter().map(MontyObject::int)));
 }
+
+#[test]
+fn collection_constructors_survive_dumps() {
+    for expression in [
+        "set(source)",
+        "frozenset(source)",
+        "bytes(source)",
+        "collections.deque(source, 2)",
+        "collections.Counter(source)",
+        "dict((str(x), x) for x in source)",
+        "collections.defaultdict(int, ((str(x), x) for x in source))",
+    ] {
+        let setup = format!("import collections\n{SUSPENDABLE_ITERATOR}");
+        let (repl, _) = init_repl(&setup);
+        let progress = repl
+            .feed_start(&format!("{expression}\n42"), vec![], PrintWriter::Disabled)
+            .unwrap();
+        let (_, value) = resume_iteration_events(
+            progress,
+            [
+                ("iter", vec![]),
+                ("next", vec![1]),
+                ("next", vec![2]),
+                ("next", vec![3]),
+                ("next", vec![4]),
+            ],
+        );
+        assert_eq!(value, MontyObject::int(42), "{expression}");
+    }
+}

@@ -1,12 +1,14 @@
 # `iter()` and iterators
 
-- Collection constructors other than `list()` and `tuple()` and synchronous native consumers such as `sum`, `sorted` and
-    `itertools` adaptors cannot suspend in user `__iter__` or `__next__` methods, in generator bodies
-    (see [generators.md](generators.md)), or in callbacks reached through `map` and `filter`.
-    An external or OS call raises `NotImplementedError` inside the method or callback, where it can be caught.
-    `list()`, `tuple()`, `for`, comprehensions, direct `iter()`/`next()`, and `functools.reduce()` can suspend, but an
-    iterator they drive can still use synchronous callbacks internally.
+- `list()`, `tuple()`, `set()`, `frozenset()`, `dict()`, `bytes()`, `collections.deque()`,
+    `collections.Counter()` and `collections.defaultdict()` can suspend while consuming an iterable.
     For iterables that may suspend, `tuple()` builds a temporary list before allocating the tuple, increasing peak memory.
+    `frozenset()` builds a temporary set, and `bytes()` uses a temporary byte buffer.
+    Other synchronous native consumers such as `sum`, `sorted` and `itertools` adaptors cannot suspend in user
+    `__iter__` or `__next__` methods, in generator bodies (see [generators.md](generators.md)), or in callbacks
+    reached through `map` and `filter`.
+    An external or OS call raises `NotImplementedError` inside the method or callback, where it can be caught.
+    An iterator driven by a suspendable consumer can still call synchronous callbacks internally.
 
 - `iter(callable, sentinel)` runs `callable` synchronously, so one that calls an external/OS function cannot suspend and
     raises `NotImplementedError`, like `sorted(key=...)`.
