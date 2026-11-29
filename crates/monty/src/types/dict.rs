@@ -805,6 +805,8 @@ impl Dict {
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
     pub fn call_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // A non-dict source supplies pairs; either the source or an individual pair can suspend.
+        // Dict sources instead copy their cached hashes without iterating through Python.
         let needs_frame = args
             .first_positional()
             .is_some_and(|source| source.get_as::<Self>(vm.heap).is_none());

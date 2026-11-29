@@ -109,6 +109,8 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
         ));
     }
 
+    // None contributes no counts, dicts supply counts directly, and known native iterables cannot suspend.
+    // All other sources need a frame so iteration can suspend between counting items.
     if source.as_ref().is_some_and(|v| {
         !matches!(v, Value::None)
             && !v.py_type(vm).native().is_some_and(Type::is_sync_iterable)
@@ -156,6 +158,8 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
     // Everything after the factory initialises the dict via the normal `dict`
     // constructor, so `defaultdict`'s init errors match `dict`'s.
     let mut rest: Vec<Value> = pos.collect();
+    // A non-dict source can contain pairs whose iteration suspends, even when the source itself is a list.
+    // Delegate it to the suspendable dict constructor, then attach the factory.
     if rest.len() == 1 && rest[0].get_as::<Dict>(vm.heap).is_none() {
         let source = rest.pop().expect("one positional source");
         let mut owned = DropGuard::new((source, factory), vm);

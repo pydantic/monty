@@ -213,8 +213,8 @@ impl Deque {
         };
         let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
 
-        // An omitted iterable is empty; an explicit `None` falls through to
-        // `collect_owned_iterable`, raising `'NoneType' object is not iterable`.
+        // Omitted input is empty; explicit None still raises a TypeError when iteration starts.
+        // Unknown iterables use a frame to append each item while respecting maxlen.
         let (iterable, vm) = iterable.into_parts();
         let items = match iterable {
             None => Vec::new(),

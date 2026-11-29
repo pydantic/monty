@@ -275,6 +275,7 @@ impl List {
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let value = args.get_zero_one_arg("list", vm.heap)?;
+        // Known native iterables can be drained directly; other inputs may suspend during iteration.
         match value {
             None => Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap))),
             Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {

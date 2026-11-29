@@ -201,6 +201,8 @@ impl Bytes {
             (Some(py_val), None, None) => {
                 drop(py_val);
                 let source_val = source.as_ref().unwrap();
+                // After the integer-size case, unknown iterables need a frame to read and validate each byte.
+                // Non-iterables stay on the synchronous path for its bytes-specific TypeError.
                 if let Some(data) = try_bytes_from_size(source_val, vm)? {
                     data
                 } else if source_val.py_is_iterable(vm)

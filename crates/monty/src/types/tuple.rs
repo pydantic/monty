@@ -127,6 +127,7 @@ impl Tuple {
     /// - `tuple(iterable)` creates a tuple from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let value = args.get_zero_one_arg("tuple", vm.heap)?;
+        // Unknown iterables use a frame that collects items before constructing the tuple.
         match value {
             None => {
                 // Use empty tuple singleton

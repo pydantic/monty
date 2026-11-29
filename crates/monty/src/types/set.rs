@@ -812,6 +812,7 @@ impl Set {
     /// - `set(iterable)` creates a set from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let value = args.get_zero_one_arg("set", vm.heap)?;
+        // Unknown iterables use a frame to hash each item before advancing to the next.
         match value {
             None => Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap))),
             Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
@@ -1365,6 +1366,7 @@ impl FrozenSet {
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let value = args.get_zero_one_arg("frozenset", vm.heap)?;
+        // Keep the identity and cached-hash shortcuts; unknown iterables need suspendable insertion.
         match value {
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::FrozenSet(_)) => Ok(CallResult::Value(v)),
             None => Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap))),
