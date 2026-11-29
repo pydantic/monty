@@ -2129,6 +2129,9 @@ pub enum StaticStrings {
     Lineterminator,
     /// `csv.list_dialects()` function.
     ListDialects,
+    /// `list._sync()` under `test-hooks`.
+    #[strum(serialize = "_sync")]
+    ListSync,
     /// `typing.List` marker.
     #[strum(serialize = "List")]
     ListType,

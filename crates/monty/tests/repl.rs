@@ -3600,3 +3600,36 @@ fn collection_constructors_survive_dumps() {
         assert_eq!(value, MontyObject::int(42), "{expression}");
     }
 }
+
+#[test]
+fn native_iterable_sources_need_no_collection_frame() {
+    let (mut repl, _) = init_repl(
+        r"
+import collections
+import io
+import itertools
+mapping = {'a': 1, 'b': 2}
+assert collections.Counter(collections.Counter(a=3))['a'] == 3
+assert collections.Counter(collections.defaultdict(int, a=3))['a'] == 3
+sources = [
+    collections.Counter(mapping),
+    collections.defaultdict(int, mapping),
+    mapping.keys(),
+    mapping.values(),
+    mapping.items(),
+    io.StringIO('a\nb\n'),
+    io.BytesIO(b'a\nb\n'),
+    itertools.combinations('abc', 2),
+    itertools.combinations_with_replacement('ab', 2),
+    itertools.permutations('abc', 2),
+    itertools.product('ab', repeat=2),
+]
+",
+    );
+    let before = to_value(&repl).unwrap()["interns"]["frozen_functions"].clone();
+    assert_eq!(
+        feed_run_print(&mut repl, "[len(list(source)) for source in sources]").unwrap(),
+        MontyObject::list([2, 2, 2, 2, 2, 2, 2, 3, 3, 6, 4].into_iter().map(MontyObject::int))
+    );
+    assert_eq!(to_value(&repl).unwrap()["interns"]["frozen_functions"], before);
+}

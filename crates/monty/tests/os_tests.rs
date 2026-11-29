@@ -1247,17 +1247,15 @@ fn os_open_fds_are_closed_in_the_sandbox() {
     }
 }
 
+#[cfg(feature = "test-hooks")]
 #[test]
 fn os_listdir_rejected_in_sync_context_leaves_no_stale_effect() {
-    // Regression: `sorted()` evaluates the map function in a synchronous context
-    // that cannot suspend, so the listdir OsCall is rejected and dropped
-    // undispatched. The `ListdirNames` effect must travel with the dropped
-    // call — if it leaked onto the VM, the next OS call's result (getenv
-    // here) would be mangled by the name reduction.
+    // `list._sync()` rejects the map's listdir call. Its `ListdirNames` effect
+    // must be discarded with the call so it does not reshape the getenv result.
     let code = r"
 import os
 try:
-    sorted(map(os.listdir, ['/mnt']))
+    list._sync(map(os.listdir, ['/mnt']))
 except NotImplementedError:
     pass
 os.getenv('PROBE')

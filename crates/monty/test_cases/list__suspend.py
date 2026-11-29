@@ -1,6 +1,7 @@
 # /// monty
 # call-external = true
 # ///
+# add_ints is a host function, so each call suspends Monty until the host returns.
 from collections import Counter, defaultdict, deque
 
 

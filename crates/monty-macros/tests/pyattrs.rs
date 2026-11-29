@@ -35,6 +35,7 @@ mod intern {
     #[derive(Clone, Copy, PartialEq)]
     pub enum StaticStrings {
         Count,
+        Disabled,
         FromNumber,
         Min,
     }
@@ -115,6 +116,12 @@ impl PyAttrs<'_> for FloatMethods {
     fn count(_: f64, _: ArgValues, _: &mut VM<'_>) -> RunResult<bytecode::CallResult> {
         Ok(bytecode::CallResult(Value(7)))
     }
+    #[cfg(not(test))]
+    #[pyvalue(Disabled)]
+    fn disabled(_: &mut VM<'_>) -> Value {
+        Value(0)
+    }
+    #[cfg(test)]
     #[pyclassmethod(FromNumber)]
     #[expect(
         clippy::unnecessary_wraps,
@@ -158,6 +165,7 @@ fn explicit_names_and_both_integer_representations() {
 #[test]
 fn call_results_class_receivers_and_values() {
     let mut vm = VM(PhantomData);
+    assert!((FloatMethods::TABLE.lookup)(StaticStrings::Disabled).is_none());
     let Some(py_attrs::AttrDef::Method(call)) = (FloatMethods::TABLE.lookup)(StaticStrings::Count) else {
         panic!("method missing")
     };
@@ -197,8 +205,8 @@ fn rejects_invalid_attribute_declarations() {
             "use one Python attribute annotation per function",
         ),
         (
-            "type Receiver = bool; #[pymethod(A)] #[cfg(test)] fn first() {}",
-            "conditional Python attributes are not supported",
+            "type Receiver = bool; #[pymethod(A)] #[cfg_attr(test, cfg(any()))] fn first() {}",
+            "use #[cfg] for conditional Python attributes",
         ),
         (
             "type Receiver = bool; #[pymethod(A)] fn first() {} #[pyvalue(A)] fn second() {}",
