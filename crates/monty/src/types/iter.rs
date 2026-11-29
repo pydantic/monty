@@ -34,6 +34,90 @@ def __monty_tuple(object, tuple_type):
     return tuple_type([item for item in object])
 ";
 
+/// Inserts each item before advancing the source again.
+pub(crate) const SET_SOURCE: &str = r"
+def __monty_set(object, set_type):
+    result = set_type()
+    for item in object:
+        result.add(item)
+    return result
+";
+
+/// Builds immutable storage after inserting all items.
+pub(crate) const FROZENSET_SOURCE: &str = r"
+def __monty_frozenset(object, set_type, frozen_type):
+    result = set_type()
+    for item in object:
+        result.add(item)
+    return frozen_type(result)
+";
+
+/// Appends items as they arrive, respecting the deque's bound.
+pub(crate) const DEQUE_SOURCE: &str = r"
+def __monty_deque(object, deque_type, maxlen):
+    result = deque_type((), maxlen)
+    for item in object:
+        result.append(item)
+    return result
+";
+
+/// Validates and inserts each pair before advancing the source.
+pub(crate) const DICT_SOURCE: &str = r"
+def __monty_dict(object, extras, dict_type, value_error):
+    result = dict_type()
+    index = 0
+    for item in object:
+        length = 0
+        key = None
+        value = None
+        for part in item:
+            if length == 0:
+                key = part
+            elif length == 1:
+                value = part
+            length += 1
+        if length != 2:
+            raise value_error(f'dictionary update sequence element #{index} has length {length}; 2 is required')
+        result[key] = value
+        index += 1
+    result.update(extras)
+    return result
+";
+
+/// Validates each byte before advancing the source.
+pub(crate) const BYTES_SOURCE: &str = r#"
+def __monty_bytes(object, iter_type, buffer_type, bytes_type, type_error, type_type, next_fn, stop_iteration):
+    try:
+        iterator = iter_type(object)
+    except type_error:
+        raise type_error(f"cannot convert '{type_type(object).__name__}' object to bytes")
+    result = buffer_type()
+    while True:
+        try:
+            item = next_fn(iterator)
+        except stop_iteration:
+            break
+        result.write(bytes_type((item,)))
+    return result.getvalue()
+"#;
+
+/// Counts each item before advancing the source.
+pub(crate) const COUNTER_SOURCE: &str = r"
+def __monty_counter(object, extras, counter_type):
+    result = counter_type()
+    for item in object:
+        result.update((item,))
+    result.update(extras)
+    return result
+";
+
+/// Preserves the factory while the dict constructor consumes its source.
+pub(crate) const DEFAULTDICT_SOURCE: &str = r"
+def __monty_defaultdict(object, factory, extras, dict_type, defaultdict_type):
+    data = dict_type(object, **extras)
+    return defaultdict_type(factory, data)
+";
+
 /// Invokes the user protocol without re-entering the instance's validation frame.
 pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let object = args.get_one_arg("get_iter", vm.heap)?;

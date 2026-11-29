@@ -5,9 +5,11 @@ use monty_macros::pyattrs;
 use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
 use crate::{
     args::{ArgValues, FromArgs},
+    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::FrozenFunction,
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
         HeapReadOutput,
@@ -182,7 +184,7 @@ impl Deque {
     /// The over-arity case is pre-checked because CPython's wording here
     /// (`deque() takes at most 2 arguments (N given)`) omits the word
     /// "positional" that every `FromArgs` style emits.
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         if let ArgValues::ArgsKargs { args: positional, .. } = &args
             && positional.len() > 2
         {
@@ -216,13 +218,20 @@ impl Deque {
         let (iterable, vm) = iterable.into_parts();
         let items = match iterable {
             None => Vec::new(),
-            Some(v) => collect_owned_iterable(v, vm)?,
+            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => collect_owned_iterable(v, vm)?,
+            Some(v) => {
+                let maxlen = raw_maxlen.map_or(Value::None, Value::Int);
+                return vm.call_frozen_exact(
+                    FrozenFunction::Deque,
+                    [v, Value::Builtin(Builtins::Type(Type::Deque)), maxlen],
+                );
+            }
         };
 
         let (deque, evicted) = Self::new(items, maxlen);
         // Items dropped by the maxlen truncation still hold their refcounts.
         evicted.drop_with(vm);
-        Ok(Value::allocate(deque, vm.heap))
+        Ok(CallResult::Value(Value::allocate(deque, vm.heap)))
     }
 }
 

@@ -34,6 +34,27 @@ pub(crate) enum FrozenFunction {
     /// Collect an iterable into a tuple using suspendable iteration.
     #[serde(rename = "builtins.tuple")]
     Tuple,
+    /// Build a set from a suspendable iterator.
+    #[serde(rename = "builtins.set")]
+    Set,
+    /// Build a frozenset from a suspendable iterator.
+    #[serde(rename = "builtins.frozenset")]
+    FrozenSet,
+    /// Build a deque from a suspendable iterator.
+    #[serde(rename = "collections.deque")]
+    Deque,
+    /// Build a dict from a suspendable sequence of pairs.
+    #[serde(rename = "builtins.dict")]
+    Dict,
+    /// Build bytes from a suspendable iterator.
+    #[serde(rename = "builtins.bytes")]
+    Bytes,
+    /// Count items from a suspendable iterator.
+    #[serde(rename = "collections.Counter")]
+    Counter,
+    /// Initialise a defaultdict from a suspendable pair iterator.
+    #[serde(rename = "collections.defaultdict")]
+    DefaultDict,
     /// Validate the result of a suspendable user `__iter__` method.
     #[serde(rename = "builtins.iter")]
     Iter,
@@ -123,6 +144,13 @@ impl FrozenFunction {
             Self::Iter => iter::ITER_SOURCE,
             Self::List => iter::LIST_SOURCE,
             Self::Tuple => iter::TUPLE_SOURCE,
+            Self::Set => iter::SET_SOURCE,
+            Self::Deque => iter::DEQUE_SOURCE,
+            Self::Dict => iter::DICT_SOURCE,
+            Self::Bytes => iter::BYTES_SOURCE,
+            Self::Counter => iter::COUNTER_SOURCE,
+            Self::DefaultDict => iter::DEFAULTDICT_SOURCE,
+            Self::FrozenSet => iter::FROZENSET_SOURCE,
             Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
             Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,

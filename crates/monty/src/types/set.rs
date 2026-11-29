@@ -6,10 +6,12 @@ use monty_types::{ResourceError, ResourceTracker};
 use super::{PyTrait, iter::checked_preallocation_hint};
 use crate::{
     args::ArgValues,
+    builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
+    frozen::FrozenFunction,
     hash::HashValue,
     heap::{
         BorrowedHeapRead, BorrowedHeapReadMut, ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId,
@@ -808,13 +810,16 @@ impl Set {
     ///
     /// - `set()` with no args returns an empty set
     /// - `set(iterable)` creates a set from any iterable (list, tuple, set, dict, range, str, bytes)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let value = args.get_zero_one_arg("set", vm.heap)?;
-        let set = match value {
-            None => Self::new(),
-            Some(v) => Self::from_iterable(v, vm)?,
-        };
-        Ok(Value::allocate(set, vm.heap))
+        match value {
+            None => Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap))),
+            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
+                let set = Self::from_iterable(v, vm)?;
+                Ok(CallResult::Value(Value::allocate(set, vm.heap)))
+            }
+            Some(v) => vm.call_frozen_exact(FrozenFunction::Set, [v, Value::Builtin(Builtins::Type(Type::Set))]),
+        }
     }
 
     /// Creates a set from an iterable value, adding and hashing items incrementally.
@@ -1358,18 +1363,23 @@ impl FrozenSet {
     ///
     /// - `frozenset()` with no args returns an empty frozenset
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let value = args.get_zero_one_arg("frozenset", vm.heap)?;
         match value {
-            // An exact frozenset already has the required immutable storage.
-            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::FrozenSet(_)) => Ok(v),
-            value => {
-                let frozenset = match value {
-                    None => Self::new(),
-                    Some(v) => Self::from_set(Set::from_iterable(v, vm)?),
-                };
-                Ok(Value::allocate(frozenset, vm.heap))
+            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::FrozenSet(_)) => Ok(CallResult::Value(v)),
+            None => Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap))),
+            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
+                let set = Set::from_iterable(v, vm)?;
+                Ok(CallResult::Value(Value::allocate(Self::from_set(set), vm.heap)))
             }
+            Some(v) => vm.call_frozen_exact(
+                FrozenFunction::FrozenSet,
+                [
+                    v,
+                    Value::Builtin(Builtins::Type(Type::Set)),
+                    Value::Builtin(Builtins::Type(Type::FrozenSet)),
+                ],
+            ),
         }
     }
 }

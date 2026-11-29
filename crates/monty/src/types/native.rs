@@ -663,7 +663,7 @@ native_types! {
         .builtin()
         .basetype()
         .sequence_repeat()
-        .ctor(Constructor::Value(Bytes::init)),
+        .ctor(Constructor::Call(Bytes::init)),
     List("list")
         .sync_iterable()
         .attrs(<super::list::PyListImpl as PyAttrs<'static>>::TABLE)
@@ -691,20 +691,20 @@ native_types! {
         .builtin()
         .basetype()
         .class_getitem()
-        .ctor(Constructor::Value(Dict::init)),
+        .ctor(Constructor::Call(Dict::call_init)),
     /// `collections.defaultdict` — a `dict` with a `default_factory` (stored as
     /// a `DictKind` on the `Dict`, not a separate heap type).
     DefaultDict("collections.defaultdict", Dict)
         .attrs(<super::dict::PyDefaultDictImpl as PyAttrs<'static>>::TABLE)
         .basetype()
         .class_getitem()
-        .ctor(Constructor::Value(collections::defaultdict_init)),
+        .ctor(Constructor::Call(collections::defaultdict_init)),
     /// `collections.Counter` — a `dict` subclass (also a `DictKind`).
     Counter("Counter", Dict)
         .attrs(<super::dict::PyCounterImpl as PyAttrs<'static>>::TABLE)
         .basetype()
         .class_getitem()
-        .ctor(Constructor::Value(collections::counter_init)),
+        .ctor(Constructor::Call(collections::counter_init)),
     DictKeys("dict_keys")
         .attrs(<super::dict_view::PyDictKeysViewImpl as PyAttrs<'static>>::TABLE),
     DictItems("dict_items")
@@ -716,14 +716,14 @@ native_types! {
         .builtin()
         .basetype()
         .class_getitem()
-        .ctor(Constructor::Value(Set::init)),
+        .ctor(Constructor::Call(Set::init)),
     FrozenSet("frozenset")
         .sync_iterable()
         .attrs(<super::set::PyFrozenSetImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .class_getitem()
-        .ctor(Constructor::Value(FrozenSet::init)),
+        .ctor(Constructor::Call(FrozenSet::init)),
     Function("function"),
     BuiltinFunction("builtin_function_or_method"),
     Cell("cell"),
@@ -841,7 +841,7 @@ native_types! {
         .basetype()
         .class_getitem()
         .sequence_repeat()
-        .ctor(Constructor::Value(Deque::init)),
+        .ctor(Constructor::Call(Deque::init)),
     /// `iter(deque(...))` — CPython's `_collections._deque_iterator`.
     DequeIterator("_collections._deque_iterator")
         .sync_iterable()

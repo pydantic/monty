@@ -78,10 +78,12 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::types::Slice;
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    frozen::FrozenFunction,
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView, heap_read_ref_as_field},
     identity::Identity,
@@ -172,7 +174,7 @@ impl Bytes {
     ///   like CPython, a str source *requires* an encoding
     /// - `bytes(bytes)` returns the existing bytes object
     /// - `bytes(iterable)` builds bytes from an iterable of integers in `0..256`
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let BytesInitArgs {
             source,
             encoding,
@@ -190,7 +192,9 @@ impl Bytes {
                 let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
                 codec.encode(s.as_str(vm), errors, &vm.heap.tracker)?
             }
-            (Some(PyValue::Bytes(_)), None, None) => return Ok(source.as_ref().unwrap().clone_with_heap(vm.heap)),
+            (Some(PyValue::Bytes(_)), None, None) => {
+                return Ok(CallResult::Value(source.as_ref().unwrap().clone_with_heap(vm.heap)));
+            }
             (Some(PyValue::Str(_)), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
@@ -199,6 +203,23 @@ impl Bytes {
                 let source_val = source.as_ref().unwrap();
                 if let Some(data) = try_bytes_from_size(source_val, vm)? {
                     data
+                } else if source_val.py_is_iterable(vm)
+                    && !source_val.py_type(vm).native().is_some_and(Type::is_sync_iterable)
+                {
+                    let source = source_val.clone_with_heap(vm.heap);
+                    return vm.call_frozen_exact(
+                        FrozenFunction::Bytes,
+                        [
+                            source,
+                            Value::Builtin(Builtins::Type(Type::Iterator)),
+                            Value::Builtin(Builtins::Type(Type::BytesIo)),
+                            Value::Builtin(Builtins::Type(Type::Bytes)),
+                            Value::Builtin(Builtins::Type(Type::TypeError)),
+                            Value::Builtin(Builtins::Type(Type::Type)),
+                            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+                            Value::Builtin(Builtins::Type(Type::StopIteration)),
+                        ],
+                    );
                 } else {
                     let iterator = match source_val.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
                         Ok(iter) => iter,
@@ -211,7 +232,7 @@ impl Bytes {
                 }
             }
         };
-        Ok(Value::allocate(Self::new(new_data), vm.heap))
+        Ok(CallResult::Value(Value::allocate(Self::new(new_data), vm.heap)))
     }
 }
 

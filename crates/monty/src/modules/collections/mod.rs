@@ -28,9 +28,10 @@ use self::counter::counter_update;
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::Builtins,
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::FrozenFunction,
     heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
     types::{
@@ -89,7 +90,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: CollectionsFunctions, args: ArgVal
 ///
 /// Reached via [`Type::call`](crate::types::Type::call) — `collections.Counter`
 /// is exposed as the type object, so `type(c) is Counter` holds.
-pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (mut pos, kwargs) = args.into_parts();
     let total = pos.len();
     let source = (total > 0).then(|| pos.next().expect("len checked"));
@@ -108,12 +109,26 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
         ));
     }
 
+    if source.as_ref().is_some_and(|v| {
+        !matches!(v, Value::None)
+            && !v.py_type(vm).native().is_some_and(Type::is_sync_iterable)
+            && v.get_as::<Dict>(vm.heap).is_none()
+    }) {
+        let mut source = DropGuard::new(source.expect("checked source"), vm);
+        let extras = Dict::init(source.ctx(), ArgValues::Kwargs(kwargs))?;
+        let (source, vm) = source.into_parts();
+        return vm.call_frozen_exact(
+            FrozenFunction::Counter,
+            [source, extras, Value::Builtin(Builtins::Type(Type::Counter))],
+        );
+    }
+
     let mut dict = Dict::new();
     dict.make_counter();
     let mut counter = DropGuard::new(vm.heap.allocate_as(dict), vm);
     let (allocation, vm) = counter.as_parts_mut();
     counter_update(allocation.read(vm.heap), source, kwargs, false, vm)?;
-    Ok(counter.into_inner().into_value())
+    Ok(CallResult::Value(counter.into_inner().into_value()))
 }
 
 /// The `collections.defaultdict(default_factory=None, /, *args, **kwargs)`
@@ -123,7 +138,7 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 ///
 /// Reached via [`Type::call`](crate::types::Type::call) — `collections.defaultdict`
 /// is exposed as the type object, so `type(d) is defaultdict` holds.
-pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (mut pos, kwargs) = args.into_parts();
     let factory_arg = (pos.len() > 0).then(|| pos.next().expect("len checked"));
 
@@ -140,7 +155,23 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
 
     // Everything after the factory initialises the dict via the normal `dict`
     // constructor, so `defaultdict`'s init errors match `dict`'s.
-    let rest: Vec<Value> = pos.collect();
+    let mut rest: Vec<Value> = pos.collect();
+    if rest.len() == 1 && rest[0].get_as::<Dict>(vm.heap).is_none() {
+        let source = rest.pop().expect("one positional source");
+        let mut owned = DropGuard::new((source, factory), vm);
+        let extras = Dict::init(owned.ctx(), ArgValues::Kwargs(kwargs))?;
+        let ((source, factory), vm) = owned.into_parts();
+        return vm.call_frozen_exact(
+            FrozenFunction::DefaultDict,
+            [
+                source,
+                factory.unwrap_or(Value::None),
+                extras,
+                Value::Builtin(Builtins::Type(Type::Dict)),
+                Value::Builtin(Builtins::Type(Type::DefaultDict)),
+            ],
+        );
+    }
     let rest_args = if rest.is_empty() && kwargs.is_empty() {
         ArgValues::Empty
     } else {
@@ -160,7 +191,7 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
         unreachable!("Dict::init returns a dict");
     };
     dict.get_mut(vm.heap).make_defaultdict(factory);
-    Ok(dict_value)
+    Ok(CallResult::Value(dict_value))
 }
 
 /// Arguments for `collections.namedtuple`.

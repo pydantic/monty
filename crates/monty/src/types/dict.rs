@@ -14,10 +14,12 @@ use super::{
 };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
+    builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
+    frozen::FrozenFunction,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -802,6 +804,32 @@ impl Dict {
     ///
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
+    pub fn call_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        let needs_frame = args
+            .first_positional()
+            .is_some_and(|source| source.get_as::<Self>(vm.heap).is_none());
+        if !needs_frame {
+            return Self::init(vm, args).map(CallResult::Value);
+        }
+        let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+        let mut source = DropGuard::new(source.expect("checked positional source"), vm);
+        let mut extra = DropGuard::new(Self::new(), source.ctx());
+        let (dict, vm) = extra.as_parts_mut();
+        dict_merge_from_kwargs(dict, extras, vm)?;
+        let extra = extra.into_inner();
+        let (source, vm) = source.into_parts();
+        let extra = Value::allocate(extra, vm.heap);
+        vm.call_frozen_exact(
+            FrozenFunction::Dict,
+            [
+                source,
+                extra,
+                Value::Builtin(Builtins::Type(Type::Dict)),
+                Value::Builtin(Builtins::Type(Type::ValueError)),
+            ],
+        )
+    }
+
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
         let dict = Self::new();
