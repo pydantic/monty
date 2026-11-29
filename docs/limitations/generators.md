@@ -22,8 +22,9 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     call in its body raises
     `NotImplementedError: external function 'name' cannot suspend in this synchronous context` inside the generator,
     where it can be caught.
-    Advance the generator with `list()`, `tuple()`, `for`, a list, set or dict comprehension, `next()`, `send()` or `yield from` to allow suspension.
-    The same restriction applies to user `__next__` methods; see [iter.md](iter.md).
+    The same restriction applies to user `__next__` methods.
+    To allow suspension, use a [suspendable collection constructor](iter.md), a `for` loop, a list, set or dict
+    comprehension, `next()`, `send()` or `yield from`.
 - **`yield from` cannot delegate to an unread file or to an iterator whose `__next__` is a host function.**
     These raise `NotImplementedError: yield from: this iterator cannot suspend to the host`.
     A `__next__` written in Python may call host functions.

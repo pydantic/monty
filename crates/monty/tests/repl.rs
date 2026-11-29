@@ -3598,21 +3598,28 @@ fn tuple_iterator_survives_dumps() {
 
 #[test]
 fn collection_constructors_survive_dumps() {
-    for expression in [
-        "set(source)",
-        "frozenset(source)",
-        "bytes(source)",
-        "collections.deque(source, 2)",
-        "collections.Counter(source)",
-        "dict((str(x), x) for x in source)",
-        "collections.defaultdict(int, ((str(x), x) for x in source))",
+    for (expression, expected) in [
+        ("set(source)", "{1, 2, 3}"),
+        ("frozenset(source)", "frozenset({1, 2, 3})"),
+        ("bytes(source)", r"b'\x01\x02\x03'"),
+        ("collections.deque(source, 2)", "collections.deque([2, 3], 2)"),
+        ("collections.Counter(source)", "{1: 1, 2: 1, 3: 1}"),
+        ("dict((str(x), x) for x in source)", "{'1': 1, '2': 2, '3': 3}"),
+        (
+            "collections.defaultdict(int, ((str(x), x) for x in source))",
+            "{'1': 1, '2': 2, '3': 3}",
+        ),
     ] {
         let setup = format!("import collections\n{SUSPENDABLE_ITERATOR}");
         let (repl, _) = init_repl(&setup);
         let progress = repl
-            .feed_start(&format!("{expression}\n42"), vec![], PrintWriter::Disabled)
+            .feed_start(
+                &format!("result = {expression}\nassert result == {expected}, result"),
+                vec![],
+                PrintWriter::Disabled,
+            )
             .unwrap();
-        let (_, value) = resume_iteration_events(
+        resume_iteration_events(
             progress,
             [
                 ("iter", vec![]),
@@ -3622,7 +3629,6 @@ fn collection_constructors_survive_dumps() {
                 ("next", vec![4]),
             ],
         );
-        assert_eq!(value, MontyObject::int(42), "{expression}");
     }
 }
 
@@ -3651,10 +3657,12 @@ sources = [
 ]
 ",
     );
-    let before = to_value(&repl).unwrap()["interns"]["frozen_functions"].clone();
     assert_eq!(
         feed_run_print(&mut repl, "[len(list(source)) for source in sources]").unwrap(),
         MontyObject::list([2, 2, 2, 2, 2, 2, 2, 3, 3, 6, 4].into_iter().map(MontyObject::int))
     );
-    assert_eq!(to_value(&repl).unwrap()["interns"]["frozen_functions"], before);
+    assert_eq!(
+        to_value(&repl).unwrap()["interns"]["frozen_functions"],
+        serde_json::json!({})
+    );
 }
