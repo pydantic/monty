@@ -423,15 +423,15 @@ class DirectNext:
     __next__ = functools.partial(ext_fn, ['owned'])
 
 for _ in range(3):
-    assert tuple(RecoverIter()) == (1, 2)
-    assert tuple(RecoverNext()) == ()
+    assert sorted(RecoverIter()) == [1, 2]
+    assert sorted(RecoverNext()) == []
     try:
-        tuple(FailIter())
+        sorted(FailIter())
         assert False, 'expected synchronous acquisition to fail'
     except NotImplementedError as exc:
         assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
     try:
-        tuple(DirectNext())
+        sorted(DirectNext())
         assert False, 'expected synchronous advancement to fail'
     except NotImplementedError as exc:
         assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
@@ -440,12 +440,12 @@ for _ in range(3):
             source = iter([['owned'], ['remaining']])
             adapted = constructor(callback, source)
             try:
-                tuple(adapted)
+                sorted(adapted)
                 assert False, 'expected synchronous callback to fail'
             except NotImplementedError as exc:
                 assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
             assert next(source) == ['remaining']
-    assert tuple(RecoverIter()) == (1, 2)
+    assert sorted(RecoverIter()) == [1, 2]
 42
 "#;
     let mut runner = MontyRun::new(
@@ -469,7 +469,7 @@ fn synchronous_iteration_reentry_limit_restores_state() {
     let code = r"
 class Recursive:
     def __iter__(self):
-        tuple(self)
+        sorted(self)
         return iter([])
 
 class Ordinary:
@@ -478,11 +478,11 @@ class Ordinary:
 
 for _ in range(3):
     try:
-        tuple(Recursive())
+        sorted(Recursive())
         assert False, 'expected the native re-entry limit'
     except RecursionError as exc:
         assert str(exc) == 'maximum recursion depth exceeded'
-    assert tuple(Ordinary()) == (1, 2)
+    assert sorted(Ordinary()) == [1, 2]
 42
 ";
     let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();

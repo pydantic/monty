@@ -29,9 +29,11 @@ use smallvec::SmallVec;
 use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
 use crate::{
     args::ArgValues,
+    builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::FrozenFunction,
     hash::HashValue,
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
@@ -123,19 +125,20 @@ impl Tuple {
     ///
     /// - `tuple()` with no args returns an empty tuple (singleton)
     /// - `tuple(iterable)` creates a tuple from any iterable (list, tuple, range, str, bytes, dict)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let value = args.get_zero_one_arg("tuple", vm.heap)?;
         match value {
             None => {
                 // Use empty tuple singleton
-                Ok(vm.heap.get_empty_tuple())
+                Ok(CallResult::Value(vm.heap.get_empty_tuple()))
             }
             // Named tuples still need conversion to a plain tuple.
-            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
-            Some(v) => {
+            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(CallResult::Value(v)),
+            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
                 let items = collect_owned_iterable(v, vm)?;
-                Ok(allocate_tuple(items, vm.heap))
+                Ok(CallResult::Value(allocate_tuple(items, vm.heap)))
             }
+            Some(v) => vm.call_frozen_exact(FrozenFunction::Tuple, [v, Value::Builtin(Builtins::Type(Type::Tuple))]),
         }
     }
 }

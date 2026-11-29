@@ -788,6 +788,8 @@ with open(root / 'iter.txt') as f:
     assert list(f) == ['first\n', 'second\n', 'third']
 with open(root / 'lines.bin', 'rb') as f:
     assert list(f) == [b'a\n', b'b\n', b'c']
+with open(root / 'iter.txt') as f:
+    assert tuple(f) == ('first\n', 'second\n', 'third')
 # Advancing a generator expression with `next()` can suspend to read the file.
 with open(root / 'iter.txt') as f:
     lines = (line.strip() for line in f)

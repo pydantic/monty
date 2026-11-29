@@ -31,6 +31,9 @@ pub(crate) enum FrozenFunction {
     /// Collect an iterable using suspendable iteration.
     #[serde(rename = "builtins.list")]
     List,
+    /// Collect an iterable into a tuple using suspendable iteration.
+    #[serde(rename = "builtins.tuple")]
+    Tuple,
     /// Validate the result of a suspendable user `__iter__` method.
     #[serde(rename = "builtins.iter")]
     Iter,
@@ -119,6 +122,7 @@ impl FrozenFunction {
             Self::FunctoolsReduce => functools::REDUCE_SOURCE,
             Self::Iter => iter::ITER_SOURCE,
             Self::List => iter::LIST_SOURCE,
+            Self::Tuple => iter::TUPLE_SOURCE,
             Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
             Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,

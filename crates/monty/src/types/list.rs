@@ -277,36 +277,7 @@ impl List {
         let value = args.get_zero_one_arg("list", vm.heap)?;
         match value {
             None => Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap))),
-            Some(v)
-                if matches!(
-                    v.py_type(vm).native(),
-                    Some(
-                        Type::List
-                            | Type::Tuple
-                            | Type::NamedTuple
-                            | Type::Range
-                            | Type::Str
-                            | Type::Bytes
-                            | Type::Dict
-                            | Type::Set
-                            | Type::FrozenSet
-                            | Type::Deque
-                            | Type::ListIterator
-                            | Type::TupleIterator
-                            | Type::StrAsciiIterator
-                            | Type::StrIterator
-                            | Type::BytesIterator
-                            | Type::RangeIterator
-                            | Type::DictKeyIterator
-                            | Type::DictItemIterator
-                            | Type::DictValueIterator
-                            | Type::SetIterator
-                            | Type::DequeIterator
-                            | Type::ItertoolsCount
-                            | Type::ItertoolsRepeat
-                    )
-                ) =>
-            {
+            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
                 let items = collect_owned_iterable(v, vm)?;
                 Ok(CallResult::Value(Value::allocate(Self::new(items), vm.heap)))
             }

@@ -28,6 +28,12 @@ def __monty_list(object):
     return [item for item in object]
 ";
 
+/// Collects before converting to a tuple, so iteration can suspend.
+pub(crate) const TUPLE_SOURCE: &str = r"
+def __monty_tuple(object, tuple_type):
+    return tuple_type([item for item in object])
+";
+
 /// Invokes the user protocol without re-entering the instance's validation frame.
 pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let object = args.get_one_arg("get_iter", vm.heap)?;

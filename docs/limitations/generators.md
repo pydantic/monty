@@ -20,12 +20,12 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     CPython closes a generator that is garbage collected, raising `GeneratorExit` at the paused `yield`.
     Monty releases its references without resuming it.
 - **Consumers that advance an iterator in Rust cannot suspend.**
-    `*` unpacking (including `asyncio.gather(*(f(x) for x in xs))`), `tuple()`, `sum()`, `sorted()`,
+    `*` unpacking (including `asyncio.gather(*(f(x) for x in xs))`), `sum()`, `sorted()`,
     `str.join()` and the `itertools` adaptors run the generator to completion without returning to the host, so a host
     call in its body raises
     `NotImplementedError: external function 'name' cannot suspend in this synchronous context` inside the generator,
     where it can be caught.
-    Advance the generator with `list()`, `for`, a list, set or dict comprehension, `next()`, `send()` or `yield from` to allow suspension.
+    Advance the generator with `list()`, `tuple()`, `for`, a list, set or dict comprehension, `next()`, `send()` or `yield from` to allow suspension.
     The same restriction applies to user `__next__` methods; see [iter.md](iter.md).
 - **`yield from` cannot advance a delegate that would suspend outside a Python frame.**
     A class whose `__next__` is a host function, or a file that has not been read yet, raises
@@ -37,7 +37,7 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     Under `next()` or `for`, both `__cause__` and `__context__` are the original `StopIteration`.
 - **`StopIteration.value` is lost when the exception is rebuilt from a copy.**
     A `StopIteration` that escapes a nested synchronous call (a `sorted()` key, a `__repr__`, a generator driven by
-    `tuple()`) reaches the outer handler with `.value` set to its message, or `None`, and `args` to match:
+    `sorted()`) reaches the outer handler with `.value` set to its message, or `None`, and `args` to match:
     `sorted([1], key=lambda x: next(g()))` for a `g` that returns `[1, 2]` gives `e.value is None` and `e.args == ()`.
     A string value survives as the message, but not its identity.
 - **An uncaught `StopIteration` shows its value only when it is a string.**
