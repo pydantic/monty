@@ -22,6 +22,12 @@ def __monty_iter(object, get_iter, validate):
     return validate(get_iter(object))
 ";
 
+/// Collects an iterable without synchronous re-entry into its methods.
+pub(crate) const LIST_SOURCE: &str = r"
+def __monty_list(object):
+    return [item for item in object]
+";
+
 /// Invokes the user protocol without re-entering the instance's validation frame.
 pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let object = args.get_one_arg("get_iter", vm.heap)?;

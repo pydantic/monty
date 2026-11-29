@@ -658,7 +658,7 @@ native_types! {
         .basetype()
         .class_getitem()
         .sequence_repeat()
-        .ctor(Constructor::Value(List::init)),
+        .ctor(Constructor::Call(List::init)),
     Tuple("tuple")
         .subtype_call(super::namedtuple::call_tuple_descriptor)
         .attrs(<super::tuple::PyTupleImpl as PyAttrs<'static>>::TABLE)

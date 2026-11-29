@@ -14,6 +14,7 @@ use crate::{
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    frozen::FrozenFunction,
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
         HeapReadOutput, HeapReader,
@@ -272,14 +273,44 @@ impl List {
     ///
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let value = args.get_zero_one_arg("list", vm.heap)?;
         match value {
-            None => Ok(Value::allocate(Self::new(Vec::new()), vm.heap)),
-            Some(v) => {
+            None => Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap))),
+            Some(v)
+                if matches!(
+                    v.py_type(vm).native(),
+                    Some(
+                        Type::List
+                            | Type::Tuple
+                            | Type::NamedTuple
+                            | Type::Range
+                            | Type::Str
+                            | Type::Bytes
+                            | Type::Dict
+                            | Type::Set
+                            | Type::FrozenSet
+                            | Type::Deque
+                            | Type::ListIterator
+                            | Type::TupleIterator
+                            | Type::StrAsciiIterator
+                            | Type::StrIterator
+                            | Type::BytesIterator
+                            | Type::RangeIterator
+                            | Type::DictKeyIterator
+                            | Type::DictItemIterator
+                            | Type::DictValueIterator
+                            | Type::SetIterator
+                            | Type::DequeIterator
+                            | Type::ItertoolsCount
+                            | Type::ItertoolsRepeat
+                    )
+                ) =>
+            {
                 let items = collect_owned_iterable(v, vm)?;
-                Ok(Value::allocate(Self::new(items), vm.heap))
+                Ok(CallResult::Value(Value::allocate(Self::new(items), vm.heap)))
             }
+            Some(v) => vm.call_frozen_exact(FrozenFunction::List, [v]),
         }
     }
 }

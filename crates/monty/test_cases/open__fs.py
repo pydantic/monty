@@ -783,20 +783,11 @@ with open(root / 'iter_empty.txt') as f:
     for line in f:
         assert False, 'empty file yielded a line'
 
-# Consumers that cannot yield to the host see an unread file as not loaded yet.
-if is_monty:
-    f = open(root / 'iter.txt')
-    try:
-        list(f)
-        assert False, 'expected NotImplementedError'
-    except NotImplementedError as exc:
-        assert (
-            str(exc)
-            == 'iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it'
-        )
-    f.seek(0)
+# list() loads an unread file on its first step.
+with open(root / 'iter.txt') as f:
     assert list(f) == ['first\n', 'second\n', 'third']
-    f.close()
+with open(root / 'lines.bin', 'rb') as f:
+    assert list(f) == [b'a\n', b'b\n', b'c']
 # Advancing a generator expression with `next()` can suspend to read the file.
 with open(root / 'iter.txt') as f:
     lines = (line.strip() for line in f)

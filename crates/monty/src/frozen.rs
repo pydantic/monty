@@ -28,6 +28,9 @@ pub(crate) enum FrozenFunction {
     /// Suspendable fold loop behind `functools.reduce`.
     #[serde(rename = "functools.reduce")]
     FunctoolsReduce,
+    /// Collect an iterable using suspendable iteration.
+    #[serde(rename = "builtins.list")]
+    List,
     /// Validate the result of a suspendable user `__iter__` method.
     #[serde(rename = "builtins.iter")]
     Iter,
@@ -115,6 +118,7 @@ impl FrozenFunction {
             }
             Self::FunctoolsReduce => functools::REDUCE_SOURCE,
             Self::Iter => iter::ITER_SOURCE,
+            Self::List => iter::LIST_SOURCE,
             Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
             Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,
