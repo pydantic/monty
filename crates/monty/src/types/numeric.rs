@@ -273,6 +273,11 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         float_fromhex(args, vm).map(CallResult::Value)
     }
+
+    #[pyclassmethod(FromNumber)]
+    fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        float_from_number(args, vm).map(CallResult::Value)
+    }
 }
 
 /// Formats an `f64` as CPython's `float.hex()` representation.
@@ -312,6 +317,20 @@ pub(crate) fn float_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value
         return Err(ExcType::type_error("bad argument type for built-in operation"));
     };
     parse_float_fromhex(s).map(Value::Float)
+}
+
+/// Implements `float.from_number(number, /)` (both classmethod and instance call).
+pub(crate) fn float_from_number(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let args = args.reject_kwargs("float.from_number", vm.heap)?;
+    let value = args.get_one_arg("float.from_number", vm.heap)?;
+    defer_drop!(value, vm);
+    match value.py_float(vm)? {
+        Some(f) => Ok(Value::Float(f)),
+        None => Err(ExcType::type_error(format!(
+            "must be real number, not {}",
+            value.py_type_name(vm)
+        ))),
+    }
 }
 
 /// Returns `true` if `b` is an ASCII whitespace character recognized by CPython's `Py_ISSPACE`.
