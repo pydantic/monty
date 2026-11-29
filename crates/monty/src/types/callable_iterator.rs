@@ -130,7 +130,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CallableIterator> {
     }
 }
 
-/// Calls `callable()` once, returning `None` when the result `==` `sentinel` or
+/// Calls `callable()` once, returning `None` when `sentinel == result` or
 /// the call raises `StopIteration`.
 ///
 /// Takes both values by ownership: the caller has already cloned them out of the
@@ -147,8 +147,9 @@ fn callable_next(callable: Value, sentinel: Value, vm: &mut VM<'_>) -> RunResult
     };
     let mut result = DropGuard::new(result, vm);
     let (result_ref, vm) = result.as_parts_mut();
-    if result_ref.py_eq(sentinel, vm)? {
-        // result == sentinel: iterator exhausted; `result` dropped by the guard.
+    // CPython compares the sentinel on the left, observable with asymmetric equality.
+    if sentinel.py_eq(result_ref, vm)? {
+        // Iterator exhausted; `result` is dropped by the guard.
         Ok(None)
     } else {
         Ok(Some(result.into_inner()))
