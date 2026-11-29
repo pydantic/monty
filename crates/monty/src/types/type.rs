@@ -89,6 +89,11 @@ impl Type {
         self.def().iterator
     }
 
+    /// Whether iteration can be collected without calling Python or suspending.
+    pub(crate) fn is_sync_iterable(self) -> bool {
+        self.def().sync_iterable
+    }
+
     /// Converts a callable type to a u8 for the `CallBuiltinType` opcode.
     ///
     /// The values are bytecode operands persisted in dumps, so this is an

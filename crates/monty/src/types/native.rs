@@ -68,6 +68,8 @@ pub(crate) struct TypeDef {
     pub sequence_repeat: bool,
     /// Whether this is one of CPython's concrete iterator types.
     pub iterator: bool,
+    /// Iteration can be collected without calling Python or suspending.
+    pub sync_iterable: bool,
     /// How calling the type constructs an instance.
     pub ctor: Constructor,
     /// Attributes defined in this native namespace.
@@ -103,6 +105,7 @@ impl TypeDef {
             class_getitem: false,
             sequence_repeat: false,
             iterator: false,
+            sync_iterable: false,
             ctor: Constructor::None,
             attrs: None,
             subtype_call: None,
@@ -149,6 +152,12 @@ impl TypeDef {
     /// One of CPython's concrete iterator types.
     const fn iterator(mut self) -> Self {
         self.iterator = true;
+        self
+    }
+
+    /// Iteration can be collected without calling Python or suspending.
+    const fn sync_iterable(mut self) -> Self {
+        self.sync_iterable = true;
         self
     }
 
@@ -632,6 +641,7 @@ native_types! {
         .ctor(Constructor::Value(complex::init)),
     Range("range")
         .attrs(<super::range::PyRangeImpl as PyAttrs<'static>>::TABLE)
+        .sync_iterable()
         .builtin()
         .ctor(Constructor::Value(Range::init)),
     Slice("slice")
@@ -659,18 +669,21 @@ native_types! {
         .attrs(<super::timezone::PyTimeZoneImpl as PyAttrs<'static>>::TABLE)
         .ctor(Constructor::Value(TimeZone::init)),
     Str("str")
+        .sync_iterable()
         .attrs(<super::str::PyStr<'static> as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .sequence_repeat()
         .ctor(Constructor::Value(PyStr::init)),
     Bytes("bytes")
+        .sync_iterable()
         .attrs(<super::bytes::PyBytes<'static> as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .sequence_repeat()
         .ctor(Constructor::Value(Bytes::init)),
     List("list")
+        .sync_iterable()
         .attrs(<super::list::PyListImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
@@ -678,17 +691,20 @@ native_types! {
         .sequence_repeat()
         .ctor(Constructor::Call(List::init)),
     Tuple("tuple")
+        .sync_iterable()
         .subtype_call(super::namedtuple::call_tuple_descriptor)
         .attrs(<super::tuple::PyTupleImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .class_getitem()
         .sequence_repeat()
-        .ctor(Constructor::Value(Tuple::init)),
+        .ctor(Constructor::Call(Tuple::init)),
     NamedTuple("namedtuple", Tuple)
+        .sync_iterable()
         .attrs(<super::namedtuple::PyNamedTupleImpl as PyAttrs<'static>>::TABLE)
         .sequence_repeat(),
     Dict("dict")
+        .sync_iterable()
         .attrs(<super::dict::PyDictImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
@@ -713,12 +729,14 @@ native_types! {
         .attrs(<super::dict_view::PyDictItemsViewImpl as PyAttrs<'static>>::TABLE),
     DictValues("dict_values"),
     Set("set")
+        .sync_iterable()
         .attrs(<super::set::PySetImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .class_getitem()
         .ctor(Constructor::Value(Set::init)),
     FrozenSet("frozenset")
+        .sync_iterable()
         .attrs(<super::set::PyFrozenSetImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
@@ -731,6 +749,7 @@ native_types! {
         .builtin_as("iter")
         .ctor(Constructor::Call(builtin_iter)),
     ListIterator("list_iterator")
+        .sync_iterable()
         .iterator(),
     CallableIterator("callable_iterator")
         .iterator(),
@@ -794,27 +813,38 @@ native_types! {
         .attrs(<PyGeneratorImpl as PyAttrs<'static>>::TABLE)
         .iterator(),
     TupleIterator("tuple_iterator")
+        .sync_iterable()
         .iterator(),
     StrAsciiIterator("str_ascii_iterator")
+        .sync_iterable()
         .iterator(),
     StrIterator("str_iterator")
+        .sync_iterable()
         .iterator(),
     BytesIterator("bytes_iterator")
+        .sync_iterable()
         .iterator(),
     RangeIterator("range_iterator")
+        .sync_iterable()
         .iterator(),
     DictKeyIterator("dict_keyiterator")
+        .sync_iterable()
         .iterator(),
     DictItemIterator("dict_itemiterator")
+        .sync_iterable()
         .iterator(),
     DictValueIterator("dict_valueiterator")
+        .sync_iterable()
         .iterator(),
     SetIterator("set_iterator")
+        .sync_iterable()
         .iterator(),
     ItertoolsCount("itertools.count")
+        .sync_iterable()
         .iterator()
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsRepeat("itertools.repeat")
+        .sync_iterable()
         .iterator()
         .ctor(Constructor::Typed(itertools::construct)),
     /// A `dataclasses.Field` from a class's `__dataclass_fields__` — displays
@@ -824,6 +854,7 @@ native_types! {
     /// the name matches CPython's `repr` and error messages; `__name__` reports
     /// the bare `'deque'`, see `dunder_name`.
     Deque("collections.deque")
+        .sync_iterable()
         .attrs(<super::deque::PyDequeImpl as PyAttrs<'static>>::TABLE)
         .basetype()
         .class_getitem()
@@ -831,6 +862,7 @@ native_types! {
         .ctor(Constructor::Value(Deque::init)),
     /// `iter(deque(...))` — CPython's `_collections._deque_iterator`.
     DequeIterator("_collections._deque_iterator")
+        .sync_iterable()
         .iterator(),
     ItertoolsPairwise("itertools.pairwise")
         .iterator()

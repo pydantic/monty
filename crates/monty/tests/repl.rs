@@ -3578,3 +3578,20 @@ fn list_iterator_survives_dumps() {
     );
     assert_eq!(value, MontyObject::list([1, 2, 3].into_iter().map(MontyObject::int)));
 }
+
+#[test]
+fn tuple_iterator_survives_dumps() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl.feed_start("tuple(source)", vec![], PrintWriter::Disabled).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("iter", vec![]),
+            ("next", vec![1]),
+            ("next", vec![2]),
+            ("next", vec![3]),
+            ("next", vec![4]),
+        ],
+    );
+    assert_eq!(value, MontyObject::tuple([1, 2, 3].into_iter().map(MontyObject::int)));
+}

@@ -16,6 +16,11 @@ class Source:
         return self.i
 
 assert list(Source()) == [1, 2, 3]
+assert tuple(Source()) == (1, 2, 3)
+assert tuple(map(lambda x: add_ints(x, 1), [1, 2])) == (2, 3)
+original = (1, 2)
+assert tuple(original) is original
+assert tuple() is tuple([])
 assert list(map(lambda x: add_ints(x, 1), [1, 2])) == [2, 3]
 assert list(filter(lambda x: add_ints(x, 0), [0, 1, 2])) == [1, 2]
 
@@ -24,6 +29,7 @@ def generate():
     yield add_ints(2, 3)
 
 assert list(generate()) == [3, 5]
+assert tuple(generate()) == (3, 5)
 
 class Bad(Source):
     def __next__(self):
@@ -34,6 +40,12 @@ class Bad(Source):
 
 try:
     list(Bad())
+    assert False
+except ValueError as exc:
+    assert str(exc) == 'failed'
+
+try:
+    tuple(Bad())
     assert False
 except ValueError as exc:
     assert str(exc) == 'failed'
