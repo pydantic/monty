@@ -2949,10 +2949,10 @@ pub enum StaticStrings {
     StatisticsError,
     /// `sys.stderr` attribute and the marker it holds.
     Stderr,
-    /// `sys.stdin` attribute.
-    Stdin,
     /// `statistics.stdev()` function.
     Stdev,
+    /// `sys.stdin` attribute.
+    Stdin,
     /// `sys.stdout` attribute and the marker it holds.
     Stdout,
     /// `Path.stem` property.
