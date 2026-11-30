@@ -10,7 +10,10 @@ use crate::{
     fstring::decimal_digit_value,
     heap::{ContainsHeap, DropGuard, DropWithContext},
     string_builder::StringBuilder,
-    types::{PyTrait, str::allocate_string},
+    types::{
+        PyTrait,
+        str::{PyStr, allocate_string, copy_format_template},
+    },
     value::{EitherStr, Value},
 };
 
@@ -32,14 +35,15 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
 }
 
 /// Renders a runtime format string by indexing `mapping` directly for named fields.
-pub(crate) fn str_format_map(template: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+pub(crate) fn str_format_map<'h>(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
     let args = args.reject_kwargs("str.format_map", vm.heap)?;
     let mapping = args.get_one_arg("str.format_map", vm.heap)?;
     let arguments = FormatArguments::Mapping(mapping);
     defer_drop!(arguments, vm);
+    let template = copy_format_template(s.as_str(vm), &vm.heap.tracker)?;
 
     let mut numbering = Numbering::default();
-    let rendered = render(template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
+    let rendered = render(&template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
     Ok(allocate_string(rendered, vm.heap))
 }
 

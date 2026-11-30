@@ -1718,11 +1718,11 @@ pub enum StaticStrings {
     Followlinks,
     /// Kwarg name `format` — `date.strftime(format=...)`, `datetime.strftime(format=...)`.
     Format,
-    /// `str.format_map()` method.
-    FormatMap,
     /// The `annotationlib.Format` class.
     #[strum(serialize = "Format")]
     FormatClass,
+    /// `str.format_map()` method.
+    FormatMap,
     /// `annotationlib.ForwardRef`, also exported by `typing`.
     #[strum(serialize = "ForwardRef")]
     ForwardRef,

@@ -1,12 +1,11 @@
 # String formatting
 
 Monty implements CPython 3.14's format mini-language for f-string
-interpolations, `str.format()` and `str.format_map()` replacement fields, and
-the `format()` builtin. `str.format()` supports
+interpolations, `str.format()` replacement fields and the `format()`
+builtin. `str.format()` supports
 positional and keyword fields, automatic and manual numbering, attribute and
 item access, `!s` / `!r` / `!a` conversions, nested replacement fields in
-format specs, and escaped braces; `str.format_map(mapping)` supports the same
-replacement-field syntax for named fields, indexing `mapping` directly.
+format specs, and escaped braces.
 
 Attribute access is limited to lookups that complete inside the sandbox.
 If a replacement field needs a host operation, such as
