@@ -67,7 +67,6 @@ impl NativeMethod {
     /// Uses the bound class or the instance's class in the method's qualified name.
     pub(crate) fn bound_attr(self, receiver: &Value, name: &str, vm: &VM<'_>) -> Option<Value> {
         match name {
-            "__self__" => Some(receiver.clone_with_heap(vm)),
             "__name__" => Some(Value::InternString(self.name)),
             "__qualname__" => {
                 let ty = TypeRef::from_value(receiver, vm.heap).unwrap_or_else(|| receiver.py_type(vm));

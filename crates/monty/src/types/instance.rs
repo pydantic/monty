@@ -670,44 +670,44 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
     /// Bound receivers and functions are inspectable; function metadata forwards to `__func__`.
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let bound = self.get(vm.heap);
-        if let Value::NativeMethod(method) = bound.func {
-            let value = method.bound_attr(&bound.instance, attr.as_str(vm.interns), vm);
-            return Ok(value.map(CallResult::Value));
+        let name = attr.as_str(vm.interns);
+        if name == "__self__" {
+            return Ok(Some(CallResult::Value(bound.instance.clone_with_heap(vm.heap))));
         }
-        match attr.as_str(vm.interns) {
+        if let Value::NativeMethod(method) = bound.func {
+            return Ok(method.bound_attr(&bound.instance, name, vm).map(CallResult::Value));
+        }
+        match name {
             "__func__" => return Ok(Some(CallResult::Value(bound.func.clone_with_heap(vm.heap)))),
-            "__self__" => return Ok(Some(CallResult::Value(bound.instance.clone_with_heap(vm.heap)))),
             "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" => {}
             _ => return Ok(None),
         }
-        let func = self.get(vm.heap).func.clone_with_heap(vm);
+        let func = bound.func.clone_with_heap(vm.heap);
         defer_drop!(func, vm);
         func.py_getattr(attr, vm).map(Some)
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let bound = self.get(vm.heap);
-        let callable = if let Value::NativeMethod(method) = bound.func {
-            let Some(value) = method.bound_attr(&bound.instance, attr.as_str(vm.interns), vm) else {
-                args.drop_with(vm);
-                return Err(ExcType::attribute_error(Type::BuiltinFunction, attr.as_str(vm.interns)));
-            };
-            value
-        } else {
-            match attr.as_str(vm.interns) {
-                "__func__" => bound.func.clone_with_heap(vm.heap),
-                "__self__" => bound.instance.clone_with_heap(vm.heap),
-                "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" => {
-                    let function = bound.func.clone_with_heap(vm.heap);
-                    defer_drop!(function, vm);
-                    return function.py_value(vm).py_call_attr(vm, attr, args);
-                }
-                _ => {
-                    args.drop_with(vm);
-                    return Err(ExcType::attribute_error("function", attr.as_str(vm.interns)));
-                }
+        let name = attr.as_str(vm.interns);
+        // Forward direct metadata calls to the underlying Python function.
+        if matches!(
+            name,
+            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__"
+        ) {
+            let bound = self.get(vm.heap);
+            if !matches!(bound.func, Value::NativeMethod(_)) {
+                let function = bound.func.clone_with_heap(vm.heap);
+                defer_drop!(function, vm);
+                return function.py_value(vm).py_call_attr(vm, attr, args);
             }
-        };
+        }
+        let mut pending = DropGuard::new(args, vm);
+        let (_, vm) = pending.as_parts_mut();
+        let callable = self
+            .py_getattr(attr, vm)?
+            .ok_or_else(|| ExcType::attribute_error(self.py_type_name(vm), name))?
+            .require_synchronous(vm)?;
+        let (args, vm) = pending.into_parts();
         defer_drop!(callable, vm);
         vm.call_function(callable, args)
     }
