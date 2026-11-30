@@ -878,6 +878,8 @@ impl Set {
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let iterable = args.get_zero_one_arg("set", vm.heap)?;
         defer_drop_mut!(iterable, vm);
+
+        // Synchronous path
         if let Some(value) = Self::try_init_sync(vm, iterable)? {
             return Ok(CallResult::Value(value));
         }
@@ -890,10 +892,11 @@ impl Set {
         )
     }
 
+    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    ///
+    /// - No iterable argument, producing an empty set.
+    /// - An iterable whose iterator can be acquired and drained without running Python or suspending.
     fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
-        // Synchronous path
-        // - No iterable argument.
-        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
         if iterable.is_none() {
             return Ok(Some(Value::allocate(Self::new(), vm.heap)));
         }
@@ -1495,6 +1498,8 @@ impl FrozenSet {
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let iterable = args.get_zero_one_arg("frozenset", vm.heap)?;
         defer_drop_mut!(iterable, vm);
+
+        // Synchronous path
         if let Some(value) = Self::try_init_sync(vm, iterable)? {
             return Ok(CallResult::Value(value));
         }
@@ -1511,11 +1516,12 @@ impl FrozenSet {
         )
     }
 
+    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    ///
+    /// - No iterable argument, producing an empty frozenset.
+    /// - A frozenset, returned as-is.
+    /// - An iterable whose iterator can be acquired and drained without running Python or suspending.
     fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
-        // Synchronous path
-        // - No iterable argument.
-        // - An existing frozenset is returned as-is.
-        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
         if iterable.is_none() {
             return Ok(Some(Value::allocate(Self::new(), vm.heap)));
         }
