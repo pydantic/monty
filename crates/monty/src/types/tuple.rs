@@ -155,7 +155,8 @@ impl Tuple {
         let Some(iterable) = args.get_zero_one_arg("tuple", vm.heap)? else {
             return Ok(CallResult::Value(Self::empty(vm.heap)));
         };
-        // Only plain tuples are returned by identity. Named tuples are copied into a plain tuple.
+        // Synchronous path for existing tuples and iterables that can be drained without suspension.
+        // Named tuples are copied into plain tuples.
         if iterable.get_as::<Self>(vm.heap).is_some() {
             return Ok(CallResult::Value(iterable));
         }
