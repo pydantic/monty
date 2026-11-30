@@ -848,6 +848,11 @@ impl Dict {
 
     /// Constructs a dict synchronously from already parsed arguments.
     pub(crate) fn init_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
+        let dict = Self::build_sync(vm, source, extras)?;
+        Ok(Value::allocate(dict, vm.heap))
+    }
+
+    pub(crate) fn build_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Self> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 
@@ -872,8 +877,7 @@ impl Dict {
             dict_merge_from_kwargs(dict, kwargs, vm)?;
         }
 
-        let dict = dict_guard.into_inner();
-        Ok(Value::allocate(dict, vm.heap))
+        Ok(dict_guard.into_inner())
     }
 }
 

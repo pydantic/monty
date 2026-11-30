@@ -17,6 +17,12 @@ assert Counter(a=2, b=3) == {'a': 2, 'b': 3}, 'from keyword counts'
 assert Counter() == {}, 'empty counter'
 assert dict(Counter(range(3))) == {0: 1, 1: 1, 2: 1}, 'count an iterable of ints'
 
+try:
+    Counter(['a'], ['b'], extra=[])
+    assert False, 'expected Counter with two positionals to raise'
+except TypeError as e:
+    assert str(e) == 'Counter.__init__() takes from 1 to 2 positional arguments but 3 were given'
+
 # === Missing key returns 0 without inserting ===
 c = Counter('aab')
 assert c['z'] == 0, 'missing key counts as zero'

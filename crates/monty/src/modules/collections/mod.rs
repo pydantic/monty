@@ -231,13 +231,10 @@ fn defaultdict_init_sync(
     extras: KwargsValues,
 ) -> RunResult<Value> {
     let mut factory = DropGuard::new(factory, vm);
-    let dict_value = Dict::init_sync(factory.ctx(), source, extras)?;
+    let mut dict = Dict::build_sync(factory.ctx(), source, extras)?;
     let (factory, vm) = factory.into_parts();
-    let Some(dict) = dict_value.read_as::<Dict>(vm.heap) else {
-        unreachable!("Dict::init_sync returns a dict");
-    };
-    dict.get_mut(vm.heap).make_defaultdict(factory);
-    Ok(dict_value)
+    dict.make_defaultdict(factory);
+    Ok(Value::allocate(dict, vm.heap))
 }
 
 /// Arguments for `collections.namedtuple`.
