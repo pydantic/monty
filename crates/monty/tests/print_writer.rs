@@ -124,6 +124,12 @@ fn run_and_capture(code: &str) -> String {
 }
 
 #[test]
+fn import_this_prints_once() {
+    let output = run_and_capture("from this import s\nimport this");
+    assert_snapshot!(output);
+}
+
+#[test]
 fn print_single_string() {
     assert_snapshot!(run_and_capture("print('hello')"), @"hello
 ");

@@ -147,6 +147,7 @@ const SANDBOX_MODULES = new Set([
   'statistics',
   'sys',
   'textwrap',
+  'this',
   'time',
   'tomllib',
   'typing',

@@ -54,6 +54,7 @@ files = [
     "stat.pyi",
     "statistics.pyi",
     "textwrap.pyi",
+    "this.pyi",
     "time.pyi",
     "tomllib.pyi",
     "types.pyi",
