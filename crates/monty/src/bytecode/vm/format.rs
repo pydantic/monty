@@ -198,7 +198,7 @@ impl VM<'_> {
                 if value.is_ascii() {
                     Ok(value)
                 } else {
-                    escape_non_ascii(&value, &self.heap.tracker)?.finish_raw()
+                    escape_non_ascii(&value, &self.heap.tracker)
                 }
             }
             // No conversion and `!s` both use `str()`.

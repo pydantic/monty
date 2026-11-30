@@ -5,8 +5,14 @@ use std::fmt::Write as _;
 use monty_types::ResourceTracker;
 
 use crate::{
-    args::ArgValues, bytecode::VM, defer_drop, exception_private::RunResult, string_builder::StringBuilder,
-    types::PyTrait, value::Value,
+    args::ArgValues,
+    bytecode::VM,
+    defer_drop,
+    exception_private::RunResult,
+    heap::DropGuard,
+    string_builder::StringBuilder,
+    types::{PyTrait, str::allocate_string},
+    value::Value,
 };
 
 /// Implementation of `ascii(object, /)`.
@@ -17,18 +23,18 @@ pub fn builtin_ascii(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.reject_kwargs("ascii", vm.heap)?.get_one_arg("ascii", vm.heap)?;
     defer_drop!(value, vm);
 
-    let repr_val = value.py_repr(vm)?;
-    if repr_val.as_str(vm).expect("py_repr returns a str Value").is_ascii() {
-        Ok(repr_val)
+    let mut repr_guard = DropGuard::new(value.py_repr(vm)?, vm);
+    let (repr_val, vm) = repr_guard.as_parts();
+    let text = repr_val.as_str(vm).expect("py_repr returns a str Value");
+    if text.is_ascii() {
+        Ok(repr_guard.into_inner())
     } else {
-        defer_drop!(repr_val, vm);
-        let text = repr_val.as_str(vm).expect("py_repr returns a str Value");
-        escape_non_ascii(text, &vm.heap.tracker)?.finish(vm.heap)
+        Ok(allocate_string(escape_non_ascii(text, &vm.heap.tracker)?, vm.heap))
     }
 }
 
 /// Escapes non-ASCII characters in `text` into `\xNN`, `\uNNNN`, or `\UNNNNNNNN` sequences.
-pub(crate) fn escape_non_ascii<'t>(text: &str, tracker: &'t ResourceTracker) -> RunResult<StringBuilder<'t>> {
+pub(crate) fn escape_non_ascii(text: &str, tracker: &ResourceTracker) -> RunResult<String> {
     let mut escaped = StringBuilder::with_capacity(text.len(), tracker)?;
     for (index, character) in text.chars().enumerate() {
         tracker.check_time_every(index)?;
@@ -48,5 +54,5 @@ pub(crate) fn escape_non_ascii<'t>(text: &str, tracker: &'t ResourceTracker) -> 
             }
         }
     }
-    Ok(escaped)
+    escaped.finish_raw()
 }
