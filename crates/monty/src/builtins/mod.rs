@@ -202,6 +202,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Eval => return eval_exec::builtin_eval(vm, args),
             Self::Exec => return eval_exec::builtin_exec(vm, args),
             Self::Locals => locals::builtin_locals(vm, args),
+            Self::Globals => locals::builtin_globals(vm, args),
         };
         r.map(CallResult::Value)
     }

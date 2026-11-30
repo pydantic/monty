@@ -1,4 +1,4 @@
-# eval(), exec() and locals()
+# eval(), exec(), globals() and locals()
 
 `eval(source, /, globals=None, locals=None)` and `exec(source, /, globals=None, locals=None, *, closure=None)` compile
 `source` when called and run it in the namespace CPython would: the module globals for a call at module scope, a
@@ -51,15 +51,20 @@ The snippet can call host functions and raise into the caller; top-level `await`
 - Frames of snippet code appear in tracebacks as `File "<string>", line N, in <module>` with no source line, as in
     CPython.
 
-## locals()
+## globals() and locals()
 
+- In module-slot frames (module scope and functions defined outside an explicit `globals` dict), `globals()` returns a
+    fresh `dict` of the bound module globals rather than a live module namespace: writes to it are not reflected,
+    `globals() is globals()` is `False`, and the module-level dunders are absent.
+    Inside a snippet with an explicit `globals` dict, or a function defined inside one, `globals()` returns that dict
+    itself, as in CPython.
 - At module scope `locals()` returns a fresh `dict` of the bound module globals, not the module namespace itself:
     writes to it are not reflected, `locals() is locals()` is `False`, and the module-level dunders are absent.
-- Inside a function it is a snapshot of the named locals, with captured variables read through their cells, as in
+- Inside a function `locals()` is a snapshot of the named locals, with captured variables read through their cells, as in
     CPython 3.13 and later.
     A function with both `*args` and keyword-only parameters lists `*args` before the keyword-only parameters; CPython
     lists the keyword-only parameters first.
-- Inside a snippet it is the snippet's `locals` dict, or its `globals` dict when the two are the same, as in CPython.
+- Inside a snippet `locals()` is the snippet's `locals` dict, or its `globals` dict when the two are the same, as in CPython.
 
 ## Type checking
 

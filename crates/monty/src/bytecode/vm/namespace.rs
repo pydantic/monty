@@ -319,7 +319,44 @@ impl<'h> VM<'h> {
         Ok(Value::Ref(dict_id))
     }
 
-    /// A fresh dict of the bound module globals, for `locals()` at module scope.
+    /// The dict `globals()` returns in the current frame.
+    ///
+    /// A snippet or function running under an explicit globals dict returns
+    /// that dict itself; any frame backed by module slots gets a fresh snapshot
+    /// of the bound module globals.
+    pub(crate) fn globals_dict(&mut self) -> RunResult<Value> {
+        let dict_id = match self.namespace_frame().namespace.as_deref() {
+            Some(
+                FrameNamespace::Snippet {
+                    globals: FrameGlobals::Dict(dict),
+                    ..
+                }
+                | FrameNamespace::Function { globals: dict }
+                | FrameNamespace::Annotate {
+                    globals: FrameGlobals::Dict(dict),
+                    ..
+                },
+            ) => {
+                let dict = *dict;
+                self.heap.inc_ref(dict);
+                dict
+            }
+            Some(
+                FrameNamespace::Snippet {
+                    globals: FrameGlobals::Slots,
+                    ..
+                }
+                | FrameNamespace::Annotate {
+                    globals: FrameGlobals::Slots,
+                    ..
+                },
+            )
+            | None => self.snapshot_globals()?,
+        };
+        Ok(Value::Ref(dict_id))
+    }
+
+    /// A fresh dict of the bound module globals, for `globals()` and module-scope `locals()`.
     fn snapshot_globals(&mut self) -> RunResult<HeapId> {
         let dict_id = self.heap.allocate(HeapData::Dict(Dict::new()));
         // Owned by the guard until every entry is in, so a failed insert frees it.
@@ -568,7 +605,7 @@ impl<'h> VM<'h> {
     }
 
     /// Finds the Python caller for namespace-sensitive builtins invoked by frozen code.
-    /// Private continuation locals must never escape through `locals()`, `eval()` or `exec()`.
+    /// Private continuation locals must never escape through `globals()`, `locals()`, `eval()` or `exec()`.
     fn namespace_frame(&self) -> &CallFrame<'h> {
         self.suspended_frames
             .iter()

@@ -139,7 +139,7 @@ it: a class body under it stores its annotations as PEP 563 strings in
 
 ## Module-level dunder variables
 
-Monty has no module object and no `globals()` dict, but it exposes a fixed set
+Monty has no module object and no live module globals dict, but it exposes a fixed set
 of module-level dunders so common idioms (e.g. `if __name__ == '__main__':`)
 work. They are resolved on read; there is no real namespace entry behind them,
 so the values built per read (`__file__`, `__annotations__`) are fresh objects
