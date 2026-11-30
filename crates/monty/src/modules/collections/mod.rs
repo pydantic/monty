@@ -20,7 +20,7 @@
 pub(crate) mod counter;
 pub(crate) mod defaultdict;
 
-use std::iter::once;
+use std::{iter::once, mem};
 
 use ruff_python_stdlib::keyword::is_keyword;
 
@@ -114,35 +114,35 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
         Some(source) => source,
     };
 
-    // Synchronous path
-    let (source, kwargs) = match try_counter_init_sync(vm, source, kwargs) {
-        Ok(result) => return result.map(CallResult::Value),
-        Err(inputs) => inputs,
-    };
+    let mut inputs = DropGuard::new((source, kwargs), vm);
+    let ((source, kwargs), vm) = inputs.as_parts_mut();
 
-    // The native path buffers inputs before hashing. The Python frame counts each item before advancing.
-    let mut source = DropGuard::new(source, vm);
-    let extras = Dict::init_sync(source.ctx(), None, kwargs)?;
-    let (source, vm) = source.into_parts();
+    // Synchronous path
+    if let Some(value) = try_counter_init_sync(vm, source, kwargs)? {
+        return Ok(CallResult::Value(value));
+    }
+
+    // Suspendable path
+    // Count each item before advancing the iterator again.
+    let extras = Dict::init_sync(vm, None, mem::replace(kwargs, KwargsValues::Empty))?;
+    let ((source, _), vm) = inputs.into_parts();
     vm.call_frozen_exact(
         FrozenFunction::Counter,
         [source, extras, Value::Builtin(Builtins::Type(Type::Counter))],
     )
 }
 
-/// Runs synchronously in these cases. `Err` returns the arguments for the fallback.
+/// Runs synchronously in these cases. `Ok(None)` leaves the arguments for the fallback.
 ///
 /// - A dict of counts.
 /// - An iterable that needs no Python execution or suspension.
-fn try_counter_init_sync(
-    vm: &mut VM<'_>,
-    source: Value,
-    kwargs: KwargsValues,
-) -> Result<RunResult<Value>, (Value, KwargsValues)> {
+fn try_counter_init_sync(vm: &mut VM<'_>, source: &mut Value, kwargs: &mut KwargsValues) -> RunResult<Option<Value>> {
     if source.py_type(vm).is_sync_iterable() || source.get_as::<Dict>(vm.heap).is_some() {
-        return Ok(counter_init_sync(vm, Some(source), kwargs));
+        let source = mem::replace(source, Value::Undefined);
+        let kwargs = mem::replace(kwargs, KwargsValues::Empty);
+        return counter_init_sync(vm, Some(source), kwargs).map(Some);
     }
-    Err((source, kwargs))
+    Ok(None)
 }
 
 fn counter_init_sync(vm: &mut VM<'_>, source: Option<Value>, kwargs: KwargsValues) -> RunResult<Value> {
@@ -184,16 +184,18 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
         return defaultdict_init_sync(vm, factory, None, extras).map(CallResult::Value);
     };
 
-    // Synchronous path
-    let (source, factory, extras) = match try_defaultdict_init_sync(vm, source, factory, extras) {
-        Ok(result) => return result.map(CallResult::Value),
-        Err(inputs) => inputs,
-    };
+    let mut inputs = DropGuard::new(((source, factory), extras), vm);
+    let (((source, factory), extras), vm) = inputs.as_parts_mut();
 
-    // A source or an individual pair can suspend. The Python frame builds the dict before attaching the factory.
-    let mut owned = DropGuard::new((source, factory), vm);
-    let extras = Dict::init_sync(owned.ctx(), None, extras)?;
-    let ((source, factory), vm) = owned.into_parts();
+    // Synchronous path
+    if let Some(value) = try_defaultdict_init_sync(vm, source, factory, extras)? {
+        return Ok(CallResult::Value(value));
+    }
+
+    // Suspendable path
+    // Build the dict before attaching the factory.
+    let extras = Dict::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
+    let (((source, factory), _), vm) = inputs.into_parts();
     vm.call_frozen_exact(
         FrozenFunction::DefaultDict,
         [
@@ -207,17 +209,19 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
 }
 
 /// Runs synchronously for a dict source, attaching the factory after copying.
-/// `Err` returns the arguments for the fallback.
+/// `Ok(None)` leaves the arguments for the fallback.
 fn try_defaultdict_init_sync(
     vm: &mut VM<'_>,
-    source: Value,
-    factory: Option<Value>,
-    extras: KwargsValues,
-) -> Result<RunResult<Value>, (Value, Option<Value>, KwargsValues)> {
+    source: &mut Value,
+    factory: &mut Option<Value>,
+    extras: &mut KwargsValues,
+) -> RunResult<Option<Value>> {
     if source.get_as::<Dict>(vm.heap).is_some() {
-        return Ok(defaultdict_init_sync(vm, factory, Some(source), extras));
+        let source = mem::replace(source, Value::Undefined);
+        let extras = mem::replace(extras, KwargsValues::Empty);
+        return defaultdict_init_sync(vm, factory.take(), Some(source), extras).map(Some);
     }
-    Err((source, factory, extras))
+    Ok(None)
 }
 
 fn defaultdict_init_sync(

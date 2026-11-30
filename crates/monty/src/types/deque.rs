@@ -223,13 +223,17 @@ impl Deque {
             return Ok(CallResult::Value(Value::allocate(deque, vm.heap)));
         };
 
-        // Synchronous path
-        let source = match Self::try_init_sync(vm, source, maxlen) {
-            Ok(result) => return result.map(CallResult::Value),
-            Err(source) => source,
-        };
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
 
-        // The Python frame appends each item while respecting maxlen.
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source, maxlen)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        // Apply maxlen as each item arrives.
+        let (source, vm) = input.into_parts();
         let maxlen = raw_maxlen.map_or(Value::None, Value::Int);
         vm.call_frozen_exact(
             FrozenFunction::Deque,
@@ -238,19 +242,18 @@ impl Deque {
     }
 
     /// Runs synchronously when iteration needs no Python execution or suspension.
-    /// `Err` returns the source for the fallback.
+    /// `Ok(None)` leaves the source for the fallback.
     ///
     /// Buffers all items before applying `maxlen`.
-    fn try_init_sync(vm: &mut VM<'_>, source: Value, maxlen: Option<usize>) -> Result<RunResult<Value>, Value> {
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, maxlen: Option<usize>) -> RunResult<Option<Value>> {
         if source.py_type(vm).is_sync_iterable() {
-            let result = collect_owned_iterable(source, vm).map(|items| {
-                let (deque, evicted) = Self::new(items, maxlen);
-                evicted.drop_with(vm);
-                Value::allocate(deque, vm.heap)
-            });
-            return Ok(result);
+            let source = mem::replace(source, Value::Undefined);
+            let items = collect_owned_iterable(source, vm)?;
+            let (deque, evicted) = Self::new(items, maxlen);
+            evicted.drop_with(vm);
+            return Ok(Some(Value::allocate(deque, vm.heap)));
         }
-        Err(source)
+        Ok(None)
     }
 }
 

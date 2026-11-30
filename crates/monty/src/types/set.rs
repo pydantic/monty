@@ -816,23 +816,29 @@ impl Set {
             return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };
 
-        // Synchronous path
-        let source = match Self::try_init_sync(vm, source) {
-            Ok(result) => return result.map(CallResult::Value),
-            Err(source) => source,
-        };
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
 
-        // The Python frame hashes each item before advancing the iterator again.
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        // Hash each item before advancing the iterator again.
+        let (source, vm) = input.into_parts();
         vm.call_frozen_exact(FrozenFunction::Set, [source, Value::Builtin(Builtins::Type(Type::Set))])
     }
 
     /// Runs synchronously when iteration needs no Python execution or suspension.
-    /// `Err` returns the source for the fallback.
-    fn try_init_sync(vm: &mut VM<'_>, source: Value) -> Result<RunResult<Value>, Value> {
+    /// `Ok(None)` leaves the source for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
         if source.py_type(vm).is_sync_iterable() {
-            return Ok(Self::from_iterable(source, vm).map(|set| Value::allocate(set, vm.heap)));
+            let source = mem::replace(source, Value::Undefined);
+            let set = Self::from_iterable(source, vm)?;
+            return Ok(Some(Value::allocate(set, vm.heap)));
         }
-        Err(source)
+        Ok(None)
     }
 
     /// Creates a set from an iterable value, adding and hashing items incrementally.
@@ -1382,13 +1388,17 @@ impl FrozenSet {
             return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };
 
-        // Synchronous path
-        let source = match Self::try_init_sync(vm, source) {
-            Ok(result) => return result.map(CallResult::Value),
-            Err(source) => source,
-        };
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
 
-        // The Python frame builds a temporary set while iteration can suspend.
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        // Build a temporary set before converting it to a frozenset.
+        let (source, vm) = input.into_parts();
         vm.call_frozen_exact(
             FrozenFunction::FrozenSet,
             [
@@ -1399,18 +1409,20 @@ impl FrozenSet {
         )
     }
 
-    /// Runs synchronously in these cases. `Err` returns the source for the fallback.
+    /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
     ///
     /// - A frozenset, returned as-is.
     /// - An iterable that needs no Python execution or suspension.
-    fn try_init_sync(vm: &mut VM<'_>, source: Value) -> Result<RunResult<Value>, Value> {
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
         if source.get_as::<Self>(vm.heap).is_some() {
-            return Ok(Ok(source));
+            return Ok(Some(mem::replace(source, Value::Undefined)));
         }
         if source.py_type(vm).is_sync_iterable() {
-            return Ok(Set::from_iterable(source, vm).map(|set| Value::allocate(Self::from_set(set), vm.heap)));
+            let source = mem::replace(source, Value::Undefined);
+            let set = Set::from_iterable(source, vm)?;
+            return Ok(Some(Value::allocate(Self::from_set(set), vm.heap)));
         }
-        Err(source)
+        Ok(None)
     }
 }
 

@@ -128,32 +128,36 @@ impl Tuple {
             return Ok(CallResult::Value(vm.heap.get_empty_tuple()));
         };
 
-        // Synchronous path
-        let source = match Self::try_init_sync(vm, source) {
-            Ok(result) => return result.map(CallResult::Value),
-            Err(source) => source,
-        };
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
 
-        // The Python frame collects items before constructing the tuple.
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
         vm.call_frozen_exact(
             FrozenFunction::Tuple,
             [source, Value::Builtin(Builtins::Type(Type::Tuple))],
         )
     }
 
-    /// Runs synchronously in these cases. `Err` returns the source for the fallback.
+    /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
     ///
     /// - A plain tuple, returned as-is.
     /// - An iterable that needs no Python execution or suspension.
-    fn try_init_sync(vm: &mut VM<'_>, source: Value) -> Result<RunResult<Value>, Value> {
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
         if source.get_as::<Self>(vm.heap).is_some() {
-            return Ok(Ok(source));
+            return Ok(Some(mem::replace(source, Value::Undefined)));
         }
         if source.py_type(vm).is_sync_iterable() {
-            let result = collect_owned_iterable(source, vm).map(|items| allocate_tuple(items, vm.heap));
-            return Ok(result);
+            let source = mem::replace(source, Value::Undefined);
+            let items = collect_owned_iterable(source, vm)?;
+            return Ok(Some(allocate_tuple(items, vm.heap)));
         }
-        Err(source)
+        Ok(None)
     }
 }
 
