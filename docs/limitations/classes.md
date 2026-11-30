@@ -296,8 +296,9 @@ value). Divergences from real CPython objects:
     Monty says `'Point'`. But it is not the class: calling it suspends
     a `__call__` request to the host, which only succeeds when the host granted
     `init` on a `ClassType` wrapper (see below); and — like Monty class objects
-    generally — it exposes `__name__` plus any eager class attrs the host sent
-    (`__module__`, `__qualname__`, `__doc__`, `__mro__`, `__bases__`, ... raise
+    generally — it exposes `__name__` and `__qualname__` (defaulting to `__name__`)
+    plus any eager class attrs the host sent
+    (`__module__`, `__doc__`, `__mro__`, `__bases__`, ... raise
     `AttributeError`, and so does `__class__`, which CPython answers with
     `type`). Returned to the host, it resolves back to the real class object
     when the class is registered in the session.
@@ -446,7 +447,7 @@ every construction request. Divergences:
 - **Classes are barely introspectable**: `__dict__` and `dir()` are
     unavailable (`cls.__name__`, `cls.__qualname__`, `cls.__module__`, `cls.__doc__` and `cls.__annotations__` work, see
     [typing.md](typing.md#annotations)). A class decorator can therefore
-    discover fields and nothing else.
+    inspect those attributes and annotated fields, but cannot enumerate the class namespace.
 - **Tracebacks from decorator application point at the whole `class` statement**
     (a span from the first decorator through the body, with the body elided as
     `...<N lines>...`), where CPython pins the individual decorator that raised.

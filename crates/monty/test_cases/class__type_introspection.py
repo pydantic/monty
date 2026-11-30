@@ -155,6 +155,37 @@ assert Explicit.__qualname__ == 'Custom.Explicit'
 assert Explicit().__doc__ == 'Explicit docstring'
 assert Explicit().__module__ == 'my.custom.module'
 
+try:
+    Explicit().__qualname__
+    assert False, 'instances should not inherit explicit class __qualname__'
+except AttributeError as e:
+    assert str(e) == "'Explicit' object has no attribute '__qualname__'"
+
+# === __qualname__ validation ===
+try:
+    type('BadQual', (), {'__qualname__': 123})
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'type __qualname__ must be a str, not int'
+
+try:
+    type('BadQualNone', (), {'__qualname__': None})
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'type __qualname__ must be a str, not NoneType'
+
+try:
+    Simple.__qualname__ = 123
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "can only assign string to Simple.__qualname__, not 'int'"
+
+try:
+    Simple.__qualname__ = None
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "can only assign string to Simple.__qualname__, not 'NoneType'"
+
 
 # === Subclassing does not inherit base __qualname__ or __module__ ===
 class Child(Explicit):

@@ -203,6 +203,14 @@ impl<'h> HeapReadMut<'h, Class> {
                 [name, value].drop_with(vm);
                 Err(ExcType::attribute_error_not_writable("__mro__", "type"))
             }
+            Some("__qualname__") if !value.is_str(vm.heap) => {
+                let class_name = self.get(vm.heap).name.as_str(vm.interns).to_owned();
+                let value_type = value.py_type_name(vm).into_owned();
+                [name, value].drop_with(vm);
+                Err(ExcType::type_error(format!(
+                    "can only assign string to {class_name}.__qualname__, not '{value_type}'"
+                )))
+            }
             _ => self.namespace_mut().set(name, value, vm),
         }
     }
@@ -322,6 +330,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
             attr.as_str(vm.interns),
             "__name__"
                 | "__qualname__"
+                | "__module__"
                 | "__bases__"
                 | "__mro__"
                 | "__annotate__"
@@ -366,6 +375,18 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
                 || allocate_string(class.name.as_str(vm.interns).to_owned(), vm.heap),
                 |value| value.clone_with_heap(vm.heap),
             ),
+        "__module__" => {
+            if let Some(member) = class.namespace.get_by_str("__module__", vm.heap, vm.interns) {
+                let member = member.clone_with_heap(vm.heap);
+                if descriptor::has_get(&member, vm) {
+                    defer_drop!(member, vm);
+                    return descriptor::get(member, None, class_id, vm).map(Some);
+                }
+                member
+            } else {
+                Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))
+            }
+        }
         "__bases__" => bases_tuple(class, vm.heap),
         "__mro__" => mro_tuple(class_id, vm.heap),
         // Annotations are per class: an inherited `__annotate__` would describe the base.
@@ -404,8 +425,6 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
                 )
             } else if attr_str == "__class__" {
                 Value::Builtin(Builtins::Type(Type::Type))
-            } else if attr_str == "__module__" {
-                Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))
             } else {
                 return Ok(None);
             }

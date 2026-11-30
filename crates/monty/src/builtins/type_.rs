@@ -128,6 +128,14 @@ fn create_class(
         }
         None => None,
     };
+    if let Some(qualname) = source.get_by_str("__qualname__", vm.heap, vm.interns)
+        && !qualname.is_str(vm.heap)
+    {
+        let bad_type = qualname.py_type_name_heap(vm.heap, vm.interns);
+        return Err(ExcType::type_error(format!(
+            "type __qualname__ must be a str, not {bad_type}"
+        )));
+    }
 
     // Copy the namespace (CPython semantics: the class owns an independent
     // dict). `clone_with_heap` takes `&Heap`, so the pairs can be cloned

@@ -539,8 +539,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         Ok(write!(f, "<class '{}'>", self.get(vm.heap).name(vm.interns))?)
     }
 
-    /// Resolves `Type.attr`: `__name__`, then eager class attrs, then a lazy
-    /// host lookup for public names.
+    /// Resolves `Type.attr`: `__name__`, then eager class attrs (with
+    /// `__qualname__` falling back to the class name), then a lazy host lookup
+    /// for public names.
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let attr_name = attr.as_str(vm.interns);
         if attr_name == "__name__" {
@@ -549,6 +550,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         }
         match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.interns) {
             Some(value) => Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap)))),
+            None if attr_name == "__qualname__" => {
+                let name = self.get(vm.heap).name(vm.interns).to_owned();
+                Ok(Some(CallResult::Value(allocate_string(name, vm.heap))))
+            }
             None if !attr_name.starts_with('_') => Ok(Some(CallResult::AttrLookup {
                 name: attr.clone(),
                 class_name: self.get(vm.heap).name(vm.interns).to_owned(),
