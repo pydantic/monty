@@ -276,31 +276,27 @@ impl List {
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let iterable = args.get_zero_one_arg("list", vm.heap)?;
-        defer_drop_mut!(iterable, vm);
+        let Some(source) = args.get_zero_one_arg("list", vm.heap)? else {
+            return Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap)));
+        };
 
         // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, iterable)? {
-            return Ok(CallResult::Value(value));
-        }
+        let source = match Self::try_init_sync(vm, source) {
+            Ok(result) => return result.map(CallResult::Value),
+            Err(source) => source,
+        };
 
-        let iterable = iterable.take().expect("fallback requires an iterable");
         // The Python frame can suspend while acquiring or advancing the iterator.
-        vm.call_frozen_exact(FrozenFunction::List, [iterable])
+        vm.call_frozen_exact(FrozenFunction::List, [source])
     }
 
-    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
-    ///
-    /// - No iterable argument, producing an empty list.
-    /// - An iterable whose iterator can be acquired and drained without running Python or suspending.
-    fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
-        if iterable.is_none() {
-            return Ok(Some(Value::allocate(Self::new(Vec::new()), vm.heap)));
+    /// Runs synchronously when iteration needs no Python execution or suspension.
+    /// `Err` returns the source for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: Value) -> Result<RunResult<Value>, Value> {
+        if source.py_type(vm).is_sync_iterable() {
+            return Ok(Self::init_sync(vm, source));
         }
-        if let Some(value) = iterable.take_if(|value| value.py_type(vm).is_sync_iterable()) {
-            return Self::init_sync(vm, value).map(Some);
-        }
-        Ok(None)
+        Err(source)
     }
 
     fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {

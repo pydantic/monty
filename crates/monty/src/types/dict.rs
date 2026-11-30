@@ -806,23 +806,20 @@ impl Dict {
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        let mut input = DropGuard::new((source, extras), vm);
-        let ((source, extras), vm) = input.as_parts_mut();
+        let Some(source) = source else {
+            return Self::init_sync(vm, None, extras).map(CallResult::Value);
+        };
 
         // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source, extras)? {
-            return Ok(CallResult::Value(value));
-        }
+        let (source, extras) = match Self::try_init_sync(vm, source, extras) {
+            Ok(result) => return result.map(CallResult::Value),
+            Err(inputs) => inputs,
+        };
 
         // The Python frame can suspend while reading a pair or unpacking its items.
-        let ((source, extras), vm) = input.into_parts();
-        let mut source = DropGuard::new(source.expect("fallback requires a source"), vm);
-        let mut extra = DropGuard::new(Self::new(), source.ctx());
-        let (dict, vm) = extra.as_parts_mut();
-        dict_merge_from_kwargs(dict, extras, vm)?;
-        let extra = extra.into_inner();
+        let mut source = DropGuard::new(source, vm);
+        let extra = Self::init_sync(source.ctx(), None, extras)?;
         let (source, vm) = source.into_parts();
-        let extra = Value::allocate(extra, vm.heap);
         vm.call_frozen_exact(
             FrozenFunction::Dict,
             [
@@ -834,33 +831,21 @@ impl Dict {
         )
     }
 
-    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
-    ///
-    /// - No source argument.
-    /// - A dict source, with its cached hashes copied.
+    /// Runs synchronously for a dict source, reusing cached hashes.
+    /// `Err` returns the arguments for the fallback.
     fn try_init_sync(
         vm: &mut VM<'_>,
-        source: &mut Option<Value>,
-        extras: &mut KwargsValues,
-    ) -> RunResult<Option<Value>> {
-        if source
-            .as_ref()
-            .is_none_or(|value| value.get_as::<Self>(vm.heap).is_some())
-        {
-            let source = source.take();
-            let extras = mem::replace(extras, KwargsValues::Empty);
-            return Self::init_sync_from_parts(vm, source, extras).map(Some);
+        source: Value,
+        extras: KwargsValues,
+    ) -> Result<RunResult<Value>, (Value, KwargsValues)> {
+        if source.get_as::<Self>(vm.heap).is_some() {
+            return Ok(Self::init_sync(vm, Some(source), extras));
         }
-        Ok(None)
+        Err((source, extras))
     }
 
-    /// Constructs a dict for callers that must finish synchronously.
-    pub(crate) fn init_sync(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        Self::init_sync_from_parts(vm, source, extras)
-    }
-
-    fn init_sync_from_parts(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
+    /// Constructs a dict synchronously from already parsed arguments.
+    pub(crate) fn init_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 
@@ -897,11 +882,11 @@ impl Dict {
 /// into the dict after the source.
 #[derive(FromArgs)]
 #[from_args(name = "dict")]
-struct DictInitArgs {
+pub(crate) struct DictInitArgs {
     #[from_args(pos_only, default)]
-    source: Option<Value>,
+    pub(crate) source: Option<Value>,
     #[from_args(varkwargs)]
-    extras: KwargsValues,
+    pub(crate) extras: KwargsValues,
 }
 
 /// Heap-only equality for probe candidates, mirroring `py_eq` for pairs whose

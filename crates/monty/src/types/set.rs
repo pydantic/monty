@@ -811,35 +811,27 @@ impl Set {
     /// - `set()` with no args returns an empty set
     /// - `set(iterable)` creates a set from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let iterable = args.get_zero_one_arg("set", vm.heap)?;
-        defer_drop_mut!(iterable, vm);
+        let Some(source) = args.get_zero_one_arg("set", vm.heap)? else {
+            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
+        };
 
         // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, iterable)? {
-            return Ok(CallResult::Value(value));
-        }
+        let source = match Self::try_init_sync(vm, source) {
+            Ok(result) => return result.map(CallResult::Value),
+            Err(source) => source,
+        };
 
-        let iterable = iterable.take().expect("fallback requires an iterable");
         // The Python frame hashes each item before advancing the iterator again.
-        vm.call_frozen_exact(
-            FrozenFunction::Set,
-            [iterable, Value::Builtin(Builtins::Type(Type::Set))],
-        )
+        vm.call_frozen_exact(FrozenFunction::Set, [source, Value::Builtin(Builtins::Type(Type::Set))])
     }
 
-    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
-    ///
-    /// - No iterable argument, producing an empty set.
-    /// - An iterable whose iterator can be acquired and drained without running Python or suspending.
-    fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
-        if iterable.is_none() {
-            return Ok(Some(Value::allocate(Self::new(), vm.heap)));
+    /// Runs synchronously when iteration needs no Python execution or suspension.
+    /// `Err` returns the source for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: Value) -> Result<RunResult<Value>, Value> {
+        if source.py_type(vm).is_sync_iterable() {
+            return Ok(Self::from_iterable(source, vm).map(|set| Value::allocate(set, vm.heap)));
         }
-        if let Some(value) = iterable.take_if(|value| value.py_type(vm).is_sync_iterable()) {
-            let set = Self::from_iterable(value, vm)?;
-            return Ok(Some(Value::allocate(set, vm.heap)));
-        }
-        Ok(None)
+        Err(source)
     }
 
     /// Creates a set from an iterable value, adding and hashing items incrementally.
@@ -1384,43 +1376,39 @@ impl FrozenSet {
     /// - `frozenset()` with no args returns an empty frozenset
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let iterable = args.get_zero_one_arg("frozenset", vm.heap)?;
-        defer_drop_mut!(iterable, vm);
+        let Some(source) = args.get_zero_one_arg("frozenset", vm.heap)? else {
+            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
+        };
 
         // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, iterable)? {
-            return Ok(CallResult::Value(value));
-        }
+        let source = match Self::try_init_sync(vm, source) {
+            Ok(result) => return result.map(CallResult::Value),
+            Err(source) => source,
+        };
 
-        let iterable = iterable.take().expect("fallback requires an iterable");
         // The Python frame builds a temporary set while iteration can suspend.
         vm.call_frozen_exact(
             FrozenFunction::FrozenSet,
             [
-                iterable,
+                source,
                 Value::Builtin(Builtins::Type(Type::Set)),
                 Value::Builtin(Builtins::Type(Type::FrozenSet)),
             ],
         )
     }
 
-    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    /// Runs synchronously in these cases. `Err` returns the source for the fallback.
     ///
-    /// - No iterable argument, producing an empty frozenset.
     /// - A frozenset, returned as-is.
-    /// - An iterable whose iterator can be acquired and drained without running Python or suspending.
-    fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
-        if iterable.is_none() {
-            return Ok(Some(Value::allocate(Self::new(), vm.heap)));
+    /// - An iterable that needs no Python execution or suspension.
+    fn try_init_sync(vm: &mut VM<'_>, source: Value) -> Result<RunResult<Value>, Value> {
+        if source.get_as::<Self>(vm.heap).is_some() {
+            return Ok(Ok(source));
         }
-        if let Some(value) = iterable.take_if(|value| value.get_as::<Self>(vm.heap).is_some()) {
-            return Ok(Some(value));
+        if source.py_type(vm).is_sync_iterable() {
+            return Ok(Set::from_iterable(source, vm).map(|set| Value::allocate(Self::from_set(set), vm.heap)));
         }
-        if let Some(value) = iterable.take_if(|value| value.py_type(vm).is_sync_iterable()) {
-            let set = Set::from_iterable(value, vm)?;
-            return Ok(Some(Value::allocate(Self::from_set(set), vm.heap)));
-        }
-        Ok(None)
+        Err(source)
     }
 }
 

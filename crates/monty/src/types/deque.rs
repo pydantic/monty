@@ -198,7 +198,8 @@ impl Deque {
         // `maxlen` is validated before the iterable is consumed (CPython order), so
         // the guard releases the already-bound `iterable` on every failing branch.
         // An explicit `None` is unbounded; a big int out of range is `OverflowError`.
-        defer_drop_mut!(iterable, vm);
+        let mut iterable = DropGuard::new(iterable, vm);
+        let vm = iterable.ctx();
         let raw_maxlen = if let Value::None = maxlen {
             None
         } else {
@@ -211,42 +212,43 @@ impl Deque {
             }
         };
         let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
+        let (source, vm) = iterable.into_parts();
+        let Some(source) = source else {
+            let deque = Self {
+                maxlen,
+                ..Self::default()
+            };
+            return Ok(CallResult::Value(Value::allocate(deque, vm.heap)));
+        };
 
         // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, iterable, maxlen)? {
-            return Ok(CallResult::Value(value));
-        }
+        let source = match Self::try_init_sync(vm, source, maxlen) {
+            Ok(result) => return result.map(CallResult::Value),
+            Err(source) => source,
+        };
 
         // The Python frame appends each item while respecting maxlen.
-        let iterable = iterable.take().expect("fallback requires an iterable");
         let maxlen = raw_maxlen.map_or(Value::None, Value::Int);
         vm.call_frozen_exact(
             FrozenFunction::Deque,
-            [iterable, Value::Builtin(Builtins::Type(Type::Deque)), maxlen],
+            [source, Value::Builtin(Builtins::Type(Type::Deque)), maxlen],
         )
     }
 
-    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    /// Runs synchronously when iteration needs no Python execution or suspension.
+    /// `Err` returns the source for the fallback.
     ///
-    /// - No iterable argument, producing an empty deque.
-    /// - An iterable whose type guarantees iteration without running Python or suspending.
-    ///
-    /// The synchronous collector buffers all items before applying `maxlen`.
-    fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>, maxlen: Option<usize>) -> RunResult<Option<Value>> {
-        if iterable
-            .as_ref()
-            .is_none_or(|value| value.py_type(vm).is_sync_iterable())
-        {
-            let items = iterable
-                .take()
-                .map(|value| collect_owned_iterable(value, vm))
-                .transpose()?
-                .unwrap_or_default();
-            let (deque, evicted) = Self::new(items, maxlen);
-            evicted.drop_with(vm);
-            return Ok(Some(Value::allocate(deque, vm.heap)));
+    /// Buffers all items before applying `maxlen`.
+    fn try_init_sync(vm: &mut VM<'_>, source: Value, maxlen: Option<usize>) -> Result<RunResult<Value>, Value> {
+        if source.py_type(vm).is_sync_iterable() {
+            let result = collect_owned_iterable(source, vm).map(|items| {
+                let (deque, evicted) = Self::new(items, maxlen);
+                evicted.drop_with(vm);
+                Value::allocate(deque, vm.heap)
+            });
+            return Ok(result);
         }
-        Ok(None)
+        Err(source)
     }
 }
 

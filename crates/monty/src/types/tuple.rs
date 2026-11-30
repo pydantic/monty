@@ -121,44 +121,38 @@ impl Tuple {
         self.contains_refs
     }
 
-    /// Creates a tuple from the `tuple()` constructor call.
-    ///
-    /// - `tuple()` with no args returns an empty tuple (singleton)
-    /// - `tuple(iterable)` creates a tuple from any iterable (list, tuple, range, str, bytes, dict)
+    /// Returns the empty tuple singleton when called without an argument.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let iterable = args.get_zero_one_arg("tuple", vm.heap)?;
-        defer_drop_mut!(iterable, vm);
+        let Some(source) = args.get_zero_one_arg("tuple", vm.heap)? else {
+            return Ok(CallResult::Value(vm.heap.get_empty_tuple()));
+        };
 
         // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, iterable)? {
-            return Ok(CallResult::Value(value));
-        }
+        let source = match Self::try_init_sync(vm, source) {
+            Ok(result) => return result.map(CallResult::Value),
+            Err(source) => source,
+        };
 
-        let iterable = iterable.take().expect("fallback requires an iterable");
         // The Python frame collects items before constructing the tuple.
         vm.call_frozen_exact(
             FrozenFunction::Tuple,
-            [iterable, Value::Builtin(Builtins::Type(Type::Tuple))],
+            [source, Value::Builtin(Builtins::Type(Type::Tuple))],
         )
     }
 
-    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    /// Runs synchronously in these cases. `Err` returns the source for the fallback.
     ///
-    /// - No iterable argument, returning the empty tuple.
     /// - A plain tuple, returned as-is.
-    /// - An iterable whose iterator can be acquired and drained without running Python or suspending.
-    fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
-        if iterable.is_none() {
-            return Ok(Some(vm.heap.get_empty_tuple()));
+    /// - An iterable that needs no Python execution or suspension.
+    fn try_init_sync(vm: &mut VM<'_>, source: Value) -> Result<RunResult<Value>, Value> {
+        if source.get_as::<Self>(vm.heap).is_some() {
+            return Ok(Ok(source));
         }
-        if let Some(value) = iterable.take_if(|value| value.get_as::<Self>(vm.heap).is_some()) {
-            return Ok(Some(value));
+        if source.py_type(vm).is_sync_iterable() {
+            let result = collect_owned_iterable(source, vm).map(|items| allocate_tuple(items, vm.heap));
+            return Ok(result);
         }
-        if let Some(value) = iterable.take_if(|value| value.py_type(vm).is_sync_iterable()) {
-            let items = collect_owned_iterable(value, vm)?;
-            return Ok(Some(allocate_tuple(items, vm.heap)));
-        }
-        Ok(None)
+        Err(source)
     }
 }
 
