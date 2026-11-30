@@ -38,7 +38,7 @@ use crate::{
     percent_format::percent_format,
     py_attrs::PyAttrs,
     resource_checks::{check_repeat_size, check_replace_size, collect_checked, push_checked, repeated_len},
-    str_format::str_format,
+    str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
     types::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
@@ -1344,6 +1344,18 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
         };
         str_format(&template, args, vm)
+    }
+
+    #[pymethod(FormatMap)]
+    fn format_map(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let template = match copy_format_template(s.as_str(vm), &vm.heap.tracker) {
+            Ok(template) => template,
+            Err(error) => {
+                args.drop_with(vm);
+                return Err(error);
+            }
+        };
+        str_format_map(&template, args, vm)
     }
 
     /// Implements Python's `str.encode(encoding='utf-8', errors='strict')` method.

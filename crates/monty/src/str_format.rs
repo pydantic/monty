@@ -1,4 +1,4 @@
-//! Runtime replacement-field handling for `str.format()`.
+//! Runtime replacement-field handling for `str.format()` and `str.format_map()`.
 
 use std::{borrow::Cow, fmt};
 
@@ -23,7 +23,19 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
         KwargsValues::Pairs(keywords) => keywords,
         other => other.into_iter().collect(),
     };
-    let arguments = FormatArguments { positional, keywords };
+    let arguments = FormatArguments::Call { positional, keywords };
+    defer_drop!(arguments, vm);
+
+    let mut numbering = Numbering::default();
+    let rendered = render(template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
+    Ok(allocate_string(rendered, vm.heap))
+}
+
+/// Renders a runtime format string by indexing `mapping` directly for named fields.
+pub(crate) fn str_format_map(template: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let args = args.reject_kwargs("str.format_map", vm.heap)?;
+    let mapping = args.get_one_arg("str.format_map", vm.heap)?;
+    let arguments = FormatArguments::Mapping(mapping);
     defer_drop!(arguments, vm);
 
     let mut numbering = Numbering::default();
@@ -41,18 +53,26 @@ struct FormatCallArgs {
     keywords: KwargsValues,
 }
 
-/// Owns call arguments until rendering and error cleanup have finished.
-struct FormatArguments {
-    positional: Vec<Value>,
-    keywords: Vec<(Value, Value)>,
+/// Owns call arguments or the `format_map` mapping until rendering and error cleanup have finished.
+enum FormatArguments {
+    Call {
+        positional: Vec<Value>,
+        keywords: Vec<(Value, Value)>,
+    },
+    Mapping(Value),
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for FormatArguments {
     fn drop_with(self, ctx: &mut C) {
-        self.positional.drop_with(ctx);
-        for (key, value) in self.keywords {
-            key.drop_with(ctx);
-            value.drop_with(ctx);
+        match self {
+            Self::Call { positional, keywords } => {
+                positional.drop_with(ctx);
+                for (key, value) in keywords {
+                    key.drop_with(ctx);
+                    value.drop_with(ctx);
+                }
+            }
+            Self::Mapping(mapping) => mapping.drop_with(ctx),
         }
     }
 }
@@ -347,6 +367,9 @@ fn resolve_auto(arguments: &FormatArguments, numbering: &mut Numbering, vm: &VM<
         ));
     }
     numbering.mode = NumberingMode::Automatic;
+    if matches!(arguments, FormatArguments::Mapping(_)) {
+        return Err(value_error("Format string contains positional fields"));
+    }
     let index = numbering.next_auto;
     numbering.next_auto = numbering
         .next_auto
@@ -355,10 +378,12 @@ fn resolve_auto(arguments: &FormatArguments, numbering: &mut Numbering, vm: &VM<
     resolve_positional(index, arguments, vm)
 }
 
-/// Clones a positional argument or raises the replacement-index error.
+/// Clones a positional argument or raises the replacement-index / positional-field error.
 fn resolve_positional(index: usize, arguments: &FormatArguments, vm: &VM<'_>) -> RunResult<Value> {
-    arguments
-        .positional
+    let FormatArguments::Call { positional, .. } = arguments else {
+        return Err(value_error("Format string contains positional fields"));
+    };
+    positional
         .get(index)
         .map(|value| value.clone_with_heap(vm.heap))
         .ok_or_else(|| {
@@ -370,18 +395,27 @@ fn resolve_positional(index: usize, arguments: &FormatArguments, vm: &VM<'_>) ->
         })
 }
 
-/// Clones a keyword argument or raises `KeyError`.
+/// Clones a keyword argument, or looks up `name` in the `format_map` mapping.
 fn resolve_keyword(name: &str, arguments: &FormatArguments, vm: &mut VM<'_>) -> RunResult<Value> {
-    for (index, (key, value)) in arguments.keywords.iter().enumerate() {
-        vm.heap.tracker.check_time_every(index)?;
-        if key.as_str(vm).expect("keyword names are validated by the binder") == name {
-            return Ok(value.clone_with_heap(vm.heap));
+    match arguments {
+        FormatArguments::Call { keywords, .. } => {
+            for (index, (key, value)) in keywords.iter().enumerate() {
+                vm.heap.tracker.check_time_every(index)?;
+                if key.as_str(vm).expect("keyword names are validated by the binder") == name {
+                    return Ok(value.clone_with_heap(vm.heap));
+                }
+            }
+
+            let key = allocate_string(name, vm.heap);
+            defer_drop!(key, vm);
+            Err(ExcType::key_error(key, vm))
+        }
+        FormatArguments::Mapping(mapping) => {
+            let key = allocate_string(name, vm.heap);
+            defer_drop!(key, vm);
+            mapping.py_getitem(key, vm)
         }
     }
-
-    let key = allocate_string(name, vm.heap);
-    defer_drop!(key, vm);
-    Err(ExcType::key_error(key, vm))
 }
 
 /// Resolves an attribute without allowing a suspending lookup.
