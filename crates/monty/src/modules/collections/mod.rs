@@ -109,7 +109,8 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
         ));
     }
 
-    // Omitted input and None contribute no counts. Dicts already supply their counts.
+    // Synchronous path for omitted input, None, dicts, and known native iterables.
+    // Dicts already supply their counts.
     if source.as_ref().is_none_or(|v| {
         matches!(v, Value::None)
             || v.py_type(vm).native().is_some_and(Type::is_sync_iterable)
@@ -155,8 +156,8 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
         }
     };
 
-    // The native dict constructor copies mappings and handles arity errors.
     let mut rest: Vec<Value> = pos.collect();
+    // Synchronous path for omitted input and dict copies. The native constructor also checks arity.
     if rest.len() != 1 || rest[0].get_as::<Dict>(vm.heap).is_some() {
         let rest_args = if rest.is_empty() && kwargs.is_empty() {
             ArgValues::Empty

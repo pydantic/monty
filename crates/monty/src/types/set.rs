@@ -814,6 +814,7 @@ impl Set {
         let Some(iterable) = args.get_zero_one_arg("set", vm.heap)? else {
             return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };
+        // Synchronous path for iterables that can be acquired and drained without suspension.
         if iterable.py_type(vm).native().is_some_and(Type::is_sync_iterable) {
             let set = Self::from_iterable(iterable, vm)?;
             return Ok(CallResult::Value(Value::allocate(set, vm.heap)));
@@ -1371,6 +1372,7 @@ impl FrozenSet {
         let Some(iterable) = args.get_zero_one_arg("frozenset", vm.heap)? else {
             return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };
+        // Synchronous path for existing frozensets and iterables that can be drained without suspension.
         if iterable.get_as::<Self>(vm.heap).is_some() {
             return Ok(CallResult::Value(iterable));
         }

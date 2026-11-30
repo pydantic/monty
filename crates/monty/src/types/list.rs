@@ -279,6 +279,7 @@ impl List {
         let Some(iterable) = args.get_zero_one_arg("list", vm.heap)? else {
             return Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap)));
         };
+        // Synchronous path for iterables that can be acquired and drained without suspension.
         if iterable.py_type(vm).native().is_some_and(Type::is_sync_iterable) {
             return Self::collect_sync(iterable, vm).map(CallResult::Value);
         }

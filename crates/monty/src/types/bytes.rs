@@ -184,6 +184,7 @@ impl Bytes {
         defer_drop!(encoding, vm);
         defer_drop!(errors, vm);
 
+        // Synchronous path for empty input, bytes, text encoding, integer sizes, and native iterables.
         let typed_source = source.as_ref().map(|value| (value, value.py_value(vm)));
         let source = match (typed_source, encoding, errors) {
             (None, None, None) => {

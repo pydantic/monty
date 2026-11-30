@@ -214,7 +214,8 @@ impl Deque {
         let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
 
         let (iterable, vm) = iterable.into_parts();
-        // The native collector buffers everything before applying maxlen, so keep the type-level check.
+        // Synchronous path for omitted input and types with a static guarantee.
+        // The native collector buffers everything before applying maxlen.
         if iterable
             .as_ref()
             .is_none_or(|v| v.py_type(vm).native().is_some_and(Type::is_sync_iterable))
