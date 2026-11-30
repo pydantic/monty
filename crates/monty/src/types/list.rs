@@ -276,19 +276,21 @@ impl List {
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Synchronous path
+        // - No iterable argument.
+        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
         let Some(iterable) = args.get_zero_one_arg("list", vm.heap)? else {
             return Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap)));
         };
-        // Synchronous path for iterables that can be acquired and drained without suspension.
-        if iterable.py_type(vm).native().is_some_and(Type::is_sync_iterable) {
-            return Self::collect_sync(iterable, vm).map(CallResult::Value);
+        if iterable.py_type(vm).is_sync_iterable() {
+            return Self::init_sync(vm, iterable).map(CallResult::Value);
         }
 
         // The Python frame can suspend while acquiring or advancing the iterator.
         vm.call_frozen_exact(FrozenFunction::List, [iterable])
     }
 
-    fn collect_sync(iterable: Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {
         let items = collect_owned_iterable(iterable, vm)?;
         Ok(Value::allocate(Self::new(items), vm.heap))
     }
@@ -997,7 +999,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     #[pyclassmethod(ListSync)]
     fn sync(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let iterable = args.get_one_arg("list._sync", vm.heap)?;
-        List::collect_sync(iterable, vm).map(CallResult::Value)
+        List::init_sync(vm, iterable).map(CallResult::Value)
     }
 
     #[pymethod(Append)]

@@ -805,7 +805,9 @@ impl Dict {
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // Synchronous path for omitted input and dict copies. Dicts reuse their cached hashes.
+        // Synchronous path
+        // - No source argument.
+        // - A dict source supplies cached hashes.
         if args
             .first_positional()
             .is_none_or(|source| source.get_as::<Self>(vm.heap).is_some())

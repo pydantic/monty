@@ -184,7 +184,12 @@ impl Bytes {
         defer_drop!(encoding, vm);
         defer_drop!(errors, vm);
 
-        // Synchronous path for empty input, bytes, text encoding, integer sizes, and native iterables.
+        // Synchronous path
+        // - No input.
+        // - An existing bytes value is returned as-is.
+        // - Text with an encoding.
+        // - A size supplied as an integer or via __index__.
+        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
         let typed_source = source.as_ref().map(|value| (value, value.py_value(vm)));
         let source = match (typed_source, encoding, errors) {
             (None, None, None) => {
@@ -209,17 +214,8 @@ impl Bytes {
         if let Some(data) = try_bytes_from_size(source, vm)? {
             return Ok(CallResult::Value(Value::allocate(Self::new(data), vm.heap)));
         }
-        if source.py_type(vm).native().is_some_and(Type::is_sync_iterable) || !source.py_is_iterable(vm) {
-            // Keep the bytes-specific TypeError for non-iterable input.
-            let iterator = match source.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-                Ok(iter) => iter,
-                Err(e) if e.is_catchable(ExcType::TypeError) => {
-                    return Err(ExcType::type_error_bytes_init(&source.py_type_name(vm)));
-                }
-                Err(e) => return Err(e),
-            };
-            let data = collect_bytes_from_iterator(iterator, vm)?;
-            return Ok(CallResult::Value(Value::allocate(Self::new(data), vm.heap)));
+        if source.py_type(vm).is_sync_iterable() || !source.py_is_iterable(vm) {
+            return Self::init_sync(vm, source).map(CallResult::Value);
         }
 
         // The Python frame retains the byte buffer if iteration suspends.
@@ -237,6 +233,19 @@ impl Bytes {
                 Value::Builtin(Builtins::Type(Type::StopIteration)),
             ],
         )
+    }
+
+    fn init_sync(vm: &mut VM<'_>, source: &Value) -> RunResult<Value> {
+        // Keep the bytes-specific TypeError for non-iterable input.
+        let iterator = match source.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
+            Ok(iter) => iter,
+            Err(e) if e.is_catchable(ExcType::TypeError) => {
+                return Err(ExcType::type_error_bytes_init(&source.py_type_name(vm)));
+            }
+            Err(e) => return Err(e),
+        };
+        let data = collect_bytes_from_iterator(iterator, vm)?;
+        Ok(Value::allocate(Self::new(data), vm.heap))
     }
 }
 

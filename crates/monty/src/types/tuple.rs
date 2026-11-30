@@ -126,17 +126,18 @@ impl Tuple {
     /// - `tuple()` with no args returns an empty tuple (singleton)
     /// - `tuple(iterable)` creates a tuple from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Synchronous path
+        // - No iterable argument.
+        // - A plain tuple is returned as-is.
+        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
         let Some(iterable) = args.get_zero_one_arg("tuple", vm.heap)? else {
             return Ok(CallResult::Value(vm.heap.get_empty_tuple()));
         };
-        // Synchronous path for existing tuples and iterables that can be drained without suspension.
-        // Named tuples are copied into plain tuples.
         if iterable.get_as::<Self>(vm.heap).is_some() {
             return Ok(CallResult::Value(iterable));
         }
-        if iterable.py_type(vm).native().is_some_and(Type::is_sync_iterable) {
-            let items = collect_owned_iterable(iterable, vm)?;
-            return Ok(CallResult::Value(allocate_tuple(items, vm.heap)));
+        if iterable.py_type(vm).is_sync_iterable() {
+            return Self::init_sync(vm, iterable).map(CallResult::Value);
         }
 
         // The Python frame collects items before constructing the tuple.
@@ -144,6 +145,11 @@ impl Tuple {
             FrozenFunction::Tuple,
             [iterable, Value::Builtin(Builtins::Type(Type::Tuple))],
         )
+    }
+
+    fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {
+        let items = collect_owned_iterable(iterable, vm)?;
+        Ok(allocate_tuple(items, vm.heap))
     }
 }
 

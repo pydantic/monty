@@ -120,6 +120,12 @@ impl TypeRef {
         self.native().is_some_and(Type::is_iterator)
     }
 
+    /// Whether the type guarantees iterator acquisition and advancement without Python or suspension.
+    #[must_use]
+    pub(crate) fn is_sync_iterable(self) -> bool {
+        self.native().is_some_and(Type::is_sync_iterable)
+    }
+
     /// This type then its ancestors, in method resolution order, ending at `object`.
     pub(crate) fn mro(self, heap: &Heap) -> TypeMro<'_> {
         match self {

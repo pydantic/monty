@@ -214,19 +214,13 @@ impl Deque {
         let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
 
         let (iterable, vm) = iterable.into_parts();
-        // Synchronous path for omitted input and types with a static guarantee.
+        // Synchronous path
+        // - No iterable argument.
+        // - An iterable whose type guarantees iteration without running Python or suspending.
+        //
         // The native collector buffers everything before applying maxlen.
-        if iterable
-            .as_ref()
-            .is_none_or(|v| v.py_type(vm).native().is_some_and(Type::is_sync_iterable))
-        {
-            let items = iterable
-                .map(|v| collect_owned_iterable(v, vm))
-                .transpose()?
-                .unwrap_or_default();
-            let (deque, evicted) = Self::new(items, maxlen);
-            evicted.drop_with(vm);
-            return Ok(CallResult::Value(Value::allocate(deque, vm.heap)));
+        if iterable.as_ref().is_none_or(|v| v.py_type(vm).is_sync_iterable()) {
+            return Self::init_sync(vm, iterable, maxlen).map(CallResult::Value);
         }
 
         // The Python frame appends each item while respecting maxlen.
@@ -236,6 +230,16 @@ impl Deque {
             FrozenFunction::Deque,
             [iterable, Value::Builtin(Builtins::Type(Type::Deque)), maxlen],
         )
+    }
+
+    fn init_sync(vm: &mut VM<'_>, iterable: Option<Value>, maxlen: Option<usize>) -> RunResult<Value> {
+        let items = iterable
+            .map(|v| collect_owned_iterable(v, vm))
+            .transpose()?
+            .unwrap_or_default();
+        let (deque, evicted) = Self::new(items, maxlen);
+        evicted.drop_with(vm);
+        Ok(Value::allocate(deque, vm.heap))
     }
 }
 
