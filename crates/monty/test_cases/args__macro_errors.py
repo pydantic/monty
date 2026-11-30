@@ -23,6 +23,11 @@ import unicodedata
 
 is_monty = sys.platform == 'monty'
 
+
+def expected_error(*, monty, cpython):
+    return monty if is_monty else cpython
+
+
 # === Static keyword matching: ASCII and multi-character names ===
 assert base64.b64encode(s=b'a') == b'YQ=='
 assert base64.a85encode(b=b'') == b''
@@ -217,19 +222,25 @@ try:
 except TypeError as e:
     assert str(e) == "JSONEncoder.__init__() got an unexpected keyword argument 'bogus'"
 
-# === Python: missing required positional (PyArg_UnpackKeywords wording derived from `pos_only`) ===
+# === Missing required positional parameter ===
 try:
     'abc'.replace('a')
     assert False, 'str.replace() missing arg should raise'
 except TypeError as e:
-    assert str(e) == 'replace() takes at least 2 positional arguments (1 given)', f'py-missing-pos: {e}'
+    assert str(e) == expected_error(
+        monty="replace() missing 1 required positional argument: 'new'",
+        cpython='replace() takes at least 2 positional arguments (1 given)',
+    )
 
-# === Python: too-many positional (per-arg fallback — no at_most_total) ===
+# === Positional overflow ===
 try:
     {}.update({1: 2}, {3: 4})
     assert False, 'dict.update too many should raise'
 except TypeError as e:
-    assert str(e) == 'update expected at most 1 argument, got 2', f'py-toomany-pos: {e}'
+    assert str(e) == expected_error(
+        monty='update() takes at most 2 positional arguments (3 given)',
+        cpython='update expected at most 1 argument, got 2',
+    )
 
 # === Python: duplicate kw_only via ** unpacking ===
 # When both kwarg sources name the same key, Python's call machinery
@@ -252,26 +263,35 @@ try:
 except TypeError as e:
     assert str(e) == "dict.update() got multiple values for keyword argument 'a'", f'py-dup-kw-dict: {e}'
 
-# === Python: at_most_total (str.expandtabs / str.splitlines / re.Match.groupdict) ===
+# === Duplicate positional and keyword arguments ===
 try:
     'hello'.expandtabs(4, tabsize=8)
-    assert False, 'expandtabs pos+kw should raise via at_most_total pre-count'
+    assert False, 'expandtabs should reject a duplicate argument'
 except TypeError as e:
-    assert str(e) == 'expandtabs() takes at most 1 argument (2 given)', f'py-atmost-total-1: {e}'
+    assert str(e) == expected_error(
+        monty="expandtabs() got multiple values for argument 'tabsize'",
+        cpython='expandtabs() takes at most 1 argument (2 given)',
+    )
 
 try:
     'hello'.splitlines(True, keepends=False)
-    assert False, 'splitlines pos+kw should raise via at_most_total pre-count'
+    assert False, 'splitlines should reject a duplicate argument'
 except TypeError as e:
-    assert str(e) == 'splitlines() takes at most 1 argument (2 given)', f'py-atmost-total-2: {e}'
+    assert str(e) == expected_error(
+        monty="splitlines() got multiple values for argument 'keepends'",
+        cpython='splitlines() takes at most 1 argument (2 given)',
+    )
 
 m = re.match(r'(?P<x>.)', 'a')
 assert m is not None
 try:
     m.groupdict('N/A', default='N/A')
-    assert False, 'groupdict pos+kw should raise via at_most_total pre-count'
+    assert False, 'groupdict should reject a duplicate argument'
 except TypeError as e:
-    assert str(e) == 'groupdict() takes at most 1 argument (2 given)', f'py-atmost-total-3: {e}'
+    assert str(e) == expected_error(
+        monty="groupdict() got multiple values for argument 'default'",
+        cpython='groupdict() takes at most 1 argument (2 given)',
+    )
 
 # === at_most_total: the all-keyword pivot ===
 # Both C parsers say "keyword argument" when the call passed no positionals
@@ -281,7 +301,10 @@ try:
     'hello'.expandtabs(tabsize=8, bogus=1)
     assert False, 'expandtabs all-keyword overflow should raise'
 except TypeError as e:
-    assert str(e) == 'expandtabs() takes at most 1 keyword argument (2 given)', f'py-atmost-kw-1: {e}'
+    assert str(e) == expected_error(
+        monty="expandtabs() got an unexpected keyword argument 'bogus'",
+        cpython='expandtabs() takes at most 1 keyword argument (2 given)',
+    )
 
 try:
     round(number=1, ndigits=2, bogus=3)
@@ -480,7 +503,10 @@ try:
     'a'.replace('b', 'c', 1, 2, 3)
     assert False, 'str.replace 5 positional should raise'
 except TypeError as e:
-    assert str(e) == 'replace() takes at most 3 arguments (5 given)', f'py-atmost-pos-many: {e}'
+    assert str(e) == expected_error(
+        monty='replace() takes at most 4 arguments (6 given)',
+        cpython='replace() takes at most 3 arguments (5 given)',
+    )
 
 # =====================================================================
 # === NamedC style (`style = c_named` — embeds the type's name)      ===
@@ -582,7 +608,7 @@ if is_monty:
 # unknown kwargs) from *conversion*. The clinic family binds fully before
 # any converter runs; the C families interleave missing errors with
 # conversion parameter-by-parameter and report leftover kwargs
-# (conflicts before unknowns) last. Every message below is CPython-exact.
+# (conflicts before unknowns) last.
 
 # === clinic: unknown kwarg beats a bad-type positional ===
 try:
@@ -596,9 +622,12 @@ try:
     'a'.encode(42, encoding='x')
     assert False, 'encode bad type + conflict should raise the conflict'
 except TypeError as e:
-    assert str(e) == "argument for encode() given by name ('encoding') and position (1)", f'clinic-conflict: {e}'
+    assert str(e) == expected_error(
+        monty="encode() got multiple values for argument 'encoding'",
+        cpython="argument for encode() given by name ('encoding') and position (1)",
+    )
 
-# === clinic: total pre-count beats a bad-type positional (encode/decode at_most_total) ===
+# === Method binding errors before conversion ===
 try:
     'a'.encode(42, 'x', 'y')
     assert False, 'encode 3 positional should raise arity'
@@ -607,15 +636,21 @@ except TypeError as e:
 
 try:
     'a'.encode('utf-8', 'strict', bogus=1)
-    assert False, 'encode 2 pos + kwarg should pre-count to too-many'
+    assert False, 'encode should reject the unknown keyword'
 except TypeError as e:
-    assert str(e) == 'encode() takes at most 2 arguments (3 given)', f'clinic-atmost-total: {e}'
+    assert str(e) == expected_error(
+        monty="encode() got an unexpected keyword argument 'bogus'",
+        cpython='encode() takes at most 2 arguments (3 given)',
+    )
 
 try:
     b'a'.decode('utf-8', 'strict', bogus=1)
-    assert False, 'decode 2 pos + kwarg should pre-count to too-many'
+    assert False, 'decode should reject the unknown keyword'
 except TypeError as e:
-    assert str(e) == 'decode() takes at most 2 arguments (3 given)', f'clinic-atmost-total-decode: {e}'
+    assert str(e) == expected_error(
+        monty="decode() got an unexpected keyword argument 'bogus'",
+        cpython='decode() takes at most 2 arguments (3 given)',
+    )
 
 # === C: conversion error beats a same-param conflict ===
 try:
@@ -1080,13 +1115,19 @@ try:
     'hello'.replace()
     assert False, 'replace() with 0 args should raise TypeError'
 except TypeError as exc:
-    assert str(exc) == 'replace() takes at least 2 positional arguments (0 given)'
+    assert str(exc) == expected_error(
+        monty="replace() missing 2 required positional arguments: 'old' and 'new'",
+        cpython='replace() takes at least 2 positional arguments (0 given)',
+    )
 
 try:
     'hello'.replace('a')
     assert False, 'replace() with 1 arg should raise TypeError'
 except TypeError as exc:
-    assert str(exc) == 'replace() takes at least 2 positional arguments (1 given)'
+    assert str(exc) == expected_error(
+        monty="replace() missing 1 required positional argument: 'new'",
+        cpython='replace() takes at least 2 positional arguments (1 given)',
+    )
 
 # 4. Overflow check for ssize_t count:
 try:

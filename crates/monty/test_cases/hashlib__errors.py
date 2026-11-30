@@ -1,5 +1,6 @@
 # Error paths of `hashlib`, with CPython 3.14's messages.
 import hashlib
+import sys
 
 DATA_STRING = (
     "'data' and 'string' are mutually exclusive and support for 'string' keyword parameter "
@@ -7,12 +8,13 @@ DATA_STRING = (
 )
 
 
-def raises(exc_type, func, *messages):
-    # more than one message only where CPython's own wording depends on the platform's C `long` width
+def raises(exc_type, func, monty, *platform_messages, cpython=None):
+    expected = monty if sys.platform == 'monty' or cpython is None else cpython
     try:
         func()
     except exc_type as exc:
-        assert str(exc) in messages
+        actual = str(exc)
+        assert actual == expected or actual in platform_messages
     else:
         assert False, 'expected ' + exc_type.__name__
 
@@ -99,15 +101,36 @@ raises(TypeError, lambda: hashlib.blake2b().hexdigest(1), 'blake2b.hexdigest() t
 raises(TypeError, lambda: hashlib.blake2s().copy(1), 'blake2s.copy() takes no arguments (1 given)')
 
 # === shake digest lengths ===
-raises(TypeError, lambda: hashlib.shake_128().digest(), "digest() missing required argument 'length' (pos 1)")
-raises(TypeError, lambda: hashlib.shake_128().digest(foo=1), "digest() missing required argument 'length' (pos 1)")
-raises(TypeError, lambda: hashlib.shake_128().hexdigest(), "hexdigest() missing required argument 'length' (pos 1)")
+raises(
+    TypeError,
+    lambda: hashlib.shake_128().digest(),
+    monty="digest() missing 1 required positional argument: 'length'",
+    cpython="digest() missing required argument 'length' (pos 1)",
+)
+raises(
+    TypeError,
+    lambda: hashlib.shake_128().digest(foo=1),
+    monty="digest() got an unexpected keyword argument 'foo'",
+    cpython="digest() missing required argument 'length' (pos 1)",
+)
+raises(
+    TypeError,
+    lambda: hashlib.shake_128().hexdigest(),
+    monty="hexdigest() missing 1 required positional argument: 'length'",
+    cpython="hexdigest() missing required argument 'length' (pos 1)",
+)
 raises(TypeError, lambda: hashlib.shake_128().digest(3, 4), 'digest() takes at most 1 argument (2 given)')
-raises(TypeError, lambda: hashlib.shake_128().digest(3, foo=1), 'digest() takes at most 1 argument (2 given)')
+raises(
+    TypeError,
+    lambda: hashlib.shake_128().digest(3, foo=1),
+    monty="digest() got an unexpected keyword argument 'foo'",
+    cpython='digest() takes at most 1 argument (2 given)',
+)
 raises(
     TypeError,
     lambda: hashlib.shake_128().digest(length=3, foo=1),
-    'digest() takes at most 1 keyword argument (2 given)',
+    monty="digest() got an unexpected keyword argument 'foo'",
+    cpython='digest() takes at most 1 keyword argument (2 given)',
 )
 raises(TypeError, lambda: hashlib.shake_128().digest('a'), "'str' object cannot be interpreted as an integer")
 raises(TypeError, lambda: hashlib.shake_128().hexdigest(1.5), "'float' object cannot be interpreted as an integer")

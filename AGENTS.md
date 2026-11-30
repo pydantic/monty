@@ -653,9 +653,15 @@ Wherever you see an Exception with a repeated message, create a dedicated method
 
 When writing exception messages, always check `crates/monty/src/exception_private.rs` for existing methods to generate that message.
 
-## Argument extraction — ALWAYS use `#[derive(FromArgs)]`
+## Argument extraction
 
-**Whenever you add or modify a Rust-side function, method, type
+For native methods, declare the Python signature in `#[pymethod]` or use `#[py_signature]` on the Rust method handler
+or the argument struct for a shared dispatcher.
+The generated adapter binds and converts arguments before entering the handler and releases fields the handler
+leaves in the bundle.
+See the [macro reference](crates/monty-macros/README.md#python-signatures-on-native-methods).
+
+**Whenever you add or modify a Rust-side function, type
 constructor, or `OsFunction` handler that takes anything beyond the
 trivial 0/1/2-positional shapes already covered by
 `ArgValues::check_zero_args` / `get_one_arg` / `get_two_args` /

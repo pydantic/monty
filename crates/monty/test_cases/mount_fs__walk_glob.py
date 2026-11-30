@@ -2,6 +2,8 @@
 # mount-fs = true
 # skip-cpython-windows = true
 # ///
+import sys
+
 import os
 from collections import namedtuple
 from pathlib import Path
@@ -358,7 +360,10 @@ try:
     hello.is_dir(True)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'is_dir() takes no positional arguments'
+    if sys.platform == 'monty':
+        assert str(e) == 'is_dir() takes at most 0 positional arguments (1 given)'
+    else:
+        assert str(e) == 'is_dir() takes no positional arguments'
 try:
     hello.is_dir(x=1)
     assert False, 'expected TypeError'

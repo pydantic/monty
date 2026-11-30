@@ -204,3 +204,9 @@ works on classes; see [classes.md](classes.md#inheritance).
         `PurePosixPath`). A host class Monty does **not** model (e.g. a user-defined
         class) is not preserved as a type; it degrades to a callable, appearing inside
         the sandbox as a `function` rather than a `type`.
+
+## Native method diagnostics
+
+Native methods can report different `TypeError` messages for invalid argument counts, keywords, and types.
+Methods with generated argument binding check the call shape before converting any arguments.
+For example, `date.replace(year=year, bogus=1)` reports the unexpected keyword before calling `year.__index__()`.

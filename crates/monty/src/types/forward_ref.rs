@@ -16,7 +16,7 @@ use std::{
 };
 
 use ahash::AHasher;
-use monty_macros::pyattrs;
+use monty_macros::{py_signature, pyattrs};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -143,21 +143,11 @@ struct ForwardRefArgs {
 }
 
 /// Arguments of `ForwardRef.evaluate(*, globals=None, locals=None, type_params=None, owner=None, format=Format.VALUE)`.
-#[derive(FromArgs)]
-#[from_args(name = "ForwardRef.evaluate", style = def)]
-struct EvaluateArgs {
-    #[from_args(kw_only, default = Value::None)]
-    globals: Value,
-    #[from_args(kw_only, default = Value::None)]
-    locals: Value,
-    /// Accepted and ignored: Monty has no type parameters.
-    #[from_args(kw_only, default = Value::None)]
-    type_params: Value,
-    #[from_args(kw_only, default = Value::None)]
-    owner: Value,
-    #[from_args(kw_only, default = Value::Int(1))]
-    format: Value,
-}
+#[py_signature(
+    "evaluate(*, globals=None, locals=None, type_params=None, owner=None, format=1)",
+    error_name = "ForwardRef.evaluate"
+)]
+struct EvaluateArgs;
 
 impl ForwardRef {
     /// `ForwardRef(arg, ...)`: `arg` must be a `str`; the keywords are stored as given.

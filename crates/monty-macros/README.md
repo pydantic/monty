@@ -5,6 +5,43 @@ Not a public crate — consumers get the macros re-exported
 (`monty::args::FromArgs` / `monty::args::ToArgs`) and should not depend on
 `monty-macros` directly.
 
+## Python signatures on native methods
+
+Pass a Python signature after the method key in a `#[pyattrs]` implementation.
+
+```rust
+#[pymethod(Replace, "replace(self, old: str, new: str, /, count: i64 = -1) -> str")]
+fn replace(s: &PyStr<'h>, params: &ReplaceArgs, vm: &mut VM<'h>) -> RunResult<Value> {
+    // ...
+}
+```
+
+For a method implemented outside `#[pyattrs]`, place `#[py_signature("...")]` on its Rust handler.
+Shared method dispatchers can put the attribute on a unit struct and call `Args::from_args(args, vm)?` in the
+selected arm.
+Use the `ArgValues` helpers for fixed-arity calls that need no conversions.
+Functions and type constructors use `#[derive(FromArgs)]` for nontrivial signatures.
+
+A handler can borrow `params: &Args` or take `params: &mut Args` to move out owned fields.
+The adapter releases fields still present when the handler returns.
+`params.take_all()` transfers ownership of the entire bundle to the handler.
+
+Use Python's `/`, `*`, `*args`, and `**kwargs` to declare parameter roles.
+Declare an implicit receiver as positional-only `self` and use `owner = "dict"` to qualify its diagnostic name.
+Keyword-only parameters require defaults.
+A keyword parameter needs its Python spelling in `StaticStrings`.
+
+Unannotated arguments carry a Python value.
+Use `=...` to distinguish omission from a supplied value, including `None`.
+`str` borrows text, `str | None` accepts nullable text, and `bool` truth-tests the argument.
+`c_int` and `i64` bind fixed-width integers through `__index__`.
+`float` converts through `__float__` or `__index__`.
+`convert(parameter = RustType)` selects a converter implementing `FromValue`.
+
+The generated binder checks the call shape first, then converts arguments in declaration order.
+`bad_arg` and `bad_arg_named` include the parameter position or name in conversion errors.
+`reject_keywords` checks keywords before arity on a small positional signature.
+
 ## `#[derive(FromArgs)]`
 
 Generates the `from_args` body for a Rust-implemented Python function. The

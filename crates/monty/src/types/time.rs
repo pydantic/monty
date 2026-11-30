@@ -19,11 +19,11 @@ use std::{
 };
 
 use jiff::civil::{self, Time as CivilTime};
-use monty_macros::pyattrs;
+use monty_macros::{py_signature, pyattrs};
 use monty_types::ResourceTracker;
 
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
@@ -426,12 +426,8 @@ impl TimeSpec {
 /// CPython implements it with Argument Clinic and reports the bare method name,
 /// the same shape [`StrftimeArgs`] has — including `bad_arg`, which supplies
 /// `isoformat() argument 1 must be str, not int`.
-#[derive(FromArgs)]
-#[from_args(name = "isoformat", style = c_named, at_most_total, bad_arg)]
-struct IsoformatArgs {
-    #[from_args(default)]
-    timespec: Option<StrArg>,
-}
+#[py_signature("isoformat(timespec: str=...)", bad_arg)]
+struct IsoformatArgs;
 
 /// Formats a `Time` with a `strftime` directive string, shared by
 /// `time.strftime()` and f-string formatting (`f"{t:%H:%M}"`).
@@ -631,22 +627,10 @@ impl<'h> HeapObjectRead<'h, Time> {
 /// for both; see limitations/datetime.md). `tzinfo` is an `Option<Value>` so
 /// "kwarg absent" (keep the current zone) stays distinct from `tzinfo=None`
 /// (make the time naive).
-#[derive(FromArgs)]
-#[from_args(name = "replace")]
-struct TimeReplaceArgs {
-    #[from_args(kw_only, default)]
-    hour: Option<i32>,
-    #[from_args(kw_only, default)]
-    minute: Option<i32>,
-    #[from_args(kw_only, default)]
-    second: Option<i32>,
-    #[from_args(kw_only, default)]
-    microsecond: Option<i32>,
-    #[from_args(kw_only, default)]
-    tzinfo: Option<Value>,
-    #[from_args(kw_only, default)]
-    fold: Option<i32>,
-}
+#[py_signature(
+    "replace(*, hour: c_int=..., minute: c_int=..., second: c_int=..., microsecond: c_int=..., tzinfo=..., fold: c_int=...)"
+)]
+struct TimeReplaceArgs;
 
 pub(crate) struct PyTimeImpl;
 

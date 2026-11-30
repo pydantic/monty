@@ -342,14 +342,20 @@ try:
     pattern.sub()
     assert False, 'Pattern.sub() with no args should raise TypeError'
 except TypeError as e:
-    assert str(e) == "sub() missing required argument 'repl' (pos 1)"
+    if _monty:
+        assert str(e) == "sub() missing 2 required positional arguments: 'repl' and 'string'"
+    else:
+        assert str(e) == "sub() missing required argument 'repl' (pos 1)"
 
 # === Pattern.sub() error: missing string ===
 try:
     pattern.sub('X')
     assert False, 'Pattern.sub(repl) should raise TypeError'
 except TypeError as e:
-    assert str(e) == "sub() missing required argument 'string' (pos 2)"
+    if _monty:
+        assert str(e) == "sub() missing 1 required positional argument: 'string'"
+    else:
+        assert str(e) == "sub() missing required argument 'string' (pos 2)"
 
 # === re.sub() with count=0 (replace all) ===
 result = re.sub(r'\d', 'X', '1a2b3c', 0)
@@ -670,7 +676,10 @@ try:
     p.sub('X', 'a1b2', 0, count=1)
     assert False, 'Pattern.sub with positional and keyword count should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'sub() takes at most 3 arguments (4 given)'
+    if _monty:
+        assert str(e) == "sub() got multiple values for argument 'count'"
+    else:
+        assert str(e) == 'sub() takes at most 3 arguments (4 given)'
 
 try:
     p.sub('X', 'a1b2', bogus=1)
@@ -982,6 +991,8 @@ assert matches[1].group() == '22'
 assert matches[2].group() == '333'
 
 # finditer with no matches
+assert p.split('a,b;c', maxsplit=True) == ['a', 'b;c']
+assert p.split('a,b;c', maxsplit=False) == ['a', 'b', 'c']
 matches = list(re.finditer(r'\d+', 'no numbers'))
 assert len(matches) == 0
 
