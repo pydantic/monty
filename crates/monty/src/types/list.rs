@@ -362,15 +362,15 @@ impl List {
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let value = args.get_zero_one_arg("list", vm.heap)?;
-        // Known native iterables can be drained directly; other inputs may suspend during iteration.
-        match value {
-            None => Ok(CallResult::Value(Self::empty(vm.heap))),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
-                Self::collect_sync(v, vm).map(CallResult::Value)
-            }
-            Some(v) => vm.call_frozen_exact(FrozenFunction::List, [v]),
+        let Some(iterable) = args.get_zero_one_arg("list", vm.heap)? else {
+            return Ok(CallResult::Value(Self::empty(vm.heap)));
+        };
+        if iterable.py_type(vm).native().is_some_and(Type::is_sync_iterable) {
+            return Self::collect_sync(iterable, vm).map(CallResult::Value);
         }
+
+        // The Python frame can suspend while acquiring or advancing the iterator.
+        vm.call_frozen_exact(FrozenFunction::List, [iterable])
     }
 
     fn collect_sync(iterable: Value, vm: &mut VM<'_>) -> RunResult<Value> {

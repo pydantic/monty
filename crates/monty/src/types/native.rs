@@ -709,7 +709,7 @@ native_types! {
         .basetype()
         .class_getitem()
         .sync_iterable()
-        .ctor(Constructor::Call(Dict::call_init)),
+        .ctor(Constructor::Call(Dict::init)),
     /// `collections.defaultdict` — a `dict` with a `default_factory` (stored as
     /// a `DictKind` on the `Dict`, not a separate heap type).
     DefaultDict("collections.defaultdict", Dict)
