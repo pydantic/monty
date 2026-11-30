@@ -1315,9 +1315,9 @@ impl Value {
                     None => Err(t.attribute_error(attr, vm)),
                 };
             }
-            // A plain `def` has its PEP 649 attributes and nothing else.
+            // A plain `def` has its PEP 649 and defaults attributes and nothing else.
             Self::DefFunction(func_id) => {
-                if let Some(result) = annotations::function_getattr(*func_id, None, attr.as_str(vm.interns), vm) {
+                if let Some(result) = annotations::function_getattr(*func_id, None, &[], attr.as_str(vm.interns), vm) {
                     return result;
                 }
             }

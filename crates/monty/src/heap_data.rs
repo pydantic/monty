@@ -596,13 +596,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let closure = self.get(vm.heap);
         let (func_id, globals) = (closure.func_id, closure.globals);
-        annotations::function_getattr(func_id, globals, attr.as_str(vm.interns), vm).transpose()
+        let defaults: Vec<Value> = closure.defaults.iter().map(|v| v.clone_with_heap(vm)).collect();
+        defer_drop!(defaults, vm);
+        annotations::function_getattr(func_id, globals, defaults, attr.as_str(vm.interns), vm).transpose()
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
         let closure = self.get(vm.heap);
         let (func_id, globals) = (closure.func_id, closure.globals);
-        annotations::function_call_attr(func_id, globals, attr.as_str(vm.interns), args, vm)
+        let defaults: Vec<Value> = closure.defaults.iter().map(|v| v.clone_with_heap(vm)).collect();
+        defer_drop!(defaults, vm);
+        annotations::function_call_attr(func_id, globals, defaults, attr.as_str(vm.interns), args, vm)
             .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm.interns))))
     }
 }
@@ -648,13 +652,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let function = self.get(vm.heap);
         let (func_id, globals) = (function.func_id, function.globals);
-        annotations::function_getattr(func_id, globals, attr.as_str(vm.interns), vm).transpose()
+        let defaults: Vec<Value> = function.defaults.iter().map(|v| v.clone_with_heap(vm)).collect();
+        defer_drop!(defaults, vm);
+        annotations::function_getattr(func_id, globals, defaults, attr.as_str(vm.interns), vm).transpose()
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
         let function = self.get(vm.heap);
         let (func_id, globals) = (function.func_id, function.globals);
-        annotations::function_call_attr(func_id, globals, attr.as_str(vm.interns), args, vm)
+        let defaults: Vec<Value> = function.defaults.iter().map(|v| v.clone_with_heap(vm)).collect();
+        defer_drop!(defaults, vm);
+        annotations::function_call_attr(func_id, globals, defaults, attr.as_str(vm.interns), args, vm)
             .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm.interns))))
     }
 }
