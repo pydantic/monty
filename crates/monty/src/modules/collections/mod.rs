@@ -111,6 +111,8 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
 
     let mut input = DropGuard::new((source, kwargs), vm);
     let ((source, kwargs), vm) = input.as_parts_mut();
+
+    // Synchronous path
     if let Some(value) = try_counter_init_sync(vm, source, kwargs)? {
         return Ok(CallResult::Value(value));
     }
@@ -126,15 +128,16 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
     )
 }
 
+/// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+///
+/// - Omitted input or `None`, adding only keyword counts.
+/// - A dict source, supplying counts directly.
+/// - An iterable whose type guarantees iteration without running Python or suspending.
 fn try_counter_init_sync(
     vm: &mut VM<'_>,
     source: &mut Option<Value>,
     kwargs: &mut KwargsValues,
 ) -> RunResult<Option<Value>> {
-    // Synchronous path
-    // - Omitted input or None.
-    // - A dict source supplies its counts.
-    // - An iterable whose type guarantees iteration without running Python or suspending.
     if source.as_ref().is_none_or(|value| {
         matches!(value, Value::None) || value.py_type(vm).is_sync_iterable() || value.get_as::<Dict>(vm.heap).is_some()
     }) {
@@ -175,6 +178,8 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
     let args = ArgValues::from_parts(pos.collect(), kwargs);
     let mut input = DropGuard::new((factory, args), vm);
     let ((factory, args), vm) = input.as_parts_mut();
+
+    // Synchronous path
     if let Some(value) = try_defaultdict_init_sync(vm, factory, args)? {
         return Ok(CallResult::Value(value));
     }
@@ -198,15 +203,16 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
     )
 }
 
+/// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+///
+/// - No source argument after the factory.
+/// - A dict source, copied before attaching the factory.
+/// - Extra positional arguments, rejected by the dict constructor.
 fn try_defaultdict_init_sync(
     vm: &mut VM<'_>,
     factory: &mut Option<Value>,
     args: &mut ArgValues,
 ) -> RunResult<Option<Value>> {
-    // Synchronous path
-    // - No source argument after the factory.
-    // - A dict source is copied.
-    // - Extra positional arguments are rejected by the dict constructor.
     if args.count() != 1
         || args
             .first_positional()

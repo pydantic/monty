@@ -278,6 +278,8 @@ impl List {
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let iterable = args.get_zero_one_arg("list", vm.heap)?;
         defer_drop_mut!(iterable, vm);
+
+        // Synchronous path
         if let Some(value) = Self::try_init_sync(vm, iterable)? {
             return Ok(CallResult::Value(value));
         }
@@ -287,10 +289,11 @@ impl List {
         vm.call_frozen_exact(FrozenFunction::List, [iterable])
     }
 
+    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    ///
+    /// - No iterable argument, producing an empty list.
+    /// - An iterable whose iterator can be acquired and drained without running Python or suspending.
     fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
-        // Synchronous path
-        // - No iterable argument.
-        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
         if iterable.is_none() {
             return Ok(Some(Value::allocate(Self::new(Vec::new()), vm.heap)));
         }

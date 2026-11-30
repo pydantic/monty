@@ -808,6 +808,8 @@ impl Dict {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
         let mut input = DropGuard::new((source, extras), vm);
         let ((source, extras), vm) = input.as_parts_mut();
+
+        // Synchronous path
         if let Some(value) = Self::try_init_sync(vm, source, extras)? {
             return Ok(CallResult::Value(value));
         }
@@ -832,14 +834,15 @@ impl Dict {
         )
     }
 
+    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    ///
+    /// - No source argument.
+    /// - A dict source, with its cached hashes copied.
     fn try_init_sync(
         vm: &mut VM<'_>,
         source: &mut Option<Value>,
         extras: &mut KwargsValues,
     ) -> RunResult<Option<Value>> {
-        // Synchronous path
-        // - No source argument.
-        // - A dict source supplies cached hashes.
         if source
             .as_ref()
             .is_none_or(|value| value.get_as::<Self>(vm.heap).is_some())

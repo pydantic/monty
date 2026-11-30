@@ -212,6 +212,7 @@ impl Deque {
         };
         let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
 
+        // Synchronous path
         if let Some(value) = Self::try_init_sync(vm, iterable, maxlen)? {
             return Ok(CallResult::Value(value));
         }
@@ -225,12 +226,13 @@ impl Deque {
         )
     }
 
+    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    ///
+    /// - No iterable argument, producing an empty deque.
+    /// - An iterable whose type guarantees iteration without running Python or suspending.
+    ///
+    /// The synchronous collector buffers all items before applying `maxlen`.
     fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>, maxlen: Option<usize>) -> RunResult<Option<Value>> {
-        // Synchronous path
-        // - No iterable argument.
-        // - An iterable whose type guarantees iteration without running Python or suspending.
-        //
-        // The native collector buffers everything before applying maxlen.
         if iterable
             .as_ref()
             .is_none_or(|value| value.py_type(vm).is_sync_iterable())

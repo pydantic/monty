@@ -184,6 +184,7 @@ impl Bytes {
         defer_drop!(encoding, vm);
         defer_drop!(errors, vm);
 
+        // Synchronous path
         if let Some(value) = Self::try_init_sync(vm, source.as_ref(), encoding.as_ref(), errors.as_ref())? {
             return Ok(CallResult::Value(value));
         }
@@ -208,18 +209,20 @@ impl Bytes {
         )
     }
 
+    /// Handles these cases synchronously. `Ok(None)` leaves the inputs intact for the Python fallback.
+    ///
+    /// - No source, producing empty bytes.
+    /// - An existing bytes value, returned as-is.
+    /// - Text with an encoding.
+    /// - A size supplied as an integer or via `__index__`.
+    /// - An iterable whose iterator can be acquired and drained without running Python or suspending.
+    /// - A non-iterable source, which raises the `bytes()`-specific `TypeError`.
     fn try_init_sync(
         vm: &mut VM<'_>,
         source: Option<&Value>,
         encoding: Option<&StrArg>,
         errors: Option<&StrArg>,
     ) -> RunResult<Option<Value>> {
-        // Synchronous path
-        // - No input.
-        // - An existing bytes value is returned as-is.
-        // - Text with an encoding.
-        // - A size supplied as an integer or via __index__.
-        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
         let typed_source = source.map(|value| (value, value.py_value(vm)));
         let source = match (typed_source, encoding, errors) {
             (None, None, None) => {
