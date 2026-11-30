@@ -49,7 +49,7 @@ pub(crate) fn function_getattr(
             Some(Ok(CallResult::Value(sig.defaults_tuple(defaults, vm.heap))))
         }
         "__kwdefaults__" => {
-            let sig = vm.interns.get_function(func_id).signature.clone();
+            let sig = &vm.interns.get_function(func_id).signature;
             Some(sig.kwdefaults_dict(defaults, vm).map(CallResult::Value))
         }
         "__annotate__" => Some(Ok(CallResult::Value(function_annotate(func_id, globals, vm)))),
