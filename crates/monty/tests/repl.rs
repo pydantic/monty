@@ -3689,6 +3689,7 @@ assert bytes(islice(cycle([1, 2]), 5)) == bytes([1, 2, 1, 2, 1])
 assert next(islice(range(1), 0), 'done') == 'done'
 assert next(map(abs, islice([-2, -3], 1))) == 2
 assert next(filter(None, islice([0, 3], 2))) == 3
+assert dict(zip(['a', 'b'], [1, 2])) == {'a': 1, 'b': 2}
 ",
     )
     .unwrap();

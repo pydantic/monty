@@ -40,6 +40,7 @@ use crate::{
             TableWalk,
         },
         key_hash::dict_key_hash,
+        sequence::SequenceItems,
         str::PyStr,
     },
     value::{VALUE_SIZE, Value, eq_bigint, eq_bytes, eq_f64, eq_i64, eq_str},
@@ -897,10 +898,14 @@ impl Dict {
         )
     }
 
-    /// Runs synchronously for a dict source, reusing cached hashes.
-    /// `Ok(None)` leaves the arguments for the fallback.
+    /// Runs synchronously in these cases. `Ok(None)` leaves the arguments for the fallback.
+    ///
+    /// - A dict source, reusing cached hashes.
+    /// - A list or tuple of plain two-tuples with string keys.
+    ///
+    /// String keys avoid callbacks that could mutate the source.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
-        if source.get_as::<Self>(vm.heap).is_some() {
+        if source.get_as::<Self>(vm.heap).is_some() || has_string_tuple_pairs(source, vm.heap)? {
             let source = mem::replace(source, Value::Undefined);
             let extras = mem::replace(extras, KwargsValues::Empty);
             return Self::init_sync(vm, Some(source), extras).map(Some);
@@ -1877,6 +1882,26 @@ pub(crate) fn check_pairs_into_fresh_dict(len: usize, vm: &VM<'_>) -> RunResult<
         .check_allocation(len.saturating_mul(2 * VALUE_SIZE + mem::size_of::<DictEntry>() + mem::size_of::<usize>()))?)
 }
 
+/// Checks the shape without advancing a source that may have to use the suspendable path.
+fn has_string_tuple_pairs(source: &Value, heap: &HeapReader<'_>) -> RunResult<bool> {
+    let Some(items) = SequenceItems::from_value(source, heap) else {
+        return Ok(false);
+    };
+    for (index, is_string_pair) in items
+        .map(|item| {
+            item.get_as::<Tuple>(heap)
+                .is_some_and(|pair| matches!(pair.as_slice(), [key, _] if key.is_str(heap)))
+        })
+        .enumerate()
+    {
+        heap.tracker().check_time_every(index)?;
+        if !is_string_pair {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Merges key-value pairs from an iterable of 2-item iterables.
 ///
 /// Each item from `iterable` is treated as `(key, value)`; see
@@ -1905,6 +1930,15 @@ fn dict_merge_from_iterable_pairs(dict: &mut Dict, iterable: Value, vm: &mut VM<
 /// the element's full length: an over-long item is drained to count it,
 /// polling the time limit as it goes.
 fn unpack_update_pair(item: Value, index: usize, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
+    if let Some(tuple) = item.get_as::<Tuple>(vm.heap) {
+        let result = match tuple.as_slice() {
+            [key, value] => Ok((key.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap))),
+            items => Err(ExcType::value_error_update_sequence_length(index, items.len())),
+        };
+        item.drop_with(vm);
+        return result;
+    }
+
     let pair_iter = item.into_py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(pair_iter, vm);
     let mut pair_iter = pair_iter.read(vm);
