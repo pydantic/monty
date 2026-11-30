@@ -39,7 +39,7 @@ class and method decorators (including `property`, `classmethod`, and `staticmet
 `__repr__`/`__str__`/`__enter__`/`__exit__`/`__eq__`/`__hash__` dispatch,
 `__call__`, `__getitem__`/`__setitem__`, unary `+`/`-`, and binary numeric operators
 (including `@`, `divmod()` and `pow()`) with their reflected forms,
-`obj.__class__`, `Foo.__name__`, `Foo.__doc__`/`obj.__doc__`,
+`obj.__class__`, `Foo.__name__`, `Foo.__qualname__`, `Foo.__module__`/`obj.__module__`, `Foo.__doc__`/`obj.__doc__`,
 `Foo.__annotations__` (evaluated lazily, see [typing.md](typing.md#annotations)),
 `type(obj)`/`isinstance(obj, Foo)`, and the 3-arg
 `type()` constructor. The `__enter__`/`__exit__` divergences are in
@@ -89,9 +89,9 @@ order and error wording, but with these divergences:
 - **`bases` follows the class-statement rules** in "Inheritance" above. A base
     that is not a type raises CPython's metaclass-conflict message, since Monty
     has no metaclass to consult.
-- Only `__doc__` (and `__hash__ = None` beside an `__eq__`) is synthesized into
-    the namespace when absent, matching CPython. CPython also sets `__module__`, `__qualname__`,
-    `__dict__`, `__weakref__`, etc.; those attributes raise `AttributeError`
+- Only `__doc__`, `__module__` (and `__hash__ = None` beside an `__eq__`) are synthesized into
+    the namespace when absent, matching CPython. `Foo.__qualname__` resolves to `Foo.__name__` unless bound in the
+    namespace. CPython also exposes `__dict__`, `__weakref__`, etc.; those attributes raise `AttributeError`
     in Monty, as for compiled classes.
 - **Non-string namespace keys raise `TypeError`**
     (`non-string key (int) in the namespace of class 'A'`). CPython accepts
@@ -148,7 +148,9 @@ order and error wording, but with these divergences:
 - **Assigning `Foo.__name__`** stores an ordinary class member. Unlike CPython,
     where `type.__name__` is a metaclass descriptor whose setter renames the
     class, it does not rename the class, so `Foo.__name__` reads and `repr(Foo)`
-    keep the original name while instances see the member.
+    keep the original name while instances see the member. `Foo.__qualname__`
+    defaults to the bare class name (not a dotted path for nested classes) unless
+    `__qualname__` is bound in the class's own namespace.
 - **Recursive/deep `__repr__`/`__str__` raises `RecursionError` earlier than
     CPython.** A `__repr__` (or `__str__`) that reprs `self`, or a deep chain of
     instances whose reprs nest (e.g. a long linked list), re-enters the
@@ -442,7 +444,7 @@ every construction request. Divergences:
 - `__slots__`.
 - Abstract base classes (`abc.ABC`, `@abstractmethod`).
 - **Classes are barely introspectable**: `__dict__` and `dir()` are
-    unavailable (`cls.__name__` and `cls.__annotations__` work, see
+    unavailable (`cls.__name__`, `cls.__qualname__`, `cls.__module__`, `cls.__doc__` and `cls.__annotations__` work, see
     [typing.md](typing.md#annotations)). A class decorator can therefore
     discover fields and nothing else.
 - **Tracebacks from decorator application point at the whole `class` statement**
@@ -504,9 +506,9 @@ every construction request. Divergences:
     `@dataclass(frozen=True)` instance, which it writes to and `obj.x = v`
     refuses — the same escape hatch CPython's generated `__init__` uses. On a
     class object it does not write at all, where `Foo.x = v` sets a class member.
-- Introspection attributes other than `__name__`, `__doc__`, `__annotations__`
+- Introspection attributes other than `__name__`, `__qualname__`, `__module__`, `__doc__`, `__annotations__`
     and `obj.__class__`: `Foo.__dict__`, `obj.__dict__`,
-    `Foo.__qualname__`, `Foo.__module__`, `Foo.__annotate__` of a compiled class
+    `Foo.__annotate__` of a compiled class
     (a `type()` namespace may bind its own; see [typing.md](typing.md#annotations)), and explicit
     `obj.__repr__()` / `obj.__str__()` calls when the class defines none, all
     raise `AttributeError`.
@@ -532,8 +534,9 @@ every construction request. Divergences:
 - **`object()` cannot be constructed** — raises `TypeError: cannot create 'object' instances`, where CPython returns a
     featureless instance.
 - **Only some members resolve.** `__init__`, `__new__`, `__init_subclass__`, `__setattr__`, `__name__`,
-    `__bases__`, `__mro__` and `mro()` work; the rest of what CPython's `object` carries (`__doc__`, `__eq__`,
-    `__getattribute__`, `__qualname__`, `__module__`, `__dict__`, ...) raises
+    `__qualname__`, `__module__`, `__doc__` (always `None`, as on all native types),
+    `__bases__`, `__mro__` and `mro()` work; the rest of what CPython's `object` carries (`__eq__`,
+    `__getattribute__`, `__dict__`, ...) raises
     `AttributeError: type object 'object' has no attribute '...'`.
 - **`object.__setattr__` accepts only instances of sandbox-defined classes.**
     Anything else raises CPython's

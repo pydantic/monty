@@ -21,7 +21,7 @@ use crate::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
         HeapReader, heap_read_ref_as_field_mut,
     },
-    intern::{Interns, StringId},
+    intern::{Interns, StaticStrings, StringId},
     types::{Union, str::allocate_string, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -320,7 +320,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         // Synthesized metaclass attributes must follow the same read path as LoadAttr.
         if !matches!(
             attr.as_str(vm.interns),
-            "__name__" | "__bases__" | "__mro__" | "__annotate__" | "__annotate_func__" | "__annotations__"
+            "__name__"
+                | "__qualname__"
+                | "__bases__"
+                | "__mro__"
+                | "__annotate__"
+                | "__annotate_func__"
+                | "__annotations__"
         ) && matches!(
             descriptor::resolve_class(self.id(), attr.as_str(vm.interns), vm),
             descriptor::AttributeResolution::Getter(_)
@@ -353,6 +359,13 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
     let attr_str = attr.as_str(vm.interns);
     Ok(Some(CallResult::Value(match attr_str {
         "__name__" => allocate_string(class.name.as_str(vm.interns).to_owned(), vm.heap),
+        "__qualname__" => class
+            .namespace
+            .get_by_str("__qualname__", vm.heap, vm.interns)
+            .map_or_else(
+                || allocate_string(class.name.as_str(vm.interns).to_owned(), vm.heap),
+                |value| value.clone_with_heap(vm.heap),
+            ),
         "__bases__" => bases_tuple(class, vm.heap),
         "__mro__" => mro_tuple(class_id, vm.heap),
         // Annotations are per class: an inherited `__annotate__` would describe the base.
@@ -391,6 +404,8 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
                 )
             } else if attr_str == "__class__" {
                 Value::Builtin(Builtins::Type(Type::Type))
+            } else if attr_str == "__module__" {
+                Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))
             } else {
                 return Ok(None);
             }
