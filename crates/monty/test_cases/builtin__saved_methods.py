@@ -30,7 +30,10 @@ except TypeError as exc:
     assert str(exc) == "expected string or bytes-like object, got 'builtin_function_or_method'"
 else:
     assert False, 're.search accepted a method as its string argument'
-assert repr(append) == f'<built-in method append of list object at {hex(id(items))}>'
+append_repr = repr(append)
+assert append_repr.startswith('<built-in method append of list object at 0x')
+assert append_repr.endswith('>')
+assert int(append_repr.rsplit(' at ', 1)[1][:-1], 16) == id(items)
 assert type(append).__name__ == 'builtin_function_or_method'
 assert type(unbound).__name__ == 'method_descriptor'
 assert not hasattr(append, '__func__')
