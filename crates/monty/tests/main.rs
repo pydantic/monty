@@ -676,6 +676,34 @@ fn dynamic_type_with_user_class_base_succeeds() {
     ex.run_no_limits(vec![]).unwrap();
 }
 
+/// In module-slot frames `globals()` returns a fresh snapshot of the bound module
+/// globals (matching module-scope `locals()`; see `limitations/eval_exec.md`),
+/// so two calls return distinct dicts, writes do not mutate module globals, and
+/// module-level dunders are omitted.
+#[test]
+fn module_slot_globals_returns_snapshot() {
+    let code = "\
+x = 10
+g = globals()
+assert g is not globals(), 'expected distinct snapshot dicts'
+assert '__name__' not in g, 'expected module dunders to be omitted'
+g['x'] = 99
+g['added'] = 123
+assert x == 10
+assert 'added' not in globals(), 'expected write to snapshot not to bind a global'
+
+def in_func():
+    fg = globals()
+    assert fg is not globals(), 'expected distinct snapshot dicts in function'
+    fg['x'] = 77
+    return x
+
+assert in_func() == 10
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    ex.run_no_limits(vec![]).unwrap();
+}
+
 /// The 3-arg `type()` form rejects non-string namespace keys with a
 /// `TypeError` — CPython only emits a `RuntimeWarning`, and Monty has no
 /// warnings machinery, so silently accepting them would hide the mistake
