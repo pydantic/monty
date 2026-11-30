@@ -678,8 +678,9 @@ fn dynamic_type_with_user_class_base_succeeds() {
 
 /// In module-slot frames `globals()` returns a fresh snapshot of the bound module
 /// globals (matching module-scope `locals()`; see `limitations/eval_exec.md`),
-/// so two calls return distinct dicts, writes do not mutate module globals, and
-/// module-level dunders are omitted.
+/// so two calls return distinct dicts, writes do not mutate module globals,
+/// module-level dunders are omitted, and keys follow compiler slot order rather
+/// than runtime assignment order.
 #[test]
 fn module_slot_globals_returns_snapshot() {
     let code = "\
@@ -699,6 +700,14 @@ def in_func():
     return x
 
 assert in_func() == 10
+
+def bind_first():
+    global first
+    first = 1
+
+second = 2
+bind_first()
+assert [k for k in globals() if k in ('first', 'second')] == ['first', 'second']
 ";
     let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     ex.run_no_limits(vec![]).unwrap();

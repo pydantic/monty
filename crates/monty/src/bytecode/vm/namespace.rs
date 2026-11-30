@@ -325,33 +325,17 @@ impl<'h> VM<'h> {
     /// that dict itself; any frame backed by module slots gets a fresh snapshot
     /// of the bound module globals.
     pub(crate) fn globals_dict(&mut self) -> RunResult<Value> {
-        let dict_id = match self.namespace_frame().namespace.as_deref() {
-            Some(
-                FrameNamespace::Snippet {
-                    globals: FrameGlobals::Dict(dict),
-                    ..
-                }
-                | FrameNamespace::Function { globals: dict }
-                | FrameNamespace::Annotate {
-                    globals: FrameGlobals::Dict(dict),
-                    ..
-                },
-            ) => {
-                let dict = *dict;
+        let dict_id = match self
+            .namespace_frame()
+            .namespace
+            .as_deref()
+            .and_then(FrameNamespace::dict_globals)
+        {
+            Some(dict) => {
                 self.heap.inc_ref(dict);
                 dict
             }
-            Some(
-                FrameNamespace::Snippet {
-                    globals: FrameGlobals::Slots,
-                    ..
-                }
-                | FrameNamespace::Annotate {
-                    globals: FrameGlobals::Slots,
-                    ..
-                },
-            )
-            | None => self.snapshot_globals()?,
+            None => self.snapshot_globals()?,
         };
         Ok(Value::Ref(dict_id))
     }

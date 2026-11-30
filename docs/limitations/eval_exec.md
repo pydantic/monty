@@ -55,11 +55,14 @@ The snippet can call host functions and raise into the caller; top-level `await`
 
 - In module-slot frames (module scope and functions defined outside an explicit `globals` dict), `globals()` returns a
     fresh `dict` of the bound module globals rather than a live module namespace: writes to it are not reflected,
-    `globals() is globals()` is `False`, and the module-level dunders are absent.
+    `globals() is globals()` is `False`, the module-level dunders are absent, and entries are ordered by compiler slot
+    rather than runtime first-assignment order (so a `global` target inside an earlier `def` precedes a later module
+    assignment even when the function runs afterwards).
     Inside a snippet with an explicit `globals` dict, or a function defined inside one, `globals()` returns that dict
     itself, as in CPython.
-- At module scope `locals()` returns a fresh `dict` of the bound module globals, not the module namespace itself:
-    writes to it are not reflected, `locals() is locals()` is `False`, and the module-level dunders are absent.
+- At module scope `locals()` returns the same snapshot of the bound module globals as `globals()`:
+    writes to it are not reflected, `locals() is locals()` is `False`, the module-level dunders are absent, and entries
+    follow compiler slot order.
 - Inside a function `locals()` is a snapshot of the named locals, with captured variables read through their cells, as in
     CPython 3.13 and later.
     A function with both `*args` and keyword-only parameters lists `*args` before the keyword-only parameters; CPython
