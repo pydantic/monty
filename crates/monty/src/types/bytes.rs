@@ -182,6 +182,8 @@ impl Bytes {
         } = BytesInitArgs::from_args(args, vm)?;
         defer_drop!(encoding, vm);
         defer_drop!(errors, vm);
+
+        // bytes() with no source
         let Some(source) = source else {
             if encoding.is_some() {
                 return Err(ExcType::type_error_encoding_without_string());

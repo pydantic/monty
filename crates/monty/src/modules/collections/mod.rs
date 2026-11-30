@@ -108,6 +108,7 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
         ));
     }
 
+    // Counter() or Counter(None), with optional keyword counts
     let source = match pos.next() {
         None | Some(Value::None) => return counter_init_sync(vm, None, kwargs).map(CallResult::Value),
         Some(source) => source,
@@ -177,6 +178,8 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
     let mut factory = DropGuard::new(factory, vm);
     let DictInitArgs { source, extras } = DictInitArgs::from_args(args, factory.ctx())?;
     let (factory, vm) = factory.into_parts();
+
+    // defaultdict() with an optional factory and keyword entries
     let Some(source) = source else {
         return defaultdict_init_sync(vm, factory, None, extras).map(CallResult::Value);
     };

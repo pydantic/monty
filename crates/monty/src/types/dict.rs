@@ -806,6 +806,8 @@ impl Dict {
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+
+        // dict() or dict(**kwargs)
         let Some(source) = source else {
             return Self::init_sync(vm, None, extras).map(CallResult::Value);
         };

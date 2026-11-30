@@ -123,6 +123,7 @@ impl Tuple {
 
     /// Returns the empty tuple singleton when called without an argument.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just tuple()
         let Some(source) = args.get_zero_one_arg("tuple", vm.heap)? else {
             return Ok(CallResult::Value(vm.heap.get_empty_tuple()));
         };

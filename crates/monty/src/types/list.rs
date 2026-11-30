@@ -276,6 +276,7 @@ impl List {
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just list()
         let Some(source) = args.get_zero_one_arg("list", vm.heap)? else {
             return Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap)));
         };

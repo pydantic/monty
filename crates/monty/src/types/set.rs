@@ -811,6 +811,7 @@ impl Set {
     /// - `set()` with no args returns an empty set
     /// - `set(iterable)` creates a set from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just set()
         let Some(source) = args.get_zero_one_arg("set", vm.heap)? else {
             return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };
@@ -1376,6 +1377,7 @@ impl FrozenSet {
     /// - `frozenset()` with no args returns an empty frozenset
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just frozenset()
         let Some(source) = args.get_zero_one_arg("frozenset", vm.heap)? else {
             return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };

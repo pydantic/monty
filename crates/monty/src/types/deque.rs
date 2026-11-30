@@ -213,6 +213,8 @@ impl Deque {
         };
         let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
         let (source, vm) = iterable.into_parts();
+
+        // deque() with an optional maxlen
         let Some(source) = source else {
             let deque = Self {
                 maxlen,
