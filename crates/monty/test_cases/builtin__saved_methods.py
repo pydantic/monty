@@ -77,7 +77,7 @@ search = re.compile('a+').search
 group = search('baa').group
 assert group() == 'aa'
 join = Path('a').joinpath
-assert str(join('b')) == 'a/b'
+assert join('b').as_posix() == 'a/b'
 Point = namedtuple('Point', 'count x')
 point = Point(7, 3)
 assert point.count == 7
