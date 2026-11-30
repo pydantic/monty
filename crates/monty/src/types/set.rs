@@ -811,16 +811,13 @@ impl Set {
     /// - `set()` with no args returns an empty set
     /// - `set(iterable)` creates a set from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // Synchronous path
-        // - No iterable argument.
-        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
-        let Some(iterable) = args.get_zero_one_arg("set", vm.heap)? else {
-            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
-        };
-        if iterable.py_type(vm).is_sync_iterable() {
-            return Self::init_sync(vm, iterable).map(CallResult::Value);
+        let iterable = args.get_zero_one_arg("set", vm.heap)?;
+        defer_drop_mut!(iterable, vm);
+        if let Some(value) = Self::try_init_sync(vm, iterable)? {
+            return Ok(CallResult::Value(value));
         }
 
+        let iterable = iterable.take().expect("fallback requires an iterable");
         // The Python frame hashes each item before advancing the iterator again.
         vm.call_frozen_exact(
             FrozenFunction::Set,
@@ -828,9 +825,18 @@ impl Set {
         )
     }
 
-    fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {
-        let set = Self::from_iterable(iterable, vm)?;
-        Ok(Value::allocate(set, vm.heap))
+    fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
+        // Synchronous path
+        // - No iterable argument.
+        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
+        if iterable.is_none() {
+            return Ok(Some(Value::allocate(Self::new(), vm.heap)));
+        }
+        if let Some(value) = iterable.take_if(|value| value.py_type(vm).is_sync_iterable()) {
+            let set = Self::from_iterable(value, vm)?;
+            return Ok(Some(Value::allocate(set, vm.heap)));
+        }
+        Ok(None)
     }
 
     /// Creates a set from an iterable value, adding and hashing items incrementally.
@@ -1375,20 +1381,13 @@ impl FrozenSet {
     /// - `frozenset()` with no args returns an empty frozenset
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // Synchronous path
-        // - No iterable argument.
-        // - An existing frozenset is returned as-is.
-        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
-        let Some(iterable) = args.get_zero_one_arg("frozenset", vm.heap)? else {
-            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
-        };
-        if iterable.get_as::<Self>(vm.heap).is_some() {
-            return Ok(CallResult::Value(iterable));
-        }
-        if iterable.py_type(vm).is_sync_iterable() {
-            return Self::init_sync(vm, iterable).map(CallResult::Value);
+        let iterable = args.get_zero_one_arg("frozenset", vm.heap)?;
+        defer_drop_mut!(iterable, vm);
+        if let Some(value) = Self::try_init_sync(vm, iterable)? {
+            return Ok(CallResult::Value(value));
         }
 
+        let iterable = iterable.take().expect("fallback requires an iterable");
         // The Python frame builds a temporary set while iteration can suspend.
         vm.call_frozen_exact(
             FrozenFunction::FrozenSet,
@@ -1400,9 +1399,22 @@ impl FrozenSet {
         )
     }
 
-    fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {
-        let set = Set::from_iterable(iterable, vm)?;
-        Ok(Value::allocate(Self::from_set(set), vm.heap))
+    fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
+        // Synchronous path
+        // - No iterable argument.
+        // - An existing frozenset is returned as-is.
+        // - An iterable whose iterator can be acquired and drained without running Python or suspending.
+        if iterable.is_none() {
+            return Ok(Some(Value::allocate(Self::new(), vm.heap)));
+        }
+        if let Some(value) = iterable.take_if(|value| value.get_as::<Self>(vm.heap).is_some()) {
+            return Ok(Some(value));
+        }
+        if let Some(value) = iterable.take_if(|value| value.py_type(vm).is_sync_iterable()) {
+            let set = Set::from_iterable(value, vm)?;
+            return Ok(Some(Value::allocate(Self::from_set(set), vm.heap)));
+        }
+        Ok(None)
     }
 }
 

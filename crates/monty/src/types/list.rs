@@ -276,18 +276,28 @@ impl List {
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        let iterable = args.get_zero_one_arg("list", vm.heap)?;
+        defer_drop_mut!(iterable, vm);
+        if let Some(value) = Self::try_init_sync(vm, iterable)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        let iterable = iterable.take().expect("fallback requires an iterable");
+        // The Python frame can suspend while acquiring or advancing the iterator.
+        vm.call_frozen_exact(FrozenFunction::List, [iterable])
+    }
+
+    fn try_init_sync(vm: &mut VM<'_>, iterable: &mut Option<Value>) -> RunResult<Option<Value>> {
         // Synchronous path
         // - No iterable argument.
         // - An iterable whose iterator can be acquired and drained without running Python or suspending.
-        let Some(iterable) = args.get_zero_one_arg("list", vm.heap)? else {
-            return Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap)));
-        };
-        if iterable.py_type(vm).is_sync_iterable() {
-            return Self::init_sync(vm, iterable).map(CallResult::Value);
+        if iterable.is_none() {
+            return Ok(Some(Value::allocate(Self::new(Vec::new()), vm.heap)));
         }
-
-        // The Python frame can suspend while acquiring or advancing the iterator.
-        vm.call_frozen_exact(FrozenFunction::List, [iterable])
+        if let Some(value) = iterable.take_if(|value| value.py_type(vm).is_sync_iterable()) {
+            return Self::init_sync(vm, value).map(Some);
+        }
+        Ok(None)
     }
 
     fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {

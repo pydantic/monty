@@ -805,19 +805,16 @@ impl Dict {
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // Synchronous path
-        // - No source argument.
-        // - A dict source supplies cached hashes.
-        if args
-            .first_positional()
-            .is_none_or(|source| source.get_as::<Self>(vm.heap).is_some())
-        {
-            return Self::init_sync(vm, args).map(CallResult::Value);
+        let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+        let mut input = DropGuard::new((source, extras), vm);
+        let ((source, extras), vm) = input.as_parts_mut();
+        if let Some(value) = Self::try_init_sync(vm, source, extras)? {
+            return Ok(CallResult::Value(value));
         }
 
         // The Python frame can suspend while reading a pair or unpacking its items.
-        let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
-        let mut source = DropGuard::new(source.expect("checked positional source"), vm);
+        let ((source, extras), vm) = input.into_parts();
+        let mut source = DropGuard::new(source.expect("fallback requires a source"), vm);
         let mut extra = DropGuard::new(Self::new(), source.ctx());
         let (dict, vm) = extra.as_parts_mut();
         dict_merge_from_kwargs(dict, extras, vm)?;
@@ -835,9 +832,32 @@ impl Dict {
         )
     }
 
+    fn try_init_sync(
+        vm: &mut VM<'_>,
+        source: &mut Option<Value>,
+        extras: &mut KwargsValues,
+    ) -> RunResult<Option<Value>> {
+        // Synchronous path
+        // - No source argument.
+        // - A dict source supplies cached hashes.
+        if source
+            .as_ref()
+            .is_none_or(|value| value.get_as::<Self>(vm.heap).is_some())
+        {
+            let source = source.take();
+            let extras = mem::replace(extras, KwargsValues::Empty);
+            return Self::init_sync_from_parts(vm, source, extras).map(Some);
+        }
+        Ok(None)
+    }
+
     /// Constructs a dict for callers that must finish synchronously.
     pub(crate) fn init_sync(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+        Self::init_sync_from_parts(vm, source, extras)
+    }
+
+    fn init_sync_from_parts(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 

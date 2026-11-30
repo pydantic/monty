@@ -20,7 +20,7 @@
 pub(crate) mod counter;
 pub(crate) mod defaultdict;
 
-use std::iter::once;
+use std::{iter::once, mem};
 
 use ruff_python_stdlib::keyword::is_keyword;
 
@@ -109,18 +109,15 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
         ));
     }
 
-    // Synchronous path
-    // - Omitted input or None.
-    // - A dict source supplies its counts.
-    // - An iterable whose type guarantees iteration without running Python or suspending.
-    if source.as_ref().is_none_or(|v| {
-        matches!(v, Value::None) || v.py_type(vm).is_sync_iterable() || v.get_as::<Dict>(vm.heap).is_some()
-    }) {
-        return counter_init_sync(vm, source, kwargs).map(CallResult::Value);
+    let mut input = DropGuard::new((source, kwargs), vm);
+    let ((source, kwargs), vm) = input.as_parts_mut();
+    if let Some(value) = try_counter_init_sync(vm, source, kwargs)? {
+        return Ok(CallResult::Value(value));
     }
 
+    let ((source, kwargs), vm) = input.into_parts();
     // The native path buffers inputs before hashing. The Python frame counts each item before advancing.
-    let mut source = DropGuard::new(source.expect("native path handles omitted input"), vm);
+    let mut source = DropGuard::new(source.expect("fallback requires a source"), vm);
     let extras = Dict::init_sync(source.ctx(), ArgValues::Kwargs(kwargs))?;
     let (source, vm) = source.into_parts();
     vm.call_frozen_exact(
@@ -129,13 +126,28 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
     )
 }
 
-fn counter_init_sync(vm: &mut VM<'_>, source: Option<Value>, kwargs: KwargsValues) -> RunResult<Value> {
-    let mut dict = Dict::new();
-    dict.make_counter();
-    let mut counter = DropGuard::new(vm.heap.allocate_as(dict), vm);
-    let (allocation, vm) = counter.as_parts_mut();
-    counter_update(allocation.read(vm.heap), source, kwargs, false, vm)?;
-    Ok(counter.into_inner().into_value())
+fn try_counter_init_sync(
+    vm: &mut VM<'_>,
+    source: &mut Option<Value>,
+    kwargs: &mut KwargsValues,
+) -> RunResult<Option<Value>> {
+    // Synchronous path
+    // - Omitted input or None.
+    // - A dict source supplies its counts.
+    // - An iterable whose type guarantees iteration without running Python or suspending.
+    if source.as_ref().is_none_or(|value| {
+        matches!(value, Value::None) || value.py_type(vm).is_sync_iterable() || value.get_as::<Dict>(vm.heap).is_some()
+    }) {
+        let source = source.take();
+        let kwargs = mem::replace(kwargs, KwargsValues::Empty);
+        let mut dict = Dict::new();
+        dict.make_counter();
+        let mut counter = DropGuard::new(vm.heap.allocate_as(dict), vm);
+        let (allocation, vm) = counter.as_parts_mut();
+        counter_update(allocation.read(vm.heap), source, kwargs, false, vm)?;
+        return Ok(Some(counter.into_inner().into_value()));
+    }
+    Ok(None)
 }
 
 /// The `collections.defaultdict(default_factory=None, /, *args, **kwargs)`
@@ -160,22 +172,17 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
         }
     };
 
-    let mut rest: Vec<Value> = pos.collect();
-    // Synchronous path
-    // - No source argument after the factory.
-    // - A dict source is copied.
-    // - Extra positional arguments are rejected by the dict constructor.
-    if rest.len() != 1 || rest[0].get_as::<Dict>(vm.heap).is_some() {
-        let rest_args = if rest.is_empty() && kwargs.is_empty() {
-            ArgValues::Empty
-        } else {
-            ArgValues::ArgsKargs { args: rest, kwargs }
-        };
-        return defaultdict_init_sync(vm, factory, rest_args).map(CallResult::Value);
+    let args = ArgValues::from_parts(pos.collect(), kwargs);
+    let mut input = DropGuard::new((factory, args), vm);
+    let ((factory, args), vm) = input.as_parts_mut();
+    if let Some(value) = try_defaultdict_init_sync(vm, factory, args)? {
+        return Ok(CallResult::Value(value));
     }
 
     // A source or an individual pair can suspend. The Python frame builds the dict before attaching the factory.
-    let source = rest.pop().expect("one positional source");
+    let ((factory, args), vm) = input.into_parts();
+    let (mut pos, kwargs) = args.into_parts();
+    let source = pos.next().expect("one positional source");
     let mut owned = DropGuard::new((source, factory), vm);
     let extras = Dict::init_sync(owned.ctx(), ArgValues::Kwargs(kwargs))?;
     let ((source, factory), vm) = owned.into_parts();
@@ -191,15 +198,31 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
     )
 }
 
-fn defaultdict_init_sync(vm: &mut VM<'_>, factory: Option<Value>, args: ArgValues) -> RunResult<Value> {
-    let mut factory = DropGuard::new(factory, vm);
-    let dict_value = Dict::init_sync(factory.ctx(), args)?;
-    let (factory, vm) = factory.into_parts();
-    let Some(dict) = dict_value.read_as::<Dict>(vm.heap) else {
-        unreachable!("Dict::init_sync returns a dict");
-    };
-    dict.get_mut(vm.heap).make_defaultdict(factory);
-    Ok(dict_value)
+fn try_defaultdict_init_sync(
+    vm: &mut VM<'_>,
+    factory: &mut Option<Value>,
+    args: &mut ArgValues,
+) -> RunResult<Option<Value>> {
+    // Synchronous path
+    // - No source argument after the factory.
+    // - A dict source is copied.
+    // - Extra positional arguments are rejected by the dict constructor.
+    if args.count() != 1
+        || args
+            .first_positional()
+            .is_some_and(|value| value.get_as::<Dict>(vm.heap).is_some())
+    {
+        let args = mem::replace(args, ArgValues::Empty);
+        let mut factory = DropGuard::new(factory.take(), vm);
+        let dict_value = Dict::init_sync(factory.ctx(), args)?;
+        let (factory, vm) = factory.into_parts();
+        let Some(dict) = dict_value.read_as::<Dict>(vm.heap) else {
+            unreachable!("Dict::init_sync returns a dict");
+        };
+        dict.get_mut(vm.heap).make_defaultdict(factory);
+        return Ok(Some(dict_value));
+    }
+    Ok(None)
 }
 
 /// Arguments for `collections.namedtuple`.
