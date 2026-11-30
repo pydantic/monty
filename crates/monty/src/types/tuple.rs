@@ -126,21 +126,23 @@ impl Tuple {
     /// - `tuple()` with no args returns an empty tuple (singleton)
     /// - `tuple(iterable)` creates a tuple from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let value = args.get_zero_one_arg("tuple", vm.heap)?;
-        // Unknown iterables use a frame that collects items before constructing the tuple.
-        match value {
-            None => {
-                // Use empty tuple singleton
-                Ok(CallResult::Value(vm.heap.get_empty_tuple()))
-            }
-            // Only plain tuples are returned by identity. Named tuples are copied into a plain tuple.
-            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(CallResult::Value(v)),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
-                let items = collect_owned_iterable(v, vm)?;
-                Ok(CallResult::Value(allocate_tuple(items, vm.heap)))
-            }
-            Some(v) => vm.call_frozen_exact(FrozenFunction::Tuple, [v, Value::Builtin(Builtins::Type(Type::Tuple))]),
+        let Some(iterable) = args.get_zero_one_arg("tuple", vm.heap)? else {
+            return Ok(CallResult::Value(vm.heap.get_empty_tuple()));
+        };
+        // Only plain tuples are returned by identity. Named tuples are copied into a plain tuple.
+        if iterable.get_as::<Self>(vm.heap).is_some() {
+            return Ok(CallResult::Value(iterable));
         }
+        if iterable.py_type(vm).native().is_some_and(Type::is_sync_iterable) {
+            let items = collect_owned_iterable(iterable, vm)?;
+            return Ok(CallResult::Value(allocate_tuple(items, vm.heap)));
+        }
+
+        // The Python frame collects items before constructing the tuple.
+        vm.call_frozen_exact(
+            FrozenFunction::Tuple,
+            [iterable, Value::Builtin(Builtins::Type(Type::Tuple))],
+        )
     }
 }
 

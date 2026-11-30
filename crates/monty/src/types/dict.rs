@@ -804,15 +804,16 @@ impl Dict {
     ///
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
-    pub fn call_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // A non-dict source supplies pairs; either the source or an individual pair can suspend.
-        // Dict sources instead copy their cached hashes without iterating through Python.
-        let needs_frame = args
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // A dict source copies its cached hashes directly.
+        if args
             .first_positional()
-            .is_some_and(|source| source.get_as::<Self>(vm.heap).is_none());
-        if !needs_frame {
-            return Self::init(vm, args).map(CallResult::Value);
+            .is_none_or(|source| source.get_as::<Self>(vm.heap).is_some())
+        {
+            return Self::init_sync(vm, args).map(CallResult::Value);
         }
+
+        // The Python frame can suspend while reading a pair or unpacking its items.
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
         let mut source = DropGuard::new(source.expect("checked positional source"), vm);
         let mut extra = DropGuard::new(Self::new(), source.ctx());
@@ -832,7 +833,8 @@ impl Dict {
         )
     }
 
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    /// Constructs a dict for callers that must finish synchronously.
+    pub(crate) fn init_sync(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);

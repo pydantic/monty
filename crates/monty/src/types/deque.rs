@@ -213,25 +213,28 @@ impl Deque {
         };
         let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
 
-        // Omitted input is empty; explicit None still raises a TypeError when iteration starts.
-        // Unknown iterables use a frame to append each item while respecting maxlen.
         let (iterable, vm) = iterable.into_parts();
-        let items = match iterable {
-            None => Vec::new(),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => collect_owned_iterable(v, vm)?,
-            Some(v) => {
-                let maxlen = raw_maxlen.map_or(Value::None, Value::Int);
-                return vm.call_frozen_exact(
-                    FrozenFunction::Deque,
-                    [v, Value::Builtin(Builtins::Type(Type::Deque)), maxlen],
-                );
-            }
-        };
+        // The native collector buffers everything before applying maxlen, so keep the type-level check.
+        if iterable
+            .as_ref()
+            .is_none_or(|v| v.py_type(vm).native().is_some_and(Type::is_sync_iterable))
+        {
+            let items = iterable
+                .map(|v| collect_owned_iterable(v, vm))
+                .transpose()?
+                .unwrap_or_default();
+            let (deque, evicted) = Self::new(items, maxlen);
+            evicted.drop_with(vm);
+            return Ok(CallResult::Value(Value::allocate(deque, vm.heap)));
+        }
 
-        let (deque, evicted) = Self::new(items, maxlen);
-        // Items dropped by the maxlen truncation still hold their refcounts.
-        evicted.drop_with(vm);
-        Ok(CallResult::Value(Value::allocate(deque, vm.heap)))
+        // The Python frame appends each item while respecting maxlen.
+        let iterable = iterable.expect("native path handles omitted input");
+        let maxlen = raw_maxlen.map_or(Value::None, Value::Int);
+        vm.call_frozen_exact(
+            FrozenFunction::Deque,
+            [iterable, Value::Builtin(Builtins::Type(Type::Deque)), maxlen],
+        )
     }
 }
 

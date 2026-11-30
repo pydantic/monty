@@ -811,16 +811,19 @@ impl Set {
     /// - `set()` with no args returns an empty set
     /// - `set(iterable)` creates a set from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let value = args.get_zero_one_arg("set", vm.heap)?;
-        // Unknown iterables use a frame to hash each item before advancing to the next.
-        match value {
-            None => Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap))),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
-                let set = Self::from_iterable(v, vm)?;
-                Ok(CallResult::Value(Value::allocate(set, vm.heap)))
-            }
-            Some(v) => vm.call_frozen_exact(FrozenFunction::Set, [v, Value::Builtin(Builtins::Type(Type::Set))]),
+        let Some(iterable) = args.get_zero_one_arg("set", vm.heap)? else {
+            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
+        };
+        if iterable.py_type(vm).native().is_some_and(Type::is_sync_iterable) {
+            let set = Self::from_iterable(iterable, vm)?;
+            return Ok(CallResult::Value(Value::allocate(set, vm.heap)));
         }
+
+        // The Python frame hashes each item before advancing the iterator again.
+        vm.call_frozen_exact(
+            FrozenFunction::Set,
+            [iterable, Value::Builtin(Builtins::Type(Type::Set))],
+        )
     }
 
     /// Creates a set from an iterable value, adding and hashing items incrementally.
@@ -1365,24 +1368,26 @@ impl FrozenSet {
     /// - `frozenset()` with no args returns an empty frozenset
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let value = args.get_zero_one_arg("frozenset", vm.heap)?;
-        // Keep the identity and cached-hash shortcuts; unknown iterables need suspendable insertion.
-        match value {
-            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::FrozenSet(_)) => Ok(CallResult::Value(v)),
-            None => Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap))),
-            Some(v) if v.py_type(vm).native().is_some_and(Type::is_sync_iterable) => {
-                let set = Set::from_iterable(v, vm)?;
-                Ok(CallResult::Value(Value::allocate(Self::from_set(set), vm.heap)))
-            }
-            Some(v) => vm.call_frozen_exact(
-                FrozenFunction::FrozenSet,
-                [
-                    v,
-                    Value::Builtin(Builtins::Type(Type::Set)),
-                    Value::Builtin(Builtins::Type(Type::FrozenSet)),
-                ],
-            ),
+        let Some(iterable) = args.get_zero_one_arg("frozenset", vm.heap)? else {
+            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
+        };
+        if iterable.get_as::<Self>(vm.heap).is_some() {
+            return Ok(CallResult::Value(iterable));
         }
+        if iterable.py_type(vm).native().is_some_and(Type::is_sync_iterable) {
+            let set = Set::from_iterable(iterable, vm)?;
+            return Ok(CallResult::Value(Value::allocate(Self::from_set(set), vm.heap)));
+        }
+
+        // The Python frame builds a temporary set while iteration can suspend.
+        vm.call_frozen_exact(
+            FrozenFunction::FrozenSet,
+            [
+                iterable,
+                Value::Builtin(Builtins::Type(Type::Set)),
+                Value::Builtin(Builtins::Type(Type::FrozenSet)),
+            ],
+        )
     }
 }
 

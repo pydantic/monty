@@ -184,57 +184,58 @@ impl Bytes {
         defer_drop!(encoding, vm);
         defer_drop!(errors, vm);
 
-        let new_data = match (source.as_ref().map(|v| v.py_value(vm)), encoding, errors) {
-            (None, None, None) => Vec::new(),
-            (Some(PyValue::Str(s)), Some(encoding), errors) => {
+        let typed_source = source.as_ref().map(|value| (value, value.py_value(vm)));
+        let source = match (typed_source, encoding, errors) {
+            (None, None, None) => {
+                return Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap)));
+            }
+            (Some((_, PyValue::Str(s))), Some(encoding), errors) => {
                 let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
                 let encoding = encoding.as_str(vm);
                 let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-                codec.encode(s.as_str(vm), errors, &vm.heap.tracker)?
+                let data = codec.encode(s.as_str(vm), errors, &vm.heap.tracker)?;
+                return Ok(CallResult::Value(Value::allocate(Self::new(data), vm.heap)));
             }
-            (Some(PyValue::Bytes(_)), None, None) => {
-                return Ok(CallResult::Value(source.as_ref().unwrap().clone_with_heap(vm.heap)));
+            (Some((value, PyValue::Bytes(_))), None, None) => {
+                return Ok(CallResult::Value(value.clone_with_heap(vm.heap)));
             }
-            (Some(PyValue::Str(_)), None, _) => return Err(ExcType::type_error_string_without_encoding()),
+            (Some((_, PyValue::Str(_))), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
-            (Some(py_val), None, None) => {
-                drop(py_val);
-                let source_val = source.as_ref().unwrap();
-                // After the integer-size case, unknown iterables need a frame to read and validate each byte.
-                // Non-iterables stay on the synchronous path for its bytes-specific TypeError.
-                if let Some(data) = try_bytes_from_size(source_val, vm)? {
-                    data
-                } else if source_val.py_is_iterable(vm)
-                    && !source_val.py_type(vm).native().is_some_and(Type::is_sync_iterable)
-                {
-                    let source = source_val.clone_with_heap(vm.heap);
-                    return vm.call_frozen_exact(
-                        FrozenFunction::Bytes,
-                        [
-                            source,
-                            Value::Builtin(Builtins::Type(Type::Iterator)),
-                            Value::Builtin(Builtins::Type(Type::BytesIo)),
-                            Value::Builtin(Builtins::Type(Type::Bytes)),
-                            Value::Builtin(Builtins::Type(Type::TypeError)),
-                            Value::Builtin(Builtins::Type(Type::Type)),
-                            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-                            Value::Builtin(Builtins::Type(Type::StopIteration)),
-                        ],
-                    );
-                } else {
-                    let iterator = match source_val.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-                        Ok(iter) => iter,
-                        Err(e) if e.is_catchable(ExcType::TypeError) => {
-                            return Err(ExcType::type_error_bytes_init(&source_val.py_type_name(vm)));
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    collect_bytes_from_iterator(iterator, vm)?
-                }
-            }
+            (Some((value, _)), None, None) => value,
         };
-        Ok(CallResult::Value(Value::allocate(Self::new(new_data), vm.heap)))
+
+        if let Some(data) = try_bytes_from_size(source, vm)? {
+            return Ok(CallResult::Value(Value::allocate(Self::new(data), vm.heap)));
+        }
+        if source.py_type(vm).native().is_some_and(Type::is_sync_iterable) || !source.py_is_iterable(vm) {
+            // Keep the bytes-specific TypeError for non-iterable input.
+            let iterator = match source.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
+                Ok(iter) => iter,
+                Err(e) if e.is_catchable(ExcType::TypeError) => {
+                    return Err(ExcType::type_error_bytes_init(&source.py_type_name(vm)));
+                }
+                Err(e) => return Err(e),
+            };
+            let data = collect_bytes_from_iterator(iterator, vm)?;
+            return Ok(CallResult::Value(Value::allocate(Self::new(data), vm.heap)));
+        }
+
+        // The Python frame retains the byte buffer if iteration suspends.
+        let source = source.clone_with_heap(vm.heap);
+        vm.call_frozen_exact(
+            FrozenFunction::Bytes,
+            [
+                source,
+                Value::Builtin(Builtins::Type(Type::Iterator)),
+                Value::Builtin(Builtins::Type(Type::BytesIo)),
+                Value::Builtin(Builtins::Type(Type::Bytes)),
+                Value::Builtin(Builtins::Type(Type::TypeError)),
+                Value::Builtin(Builtins::Type(Type::Type)),
+                Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+                Value::Builtin(Builtins::Type(Type::StopIteration)),
+            ],
+        )
     }
 }
 

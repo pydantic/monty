@@ -109,28 +109,28 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
         ));
     }
 
-    // Omitted input and None contribute no counts. Dict-backed sources supply counts without iteration.
-    // Other sources need a frame unless their native type guarantees synchronous iteration.
-    if source.as_ref().is_some_and(|v| {
-        !matches!(v, Value::None)
-            && !v.py_type(vm).native().is_some_and(Type::is_sync_iterable)
-            && v.get_as::<Dict>(vm.heap).is_none()
+    // Omitted input and None contribute no counts. Dicts already supply their counts.
+    if source.as_ref().is_none_or(|v| {
+        matches!(v, Value::None)
+            || v.py_type(vm).native().is_some_and(Type::is_sync_iterable)
+            || v.get_as::<Dict>(vm.heap).is_some()
     }) {
-        let mut source = DropGuard::new(source.expect("checked source"), vm);
-        let extras = Dict::init(source.ctx(), ArgValues::Kwargs(kwargs))?;
-        let (source, vm) = source.into_parts();
-        return vm.call_frozen_exact(
-            FrozenFunction::Counter,
-            [source, extras, Value::Builtin(Builtins::Type(Type::Counter))],
-        );
+        let mut dict = Dict::new();
+        dict.make_counter();
+        let mut counter = DropGuard::new(vm.heap.allocate_as(dict), vm);
+        let (allocation, vm) = counter.as_parts_mut();
+        counter_update(allocation.read(vm.heap), source, kwargs, false, vm)?;
+        return Ok(CallResult::Value(counter.into_inner().into_value()));
     }
 
-    let mut dict = Dict::new();
-    dict.make_counter();
-    let mut counter = DropGuard::new(vm.heap.allocate_as(dict), vm);
-    let (allocation, vm) = counter.as_parts_mut();
-    counter_update(allocation.read(vm.heap), source, kwargs, false, vm)?;
-    Ok(CallResult::Value(counter.into_inner().into_value()))
+    // The native path buffers inputs before hashing. The Python frame counts each item before advancing.
+    let mut source = DropGuard::new(source.expect("native path handles omitted input"), vm);
+    let extras = Dict::init_sync(source.ctx(), ArgValues::Kwargs(kwargs))?;
+    let (source, vm) = source.into_parts();
+    vm.call_frozen_exact(
+        FrozenFunction::Counter,
+        [source, extras, Value::Builtin(Builtins::Type(Type::Counter))],
+    )
 }
 
 /// The `collections.defaultdict(default_factory=None, /, *args, **kwargs)`
@@ -155,47 +155,39 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
         }
     };
 
-    // Everything after the factory initialises the dict via the normal `dict`
-    // constructor, so `defaultdict`'s init errors match `dict`'s.
+    // The native dict constructor copies mappings and handles arity errors.
     let mut rest: Vec<Value> = pos.collect();
-    // A non-dict source can contain pairs whose iteration suspends, even when the source itself is a list.
-    // Delegate it to the suspendable dict constructor, then attach the factory.
-    if rest.len() == 1 && rest[0].get_as::<Dict>(vm.heap).is_none() {
-        let source = rest.pop().expect("one positional source");
-        let mut owned = DropGuard::new((source, factory), vm);
-        let extras = Dict::init(owned.ctx(), ArgValues::Kwargs(kwargs))?;
-        let ((source, factory), vm) = owned.into_parts();
-        return vm.call_frozen_exact(
-            FrozenFunction::DefaultDict,
-            [
-                source,
-                factory.unwrap_or(Value::None),
-                extras,
-                Value::Builtin(Builtins::Type(Type::Dict)),
-                Value::Builtin(Builtins::Type(Type::DefaultDict)),
-            ],
-        );
+    if rest.len() != 1 || rest[0].get_as::<Dict>(vm.heap).is_some() {
+        let rest_args = if rest.is_empty() && kwargs.is_empty() {
+            ArgValues::Empty
+        } else {
+            ArgValues::ArgsKargs { args: rest, kwargs }
+        };
+        let mut factory = DropGuard::new(factory, vm);
+        let dict_value = Dict::init_sync(factory.ctx(), rest_args)?;
+        let (factory, vm) = factory.into_parts();
+        let Some(dict) = dict_value.read_as::<Dict>(vm.heap) else {
+            unreachable!("Dict::init_sync returns a dict");
+        };
+        dict.get_mut(vm.heap).make_defaultdict(factory);
+        return Ok(CallResult::Value(dict_value));
     }
-    let rest_args = if rest.is_empty() && kwargs.is_empty() {
-        ArgValues::Empty
-    } else {
-        ArgValues::ArgsKargs { args: rest, kwargs }
-    };
-    let dict_value = match Dict::init(vm, rest_args) {
-        Ok(value) => value,
-        Err(e) => {
-            if let Some(factory) = factory {
-                factory.drop_with(vm);
-            }
-            return Err(e);
-        }
-    };
 
-    let Some(dict) = dict_value.read_as::<Dict>(vm.heap) else {
-        unreachable!("Dict::init returns a dict");
-    };
-    dict.get_mut(vm.heap).make_defaultdict(factory);
-    Ok(CallResult::Value(dict_value))
+    // A source or an individual pair can suspend. The Python frame builds the dict before attaching the factory.
+    let source = rest.pop().expect("one positional source");
+    let mut owned = DropGuard::new((source, factory), vm);
+    let extras = Dict::init_sync(owned.ctx(), ArgValues::Kwargs(kwargs))?;
+    let ((source, factory), vm) = owned.into_parts();
+    vm.call_frozen_exact(
+        FrozenFunction::DefaultDict,
+        [
+            source,
+            factory.unwrap_or(Value::None),
+            extras,
+            Value::Builtin(Builtins::Type(Type::Dict)),
+            Value::Builtin(Builtins::Type(Type::DefaultDict)),
+        ],
+    )
 }
 
 /// Arguments for `collections.namedtuple`.
