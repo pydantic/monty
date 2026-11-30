@@ -1,12 +1,11 @@
 //! The `_io` module, CPython's C half of `io`: the stream classes, `open`,
 //! `open_code`, `text_encoding`, the io exceptions and `DEFAULT_BUFFER_SIZE`.
 //!
-//! `StringIO` and `BytesIO` live in `types::io`. `TextIOWrapper` and the
-//! `Buffered*` classes are the types of `open()` files; they are exported so
-//! `isinstance` checks work, but cannot be constructed directly. Monty keeps no
-//! host file descriptors, so nothing here deals in them (see `limitations/io.md`).
-//! CPython's `FileIO`, `BufferedRWPair`, `IncrementalNewlineDecoder` and the
-//! `_IOBase` classes are absent.
+//! The classes live in `types::io`. `TextIOWrapper` and the `Buffered*` classes
+//! are both the types of `open()` files and constructors of wrappers over
+//! another stream. Monty keeps no host file descriptors, so there is no
+//! `FileIO` and nothing here deals in them (see `limitations/io.md`).
+//! CPython's `_IOBase` classes are absent.
 
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
@@ -17,12 +16,9 @@ use crate::{
     heap::DropGuard,
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Module, Type},
+    types::{Module, Type, io::DEFAULT_BUFFER_SIZE},
     value::Value,
 };
-
-/// CPython's `DEFAULT_BUFFER_SIZE`; nothing in Monty buffers by it.
-const DEFAULT_BUFFER_SIZE: i64 = 128 * 1024;
 
 /// The module's functions.
 #[monty_macros::explicit_discriminants(checksum = 0x2661_6f66_92f9_7e2f)]
@@ -54,6 +50,11 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::BufferedReader, ty(Type::BufferedReader)),
         (StaticStrings::BufferedWriter, ty(Type::BufferedWriter)),
         (StaticStrings::BufferedRandom, ty(Type::BufferedRandom)),
+        (StaticStrings::BufferedRwPair, ty(Type::BufferedRwPair)),
+        (
+            StaticStrings::IncrementalNewlineDecoder,
+            ty(Type::IncrementalNewlineDecoder),
+        ),
     ] {
         module.set_attr(name, value, vm);
     }

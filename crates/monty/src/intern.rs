@@ -738,12 +738,19 @@ pub enum StaticStrings {
     /// `BlockingIOError`, a builtin also exported by `io`.
     #[strum(serialize = "BlockingIOError")]
     BlockingIoError,
+    /// `TextIOWrapper.buffer` attribute.
+    Buffer,
+    /// Kwarg name `buffer_size` — `io.BufferedReader(buffer_size=...)`.
+    BufferSize,
     /// `io.BufferedRandom` file class.
     #[strum(serialize = "BufferedRandom")]
     BufferedRandom,
     /// `io.BufferedReader` file class.
     #[strum(serialize = "BufferedReader")]
     BufferedReader,
+    /// `io.BufferedRWPair` class.
+    #[strum(serialize = "BufferedRWPair")]
+    BufferedRwPair,
     /// `io.BufferedWriter` file class.
     #[strum(serialize = "BufferedWriter")]
     BufferedWriter,
@@ -982,6 +989,8 @@ pub enum StaticStrings {
     /// `base64.decodebytes()` function.
     #[strum(serialize = "decodebytes")]
     Decodebytes,
+    /// Kwarg name `decoder` — `io.IncrementalNewlineDecoder(decoder=...)`.
+    Decoder,
     /// `copy.deepcopy()`. The module name and `copy.copy()` reuse [`Self::Copy`].
     Deepcopy,
     /// Kwarg name `default` — `os.getenv(default=...)`.
@@ -1915,6 +1924,9 @@ pub enum StaticStrings {
     /// `binascii.Incomplete` exception class.
     #[strum(serialize = "Incomplete")]
     IncompleteClass,
+    /// `io.IncrementalNewlineDecoder` class.
+    #[strum(serialize = "IncrementalNewlineDecoder")]
+    IncrementalNewlineDecoder,
     /// `json.dumps(indent=...)` keyword.
     Indent,
     /// `index()` method, shared by `str`, `bytes`, `list`, `tuple` and `deque`.
@@ -1935,6 +1947,8 @@ pub enum StaticStrings {
     InitialValue,
     /// `inner_size` parameter of `hashlib.blake2b()`.
     InnerSize,
+    /// Kwarg name `input` — `IncrementalNewlineDecoder.decode(input=...)`.
+    Input,
     /// `list.insert()` method.
     Insert,
     /// `insort` in the bisect module.
@@ -2527,6 +2541,8 @@ pub enum StaticStrings {
     /// `re.PatternError` exception
     #[strum(serialize = "PatternError")]
     PatternError,
+    /// `BufferedReader.peek()` method.
+    Peek,
     /// `hashlib.pbkdf2_hmac()` function.
     Pbkdf2Hmac,
     /// `time.perf_counter()` function.
@@ -2641,6 +2657,8 @@ pub enum StaticStrings {
     RandomVersion,
     /// `random.randrange()` function.
     Randrange,
+    /// `raw` attribute of the buffered io classes.
+    Raw,
     /// Module name for `import re`.
     Re,
     /// `file.read()` method.
@@ -2694,6 +2712,8 @@ pub enum StaticStrings {
     Replace,
     /// `@dataclass(repr=...)`.
     Repr,
+    /// `IncrementalNewlineDecoder.reset()` method.
+    Reset,
     /// `resolution` class constant of the `datetime` classes.
     Resolution,
     /// `Path.resolve()` method — yields a host call.
@@ -3316,6 +3336,8 @@ pub enum StaticStrings {
     WriteBytes,
     /// `Path.write_text()` method — yields a host call.
     WriteText,
+    /// `TextIOWrapper.write_through` attribute.
+    WriteThrough,
     /// `csv.DictWriter.writeheader()` method.
     Writeheader,
     /// `writelines()` method of the io classes.

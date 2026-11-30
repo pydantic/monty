@@ -478,14 +478,14 @@ impl Signature {
             /// releases both, so a `DropGuard` around it keeps refcounts
             /// balanced on every conversion error path.
             struct #slots_struct_ident {
-                raw: crate::args::Bound<#n_slots>,
+                __bound: crate::args::Bound<#n_slots>,
                 #(#slot_idents: ::std::option::Option<#slot_tys>,)*
             }
 
             #[automatically_derived]
             impl<__C: crate::heap::ContainsHeap> crate::heap::DropWithContext<__C> for #slots_struct_ident {
                 fn drop_with(self, heap: &mut __C) {
-                    crate::heap::DropWithContext::drop_with(self.raw, heap);
+                    crate::heap::DropWithContext::drop_with(self.__bound, heap);
                     #(
                         if let ::std::option::Option::Some(__v) = self.#slot_idents {
                             <#slot_tys as crate::args::FromValue>::drop_extracted(__v, heap);
@@ -517,16 +517,16 @@ impl Signature {
                     // so the guard's drop at scope exit is a cheap no-op.
                     let mut __guard = crate::heap::DropGuard::new(
                         #slots_struct_ident {
-                            raw: crate::args::Bound::new(&__SPEC),
+                            __bound: crate::args::Bound::new(&__SPEC),
                             #(#slot_idents: ::std::option::Option::None,)*
                         },
                         vm,
                     );
                     let (__slots, vm) = __guard.as_parts_mut();
-                    crate::args::bind::<#n_slots>(&__SPEC, &mut __slots.raw, args, vm)?;
+                    crate::args::bind::<#n_slots>(&__SPEC, &mut __slots.__bound, args, vm)?;
 
                     #(#conversions)*
-                    __slots.raw.finish()?;
+                    __slots.__bound.finish()?;
 
                     ::std::result::Result::Ok(Self {
                         #(#build_fields)*
@@ -643,12 +643,12 @@ impl Signature {
         let ctx = self.render_err_ctx(field);
         if field.default.is_none() {
             quote! {
-                let __v = __slots.raw.require(#slot_index)?;
+                let __v = __slots.__bound.require(#slot_index)?;
                 <#ty as crate::args::FromValue>::extract_into(__v, &mut __slots.#ident, vm, #ctx)?;
             }
         } else {
             quote! {
-                if let ::std::option::Option::Some(__v) = __slots.raw.take(#slot_index) {
+                if let ::std::option::Option::Some(__v) = __slots.__bound.take(#slot_index) {
                     <#ty as crate::args::FromValue>::extract_into(__v, &mut __slots.#ident, vm, #ctx)?;
                 }
             }
@@ -777,8 +777,8 @@ fn resolve_field_roles(fields: &mut [Field]) -> syn::Result<(Option<usize>, Opti
 fn render_build_field(field: &Field) -> TokenStream {
     let ident = &field.ident;
     match field.kind {
-        FieldKind::Varargs => quote! { #ident: __slots.raw.take_varargs(), },
-        FieldKind::Varkwargs => quote! { #ident: __slots.raw.take_varkwargs(), },
+        FieldKind::Varargs => quote! { #ident: __slots.__bound.take_varargs(), },
+        FieldKind::Varkwargs => quote! { #ident: __slots.__bound.take_varkwargs(), },
         _ => match &field.default {
             None => quote! {
                 #ident: __slots.#ident.take().expect("required FromArgs slot checked before build"),

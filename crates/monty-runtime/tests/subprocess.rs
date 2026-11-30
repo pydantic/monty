@@ -1562,6 +1562,15 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // `readlines` grows its list under the same checks as `splitlines`.
         ("import _io\n_io.StringIO('\\n' * 100_000).readlines()", 1_194_779),
         ("import _io\n_io.BytesIO(b'\\n' * 100_000).readlines()", 1_065_226),
+        // The wrappers' `readlines` read lines from a native stream with no bytecode between them.
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO(b'\\n' * 100_000)).readlines()",
+            1_303_587,
+        ),
+        (
+            "import _io\n_io.BufferedReader(_io.BytesIO(b'\\n' * 100_000)).readlines()",
+            1_154_876,
+        ),
         // A write past the end of an io stream pads the gap, which is preflighted.
         (
             "import _io\ns = _io.StringIO()\ns.seek(10_000_000)\ns.write('x')",

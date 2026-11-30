@@ -15,7 +15,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Dict, List, Module, Type, hash_table::TableCursor, instance_call_copy_hook},
+    types::{Dict, List, Module, PyTrait, Type, hash_table::TableCursor, instance_call_copy_hook},
     value::{VALUE_SIZE, Value},
 };
 
@@ -393,6 +393,9 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::Task(_)
         | HeapReadOutput::WaitFuture(_)
         | HeapReadOutput::OpenFile(_)
+        | HeapReadOutput::TextWrapper(_)
+        | HeapReadOutput::Buffered(_)
+        | HeapReadOutput::NewlineDecoder(_)
         | HeapReadOutput::ExtFunction(_)
         | HeapReadOutput::Cell(_)
         | HeapReadOutput::DataclassField(_)
@@ -709,6 +712,13 @@ fn same_object(a: &Value, b: &Value) -> bool {
 }
 
 /// The `TypeError` CPython's pickler raises for a type it cannot rebuild.
+///
+/// The file classes refuse in their own `__getstate__`, naming the bare class.
 fn cannot_copy(value: &Value, vm: &VM<'_>) -> RunError {
-    ExcType::type_error(format!("cannot pickle '{}' object", value.py_type_name(vm)))
+    match value.py_type(vm).native() {
+        Some(ty @ (Type::TextIOWrapper | Type::BufferedReader | Type::BufferedWriter | Type::BufferedRandom)) => {
+            ExcType::type_error(format!("cannot pickle '{}' instances", ty.dunder_name()))
+        }
+        _ => ExcType::type_error(format!("cannot pickle '{}' object", value.py_type_name(vm))),
+    }
 }

@@ -24,7 +24,7 @@ use crate::{
         CsvObject, PyTrait, Type, TypeRef,
         csv::dialect::{Dialect, Quoting},
         instance,
-        io::{is_memory_stream, is_native_stream},
+        io::{is_io_stream, is_native_stream},
         iter::collect_owned_iterable,
         sequence::SequenceItems,
     },
@@ -177,7 +177,7 @@ pub(super) fn writerow_now(
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
     let line = format_items(dialect, terminator_chars, items, line, vm)?;
-    let written = if is_memory_stream(target, vm.heap) {
+    let written = if is_io_stream(target, vm.heap) {
         let name = vm.interns.intern_static(StaticStrings::Write);
         vm.call_attr(target.clone_with_heap(vm.heap), name, ArgValues::One(line))?
             .require_synchronous(vm)?

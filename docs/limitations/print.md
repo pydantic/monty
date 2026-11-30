@@ -3,7 +3,7 @@
 Output to `sys.stdout` or `sys.stderr` goes to the host via a print callback (`vm.print_writer`). The
 host decides where it ends up; there is no real `sys.stdout` or `sys.stderr`
 underneath (see [sys.md](sys.md)).
-Output to an `io.StringIO` stays in the stream.
+Output to an `io` stream stays in the stream.
 
 ## Supported keyword arguments
 
@@ -14,7 +14,8 @@ Output to an `io.StringIO` stays in the stream.
 
 ## Rejected / ignored
 
-- `file=...` — only `None` (stdout), `sys.stdout`, `sys.stderr` and an `io.StringIO` or `io.BytesIO` are accepted.
+- `file=...` — only `None` (stdout), `sys.stdout`, `sys.stderr` and an `io` stream (`StringIO`, `BytesIO`,
+    `TextIOWrapper` or a buffered stream) are accepted.
     `sys.stdout` and `sys.stderr` are opaque markers matched by identity (see [sys.md](sys.md)).
     A `BytesIO` raises CPython's `TypeError: a bytes-like object is required, not 'str'` from its `write()`.
     Anything else raises

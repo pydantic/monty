@@ -1,4 +1,4 @@
-# Modified from python/typeshed: Monty's `io` re-exports its `_io` and has no ABCs or `Reader`/`Writer`.
+# Modified from python/typeshed: Monty's `io` re-exports its `_io` and has no `FileIO`, ABCs or `Reader`/`Writer`.
 
 import sys
 from _io import (
@@ -6,8 +6,10 @@ from _io import (
     BlockingIOError as BlockingIOError,
     BufferedRandom as BufferedRandom,
     BufferedReader as BufferedReader,
+    BufferedRWPair as BufferedRWPair,
     BufferedWriter as BufferedWriter,
     BytesIO as BytesIO,
+    IncrementalNewlineDecoder as IncrementalNewlineDecoder,
     StringIO as StringIO,
     TextIOWrapper as TextIOWrapper,
     _WrappedBuffer as _WrappedBuffer,  # used elsewhere in typeshed
@@ -24,6 +26,7 @@ __all__ = [
     "StringIO",
     "BufferedReader",
     "BufferedWriter",
+    "BufferedRWPair",
     "BufferedRandom",
     "TextIOWrapper",
     "UnsupportedOperation",
@@ -35,7 +38,7 @@ __all__ = [
 if sys.version_info >= (3, 11):
     from _io import text_encoding as text_encoding
 
-    __all__ += ["DEFAULT_BUFFER_SIZE", "text_encoding"]
+    __all__ += ["DEFAULT_BUFFER_SIZE", "IncrementalNewlineDecoder", "text_encoding"]
 
 SEEK_SET: Final = 0
 SEEK_CUR: Final = 1

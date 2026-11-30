@@ -138,7 +138,7 @@ tomllib.load(CustomReader())
 io.IOBase
 io.TextIOBase
 io.FileIO
-io.IncrementalNewlineDecoder
+io.IncrementalNewlineDecoder(1, True)
 io.Reader
 
 async def main() -> None:
@@ -165,7 +165,7 @@ asyncio.run(main(), debug=True)
     unsupported.py:35:1: error[missing-attribute] Module `io` has no member `IOBase`
     unsupported.py:36:1: error[missing-attribute] Module `io` has no member `TextIOBase`
     unsupported.py:37:1: error[missing-attribute] Module `io` has no member `FileIO`
-    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
+    unsupported.py:38:30: error[invalid-argument-type] Argument to `IncrementalNewlineDecoder.__init__` is incorrect: Expected `None`, found `Literal[1]`
     unsupported.py:39:1: error[missing-attribute] Module `io` has no member `Reader`
     unsupported.py:42:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
     unsupported.py:43:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`

@@ -40,8 +40,11 @@ has.
 ## Types that cannot be copied
 
 `copy.copy` and `copy.deepcopy` raise `TypeError: cannot pickle '<type>' object`
-for modules, open files, coroutines, futures, external functions, iterators of
-every kind, dict views, and host class instances.
+for modules, coroutines, futures, external functions, iterators of
+every kind, dict views, host class instances, `io.BufferedRWPair` and
+`io.IncrementalNewlineDecoder`.
+Open files, `io.TextIOWrapper` and the other buffered streams raise
+`TypeError: cannot pickle 'TextIOWrapper' instances` (with their own class name), as in CPython.
 
 A host class instance is refused because its identity belongs to the host: a
 copy would carry the same instance id, so any attribute outside the eagerly

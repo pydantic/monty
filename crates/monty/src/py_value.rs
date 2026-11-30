@@ -214,6 +214,9 @@ macro_rules! forward_py_value {
             Self::OpenFile($value) => $body,
             Self::StringIo($value) => $body,
             Self::BytesIo($value) => $body,
+            Self::TextWrapper($value) => $body,
+            Self::Buffered($value) => $body,
+            Self::NewlineDecoder($value) => $body,
             Self::RePattern($value) => $body,
             Self::ReMatch($value) => $body,
             Self::Date($value) => $body,
@@ -955,6 +958,8 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         let ty = match self {
             // These markers report TextIOWrapper for type(), but carry no file methods.
             Self::Marker(Marker(StaticStrings::Stdout | StaticStrings::Stderr)) => None,
+            // Wrappers share the file types' names but not `open()` files' payload, so they dispatch their own methods.
+            Self::TextWrapper(_) | Self::Buffered(_) => None,
             // Namedtuple instances report their class in TypeRef but share native tuple storage.
             Self::NamedTuple(_) => Some(Type::NamedTuple),
             _ => self.py_type(vm).native(),

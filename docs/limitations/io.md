@@ -1,7 +1,7 @@
 # `io`
 
 As in CPython, `io` is split in two: the native `_io` provides `StringIO`, `BytesIO`, the file classes `open()`
-returns, `open`, `open_code`, `text_encoding`, `DEFAULT_BUFFER_SIZE`, `UnsupportedOperation` and `BlockingIOError`,
+returns, `BufferedRWPair`, `IncrementalNewlineDecoder`, `open`, `open_code`, `text_encoding`, `DEFAULT_BUFFER_SIZE`, `UnsupportedOperation` and `BlockingIOError`,
 and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `SEEK_CUR` / `SEEK_END`
 (see [modules.md](modules.md#vendored-cpython-modules)).
 `open()` files have their own page, [open.md](open.md).
@@ -11,17 +11,61 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
 - `io.py` is patched to drop the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the `Reader`
     and `Writer` protocols, since Monty has no metaclasses or `abc`.
     They raise `AttributeError`, so `isinstance(f, io.TextIOBase)`-style checks fail, and `io.__all__` omits them.
-- `FileIO`, `BufferedRWPair` and `IncrementalNewlineDecoder` are missing from both modules, as are `_io`'s
-    `_IOBase`, `_RawIOBase`, `_BufferedIOBase`, `_TextIOBase` and `_BytesIOBuffer`.
+- `FileIO` is missing from both modules, as are `_io`'s `_IOBase`, `_RawIOBase`, `_BufferedIOBase`, `_TextIOBase`
+    and `_BytesIOBuffer`.
+    Monty holds no host file descriptors, so there are no raw file streams.
 - The type checker's stubs omit the same names, except `_io`'s private base classes, which type the stream methods.
 - Every import of `_io` builds a fresh module, so `io._io is _io` is `False` (see [modules.md](modules.md)).
 
-## File classes
+## `TextIOWrapper` and the buffered classes
 
-- `TextIOWrapper`, `BufferedReader`, `BufferedWriter` and `BufferedRandom` are the types of `open()` files,
-    for `type()` and `isinstance()` checks.
-    Calling one raises `TypeError: cannot create '_io.{name}' instances` (e.g. `'_io.BufferedReader'`), where
-    CPython wraps the buffer or raw stream it is given.
+`TextIOWrapper`, `BufferedReader`, `BufferedWriter` and `BufferedRandom` are the types of `open()` files.
+`TextIOWrapper(buffer)`, `BufferedReader(raw)`, `BufferedWriter(raw)`, `BufferedRandom(raw)` and
+`BufferedRWPair(reader, writer)` wrap another stream: a `BytesIO`, another wrapper, or a Python object with the
+methods they call.
+
+- **Not over an `open()` file.** Wrapping one raises `NotImplementedError`, since each of its reads and writes is a
+    host call the wrapper cannot wait for; open the file in the mode you need instead.
+- **The wrapped stream is called synchronously.** A Python method on it that calls an external function or does host
+    I/O raises `NotImplementedError` (see [classes.md](classes.md)).
+- **Writes are not buffered.** Every `write()` reaches the wrapped stream at once, and `flush()` only flushes it,
+    where CPython holds writes until `flush()`, `close()` or a full buffer.
+    `write_through` and `buffer_size` change nothing.
+    A short write by the raw stream is not retried.
+- **Collecting a wrapper leaves its stream open.** Monty runs no finalizers, so a wrapper that is no longer
+    referenced does not close the stream it wraps, where CPython closes it.
+    A `BytesIO` still held after its `TextIOWrapper` is dropped therefore stays open.
+- **Raw streams are read with `read()`.** Without `bytearray`, Monty calls `raw.read(n)` and `raw.read()` where
+    CPython calls `readinto()` and `readall()`, and asks for exactly the bytes a `read(n)` needs rather than a buffer's
+    worth, so a raw stream that only defines `readinto()` fails.
+    `readinto()` and `readinto1()` are missing.
+- **`TextIOWrapper` reads the rest of its buffer at once.** The first read calls `buffer.read()` and decodes
+    everything it returns, where CPython reads chunks of 8192 bytes with `read1()`.
+    A decode error therefore reports its position in the whole remainder, and `newlines` covers all of it after the
+    first read.
+    A buffer whose `read()` returns something other than `bytes` raises
+    `TypeError: underlying read() should have returned a bytes-like object, not '{type}'` from `readline()` and
+    `read(n)`, where CPython names `read1()`; `read()` raises CPython's `BlockingIOError: Read returned None.` for
+    `None`.
+- **`TextIOWrapper` encodings:** only UTF-8 and ASCII.
+    The other codecs Monty knows (`utf-16`, `utf-32`) raise `NotImplementedError`, and names it does not know
+    (`latin-1`) raise `LookupError` (see [encoding.md](encoding.md)).
+    `encoding=None` and `encoding='locale'` report `'UTF-8'`, the sandbox's locale encoding, where CPython reports the
+    host's.
+- **`TextIOWrapper.tell()`** is the buffer's position less the encoded length of the text not yet returned.
+    That is CPython's cookie whenever its decoder holds no state, but it is wrong after a decode that substituted
+    characters (`errors='replace'`).
+    `seek()` takes only an `int` cookie, where CPython also accepts a `float`.
+- **Methods called through the class fail.** `io.TextIOWrapper.readline(w)` raises
+    `TypeError: unsupported native receiver for 'readline'` on a wrapper, since the class's methods are those of
+    `open()` files; `w.readline()` works.
+- **Missing:** `TextIOWrapper.reconfigure()`.
+
+## `IncrementalNewlineDecoder`
+
+- The `decoder` argument must be `None`; any other value raises `NotImplementedError`, since there is no `codecs`
+    module to supply one.
+    `decode()` therefore takes `str`, and `errors` is ignored.
 
 ## `StringIO` and `BytesIO`
 
@@ -38,7 +82,8 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
 ## Streams as file arguments
 
 `json.load()`, `json.dump()`, `csv.reader()`, `csv.writer()`, `csv.DictReader()`, `csv.DictWriter()` and
-`print(file=...)` take a `StringIO` or `BytesIO` and call its `read()` or `write()` as CPython does.
+`print(file=...)` take a `StringIO`, `BytesIO`, `TextIOWrapper` or buffered stream and call its `read()` or `write()`
+as CPython does.
 Only `json.load()` can use a `BytesIO`: the writers pass `str` to `BytesIO.write()`, which raises `TypeError`, and
 the CSV readers raise `csv.Error` on its `bytes` lines, both as in CPython.
 `json.dump()` makes fewer `write()` calls than CPython, writing the whole document once (see [json.md](json.md)).

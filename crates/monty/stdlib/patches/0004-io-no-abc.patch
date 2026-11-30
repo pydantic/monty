@@ -1,27 +1,26 @@
 io: keep only the `_io` re-exports and the seek constants.
-Monty has no metaclasses, `abc` or `del` (#1032), and its `_io` has no `_IOBase` classes, `FileIO`, `BufferedRWPair`,
-`IncrementalNewlineDecoder` or `_WindowsConsoleIO`, so this drops the `IOBase`/`RawIOBase`/`BufferedIOBase`/`TextIOBase`
-ABCs and their `register` calls, the `Reader`/`Writer` protocols and those names, and trims `__all__` to match.
+Monty has no metaclasses, `abc` or `del` (#1032), and its `_io` has no `_IOBase` classes, `FileIO` or `_WindowsConsoleIO`,
+so this drops the `IOBase`/`RawIOBase`/`BufferedIOBase`/`TextIOBase` ABCs and their `register` calls, the
+`Reader`/`Writer` protocols and those names, and trims `__all__` to match.
 TODO: shrink this patch as those land, and drop it once the unpatched module loads.
 
 --- a/io.py
 +++ b/io.py
-@@ -41,110 +41,23 @@
+@@ -41,21 +41,18 @@
                "Amaury Forgeot d'Arc <amauryfa@gmail.com>, "
                "Benjamin Peterson <benjamin@python.org>")
  
 -__all__ = ["BlockingIOError", "open", "open_code", "IOBase", "RawIOBase",
 -           "FileIO", "BytesIO", "StringIO", "BufferedIOBase",
--           "BufferedReader", "BufferedWriter", "BufferedRWPair",
--           "BufferedRandom", "TextIOBase", "TextIOWrapper",
 +__all__ = ["BlockingIOError", "open", "open_code",
 +           "BytesIO", "StringIO",
-+           "BufferedReader", "BufferedWriter",
+            "BufferedReader", "BufferedWriter", "BufferedRWPair",
+-           "BufferedRandom", "TextIOBase", "TextIOWrapper",
 +           "BufferedRandom", "TextIOWrapper",
             "UnsupportedOperation", "SEEK_SET", "SEEK_CUR", "SEEK_END",
 -           "DEFAULT_BUFFER_SIZE", "text_encoding", "IncrementalNewlineDecoder",
 -           "Reader", "Writer"]
-+           "DEFAULT_BUFFER_SIZE", "text_encoding"]
++           "DEFAULT_BUFFER_SIZE", "text_encoding", "IncrementalNewlineDecoder"]
  
  
  import _io
@@ -30,14 +29,11 @@ TODO: shrink this patch as those land, and drop it once the unpatched module loa
 -from _collections_abc import _check_methods
  from _io import (DEFAULT_BUFFER_SIZE, BlockingIOError, UnsupportedOperation,
 -                 open, open_code, FileIO, BytesIO, StringIO, BufferedReader,
--                 BufferedWriter, BufferedRWPair, BufferedRandom,
--                 IncrementalNewlineDecoder, text_encoding, TextIOWrapper)
 +                 open, open_code, BytesIO, StringIO, BufferedReader,
-+                 BufferedWriter, BufferedRandom,
-+                 text_encoding, TextIOWrapper)
+                  BufferedWriter, BufferedRWPair, BufferedRandom,
+                  IncrementalNewlineDecoder, text_encoding, TextIOWrapper)
  
- 
- # for seek()
+@@ -64,87 +61,3 @@
  SEEK_SET = 0
  SEEK_CUR = 1
  SEEK_END = 2

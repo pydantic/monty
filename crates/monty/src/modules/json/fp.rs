@@ -2,8 +2,9 @@
 //!
 //! An `open()` handle is read and written through its own buffered-read and
 //! one-shot-write machinery, so `json.load` on an unread file suspends to the
-//! host exactly as `fp.read()` would. An `io.StringIO` / `io.BytesIO` has its
-//! `read` / `write` called by name, since Monty cannot bind them as values.
+//! host exactly as `fp.read()` would. An `io` stream (`StringIO`, `BytesIO` or
+//! a wrapper) has its `read` / `write` called by name, since Monty cannot bind
+//! them as values.
 //! Any other object is used through its `read` / `write` attribute, called
 //! synchronously (see `limitations/json.md`).
 
@@ -14,7 +15,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{ContainsHeap, DropWithContext, HeapId, HeapReadOutput},
     intern::StaticStrings,
-    types::io::is_memory_stream,
+    types::io::is_io_stream,
     value::{EitherStr, Value},
 };
 
@@ -22,7 +23,7 @@ use crate::{
 pub(super) enum FileTarget {
     /// An `open()` handle; the id is borrowed from the caller's `fp` value.
     OpenFile(HeapId),
-    /// A `StringIO` or `BytesIO`, borrowed like `OpenFile`.
+    /// An `io` stream, borrowed like `OpenFile`.
     Stream(HeapId),
     /// `fp.read` / `fp.write` of any other object, owned until called.
     Method(Value),
@@ -88,7 +89,7 @@ impl FileTarget {
         }
     }
 
-    /// `stream.<method>(*args)` on a `StringIO` / `BytesIO`, which always completes.
+    /// `stream.<method>(*args)` on an `io` stream, which never suspends.
     pub(super) fn call_stream(id: HeapId, method: StaticStrings, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         let name = vm.interns.intern_static(method);
         // `fp` is borrowed, so the call takes a reference of its own.
@@ -104,7 +105,7 @@ impl FileTarget {
         {
             Ok(Self::OpenFile(*id))
         } else if let Value::Ref(id) = fp
-            && is_memory_stream(fp, vm.heap)
+            && is_io_stream(fp, vm.heap)
         {
             Ok(Self::Stream(*id))
         } else {

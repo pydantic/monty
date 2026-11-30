@@ -9,7 +9,7 @@ use crate::{
     exception_private::{ExcType, RunResult, SimpleException},
     intern::StaticStrings,
     py_value::PyValue,
-    types::{PyTrait, io::is_memory_stream},
+    types::{PyTrait, io::is_io_stream},
     value::{Marker, Value},
 };
 
@@ -18,8 +18,8 @@ use crate::{
 /// Supports the following keyword arguments:
 /// - `sep`: separator between values (default: " ")
 /// - `end`: string appended after the last value (default: "\n")
-/// - `file`: `sys.stdout` (the default), `sys.stderr`, or an `io.StringIO` /
-///   `io.BytesIO`, whose `write()` receives each piece in turn as in CPython;
+/// - `file`: `sys.stdout` (the default), `sys.stderr`, or an `io` stream
+///   (`StringIO`, `BytesIO` or a wrapper), whose `write()` receives each piece in turn as in CPython;
 ///   anything else raises `TypeError`
 /// - `flush`: whether to flush the stream (accepted but ignored — Monty
 ///   doesn't buffer stdout)
@@ -65,11 +65,11 @@ pub fn builtin_print(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     Ok(Value::None)
 }
 
-/// Where `print()` writes: the host's output streams, or an in-memory stream.
+/// Where `print()` writes: the host's output streams, or an `io` stream.
 enum PrintTarget<'a> {
     /// `sys.stdout` or `sys.stderr`, written through the print writer.
     Output(PrintStream),
-    /// An `io.StringIO` / `io.BytesIO`, borrowed from the `file` argument.
+    /// An `io` stream, borrowed from the `file` argument.
     Stream(&'a Value),
 }
 
@@ -88,7 +88,7 @@ impl PrintTarget<'_> {
     }
 }
 
-/// Calls an in-memory stream's `write()` with an owned `str`, discarding what it returns.
+/// Calls an `io` stream's `write()` with an owned `str`, discarding what it returns.
 ///
 /// A `BytesIO` raises the `TypeError` CPython's `print()` meets on its first write.
 fn write_to_stream(stream: &Value, text: Value, vm: &mut VM<'_>) -> RunResult<()> {
@@ -103,14 +103,14 @@ fn write_to_stream(stream: &Value, text: Value, vm: &mut VM<'_>) -> RunResult<()
 /// Resolves the `file` kwarg to where `print()` should write.
 ///
 /// `sys.stdout` and `sys.stderr` are opaque markers rather than file objects
-/// (see `limitations/sys.md`), so they are matched by identity. The in-memory
+/// (see `limitations/sys.md`), so they are matched by identity. The `io`
 /// streams are the only objects whose `write()` Monty calls; anything else,
 /// including an `open()` file or a class defining `write()`, raises `TypeError`.
 fn print_target<'a>(file: &'a Value, vm: &VM<'_>) -> RunResult<PrintTarget<'a>> {
     match file {
         Value::None | Value::Marker(Marker(StaticStrings::Stdout)) => Ok(PrintTarget::Output(PrintStream::Stdout)),
         Value::Marker(Marker(StaticStrings::Stderr)) => Ok(PrintTarget::Output(PrintStream::Stderr)),
-        file if is_memory_stream(file, vm.heap) => Ok(PrintTarget::Stream(file)),
+        file if is_io_stream(file, vm.heap) => Ok(PrintTarget::Stream(file)),
         _ => Err(SimpleException::new_msg(
             ExcType::TypeError,
             format!(
