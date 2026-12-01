@@ -1999,10 +1999,6 @@ macro_rules! impl_dict_iterator {
                 $python_type.into()
             }
 
-            fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-                None
-            }
-
             fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
                 Ok(None)
             }
@@ -2168,96 +2164,82 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Get)]
     fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let (key, default) = args.get_one_two_args("get", vm.heap)?;
-            // Release both arguments if hashing or equality raises.
-            let mut pending = DropGuard::new((key, default), vm);
-            let ((key, _), vm) = pending.as_parts();
-            if let Some(value) = this.dict_get(key, vm)? {
-                Ok(value)
-            } else {
-                let ((key, default), vm) = pending.into_parts();
-                key.drop_with(vm);
-                Ok(default.unwrap_or(Value::None))
-            }
+        let (key, default) = args.get_one_two_args("get", vm.heap)?;
+        // Release both arguments if hashing or equality raises.
+        let mut pending = DropGuard::new((key, default), vm);
+        let ((key, _), vm) = pending.as_parts();
+        if let Some(value) = this.dict_get(key, vm)? {
+            Ok(value)
+        } else {
+            let ((key, default), vm) = pending.into_parts();
+            key.drop_with(vm);
+            Ok(default.unwrap_or(Value::None))
         }
     }
 
     #[pymethod(Keys)]
     fn keys<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("dict.keys", vm.heap)?;
-            let view = Value::allocate(DictKeysView::new(this.id()), vm.heap);
-            vm.heap.inc_ref(this.id());
-            Ok(view)
-        }
+        args.check_zero_args("dict.keys", vm.heap)?;
+        let view = Value::allocate(DictKeysView::new(this.id()), vm.heap);
+        vm.heap.inc_ref(this.id());
+        Ok(view)
     }
 
     #[pymethod(Values)]
     fn values<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("dict.values", vm.heap)?;
-            let view = Value::allocate(DictValuesView::new(this.id()), vm.heap);
-            vm.heap.inc_ref(this.id());
-            Ok(view)
-        }
+        args.check_zero_args("dict.values", vm.heap)?;
+        let view = Value::allocate(DictValuesView::new(this.id()), vm.heap);
+        vm.heap.inc_ref(this.id());
+        Ok(view)
     }
 
     #[pymethod(Items)]
     fn items<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("dict.items", vm.heap)?;
-            let view = Value::allocate(DictItemsView::new(this.id()), vm.heap);
-            vm.heap.inc_ref(this.id());
-            Ok(view)
-        }
+        args.check_zero_args("dict.items", vm.heap)?;
+        let view = Value::allocate(DictItemsView::new(this.id()), vm.heap);
+        vm.heap.inc_ref(this.id());
+        Ok(view)
     }
 
     #[pymethod(Pop)]
     fn pop<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            // dict.pop() accepts 1 or 2 arguments (key, optional default)
-            let (key, default) = args.get_one_two_args("pop", vm.heap)?;
-            defer_drop!(key, vm);
-            let mut default_guard = DropGuard::new(default, vm);
-            let vm = default_guard.ctx();
-            // CPython skips hashing the key when popping from an empty dict.
-            let popped = if this.get(vm.heap).is_empty() {
-                None
+        // dict.pop() accepts 1 or 2 arguments (key, optional default)
+        let (key, default) = args.get_one_two_args("pop", vm.heap)?;
+        defer_drop!(key, vm);
+        let mut default_guard = DropGuard::new(default, vm);
+        let vm = default_guard.ctx();
+        // CPython skips hashing the key when popping from an empty dict.
+        let popped = if this.get(vm.heap).is_empty() {
+            None
+        } else {
+            this.pop(key, vm)?
+        };
+        if let Some((old_key, value)) = popped {
+            // Drop the old key - we don't need it
+            old_key.drop_with(vm);
+            Ok(value)
+        } else {
+            let (default, vm) = default_guard.into_parts();
+            // No matching key - return default if provided, else KeyError
+            if let Some(d) = default {
+                Ok(d)
             } else {
-                this.pop(key, vm)?
-            };
-            if let Some((old_key, value)) = popped {
-                // Drop the old key - we don't need it
-                old_key.drop_with(vm);
-                Ok(value)
-            } else {
-                let (default, vm) = default_guard.into_parts();
-                // No matching key - return default if provided, else KeyError
-                if let Some(d) = default {
-                    Ok(d)
-                } else {
-                    Err(ExcType::key_error(key, vm))
-                }
+                Err(ExcType::key_error(key, vm))
             }
         }
     }
 
     #[pymethod(Clear)]
     fn clear<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("dict.clear", vm.heap)?;
-            dict_clear(this, vm);
-            Ok(Value::None)
-        }
+        args.check_zero_args("dict.clear", vm.heap)?;
+        dict_clear(this, vm);
+        Ok(Value::None)
     }
 
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("dict.copy", vm.heap)?;
-            dict_copy(this, DictKind::plain(), vm)
-        }
+        args.check_zero_args("dict.copy", vm.heap)?;
+        dict_copy(this, DictKind::plain(), vm)
     }
 
     #[pymethod(Update)]
@@ -2272,10 +2254,8 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Popitem)]
     fn popitem<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("dict.popitem", vm.heap)?;
-            dict_popitem(this, vm)
-        }
+        args.check_zero_args("dict.popitem", vm.heap)?;
+        dict_popitem(this, vm)
     }
 
     #[pyclassmethod(Fromkeys)]
@@ -2304,11 +2284,9 @@ impl<'heap> PyAttrs<'heap> for PyDefaultDictImpl {
 
     #[pymethod(DunderMissing)]
     fn __missing__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let key = args.get_one_arg("__missing__", vm.heap)?;
-            defer_drop!(key, vm);
-            defaultdict_missing(this, key, vm)
-        }
+        let key = args.get_one_arg("__missing__", vm.heap)?;
+        defer_drop!(key, vm);
+        defaultdict_missing(this, key, vm)
     }
 }
 
@@ -2342,10 +2320,8 @@ impl<'heap> PyAttrs<'heap> for PyCounterImpl {
 
     #[pymethod(Total)]
     fn total<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("total", vm.heap)?;
-            counter_total(this, vm)
-        }
+        args.check_zero_args("total", vm.heap)?;
+        counter_total(this, vm)
     }
 
     #[pymethod(Subtract)]

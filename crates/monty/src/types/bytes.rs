@@ -69,12 +69,10 @@ use super::{LazyHeapSet, PyTrait, Type, TypeRef};
 /// - `zfill(width)` - Pad with zeros
 ///
 /// ## Other Methods
+/// - `expandtabs([tabsize])` - Expand tabs to spaces (default tabsize=8)
 /// - `join(iterable)` - Join bytes sequences
 /// - `maketrans(frm, to)` - Create translation table (staticmethod)
 /// - `translate(table[, delete])` - Character translation
-///
-/// # Unimplemented Methods
-/// - `expandtabs(tabsize=8)` - Tab expansion
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
@@ -581,7 +579,7 @@ fn bytes_decode<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
 
     let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
     let s = codec.decode(bytes.get(vm.heap), errors)?;
-    Ok(super::str::allocate_string(s, vm.heap))
+    Ok(Value::from_str(s, vm.heap))
 }
 
 /// Argument shape for `bytes.decode(encoding='utf-8', errors='strict')`.
@@ -2062,6 +2060,58 @@ fn bytes_zfill<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
     Ok(allocate_bytes(result, vm.heap))
 }
 
+/// Argument shape for `bytes.expandtabs(tabsize=8)`.
+#[derive(FromArgs)]
+#[from_args(name = "expandtabs", at_most_total)]
+struct BytesExpandtabsArgs {
+    #[from_args(default)]
+    tabsize: Option<Value>,
+}
+
+/// Extracts a C `int`-bounded integer, matching CPython's clinic `int` converter.
+fn extract_c_int_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<i32> {
+    let as_i64 = value.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
+    i32::try_from(as_i64).map_err(|_| ExcType::overflow_c_int())
+}
+
+/// Implements Python's `bytes.expandtabs(tabsize=8)` method.
+fn bytes_expandtabs<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    let BytesExpandtabsArgs { tabsize } = BytesExpandtabsArgs::from_args(args, vm)?;
+    let tabsize = match tabsize {
+        None => 8,
+        Some(val) => {
+            defer_drop!(val, vm);
+            usize::try_from(extract_c_int_arg(val, vm)?).unwrap_or(0)
+        }
+    };
+
+    let src = bytes.get(vm.heap);
+    let mut result = Vec::new();
+    let mut column: usize = 0;
+
+    for (i, &b) in src.iter().enumerate() {
+        vm.heap.tracker.check_time_every(i)?;
+        if b == b'\t' {
+            if tabsize > 0 {
+                let spaces = tabsize - (column % tabsize);
+                for _ in 0..spaces {
+                    push_checked(&mut result, b' ', &vm.heap.tracker)?;
+                }
+                column = column.saturating_add(spaces);
+            }
+        } else {
+            push_checked(&mut result, b, &vm.heap.tracker)?;
+            if b == b'\n' || b == b'\r' {
+                column = 0;
+            } else {
+                column = column.saturating_add(1);
+            }
+        }
+    }
+
+    Ok(allocate_bytes(result, vm.heap))
+}
+
 // =============================================================================
 // Join method
 // ======================================================================
@@ -2189,7 +2239,7 @@ fn bytes_hex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'
         hex_chars.iter().collect()
     };
 
-    Ok(super::str::allocate_string(result, vm.heap))
+    Ok(Value::from_str(result, vm.heap))
 }
 
 /// Parses arguments for bytes.hex method.
@@ -2436,10 +2486,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIterator> {
 
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::BytesIterator.into()
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -2810,6 +2856,11 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
         let bytes = this.view(vm);
         let bytes = &bytes;
         bytes_zfill(bytes, args, vm)
+    }
+
+    #[pymethod(Expandtabs)]
+    fn expandtabs(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        bytes_expandtabs(&this.view(vm), args, vm)
     }
 
     #[pymethod(Join)]
