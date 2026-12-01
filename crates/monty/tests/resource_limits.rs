@@ -430,6 +430,27 @@ x
     );
 }
 
+/// Nested one-entry Counters expand comparisons without reaching an iterator's clock poll.
+#[test]
+fn time_limit_covers_recursive_counter_comparisons() {
+    for op in ["==", "!=", "<", "<=", ">", ">="] {
+        let code =
+            format!("from collections import Counter\nc = 1\nfor _ in range(22):\n    c = Counter(x=c)\nc {op} c");
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+        let start = ThreadTime::now();
+        let error = run
+            .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+            .expect_err("recursive Counter comparison must hit the deadline");
+        let elapsed = start.elapsed();
+        assert_eq!(error.exc_type(), ExcType::TimeoutError, "{op}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "{op}: comparison did not stop promptly"
+        );
+    }
+}
+
 /// `DictReader` skips blank rows in a native loop over the source, which must poll the
 /// clock: an endless source of blank lines never reaches a Python-level checkpoint.
 #[test]

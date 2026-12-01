@@ -780,6 +780,8 @@ pub(crate) fn counter_compare<'h>(
     cmp: RichCompareOp,
     vm: &mut VM<'h>,
 ) -> RunResult<bool> {
+    // Nested counts can multiply work without reaching any iterator's polling threshold.
+    vm.heap.tracker.check_time()?;
     let (op, strict) = match cmp {
         RichCompareOp::Le => (RichCompareOp::Le, false),
         RichCompareOp::Lt => (RichCompareOp::Le, true),

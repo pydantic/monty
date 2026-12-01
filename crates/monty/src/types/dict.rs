@@ -514,6 +514,8 @@ impl<'h> HeapRead<'h, Dict> {
     /// to [`eq_dict`](Self::eq_dict), where a zero count *is* a real entry — so
     /// `Counter(a=1, b=0) == {'a': 1}` stays `False`.
     pub(crate) fn eq_counter(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<bool> {
+        // Nested counts can multiply work without reaching any iterator's polling threshold.
+        vm.heap.tracker.check_time()?;
         // Counter's Python implementation uses direct ==, including duplicate
         // keys across the two passes; unlike dict equality it has no identity shortcut.
         for keys in [self, other] {
