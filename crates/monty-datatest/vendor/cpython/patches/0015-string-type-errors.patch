@@ -94,8 +94,7 @@ Suppress checker diagnostics in CPython-only tests for Formatter, Template and l
                  if format_spec.isdigit() and int(format_spec) > 0:
                      return self.format('{:{}}!', value, int(format_spec) - 1)
                  else:
--                    return super().format_field(value, format_spec)
-+                    return super().format_field(value, format_spec)  # ty: ignore[unresolved-reference]
+                     return super().format_field(value, format_spec)
          fmt = ReenteringFormatter()
          x = types.SimpleNamespace(a='X')
          self.assertEqual(fmt.format('{.a:{}}', x, 3), 'X!!!')
@@ -135,8 +134,7 @@ Suppress checker diagnostics in CPython-only tests for Formatter, Template and l
              def convert_field(self, value, conversion):
                  if conversion == 'x':
                      return None
--                return super().convert_field(value, conversion)
-+                return super().convert_field(value, conversion)  # ty: ignore[unresolved-reference]
+                 return super().convert_field(value, conversion)
  
          fmt = XFormatter()
          self.assertEqual(fmt.format("{0!r}:{0!x}", 'foo', 'foo'), "'foo':None")

@@ -8,7 +8,7 @@ Define names for built-in types that aren't directly accessible as a builtin.
 # "__iter__" and "__next__" attributes instead.
 
 if True:  # Monty uses the pure-Python fallback.
-    import sys as _sys
+    import sys
 
     def _f(): pass
     FunctionType = type(_f)
@@ -22,9 +22,9 @@ if True:  # Monty uses the pure-Python fallback.
     CoroutineType = type(_c())
 
     BuiltinFunctionType = type(len)
-    BuiltinMethodType = BuiltinFunctionType
+    BuiltinMethodType = type([].append)  # Same as BuiltinFunctionType
 
-    ModuleType = type(_sys)
+    ModuleType = type(sys)
 
     GenericAlias = type(list[int])
     UnionType = type(int | str)
@@ -32,6 +32,8 @@ if True:  # Monty uses the pure-Python fallback.
     EllipsisType = type(Ellipsis)
     NoneType = type(None)
     NotImplementedType = type(NotImplemented)
+
+    del sys, _f, _g, _c  # Not for export
 
 
 # Provide a PEP 3115 compliant mechanism for class creation

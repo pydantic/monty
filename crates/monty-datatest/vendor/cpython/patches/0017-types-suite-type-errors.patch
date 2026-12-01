@@ -1,4 +1,4 @@
-Keep the full suite type-checked while accepting deliberate error probes and CPython-only APIs outside Monty’s stubs.
+Type-check test_types without changing its assertions: suppress diagnostics for deliberately invalid calls and unsupported imports or names in excluded tests.
 
 --- a/test/test_types.py
 +++ b/test/test_types.py
@@ -361,10 +361,10 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
              U = int | list[T]
 -            T.blah = U
 +            T.blah = U  # ty: ignore[unresolved-attribute]
-             T = U = None
+             del T
+             del U
          gc.collect()
-         leeway = 15
-@@ -1162,12 +1162,12 @@
+@@ -1163,12 +1163,12 @@
                               msg='Check for union reference leak.')
  
      def test_instantiation(self):
@@ -381,7 +381,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
          for obj in (
              int | typing.ForwardRef("str"),
-@@ -1190,7 +1190,7 @@
+@@ -1191,7 +1191,7 @@
          self.assertEqual(self.mappingproxy(mapping), mapping)
          mapping = userdict(x=1, y=2)
          self.assertEqual(self.mappingproxy(mapping), mapping)
@@ -390,7 +390,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(self.mappingproxy(mapping), mapping)
  
          self.assertRaises(TypeError, self.mappingproxy, 10)
-@@ -1198,7 +1198,7 @@
+@@ -1199,7 +1199,7 @@
          self.assertRaises(TypeError, self.mappingproxy, ["a", "list"])
  
      def test_methods(self):
@@ -399,7 +399,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(attrs, {
               '__contains__',
               '__getitem__',
-@@ -1290,7 +1290,7 @@
+@@ -1291,7 +1291,7 @@
      def test_chainmap(self):
          d1 = {'x': 1}
          d2 = {'y': 2}
@@ -408,7 +408,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          view = self.mappingproxy(mapping)
          self.assertTrue('x' in view)
          self.assertTrue('y' in view)
-@@ -1302,7 +1302,7 @@
+@@ -1303,7 +1303,7 @@
          self.assertEqual(len(view), 2)
          copy = view.copy()
          self.assertIsNot(copy, mapping)
@@ -417,24 +417,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(copy, mapping)
          self.assertEqual(view.get('x'), 1)
          self.assertEqual(view.get('y'), 2)
-@@ -1400,13 +1400,13 @@
-     def _make_meta():
-         class Meta(type):
-             def __init__(cls, name, bases, ns, **kw):
--                super().__init__(name, bases, ns)
-+                super().__init__(name, bases, ns)  # ty: ignore[unresolved-reference]
-             @staticmethod
-             def __new__(mcls, name, bases, ns, **kw):
--                return super().__new__(mcls, name, bases, ns)
-+                return super().__new__(mcls, name, bases, ns)  # ty: ignore[unresolved-reference]
-             @classmethod
-             def __prepare__(mcls, name, bases, **kw):
--                ns = super().__prepare__(name, bases)
-+                ns = super().__prepare__(name, bases)  # ty: ignore[unresolved-reference]
-                 ns["y"] = 1
-                 ns.update(kw)
-                 return ns
-@@ -1428,8 +1428,8 @@
+@@ -1429,8 +1429,8 @@
          for i in range(2):
              C = types.new_class("C" + str(i), (), settings)
              self.assertIsInstance(C, Meta)
@@ -445,7 +428,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_new_class_exec_body(self):
          Meta = self._make_meta()
-@@ -1476,7 +1476,7 @@
+@@ -1477,7 +1477,7 @@
              def __mro_entries__(self, bases):
                  return (A,)
          c = C()
@@ -454,7 +437,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(D.__bases__, (A,))
          self.assertEqual(D.__orig_bases__, (c,))
          self.assertEqual(D.__mro__, (D, A, object))
-@@ -1484,12 +1484,12 @@
+@@ -1485,12 +1485,12 @@
      def test_new_class_with_mro_entry_genericalias(self):
          L1 = types.new_class('L1', (typing.List[int],), {})
          self.assertEqual(L1.__bases__, (list, typing.Generic))
@@ -469,7 +452,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(L2.__mro__, (L2, list, object))
  
      def test_new_class_with_mro_entry_none(self):
-@@ -1499,7 +1499,7 @@
+@@ -1500,7 +1500,7 @@
              def __mro_entries__(self, bases):
                  return ()
          c = C()
@@ -478,7 +461,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(D.__bases__, (A, B))
          self.assertEqual(D.__orig_bases__, (A, c, B))
          self.assertEqual(D.__mro__, (D, A, B, object))
-@@ -1511,7 +1511,7 @@
+@@ -1512,7 +1512,7 @@
                  return A
          c = C()
          with self.assertRaises(TypeError):
@@ -487,7 +470,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_new_class_with_mro_entry_multiple(self):
          class A1: pass
-@@ -1524,7 +1524,7 @@
+@@ -1525,7 +1525,7 @@
          class B:
              def __mro_entries__(self, bases):
                  return (B1, B2)
@@ -496,7 +479,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(D.__bases__, (A1, A2, B1, B2))
  
      def test_new_class_with_mro_entry_multiple_2(self):
-@@ -1540,7 +1540,7 @@
+@@ -1541,7 +1541,7 @@
              def __mro_entries__(self, bases):
                  return (B1, B2)
          class C: pass
@@ -505,7 +488,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(D.__bases__, (A1, A2, A3, C, B1, B2))
  
      def test_get_original_bases(self):
-@@ -1549,7 +1549,7 @@
+@@ -1550,7 +1550,7 @@
          self.assertEqual(types.get_original_bases(A), (object,))
          self.assertEqual(types.get_original_bases(int), (object,))
          with self.assertRaisesRegex(TypeError, "Expected an instance of type"):
@@ -514,7 +497,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_get_original_bases_with_generics(self):
          T = typing.TypeVar('T')
-@@ -1557,7 +1557,7 @@
+@@ -1558,7 +1558,7 @@
          class C(B[int]): pass
          class D(B[str], float): pass
  
@@ -523,7 +506,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(types.get_original_bases(C), (B[int],))
          self.assertEqual(types.get_original_bases(D), (B[str], float))
  
-@@ -1592,7 +1592,7 @@
+@@ -1593,7 +1593,7 @@
          )
          self.assertEqual(
              types.get_original_bases(GenericNamedTuple),
@@ -532,7 +515,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          )
          self.assertIs(
              types.get_original_bases(CallBasedNamedTuple)[0], typing.NamedTuple
-@@ -1612,7 +1612,7 @@
+@@ -1613,7 +1613,7 @@
          )
          self.assertEqual(
              types.get_original_bases(GenericTypedDict),
@@ -541,7 +524,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          )
          self.assertIs(
              types.get_original_bases(CallBasedTypedDict)[0],
-@@ -1627,7 +1627,7 @@
+@@ -1628,7 +1628,7 @@
              def __new__(*args, **kwargs):
                  return type.__new__(*args, **kwargs)
  
@@ -550,7 +533,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
                  return expected_ns
  
          B = types.new_class("B", (object,))
-@@ -1643,7 +1643,7 @@
+@@ -1644,7 +1644,7 @@
          # __prepare__() must return a mapping.
          class BadMeta(type):
              @classmethod
@@ -559,53 +542,16 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
                  return None
          with self.assertRaisesRegex(TypeError,
                                      r'^BadMeta\.__prepare__\(\) must '
-@@ -1692,18 +1692,18 @@
-         class AMeta(type):
-             def __new__(mcls, name, bases, ns):
+@@ -1695,7 +1695,7 @@
                  new_calls.append('AMeta')
--                return super().__new__(mcls, name, bases, ns)
-+                return super().__new__(mcls, name, bases, ns)  # ty: ignore[unresolved-reference]
+                 return super().__new__(mcls, name, bases, ns)
              @classmethod
 -            def __prepare__(mcls, name, bases):
 +            def __prepare__(mcls, name, bases):  # ty: ignore[invalid-method-override]
                  return {}
  
          class BMeta(AMeta):
-             def __new__(mcls, name, bases, ns):
-                 new_calls.append('BMeta')
--                return super().__new__(mcls, name, bases, ns)
-+                return super().__new__(mcls, name, bases, ns)  # ty: ignore[unresolved-reference]
-             @classmethod
-             def __prepare__(mcls, name, bases):
--                ns = super().__prepare__(name, bases)
-+                ns = super().__prepare__(name, bases)  # ty: ignore[unresolved-reference]
-                 ns['BMeta_was_here'] = True
-                 return ns
- 
-@@ -1764,7 +1764,7 @@
-         class ANotMeta:
-             def __new__(mcls, *args, **kwargs):
-                 new_calls.append('ANotMeta')
--                return super().__new__(mcls)
-+                return super().__new__(mcls)  # ty: ignore[unresolved-reference]
-             @classmethod
-             def __prepare__(mcls, name, bases):
-                 prepare_calls.append('ANotMeta')
-@@ -1773,11 +1773,11 @@
-         class BNotMeta(ANotMeta):
-             def __new__(mcls, *args, **kwargs):
-                 new_calls.append('BNotMeta')
--                return super().__new__(mcls)
-+                return super().__new__(mcls)  # ty: ignore[unresolved-reference]
-             @classmethod
-             def __prepare__(mcls, name, bases):
-                 prepare_calls.append('BNotMeta')
--                return super().__prepare__(name, bases)
-+                return super().__prepare__(name, bases)  # ty: ignore[unresolved-reference]
- 
-         A = types.new_class("A", (), {"metaclass": ANotMeta})
-         self.assertIs(ANotMeta, type(A))
-@@ -1819,14 +1819,14 @@
+@@ -1820,14 +1820,14 @@
          self.assertEqual(new_calls, ['BNotMeta', 'ANotMeta'])
          new_calls.clear()
  
@@ -622,7 +568,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertIs(BNotMeta, type(F2))
          self.assertEqual(prepare_calls, ['BNotMeta', 'ANotMeta'])
          prepare_calls.clear()
-@@ -1836,9 +1836,9 @@
+@@ -1837,9 +1837,9 @@
          # TypeError: BNotMeta is neither a
          # subclass, nor a superclass of int
          with self.assertRaises(TypeError):
@@ -635,12 +581,8 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_one_argument_type(self):
          expected_message = 'type.__new__() takes exactly 3 arguments (1 given)'
-@@ -1863,15 +1863,15 @@
-         # winner class is not the metaclass.
-         class ModelBase(type):
-             def __new__(cls, name, bases, attrs):
--                super_new = super().__new__
-+                super_new = super().__new__  # ty: ignore[unresolved-reference]
+@@ -1867,12 +1867,12 @@
+                 super_new = super().__new__
                  new_class = super_new(cls, name, bases, {})
                  if name != "Model":
 -                    raise RuntimeWarning(f"{name=}")
@@ -654,7 +596,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
              type("SouthPonies", (Model,), {})
  
      def test_subclass_inherited_slot_update(self):
-@@ -1904,13 +1904,13 @@
+@@ -1905,13 +1905,13 @@
  class SimpleNamespaceTests(unittest.TestCase):
  
      def test_constructor(self):
@@ -671,7 +613,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
              for name in expected:
                  self.assertEqual(getattr(ns, name), expected[name])
  
-@@ -1919,41 +1919,41 @@
+@@ -1920,41 +1920,41 @@
          check(types.SimpleNamespace(**dict(x=1, y=2)), {'x': 1, 'y': 2})
          check(types.SimpleNamespace({'x': 1, 'y': 2}, x=4, z=3),
                {'x': 4, 'y': 2, 'z': 3})
@@ -731,7 +673,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
          self.assertEqual(ns1, {})
          self.assertEqual(ns2, {'y': 2, 'x': 1})
-@@ -1999,16 +1999,16 @@
+@@ -2000,16 +2000,16 @@
              del ns2.spam
  
          del ns2.y
@@ -753,7 +695,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_repr(self):
          ns1 = types.SimpleNamespace(x=1, y=2, w=3)
-@@ -2037,10 +2037,10 @@
+@@ -2038,10 +2038,10 @@
          ns2.ham = '?'
          ns2.spam = ns3
  
@@ -767,7 +709,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertEqual(ns3.x.a, 1)
  
      def test_recursive(self):
-@@ -2076,13 +2076,13 @@
+@@ -2077,13 +2077,13 @@
          ns = types.SimpleNamespace(spam='spamspamspam')
  
          with self.assertRaises(TypeError):
@@ -788,7 +730,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_subclass(self):
          class Spam(types.SimpleNamespace):
-@@ -2091,10 +2091,10 @@
+@@ -2092,10 +2092,10 @@
          spam = Spam(ham=8, eggs=9)
  
          self.assertIs(type(spam), Spam)
@@ -801,7 +743,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
          ns = types.SimpleNamespace(breakfast="spam", lunch="spam")
  
-@@ -2111,29 +2111,29 @@
+@@ -2112,29 +2112,29 @@
      def test_replace(self):
          ns = types.SimpleNamespace(x=11, y=22)
  
@@ -838,15 +780,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_replace_invalid_subtype(self):
          # See https://github.com/python/cpython/issues/143636.
-@@ -2141,14 +2141,14 @@
-             def __new__(cls, *args, **kwargs):
-                 if created:
-                     return 12345
--                return super().__new__(cls)
-+                return super().__new__(cls)  # ty: ignore[unresolved-reference]
- 
-         created = False
-         ns = MyNS()
+@@ -2149,7 +2149,7 @@
          created = True
          err = (r"^expect types\.SimpleNamespace type, "
                 r"but .+\.MyNS\(\) returned 'int' object")
@@ -855,7 +789,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_fake_namespace_compare(self):
          # Issue #24257: Incorrect use of PyObject_IsInstance() caused
-@@ -2158,13 +2158,13 @@
+@@ -2159,13 +2159,13 @@
          self.assertFalse(types.SimpleNamespace() == FakeSimpleNamespace())
          self.assertTrue(types.SimpleNamespace() != FakeSimpleNamespace())
          with self.assertRaises(TypeError):
@@ -876,7 +810,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
  
  class CoroutineTests(unittest.TestCase):
-@@ -2173,7 +2173,7 @@
+@@ -2174,7 +2174,7 @@
          for sample in samples:
              with self.assertRaisesRegex(TypeError,
                                          'types.coroutine.*expects a callable'):
@@ -885,7 +819,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
      def test_non_gen_values(self):
          @types.coroutine
-@@ -2246,8 +2246,8 @@
+@@ -2247,8 +2247,8 @@
          self.assertIs(foo().__await__(), coro)
  
      def test_duck_gen(self):
@@ -896,7 +830,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
          class GenLike:
              def send(self): pass
-@@ -2268,7 +2268,7 @@
+@@ -2269,7 +2269,7 @@
          def foo(): return gen
  
          wrapper = foo()
@@ -905,7 +839,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertIs(wrapper.__await__(), wrapper)
          # Wrapper proxies duck generators completely:
          self.assertIs(iter(wrapper), wrapper)
-@@ -2384,16 +2384,16 @@
+@@ -2385,16 +2385,16 @@
                      self._i += 1
              def throw(self, tp, *exc):
                  self._i = 100
@@ -925,7 +859,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
          async def corofunc():
              return await foo() + 100
-@@ -2415,7 +2415,7 @@
+@@ -2416,7 +2416,7 @@
          @types.coroutine
          def foo(): return gen
          wrapper = foo()
@@ -934,7 +868,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
          self.assertIs(wrapper.__await__(), gen)
  
          for name in ('__name__', '__qualname__', 'gi_code',
-@@ -2457,7 +2457,7 @@
+@@ -2458,7 +2458,7 @@
          self.assertIs(foo(), gencoro)
  
      def test_genfunc(self):
@@ -943,7 +877,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
  
          def gen(): yield
          self.assertIs(types.coroutine(gen), gen)
-@@ -2482,7 +2482,7 @@
+@@ -2483,7 +2483,7 @@
          wrapper = coro()
          self.assertIn('GeneratorWrapper', repr(wrapper))
          self.assertEqual(repr(wrapper), str(wrapper))
@@ -952,7 +886,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
              '__await__', '__iter__', '__next__', 'cr_code', 'cr_running',
              'cr_frame', 'cr_suspended', 'gi_code', 'gi_frame', 'gi_running',
              'gi_suspended', 'send', 'close', 'throw'}))
-@@ -2513,11 +2513,11 @@
+@@ -2514,11 +2514,11 @@
  
          with self.assertRaisesRegex(TypeError, 'arg 4'):
              types.FunctionType(
@@ -966,7 +900,7 @@ Keep the full suite type-checked while accepting deliberate error probes and CPy
              )
  
  
-@@ -2555,12 +2555,12 @@
+@@ -2556,12 +2556,12 @@
  
      @classmethod
      def setUpClass(cls):

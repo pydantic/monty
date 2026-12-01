@@ -49,6 +49,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `posixpath`     | [os.md](os.md)                        |
 | `random`        | [random.md](random.md)                |
 | `re`            | [re.md](re.md)                        |
+| `shlex`         | [vendored](#vendored-cpython-modules) |
 | `stat`          | [vendored](#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)        |
 | `string`        | [string.md](string.md)                |
@@ -103,7 +104,7 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `stat`, `string`, `textwrap`, `this` and `types` run Python source copied from the
+`colorsys`, `io`, `keyword`, `shlex`, `stat`, `string`, `textwrap`, `this` and `types` run Python source copied from the
 CPython 3.14 release pinned in `crates/monty/stdlib/vendor.toml`.
 See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
 They differ from CPython's modules in how they are loaded:
@@ -142,10 +143,12 @@ pure-Python functions accept.
 Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the
 `Reader` and `Writer` protocols are dropped, along with the `_io` names Monty lacks (see [io.md](io.md)).
 
-`textwrap` is patched because Monty does not parse `del` yet: the class-body `del` that CPython uses to remove the
-regex building blocks is dropped, so `TextWrapper.word_punct`, `TextWrapper.letter`, `TextWrapper.nowhitespace`
-and `TextWrapper.whitespace` exist as class attributes (CPython deletes them), and the statements `del chunks[-1]` and
-`del cur_line[-1]` are `.pop()` calls with the same effect.
+`shlex.shlex()` with `instream=None` (the default) raises `AttributeError` on the first token read because Monty's
+`sys.stdin` is `None` (see [sys.md](sys.md)).
+`shlex.split(f)` and `list(lex)` on an unread file from `open()` raise `NotImplementedError` because `list()` cannot
+suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
+Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`
+or a comprehension (bare `shlex.shlex(f)` defaults to `posix=False`, `whitespace_split=False` and `commenters='#'`).
 
 ## Star imports
 

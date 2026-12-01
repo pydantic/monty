@@ -154,6 +154,24 @@
 "test.test_memoryio.PyStringIOTest.test_writelines" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
 "test.test_memoryio.PyStringIOTest.test_writelines_error" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
 
+[suites."test_shlex.py".exclude]
+"test.test_shlex.ShlexTest.testDebugEOFInEscape" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugEOFInQuote" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugPunctuationInWordState" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugRawToken" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugStateTrace" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugWhitespaceInWhitespaceState" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugWhitespaceInWordState" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testGetTokenPopsPushbackDebug" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testPopSourceDebug" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testPushSourceNewfile" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testPushSourceStreamDebug" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testPushTokenDebug" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testSourcehookAbsolutePath" = "Monty does not provide the tempfile module."
+"test.test_shlex.ShlexTest.testSourcehookRelativePath" = "Monty does not provide the tempfile module."
+"test.test_shlex.ShlexTest.testSourcehookStripsQuotes" = "Monty does not provide the tempfile module."
+"test.test_shlex.ShlexTest.test_lazy_imports" = "Tests CPython lazy-import internals via test.support.import_helper."
+
 [suites."test_strftime.py".exclude]
 "test.test_strftime.StrftimeTest.test_strftime" = "The locale fixture and calendar module are unavailable in Monty."
 
@@ -199,6 +217,16 @@
 "test.test_string.test_string.TestTemplate.test_tupleargs" = "Monty does not provide string.Template."
 "test.test_string.test_string.TestTemplate.test_unicode_values" = "Monty does not provide string.Template."
 
+[suites."test_super.py".exclude]
+"test.test_super.TestSuper.test___class___modification_multithreaded" = "Monty does not provide threading."
+"test.test_super.TestSuper.test_cell_as_self" = "Monty does not expose function closure cells."
+"test.test_super.TestSuper.test_pickling" = "Monty does not provide pickle."
+"test.test_super.TestSuper.test_reassigned_new" = "Monty does not expose a class's __dict__, and this test uses CPython's internal specialization threshold."
+"test.test_super.TestSuper.test_special_methods" = "Monty does not implement the pickle protocol."
+"test.test_super.TestSuper.test_super_init_leaks" = "Monty does not expose super.__init__."
+"test.test_super.TestSuper.test_super_subclass___class__" = "Monty does not support subclassing super."
+"test.test_super.TestSuper.test_unusual_getattro" = "Monty does not support metaclasses or CPython's internal specialization threshold."
+
 [suites."test_tomllib/test_error.py".exclude]
 "test.test_tomllib.test_error.TestError.test_deprecated_tomldecodeerror" = "Monty does not implement warnings."
 "test.test_tomllib.test_error.TestError.test_invalid_parse_float" = "Monty does not accept parse_float."
@@ -210,7 +238,6 @@
 "test.test_types.ClassCreationTests.test_get_original_bases_with_generics" = "Monty does not support generic class bases, TypedDict or NamedTuple."
 "test.test_types.ClassCreationTests.test_metaclass_derivation" = "Monty does not support metaclasses."
 "test.test_types.ClassCreationTests.test_metaclass_new_error" = "Monty does not support metaclasses."
-"test.test_types.ClassCreationTests.test_metaclass_override_callable" = "Monty does not provide super()."
 "test.test_types.ClassCreationTests.test_metaclass_override_function" = "Monty does not support metaclasses."
 "test.test_types.ClassCreationTests.test_new_class_exec_body" = "Monty does not support metaclasses."
 "test.test_types.ClassCreationTests.test_new_class_meta" = "Monty does not support metaclasses."
@@ -270,15 +297,15 @@
 "test.test_types.SubinterpreterTests.test_static_types_inherited_slots" = "Monty does not provide CPython subinterpreters or class fixtures."
 "test.test_types.TypesTests.test_call_unbound_crash" = "Tests a CPython bytecode specialization in a subprocess."
 "test.test_types.TypesTests.test_capsule_type" = "Monty does not expose CapsuleType or _datetime."
-"test.test_types.TypesTests.test_dunder_get_signature" = "Monty does not provide inspect or builtin method descriptors."
+"test.test_types.TypesTests.test_dunder_get_signature" = "Monty does not provide inspect."
 "test.test_types.TypesTests.test_float__format__" = "Monty does not expose float.__format__ as a method."
 "test.test_types.TypesTests.test_float__format__locale" = "Monty does not provide locale."
 "test.test_types.TypesTests.test_float_to_string" = "Monty does not expose float.__format__ as a method."
 "test.test_types.TypesTests.test_int__format__" = "Monty does not expose int.__format__ as a method."
 "test.test_types.TypesTests.test_int__format__locale" = "Monty does not provide locale."
 "test.test_types.TypesTests.test_internal_sizes" = "Monty types do not expose __basicsize__ or __itemsize__."
-"test.test_types.TypesTests.test_method_descriptor_crash" = "Monty does not expose builtin method descriptors or _queue."
-"test.test_types.TypesTests.test_method_descriptor_types" = "Monty does not expose builtin method descriptors."
+"test.test_types.TypesTests.test_method_descriptor_crash" = "Monty does not provide _queue or _io._TextIOBase."
+"test.test_types.TypesTests.test_method_descriptor_types" = "Monty does not export MethodDescriptorType or ClassMethodDescriptorType."
 "test.test_types.TypesTests.test_method_wrapper_types" = "Monty does not expose MethodWrapperType."
 "test.test_types.TypesTests.test_names" = "Compares the native _types module to the unpatched CPython fallback."
 "test.test_types.TypesTests.test_slot_wrapper_types" = "Monty does not expose WrapperDescriptorType."

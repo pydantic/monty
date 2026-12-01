@@ -18,6 +18,7 @@ coro = result()
 assert types.CoroutineType is type(coro)
 assert asyncio.run(coro) == 1
 assert types.BuiltinFunctionType is type(len)
+assert types.BuiltinMethodType is type([].append)
 assert types.BuiltinMethodType is types.BuiltinFunctionType
 assert types.ModuleType is type(types)
 assert types.GenericAlias is type(list[int])

@@ -9,11 +9,11 @@
 
 use std::{iter, ops::Not};
 
-use ahash::AHashSet;
+use ahash::{AHashMap, AHashSet};
 
 use super::{CallFrame, VM};
 use crate::{
-    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY},
+    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::CellValue,
@@ -369,6 +369,15 @@ impl<'h> VM<'h> {
             }
         }
         match globals {
+            FrameGlobals::Slots if flags & NAME_REQUIRE_BINDING != 0 => {
+                let value = &self.globals[usize::from(slot)];
+                if matches!(value, Value::Undefined) {
+                    Err(self.name_error(slot, Some(name_id)))
+                } else {
+                    self.push(value.clone_with_heap(self.heap));
+                    Ok(None)
+                }
+            }
             FrameGlobals::Slots if flags & NAME_CALLABLE != 0 && stringify.is_none() && !without_host => {
                 self.load_global_callable(slot, name_id);
                 Ok(None)
@@ -388,6 +397,8 @@ impl<'h> VM<'h> {
             FrameGlobals::Dict(dict) => {
                 if let Some(value) = self.namespace_get(dict, name_id)? {
                     self.push(value);
+                } else if flags & NAME_REQUIRE_BINDING != 0 {
+                    return Err(self.name_error(slot, Some(name_id)));
                 } else if let Some(builtin) = self.builtin_for_name(name_id) {
                     self.push(builtin);
                 } else if stringify.is_some() {
@@ -540,11 +551,13 @@ impl<'h> VM<'h> {
                 .filter(|name_id| *name_id != StringId::default())
                 .map(|name_id| (usize::from(slot), name_id))
         });
-        // Cell slots go last so a captured parameter's live cell value replaces
-        // the stale copy left in its parameter slot under the same name.
-        let cell_slots: AHashSet<usize> = frame
-            .function_id
-            .map(|id| this.interns.get_function(id))
+        let function = frame.function_id.map(|id| this.interns.get_function(id));
+        let captured_params: AHashMap<usize, usize> = function
+            .into_iter()
+            .flat_map(|func| func.cell_var_slots.iter().zip(&func.cell_param_indices))
+            .filter_map(|(cell, param)| param.map(|slot| (slot, cell.index())))
+            .collect();
+        let cell_slots: AHashSet<usize> = function
             .into_iter()
             .flat_map(|func| {
                 func.cell_var_slots
@@ -554,7 +567,16 @@ impl<'h> VM<'h> {
             })
             .collect();
         for (slot, name_id) in names.clone().filter(|(slot, _)| !cell_slots.contains(slot)) {
-            let value = this.stack[base + slot].clone_with_heap(this.heap);
+            // Read captured parameters through their cells at their original positions.
+            let value = if let Some(&cell) = captured_params.get(&slot) {
+                this.stack[base + cell]
+                    .get_as::<CellValue>(this.heap)
+                    .expect("captured parameter has a cell")
+                    .0
+                    .clone_with_heap(this.heap)
+            } else {
+                this.stack[base + slot].clone_with_heap(this.heap)
+            };
             this.snapshot_entry(dict_id, name_id, value)?;
         }
         for (slot, name_id) in names.filter(|(slot, _)| cell_slots.contains(slot)) {

@@ -1,4 +1,4 @@
-Defer CPython-only fixtures so Monty can import test_types. Replace unsupported syntax in test setup and separate probes that need generic class bases or collections.abc.
+Defer CPython-only fixtures so Monty can import test_types. Replace unsupported metaclass syntax in test setup and separate probes that need generic class bases or collections.abc.
 
 --- a/test/test_types.py
 +++ b/test/test_types.py
@@ -164,16 +164,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          if not hasattr(sys, 'gettotalrefcount'):
              self.skipTest('Cannot get total reference count.')
          gc.collect()
-@@ -1140,14 +1155,15 @@
-             T = typing.TypeVar('T')
-             U = int | list[T]
-             T.blah = U
--            del T
--            del U
-+            T = U = None
-         gc.collect()
-         leeway = 15
-         self.assertLessEqual(sys.gettotalrefcount() - before, leeway,
+@@ -1148,6 +1163,8 @@
                               msg='Check for union reference leak.')
  
      def test_instantiation(self):
@@ -182,7 +173,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          check_disallow_instantiation(self, types.UnionType)
          self.assertIs(int, types.UnionType[int])
          self.assertIs(int, types.UnionType[int, int])
-@@ -1162,7 +1178,9 @@
+@@ -1162,7 +1179,9 @@
  
  
  class MappingProxyTests(unittest.TestCase):
@@ -193,16 +184,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
  
      def test_constructor(self):
          class userdict(dict):
-@@ -1334,7 +1352,7 @@
-     def test_reversed(self):
-         d = {'a': 1, 'b': 2, 'foo': 0, 'c': 3, 'd': 4}
-         mp = self.mappingproxy(d)
--        del d['foo']
-+        d.pop('foo')
-         r = reversed(mp)
-         self.assertEqual(list(r), list('dcba'))
-         self.assertRaises(StopIteration, next, r)
-@@ -1378,18 +1396,21 @@
+@@ -1378,18 +1397,21 @@
  
  class ClassCreationTests(unittest.TestCase):
  
@@ -236,7 +218,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
  
      def test_new_class_basics(self):
          C = types.new_class("C")
-@@ -1401,7 +1422,7 @@
+@@ -1401,7 +1423,7 @@
          self.assertIsSubclass(C, int)
  
      def test_new_class_meta(self):
@@ -245,7 +227,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          settings = {"metaclass": Meta, "z": 2}
          # We do this twice to make sure the passed in dict isn't mutated
          for i in range(2):
-@@ -1411,7 +1432,7 @@
+@@ -1411,7 +1433,7 @@
              self.assertEqual(C.z, 2)
  
      def test_new_class_exec_body(self):
@@ -254,7 +236,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          def func(ns):
              ns["x"] = 0
          C = types.new_class("C", (), {"metaclass": Meta, "z": 2}, func)
-@@ -1436,7 +1457,7 @@
+@@ -1436,7 +1458,7 @@
          self.assertEqual(C.__bases__, (object,))
  
      def test_new_class_meta_with_base(self):
@@ -263,7 +245,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          def func(ns):
              ns["x"] = 0
          C = types.new_class(name="C",
-@@ -1523,16 +1544,21 @@
+@@ -1523,16 +1545,21 @@
          self.assertEqual(D.__bases__, (A1, A2, A3, C, B1, B2))
  
      def test_get_original_bases(self):
@@ -288,7 +270,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          self.assertEqual(types.get_original_bases(D), (B[str], float))
  
          class E(list[T]): pass
-@@ -1593,9 +1619,6 @@
+@@ -1593,9 +1620,6 @@
              typing.TypedDict
          )
  
@@ -298,7 +280,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
      # Many of the following tests are derived from test_descr.py
      def test_prepare_class(self):
          # Basic test of metaclass derivation
-@@ -1625,8 +1648,7 @@
+@@ -1625,8 +1649,7 @@
          with self.assertRaisesRegex(TypeError,
                                      r'^BadMeta\.__prepare__\(\) must '
                                      r'return a mapping, not NoneType$'):
@@ -308,7 +290,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          # Also test the case in which the metaclass is not a type.
          class BadMeta:
              @classmethod
-@@ -1635,8 +1657,7 @@
+@@ -1635,8 +1658,7 @@
          with self.assertRaisesRegex(TypeError,
                                      r'^<metaclass>\.__prepare__\(\) must '
                                      r'return a mapping, not NoneType$'):
@@ -318,7 +300,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
  
      def test_resolve_bases(self):
          class A: pass
-@@ -1722,8 +1743,7 @@
+@@ -1722,8 +1744,7 @@
      def test_metaclass_override_function(self):
          # Special case: the given metaclass isn't a class,
          # so there is no metaclass calculation.
@@ -328,7 +310,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
  
          marker = object()
          def func(*args, **kwargs):
-@@ -1832,8 +1852,7 @@
+@@ -1832,8 +1853,7 @@
              M(5)
          self.assertEqual(str(cm.exception), expected_message)
  
@@ -338,7 +320,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          with self.assertRaises(TypeError) as cm:
              N(5)
          self.assertEqual(str(cm.exception), expected_message)
-@@ -1850,8 +1869,7 @@
+@@ -1850,8 +1870,7 @@
                      raise RuntimeWarning(f"{name=}")
                  return new_class
  
@@ -348,7 +330,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
  
          with self.assertRaises(RuntimeWarning):
              type("SouthPonies", (Model,), {})
-@@ -1886,6 +1904,8 @@
+@@ -1886,6 +1905,8 @@
  class SimpleNamespaceTests(unittest.TestCase):
  
      def test_constructor(self):
@@ -357,16 +339,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          def check(ns, expected):
              self.assertEqual(len(ns.__dict__), len(expected))
              self.assertEqual(vars(ns), expected)
-@@ -1943,7 +1963,7 @@
-         ns2 = types.SimpleNamespace(x=1, y=2)
-         ns3 = types.SimpleNamespace(a=True, b=False)
-         mapping = ns3.__dict__
--        del ns3
-+        ns3 = None
- 
-         self.assertEqual(ns1.__dict__, {})
-         self.assertEqual(ns2.__dict__, {'y': 2, 'x': 1})
-@@ -2074,6 +2094,8 @@
+@@ -2074,6 +2095,8 @@
          self.assertEqual(vars(spam), {'ham': 8, 'eggs': 9})
  
      def test_pickle(self):
@@ -375,7 +348,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          ns = types.SimpleNamespace(breakfast="spam", lunch="spam")
  
          for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
-@@ -2224,6 +2246,9 @@
+@@ -2224,6 +2247,9 @@
          self.assertIs(foo().__await__(), coro)
  
      def test_duck_gen(self):
@@ -385,7 +358,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          class GenLike:
              def send(self): pass
              def throw(self): pass
-@@ -2432,6 +2457,8 @@
+@@ -2432,6 +2458,8 @@
          self.assertIs(foo(), gencoro)
  
      def test_genfunc(self):
@@ -394,7 +367,7 @@ Defer CPython-only fixtures so Monty can import test_types. Replace unsupported 
          def gen(): yield
          self.assertIs(types.coroutine(gen), gen)
          self.assertIs(types.coroutine(types.coroutine(gen)), gen)
-@@ -2536,8 +2563,8 @@
+@@ -2536,8 +2564,8 @@
          from test.support import channels  # noqa: F401
          cls.create_channel = staticmethod(channels.create)
  

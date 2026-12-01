@@ -1,4 +1,4 @@
-Use only type aliases Monty can construct without _types. Omit coroutine and DynamicClassAttribute, which need code or descriptor introspection, and avoid del, globals(), class __dict__ and list slice assignment.
+Use only type aliases Monty can construct without _types. Omit coroutine and DynamicClassAttribute, which need code or descriptor introspection, and avoid globals(), class __dict__ and list slice assignment.
 
 --- a/types.py
 +++ b/types.py
@@ -9,9 +9,8 @@ Use only type aliases Monty can construct without _types. Omit coroutine and Dyn
 -try:
 -    from _types import *
 -except ImportError:
--    import sys
 +if True:  # Monty uses the pure-Python fallback.
-+    import sys as _sys
+     import sys
  
      def _f(): pass
      FunctionType = type(_f)
@@ -47,15 +46,14 @@ Use only type aliases Monty can construct without _types. Omit coroutine and Dyn
 +    CoroutineType = type(_c())
  
      BuiltinFunctionType = type(len)
--    BuiltinMethodType = type([].append)  # Same as BuiltinFunctionType
-+    BuiltinMethodType = BuiltinFunctionType
+     BuiltinMethodType = type([].append)  # Same as BuiltinFunctionType
  
 -    WrapperDescriptorType = type(object.__init__)
 -    MethodWrapperType = type(object().__str__)
 -    MethodDescriptorType = type(str.join)
 -    ClassMethodDescriptorType = type(dict.__dict__['fromkeys'])
 -
--    ModuleType = type(sys)
+     ModuleType = type(sys)
 -
 -    try:
 -        raise TypeError
@@ -65,23 +63,22 @@ Use only type aliases Monty can construct without _types. Omit coroutine and Dyn
 -
 -    GetSetDescriptorType = type(FunctionType.__code__)
 -    MemberDescriptorType = type(FunctionType.__globals__)
-+    ModuleType = type(_sys)
  
      GenericAlias = type(list[int])
      UnionType = type(int | str)
-@@ -69,11 +32,6 @@
-     EllipsisType = type(Ellipsis)
+@@ -70,10 +33,7 @@
      NoneType = type(None)
      NotImplementedType = type(NotImplemented)
--
+ 
 -    # CapsuleType cannot be accessed from pure Python,
 -    # so there is no fallback definition.
 -
 -    del sys, _f, _g, _C, _c, _ag, _cell_factory  # Not for export
++    del sys, _f, _g, _c  # Not for export
  
  
  # Provide a PEP 3115 compliant mechanism for class creation
-@@ -89,21 +47,17 @@
+@@ -89,21 +49,17 @@
  
  def resolve_bases(bases):
      """Resolve MRO entries dynamically as specified by PEP 560."""
@@ -112,7 +109,7 @@ Use only type aliases Monty can construct without _types. Omit coroutine and Dyn
      if not updated:
          return bases
      return tuple(new_bases)
-@@ -179,167 +133,15 @@
+@@ -179,167 +135,15 @@
          assert get_original_bases(int) == (object,)
      """
      try:
