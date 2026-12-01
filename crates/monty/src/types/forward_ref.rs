@@ -16,6 +16,7 @@ use std::{
 };
 
 use ahash::AHasher;
+use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -29,11 +30,10 @@ use crate::{
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     modules::{ModuleFunctions, StandardLib, typing},
+    py_attrs::PyAttrs,
     types::{
-        Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
-        generic_alias::repr_type_arg,
-        sequence::SequenceItems,
-        str::{StringRepr, allocate_string},
+        Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union, generic_alias::repr_type_arg, sequence::SequenceItems,
+        str::StringRepr,
     },
     value::{EitherStr, VALUE_SIZE, Value},
 };
@@ -331,7 +331,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
             vm.heap.inc_ref(id);
         }
         let composed = ForwardRef {
-            arg: allocate_string(text, vm.heap),
+            arg: Value::from_str(text, vm.heap),
             module: Value::None,
             owner: this.owner.clone_with_heap(vm.heap),
             is_argument: false,
@@ -511,10 +511,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
         Type::ForwardRef.into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Equal to another reference with the same text, module, class flag and
     /// owner, composed against the same globals (so a reference an evaluation
     /// made never equals a constructed one); `is_argument` is not compared, as in CPython.
@@ -649,11 +645,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
         Ok(Some(CallResult::Value(value)))
     }
 
-    /// `evaluate(...)`; any other method composes `Later.method(...)` on a stringifier.
+    /// Unknown methods compose `Later.method(...)` on a stringifier.
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if attr.static_string(vm.interns) == Some(StaticStrings::Evaluate) {
-            self.evaluate(args, vm)
-        } else if self.composes(vm) {
+        if self.composes(vm) {
             let mut text = String::new();
             self.write_operand(Precedence::Atom, vm, &mut text);
             text.push('.');
@@ -934,4 +928,17 @@ fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some_and(|first| first == '_' || first.is_alphabetic())
         && chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+/// Python entry point for annotation evaluation.
+pub(crate) struct PyForwardRefImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyForwardRefImpl {
+    type Receiver = HeapObjectRead<'heap, ForwardRef>;
+
+    #[pymethod(Evaluate)]
+    fn evaluate<'h>(value: &HeapObjectRead<'h, ForwardRef>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        value.evaluate(args, vm)
+    }
 }

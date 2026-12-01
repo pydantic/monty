@@ -9,6 +9,7 @@ use std::{
     mem,
 };
 
+use monty_macros::pyattrs;
 /// Python named tuple type, combining tuple-like indexing with named attribute access.
 ///
 /// Named tuples are like regular tuples but with field names, providing two ways
@@ -39,6 +40,8 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::{Interns, StaticStrings},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
+    py_attrs::{MethodCall, PyAttrs},
+    py_value::PyValue,
     resource_checks::{check_repeat_size, repeated_len},
     types::{
         Dict, Slice, Type, TypeRef, Union, allocate_tuple,
@@ -48,7 +51,6 @@ use crate::{
         py_trait::LazyHeapSet,
         sequence::SequenceItems,
         slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
-        str::allocate_string,
         tuple::TupleVec,
     },
     value::{EitherStr, VALUE_SIZE, Value},
@@ -596,7 +598,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         {
             let value = if static_attr == StaticStrings::DunderDoc {
                 let doc = synthesise_doc(class, vm.interns);
-                allocate_string(doc, vm.heap)
+                Value::from_str(doc, vm.heap)
             } else {
                 class.module().clone_with_heap(vm.heap)
             };
@@ -607,36 +609,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         } else {
             // we use name here, not `self.py_type(heap)` hence returning a Ok(None)
             Err(ExcType::attribute_error(self.get(vm.heap).name(vm.interns), attr_name))
-        }
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        // The `_`-prefixed namedtuple methods. Field names cannot start with `_`,
-        // so these never collide with a real field. Only instances built from a
-        // `collections.namedtuple` class have them — see the note in `py_getattr`.
-        let from_factory = self.get(vm.heap).class_id().is_some();
-        // `count`/`index` are inherited from `tuple`, so unlike the `_`-prefixed
-        // methods they are available on structseqs too (`sys.version_info.count(0)`
-        // works in CPython).
-        match attr.static_string(vm.interns) {
-            Some(StaticStrings::Count) => return self.method_count(vm, args).map(CallResult::Value),
-            Some(StaticStrings::Index) => return self.method_index(vm, args).map(CallResult::Value),
-            Some(StaticStrings::DunderGetnewargs) => {
-                return self.method_getnewargs(vm, args, from_factory).map(CallResult::Value);
-            }
-            _ => {}
-        }
-        match attr.static_string(vm.interns).filter(|_| from_factory) {
-            Some(StaticStrings::UnderAsdict) => self.method_asdict(vm, args).map(CallResult::Value),
-            Some(StaticStrings::UnderReplace) => self.method_replace(vm, args).map(CallResult::Value),
-            Some(StaticStrings::UnderMake) => self.method_make(vm, args).map(CallResult::Value),
-            _ => {
-                args.drop_with(vm);
-                Err(ExcType::attribute_error(
-                    self.get(vm.heap).name(vm.interns),
-                    attr.as_str(vm.interns),
-                ))
-            }
         }
     }
 }
@@ -901,10 +873,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
         Type::Type.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // Class objects compare by identity, resolved before reaching here.
         Ok(None)
@@ -940,7 +908,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             // equals `__name__` and never picks up a dotted path from an enclosing scope.
             Some(StaticStrings::DunderName | StaticStrings::DunderQualname) => {
                 let name = self.get(vm.heap).name.as_str(vm.interns).to_owned();
-                allocate_string(name, vm.heap)
+                Value::from_str(name, vm.heap)
             }
             // `__match_args__` is `_fields` under the name class patterns read.
             Some(StaticStrings::UnderFields | StaticStrings::MatchArgsDunder) => {
@@ -950,7 +918,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             Some(StaticStrings::UnderFieldDefaults) => self.field_defaults_dict(vm)?,
             Some(StaticStrings::DunderDoc) => {
                 let doc = synthesise_doc(self.get(vm.heap), vm.interns);
-                allocate_string(doc, vm.heap)
+                Value::from_str(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
             _ if attr.as_str(vm.interns) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
@@ -1287,13 +1255,12 @@ pub(crate) fn build_namedtuple(
     class_id: Option<HeapId>,
     vm: &mut VM<'_>,
 ) -> Value {
-    let nt = NamedTuple::with_class(name, field_names, items, class_id);
-    let id = vm.heap.allocate(HeapData::NamedTuple(Box::new(nt)));
+    let value = Value::allocate(NamedTuple::with_class(name, field_names, items, class_id), vm.heap);
     // The instance owns a reference to its class object (see `py_dec_ref_ids`).
     if let Some(cid) = class_id {
         vm.heap.inc_ref(cid);
     }
-    Value::Ref(id)
+    value
 }
 
 /// Builds a tuple `Value` of the given field names (as string values).
@@ -1335,5 +1302,88 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, NamedTuple> {
             self.clone_item(index, vm)
         })?;
         Ok(self.allocate_like(items, vm))
+    }
+}
+
+pub(crate) struct PyNamedTupleImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyNamedTupleImpl {
+    type Receiver = HeapObjectRead<'heap, NamedTuple>;
+
+    #[pymethod(Count)]
+    fn count<'h>(this: &mut HeapObjectRead<'h, NamedTuple>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.method_count(vm, args)
+    }
+
+    #[pymethod(Index)]
+    fn index<'h>(this: &mut HeapObjectRead<'h, NamedTuple>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.method_index(vm, args)
+    }
+
+    #[pymethod(DunderGetnewargs)]
+    fn __getnewargs__<'h>(
+        this: &mut HeapObjectRead<'h, NamedTuple>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        this.method_getnewargs(vm, args, this.get(vm.heap).class_id().is_some())
+    }
+
+    #[pymethod(UnderAsdict)]
+    fn under_asdict<'h>(
+        this: &mut HeapObjectRead<'h, NamedTuple>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        if this.get(vm.heap).class_id().is_none() {
+            args.drop_with(vm);
+            return Err(ExcType::attribute_error(this.get(vm.heap).name(vm.interns), "_asdict"));
+        }
+        this.method_asdict(vm, args)
+    }
+
+    #[pymethod(UnderReplace)]
+    fn under_replace<'h>(
+        this: &mut HeapObjectRead<'h, NamedTuple>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        if this.get(vm.heap).class_id().is_none() {
+            args.drop_with(vm);
+            return Err(ExcType::attribute_error(this.get(vm.heap).name(vm.interns), "_replace"));
+        }
+        this.method_replace(vm, args)
+    }
+
+    #[pymethod(UnderMake)]
+    fn under_make<'h>(this: &mut HeapObjectRead<'h, NamedTuple>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        if this.get(vm.heap).class_id().is_none() {
+            args.drop_with(vm);
+            return Err(ExcType::attribute_error(this.get(vm.heap).name(vm.interns), "_make"));
+        }
+        this.method_make(vm, args)
+    }
+}
+
+/// Tuple descriptors use the namedtuple's existing item storage.
+pub(crate) fn call_tuple_descriptor<'h>(
+    receiver: &mut PyValue<'h>,
+    attr: &EitherStr,
+    call: MethodCall,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    if let PyValue::NamedTuple(tuple) = receiver {
+        match attr.static_string(vm.interns) {
+            Some(StaticStrings::Count) => tuple.method_count(vm, args).map(CallResult::Value),
+            Some(StaticStrings::Index) => tuple.method_index(vm, args).map(CallResult::Value),
+            _ => {
+                args.drop_with(vm);
+                Err(ExcType::attribute_error("tuple", attr.as_str(vm.interns)))
+            }
+        }
+    } else {
+        call(receiver, args, vm)
     }
 }

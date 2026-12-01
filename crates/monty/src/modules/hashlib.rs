@@ -27,11 +27,11 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{
-        Module, Set, Type, allocate_string,
+        Module, Set, Type,
         bytes::allocate_bytes,
         hashlib::{Blake2Params, Blake2b, Blake2s, DigestBytes, HashAlgorithm, HashObject, hash_input},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// `hashlib` module functions, one variant per Python-visible function.
@@ -106,7 +106,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
 fn algorithm_names(vm: &mut VM<'_>) -> Value {
     let mut names = Set::with_capacity(HashAlgorithm::ALL.len());
     for algorithm in HashAlgorithm::ALL {
-        let name = allocate_string(algorithm.name(), vm.heap);
+        let name = Value::from_str(algorithm.name(), vm.heap);
         // Adding a str to a set of strs hashes and compares without Python
         // code, so the only failure is a memory limit already past its hard ceiling.
         names
@@ -478,24 +478,6 @@ pub(crate) fn blake2b_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 /// The `blake2s` constructor, for the native type table.
 pub(crate) fn blake2s_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     blake2_init(Blake2Kind::Blake2s, vm, args)
-}
-
-/// `blake2b`'s size limits, on the class and so on its instances.
-pub(crate) fn blake2b_class_attr(attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-    match attr.static_string(vm.interns)? {
-        StaticStrings::MaxDigestSize | StaticStrings::MaxKeySize => Some(Value::Int(64)),
-        StaticStrings::SaltSize | StaticStrings::PersonSize => Some(Value::Int(16)),
-        _ => None,
-    }
-}
-
-/// `blake2s`'s size limits, on the class and so on its instances.
-pub(crate) fn blake2s_class_attr(attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-    match attr.static_string(vm.interns)? {
-        StaticStrings::MaxDigestSize | StaticStrings::MaxKeySize => Some(Value::Int(32)),
-        StaticStrings::SaltSize | StaticStrings::PersonSize => Some(Value::Int(8)),
-        _ => None,
-    }
 }
 
 /// `blake2b(...)` / `blake2s(...)`, also reached through `hashlib.new()`.

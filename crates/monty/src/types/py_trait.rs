@@ -2,7 +2,7 @@ use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
 
 use ahash::AHashSet;
 
-use super::{TypeRef, allocate_string};
+use super::TypeRef;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -42,14 +42,8 @@ pub(crate) enum CmpOrder {
 }
 
 impl CmpOrder {
-    /// Maps an `Option<Ordering>` from a numeric comparison helper, where `None`
-    /// can *only* mean a `NaN` operand (`f64::partial_cmp`, `i64_cmp_f64`,
-    /// `bigint_cmp_f64`, and `LongInt::partial_cmp_f64` all return `None`
-    /// exclusively for `NaN`). `None` therefore becomes [`Unordered`], never
-    /// [`Incomparable`].
-    ///
-    /// [`Unordered`]: Self::Unordered
-    /// [`Incomparable`]: Self::Incomparable
+    /// Numeric comparisons such as [`bigint_cmp_f64`](super::long_int::bigint_cmp_f64)
+    /// return `None` for NaN. Map that case to [`Self::Unordered`].
     pub(crate) fn from_numeric(ordering: Option<Ordering>) -> Self {
         match ordering {
             Some(ordering) => Self::Ordered(ordering),
@@ -123,7 +117,9 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// For interns, returns the number of Unicode codepoints (characters), matching Python.
     /// Returns `None` if the type doesn't support `len()`.
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize>;
+    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
+        None
+    }
 
     /// Computes the hash for this Python value, used for dict and set keys.
     ///
@@ -241,7 +237,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// TODO: the intermediate `String` here is *not* tracked, so recursive
     /// `repr()` of nested containers can amplify into a multi-gigabyte
-    /// host-side buffer before `allocate_string` consults the tracker.
+    /// host-side buffer before `Value::from_str` consults the tracker.
     /// `StringBuilder` is the canonical fix: now that `py_repr` returns a
     /// `Value`, the builder can be `finish`ed here (outside the recursion),
     /// but `py_repr_fmt` still borrows `&mut vm` while writing, so plugging it
@@ -253,7 +249,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         let mut s = String::new();
         let mut heap_ids = LazyHeapSet::default();
         self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-        Ok(allocate_string(s, vm.heap))
+        Ok(Value::from_str(s, vm.heap))
     }
 
     /// Returns the Python `str()` string for this value.

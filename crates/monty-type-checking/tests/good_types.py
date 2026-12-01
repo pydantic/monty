@@ -1,3 +1,4 @@
+import _io
 import asyncio
 import bisect
 import datetime
@@ -5,6 +6,7 @@ import decimal
 import fnmatch
 import functools
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -12,12 +14,13 @@ import random
 import re
 import statistics
 import sys
+import this
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
-from io import BufferedReader, BufferedWriter, TextIOWrapper
+from io import BufferedReader, BufferedWriter, BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
-from typing import Any, LiteralString, TextIO, assert_type, cast, get_type_hints
+from typing import Any, Literal, LiteralString, TextIO, assert_type, cast, get_type_hints
 
 import annotationlib
 
@@ -119,6 +122,27 @@ def get_bytes() -> bytes:
 
 obj = object()
 t = type(42)
+
+
+# === Descriptors ===
+
+
+class DescriptorExample:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    @classmethod
+    def from_string(cls, value: str) -> 'DescriptorExample':
+        return cls(int(value))
+
+    @staticmethod
+    def encode(value: str) -> bytes:
+        return value.encode()
+
+
+assert_type(DescriptorExample.from_string('42'), DescriptorExample)
+assert_type(DescriptorExample.encode('hello'), bytes)
+delattr(DescriptorExample(42), 'value')
 
 
 # === Primitive Types ===
@@ -837,6 +861,11 @@ assert_type(get_type_hints(annotated, format=annotationlib.Format.FORWARDREF), d
 assert_type(cast(int, 'x'), int)
 assert_type(cast('list[int]', get_type_hints(annotated)), list[int])
 
+# === this ===
+
+assert_type(this.s, str)
+assert_type(this.d, dict[str, str])
+
 # === statistics ===
 
 assert_type(statistics.mean([1, 2, 3]), float)
@@ -849,3 +878,15 @@ assert_type(statistics.stdev([1.0, 2.0], xbar=1.5), float)
 assert_type(statistics.pvariance([1, 2]), float)
 assert_type(statistics.quantiles([1, 2, 3, 4], n=4, method='inclusive'), list[float])
 assert_type(statistics.StatisticsError('x'), statistics.StatisticsError)
+
+# === io ===
+
+assert_type(StringIO('x').getvalue(), str)
+assert_type(StringIO().write('x'), int)
+assert_type(StringIO().readlines(), list[str])
+assert_type(BytesIO(b'x').read(1), bytes)
+assert_type(BytesIO().seek(0, io.SEEK_END), int)
+assert_type(io.text_encoding(None), Literal['locale', 'utf-8'])
+assert_type(BlockingIOError('x'), BlockingIOError)
+assert_type(_io.StringIO('x'), StringIO)
+assert_type(_io.DEFAULT_BUFFER_SIZE, Literal[131072])

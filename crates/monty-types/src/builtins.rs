@@ -12,7 +12,7 @@ use strum::{Display, EnumString, FromRepr, IntoStaticStr, VariantNames};
 /// Uses strum derives for automatic `Display`, `FromStr`, and `IntoStaticStr` implementations.
 /// All variants serialize to lowercase (e.g., `Print` -> "print").
 /// Explicit discriminants are bytecode operands and identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x363c_1f03_edf2_19af)]
+#[monty_macros::explicit_discriminants(checksum = 0x58a7_57c3_1724_194d)]
 #[derive(
     Debug,
     Clone,
@@ -38,7 +38,7 @@ pub enum BuiltinsFunctions {
     All = 1,
     // Anext,
     Any = 2,
-    // Ascii,
+    // Ascii - appended below
     Bin = 3,
     // bool - handled by Type enum
     // Breakpoint,
@@ -139,4 +139,8 @@ pub enum BuiltinsFunctions {
     #[strum(serialize = "type.mro")]
     #[serde(rename = "type.mro")]
     TypeMro = 41,
+    /// Delete an attribute, including descriptor deletion.
+    Delattr = 42,
+    /// `ascii(obj, /)`, returns an ASCII-only representation of an object.
+    Ascii = 43,
 }
