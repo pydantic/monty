@@ -15,16 +15,17 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
-    types::{BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines},
+    types::{BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
 
-/// Attributes inherited from object by native and Python classes.
-pub(crate) struct PyObjectImpl;
+/// An `object()` instance stores only its heap identity.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Object;
 
 #[pyattrs]
-impl<'h> PyAttrs<'h> for PyObjectImpl {
-    type Receiver = HeapRead<'h, Instance>;
+impl<'h> PyAttrs<'h> for Object {
+    type Receiver = HeapRead<'h, Object>;
 
     #[pyvalue(DunderSetattr)]
     fn __setattr__(_vm: &mut VM<'_>) -> Value {
@@ -59,25 +60,23 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
     })
 }
 
-/// An `object()` instance stores only its heap identity.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Object;
-
 impl<'h> HeapObjectRead<'h, Object> {
-    fn get_attr(&self, attr: &EitherStr, vm: &VM<'h>) -> Option<Value> {
-        let name = attr.as_str(vm.interns);
+    fn get_attr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<Value> {
         let class = Value::Builtin(Builtins::Type(Type::Object));
-        if name == "__class__" {
+        if attr.as_str(vm.interns) == "__class__" {
             return Some(class);
         }
 
-        let method = object_method(name)?;
-        let function = Value::Builtin(Builtins::Function(method));
-        // `__new__` is static and `__init_subclass__` binds the type.
-        Some(match method {
-            BuiltinsFunctions::ObjectNew => function,
-            BuiltinsFunctions::ObjectInitSubclass => BoundMethod::allocate(class, function, vm.heap),
-            _ => BoundMethod::allocate(self.clone_value(vm.heap), function, vm.heap),
+        let value = Type::Object.class_constant(attr, vm)?;
+        // The table exposes unbound values. `__new__` stays unbound on instances.
+        Some(match value {
+            Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass)) => {
+                bind_init_subclass(class, value, vm.heap)
+            }
+            Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit | BuiltinsFunctions::ObjectSetattr)) => {
+                BoundMethod::allocate(self.clone_value(vm.heap), value, vm.heap)
+            }
+            value => value,
         })
     }
 }

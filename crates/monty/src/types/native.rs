@@ -23,7 +23,7 @@ use crate::{
         filter::builtin_filter,
         iter::builtin_iter,
         map::builtin_map,
-        object::{PyObjectImpl, builtin_object},
+        object::{Object, builtin_object},
         type_::builtin_type,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
@@ -854,7 +854,7 @@ native_types! {
         .ctor(Constructor::Typed(itertools::construct)),
     /// `object`, the root of every class.
     Object("object")
-        .attrs(<PyObjectImpl as PyAttrs<'static>>::TABLE)
+        .attrs(<Object as PyAttrs<'static>>::TABLE)
         .root()
         .builtin()
         .basetype()

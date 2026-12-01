@@ -17,6 +17,9 @@ assert not hasattr(sentinel, '__dict__')
 assert sentinel.__init__() is None
 assert sentinel.__init_subclass__() is None
 assert type(sentinel.__new__(object)) is object
+init_name = '__init'
+bound_init = getattr(sentinel, init_name + '__')
+assert bound_init() is None
 
 try:
     sentinel.value = 1
