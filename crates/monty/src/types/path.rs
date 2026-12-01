@@ -349,31 +349,6 @@ fn split_suffix(name: &str) -> (&str, &str) {
     }
 }
 
-/// Classmethod `Path.cwd()`, also callable through instances: returns the VM's
-/// virtual working directory without a host round-trip.
-///
-/// A pure-Python classmethod in CPython, so its arity errors count `cls`:
-/// one stray positional is `takes 1 positional argument but 2 were given`.
-pub(crate) fn class_cwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    if !matches!(args, ArgValues::Empty) {
-        let (pos, kwargs) = args.into_parts();
-        let given = pos.len();
-        let first_kwarg = kwargs.first_key(vm.heap, vm.interns);
-        pos.drop_with(vm);
-        kwargs.drop_with(vm);
-        // CPython reports a stray keyword before the positional count.
-        return Err(match first_kwarg? {
-            Some(key) => ExcType::type_error_unexpected_keyword("Path.cwd", &key),
-            None => ExcType::type_error(format!(
-                "Path.cwd() takes 1 positional argument but {} were given",
-                given + 1
-            )),
-        });
-    }
-    let path = Path::new(vm.env.cwd.to_string());
-    Ok(Value::allocate(path, vm.heap))
-}
-
 /// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
 #[derive(FromArgs)]
 #[from_args(name = "Path.glob", style = def)]
@@ -944,8 +919,25 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         build_path_os_call(StaticStrings::Replace, path, args, vm)
     }
 
+    /// Returns the session's virtual working directory.
     #[pyclassmethod(Cwd)]
     fn cwd(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        class_cwd(vm, args).map(CallResult::Value)
+        if !matches!(args, ArgValues::Empty) {
+            let (pos, kwargs) = args.into_parts();
+            let given = pos.len();
+            let first_kwarg = kwargs.first_key(vm.heap, vm.interns);
+            pos.drop_with(vm);
+            kwargs.drop_with(vm);
+            // CPython reports a stray keyword first and counts the implicit cls in its arity error.
+            return Err(match first_kwarg? {
+                Some(key) => ExcType::type_error_unexpected_keyword("Path.cwd", &key),
+                None => ExcType::type_error(format!(
+                    "Path.cwd() takes 1 positional argument but {} were given",
+                    given + 1
+                )),
+            });
+        }
+        let path = Path::new(vm.env.cwd.to_string());
+        Ok(CallResult::Value(Value::allocate(path, vm.heap)))
     }
 }

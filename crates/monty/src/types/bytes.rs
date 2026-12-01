@@ -558,26 +558,6 @@ impl HeapItem for Bytes {
     }
 }
 
-/// Implements Python's `bytes.decode([encoding[, errors]])` method.
-///
-/// Converts bytes to a string. Encoding-name resolution and the codec
-/// implementations (UTF-8, ASCII, UTF-16/32 families) live in
-/// [`crate::codecs`]. Like CPython, the error handler name is only looked up
-/// (and validated) when a byte actually needs handling — see
-/// `limitations/encoding.md` for the handful of decode divergences (the
-/// surrogate-producing handlers raise `NotImplementedError`).
-fn bytes_decode<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let BytesDecodeArgs { encoding, errors } = BytesDecodeArgs::from_args(args, vm)?;
-    defer_drop!(errors, vm);
-    defer_drop!(encoding, vm);
-    let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
-    let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
-
-    let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-    let s = codec.decode(bytes.get(vm.heap), errors)?;
-    Ok(Value::from_str(s, vm.heap))
-}
-
 /// Argument shape for `bytes.decode(encoding='utf-8', errors='strict')`.
 ///
 /// `bad_arg_named` opts in to CPython's `_PyArg_BadArgument` named wording
@@ -953,179 +933,6 @@ fn parse_bytes_sub_args(
     };
     let sub = extract_bytes_only(sub_value, vm)?.to_owned();
     Ok((sub, range))
-}
-
-// =============================================================================
-// Simple transformations (no arguments)
-// ======================================================================
-/// Implements Python's `bytes.lower()` method.
-///
-/// Returns a copy of the bytes with all ASCII uppercase characters converted to lowercase.
-fn bytes_lower<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> Value {
-    let result: Vec<u8> = bytes.get(vm.heap).iter().map(|&b| b.to_ascii_lowercase()).collect();
-    allocate_bytes(result, vm.heap)
-}
-
-/// Implements Python's `bytes.upper()` method.
-///
-/// Returns a copy of the bytes with all ASCII lowercase characters converted to uppercase.
-fn bytes_upper<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> Value {
-    let result: Vec<u8> = bytes.get(vm.heap).iter().map(|&b| b.to_ascii_uppercase()).collect();
-    allocate_bytes(result, vm.heap)
-}
-
-/// Implements Python's `bytes.capitalize()` method.
-///
-/// Returns a copy of the bytes with the first byte capitalized (if ASCII) and
-/// the rest lowercased.
-fn bytes_capitalize<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> Value {
-    let bytes = bytes.get(vm.heap);
-    let mut result = Vec::with_capacity(bytes.len());
-    if let Some((&first, rest)) = bytes.split_first() {
-        result.push(first.to_ascii_uppercase());
-        for &b in rest {
-            result.push(b.to_ascii_lowercase());
-        }
-    }
-    allocate_bytes(result, vm.heap)
-}
-
-/// Implements Python's `bytes.title()` method.
-///
-/// Returns a titlecased version of the bytes where words start with an uppercase
-/// ASCII character and the remaining characters are lowercase.
-fn bytes_title<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> Value {
-    let bytes = bytes.get(vm.heap);
-    let mut result = Vec::with_capacity(bytes.len());
-    let mut prev_is_cased = false;
-
-    for &b in bytes {
-        if prev_is_cased {
-            result.push(b.to_ascii_lowercase());
-        } else {
-            result.push(b.to_ascii_uppercase());
-        }
-        prev_is_cased = b.is_ascii_alphabetic();
-    }
-
-    allocate_bytes(result, vm.heap)
-}
-
-/// Implements Python's `bytes.swapcase()` method.
-///
-/// Returns a copy of the bytes with ASCII uppercase characters converted to
-/// lowercase and vice versa.
-fn bytes_swapcase<'h>(bytes: &impl HeapView<'h, [u8]>, vm: &mut VM<'h>) -> Value {
-    let result: Vec<u8> = bytes
-        .get(vm.heap)
-        .iter()
-        .map(|&b| {
-            if b.is_ascii_uppercase() {
-                b.to_ascii_lowercase()
-            } else if b.is_ascii_lowercase() {
-                b.to_ascii_uppercase()
-            } else {
-                b
-            }
-        })
-        .collect();
-    allocate_bytes(result, vm.heap)
-}
-
-// =============================================================================
-// Predicate methods (no arguments, return bool)
-// ======================================================================
-/// Implements Python's `bytes.isalpha()` method.
-///
-/// Returns True if all bytes in the bytes are ASCII letters and there is at least one byte.
-fn bytes_isalpha(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphabetic())
-}
-
-/// Implements Python's `bytes.isdigit()` method.
-///
-/// Returns True if all bytes in the bytes are ASCII digits and there is at least one byte.
-fn bytes_isdigit(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_digit())
-}
-
-/// Implements Python's `bytes.isalnum()` method.
-///
-/// Returns True if all bytes in the bytes are ASCII alphanumeric and there is at least one byte.
-fn bytes_isalnum(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphanumeric())
-}
-
-/// Implements Python's `bytes.isspace()` method.
-///
-/// Returns True if all bytes in the bytes are ASCII whitespace and there is at least one byte.
-fn bytes_isspace(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.iter().all(|&b| is_py_whitespace(b))
-}
-
-/// Implements Python's `bytes.islower()` method.
-///
-/// Returns True if all cased bytes are lowercase and there is at least one cased byte.
-fn bytes_islower(bytes: &[u8]) -> bool {
-    let mut has_cased = false;
-    for &b in bytes {
-        if b.is_ascii_uppercase() {
-            return false;
-        }
-        if b.is_ascii_lowercase() {
-            has_cased = true;
-        }
-    }
-    has_cased
-}
-
-/// Implements Python's `bytes.isupper()` method.
-///
-/// Returns True if all cased bytes are uppercase and there is at least one cased byte.
-fn bytes_isupper(bytes: &[u8]) -> bool {
-    let mut has_cased = false;
-    for &b in bytes {
-        if b.is_ascii_lowercase() {
-            return false;
-        }
-        if b.is_ascii_uppercase() {
-            has_cased = true;
-        }
-    }
-    has_cased
-}
-
-/// Implements Python's `bytes.istitle()` method.
-///
-/// Returns True if the bytes are titlecased: uppercase characters follow
-/// uncased characters and lowercase characters follow cased characters.
-fn bytes_istitle(bytes: &[u8]) -> bool {
-    if bytes.is_empty() {
-        return false;
-    }
-
-    let mut prev_cased = false;
-    let mut has_cased = false;
-
-    for &b in bytes {
-        if b.is_ascii_uppercase() {
-            if prev_cased {
-                return false;
-            }
-            prev_cased = true;
-            has_cased = true;
-        } else if b.is_ascii_lowercase() {
-            if !prev_cased {
-                return false;
-            }
-            prev_cased = true;
-            has_cased = true;
-        } else {
-            prev_cased = false;
-        }
-    }
-
-    has_cased
 }
 
 // =============================================================================
@@ -2560,121 +2367,164 @@ impl<'h> PyBytes<'h> {
 impl<'h> PyAttrs<'h> for PyBytes<'h> {
     type Receiver = PyBytes<'h>;
 
+    /// Resolves the error handler only if the codec encounters an invalid byte sequence.
     #[pymethod(Decode)]
     fn decode(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        bytes_decode(bytes, args, vm)
+        let BytesDecodeArgs { encoding, errors } = BytesDecodeArgs::from_args(args, vm)?;
+        defer_drop!(errors, vm);
+        defer_drop!(encoding, vm);
+        let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
+        let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
+
+        let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
+        let s = codec.decode(bytes.get(vm.heap), errors)?;
+        Ok(Value::from_str(s, vm.heap))
     }
 
     #[pymethod(Lower)]
     fn lower(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.lower", vm.heap)?;
-            Ok(bytes_lower(bytes, vm))
-        }
+        args.check_zero_args("bytes.lower", vm.heap)?;
+        let result = bytes.get(vm.heap).iter().map(|&b| b.to_ascii_lowercase()).collect();
+        Ok(allocate_bytes(result, vm.heap))
     }
 
     #[pymethod(Upper)]
     fn upper(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.upper", vm.heap)?;
-            Ok(bytes_upper(bytes, vm))
-        }
+        args.check_zero_args("bytes.upper", vm.heap)?;
+        let result = bytes.get(vm.heap).iter().map(|&b| b.to_ascii_uppercase()).collect();
+        Ok(allocate_bytes(result, vm.heap))
     }
 
     #[pymethod(Capitalize)]
     fn capitalize(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.capitalize", vm.heap)?;
-            Ok(bytes_capitalize(bytes, vm))
+        args.check_zero_args("bytes.capitalize", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        let mut result = Vec::with_capacity(bytes.len());
+        if let Some((&first, rest)) = bytes.split_first() {
+            result.push(first.to_ascii_uppercase());
+            for &b in rest {
+                result.push(b.to_ascii_lowercase());
+            }
         }
+        Ok(allocate_bytes(result, vm.heap))
     }
 
     #[pymethod(Title)]
     fn title(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.title", vm.heap)?;
-            Ok(bytes_title(bytes, vm))
+        args.check_zero_args("bytes.title", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        let mut result = Vec::with_capacity(bytes.len());
+        let mut prev_is_cased = false;
+
+        for &b in bytes {
+            if prev_is_cased {
+                result.push(b.to_ascii_lowercase());
+            } else {
+                result.push(b.to_ascii_uppercase());
+            }
+            prev_is_cased = b.is_ascii_alphabetic();
         }
+
+        Ok(allocate_bytes(result, vm.heap))
     }
 
     #[pymethod(Swapcase)]
     fn swapcase(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.swapcase", vm.heap)?;
-            Ok(bytes_swapcase(bytes, vm))
-        }
+        args.check_zero_args("bytes.swapcase", vm.heap)?;
+        let result: Vec<u8> = bytes
+            .get(vm.heap)
+            .iter()
+            .map(|&b| {
+                if b.is_ascii_uppercase() {
+                    b.to_ascii_lowercase()
+                } else if b.is_ascii_lowercase() {
+                    b.to_ascii_uppercase()
+                } else {
+                    b
+                }
+            })
+            .collect();
+        Ok(allocate_bytes(result, vm.heap))
     }
 
     #[pymethod(Isalpha)]
     fn isalpha(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.isalpha", vm.heap)?;
-            Ok(Value::Bool(bytes_isalpha(bytes.get(vm.heap))))
-        }
+        args.check_zero_args("bytes.isalpha", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        Ok(Value::Bool(
+            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphabetic()),
+        ))
     }
 
     #[pymethod(Isdigit)]
     fn isdigit(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.isdigit", vm.heap)?;
-            Ok(Value::Bool(bytes_isdigit(bytes.get(vm.heap))))
-        }
+        args.check_zero_args("bytes.isdigit", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        Ok(Value::Bool(
+            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_digit()),
+        ))
     }
 
     #[pymethod(Isalnum)]
     fn isalnum(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.isalnum", vm.heap)?;
-            Ok(Value::Bool(bytes_isalnum(bytes.get(vm.heap))))
-        }
+        args.check_zero_args("bytes.isalnum", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        Ok(Value::Bool(
+            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphanumeric()),
+        ))
     }
 
     #[pymethod(Isspace)]
     fn isspace(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.isspace", vm.heap)?;
-            Ok(Value::Bool(bytes_isspace(bytes.get(vm.heap))))
-        }
+        args.check_zero_args("bytes.isspace", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        Ok(Value::Bool(
+            !bytes.is_empty() && bytes.iter().all(|&b| is_py_whitespace(b)),
+        ))
     }
 
     #[pymethod(Islower)]
     fn islower(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.islower", vm.heap)?;
-            Ok(Value::Bool(bytes_islower(bytes.get(vm.heap))))
+        args.check_zero_args("bytes.islower", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        let mut has_cased = false;
+        for &b in bytes {
+            if b.is_ascii_uppercase() {
+                return Ok(Value::Bool(false));
+            }
+            if b.is_ascii_lowercase() {
+                has_cased = true;
+            }
         }
+        Ok(Value::Bool(has_cased))
     }
 
     #[pymethod(Isupper)]
     fn isupper(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.isupper", vm.heap)?;
-            Ok(Value::Bool(bytes_isupper(bytes.get(vm.heap))))
+        args.check_zero_args("bytes.isupper", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        let mut has_cased = false;
+        for &b in bytes {
+            if b.is_ascii_lowercase() {
+                return Ok(Value::Bool(false));
+            }
+            if b.is_ascii_uppercase() {
+                has_cased = true;
+            }
         }
+        Ok(Value::Bool(has_cased))
     }
 
     #[pymethod(Isascii)]
@@ -2690,11 +2540,34 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
     #[pymethod(Istitle)]
     fn istitle(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.istitle", vm.heap)?;
-            Ok(Value::Bool(bytes_istitle(bytes.get(vm.heap))))
+        args.check_zero_args("bytes.istitle", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        if bytes.is_empty() {
+            return Ok(Value::Bool(false));
         }
+
+        let mut prev_cased = false;
+        let mut has_cased = false;
+
+        for &b in bytes {
+            if b.is_ascii_uppercase() {
+                if prev_cased {
+                    return Ok(Value::Bool(false));
+                }
+                prev_cased = true;
+                has_cased = true;
+            } else if b.is_ascii_lowercase() {
+                if !prev_cased {
+                    return Ok(Value::Bool(false));
+                }
+                prev_cased = true;
+                has_cased = true;
+            } else {
+                prev_cased = false;
+            }
+        }
+
+        Ok(Value::Bool(has_cased))
     }
 
     #[pymethod(Count)]
@@ -2875,12 +2748,88 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 
     #[pymethod(Translate)]
     fn translate(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        bytes_translate(&this.view(vm), args, vm)
+        let bytes = this.view(vm);
+        let BytesTranslateArgs { table, delete } = BytesTranslateArgs::from_args(args, vm)?;
+        defer_drop!(table, vm);
+        defer_drop!(delete, vm);
+
+        let table_arr: Option<[u8; 256]> = match table {
+            Value::None => None,
+            v => {
+                let slice = v.try_as_bytes(vm)?;
+                let Ok(arr) = <[u8; 256]>::try_from(slice) else {
+                    return Err(ExcType::value_error("translation table must be 256 characters long"));
+                };
+                Some(arr)
+            }
+        };
+
+        let mut delete_mask = [false; 256];
+        let has_delete = match delete {
+            None => false,
+            Some(v) => {
+                let slice = v.try_as_bytes(vm)?;
+                for &b in slice {
+                    delete_mask[usize::from(b)] = true;
+                }
+                !slice.is_empty()
+            }
+        };
+
+        let src = bytes.get(vm.heap);
+        check_repeat_size(src.len(), 1, &vm.heap.tracker)?;
+        let mut result = Vec::with_capacity(src.len());
+
+        for chunk in src.chunks(SCAN_CHUNK) {
+            vm.heap.tracker.check_time()?;
+            match (&table_arr, has_delete) {
+                (None, false) => result.extend_from_slice(chunk),
+                (None, true) => {
+                    for &b in chunk {
+                        if !delete_mask[usize::from(b)] {
+                            result.push(b);
+                        }
+                    }
+                }
+                (Some(tab), false) => {
+                    for &b in chunk {
+                        result.push(tab[usize::from(b)]);
+                    }
+                }
+                (Some(tab), true) => {
+                    for &b in chunk {
+                        if !delete_mask[usize::from(b)] {
+                            result.push(tab[usize::from(b)]);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(allocate_bytes(result, vm.heap))
     }
 
     #[pyclassmethod(Maketrans)]
     fn maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_maketrans(args, vm).map(CallResult::Value)
+        let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
+        let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
+        defer_drop!(frm_val, vm);
+        defer_drop!(to_val, vm);
+
+        let frm = frm_val.try_as_bytes(vm)?;
+        let to = to_val.try_as_bytes(vm)?;
+
+        if frm.len() != to.len() {
+            return Err(ExcType::value_error("maketrans arguments must have same length"));
+        }
+
+        let mut table: [u8; 256] = array::from_fn(|i| u8::try_from(i).unwrap_or(0));
+        for (i, (&f, &t)) in frm.iter().zip(to.iter()).enumerate() {
+            vm.heap.tracker.check_time_every(i)?;
+            table[usize::from(f)] = t;
+        }
+
+        Ok(CallResult::Value(allocate_bytes(table.to_vec(), vm.heap)))
     }
 
     #[pyclassmethod(Fromhex)]
@@ -2890,31 +2839,8 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 }
 
 // =============================================================================
-// maketrans and translate methods
+// Translation
 // =============================================================================
-
-/// Implements Python's `bytes.maketrans(frm, to)` staticmethod.
-fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
-    let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
-    defer_drop!(frm_val, vm);
-    defer_drop!(to_val, vm);
-
-    let frm = frm_val.try_as_bytes(vm)?;
-    let to = to_val.try_as_bytes(vm)?;
-
-    if frm.len() != to.len() {
-        return Err(ExcType::value_error("maketrans arguments must have same length"));
-    }
-
-    let mut table: [u8; 256] = array::from_fn(|i| u8::try_from(i).unwrap_or(0));
-    for (i, (&f, &t)) in frm.iter().zip(to.iter()).enumerate() {
-        vm.heap.tracker.check_time_every(i)?;
-        table[usize::from(f)] = t;
-    }
-
-    Ok(allocate_bytes(table.to_vec(), vm.heap))
-}
 
 /// Argument shape for `bytes.translate(table, /, delete=b'')`.
 #[derive(FromArgs)]
@@ -2924,66 +2850,4 @@ struct BytesTranslateArgs {
     table: Value,
     #[from_args(default)]
     delete: Option<Value>,
-}
-
-/// Implements Python's `bytes.translate(table, /, delete=b'')` method.
-fn bytes_translate<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let BytesTranslateArgs { table, delete } = BytesTranslateArgs::from_args(args, vm)?;
-    defer_drop!(table, vm);
-    defer_drop!(delete, vm);
-
-    let table_arr: Option<[u8; 256]> = match table {
-        Value::None => None,
-        v => {
-            let slice = v.try_as_bytes(vm)?;
-            let Ok(arr) = <[u8; 256]>::try_from(slice) else {
-                return Err(ExcType::value_error("translation table must be 256 characters long"));
-            };
-            Some(arr)
-        }
-    };
-
-    let mut delete_mask = [false; 256];
-    let has_delete = match delete {
-        None => false,
-        Some(v) => {
-            let slice = v.try_as_bytes(vm)?;
-            for &b in slice {
-                delete_mask[usize::from(b)] = true;
-            }
-            !slice.is_empty()
-        }
-    };
-
-    let src = bytes.get(vm.heap);
-    check_repeat_size(src.len(), 1, &vm.heap.tracker)?;
-    let mut result = Vec::with_capacity(src.len());
-
-    for chunk in src.chunks(SCAN_CHUNK) {
-        vm.heap.tracker.check_time()?;
-        match (&table_arr, has_delete) {
-            (None, false) => result.extend_from_slice(chunk),
-            (None, true) => {
-                for &b in chunk {
-                    if !delete_mask[usize::from(b)] {
-                        result.push(b);
-                    }
-                }
-            }
-            (Some(tab), false) => {
-                for &b in chunk {
-                    result.push(tab[usize::from(b)]);
-                }
-            }
-            (Some(tab), true) => {
-                for &b in chunk {
-                    if !delete_mask[usize::from(b)] {
-                        result.push(tab[usize::from(b)]);
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(allocate_bytes(result, vm.heap))
 }
