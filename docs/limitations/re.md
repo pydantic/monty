@@ -26,7 +26,7 @@ with `re.compile(p) is p` and the `cannot process flags argument with a compiled
 signature/type error messages
 match CPython's, with these divergences:
 
-- `re.sub` and `Pattern.sub` accept `str` and `bytes` replacement templates, but not callable replacements.
+- `re.sub` and `Pattern.sub` do not support callable replacements.
 - A negative or `> 0xFFFF` integer `flags` value raises
     `TypeError: flags must be a non-negative integer`; CPython accepts larger
     int-sized values and handles negative values according to the resulting flag
