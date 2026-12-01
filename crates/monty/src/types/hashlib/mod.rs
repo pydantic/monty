@@ -631,12 +631,10 @@ impl<'heap> PyAttrs<'heap> for PyHashXofImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        {
-            let XofDigestArgs { length } = XofDigestArgs::from_args(args, vm)?;
-            let length = xof_length(length, 1, vm)?;
-            let digest = this.get(vm.heap).digest_xof(length, &vm.heap.tracker)?;
-            Ok(CallResult::Value(allocate_bytes(digest, vm.heap)))
-        }
+        let XofDigestArgs { length } = XofDigestArgs::from_args(args, vm)?;
+        let length = xof_length(length, 1, vm)?;
+        let digest = this.get(vm.heap).digest_xof(length, &vm.heap.tracker)?;
+        Ok(CallResult::Value(allocate_bytes(digest, vm.heap)))
     }
 
     #[pymethod(Hexdigest)]
@@ -645,13 +643,11 @@ impl<'heap> PyAttrs<'heap> for PyHashXofImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        {
-            let XofHexdigestArgs { length } = XofHexdigestArgs::from_args(args, vm)?;
-            // The raw digest stays live while its hex is built.
-            let length = xof_length(length, 3, vm)?;
-            let digest = this.get(vm.heap).digest_xof(length, &vm.heap.tracker)?;
-            Ok(CallResult::Value(allocate_string(hex_string(&digest), vm.heap)))
-        }
+        let XofHexdigestArgs { length } = XofHexdigestArgs::from_args(args, vm)?;
+        // The raw digest stays live while its hex is built.
+        let length = xof_length(length, 3, vm)?;
+        let digest = this.get(vm.heap).digest_xof(length, &vm.heap.tracker)?;
+        Ok(CallResult::Value(allocate_string(hex_string(&digest), vm.heap)))
     }
 
     #[pymethod(Copy)]

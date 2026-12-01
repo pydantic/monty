@@ -687,41 +687,35 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
 
     #[pymethod(Glob)]
     fn glob<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        {
-            let PathGlobArgs {
-                pattern,
-                case_sensitive,
-                recurse_symlinks,
-            } = PathGlobArgs::from_args(args, vm)?;
-            let base = this.get(vm.heap).as_str().to_owned();
-            path_glob(&base, pattern, false, case_sensitive, recurse_symlinks, vm)
-        }
+        let PathGlobArgs {
+            pattern,
+            case_sensitive,
+            recurse_symlinks,
+        } = PathGlobArgs::from_args(args, vm)?;
+        let base = this.get(vm.heap).as_str().to_owned();
+        path_glob(&base, pattern, false, case_sensitive, recurse_symlinks, vm)
     }
 
     #[pymethod(Rglob)]
     fn rglob<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        {
-            let PathRglobArgs {
-                pattern,
-                case_sensitive,
-                recurse_symlinks,
-            } = PathRglobArgs::from_args(args, vm)?;
-            let base = this.get(vm.heap).as_str().to_owned();
-            path_glob(&base, pattern, true, case_sensitive, recurse_symlinks, vm)
-        }
+        let PathRglobArgs {
+            pattern,
+            case_sensitive,
+            recurse_symlinks,
+        } = PathRglobArgs::from_args(args, vm)?;
+        let base = this.get(vm.heap).as_str().to_owned();
+        path_glob(&base, pattern, true, case_sensitive, recurse_symlinks, vm)
     }
 
     #[pymethod(Walk)]
     fn walk<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        {
-            let PathWalkArgs {
-                top_down,
-                on_error,
-                follow_symlinks,
-            } = PathWalkArgs::from_args(args, vm)?;
-            let top = this.get(vm.heap).as_str().to_owned();
-            walk_call(top, true, top_down.bool(), on_error, follow_symlinks.bool(), vm)
-        }
+        let PathWalkArgs {
+            top_down,
+            on_error,
+            follow_symlinks,
+        } = PathWalkArgs::from_args(args, vm)?;
+        let top = this.get(vm.heap).as_str().to_owned();
+        walk_call(top, true, top_down.bool(), on_error, follow_symlinks.bool(), vm)
     }
 
     #[pymethod(IsAbsolute)]
@@ -839,19 +833,17 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
 
     #[pymethod(Open)]
     fn open<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        {
-            // `Path.open(mode='r', ...)` is `open(self, mode, ...)` with
-            // `self` prepended as the implicit `file` argument. Reuses
-            // `builtin_open`'s mode/kwarg validation (including rejection
-            // of `+`/`x` modes and non-default `buffering`/`encoding`/
-            // `errors`/`newline`) so the two entry points stay in sync.
-            //
-            // The `inc_ref` is required because the prepended `Value::Ref`
-            // is dropped by `builtin_open` via `defer_drop!` once the path
-            // string has been extracted, balancing the refcount.
-            let args = args.prepend(this.clone_value(vm.heap));
-            builtin_open(vm, args)
-        }
+        // `Path.open(mode='r', ...)` is `open(self, mode, ...)` with
+        // `self` prepended as the implicit `file` argument. Reuses
+        // `builtin_open`'s mode/kwarg validation (including rejection
+        // of `+`/`x` modes and non-default `buffering`/`encoding`/
+        // `errors`/`newline`) so the two entry points stay in sync.
+        //
+        // The `inc_ref` is required because the prepended `Value::Ref`
+        // is dropped by `builtin_open` via `defer_drop!` once the path
+        // string has been extracted, balancing the refcount.
+        let args = args.prepend(this.clone_value(vm.heap));
+        builtin_open(vm, args)
     }
 
     #[pymethod(Exists)]
