@@ -606,6 +606,9 @@ impl<'h> HeapObjectRead<'h, TextWrapper> {
                 text.py_type_name(vm)
             )));
         };
+        // The copy, its newline translation and the encoded bytes are live together.
+        let len = text.as_str(vm).len();
+        vm.heap.tracker.check_allocation(len.saturating_mul(3))?;
         let text = text.as_str(vm).to_owned();
         self.ensure_open(vm)?;
         let wrapper = self.get(vm.heap);

@@ -84,8 +84,17 @@ pub(crate) fn write_name_repr(
     if heap_ids.contains(&self_id) {
         return Err(ExcType::runtime_error_reentrant_repr(class));
     }
-    let Ok(name) = get_attr(stream, StaticStrings::Name, vm) else {
-        return Ok(());
+    // Held across the name's repr, which can be another wrapper's: a long chain then
+    // raises `RecursionError` instead of overflowing the Rust stack.
+    vm.enter_run_reentry()?;
+    let vm = &mut *RunReentryGuard::new(vm);
+    // CPython leaves the name out when looking it up raises `AttributeError` or `ValueError`.
+    let name = match get_attr(stream, StaticStrings::Name, vm) {
+        Ok(name) => name,
+        Err(err) if err.is_catchable(ExcType::AttributeError) || err.is_catchable(ExcType::ValueError) => {
+            return Ok(());
+        }
+        Err(err) => return Err(err),
     };
     defer_drop!(name, vm);
     f.write_str(" name=")?;

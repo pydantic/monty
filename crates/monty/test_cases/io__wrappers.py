@@ -62,8 +62,9 @@ assert w.newlines == ('\r', '\r\n')
 check(TypeError, "'float' object cannot be interpreted as an integer", lambda: TextIOWrapper(BytesIO()).readline(1.0))
 
 # === TextIOWrapper: writing ===
+# `newline='\n'` throughout: CPython's default writes `\r\n` on Windows.
 b = BytesIO()
-w = TextIOWrapper(b, encoding='utf-8')
+w = TextIOWrapper(b, encoding='utf-8', newline='\n')
 assert w.write('h\xe9\n') == 3
 assert w.tell() == 4
 w.flush()
@@ -74,11 +75,11 @@ w.write('a\nb')
 w.flush()
 assert b.getvalue() == b'a\r\nb'
 b = BytesIO()
-w = TextIOWrapper(b, line_buffering=True)
+w = TextIOWrapper(b, line_buffering=True, newline='\n')
 assert w.write('a\n') == 2
 assert b.getvalue() == b'a\n'
 b = BytesIO()
-w = TextIOWrapper(b)
+w = TextIOWrapper(b, newline='\n')
 w.writelines(['x', 'y\n'])
 w.flush()
 assert b.getvalue() == b'xy\n'
@@ -556,7 +557,7 @@ assert r.closed
 
 # === wrappers layered on each other ===
 b = BytesIO()
-w = TextIOWrapper(BufferedWriter(b), encoding='utf-8')
+w = TextIOWrapper(BufferedWriter(b), encoding='utf-8', newline='\n')
 w.write('layered ☃\n')
 w.flush()
 assert b.getvalue() == 'layered ☃\n'.encode()
@@ -564,7 +565,7 @@ assert TextIOWrapper(BufferedReader(BytesIO(b'one\ntwo\n'))).readlines() == ['on
 
 # === wrappers as file arguments ===
 b = BytesIO()
-w = TextIOWrapper(b, encoding='utf-8')
+w = TextIOWrapper(b, encoding='utf-8', newline='\n')
 json.dump({'a': 1}, w)
 print('hi', file=w)
 csv.writer(w).writerow(['x', 'y'])
@@ -599,6 +600,22 @@ raw = LoopNamedRaw()
 t = TextIOWrapper(raw, encoding='utf-8')
 raw.name = t
 check(RuntimeError, 'reentrant call inside _io.TextIOWrapper.__repr__', lambda: repr(t))
+
+
+# A `name` raising `AttributeError` or `ValueError` is left out; anything else propagates.
+class FailingName(LoopNamedRaw):
+    error = ValueError
+
+    @property
+    def name(self):
+        raise self.error('no name')
+
+
+raw = FailingName()
+r = BufferedReader(raw)
+assert repr(r) == '<_io.BufferedReader>'
+raw.error = TypeError
+check(TypeError, 'no name', lambda: repr(r))
 
 # === copying ===
 check(TypeError, "cannot pickle 'TextIOWrapper' instances", lambda: copy.copy(TextIOWrapper(BytesIO())))
@@ -674,6 +691,11 @@ if sys.platform == 'monty':
         "underlying read() should have returned a bytes-like object, not 'NoneType'",
         lambda: TextIOWrapper(NoneBuffer(), encoding='utf-8').readline(),
     )
+    # The sandbox is POSIX, so the default `newline` writes `\n` on every host.
+    b = BytesIO()
+    w = TextIOWrapper(b)
+    w.write('a\n')
+    assert b.getvalue() == b'a\n'
     # The sandbox's locale encoding is UTF-8; CPython's depends on the host.
     assert TextIOWrapper(BytesIO()).encoding == 'UTF-8'
     assert repr(TextIOWrapper(BytesIO())) == "<_io.TextIOWrapper encoding='UTF-8'>"
@@ -682,6 +704,38 @@ if sys.platform == 'monty':
     try:
         for _ in range(20):
             nested = BufferedReader(nested)
+        assert False, 'expected RecursionError'
+    except RecursionError:
+        pass
+
+    # A raw `read()` that drains the reader it feeds leaves `readline()` consistent.
+    class Reentrant:
+        closed = False
+        reads = 0
+
+        def readable(self):
+            return True
+
+        def read(self, size=-1):
+            self.reads += 1
+            if self.reads == 1:
+                return b'aaaa'
+            if self.reads == 2:
+                drained.read1(4)
+                return b'x'
+            return b''
+
+    drained = BufferedReader(Reentrant(), 4)
+    assert drained.readline() == b'x'
+
+    # A long chain of wrappers linked through `name` is refused rather than overflowing.
+    chain = None
+    for _ in range(100):
+        link = LoopNamedRaw()
+        link.name = chain
+        chain = BufferedReader(link)
+    try:
+        repr(chain)
         assert False, 'expected RecursionError'
     except RecursionError:
         pass

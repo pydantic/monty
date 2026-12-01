@@ -631,6 +631,8 @@ impl<'h> HeapObjectRead<'h, Buffered> {
             vm.heap.tracker.check_memory_time_every(chunks)?;
             chunks += 1;
             let stream = self.get_mut(vm.heap);
+            // A raw `read()` can re-enter this stream and drain `ahead`.
+            scanned = scanned.min(stream.ahead.len());
             let end = stream.ahead[scanned..]
                 .iter()
                 .position(|&b| b == b'\n')

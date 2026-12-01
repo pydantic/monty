@@ -55,6 +55,8 @@ methods they call.
     (`latin-1`) raise `LookupError` (see [encoding.md](encoding.md)).
     `encoding=None` and `encoding='locale'` report `'UTF-8'`, the sandbox's locale encoding, where CPython reports the
     host's.
+- **`TextIOWrapper(newline=None)` writes `\n` unchanged on every host**, as `open()` files do, because the sandbox's
+    `os.linesep` is `\n` (see [open.md](open.md)); CPython writes `\r\n` on Windows.
 - **`TextIOWrapper.tell()`** is the buffer's position less the encoded length of the text not yet returned.
     That is CPython's cookie whenever its decoder holds no state, but it is wrong after a decode that substituted
     characters (`errors='replace'`).
