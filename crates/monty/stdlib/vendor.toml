@@ -20,6 +20,7 @@ files = [
     "keyword.py",
     "stat.py",
     "textwrap.py",
+    "this.py",
 ]
 
 # `make test-cpython` prepares all of Lib/test but runs only these suites.

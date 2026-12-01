@@ -852,12 +852,10 @@ impl<'heap> PyAttrs<'heap> for PyDictItemsViewImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        {
-            let other = args.get_one_arg("dict_items.isdisjoint", vm.heap)?;
-            defer_drop!(other, vm);
-            let disjoint = view_isdisjoint(this.set_like(vm), this.id(), other, vm)?;
-            Ok(CallResult::Value(Value::Bool(disjoint)))
-        }
+        let other = args.get_one_arg("dict_items.isdisjoint", vm.heap)?;
+        defer_drop!(other, vm);
+        let disjoint = view_isdisjoint(this.set_like(vm), this.id(), other, vm)?;
+        Ok(CallResult::Value(Value::Bool(disjoint)))
     }
 }
 
@@ -873,11 +871,9 @@ impl<'heap> PyAttrs<'heap> for PyDictKeysViewImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        {
-            let other = args.get_one_arg("dict_keys.isdisjoint", vm.heap)?;
-            defer_drop!(other, vm);
-            let disjoint = view_isdisjoint(this.set_like(vm), this.id(), other, vm)?;
-            Ok(CallResult::Value(Value::Bool(disjoint)))
-        }
+        let other = args.get_one_arg("dict_keys.isdisjoint", vm.heap)?;
+        defer_drop!(other, vm);
+        let disjoint = view_isdisjoint(this.set_like(vm), this.id(), other, vm)?;
+        Ok(CallResult::Value(Value::Bool(disjoint)))
     }
 }

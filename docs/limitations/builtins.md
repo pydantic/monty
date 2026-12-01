@@ -6,17 +6,18 @@ Python.
 
 ## Implemented builtin functions
 
-`abs`, `all`, `any`, `bin`, `chr`, `delattr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
-`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `iter`, `len`,
+`abs`, `all`, `any`, `ascii`, `bin`, `chr`, `delattr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
+`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `issubclass`, `iter`, `len`,
 `locals`, `map`, `max`, `min`, `next`, `oct`, `open`, `ord`, `pow`, `print`, `repr`,
 `reversed`, `round`, `setattr`, `sorted`, `sum`, `type`, `zip`.
 `eval`, `exec` and `locals` are described in [eval_exec.md](eval_exec.md).
 
 ## Implemented type constructors (also builtins)
 
-`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `property`, `range`,
+`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
 `set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
+See [classes](classes.md#object) for limitations on `object`.
 
 ## Builtins that are NOT implemented
 
@@ -25,16 +26,13 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `bytearray`, `memoryview`, `object`, `ascii`.
+- **Construction / coercion**: `bytearray`, `memoryview`.
 - **Other**: `callable`, `aiter`, `anext`.
-
-`object` exists as the root class but cannot be instantiated, and `issubclass()`
-works on classes; see [classes.md](classes.md#inheritance).
 
 ## Behavioural divergences
 
-- **No `__class__` on builtin values** — `[].__class__`, `list.__class__` and
-    `list[int].__class__` raise `AttributeError`. Use `type(x)`.
+- **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
+    when reading `__class__`. Use `type(x)`.
 - **Builtin methods are call-only** — reading one without calling it raises
     `AttributeError`, so `[1].append`, `'a'.upper`, `{}.get`, `dict.fromkeys`
     and `list.__class_getitem__` cannot be assigned, passed as a callback or

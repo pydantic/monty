@@ -38,7 +38,6 @@ use crate::{
         LazyHeapSet, PyTrait, Type, TypeRef,
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
-        str::allocate_string,
         tuple::allocate_tuple,
     },
     value::{EitherStr, Value, eq_bigint, float_pow_value},
@@ -281,10 +280,6 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
 
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Int.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -836,10 +831,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
         Type::Int.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
         Ok(!self.get(vm.heap).is_zero())
     }
@@ -865,7 +856,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let value = self.get(vm.heap);
         value.check_str_digits_limit()?;
-        Ok(allocate_string(value.to_string(), vm.heap))
+        Ok(Value::from_str(value.to_string(), vm.heap))
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

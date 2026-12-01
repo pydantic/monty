@@ -23,6 +23,7 @@ property
 abs
 all
 any
+ascii
 bin
 chr
 copyright
