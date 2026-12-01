@@ -8,4 +8,5 @@ the del statements and calls pattern.search directly. In io, Monty removes the
 abstract base classes, the Reader and Writer protocols and the _io names it does
 not provide. In urllib.parse, Monty replaces the named-tuple result bases,
 validates bracketed addresses without ipaddress, adapts byte handling and
-path joining, and drops deprecation warnings. See patches/ for the source changes.
+path joining, caches URL components instead of result instances, and drops
+deprecation warnings. See patches/ for the source changes.

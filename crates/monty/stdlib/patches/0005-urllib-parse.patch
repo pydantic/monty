@@ -1,5 +1,6 @@
 Adapt urllib.parse to Monty without requiring named-tuple or dict subclassing, ipaddress, types, warnings,
-mutable bytes, del or list slice assignment. Keep bracketed-host validation without importing ipaddress.
+mutable bytes, del or list slice assignment. Keep bracketed-host validation without importing ipaddress and
+cache URL components instead of mutable result instances.
 
 --- a/urllib/parse.py
 +++ b/urllib/parse.py
@@ -18,6 +19,15 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
  
  __all__ = ["urlparse", "urlunparse", "urljoin", "urldefrag",
             "urlsplit", "urlunsplit", "urlencode", "parse_qs",
+@@ -93,7 +90,7 @@
+ 
+ def clear_cache():
+     """Clear internal performance caches. Undocumented; some tests want it."""
+-    urlsplit.cache_clear()
++    _cached_urlsplit.cache_clear()
+     _byte_quoter_factory.cache_clear()
+ 
+ # Helpers for bytes handling
 @@ -184,8 +181,6 @@
                  raise ValueError("Port out of range 0-65535")
          return port
@@ -207,7 +217,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
  
      The username, password, hostname, and port sub-components of netloc
      can also be accessed as attributes of the returned object.
-@@ -464,10 +482,40 @@
+@@ -464,21 +482,48 @@
      if hostname.startswith(('v', 'V')):
          if not re.match(r"\A[vV][a-fA-F0-9]+\..+\z", hostname):
              raise ValueError(f"IPvFuture address is invalid")
@@ -245,13 +255,15 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
 -        ip = ipaddress.ip_address(hostname) # Throws Value Error if not IPv6 or IPv4
 -        if isinstance(ip, ipaddress.IPv4Address):
 -            raise ValueError(f"An IPv4 address cannot be in brackets")
+-
+-# typed=True avoids BytesWarnings being emitted during cache key
+-# comparison since this API supports both bytes and str input.
+-@functools.lru_cache(typed=True)
 +        parts = address.split(':', 8)
 +        valid_count = len(parts) == 8
 +    return valid_count and all(1 <= len(part) <= 4 and all(c in _hexdig for c in part) for part in parts)
- 
- # typed=True avoids BytesWarnings being emitted during cache key
- # comparison since this API supports both bytes and str input.
-@@ -476,9 +524,9 @@
++
+ def urlsplit(url, scheme='', allow_fragments=True):
      """Parse a URL into 5 components:
      <scheme>://<netloc>/<path>?<query>#<fragment>
  
@@ -264,7 +276,26 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
  
      The username, password, hostname, and port sub-components of netloc
      can also be accessed as attributes of the returned object.
-@@ -616,7 +664,7 @@
+@@ -493,10 +538,16 @@
+     Note that % escapes are not expanded.
+     """
+ 
+-    url, scheme, _coerce_result = _coerce_args(url, scheme)
+-    scheme, netloc, url, query, fragment = _urlsplit(url, scheme, allow_fragments)
++    (scheme, netloc, url, query, fragment), _coerce_result = _cached_urlsplit(url, scheme, allow_fragments)
+     v = SplitResult(scheme or '', netloc or '', url, query or '', fragment or '')
+     return _coerce_result(v)
++
++# Cache the immutable components, not the result instance returned to the caller.
++# typed=True avoids BytesWarnings when comparing bytes and str cache keys.
++@functools.lru_cache(typed=True)
++def _cached_urlsplit(url, scheme, allow_fragments):
++    url, scheme, _coerce_result = _coerce_args(url, scheme)
++    return _urlsplit(url, scheme, allow_fragments), _coerce_result
+ 
+ def _urlsplit(url, scheme=None, allow_fragments=True):
+     # Only lstrip url as some applications rely on preserving trailing space.
+@@ -616,7 +667,7 @@
      if base_parts[-1] != '':
          # the last item is not a directory, so will not be taken into account
          # in resolving the relative path
@@ -273,7 +304,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
  
      # for rfc3986, ignore all base path should the first character be root.
      if path[:1] == '/':
-@@ -625,7 +673,8 @@
+@@ -625,7 +676,8 @@
          segments = base_parts + path.split('/')
          # filter out elements that would cause redundant slashes on re-joining
          # the resolved_path
@@ -283,7 +314,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
  
      resolved_path = []
  
-@@ -654,9 +703,8 @@
+@@ -654,9 +706,8 @@
  def urldefrag(url):
      """Removes any existing fragment from URL.
  
@@ -295,7 +326,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      """
      url, _coerce_result = _coerce_args(url)
      if '#' in url:
-@@ -674,20 +722,20 @@
+@@ -674,20 +725,20 @@
      """unquote_to_bytes('abc%20def') -> b'abc def'."""
      return bytes(_unquote_impl(string))
  
@@ -321,7 +352,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      # Delay the initialization of the table to not waste memory
      # if the function is never called
      global _hextobyte
-@@ -696,12 +744,12 @@
+@@ -696,12 +747,12 @@
                        for a in _hexdig for b in _hexdig}
      for item in bits[1:]:
          try:
@@ -339,7 +370,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
  
  _asciire = re.compile('([\x00-\x7f]+)')
  
-@@ -728,8 +776,8 @@
+@@ -728,8 +779,8 @@
      if isinstance(string, bytes):
          return _unquote_impl(string).decode(encoding, errors)
      if '%' not in string:
@@ -350,7 +381,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
          return string
      if encoding is None:
          encoding = 'utf-8'
-@@ -821,18 +869,10 @@
+@@ -821,18 +872,10 @@
      elif qs is None:
          return []
      else:
@@ -371,7 +402,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
          if isinstance(separator, str):
              separator = bytes(separator, 'ascii')
          eq = b'='
-@@ -877,27 +917,6 @@
+@@ -877,27 +920,6 @@
                           b'_.-~')
  _ALWAYS_SAFE_BYTES = bytes(_ALWAYS_SAFE)
  
@@ -399,7 +430,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
  
  def quote(string, safe='/', encoding=None, errors=None):
      """quote('abc def') -> 'abc%20def'
-@@ -973,14 +992,15 @@
+@@ -973,14 +995,15 @@
  # Expectation: A typical program is unlikely to create more than 5 of these.
  @functools.lru_cache
  def _byte_quoter_factory(safe):
@@ -417,7 +448,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
          raise TypeError("quote_from_bytes() expected bytes")
      if not bs:
          return ''
-@@ -994,11 +1014,11 @@
+@@ -994,11 +1017,11 @@
          return bs.decode()
      quoter = _byte_quoter_factory(safe)
      if (bs_len := len(bs)) < 200_000:
@@ -431,7 +462,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
                    for i in range(0, bs_len, chunk_size)]
          return ''.join(chunks)
  
-@@ -1019,7 +1039,7 @@
+@@ -1019,7 +1042,7 @@
      specified by quote_via (encoding and errors only if a component is a str).
      """
  
@@ -440,7 +471,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
          query = query.items()
      else:
          # It's a bother at times that strings and string-like objects are
-@@ -1083,8 +1103,6 @@
+@@ -1083,8 +1106,6 @@
  
  
  def to_bytes(url):
@@ -449,7 +480,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _to_bytes(url)
  
  
-@@ -1116,9 +1134,6 @@
+@@ -1116,9 +1137,6 @@
  
  
  def splittype(url):
@@ -459,7 +490,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splittype(url)
  
  
-@@ -1137,9 +1152,6 @@
+@@ -1137,9 +1155,6 @@
  
  
  def splithost(url):
@@ -469,7 +500,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splithost(url)
  
  
-@@ -1160,9 +1172,6 @@
+@@ -1160,9 +1175,6 @@
  
  
  def splituser(host):
@@ -479,7 +510,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splituser(host)
  
  
-@@ -1173,9 +1182,6 @@
+@@ -1173,9 +1185,6 @@
  
  
  def splitpasswd(user):
@@ -489,7 +520,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splitpasswd(user)
  
  
-@@ -1186,9 +1192,6 @@
+@@ -1186,9 +1195,6 @@
  
  
  def splitport(host):
@@ -499,7 +530,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splitport(host)
  
  
-@@ -1209,9 +1212,6 @@
+@@ -1209,9 +1215,6 @@
  
  
  def splitnport(host, defport=-1):
@@ -509,7 +540,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splitnport(host, defport)
  
  
-@@ -1233,9 +1233,6 @@
+@@ -1233,9 +1236,6 @@
  
  
  def splitquery(url):
@@ -519,7 +550,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splitquery(url)
  
  
-@@ -1248,9 +1245,6 @@
+@@ -1248,9 +1248,6 @@
  
  
  def splittag(url):
@@ -529,7 +560,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splittag(url)
  
  
-@@ -1263,9 +1257,6 @@
+@@ -1263,9 +1260,6 @@
  
  
  def splitattr(url):
@@ -539,7 +570,7 @@ mutable bytes, del or list slice assignment. Keep bracketed-host validation with
      return _splitattr(url)
  
  
-@@ -1277,9 +1268,6 @@
+@@ -1277,9 +1271,6 @@
  
  
  def splitvalue(attr):

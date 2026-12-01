@@ -90,7 +90,7 @@ _UNSAFE_URL_BYTES_TO_REMOVE = ['\t', '\r', '\n']
 
 def clear_cache():
     """Clear internal performance caches. Undocumented; some tests want it."""
-    urlsplit.cache_clear()
+    _cached_urlsplit.cache_clear()
     _byte_quoter_factory.cache_clear()
 
 # Helpers for bytes handling
@@ -517,9 +517,6 @@ def _is_ipv6(hostname):
         valid_count = len(parts) == 8
     return valid_count and all(1 <= len(part) <= 4 and all(c in _hexdig for c in part) for part in parts)
 
-# typed=True avoids BytesWarnings being emitted during cache key
-# comparison since this API supports both bytes and str input.
-@functools.lru_cache(typed=True)
 def urlsplit(url, scheme='', allow_fragments=True):
     """Parse a URL into 5 components:
     <scheme>://<netloc>/<path>?<query>#<fragment>
@@ -541,10 +538,16 @@ def urlsplit(url, scheme='', allow_fragments=True):
     Note that % escapes are not expanded.
     """
 
-    url, scheme, _coerce_result = _coerce_args(url, scheme)
-    scheme, netloc, url, query, fragment = _urlsplit(url, scheme, allow_fragments)
+    (scheme, netloc, url, query, fragment), _coerce_result = _cached_urlsplit(url, scheme, allow_fragments)
     v = SplitResult(scheme or '', netloc or '', url, query or '', fragment or '')
     return _coerce_result(v)
+
+# Cache the immutable components, not the result instance returned to the caller.
+# typed=True avoids BytesWarnings when comparing bytes and str cache keys.
+@functools.lru_cache(typed=True)
+def _cached_urlsplit(url, scheme, allow_fragments):
+    url, scheme, _coerce_result = _coerce_args(url, scheme)
+    return _urlsplit(url, scheme, allow_fragments), _coerce_result
 
 def _urlsplit(url, scheme=None, allow_fragments=True):
     # Only lstrip url as some applications rely on preserving trailing space.

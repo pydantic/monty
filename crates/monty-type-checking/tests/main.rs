@@ -76,6 +76,19 @@ assert_type(parse.urlsplit(b'https://example.com').hostname, bytes | None)
 assert_type(parse.urlparse(b'https://example.com').decode(), parse.ParseResult)
 assert_type(parse.urlunsplit(parse.urlsplit('https://example.com')), str)
 
+match parse.urlsplit('https://example.com'):
+    case parse.SplitResult(scheme, _, path, _, _):
+        assert_type(scheme, str)
+        assert_type(path, str)
+
+match parse.urlparse(b'https://example.com'):
+    case parse.ParseResultBytes(_, _, _, params, _, _):
+        assert_type(params, bytes)
+
+match parse.urldefrag('https://example.com#frag'):
+    case parse.DefragResult(_, fragment):
+        assert_type(fragment, str)
+
 @functools.cache
 def identity(n: int) -> int:
     return n

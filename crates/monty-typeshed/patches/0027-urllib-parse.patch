@@ -1,4 +1,5 @@
-Describe the tuple-backed result classes and supported binary input types exposed by the patched urllib.parse.
+Describe the tuple-backed result classes, their positional pattern fields, and supported binary input types
+exposed by the patched urllib.parse.
 
 --- a/urllib/parse.pyi
 +++ b/urllib/parse.pyi
@@ -29,7 +30,7 @@ Describe the tuple-backed result classes and supported binary input types expose
  
  class _NetlocResultMixinStr(_NetlocResultMixinBase[str], _ResultMixinStr):
      __slots__ = ()
-@@ -64,44 +59,82 @@
+@@ -64,44 +59,85 @@
  class _NetlocResultMixinBytes(_NetlocResultMixinBase[bytes], _ResultMixinBytes):
      __slots__ = ()
  
@@ -68,6 +69,7 @@ Describe the tuple-backed result classes and supported binary input types expose
 +    def _replace(self, /, **kwds: AnyStr) -> Self: ...
 +
 +class _DefragResultBase(_ResultTuple[AnyStr]):
++    __match_args__: Final = ("url", "fragment")
 +    def __init__(self, url: AnyStr, fragment: AnyStr) -> None: ...
 +    @property
 +    def url(self) -> AnyStr: ...
@@ -75,6 +77,7 @@ Describe the tuple-backed result classes and supported binary input types expose
 +    def fragment(self) -> AnyStr: ...
 +
 +class _SplitResultBase(_ResultTuple[AnyStr]):
++    __match_args__: Final = ("scheme", "netloc", "path", "query", "fragment")
 +    def __init__(self, scheme: AnyStr, netloc: AnyStr, path: AnyStr, query: AnyStr, fragment: AnyStr) -> None: ...
 +    @property
 +    def scheme(self) -> AnyStr: ...
@@ -88,6 +91,7 @@ Describe the tuple-backed result classes and supported binary input types expose
 +    def fragment(self) -> AnyStr: ...
 +
 +class _ParseResultBase(_ResultTuple[AnyStr]):
++    __match_args__: Final = ("scheme", "netloc", "path", "params", "query", "fragment")
 +    def __init__(self, scheme: AnyStr, netloc: AnyStr, path: AnyStr, params: AnyStr, query: AnyStr, fragment: AnyStr) -> None: ...
 +    @property
 +    def scheme(self) -> AnyStr: ...
@@ -130,7 +134,7 @@ Describe the tuple-backed result classes and supported binary input types expose
  
  def parse_qs(
      qs: AnyStr | None,
-@@ -110,7 +143,7 @@
+@@ -110,7 +146,7 @@
      encoding: str = "utf-8",
      errors: str = "replace",
      max_num_fields: int | None = None,
@@ -139,7 +143,7 @@ Describe the tuple-backed result classes and supported binary input types expose
  ) -> dict[AnyStr, list[AnyStr]]: ...
  def parse_qsl(
      qs: AnyStr | None,
-@@ -119,24 +152,24 @@
+@@ -119,24 +155,24 @@
      encoding: str = "utf-8",
      errors: str = "replace",
      max_num_fields: int | None = None,
@@ -170,7 +174,7 @@ Describe the tuple-backed result classes and supported binary input types expose
  
  # The values are passed through `str()` (unless they are bytes), so anything is valid.
  _QueryType: TypeAlias = (
-@@ -170,22 +203,14 @@
+@@ -170,22 +206,14 @@
  def urlparse(url: str, scheme: str = "", allow_fragments: bool = True) -> ParseResult: ...
  @overload
  def urlparse(

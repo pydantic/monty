@@ -44,6 +44,20 @@ assert parse.urldefrag('https://example.com/a?q=1#frag').url == 'https://example
 assert parse.urldefrag(b'/a#frag').decode().fragment == 'frag'
 assert parse.urldefrag(b'/a#frag').geturl() == b'/a#frag'
 
+match raw:
+    case parse.SplitResultBytes(scheme, _, path, _, _):
+        assert (scheme, path) == (b'https', b'/a')
+    case _:
+        assert False, 'expected a positional SplitResultBytes match'
+
+# === Cached URL components ===
+cached_url = 'https://example.com/original'
+try:
+    urlsplit(cached_url)._values = ('https', 'example.com', '/changed', '', '')
+except AttributeError:
+    pass
+assert urlsplit(cached_url).path == '/original'
+
 # === Joining ===
 assert parse.urljoin('file', 'other') == 'other'
 assert parse.urljoin('https://example.com/dir/file', '../a//b') == 'https://example.com/a/b'
