@@ -28,8 +28,9 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
+    intern::StaticStrings,
     modules::{collections, csv, hashlib, itertools},
-    py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
+    py_attrs::{AttrDef, AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
         builtin_descriptor, complex, date, datetime, decimal,
@@ -228,6 +229,32 @@ macro_rules! native_types {
 }
 
 impl Type {
+    /// Tests methods declared by this type without a second dispatch-table lookup during call preparation.
+    pub(crate) fn declares_method(self, name: StaticStrings) -> bool {
+        const WORDS: usize = <StaticStrings as strum::EnumCount>::COUNT.div_ceil(64);
+        static METHODS: [[u64; WORDS]; Type::ALL.len()] = {
+            let mut methods = [[0; WORDS]; Type::ALL.len()];
+            let mut ty = 0;
+            while ty < Type::ALL.len() {
+                if let Some(attrs) = TYPE_DEFS_CONST[ty].attrs {
+                    let mut i = 0;
+                    while i < attrs.entries.len() {
+                        let (name, definition) = attrs.entries[i];
+                        if matches!(definition, AttrDef::Method(_) | AttrDef::ClassMethod(_)) {
+                            let name = name as usize;
+                            methods[ty][name / 64] |= 1 << (name % 64);
+                        }
+                        i += 1;
+                    }
+                }
+                ty += 1;
+            }
+            methods
+        };
+        let name = name as usize;
+        METHODS[self as usize][name / 64] & (1 << (name % 64)) != 0
+    }
+
     /// The facts about this type.
     #[inline]
     pub(crate) fn def(self) -> &'static TypeDef {

@@ -100,7 +100,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0x5fff_92ca_96ee_82ce)]
+#[monty_macros::explicit_discriminants(checksum = 0xb0ea_ed65_16ea_0e8d)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -631,6 +631,12 @@ pub enum Opcode {
     DeleteSubscr = 133,
     /// Delete a local slot numbered above 255 or in class scope. Operands: u16 slot, u8 class-scope flag.
     DeleteLocalW = 134,
+    /// Selects the call target before its arguments run. Stack: receiver -> receiver, target.
+    PrepareCallAttr = 135,
+    /// Calls the selected target with positional and inline keyword arguments.
+    CallPreparedAttr = 136,
+    /// Calls with an args tuple and optional kwargs. The receiver sits above the target for MethodDictMerge.
+    CallPreparedAttrExtended = 137,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -780,6 +786,7 @@ impl Opcode {
             | Self::BuildFString
             | Self::DictMerge
             | Self::LoadAttr
+            | Self::PrepareCallAttr
             | Self::LoadAttrImport
             | Self::StoreAttr
             | Self::DeleteGlobal
@@ -792,14 +799,17 @@ impl Opcode {
             | Self::JumpIfFalseOrPop
             | Self::ForIter => OperandShape::Offset,
             Self::CallBuiltinFunction | Self::CallBuiltinType | Self::UnpackEx => OperandShape::U8U8,
-            Self::CallAttr | Self::CallAttrExtended | Self::MakeFunction | Self::MatchShape | Self::DeleteLocalW => {
-                OperandShape::U16U8
-            }
+            Self::CallAttr
+            | Self::CallAttrExtended
+            | Self::CallPreparedAttrExtended
+            | Self::MakeFunction
+            | Self::MatchShape
+            | Self::DeleteLocalW => OperandShape::U16U8,
             Self::LoadGlobalCallable | Self::LoadSubmodule => OperandShape::U16U16,
             Self::MakeClosure => OperandShape::U16U8U8,
             Self::LoadName | Self::StoreName | Self::DeleteName => OperandShape::U16U16U8,
             Self::CallFunctionKw => OperandShape::CallKw,
-            Self::CallAttrKw => OperandShape::CallAttrKw,
+            Self::CallAttrKw | Self::CallPreparedAttr => OperandShape::CallAttrKw,
         }
     }
 }
@@ -949,6 +959,8 @@ impl Opcode {
             (MakeFunction, Operand::U16U8(_, defaults)) => 1 - i32::from(defaults),
             // `MatchShape` pushes the test result above the subject it inspects.
             (MatchShape, Operand::U16U8(..)) => 1,
+            (PrepareCallAttr, Operand::U16(_)) => 1,
+            (CallPreparedAttrExtended, Operand::U16U8(_, flags)) => -(2 + i32::from(flags & 1)),
             (CallAttr, Operand::U16U8(_, arg_count)) => -i32::from(arg_count),
             (CallAttrExtended, Operand::U16U8(_, flags)) => -(1 + i32::from(flags & 0x01)),
 
@@ -964,13 +976,13 @@ impl Opcode {
                 -(i32::from(pos_count) + kw_count)
             }
             (
-                CallAttrKw,
+                CallAttrKw | CallPreparedAttr,
                 Operand::CallAttrKw {
                     pos_count, kwname_ids, ..
                 },
             ) => {
                 let kw_count = i32::try_from(kwname_ids.len()).expect("keyword count exceeds i32");
-                -(i32::from(pos_count) + kw_count)
+                -(i32::from(pos_count) + kw_count + i32::from(self == CallPreparedAttr))
             }
 
             // === Fixed-effect, no operand ===

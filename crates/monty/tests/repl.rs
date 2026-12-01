@@ -2399,6 +2399,28 @@ point.boom",
     "#);
 }
 
+/// The argument can install an eager attribute after a lazy host method has been selected.
+#[test]
+fn argument_cannot_replace_selected_host_method() {
+    let code = "def replace():\n point.method = lambda x: 99\n return 5\npoint.method(replace())";
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(code, vec![("point".to_owned(), host_point())], PrintWriter::Disabled)
+        .unwrap();
+    let call = progress.into_function_call().expect("selected the lazy host method");
+    assert_eq!(call.function_name, "method");
+    assert_eq!(call.object_id, Some(MontyUuid::from_u128(42)));
+    let (mut repl, _) = call
+        .resume(MontyObject::none(), PrintWriter::Disabled)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(
+        repl.feed_run("point.method(0)", vec![], PrintWriter::Disabled).unwrap(),
+        MontyObject::int(99)
+    );
+}
+
 /// A host-defined `Point` instance with lazy attributes, for lookup tests.
 fn host_point() -> MontyObject {
     host_point_instance(42)

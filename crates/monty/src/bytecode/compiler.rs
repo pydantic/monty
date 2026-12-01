@@ -2537,7 +2537,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Compiles an attribute call on an object.
     ///
     /// The object should already be on the stack. This compiles the arguments
-    /// and emits a CallAttr opcode with the attribute name and arg count.
+    /// and emits the call with the selected target below its arguments.
     fn compile_method_call(
         &mut self,
         attr: &EitherStr,
@@ -2549,22 +2549,23 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let name_id = attr.string_id().expect("CallAttr requires interned attr name");
         let name_idx = check_name_index_u16(name_id, call_pos)?;
 
-        // Compile arguments based on the argument type
+        self.code.set_location(call_pos, None);
+        if !matches!(args, ArgExprs::Empty) {
+            self.code.emit_u16(Opcode::PrepareCallAttr, name_idx)?;
+        }
         match args {
-            ArgExprs::Empty => {
-                self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 0)?;
-            }
+            // An empty call has no intervening argument code.
+            ArgExprs::Empty => self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 0)?,
             ArgExprs::One(arg) => {
                 self.compile_expr(arg)?;
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 1)?;
+                self.code.emit_call_prepared_attr(name_idx, 1, &[])?;
             }
             ArgExprs::Two(arg1, arg2) => {
                 self.compile_expr(arg1)?;
                 self.compile_expr(arg2)?;
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 2)?;
+                self.code.emit_call_prepared_attr(name_idx, 2, &[])?;
             }
             ArgExprs::Args(args) => {
                 // Check argument count limit
@@ -2579,7 +2580,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
                 let arg_count = u8::try_from(args.len()).expect("argument count exceeds u8");
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, arg_count)?;
+                self.code.emit_call_prepared_attr(name_idx, arg_count, &[])?;
             }
             ArgExprs::Kwargs(kwargs) => {
                 // Keyword-only method call
@@ -2596,7 +2597,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     kwname_ids.push(check_name_index_u16(kwarg.key.name_id, call_pos)?);
                 }
                 self.code.set_location(call_pos, None);
-                self.code.emit_call_attr_kw(name_idx, 0, &kwname_ids)?;
+                self.code.emit_call_prepared_attr(name_idx, 0, &kwname_ids)?;
             }
             ArgExprs::ArgsKargs {
                 args,
@@ -2604,7 +2605,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 var_args,
                 var_kwargs,
             } => {
-                // Check if there's unpacking - use CallAttrExtended
+                // Check if there's unpacking - use CallPreparedAttrExtended
                 if var_args.is_some() || var_kwargs.is_some() {
                     return self.compile_method_call_with_unpacking(
                         name_id,
@@ -2616,7 +2617,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     );
                 }
 
-                // No unpacking - use CallAttrKw for efficiency
+                // No unpacking - use CallPreparedAttr for efficiency
                 let pos_count = args.as_ref().map_or(0, Vec::len);
                 let kw_count = kwargs.as_ref().map_or(0, Vec::len);
 
@@ -2650,7 +2651,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
 
                 self.code.set_location(call_pos, None);
-                self.code.emit_call_attr_kw(
+                self.code.emit_call_prepared_attr(
                     name_idx,
                     u8::try_from(pos_count).expect("positional arg count exceeds u8"),
                     &kwname_ids,
@@ -2659,7 +2660,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
             ArgExprs::GeneralizedCall { args, kwargs } => {
                 // PEP 448: generalized unpacking on a method call.
                 // Receiver is already on the stack; build args tuple and kwargs dict,
-                // then emit CallAttrExtended.
+                // then emit CallPreparedAttrExtended.
+                // MethodDictMerge reads the receiver immediately below the args tuple.
+                self.code.emit(Opcode::Rot2)?;
                 let func_name_id = name_idx;
                 let has_kwargs = !kwargs.is_empty();
 
@@ -2699,10 +2702,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     }
                 }
 
-                // 3. Emit CallAttrExtended
+                // 3. Emit CallPreparedAttrExtended
                 self.code.set_location(call_pos, None);
                 let flags = u8::from(has_kwargs);
-                self.code.emit_u16_u8(Opcode::CallAttrExtended, func_name_id, flags)?;
+                self.code
+                    .emit_u16_u8(Opcode::CallPreparedAttrExtended, func_name_id, flags)?;
             }
         }
         Ok(())
@@ -2711,7 +2715,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Compiles a method call with `*args` and/or `**kwargs` unpacking.
     ///
     /// The receiver object should already be on the stack. This builds the args tuple
-    /// and optional kwargs dict, then emits `CallAttrExtended`.
+    /// and optional kwargs dict, then emits `CallPreparedAttrExtended`.
     fn compile_method_call_with_unpacking(
         &mut self,
         name_id: StringId,
@@ -2722,9 +2726,10 @@ impl<'a, 'i> Compiler<'a, 'i> {
         call_pos: CodeRange,
     ) -> Result<(), CompileError> {
         // Convert the attribute name id up front so the overflow check happens
-        // once and both `DictMerge` (for error messages) and `CallAttrExtended`
+        // once and both `DictMerge` (for error messages) and `CallPreparedAttrExtended`
         // can reuse the converted value.
         let name_idx = check_name_index_u16(name_id, call_pos)?;
+        self.code.emit(Opcode::Rot2)?;
         // 1. Build args tuple
         // Push regular positional args and build list
         let pos_count = args.map_or(0, Vec::len);
@@ -2771,10 +2776,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
         }
 
-        // 3. Call the method with CallAttrExtended
+        // 3. Call the method with CallPreparedAttrExtended
         self.code.set_location(call_pos, None);
         let flags = u8::from(has_kwargs);
-        self.code.emit_u16_u8(Opcode::CallAttrExtended, name_idx, flags)?;
+        self.code
+            .emit_u16_u8(Opcode::CallPreparedAttrExtended, name_idx, flags)?;
         Ok(())
     }
 
