@@ -111,7 +111,7 @@ check(
     "'utf-8' codec can't decode byte 0xff in position 1: invalid start byte",
     lambda: TextIOWrapper(BytesIO(b'a\xff'), encoding='utf-8').read(),
 )
-assert TextIOWrapper(BytesIO(b'a\xff'), errors='replace').read() == 'a�'
+assert TextIOWrapper(BytesIO(b'a\xff'), encoding='utf-8', errors='replace').read() == 'a�'
 
 # === TextIOWrapper: seek, tell, truncate ===
 w = TextIOWrapper(BytesIO(b'abcdef'))
