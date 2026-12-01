@@ -110,14 +110,16 @@ The following modules are present:
 | `statistics`    | [statistics.md](statistics.md)                    |
 | `sys`           | [sys.md](sys.md)                                  |
 | `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
+| `this`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                                |
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
-Each covers only part of its CPython surface — often a small part. `colorsys`, `keyword`, `stat` and `textwrap` run CPython's own source, and `io` a patched copy of it.
-`itertools`, `hashlib`, `tomllib` and `fnmatch` are the other exceptions: `itertools` implements every name it exports, `hashlib` every
-guaranteed algorithm, and `tomllib` and `fnmatch` their whole three- and four-name surfaces.
+Many of these modules implement a subset of their CPython API.
+`colorsys`, `io`, `keyword`, `stat`, `textwrap` and `this` run vendored CPython source.
+`itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
+`tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
 raising `AttributeError` at runtime.
 
