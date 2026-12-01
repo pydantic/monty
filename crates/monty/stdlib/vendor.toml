@@ -39,6 +39,7 @@ suites = [
     "test_errno.py",
     "test_fnmatch.py",
     "test_generator_stop.py",
+    "test_heapq.py",
     "test_int_literal.py",
     "test_json/test_float.py",
     "test_json/test_indent.py",
