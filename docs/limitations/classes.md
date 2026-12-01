@@ -66,8 +66,6 @@ subclass-first rule for reflected operators and `==` all follow CPython.
     (`Base.__init__(self, ...)`, `object.__init_subclass__(**kwargs)`).
 - **No metaclasses**: `class Foo(metaclass=M)` and `**kwargs` unpacking in a
     class statement are rejected at parse time.
-- **`object()` cannot be instantiated**: `object()` and `object.__new__(object)`
-    raise `TypeError: cannot create 'object' instances`; CPython returns a bare object.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
     `Foo.__class__ = ...` raise `TypeError: type controls __class__ and __bases__`.
     CPython allows a compatible `__bases__` assignment.
@@ -532,8 +530,6 @@ every construction request. Divergences:
 
 `object` is the root of every class (see [Inheritance](#inheritance)).
 
-- **`object()` cannot be constructed** — raises `TypeError: cannot create 'object' instances`, where CPython returns a
-    featureless instance.
 - **Only some members resolve.** `__init__`, `__new__`, `__init_subclass__`, `__setattr__`, `__name__`,
     `__qualname__`, `__module__`, `__doc__` (always `None`, as on all native types),
     `__bases__`, `__mro__` and `mro()` work; the rest of what CPython's `object` carries (`__eq__`,

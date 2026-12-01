@@ -1153,6 +1153,12 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Reports which constructor to use when `object.__new__` rejects a type.
+    #[must_use]
+    fn type_error_unsafe_object_new(name: &str, base: &str) -> RunError {
+        Self::type_error(format_args!("object.__new__({name}) is not safe, use {base}.__new__()"))
+    }
+
     /// Creates a TypeError for `__init__` returning a value other than `None`.
     ///
     /// Matches CPython's format: `TypeError: __init__() should return None, not '{type}'`

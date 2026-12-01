@@ -16,7 +16,8 @@ have their own identity rules.
 ## Lossy outputs
 
 Sandbox values without a host representation become strings rather than raising a conversion error.
-Examples include sandbox-defined class objects, functions and compiled `re` patterns, which return their repr text.
+Examples include bare `object()` instances, sandbox-defined class objects, functions and compiled `re` patterns, which
+return their repr text.
 Iterators return type placeholders, and a host-function proxy returned from the sandbox becomes its name.
 Python and JavaScript hosts cannot distinguish these from ordinary sandbox strings with the same text.
 Rust hosts can distinguish the corresponding `MontyNode` variants.
