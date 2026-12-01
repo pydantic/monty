@@ -32,10 +32,10 @@ pub fn builtin_type(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 }
 
 /// The inherited type constructor. Only exact type supports the one-argument query.
-pub(crate) fn call_type(candidate: TypeRef, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+pub(crate) fn call_type(metaclass: TypeRef, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (mut pos, kwargs) = args.into_parts();
     match pos.len() {
-        1 if candidate == Type::Type => {
+        1 if metaclass == Type::Type => {
             let value = pos.next().expect("length checked");
             if kwargs.is_empty() {
                 Ok(CallResult::Value(type_of(vm, value)))
@@ -49,12 +49,12 @@ pub(crate) fn call_type(candidate: TypeRef, vm: &mut VM<'_>, args: ArgValues) ->
             let name = pos.next().expect("length checked");
             let bases = pos.next().expect("length checked");
             let namespace = pos.next().expect("length checked");
-            create_class(candidate, vm, name, bases, namespace, kwargs)
+            create_class(metaclass, vm, name, bases, namespace, kwargs)
         }
         count => {
             pos.drop_with(vm);
             kwargs.drop_with(vm);
-            if candidate == Type::Type {
+            if metaclass == Type::Type {
                 Err(ExcType::type_error("type() takes 1 or 3 arguments"))
             } else {
                 Err(ExcType::type_error(format!(
@@ -95,7 +95,7 @@ pub(crate) fn type_of_ref(vm: &mut VM<'_>, value: &Value) -> Value {
 /// without `__hash__`, as CPython's `type_new` does. Keyword arguments go to
 /// the parent's `__init_subclass__`.
 fn create_class(
-    candidate: TypeRef,
+    initial_metaclass: TypeRef,
     vm: &mut VM<'_>,
     name: Value,
     bases: Value,
@@ -119,7 +119,7 @@ fn create_class(
         let got = namespace.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 3, "dict", got));
     };
-    let winner = select_metaclass(candidate, tuple, vm)?;
+    let winner = select_metaclass(initial_metaclass, tuple, vm)?;
     if let TypeRef::Class(id) = winner {
         reject_metaclass_hooks(id, &["__new__", "__init__", "mro"], vm)?;
     }
@@ -246,16 +246,15 @@ fn metaclass_conflict() -> RunError {
 }
 
 /// Select before the class body can run Python or suspend.
-pub(crate) fn prepare_metaclass(candidate: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<Value> {
-    let Some(candidate) =
-        TypeRef::from_value(candidate, vm.heap).filter(|ty| ty.is_subclass_of(Type::Type.into(), vm.heap))
+pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<Value> {
+    let Some(initial_metaclass) = TypeRef::from_value(initial_metaclass, vm.heap).filter(|ty| ty.is_metaclass(vm.heap))
     else {
         return Err(ExcType::not_implemented("Monty requires a metaclass derived from type").into());
     };
     let tuple = bases
         .get_as::<Tuple>(vm.heap)
         .expect("compiler builds class bases as a tuple");
-    let winner = select_metaclass(candidate, tuple, vm)?;
+    let winner = select_metaclass(initial_metaclass, tuple, vm)?;
     if let TypeRef::Class(id) = winner {
         reject_metaclass_hooks(id, &["__prepare__"], vm)?;
         if let HeapData::Class(meta) = vm.heap.get(id)

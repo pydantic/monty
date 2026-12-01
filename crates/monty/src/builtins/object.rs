@@ -163,12 +163,11 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             let name = ty.dunder_name();
             return Err(ExcType::type_error_unsafe_object_new(name, name));
         }
-        Some(ty @ TypeRef::Class(id))
-            if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_subclass_of(Type::Type.into(), vm.heap) =>
-        {
+        Some(ty @ TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_metaclass(vm.heap) => {
             id
         }
         Some(ty @ TypeRef::Class(id)) => {
+            // Metaclasses, named tuple classes and host classes require their own allocators.
             let name = ty.dunder_name(vm.heap, vm.interns);
             let base = match vm.heap.get(id) {
                 // Metaclasses and opaque host classes name their own constructor.
