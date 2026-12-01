@@ -91,10 +91,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
         None
     }
 
+    /// Uses the persisted heap ID so dict and set keys keep their hash after restore.
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
     }
 
+    /// Returns `NotImplemented` for a different object so its `__eq__` can run.
     fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(matches!(other, Value::Ref(id) if *id == self.id()).then_some(true))
     }
