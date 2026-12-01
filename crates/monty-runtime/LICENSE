@@ -29,7 +29,10 @@ In keyword, Monty replaces the bound frozenset membership methods with Python fu
 Monty removes the optional _stat accelerator import. In textwrap, Monty removes
 the del statements and calls pattern.search directly. In io, Monty removes the
 abstract base classes, the Reader and Writer protocols and the _io names it does
-not provide. See patches/ for the source changes.
+not provide. In string, Monty removes Formatter and Template and calls str.capitalize
+without binding it as a value. In types, Monty retains only the supported type aliases
+and class helpers, and avoids list slice assignment and namespace introspection.
+See patches/ for the source changes.
 
 A. HISTORY OF THE SOFTWARE
 ==========================

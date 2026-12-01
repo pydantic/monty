@@ -51,11 +51,13 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `re`            | [re.md](re.md)                        |
 | `stat`          | [vendored](#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)        |
+| `string`        | [string.md](string.md)                |
 | `sys`           | [sys.md](sys.md)                      |
 | `textwrap`      | [vendored](#vendored-cpython-modules) |
 | `this`          | [vendored](#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                    |
 | `tomllib`       | [tomllib.md](tomllib.md)              |
+| `types`         | [types.md](types.md)                  |
 | `typing`        | [typing.md](typing.md)                |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)      |
 
@@ -74,7 +76,7 @@ Common modules that are *not* importable in Monty (non-exhaustive):
 `ctypes`, `enum`, `fractions`,
 `heapq`, `hmac`, `http`, `inspect`,
 `logging`, `multiprocessing`, `operator`, `pickle`, `queue`,
-`socket`, `string`, `struct`, `subprocess`, `tempfile`, `threading`,
+`socket`, `struct`, `subprocess`, `tempfile`, `threading`,
 `traceback`, `unittest`, `urllib`, `uuid`, `warnings`, `weakref`,
 `zipfile`, `zlib`.
 
@@ -93,7 +95,7 @@ raising `AttributeError` at runtime; see each module's page for the specifics.
 
 ## Modules the type checker resolves but the runtime does not
 
-`abc`, `enum`, `types`, `typing_extensions`, `_collections_abc` and `_typeshed` support the vendored
+`abc`, `enum`, `typing_extensions`, `_collections_abc` and `_typeshed` support the vendored
 stubs, so their imports pass type checking.
 At runtime, the host must provide them or the import raises `ModuleNotFoundError`.
 The worker never requests host stubs for vendored typeshed modules: a host-provided `abc` is checked against
@@ -101,14 +103,16 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied from the release
-pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
+`colorsys`, `io`, `keyword`, `stat`, `string`, `textwrap`, `this` and `types` run Python source copied from the
+CPython 3.14 release pinned in `crates/monty/stdlib/vendor.toml`.
+See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
     [module from a file](#modules-from-files); a session dump keeps it.
-- `__file__` is `<stdlib>/<name>.py`, which is not a path in the sandbox's filesystem, and tracebacks through
-    the module show that name where CPython shows its installation path.
+- `__file__` is `<stdlib>/<name>.py` or `<stdlib>/<name>/__init__.py`, which is not a path in the sandbox's
+    filesystem.
+    Tracebacks through the module show that name where CPython shows its installation path.
 - Their globals are those of a [module from a file](#modules-from-files): `__spec__`, `__loader__`, `__cached__`,
     `__builtins__` and `__doc__` are not defined.
 - The host is never asked for these names, so neither a host module nor a same-named `.py` file in the working

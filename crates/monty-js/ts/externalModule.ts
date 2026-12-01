@@ -146,11 +146,13 @@ const SANDBOX_MODULES = new Set([
   're',
   'stat',
   'statistics',
+  'string',
   'sys',
   'textwrap',
   'this',
   'time',
   'tomllib',
+  'types',
   'typing',
   'unicodedata',
 ])

@@ -1,0 +1,198 @@
+Suppress checker diagnostics in CPython-only tests for Formatter, Template and lazy imports.
+
+--- a/test/test_string/test_string.py
++++ b/test/test_string/test_string.py
+@@ -3,15 +3,15 @@
+ import types
+ 
+ try:
+-    from string import Template
++    from string import Template  # ty: ignore[import-not-found]
+ except ImportError:
+     pass
+ 
+ 
+ class LazyImportTest(unittest.TestCase):
+     def test_lazy_import(self):
+-        from test.support import cpython_only
+-        from test.support.import_helper import ensure_lazy_imports
++        from test.support import cpython_only  # ty: ignore[import-not-found]
++        from test.support.import_helper import ensure_lazy_imports  # ty: ignore[import-not-found]
+ 
+         cpython_only(lambda: ensure_lazy_imports("base64", {"re", "collections"}))()
+ 
+@@ -45,15 +45,15 @@
+         self.assertEqual(string.capwords('\taBc\tDeF\t', '\t'), '\tAbc\tDef\t')
+ 
+     def test_basic_formatter(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[unresolved-attribute]
+         self.assertEqual(fmt.format("foo"), "foo")
+         self.assertEqual(fmt.format("foo{0}", "bar"), "foobar")
+         self.assertEqual(fmt.format("foo{1}{0}-{1}", "bar", 6), "foo6bar-6")
+         self.assertRaises(TypeError, fmt.format)
+-        self.assertRaises(TypeError, string.Formatter.format)
++        self.assertRaises(TypeError, string.Formatter.format)  # ty: ignore[unresolved-attribute]
+ 
+     def test_format_keyword_arguments(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[unresolved-attribute]
+         self.assertEqual(fmt.format("-{arg}-", arg='test'), '-test-')
+         self.assertRaises(KeyError, fmt.format, "-{arg}-")
+         self.assertEqual(fmt.format("-{self}-", self='test'), '-test-')
+@@ -65,7 +65,7 @@
+             fmt.format(format_string="-{arg}-", arg='test')
+ 
+     def test_auto_numbering(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[unresolved-attribute]
+         self.assertEqual(fmt.format('foo{}{}', 'bar', 6),
+                          'foo{}{}'.format('bar', 6))
+         self.assertEqual(fmt.format('foo{1}{num}{1}', None, 'bar', num=6),
+@@ -84,7 +84,7 @@
+             fmt.format('foo{}{1}', 'bar', 6)
+ 
+     def test_conversion_specifiers(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[unresolved-attribute]
+         self.assertEqual(fmt.format("-{arg!r}-", arg='test'), "-'test'-")
+         self.assertEqual(fmt.format("{0!s}", 'test'), 'test')
+         self.assertRaises(ValueError, fmt.format, "{0!h}", 'test')
+@@ -96,7 +96,7 @@
+         self.assertEqual(fmt.format("{0!a}",  chr(256)), "'\\u0100'")
+ 
+     def test_name_lookup(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[unresolved-attribute]
+         class AnyAttr:
+             def __getattr__(self, attr):
+                 return attr
+@@ -106,7 +106,7 @@
+             fmt.format("{0.lumber}{0.jack}", '')
+ 
+     def test_index_lookup(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[unresolved-attribute]
+         lookup = ["eggs", "and", "spam"]
+         self.assertEqual(fmt.format("{0[2]}{0[0]}", lookup), 'spameggs')
+         with self.assertRaises(IndexError):
+@@ -115,27 +115,27 @@
+             fmt.format("{0[2]}{0[0]}", {})
+ 
+     def test_auto_numbering_lookup(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[unresolved-attribute]
+         namespace = types.SimpleNamespace(foo=types.SimpleNamespace(bar='baz'))
+         widths = [None, types.SimpleNamespace(qux=4)]
+         self.assertEqual(
+             fmt.format("{.foo.bar:{[1].qux}}", namespace, widths), 'baz ')
+ 
+     def test_auto_numbering_reenterability(self):
+-        class ReenteringFormatter(string.Formatter):
++        class ReenteringFormatter(string.Formatter):  # ty: ignore[unresolved-attribute]
+             def format_field(self, value, format_spec):
+                 if format_spec.isdigit() and int(format_spec) > 0:
+                     return self.format('{:{}}!', value, int(format_spec) - 1)
+                 else:
+-                    return super().format_field(value, format_spec)
++                    return super().format_field(value, format_spec)  # ty: ignore[unresolved-reference]
+         fmt = ReenteringFormatter()
+         x = types.SimpleNamespace(a='X')
+         self.assertEqual(fmt.format('{.a:{}}', x, 3), 'X!!!')
+ 
+     def test_override_get_value(self):
+-        class NamespaceFormatter(string.Formatter):
++        class NamespaceFormatter(string.Formatter):  # ty: ignore[unresolved-attribute]
+             def __init__(self, namespace={}):
+-                string.Formatter.__init__(self)
++                string.Formatter.__init__(self)  # ty: ignore[unresolved-attribute]
+                 self.namespace = namespace
+ 
+             def get_value(self, key, args, kwds):
+@@ -146,14 +146,14 @@
+                     except KeyError:
+                         return self.namespace[key]
+                 else:
+-                    string.Formatter.get_value(key, args, kwds)
++                    string.Formatter.get_value(key, args, kwds)  # ty: ignore[unresolved-attribute]
+ 
+         fmt = NamespaceFormatter({'greeting':'hello'})
+         self.assertEqual(fmt.format("{greeting}, world!"), 'hello, world!')
+ 
+ 
+     def test_override_format_field(self):
+-        class CallFormatter(string.Formatter):
++        class CallFormatter(string.Formatter):  # ty: ignore[unresolved-attribute]
+             def format_field(self, value, format_spec):
+                 return format(value(), format_spec)
+ 
+@@ -162,18 +162,18 @@
+ 
+ 
+     def test_override_convert_field(self):
+-        class XFormatter(string.Formatter):
++        class XFormatter(string.Formatter):  # ty: ignore[unresolved-attribute]
+             def convert_field(self, value, conversion):
+                 if conversion == 'x':
+                     return None
+-                return super().convert_field(value, conversion)
++                return super().convert_field(value, conversion)  # ty: ignore[unresolved-reference]
+ 
+         fmt = XFormatter()
+         self.assertEqual(fmt.format("{0!r}:{0!x}", 'foo', 'foo'), "'foo':None")
+ 
+ 
+     def test_override_parse(self):
+-        class BarFormatter(string.Formatter):
++        class BarFormatter(string.Formatter):  # ty: ignore[unresolved-attribute]
+             # returns an iterable that contains tuples of the form:
+             # (literal_text, field_name, format_spec, conversion)
+             def parse(self, format_string):
+@@ -189,7 +189,7 @@
+         self.assertEqual(fmt.format('*|+0:^10s|*', 'foo'), '*   foo    *')
+ 
+     def test_check_unused_args(self):
+-        class CheckAllUsedFormatter(string.Formatter):
++        class CheckAllUsedFormatter(string.Formatter):  # ty: ignore[unresolved-attribute]
+             def check_unused_args(self, used_args, args, kwargs):
+                 # Track which arguments actually got used
+                 unused_args = set(kwargs.keys())
+@@ -211,7 +211,7 @@
+         self.assertRaises(ValueError, fmt.format, "{i}", 10, 20, i=100)
+ 
+     def test_vformat_recursion_limit(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[unresolved-attribute]
+         args = ()
+         kwargs = dict(i=100)
+         with self.assertRaises(ValueError) as err:
+@@ -336,10 +336,10 @@
+         class PathPattern(Template):
+             idpattern = r'[_a-z][._a-z0-9]*'
+         m = Mapping()
+-        m.bag = Bag()
+-        m.bag.foo = Bag()
+-        m.bag.foo.who = 'tim'
+-        m.bag.what = 'ham'
++        m.bag = Bag()  # ty: ignore[unresolved-attribute]
++        m.bag.foo = Bag()  # ty: ignore[unresolved-attribute]
++        m.bag.foo.who = 'tim'  # ty: ignore[unresolved-attribute]
++        m.bag.what = 'ham'  # ty: ignore[unresolved-attribute]
+         s = PathPattern('$bag.foo.who likes to eat a bag of $bag.what')
+         self.assertEqual(s.substitute(m), 'tim likes to eat a bag of ham')
+ 
+@@ -384,10 +384,10 @@
+             (?P<invalid>@)
+             """
+         m = Mapping()
+-        m.bag = Bag()
+-        m.bag.foo = Bag()
+-        m.bag.foo.who = 'tim'
+-        m.bag.what = 'ham'
++        m.bag = Bag()  # ty: ignore[unresolved-attribute]
++        m.bag.foo = Bag()  # ty: ignore[unresolved-attribute]
++        m.bag.foo.who = 'tim'  # ty: ignore[unresolved-attribute]
++        m.bag.what = 'ham'  # ty: ignore[unresolved-attribute]
+         s = MyPattern('@bag.foo.who likes to eat a bag of @bag.what')
+         self.assertEqual(s.substitute(m), 'tim likes to eat a bag of ham')
+ 

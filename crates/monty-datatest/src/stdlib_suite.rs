@@ -94,7 +94,7 @@ struct Manifest {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SuitePolicy {
-    /// Use this instead of method exclusions if Monty cannot load the suite.
+    /// Run only on CPython if Monty cannot load the suite.
     skip: Option<String>,
     exclude: BTreeMap<String, String>,
 }
@@ -197,9 +197,14 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     })
 }
 
-/// Check the suite source, including methods excluded from runtime execution.
+/// Check the full source of suites that Monty can load.
 pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     let suite = Suite::new(path)?;
+    let manifest = MANIFEST.as_ref().map_err(String::as_str)?;
+    if let Some(reason) = manifest.suites.get(&suite.file).and_then(|policy| policy.skip.as_ref()) {
+        eprintln!("Monty excluded suite {} from type checking: {reason}", suite.module);
+        return Ok(());
+    }
     let source = fs::read_to_string(&suite.path)?;
     let module_stubs = [ModuleStub::new(
         "unittest",

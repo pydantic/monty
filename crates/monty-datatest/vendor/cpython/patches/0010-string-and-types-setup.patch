@@ -1,0 +1,60 @@
+Let Monty load test_string without test.support or string.Template.
+Load the pinned test package in the CPython subinterpreter without putting Monty's unittest on its import path.
+
+--- a/test/test_string/__init__.py
++++ b/test/test_string/__init__.py
+@@ -1,5 +1,6 @@
+ import os
+-from test.support import load_package_tests
+ 
+ def load_tests(*args):
++    from test.support import load_package_tests
++
+     return load_package_tests(os.path.dirname(__file__), *args)
+--- a/test/test_string/test_string.py
++++ b/test/test_string/test_string.py
+@@ -1,15 +1,19 @@
+ import unittest
+ import string
+-from string import Template
+ import types
+-from test.support import cpython_only
+-from test.support.import_helper import ensure_lazy_imports
++
++try:
++    from string import Template
++except ImportError:
++    pass
+ 
+ 
+ class LazyImportTest(unittest.TestCase):
+-    @cpython_only
+     def test_lazy_import(self):
+-        ensure_lazy_imports("base64", {"re", "collections"})
++        from test.support import cpython_only
++        from test.support.import_helper import ensure_lazy_imports
++
++        cpython_only(lambda: ensure_lazy_imports("base64", {"re", "collections"}))()
+ 
+ 
+ class ModuleTest(unittest.TestCase):
+--- a/test/test_types.py
++++ b/test/test_types.py
+@@ -2539,6 +2539,8 @@
+     @cpython_only
+     @no_rerun('channels (and queues) might have a refleak; see gh-122199')
+     def test_static_types_inherited_slots(self):
++        from pathlib import Path
++
+         rch, sch = self.create_channel()
+ 
+         script = textwrap.dedent("""
+@@ -2565,6 +2567,8 @@
+         main_results = collate_results(raw)
+ 
+         interp = interpreters.create()
++        lib = str(Path(__file__).resolve().parents[1])
++        interp.exec(f'import sys; sys.path.insert(0, {lib!r}); import test; sys.path.pop(0)')
+         interp.exec('from concurrent import interpreters')
+         interp.prepare_main(sch=sch)
+         interp.exec(script)
