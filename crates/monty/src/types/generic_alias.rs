@@ -128,11 +128,7 @@ impl GenericAlias {
         // A tuple key is `__args__` itself, as in CPython, so `tuple[()]`
         // has empty args and `list[int, str]` two.
         let is_tuple = matches!(&key, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Tuple(_)));
-        let args = if is_tuple {
-            key
-        } else {
-            Value::tuple(smallvec![key], vm.heap)
-        };
+        let args = if is_tuple { key } else { Value::tuple([key], vm.heap) };
         Value::allocate(Self { origin, args }, vm.heap)
     }
 
@@ -209,7 +205,7 @@ impl<'h> HeapObjectRead<'h, GenericAlias> {
         let this = self.get(vm.heap);
         if this.is_annotated() {
             let item = this.annotated_type(vm.heap);
-            Value::tuple(smallvec![item], vm.heap)
+            Value::tuple([item], vm.heap)
         } else {
             this.args.clone_with_heap(vm)
         }
@@ -393,7 +389,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                 };
                 let count = args.get(vm.heap).as_slice().len() - 1;
                 vm.heap.tracker.check_allocation(count.saturating_mul(VALUE_SIZE))?;
-                let metadata = args.get(vm.heap).as_slice()[1..]
+                let metadata: TupleVec = args.get(vm.heap).as_slice()[1..]
                     .iter()
                     .map(|item| item.clone_with_heap(vm.heap))
                     .collect();

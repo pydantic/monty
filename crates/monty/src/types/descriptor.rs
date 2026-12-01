@@ -4,8 +4,6 @@
 //! Hooks belong to the descriptor's type, so changing that type can alter precedence without
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
-use smallvec::smallvec;
-
 use super::{
     Dict, TupleVec, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
@@ -350,7 +348,7 @@ pub(crate) fn call_attr(object: Value, attr: &EitherStr, args: ArgValues, vm: &m
 /// Keep call arguments alive in Python containers while a getter suspends.
 fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    let pos = Value::tuple(pos.collect(), vm.heap);
+    let pos = Value::tuple(pos.collect::<TupleVec>(), vm.heap);
     defer_drop!(pos, vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
@@ -519,7 +517,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         .filter(|(_, member)| may_have_name_hook(member, vm))
         .map(|(name, member)| {
             Value::tuple(
-                smallvec![member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
+                [member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
                 vm.heap,
             )
         })

@@ -6,7 +6,6 @@ use std::{
 };
 
 use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
-use smallvec::smallvec;
 
 use crate::{
     args::ArgValues,
@@ -3391,7 +3390,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderContext) => chained_value(exc.context(), vm),
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => match &exc.value {
-                Some(value) => Value::tuple(smallvec![value.clone_with_heap(vm.heap)], vm.heap),
+                Some(value) => Value::tuple([value.clone_with_heap(vm.heap)], vm.heap),
                 None => args_tuple(exc.arg.as_deref(), vm),
             },
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
@@ -3434,11 +3433,10 @@ impl<'h> HeapRead<'h, ExceptionValue> {
 
 /// `exc.args`: a tuple holding the message, or empty.
 fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
-    let elements = match arg {
-        Some(arg) => smallvec![Value::from_str(arg, vm.heap)],
-        None => smallvec![],
-    };
-    Value::tuple(elements, vm.heap)
+    match arg {
+        Some(arg) => Value::tuple([Value::from_str(arg, vm.heap)], vm.heap),
+        None => Value::tuple([], vm.heap),
+    }
 }
 
 /// A new reference to a chained exception, or `None`.

@@ -5,7 +5,6 @@ use monty_macros::pyattrs;
 use monty_types::{ResourceError, ResourceTracker};
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 use num_traits::ToPrimitive;
-use smallvec::smallvec;
 
 use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// Python bytes type, wrapping a `Vec<u8>`.
@@ -1529,7 +1528,7 @@ fn bytes_partition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mu
     let sep_val = allocate_bytes(sep_found, vm.heap);
     let after_val = allocate_bytes(after, vm.heap);
 
-    Ok(Value::tuple(smallvec![before_val, sep_val, after_val], vm.heap))
+    Ok(Value::tuple([before_val, sep_val, after_val], vm.heap))
 }
 
 /// Implements Python's `bytes.rpartition(sep)` method.
@@ -1554,7 +1553,7 @@ fn bytes_rpartition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     let sep_val = allocate_bytes(sep_found, vm.heap);
     let after_val = allocate_bytes(after, vm.heap);
 
-    Ok(Value::tuple(smallvec![before_val, sep_val, after_val], vm.heap))
+    Ok(Value::tuple([before_val, sep_val, after_val], vm.heap))
 }
 
 // =============================================================================

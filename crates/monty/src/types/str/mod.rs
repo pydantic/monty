@@ -13,7 +13,6 @@ pub(crate) use iterator::StringIterator;
 use monty_macros::pyattrs;
 use monty_types::{ResourceError, ResourceTracker};
 pub use monty_types::{StringRepr, string_repr_fmt};
-use smallvec::smallvec;
 
 use self::fast_offsets::Anchor;
 use super::{
@@ -1271,7 +1270,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(Value::tuple(smallvec![before_val, sep_val, after_val], vm.heap))
+        Ok(Value::tuple([before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.rpartition(sep)` method.
@@ -1298,7 +1297,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(Value::tuple(smallvec![before_val, sep_val, after_val], vm.heap))
+        Ok(Value::tuple([before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.replace(old, new, count?)` method.

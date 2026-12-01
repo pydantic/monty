@@ -8,8 +8,8 @@ use crate::{
     intern::StringId,
     resource_checks::check_estimated_size,
     types::{
-        Dict, List, PyTrait, Set, Slice, collect_iterable, collect_iterable_bounded, instance::instance_defines_iter,
-        sequence::SequenceItems, slice::value_to_option_i64, tuple::TupleBuilder,
+        Dict, List, PyTrait, Set, Slice, TupleVec, collect_iterable, collect_iterable_bounded,
+        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -25,8 +25,7 @@ impl VM<'_> {
     /// Moves the top n stack values into their final tuple storage.
     pub(super) fn build_tuple(&mut self, count: usize) {
         let start = self.stack.len() - count;
-        let builder = TupleBuilder::from_exact_iter(self.stack.drain(start..));
-        let value = Value::tuple_from_builder(builder, self.heap);
+        let value = Value::tuple(self.stack.drain(start..), self.heap);
         self.push(value);
     }
 
@@ -162,7 +161,7 @@ impl VM<'_> {
         let Some(list) = list_ref.get_as::<List>(this.heap) else {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
-        let items = list.items().cloned(this.heap).collect();
+        let items: TupleVec = list.items().cloned(this.heap).collect();
         let value = Value::tuple(items, this.heap);
         this.push(value);
         Ok(())

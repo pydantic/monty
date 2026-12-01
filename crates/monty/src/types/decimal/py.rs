@@ -13,7 +13,6 @@ use monty_macros::pyattrs;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Pow, ToPrimitive, Zero};
-use smallvec::smallvec;
 use strum::IntoStaticStr;
 
 use super::{
@@ -34,7 +33,9 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Type, TypeRef, sequence::SequenceItems},
+    types::{
+        CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, TupleVec, Type, TypeRef, sequence::SequenceItems,
+    },
     value::{EitherStr, Value},
 };
 
@@ -679,7 +680,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 this.divmod(&other, ctx)
             }
         })?;
-        let pair = smallvec![decimal_value(q, vm), decimal_value(r, vm)];
+        let pair = [decimal_value(q, vm), decimal_value(r, vm)];
         Ok(Some(Value::tuple(pair, vm.heap)))
     }
 
@@ -777,9 +778,9 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::Adjusted => Value::Int(d.adjusted()),
             DecimalMethod::AsIntegerRatio => {
                 let (n, den) = d.as_integer_ratio(&Ctx::new(DecContext::DEFAULT, &vm.heap.tracker))?;
-                let pair = smallvec![
+                let pair = [
                     LongInt::new(n).into_value(vm.heap),
-                    LongInt::new(den).into_value(vm.heap)
+                    LongInt::new(den).into_value(vm.heap),
                 ];
                 Value::tuple(pair, vm.heap)
             }
@@ -800,8 +801,8 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::Radix => decimal_value(Decimal::from_i64(10), vm),
             DecimalMethod::DunderReduce => {
                 let text = Value::from_str(d.to_sci_string(false, true), vm.heap);
-                let args = Value::tuple(smallvec![text], vm.heap);
-                Value::tuple(smallvec![Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
+                let args = Value::tuple([text], vm.heap);
+                Value::tuple([Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
             }
             DecimalMethod::DunderComplex => {
                 let real = d.to_f64()?;
@@ -925,7 +926,7 @@ fn format_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Option<Val
 
 /// `as_tuple()`: `DecimalTuple(sign, digits, exponent)`.
 fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
-    let digits = d
+    let digits: TupleVec = d
         .coeff_digits()
         .bytes()
         .map(|b| Value::Int(i64::from(b - b'0')))
@@ -1014,7 +1015,7 @@ impl OpResult {
             Self::Decimal(d) => decimal_value(d, vm),
             Self::Bool(b) => Value::Bool(b),
             Self::Str(s) => Value::from_str(s, vm.heap),
-            Self::Pair(a, b) => Value::tuple(smallvec![decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
+            Self::Pair(a, b) => Value::tuple([decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
         }
     }
 }

@@ -6,7 +6,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext},
-    types::{List, tuple::TupleBuilder},
+    types::List,
     value::Value,
 };
 
@@ -44,7 +44,7 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     while let Some(item) = iter.py_next(vm)? {
         // Create tuple (index, item)
-        let tuple_val = Value::tuple_from_builder(TupleBuilder::pair(Value::Int(index), item), vm.heap);
+        let tuple_val = Value::tuple([Value::Int(index), item], vm.heap);
         result.push(tuple_val);
         index += 1;
     }

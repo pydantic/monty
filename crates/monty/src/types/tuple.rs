@@ -5,6 +5,7 @@ use std::{
     fmt::Write,
     hash::{Hash, Hasher},
     mem,
+    vec::Drain,
 };
 
 use monty_macros::pyattrs;
@@ -48,33 +49,22 @@ enum TupleItems {
     Many(Vec<Value>),
 }
 
-/// Builds tuple storage directly when the number of items is known.
-pub(crate) struct TupleBuilder(TupleItems);
-
-impl TupleBuilder {
-    /// Consumes the iterator in order and selects storage from its length.
-    pub(crate) fn from_exact_iter(mut items: impl ExactSizeIterator<Item = Value>) -> Self {
+impl TupleItems {
+    fn from_exact_iter(mut items: impl ExactSizeIterator<Item = Value>) -> Self {
         match items.len() {
-            0 => Self(TupleItems::Empty),
-            1 => Self(TupleItems::One([items.next().expect("one item")])),
-            2 => Self::pair(items.next().expect("first item"), items.next().expect("second item")),
+            0 => Self::Empty,
+            1 => Self::One([items.next().expect("one item")]),
+            2 => Self::Two([items.next().expect("first item"), items.next().expect("second item")]),
             #[cfg(target_pointer_width = "64")]
-            3 => Self(TupleItems::Three([
+            3 => Self::Three([
                 items.next().expect("first item"),
                 items.next().expect("second item"),
                 items.next().expect("third item"),
-            ])),
-            _ => Self(TupleItems::Many(items.collect())),
+            ]),
+            _ => Self::Many(items.collect()),
         }
     }
 
-    /// Builds an inline pair in argument order.
-    pub(crate) fn pair(first: Value, second: Value) -> Self {
-        Self(TupleItems::Two([first, second]))
-    }
-}
-
-impl TupleItems {
     fn as_slice(&self) -> &[Value] {
         match self {
             Self::Empty => &[],
@@ -224,7 +214,7 @@ impl Tuple {
             // Named tuples still need conversion to a plain tuple.
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
             Some(v) => {
-                let items = collect_owned_iterable(v, vm)?;
+                let items: TupleVec = collect_owned_iterable(v, vm)?;
                 Ok(Value::tuple(items, vm.heap))
             }
         }
@@ -243,18 +233,40 @@ impl From<Tuple> for TupleVec {
     }
 }
 
+/// Owned items that can become a Python tuple.
+pub(crate) trait IntoTuple {
+    fn into_tuple(self, heap: &Heap) -> Value;
+}
+
+impl IntoTuple for TupleVec {
+    fn into_tuple(self, heap: &Heap) -> Value {
+        Value::tuple_from_items(self.into(), heap)
+    }
+}
+
+impl<const N: usize> IntoTuple for [Value; N] {
+    fn into_tuple(self, heap: &Heap) -> Value {
+        Value::tuple_from_items(TupleItems::from_exact_iter(self.into_iter()), heap)
+    }
+}
+
+impl IntoTuple for Drain<'_, Value> {
+    fn into_tuple(self, heap: &Heap) -> Value {
+        Value::tuple_from_items(TupleItems::from_exact_iter(self), heap)
+    }
+}
+
 impl Value {
-    /// Takes ownership of the items, reusing the empty tuple singleton when the input is empty.
-    pub(crate) fn tuple(items: TupleVec, heap: &Heap) -> Self {
-        Self::tuple_from_builder(TupleBuilder(items.into()), heap)
+    /// Takes ownership of the items and reuses the empty tuple singleton when needed.
+    pub(crate) fn tuple(items: impl IntoTuple, heap: &Heap) -> Self {
+        items.into_tuple(heap)
     }
 
-    /// Uses the finished storage, reusing the empty tuple singleton when needed.
-    pub(crate) fn tuple_from_builder(builder: TupleBuilder, heap: &Heap) -> Self {
-        if matches!(&builder.0, TupleItems::Empty) {
+    fn tuple_from_items(items: TupleItems, heap: &Heap) -> Self {
+        if matches!(&items, TupleItems::Empty) {
             heap.get_empty_tuple()
         } else {
-            Self::allocate(Tuple::new(builder.0), heap)
+            Self::allocate(Tuple::new(items), heap)
         }
     }
 }
@@ -436,7 +448,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         // Check for slice first (Value::Ref pointing to HeapData::Slice)
         if let Some(slice_obj) = key.get_as::<Slice>(vm.heap) {
-            let items = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_slice().iter(), |v| {
+            let items: TupleVec = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_slice().iter(), |v| {
                 v.clone_with_heap(vm)
             })?;
             return Ok(Value::tuple(items, vm.heap));

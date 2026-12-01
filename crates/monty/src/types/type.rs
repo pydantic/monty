@@ -23,8 +23,8 @@ use crate::{
     py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef, bytes::bytes_repr, long_int::INT_MAX_STR_DIGITS,
-        str::StringRepr,
+        BoundMethod, GenericAlias, LongInt, PyTrait, TupleVec, TypeRef, bytes::bytes_repr,
+        long_int::INT_MAX_STR_DIGITS, str::StringRepr,
     },
     value::{EitherStr, Value},
 };
@@ -176,8 +176,11 @@ impl Type {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
-            "__bases__" => Value::tuple(self.def().bases.iter().copied().map(type_value).collect(), vm.heap),
-            "__mro__" => Value::tuple(self.mro().map(type_value).collect(), vm.heap),
+            "__bases__" => Value::tuple(
+                self.def().bases.iter().copied().map(type_value).collect::<TupleVec>(),
+                vm.heap,
+            ),
+            "__mro__" => Value::tuple(self.mro().map(type_value).collect::<TupleVec>(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
             "__class__" => type_value(Self::Type),
             "mro" if self == Self::Type => Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),

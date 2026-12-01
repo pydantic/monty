@@ -23,7 +23,6 @@ use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::Signed;
 use serde::{Deserialize, Serialize};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -320,7 +319,7 @@ fn getstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
     });
     let internal = Value::tuple(items, vm.heap);
     let gauss_next = gauss_next.map_or(Value::None, Value::Float);
-    Ok(Value::tuple(smallvec![Value::Int(3), internal, gauss_next], vm.heap))
+    Ok(Value::tuple([Value::Int(3), internal, gauss_next], vm.heap))
 }
 
 /// `setstate(state)` — a Python `def` wrapping the C `setstate`.
