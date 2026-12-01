@@ -1,6 +1,6 @@
 Load unittest assertion helpers from a mount without running discovery or collecting TestResults.
-Monty lacks generators, contextlib, ChainMap, exception subclassing, object(), classmethod, and super().
-Use a context manager that propagates subtest failures and leave unsupported class fixtures out.
+Monty lacks generators, contextlib, ChainMap, exception subclassing, object(), and super().
+Use a context manager that propagates subtest failures; the fixture runner does not run class fixtures.
 Use optional method docstrings and store exceptions without calling with_traceback(), which Monty lacks.
 Guard optional imports: without difflib and pprint, assertion failures still raise without a detailed diff;
 without traceback or warnings, skip frame cleanup and reject warning assertions. Avoid the types dependency.
@@ -187,20 +187,16 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
  
  class TestCase(object):
-@@ -433,12 +399,6 @@
-     # of difflib.  See #11763.
-     _diffThreshold = 2**16
- 
--    def __init_subclass__(cls, *args, **kwargs):
--        # Attribute used by TestSuite for classSetUp
--        cls._classSetupFailed = False
--        cls._class_cleanups = []
+@@ -437,7 +403,7 @@
+         # Attribute used by TestSuite for classSetUp
+         cls._classSetupFailed = False
+         cls._class_cleanups = []
 -        super().__init_subclass__(*args, **kwargs)
--
++        object.__init_subclass__(*args, **kwargs)
+
      def __init__(self, methodName='runTest'):
          """Create an instance of the class that will use the named test
-            method when executed. Raises a ValueError if the instance does
-@@ -456,7 +416,7 @@
+@@ -456,7 +422,7 @@
                  raise ValueError("no such test method in %s: %s" %
                        (self.__class__, methodName))
          else:
@@ -208,38 +204,8 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
 +            self._testMethodDoc = getattr(testMethod, '__doc__', None)
          self._cleanups = []
          self._subtest = None
-
-@@ -502,17 +462,6 @@
-         """
-         return _enter_context(cm, self.addCleanup)
  
--    @classmethod
--    def addClassCleanup(cls, function, /, *args, **kwargs):
--        """Same as addCleanup, except the cleanup items are called even if
--        setUpClass fails (unlike tearDownClass)."""
--        cls._class_cleanups.append((function, args, kwargs))
--
--    @classmethod
--    def enterClassContext(cls, cm):
--        """Same as enterContext, but class-wide."""
--        return _enter_context(cm, cls.addClassCleanup)
--
-     def setUp(self):
-         "Hook method for setting up the test fixture before exercising it."
-         pass
-@@ -521,19 +470,11 @@
-         "Hook method for deconstructing the test fixture after testing it."
-         pass
- 
--    @classmethod
--    def setUpClass(cls):
--        "Hook method for setting up class fixture before running tests in the class."
--
--    @classmethod
--    def tearDownClass(cls):
--        "Hook method for deconstructing the class fixture after running all tests in the class."
--
-     def countTestCases(self):
+@@ -533,7 +499,7 @@
          return 1
  
      def defaultTestResult(self):
@@ -248,7 +214,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
      def shortDescription(self):
          """Returns a one-line description of the test, or None if no
-@@ -565,36 +506,9 @@
+@@ -565,36 +531,9 @@
          return "<%s testMethod=%s>" % \
                 (strclass(self.__class__), self._testMethodName)
  
@@ -287,7 +253,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
      def _addExpectedFailure(self, result, exc_info):
          try:
-@@ -615,8 +529,8 @@
+@@ -615,8 +554,8 @@
              # We need to pass an actual exception and traceback to addFailure,
              # otherwise the legacy result can choke.
              try:
@@ -298,26 +264,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  result.addFailure(self, sys.exc_info())
          else:
              addUnexpectedSuccess(self)
-@@ -731,18 +645,6 @@
-         # even though we no longer use it internally
-         return outcome.success
- 
--    @classmethod
--    def doClassCleanups(cls):
--        """Execute all class cleanup functions. Normally called for you after
--        tearDownClass."""
--        cls.tearDown_exceptions = []
--        while cls._class_cleanups:
--            function, args, kwargs = cls._class_cleanups.pop()
--            try:
--                function(*args, **kwargs)
--            except Exception:
--                cls.tearDown_exceptions.append(sys.exc_info())
--
-     def __call__(self, *args, **kwds):
-         return self.run(*args, **kwds)
- 
-@@ -896,7 +798,7 @@
+@@ -896,7 +835,7 @@
                                           'ERROR:foo.bar:second message'])
          """
          # Lazy import to avoid importing logging if it is not needed.
@@ -326,7 +273,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
          return _AssertLogsContext(self, logger, level, no_logs=False, formatter=formatter)
  
      def assertNoLogs(self, logger=None, level=None):
-@@ -905,7 +807,7 @@
+@@ -905,7 +844,7 @@
  
          This method must be used as a context manager.
          """
@@ -335,7 +282,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
          return _AssertLogsContext(self, logger, level, no_logs=True)
  
      def _getAssertEqualityFunc(self, first, second):
-@@ -1128,11 +1030,11 @@
+@@ -1128,11 +1067,11 @@
                      differing += ('Unable to index element %d '
                                    'of second %s\n' % (len1, seq_type_name))
          standardMsg = differing
@@ -352,7 +299,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
          msg = self._formatMessage(msg, standardMsg)
          self.fail(msg)
  
-@@ -1241,10 +1143,11 @@
+@@ -1241,10 +1180,11 @@
  
          if d1 != d2:
              standardMsg = '%s != %s' % _common_shorten_repr(d1, d2)
@@ -368,7 +315,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
              self.fail(self._formatMessage(msg, standardMsg))
  
      def assertCountEqual(self, first, second, msg=None):
-@@ -1285,8 +1188,8 @@
+@@ -1285,8 +1225,8 @@
          self.assertIsInstance(second, str, "Second argument is not a string")
  
          if first != second:
@@ -379,7 +326,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  len(second) > self._diffThreshold):
                  self._baseAssertEqual(first, second, msg)
  
-@@ -1403,7 +1306,7 @@
+@@ -1403,7 +1343,7 @@
  
      def assertHasAttr(self, obj, name, msg=None):
          if not hasattr(obj, name):
@@ -388,7 +335,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  standardMsg = f'module {obj.__name__!r} has no attribute {name!r}'
              elif isinstance(obj, type):
                  standardMsg = f'type object {obj.__name__!r} has no attribute {name!r}'
-@@ -1413,7 +1316,7 @@
+@@ -1413,7 +1353,7 @@
  
      def assertNotHasAttr(self, obj, name, msg=None):
          if hasattr(obj, name):

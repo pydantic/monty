@@ -34,7 +34,7 @@ use crate::{
         LongInt, PyTrait, Type,
         bytes::{allocate_bytes, bytes_repr_fmt},
         long_int::check_bits_str_digits_limit,
-        str::{StringRepr, allocate_string},
+        str::StringRepr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -153,7 +153,7 @@ impl Target for StrTarget {
     }
 
     fn key_value(template: &str, range: Range<usize>, heap: &Heap) -> Value {
-        allocate_string(&template[range], heap)
+        Value::from_str(&template[range], heap)
     }
 
     fn from_ascii(text: String) -> String {
@@ -220,7 +220,7 @@ impl Target for StrTarget {
     }
 
     fn allocate(output: String, heap: &Heap) -> Value {
-        allocate_string(output, heap)
+        Value::from_str(output, heap)
     }
 }
 

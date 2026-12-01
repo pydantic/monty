@@ -91,6 +91,8 @@ macro_rules! heap_payloads {
             /// An instance of a user-defined class.
             #[serde(rename = "I")]
             Instance(boxed $crate::types::Instance),
+            /// An instance of the native `object` type.
+            Object(inline $crate::builtins::object::Object),
             /// A builtin property, classmethod or staticmethod.
             BuiltinDescriptor(boxed $crate::types::BuiltinDescriptor),
             /// A method bound to an instance.
@@ -306,6 +308,7 @@ impl HeapData {
             | Self::Bytes(_)
             | Self::Range(_)
             | Self::Slice(_)
+            | Self::Object(_)
             | Self::DataclassParams(_)
             | Self::StringIterator(_)
             | Self::BytesIterator(_)
@@ -395,6 +398,7 @@ impl HeapData {
             // An instance's type is its class object.
             Self::HostClass(instance) => return TypeRef::Class(instance.class_id()),
             Self::Instance(instance) => return TypeRef::Class(instance.class()),
+            Self::Object(_) => Type::Object,
             // A class object's type is `type`.
             Self::HostClassType(_) | Self::Class(_) => Type::Type,
             Self::BuiltinDescriptor(d) => d.kind(),
@@ -555,10 +559,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
         Type::Function.into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Two closures over the same `def` are equal only if they captured the
     /// same cells; the defaults play no part, as in CPython.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -610,10 +610,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::Function.into()
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
     }
 
     /// Equal when they decorate the same `def`: with no captured scope, the
