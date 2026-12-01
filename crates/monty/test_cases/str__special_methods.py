@@ -51,3 +51,29 @@ try:
     assert False
 except TypeError as exc:
     assert str(exc) == 'str.__format__() takes no keyword arguments'
+
+try:
+    str.__new__()
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'str.__new__(): not enough arguments'
+
+try:
+    str.__new__(42, [])
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'str.__new__(X): X is not a type object (int)'
+
+try:
+    str.__new__(tuple, [])
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'str.__new__(tuple): tuple is not a subtype of str'
+
+# The matching substring crosses the scanner's 64 KiB boundary inside a multibyte character.
+haystack = 'a' * 65535 + '🐍é' + 'b' * 65536
+assert str.__contains__(haystack, '🐍é')
+assert 'a🐍é' in haystack
+assert '🐍b' not in haystack
+assert '' in ''
+assert 'longer' not in 'short'

@@ -30,7 +30,7 @@ use crate::{
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
-    intern::{Interns, StaticStrings, StringId},
+    intern::{StaticStrings, StringId},
     percent_format::percent_format,
     py_attrs::{self, PyAttrs},
     py_value::PyValue,
@@ -404,7 +404,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        str_contains(self.as_str(vm), item, vm.heap, vm.interns).map(Some)
+        str_contains(self.as_str(vm), item, vm).map(Some)
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -2188,13 +2188,17 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 ///
 /// Shared by logical string views and concrete heap dispatch.
 /// A non-str probe reports its own type, as CPython does.
-pub(crate) fn str_contains(container_str: &str, item: &Value, heap: &Heap, interns: &Interns) -> RunResult<bool> {
-    if let Some(text) = item.as_str_heap(heap, interns) {
-        Ok(container_str.contains(text))
+pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
+    if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
+        Ok(super::bytes::contains_subsequence(
+            container_str.as_bytes(),
+            text.as_bytes(),
+            vm.heap.tracker(),
+        )?)
     } else {
         Err(ExcType::type_error(format!(
             "'in <string>' requires string as left operand, not {}",
-            item.py_type_name_heap(heap, interns)
+            item.py_type_name_heap(vm.heap, vm.interns)
         )))
     }
 }
@@ -2350,21 +2354,30 @@ mod tests {
     }
 
     #[test]
-    fn len_descriptor_checks_the_deadline_on_uncached_heap_strings() {
+    fn string_scan_descriptors_propagate_the_execution_deadline() {
         let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
-        let mut heap = Heap::new(16, ResourceTracker::new(limits));
+        let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        let Some(py_attrs::AttrDef::Method(call)) = (PyStr::TABLE.lookup)(StaticStrings::DunderLen) else {
-            panic!("missing str.__len__")
-        };
         heap.tracker.on_execution_start();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
             defer_drop!(value, vm);
-            let result = call(&mut value.py_value(vm), ArgValues::Empty, vm);
-            assert!(matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError));
+            for (method, args) in [
+                (StaticStrings::DunderLen, ArgValues::Empty),
+                (
+                    StaticStrings::DunderContains,
+                    ArgValues::One(Value::from_str("x", vm.heap)),
+                ),
+            ] {
+                let Some(py_attrs::AttrDef::Method(call)) = (PyStr::TABLE.lookup)(method) else {
+                    panic!("missing str descriptor {method:?}");
+                };
+                let result = call(&mut value.py_value(vm), args, vm);
+                assert!(
+                    matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError)
+                );
+            }
         });
     }
 
