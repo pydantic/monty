@@ -28,6 +28,7 @@ bin
 chr
 copyright
 credits
+delattr
 divmod
 eval
 exec
