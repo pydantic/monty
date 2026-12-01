@@ -1279,19 +1279,23 @@ impl<'a, 'i> Parser<'a, 'i> {
         position: CodeRange,
     ) -> Result<Vec<DictItem>, ParseError> {
         let mut items = Vec::with_capacity(annotations.len());
-        for (name, mut annotation) in annotations {
-            self.check_annotation(&annotation)?;
+        for (name, annotation) in annotations {
             let key = ExprLoc::new(position, Expr::Literal(Literal::Str(name)));
-            let value = if self.future_annotations {
-                let range = self.convert_range(annotation.range());
-                let text_id = self.interner.intern(&stringize_annotation(&mut annotation));
-                ExprLoc::new(range, Expr::Literal(Literal::Str(text_id)))
-            } else {
-                self.parse_expression(*annotation)?
-            };
-            items.push(DictItem::Pair(key, value));
+            items.push(DictItem::Pair(key, self.parse_annotation(*annotation)?));
         }
         Ok(items)
+    }
+
+    /// Parses an annotation or stringizes it under `from __future__ import annotations`.
+    fn parse_annotation(&mut self, mut annotation: AstExpr) -> Result<ExprLoc, ParseError> {
+        self.check_annotation(&annotation)?;
+        if self.future_annotations {
+            let range = self.convert_range(annotation.range());
+            let text_id = self.interner.intern(&stringize_annotation(&mut annotation));
+            Ok(ExprLoc::new(range, Expr::Literal(Literal::Str(text_id))))
+        } else {
+            self.parse_expression(annotation)
+        }
     }
 
     /// Parses decorator expressions in source order.
@@ -1358,10 +1362,17 @@ impl<'a, 'i> Parser<'a, 'i> {
 
         let name = self.identifier(&class.name.id, class.name.range);
         let mut body = Vec::new();
-        // `(name, annotation)` pairs, compiled into the class's `__annotate__`
-        // below (or, under `from __future__ import annotations`, stringized
-        // into `__annotations__`).
-        let mut annotations: Vec<(StringId, Box<AstExpr>)> = Vec::new();
+        // CPython's SETUP_ANNOTATIONS creates this dict before any class-body statement.
+        let future_annotations_target =
+            (self.future_annotations && class.body.iter().any(|stmt| matches!(stmt, Stmt::AnnAssign(_)))).then(|| {
+                let target = Identifier::new(self.interner.intern("__annotations__"), position);
+                body.push(Node::Assign {
+                    target,
+                    object: ExprLoc::new(position, Expr::Dict(Vec::new())),
+                });
+                target
+            });
+        let mut annotations = Vec::new();
 
         // CPython stores the class docstring as a real `__doc__` entry in the
         // class dict (`None` when absent), so synthesize a `__doc__ = <docstring
@@ -1411,15 +1422,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                     let ident = self.identifier(id, *name_range);
                     self.parse_class_var(ident, *value, &mut body)?;
                 }
-                // `name: T [= <expr>]` — an annotated class-level name. The
-                // annotation goes into the class's `__annotate__` (see below); a
-                // value additionally makes it a class variable. A bare `name: T`
-                // records the annotation but binds no value (matching CPython).
                 Stmt::AnnAssign(ast::StmtAnnAssign {
                     target,
                     annotation,
                     value,
                     range,
+                    simple,
                     ..
                 }) => {
                     if let AstExpr::Name(ast::ExprName {
@@ -1427,9 +1435,25 @@ impl<'a, 'i> Parser<'a, 'i> {
                     }) = *target
                     {
                         let ident = self.identifier(&id, name_range);
-                        annotations.push((ident.name_id, annotation));
                         if let Some(value) = value {
                             self.parse_class_var(ident, *value, &mut body)?;
+                        }
+                        if let Some(target) = future_annotations_target {
+                            if simple {
+                                let target_position = self.convert_range(range);
+                                let target = Identifier::new(target.name_id, target_position);
+                                let value = self.parse_annotation(*annotation)?;
+                                body.push(Node::SubscriptAssign {
+                                    target: ExprLoc::new(target_position, Expr::Name(target)),
+                                    index: ExprLoc::new(ident.position, Expr::Literal(Literal::Str(ident.name_id))),
+                                    value,
+                                    target_position,
+                                });
+                            } else {
+                                self.check_annotation(&annotation)?;
+                            }
+                        } else {
+                            annotations.push((ident.name_id, annotation));
                         }
                     } else if value.is_some() {
                         // Complex target with a value (`x.y: T = v`) is unsupported;
@@ -1484,50 +1508,21 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
         }
 
-        // The synthesized `__doc__` binding runs first (like CPython's docstring
-        // store); the namespace assembly loads final local values, so an explicit
-        // `__doc__` member still wins.
         body.insert(
-            0,
+            usize::from(future_annotations_target.is_some()),
             Node::Assign {
                 target: doc_target,
                 object: doc_value,
             },
         );
 
-        // Last statement so the values are assembled after all members exist.
-        // CPython's compiler stores the class's `__annotate__` under
-        // `__annotate_func__`; under `from __future__ import annotations` it
-        // stores the stringized dict as `__annotations__` instead.
         if !annotations.is_empty() {
-            if self.future_annotations {
-                let annotations_target = Identifier::new(self.interner.intern("__annotations__"), position);
-                if body.iter().any(|node| match node {
-                    Node::Assign { target, .. } => target.name_id == annotations_target.name_id,
-                    Node::FunctionDef { def, .. } => def.name.name_id == annotations_target.name_id,
-                    _ => false,
-                }) {
-                    // Being last, the synthetic assignment would clobber the body's own
-                    // binding and lose these entries. CPython stores into whatever the name
-                    // holds instead — merging into a dict, `TypeError` otherwise.
-                    return Err(ParseError::not_implemented(
-                        "assigning `__annotations__` in a class body with annotated names",
-                        position,
-                    ));
-                }
-                let items = self.annotation_items(annotations, position)?;
-                body.push(Node::Assign {
-                    target: annotations_target,
-                    object: ExprLoc::new(position, Expr::Dict(items)),
-                });
-            } else {
-                let annotate_target = Identifier::new(self.interner.intern("__annotate_func__"), position);
-                let def = self.synthesize_annotate(annotations, annotate_target.name_id, position)?;
-                body.push(Node::FunctionDef {
-                    def,
-                    decorators: Vec::new(),
-                });
-            }
+            let annotate_id = self.interner.intern("__annotate_func__");
+            let def = self.synthesize_annotate(annotations, annotate_id, position)?;
+            body.push(Node::FunctionDef {
+                def,
+                decorators: Vec::new(),
+            });
         }
 
         // Wrap the body statements in a synthetic zero-arg function. The class

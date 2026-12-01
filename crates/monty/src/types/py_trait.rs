@@ -667,11 +667,22 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         Err(self.unsupported_delitem(vm))
     }
 
-    /// CPython uses a contraction for immutable sequences with a subscript slot.
+    /// Uses CPython's contracted error message for the matching types.
     fn unsupported_delitem(&self, vm: &VM<'h>) -> RunError {
         let ty = self.py_type(vm);
-        let contracted = matches!(ty.native(), Some(Type::Str | Type::Bytes | Type::Range))
-            || ty.is_subclass_of(Type::Tuple.into(), vm.heap);
+        let contracted = matches!(
+            ty.native(),
+            Some(
+                Type::Str
+                    | Type::Bytes
+                    | Type::Range
+                    | Type::Set
+                    | Type::FrozenSet
+                    | Type::DictKeys
+                    | Type::DictItems
+                    | Type::DictValues
+            )
+        ) || ty.is_subclass_of(Type::Tuple.into(), vm.heap);
         ExcType::type_error_not_sub_deletion(&self.py_type_name(vm), contracted)
     }
 

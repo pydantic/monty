@@ -13,7 +13,7 @@ use ahash::{AHashMap, AHashSet};
 
 use super::{CallFrame, VM};
 use crate::{
-    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY},
+    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::CellValue,
@@ -369,6 +369,15 @@ impl<'h> VM<'h> {
             }
         }
         match globals {
+            FrameGlobals::Slots if flags & NAME_REQUIRE_BINDING != 0 => {
+                let value = &self.globals[usize::from(slot)];
+                if matches!(value, Value::Undefined) {
+                    Err(self.name_error(slot, Some(name_id)))
+                } else {
+                    self.push(value.clone_with_heap(self.heap));
+                    Ok(None)
+                }
+            }
             FrameGlobals::Slots if flags & NAME_CALLABLE != 0 && stringify.is_none() && !without_host => {
                 self.load_global_callable(slot, name_id);
                 Ok(None)
@@ -388,6 +397,8 @@ impl<'h> VM<'h> {
             FrameGlobals::Dict(dict) => {
                 if let Some(value) = self.namespace_get(dict, name_id)? {
                     self.push(value);
+                } else if flags & NAME_REQUIRE_BINDING != 0 {
+                    return Err(self.name_error(slot, Some(name_id)));
                 } else if let Some(builtin) = self.builtin_for_name(name_id) {
                     self.push(builtin);
                 } else if stringify.is_some() {

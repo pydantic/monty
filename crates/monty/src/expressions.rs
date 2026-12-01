@@ -393,13 +393,8 @@ pub enum Expr {
 ///
 /// Supports recursive structures like `(a, b), c` or `a, (b, c)`.
 /// Also supports starred targets like `first, *rest = [1, 2, 3, 4]`.
-/// Used in assignment statements, for loop targets, and comprehension targets.
-///
-/// `Attr` and `Subscript` mirror the same-named [`AssignTarget`] variants and
-/// compile to the same stores, so `self.x, self.y = pair` behaves as the two
-/// single-target assignments would. Comprehension targets are the exception:
-/// their leaves live on the operand stack as comp-var slots, so only names
-/// reach that path (`prepare` rejects the rest).
+/// Comprehension targets only accept names at their leaves; other contexts
+/// can store to or delete attributes and subscripts.
 ///
 /// Their expressions are boxed: `Node::For` and `Node::With` embed a target
 /// inline, so an inline `ExprLoc` here would grow every `Node`.

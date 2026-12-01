@@ -252,12 +252,19 @@ try:
 except ValueError as exc:
     assert str(exc) == 'slice step cannot be zero'
 
-immutable = ()
-try:
-    del immutable[0]
-    assert False, 'expected TypeError'
-except TypeError as exc:
-    assert str(exc) == "'tuple' object doesn't support item deletion"
+for immutable, name in (
+    ((), 'tuple'),
+    (set(), 'set'),
+    (frozenset(), 'frozenset'),
+    ({}.keys(), 'dict_keys'),
+    ({}.items(), 'dict_items'),
+    ({}.values(), 'dict_values'),
+):
+    try:
+        del immutable[0]
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == f"'{name}' object doesn't support item deletion"
 
 # === Explicit exec namespaces ===
 namespace = {'key': 1}

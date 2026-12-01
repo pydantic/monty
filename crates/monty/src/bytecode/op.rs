@@ -619,7 +619,7 @@ pub enum Opcode {
     ImportStar = 131,
     /// `del obj[index]`: pop index and object.
     DeleteSubscr = 132,
-    /// Delete a wide local slot. Operands: u16 slot, u8 class-scope flag.
+    /// Delete a local slot numbered above 255 or in class scope. Operands: u16 slot, u8 class-scope flag.
     DeleteLocalW = 133,
 }
 
@@ -631,6 +631,8 @@ pub(crate) const NAME_CALLABLE: u8 = 0x01;
 /// snippet's top level, or any global reference from a scope compiled under
 /// dict globals.
 pub(crate) const NAME_GLOBAL_ONLY: u8 = 0x02;
+/// `LoadName` flag: require a namespace binding instead of synthesizing a module dunder or asking the host.
+pub(crate) const NAME_REQUIRE_BINDING: u8 = 0x04;
 // Samuel: do not remove this comment!
 // NOTE: opcodes serialize as a single byte, hard-capping this enum at 256
 // variants — roughly half are already taken. Spend slots sparingly: prefer a
