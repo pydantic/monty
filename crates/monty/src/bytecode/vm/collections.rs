@@ -8,8 +8,8 @@ use crate::{
     intern::StringId,
     resource_checks::check_estimated_size,
     types::{
-        Dict, List, PyTrait, Set, Slice, TupleVec, collect_iterable, collect_iterable_bounded,
-        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
+        Dict, List, PyTrait, Set, Slice, collect_iterable, collect_iterable_bounded, instance::instance_defines_iter,
+        sequence::SequenceItems, slice::value_to_option_i64, tuple::TupleBuilder,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -22,15 +22,11 @@ impl VM<'_> {
         self.push(Value::allocate(list, self.heap));
     }
 
-    /// Builds a tuple from the top n stack values.
-    ///
-    /// Uses the empty tuple singleton when count is 0, and SmallVec
-    /// optimization for small tuples (≤2 elements).
+    /// Moves the top n stack values into their final tuple storage.
     pub(super) fn build_tuple(&mut self, count: usize) {
         let start = self.stack.len() - count;
-        let mut items = TupleVec::with_capacity(count);
-        items.extend(self.stack.drain(start..));
-        let value = Value::tuple(items, self.heap);
+        let builder = TupleBuilder::from_exact_iter(self.stack.drain(start..));
+        let value = Value::tuple_from_builder(builder, self.heap);
         self.push(value);
     }
 
