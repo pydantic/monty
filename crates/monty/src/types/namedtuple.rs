@@ -44,8 +44,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::{check_repeat_size, repeated_len},
     types::{
-        Dict, Slice, Type, TypeRef, Union, allocate_tuple,
-        instance::BoundMethod,
+        BoundMethod, Dict, Slice, Type, TypeRef, Union, allocate_tuple,
         iter::collect_owned_iterable,
         key_hash::hash_or_culprit,
         py_trait::LazyHeapSet,

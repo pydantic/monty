@@ -320,6 +320,15 @@ impl<'h> PyValue<'h> {
         ))
     }
 
+    /// Returns the receiver's class for a registered class method.
+    pub(crate) fn class_method_receiver(&self, vm: &VM<'h>) -> Option<TypeRef> {
+        match self {
+            // Struct sequences share the namedtuple view and have no factory class.
+            Self::NamedTuple(tuple) => tuple.get(vm.heap).class_id().map(TypeRef::Class),
+            _ => Some(self.py_type(vm)),
+        }
+    }
+
     /// Handles dynamic namespaces and callable attributes after a native table miss.
     pub(crate) fn call_dynamic_attr(
         &mut self,

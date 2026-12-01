@@ -90,6 +90,12 @@ assert type(made) is Point and made == (5, 6)
 assert type(Point._make([7, 8])) is Point
 assert type(point._make([7, 8])) is Point
 assert not hasattr(sys.version_info, '_make')
+try:
+    sys.version_info._make([7, 8])
+except AttributeError as exc:
+    assert str(exc) == "'sys.version_info' object has no attribute '_make'"
+else:
+    assert False, 'struct sequence accepted _make'
 as_dict = point._asdict
 assert as_dict() == {'count': 7, 'x': 3}
 assert not hasattr(sys.version_info, '_asdict')

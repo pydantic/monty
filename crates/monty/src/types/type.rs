@@ -23,7 +23,7 @@ use crate::{
     py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple, bytes::bytes_repr, instance::BoundMethod,
+        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple, bytes::bytes_repr,
         long_int::INT_MAX_STR_DIGITS, str::StringRepr,
     },
     value::{EitherStr, Value},
@@ -126,21 +126,10 @@ impl Type {
     ) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm.interns) {
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
-            Some((_, AttrDef::ClassMethod(classmethod))) => {
-                let class = if let PyValue::NamedTuple(tuple) = obj {
-                    let Some(id) = tuple.get(vm.heap).class_id() else {
-                        args.drop_with(vm);
-                        return Err(ExcType::attribute_error(
-                            tuple.get(vm.heap).name(vm.interns),
-                            attr.as_str(vm.interns),
-                        ));
-                    };
-                    TypeRef::Class(id)
-                } else {
-                    obj.py_type(vm)
-                };
-                classmethod(class, args, vm)
-            }
+            Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
+                Some(class) => call(class, args, vm),
+                None => obj.call_dynamic_attr(vm, attr, args),
+            },
             _ => obj.call_dynamic_attr(vm, attr, args),
         }
     }

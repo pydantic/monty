@@ -5,9 +5,9 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, Type,
+    Dict, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
-    instance::{bind_method, class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
+    instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     tuple::allocate_tuple,
 };
 use crate::{
