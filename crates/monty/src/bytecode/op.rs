@@ -1029,7 +1029,8 @@ impl Opcode {
             (DictSetItem, Operand::U8(_)) => -2,
             // `DictUpdate`/`SetExtend` also take a u8 stack-depth operand.
             (DictUpdate | SetExtend, Operand::U8(_)) => -1,
-            // `LiftToTop(n)` / `SinkTop(n)` reorder the stack — net effect 0.
+            // These opcodes reorder the stack without changing its depth.
+            // `SelectMetaclass` also replaces the initial metaclass with the selected one.
             (LiftToTop | SinkTop | SelectMetaclass, Operand::U8(_)) => 0,
             // `MatchKeys` either pushes `[values_or_None, bool]` above the subject
             // and keys, or replaces both with the `**rest` dict.
