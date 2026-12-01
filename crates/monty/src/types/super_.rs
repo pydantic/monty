@@ -9,22 +9,25 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::{self, AttrDef, ClassMethodCall, MethodCall},
-    types::{BoundMethod, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, instance::is_method_value},
+    types::{
+        BoundMethod, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
+        instance::{is_method_value, namespace_member},
+    },
     value::{EitherStr, Value},
 };
 
 /// A proxy that starts lookup after `start` in the receiver type's MRO.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Super {
-    start: Value,
+    start: OwnedTypeRef,
     /// `None` for an unbound proxy.
     receiver: Value,
     /// Captured at construction: assigning the receiver's `__class__` does not change this MRO.
-    receiver_type: Value,
+    receiver_type: Option<OwnedTypeRef>,
 }
 
 /// Positional arguments to `super()`, `super(type)` and `super(type, obj)`.
@@ -58,13 +61,13 @@ pub(crate) fn super_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Binds the proxy to the receiver's current type, or leaves it unbound for `None`.
 fn allocate_super(start: TypeRef, receiver: &Value, vm: &VM<'_>) -> RunResult<Value> {
     let receiver_type = if matches!(receiver, Value::None) {
-        Value::None
+        None
     } else {
-        supercheck(start, receiver, vm)?.to_value(vm.heap)
+        Some(supercheck(start, receiver, vm)?.to_owned_ref(vm.heap))
     };
     Ok(Value::allocate(
         Super {
-            start: start.to_value(vm.heap),
+            start: start.to_owned_ref(vm.heap),
             receiver: receiver.clone_with_heap(vm.heap),
             receiver_type,
         },
@@ -119,9 +122,13 @@ fn supercheck(start: TypeRef, receiver: &Value, vm: &VM<'_>) -> RunResult<TypeRe
 impl Super {
     /// The owned references are traced even when two fields hold the same object.
     pub(crate) fn child_ids(&self) -> impl Iterator<Item = HeapId> + '_ {
-        [&self.start, &self.receiver, &self.receiver_type]
-            .into_iter()
-            .filter_map(Value::ref_id)
+        [
+            self.start.class_id(),
+            self.receiver.ref_id(),
+            self.receiver_type.and_then(OwnedTypeRef::class_id),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -142,34 +149,41 @@ impl<'h> HeapRead<'h, Super> {
             return Some(Member::Value(TypeRef::Native(Type::Super).to_value(vm.heap)));
         }
         let proxy = self.get(vm.heap);
-        if let Some(receiver_type) = TypeRef::from_value(&proxy.receiver_type, vm.heap) {
-            let start = TypeRef::from_value(&proxy.start, vm.heap).expect("super start is a type");
-            // Only native MROs can have multiple native branches. For class-like
-            // objects the native tail is `object` or `tuple, object`.
-            let member = if let Some(native) = receiver_type.native() {
-                native
-                    .mro()
-                    .skip_while(|&ty| TypeRef::Native(ty) != start)
-                    .skip(1)
-                    .find_map(|ty| native_member(ty, receiver_type, attr, vm))
-            } else {
-                lookup_class_member(receiver_type, start, attr, vm)
-            };
-            if let Some(member) = member {
-                return Some(match member {
-                    Member::Value(value) => self.bind_value(value, name, receiver_type, vm),
-                    method => method,
-                });
+        if let Some(receiver_type) = proxy.receiver_type.map(OwnedTypeRef::borrow) {
+            let start = proxy.start.borrow();
+            for ty in receiver_type.mro(vm.heap).skip_while(|&ty| ty != start).skip(1) {
+                match ty {
+                    TypeRef::Class(id) => {
+                        if let Some(member) = namespace_member(id, name, vm.heap, vm.interns) {
+                            let value = member.clone_with_heap(vm.heap);
+                            return Some(self.bind_value(value, name, receiver_type, vm));
+                        }
+                    }
+                    TypeRef::Native(ty) => {
+                        let Some(definition) = attr
+                            .static_string(vm.interns)
+                            .and_then(|key| (ty.def().attrs?.lookup)(key))
+                        else {
+                            continue;
+                        };
+                        return Some(match definition {
+                            AttrDef::Value(get) => self.bind_value(get(vm), name, receiver_type, vm),
+                            AttrDef::Method(call) => Member::Method(ty, call, receiver_type),
+                            AttrDef::ClassMethod(call) => Member::ClassMethod(call, receiver_type),
+                        });
+                    }
+                }
             }
         }
-        let proxy = self.get(vm.heap);
         let member = match name {
-            "__thisclass__" => &proxy.start,
-            "__self__" => &proxy.receiver,
-            "__self_class__" => &proxy.receiver_type,
+            "__thisclass__" => proxy.start.borrow().to_value(vm.heap),
+            "__self__" => proxy.receiver.clone_with_heap(vm.heap),
+            "__self_class__" => proxy
+                .receiver_type
+                .map_or(Value::None, |ty| ty.borrow().to_value(vm.heap)),
             _ => return None,
         };
-        Some(Member::Value(member.clone_with_heap(vm.heap)))
+        Some(Member::Value(member))
     }
 
     /// Binds Python methods or defers a descriptor to the read or call path.
@@ -193,12 +207,12 @@ impl<'h> HeapRead<'h, Super> {
         let bind = object_method || is_method_value(&member, vm);
         let receiver = match name {
             "__new__" => None,
-            "__init_subclass__" if bind => Some(&proxy.receiver_type),
-            _ if bind && !class_bound => Some(&proxy.receiver),
+            "__init_subclass__" if bind => Some(receiver_type.to_value(vm.heap)),
+            _ if bind && !class_bound => Some(proxy.receiver.clone_with_heap(vm.heap)),
             _ => None,
         };
         Member::Value(if let Some(receiver) = receiver {
-            BoundMethod::allocate(receiver.clone_with_heap(vm.heap), member, vm.heap)
+            BoundMethod::allocate(receiver, member, vm.heap)
         } else {
             member
         })
@@ -236,7 +250,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
             vm.evaluate_function(hook, ArgValues::One(memo.dict_value(vm)))
         } else {
             let proxy = self.get(vm.heap);
-            let start = TypeRef::from_value(&proxy.start, vm.heap).expect("super start is a type");
+            let start = proxy.start.borrow();
             let receiver = proxy.receiver.clone_with_heap(vm.heap);
             defer_drop!(receiver, vm);
             let copied = deep_copy(receiver, memo, vm)?;
@@ -248,9 +262,9 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
 
 impl HeapItem for Super {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        self.start.py_dec_ref_ids(stack);
+        stack.extend(self.start.class_id());
         self.receiver.py_dec_ref_ids(stack);
-        self.receiver_type.py_dec_ref_ids(stack);
+        stack.extend(self.receiver_type.and_then(OwnedTypeRef::class_id));
     }
 }
 
@@ -273,9 +287,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let proxy = self.get(vm.heap);
-        let start = TypeRef::from_value(&proxy.start, vm.heap).expect("super start is a type");
-        let name = start.name(vm.heap, vm.interns);
-        if let Some(receiver_type) = TypeRef::from_value(&proxy.receiver_type, vm.heap) {
+        let name = proxy.start.borrow().name(vm.heap, vm.interns);
+        if let Some(receiver_type) = proxy.receiver_type.map(OwnedTypeRef::borrow) {
             let receiver_name = receiver_type.name(vm.heap, vm.interns);
             write!(f, "<super: <class '{name}'>, <{receiver_name} object>>")?;
         } else {
@@ -313,32 +326,4 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
             }
         }
     }
-}
-
-/// Searches the user classes, then the native tail, without invoking any host lookup.
-fn lookup_class_member(receiver: TypeRef, start: TypeRef, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Member> {
-    let name = attr.as_str(vm.interns);
-    for ty in receiver.mro(vm.heap).skip_while(|&ty| ty != start).skip(1) {
-        match ty {
-            TypeRef::Class(id) => {
-                if let HeapData::Class(class) = vm.heap.get(id)
-                    && let Some(member) = class.namespace().get_by_str(name, vm.heap, vm.interns)
-                {
-                    return Some(Member::Value(member.clone_with_heap(vm.heap)));
-                }
-            }
-            TypeRef::Native(ty) => return ty.mro().find_map(|ty| native_member(ty, receiver, attr, vm)),
-        }
-    }
-    None
-}
-
-/// Looks in a native type's own namespace, not its ancestors'.
-fn native_member(ty: Type, receiver_type: TypeRef, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Member> {
-    let name = attr.static_string(vm.interns)?;
-    Some(match (ty.def().attrs?.lookup)(name)? {
-        AttrDef::Value(get) => Member::Value(get(vm)),
-        AttrDef::Method(call) => Member::Method(ty, call, receiver_type),
-        AttrDef::ClassMethod(call) => Member::ClassMethod(call, receiver_type),
-    })
 }

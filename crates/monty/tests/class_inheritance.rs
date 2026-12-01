@@ -321,7 +321,11 @@ class Child(Parent):
             return self
 
         proxy = super()
+        unbound = super(Child)
         value = proxy.read()
+        assert proxy.__thisclass__ is proxy.__self_class__ is Child
+        assert unbound.__thisclass__ is Child
+        assert unbound.__self__ is unbound.__self_class__ is None
         self = alternate
         make_proxy = super
         bound = make_proxy()
