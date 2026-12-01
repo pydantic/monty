@@ -95,3 +95,21 @@ assert getattr(datetime.date(2024, 6, 15), 'mon' + 'th') == 6
 assert getattr(datetime.timedelta(hours=1), 'sec' + 'onds') == 3600
 # a name the symbol table has never seen still misses, rather than erroring oddly
 assert getattr(datetime.date(2024, 6, 15), 'no' + 'pe', 'MISSING') == 'MISSING'
+
+# Missing names follow the same lookup rules for static symbols and runtime strings.
+import csv
+import re
+from pathlib import Path
+
+pattern = re.compile('x')
+reader = csv.reader([])
+fallback = []
+for obj in (pattern, pattern.match('x'), Path('sample'), reader, reader.dialect):
+    for name in ('append', ''.join(['missing_', 'attribute'])):
+        assert getattr(obj, name, fallback) is fallback
+        try:
+            getattr(obj, name)
+        except AttributeError as exc:
+            assert str(exc).endswith(f"has no attribute '{name}'")
+        else:
+            assert False, f'expected AttributeError for {name}'

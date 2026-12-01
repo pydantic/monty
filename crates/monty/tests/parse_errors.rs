@@ -116,6 +116,20 @@ fn missing_nonlocal_binding_in_nested_function_returns_syntax_error() {
 }
 
 #[test]
+fn reading_a_name_before_its_scope_declaration_is_a_syntax_error() {
+    for declaration in ["global", "nonlocal"] {
+        let code =
+            format!("def outer():\n    count = 0\n    def inner():\n        print(count)\n        {declaration} count");
+        let err = get_parse_err(code);
+        assert_eq!(err.exc_type(), ExcType::SyntaxError);
+        assert_eq!(
+            err.message().unwrap(),
+            format!("name 'count' is used prior to {declaration} declaration")
+        );
+    }
+}
+
+#[test]
 fn default_assignment_before_global_declaration_returns_syntax_error() {
     let err = get_parse_err(
         "def outer():\n    def inner(value=(bound := 0)):\n        return value\n    global bound\nouter()",
