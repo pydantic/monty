@@ -8,7 +8,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::object::BareObject,
+    builtins::object::Object,
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -108,7 +108,7 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
         Copyability::Shared | Copyability::ImmutableContainer => Ok(value.clone_with_heap(vm.heap)),
         Copyability::Refused => Err(cannot_copy(value, vm)),
         Copyability::Rebuilt => match vm.heap.read(id) {
-            HeapReadOutput::BareObject(_) => Ok(Value::allocate(BareObject, vm.heap)),
+            HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
             HeapReadOutput::List(list) => {
                 let items = clone_items(list.get(vm.heap).len(), vm, |index, vm| list.clone_item(index, vm))?;
                 Ok(Value::allocate(List::new(items), vm.heap))
@@ -238,7 +238,7 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
         // An immutable container's items still change, so `deepcopy` rebuilds
         // the ones `copy` shares.
         Copyability::Rebuilt | Copyability::ImmutableContainer => match vm.heap.read(id) {
-            HeapReadOutput::BareObject(_) => Ok(Value::allocate(BareObject, vm.heap)),
+            HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
             HeapReadOutput::List(list) => list.py_deep_copy(source, memo, vm),
             HeapReadOutput::Dict(dict) => dict.py_deep_copy(source, memo, vm),
             HeapReadOutput::Deque(deque) => deque.py_deep_copy(source, memo, vm),
@@ -300,7 +300,7 @@ enum Copyability {
 /// Decides what the two passes do with a heap value.
 fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
     match output {
-        HeapReadOutput::BareObject(_)
+        HeapReadOutput::Object(_)
         | HeapReadOutput::List(_)
         | HeapReadOutput::Dict(_)
         | HeapReadOutput::Set(_)

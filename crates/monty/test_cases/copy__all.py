@@ -4,7 +4,7 @@ from collections import Counter, defaultdict, deque, namedtuple
 from dataclasses import dataclass
 from functools import partial
 
-# === bare objects get fresh identities ===
+# === copying object() creates a fresh instance ===
 sentinel = object()
 shallow_sentinel = copy.copy(sentinel)
 assert type(shallow_sentinel) is object and shallow_sentinel is not sentinel

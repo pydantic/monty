@@ -59,11 +59,11 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
     })
 }
 
-/// A bare `object` stores only its heap identity.
+/// An `object()` instance stores only its heap identity.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BareObject;
+pub(crate) struct Object;
 
-impl<'h> HeapObjectRead<'h, BareObject> {
+impl<'h> HeapObjectRead<'h, Object> {
     fn get_attr(&self, attr: &EitherStr, vm: &VM<'h>) -> Option<Value> {
         let name = attr.as_str(vm.interns);
         let class = Value::Builtin(Builtins::Type(Type::Object));
@@ -82,7 +82,7 @@ impl<'h> HeapObjectRead<'h, BareObject> {
     }
 }
 
-impl<'h> PyTrait<'h> for HeapObjectRead<'h, BareObject> {
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Object.into()
     }
@@ -118,14 +118,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BareObject> {
 pub(crate) fn builtin_object(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let excess = args.count() != 0 || args.has_kwargs();
     args.drop_with(vm);
-    new_bare_object(excess, vm)
+    new_object(excess, vm)
 }
 
-fn new_bare_object(excess: bool, vm: &mut VM<'_>) -> RunResult<Value> {
+fn new_object(excess: bool, vm: &mut VM<'_>) -> RunResult<Value> {
     if excess {
         Err(ExcType::type_error_takes_no_arguments("object"))
     } else {
-        Ok(Value::allocate(BareObject, vm.heap))
+        Ok(Value::allocate(Object, vm.heap))
     }
 }
 
@@ -157,7 +157,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
     defer_drop!(cls, vm);
 
     let class_id = match TypeRef::from_value(cls, vm.heap) {
-        Some(TypeRef::Native(Type::Object)) => return new_bare_object(excess, vm),
+        Some(TypeRef::Native(Type::Object)) => return new_object(excess, vm),
         Some(TypeRef::Native(ty)) => {
             let name = ty.dunder_name();
             return Err(ExcType::type_error_unsafe_object_new(name, name));

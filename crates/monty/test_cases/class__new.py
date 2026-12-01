@@ -1,7 +1,7 @@
 # Tests for object.__new__ and Cls.__new__ safety and descriptor parity.
 
 
-# === Bare object construction ===
+# === object() construction ===
 sentinel = object()
 other = object.__new__(object)
 assert type(sentinel) is type(other) is object
@@ -20,7 +20,7 @@ assert type(sentinel.__new__(object)) is object
 
 try:
     sentinel.value = 1
-    assert False, 'expected AttributeError for bare object attribute assignment'
+    assert False, 'expected AttributeError for object attribute assignment'
 except AttributeError as err:
     assert str(err) == "'object' object has no attribute 'value' and no __dict__ for setting new attributes"
 

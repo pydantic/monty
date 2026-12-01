@@ -92,7 +92,7 @@ macro_rules! heap_payloads {
             #[serde(rename = "I")]
             Instance(boxed $crate::types::Instance),
             /// An instance of the native `object` type.
-            BareObject(inline $crate::builtins::object::BareObject),
+            Object(inline $crate::builtins::object::Object),
             /// A builtin property, classmethod or staticmethod.
             BuiltinDescriptor(boxed $crate::types::BuiltinDescriptor),
             /// A method bound to an instance.
@@ -308,7 +308,7 @@ impl HeapData {
             | Self::Bytes(_)
             | Self::Range(_)
             | Self::Slice(_)
-            | Self::BareObject(_)
+            | Self::Object(_)
             | Self::DataclassParams(_)
             | Self::StringIterator(_)
             | Self::BytesIterator(_)
@@ -398,7 +398,7 @@ impl HeapData {
             // An instance's type is its class object.
             Self::HostClass(instance) => return TypeRef::Class(instance.class_id()),
             Self::Instance(instance) => return TypeRef::Class(instance.class()),
-            Self::BareObject(_) => Type::Object,
+            Self::Object(_) => Type::Object,
             // A class object's type is `type`.
             Self::HostClassType(_) | Self::Class(_) => Type::Type,
             Self::BuiltinDescriptor(d) => d.kind(),

@@ -1431,7 +1431,7 @@ else:
 }
 
 #[test]
-fn bare_object_identity_and_hash_survive_dump_restore() {
+fn object_identity_and_hash_survive_dump_restore() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
         r"
