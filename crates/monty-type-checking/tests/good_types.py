@@ -146,6 +146,19 @@ assert_type(DescriptorExample.encode('hello'), bytes)
 delattr(DescriptorExample(42), 'value')
 
 
+# === Super ===
+
+
+class SuperBase:
+    def value(self) -> int:
+        return 42
+
+
+class SuperChild(SuperBase):
+    def value(self) -> int:
+        return super().value() + 1
+
+
 # === Primitive Types ===
 
 # bool

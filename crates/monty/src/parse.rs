@@ -1423,8 +1423,8 @@ impl<'a, 'i> Parser<'a, 'i> {
         // `__doc__ = ...` later in the body overwrites it, as in CPython.
         let doc_target = Identifier::new(self.interner.intern("__doc__"), self.convert_range(class.name.range));
         let mut doc_value = ExprLoc::new(self.convert_range(class.name.range), Expr::Literal(Literal::None));
-        // Pre-intern "__class__" so Prepare (which holds &CompileInterns) can look up
-        // StaticStrings::DunderClass even if no method body explicitly mentions the identifier.
+        // Prepare only borrows the interner. Intern `__class__` here because a
+        // `super` reference can capture it even if no method names it explicitly.
         self.interner.intern("__class__");
 
         // A class body cannot yield, even inside a function; methods open their own scope.
