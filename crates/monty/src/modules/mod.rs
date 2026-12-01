@@ -397,6 +397,7 @@ impl ModuleFunctions {
             Self::Annotationlib(_) => "annotationlib",
             Self::Statistics(_) => "statistics",
             Self::Io(_) => "_io",
+            Self::Ast(_) => "ast",
             #[cfg(feature = "test-hooks")]
             Self::Gc(_) => "gc",
             #[cfg(feature = "test-hooks")]

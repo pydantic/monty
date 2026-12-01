@@ -19,4 +19,5 @@ These forms accept a real literal with an optional sign on the left and a bare i
 `eval()` returns `3` and `1-2j` for the same strings.
 
 Parsing converts raw carriage returns and CRLF pairs to line feeds, including inside quoted literals.
-Decimal integer literals with more than 4,300 digits raise `SyntaxError`.
+Nonzero decimal integer literals with more than 4,300 digits raise `SyntaxError`.
+All-zero literals are exempt from the digit limit.
