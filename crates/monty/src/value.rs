@@ -273,7 +273,7 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_len(&self, vm: &VM<'_>) -> Option<usize> {
+    fn py_len(&self, vm: &VM<'_>) -> RunResult<Option<usize>> {
         self.py_value(vm).py_len(vm)
     }
 

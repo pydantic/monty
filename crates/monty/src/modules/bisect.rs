@@ -158,7 +158,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
             i64::try_from(range.get(vm.heap).len_i128()).map_err(|_| ExcType::overflow_c_ssize_t())?
         } else {
             let len = a
-                .py_len(vm)
+                .py_len(vm)?
                 .ok_or_else(|| ExcType::type_error_no_len(&a.py_type_name(vm)))?;
             i64::try_from(len).map_err(|_| ExcType::overflow_c_ssize_t())?
         };
@@ -211,8 +211,8 @@ fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
     let vm = &mut *guard;
     let mut i = 0;
     loop {
-        let a_len = a.py_len(vm).expect("sequence has length");
-        let b_len = b.py_len(vm).expect("sequence has length");
+        let a_len = a.py_len(vm)?.expect("sequence has length");
+        let b_len = b.py_len(vm)?.expect("sequence has length");
         if i >= a_len.min(b_len) {
             return Ok(a_len < b_len);
         }

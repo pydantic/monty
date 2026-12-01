@@ -394,7 +394,7 @@ impl<'h> HeapRead<'h, SetStorage> {
             Some(view @ (HeapReadOutput::DictKeysView(_) | HeapReadOutput::DictItemsView(_))) => {
                 let view = PyValue::from(view);
                 let lhs_len = self.get(vm.heap).len();
-                let rhs_len = view.py_len(vm).expect("dict views have a length");
+                let rhs_len = view.py_len(vm)?.expect("dict views have a length");
                 let possible = match op {
                     CmpOperator::Lt => lhs_len < rhs_len,
                     CmpOperator::LtE => lhs_len <= rhs_len,
@@ -1181,8 +1181,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Set> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).len()))
     }
 
     fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1395,8 +1395,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).len()))
     }
 
     fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {

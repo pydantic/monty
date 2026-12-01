@@ -228,8 +228,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
         Ok(CallResult::Value(RangeIterator::allocate(*self.get(vm.heap), vm)))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).len()))
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {

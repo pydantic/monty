@@ -685,8 +685,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
         Type::DecimalSignalDict.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        Some(Signal::ALL.len())
+    fn py_len(&self, _vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(Signal::ALL.len()))
     }
 
     /// Equal to another signal dict, or to a dict holding all nine signals, with the
