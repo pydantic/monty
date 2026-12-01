@@ -395,7 +395,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     fn py_pow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         match self {
             Self::Small(value) => match modulus {
-                Some(modulus) => modular_pow(&BigInt::from(*value), other, modulus, vm),
+                Some(modulus) => value.pow_modulo(other, modulus, vm),
                 None => IntArithmetic::pow(value, other, vm, false),
             },
             Self::Interned(id) => match modulus {
@@ -1057,12 +1057,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
 /// about 0.2 s on a 2024 laptop and well inside the pool's grace on slower hosts.
 const MODPOW_UNPOLLED_WORK: u64 = 1 << 27;
 
-/// Performs modular exponentiation for integer values of any storage representation.
+/// Performs modular exponentiation when an operand needs arbitrary precision.
 ///
-/// Small inputs take `num-bigint`'s Montgomery `modpow`; anything past
+/// Smaller inputs use `num-bigint`'s `modpow`; anything past
 /// `MODPOW_UNPOLLED_WORK` takes the slower [`polled_modpow`] so a time limit can
 /// interrupt it, as CPython computes these rather than rejecting them.
-pub(crate) fn modular_pow(base: &BigInt, exponent: &Value, modulus: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
+fn modular_pow(base: &BigInt, exponent: &Value, modulus: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
     let heap = &vm.heap;
     let Some(exponent) = integer_value(exponent, vm) else {
         return Ok(None);
