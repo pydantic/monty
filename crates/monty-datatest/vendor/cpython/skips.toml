@@ -1,7 +1,73 @@
 # Monty-only exclusions. Keys under `exclude` are exact unittest IDs.
+[suites."test_augassign.py".exclude]
+"test.test_augassign.AugAssignTest.testCustomMethods1" = "Monty does not dispatch user-defined in-place arithmetic methods."
+"test.test_augassign.AugAssignTest.testCustomMethods2" = "Monty does not dispatch user-defined in-place arithmetic methods or support matrix multiplication."
+"test.test_augassign.AugAssignTest.test_with_unpacking" = "Monty does not implement compile()."
+
+[suites."test_bisect.py".exclude]
+"test.test_bisect.TestBisectC.test_large_pyrange" = "Monty's bisect does not accept user-defined sequences."
+"test.test_bisect.TestBisectC.test_lookups_with_casefold_key" = "Monty does not expose the unbound str.casefold method."
+"test.test_bisect.TestBisectC.test_lt_returns_non_bool" = "Monty does not dispatch user-defined ordering methods."
+"test.test_bisect.TestBisectC.test_lt_returns_notimplemented" = "Monty does not dispatch user-defined ordering methods."
+"test.test_bisect.TestBisectC.test_precomputed_userlist" = "Monty does not provide collections.UserList."
+"test.test_bisect.TestErrorHandlingC.test_cmp_err" = "Monty does not dispatch user-defined ordering methods."
+"test.test_bisect.TestInsortC.test_listDerived" = "Monty does not support subclassing list."
+"test.test_bisect.TestInsortC.test_vsBuiltinSort_userlist" = "Monty does not provide collections.UserList."
+# The C cases cover Monty's sole bisect implementation.
+"test.test_bisect.TestBisectPython.test_backcompatibility" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_insort" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_insort_keynotNone" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_keyword_args" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_large_pyrange" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_large_range" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_lookups_with_casefold_key" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_lookups_with_key_function" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_lt_returns_non_bool" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_lt_returns_notimplemented" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_negative_lo" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_optionalSlicing" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_precomputed" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_precomputed_userlist" = "Duplicates the C case on Monty."
+"test.test_bisect.TestBisectPython.test_random" = "Duplicates the C case on Monty."
+"test.test_bisect.TestDocExamplePython.test_colors" = "Duplicates the C case on Monty."
+"test.test_bisect.TestDocExamplePython.test_grades" = "Duplicates the C case on Monty."
+"test.test_bisect.TestErrorHandlingPython.test_arg_parsing" = "Duplicates the C case on Monty."
+"test.test_bisect.TestErrorHandlingPython.test_cmp_err" = "Duplicates the C case on Monty."
+"test.test_bisect.TestErrorHandlingPython.test_get_only" = "Duplicates the C case on Monty."
+"test.test_bisect.TestErrorHandlingPython.test_len_only" = "Duplicates the C case on Monty."
+"test.test_bisect.TestErrorHandlingPython.test_non_sequence" = "Duplicates the C case on Monty."
+"test.test_bisect.TestInsortPython.test_backcompatibility" = "Duplicates the C case on Monty."
+"test.test_bisect.TestInsortPython.test_listDerived" = "Duplicates the C case on Monty."
+"test.test_bisect.TestInsortPython.test_vsBuiltinSort" = "Duplicates the C case on Monty."
+"test.test_bisect.TestInsortPython.test_vsBuiltinSort_userlist" = "Duplicates the C case on Monty."
+
+[suites."test_contains.py".exclude]
+"test.test_contains.TestContains.test_getitem_fallback" = "Monty does not fall back to a user-defined __getitem__ for membership."
+"test.test_contains.TestContains.test_nonreflexive_dict" = "Monty does not expose dict.fromkeys as a first-class callable."
+
+[suites."test_decorators.py".exclude]
+"test.test_decorators.TestDecorators.test_argforms" = "Monty functions do not allow setting arbitrary attributes."
+"test.test_decorators.TestDecorators.test_classmethod" = "Monty's classmethod wrapper does not forward function metadata such as __module__."
+"test.test_decorators.TestDecorators.test_dbcheck" = "Monty does not support subclassing Exception or implement compile()."
+"test.test_decorators.TestDecorators.test_dotted" = "Monty functions do not expose __dict__."
+"test.test_decorators.TestDecorators.test_double" = "Monty functions do not expose __dict__."
+"test.test_decorators.TestDecorators.test_errors" = "Monty does not implement compile()."
+"test.test_decorators.TestDecorators.test_eval_order" = "Monty does not dispatch __getattr__."
+"test.test_decorators.TestDecorators.test_expressions" = "Monty does not implement compile()."
+"test.test_decorators.TestDecorators.test_memoize" = "Monty does not allow setting a function's __name__."
+"test.test_decorators.TestDecorators.test_staticmethod" = "Monty's staticmethod wrapper does not forward function metadata such as __module__."
 [suites."test_dictcomps.py".exclude]
 "test.test_dictcomps.DictComprehensionTest.test_exception_locations" = "Monty does not expose traceback objects."
 "test.test_dictcomps.DictComprehensionTest.test_illegal_assignment" = "Monty does not implement compile()."
+
+[suites."test_dictviews.py".exclude]
+"test.test_dictviews.DictSetTest.test_abc_registry" = "Monty does not provide collections.abc."
+"test.test_dictviews.DictSetTest.test_compare_error" = "Monty does not support subclassing Exception."
+"test.test_dictviews.DictSetTest.test_deeply_nested_repr" = "The CPython recursion-limit helper does not load in Monty."
+"test.test_dictviews.DictSetTest.test_dict_mixed_keys_items" = "Monty compares keys views and items views as unequal even when their elements match."
+"test.test_dictviews.DictSetTest.test_keys_intersection_with_frozenset" = "With a frozenset on the left Monty returns a frozenset instead of a set."
+"test.test_dictviews.DictSetTest.test_keys_intersection_with_set_subclass" = "Monty does not support subclassing set or implement super()."
+"test.test_dictviews.DictSetTest.test_pickle" = "Monty does not provide pickle."
 
 [suites."test_errno.py".exclude]
 "test.test_errno.ErrorcodeTests.test_attributes_in_errorcode" = "Monty modules do not expose __dict__."
@@ -15,6 +81,21 @@
 "test.test_fnmatch.FnmatchTestCase.test_range" = "Monty does not provide the string module."
 "test.test_fnmatch.FnmatchTestCase.test_warnings" = "Monty does not provide the warnings module."
 "test.test_fnmatch.TranslateTestCase.test_star_indices_locations" = "Monty does not expose the private fnmatch._translate helper."
+
+# The C cases cover Monty's sole JSON implementation.
+[suites."test_json/test_float.py".exclude]
+"test.test_json.test_float.TestPyFloat.test_allow_nan" = "Duplicates the C case on Monty."
+"test.test_json.test_float.TestPyFloat.test_floats" = "Duplicates the C case on Monty."
+"test.test_json.test_float.TestPyFloat.test_ints" = "Duplicates the C case on Monty."
+"test.test_json.test_float.TestPyFloat.test_out_of_range" = "Duplicates the C case on Monty."
+
+[suites."test_json/test_indent.py".exclude]
+"test.test_json.test_indent.TestPyIndent.test_indent" = "Duplicates the C case on Monty."
+"test.test_json.test_indent.TestPyIndent.test_indent0" = "Duplicates the C case on Monty."
+
+[suites."test_json/test_separators.py".exclude]
+"test.test_json.test_separators.TestPySeparators.test_illegal_separators" = "Duplicates the C case on Monty."
+"test.test_json.test_separators.TestPySeparators.test_separators" = "Duplicates the C case on Monty."
 
 [suites."test_keywordonlyarg.py".exclude]
 "test.test_keywordonlyarg.KeywordOnlyArgTestCase.testKwDefaults" = "Monty functions do not expose __code__ or __kwdefaults__."
@@ -155,6 +236,21 @@
 "test.test_memoryio.PyStringIOTest.test_write" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
 "test.test_memoryio.PyStringIOTest.test_writelines" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
 "test.test_memoryio.PyStringIOTest.test_writelines_error" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
+
+[suites."test_positional_only_arg.py".exclude]
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_annotations_constant_fold" = "Monty does not expose function code objects or provide dis."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_async" = "Monty coroutines do not expose send()."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_change_default_pos_only" = "Monty functions do not expose __defaults__."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_invalid_syntax_errors" = "The CPython syntax-error helper requires compile(), which Monty does not implement."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_invalid_syntax_errors_async" = "The CPython syntax-error helper requires compile(), which Monty does not implement."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_invalid_syntax_lambda" = "The CPython syntax-error helper requires compile(), which Monty does not implement."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_pos_only_definition" = "Monty functions do not expose __code__ or __defaults__."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_same_keyword_as_positional_with_kwargs" = "Monty rejects a positional-only parameter's name in **kwargs."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_serialization" = "Monty does not provide pickle."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_super" = "Monty does not implement super()."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_syntax_for_many_positional_only" = "Monty does not implement compile()."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_too_many_arguments" = "Monty does not implement compile()."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_use_multiple_positionals_as_keywords" = "Monty reports only the first positional-only argument passed as a keyword."
 
 [suites."test_strftime.py".exclude]
 "test.test_strftime.StrftimeTest.test_strftime" = "The locale fixture and calendar module are unavailable in Monty."

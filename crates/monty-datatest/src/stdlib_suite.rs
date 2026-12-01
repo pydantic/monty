@@ -201,10 +201,10 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
 pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     let suite = Suite::new(path)?;
     let source = fs::read_to_string(&suite.path)?;
-    let module_stubs = [ModuleStub::new(
-        "unittest",
-        include_str!("../vendor/cpython/unittest.pyi"),
-    )?];
+    let module_stubs = [
+        ModuleStub::new("unittest", include_str!("../vendor/cpython/unittest.pyi"))?,
+        ModuleStub::new("test.test_json", include_str!("../vendor/cpython/test_json.pyi"))?,
+    ];
     let context = TypeCheckContext {
         module_stubs: &module_stubs,
         ..Default::default()

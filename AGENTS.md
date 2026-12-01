@@ -738,7 +738,9 @@ Python docstrings use Markdown, with single backticks rather than reStructuredTe
 ## Tests
 
 Include a regression test for behaviour changes.
-Core interpreter behaviour belongs in `crates/monty/test_cases/` or `crates/monty/tests/`, not binding tests.
+Follow the [CPython compatibility test policy](CONTRIBUTING.md#cpython-compatibility-tests): prefer upstream coverage
+where available, and use `make test-cpython` to run the enabled suites.
+Put Monty-specific core interpreter tests in `crates/monty/test_cases/` or `crates/monty/tests/`, not binding tests.
 Prefer Python cases for language behaviour; use binding tests for the public host APIs.
 Rust tests belong in the relevant `tests/` directory, not inline modules.
 Consolidate related Python cases in feature-level files rather than creating a file for each variation.
