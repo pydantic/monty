@@ -94,8 +94,6 @@ struct Manifest {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SuitePolicy {
-    /// Run only on CPython if Monty cannot load the suite.
-    skip: Option<String>,
     exclude: BTreeMap<String, String>,
 }
 
@@ -106,15 +104,7 @@ static MANIFEST: LazyLock<Result<Manifest, String>> = LazyLock::new(|| {
         if !SUITES.contains(file) {
             return Err(format!("skips.toml: suite {file} is not enabled in vendor.toml"));
         }
-        if policy.skip.is_some() && !policy.exclude.is_empty() {
-            return Err(format!("skips.toml: {file} cannot combine 'skip' with 'exclude'"));
-        }
-        if policy
-            .skip
-            .iter()
-            .chain(policy.exclude.values())
-            .any(|reason| reason.trim().is_empty())
-        {
+        if policy.exclude.values().any(|reason| reason.trim().is_empty()) {
             return Err(format!("skips.toml: {file} has an exclusion without a reason"));
         }
     }
@@ -169,11 +159,6 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     let suite = Suite::new(path)?;
     let manifest = MANIFEST.as_ref().map_err(String::as_str)?;
     let policy = manifest.suites.get(&suite.file);
-    if let Some(reason) = policy.and_then(|policy| policy.skip.as_ref()) {
-        eprintln!("Monty excluded suite {}: {reason}", suite.module);
-        return Ok(());
-    }
-
     let cases: Vec<(String, String, String)> = suite.with_cpython(|runner, path, module| {
         runner
             .call_method1("discover", (STDLIB_TESTS_DIR, path, module))?
@@ -197,14 +182,9 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     })
 }
 
-/// Check the full source of suites that Monty can load.
+/// Check the suite source, including methods excluded from runtime execution.
 pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     let suite = Suite::new(path)?;
-    let manifest = MANIFEST.as_ref().map_err(String::as_str)?;
-    if let Some(reason) = manifest.suites.get(&suite.file).and_then(|policy| policy.skip.as_ref()) {
-        eprintln!("Monty excluded suite {} from type checking: {reason}", suite.module);
-        return Ok(());
-    }
     let source = fs::read_to_string(&suite.path)?;
     let module_stubs = [ModuleStub::new(
         "unittest",

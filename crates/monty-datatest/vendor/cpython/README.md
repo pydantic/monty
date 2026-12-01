@@ -22,15 +22,13 @@ It does not implement class or module fixtures, runtime skips, or expected failu
 
 [`skips.toml`](skips.toml) affects Monty only.
 Under `[suites."<file>".exclude]`, list exact `unittest` IDs with reasons.
-If the file cannot even load in Monty, use `skip = "<reason>"` under `[suites."<file>"]` instead of listing methods.
-This runs the suite only on CPython.
+Patch import-time blockers so every enabled suite loads and runs at least one method on Monty.
 Stale IDs and enabled suites with no runnable methods are errors.
 Use `--nocapture` to see manifest exclusions and native `unittest` runtime skips.
 
 ## Type checking
 
-For each suite that can load in Monty, the type check runs separately from its runtime tests and fails on any
-diagnostic, including unused ignores.
+Each suite's type check runs separately from its runtime tests and fails on any diagnostic, including unused ignores.
 It checks the full suite source, including methods excluded from runtime, using Monty's normal stdlib stubs and a test-only [`unittest.pyi`](unittest.pyi).
 The checker does not resolve imports from the runtime mount.
 Use rule-specific `# ty: ignore[...]` comments for deliberate runtime probes outside the stubs or for missing APIs in excluded methods.
