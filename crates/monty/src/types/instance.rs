@@ -788,7 +788,7 @@ fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'
     } else {
         defer_drop!(result, vm);
         Err(ExcType::type_error_bad_dunder_return(
-            Value::Ref(self_id).py_type_name(vm),
+            class_name(instance_class(self_id, vm), vm.heap, vm.interns),
             dunder,
             "a str",
             result.py_type_name(vm),
@@ -823,7 +823,7 @@ fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> Ru
             } else {
                 defer_drop!(result, vm);
                 Err(ExcType::type_error_bad_dunder_return(
-                    Value::Ref(self_id).py_type_name(vm),
+                    class_name(instance_class(self_id, vm), vm.heap, vm.interns),
                     dunder,
                     "an int",
                     result.py_type_name(vm),
