@@ -47,3 +47,16 @@ try:
     assert False
 except TypeError as exc:
     assert str(exc) == 'list.__new__(tuple): tuple is not a subtype of list'
+
+try:
+    list.__setitem__(items, 0)
+    assert False
+except TypeError as exc:
+    assert str(exc) == '__setitem__ expected 2 arguments, got 1'
+
+try:
+    items.__iadd__(other=[])
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'wrapper __iadd__() takes no keyword arguments'
+assert items == []
