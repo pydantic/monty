@@ -1074,7 +1074,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, List> {
 
 pub(crate) struct PyListImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__getitem__, __iter__, __repr__, __eq__))]
 impl<'heap> PyAttrs<'heap> for PyListImpl {
     type Receiver = HeapObjectRead<'heap, List>;
 
@@ -1104,19 +1104,6 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         ))
     }
 
-    #[pymethod(DunderIter)]
-    fn __iter__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        args.check_zero_args("list.__iter__", vm.heap)?;
-        list.py_iter(vm)
-    }
-
-    #[pymethod(DunderGetitem)]
-    fn __getitem__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let key = args.get_one_arg("list.__getitem__", vm.heap)?;
-        defer_drop!(key, vm);
-        list.py_getitem(key, vm)
-    }
-
     #[pymethod(DunderSetitem)]
     fn __setitem__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (key, value) = args.get_two_args("list.__setitem__", vm.heap)?;
@@ -1129,13 +1116,6 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         let item = args.get_one_arg("list.__contains__", vm.heap)?;
         defer_drop!(item, vm);
         Ok(Value::Bool(list.py_contains_impl(item, vm)?.unwrap_or(false)))
-    }
-
-    #[pymethod(DunderEq)]
-    fn __eq__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("list.__eq__", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(list.py_eq_impl(other, vm)?.map_or(Value::NotImplemented, Value::Bool))
     }
 
     #[pymethod(DunderLt)]
@@ -1172,12 +1152,6 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         Ok(list
             .compare_order(other, CmpOperator::GtE, vm)?
             .map_or(Value::NotImplemented, Value::Bool))
-    }
-
-    #[pymethod(DunderRepr)]
-    fn __repr__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("list.__repr__", vm.heap)?;
-        list.py_repr(vm)
     }
 
     #[pymethod(DunderAdd)]
