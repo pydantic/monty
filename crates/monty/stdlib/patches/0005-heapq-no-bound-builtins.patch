@@ -1,5 +1,4 @@
 Monty cannot read a builtin method without calling it, so `merge` keeps each iterator in its heap entry and calls `next(it)` where CPython binds `h.append` and `it.__next__` (and reaches the iterator back through `__self__`).
-Monty cannot create `object()` instances, so the `n == 1` paths of `nlargest` and `nsmallest` use a fresh `[]` as the `max()`/`min()` default sentinel.
 
 --- a/heapq.py
 +++ b/heapq.py
@@ -73,21 +72,3 @@ Monty cannot create `object()` instances, so the `n == 1` paths of `nlargest` an
  
  
  # Algorithm notes for nlargest() and nsmallest()
-@@ -483,7 +480,7 @@
-     # Short-cut for n==1 is to use min()
-     if n == 1:
-         it = iter(iterable)
--        sentinel = object()
-+        sentinel = []
-         result = min(it, default=sentinel, key=key)
-         return [] if result is sentinel else [result]
- 
-@@ -543,7 +540,7 @@
-     # Short-cut for n==1 is to use max()
-     if n == 1:
-         it = iter(iterable)
--        sentinel = object()
-+        sentinel = []
-         result = max(it, default=sentinel, key=key)
-         return [] if result is sentinel else [result]
- 

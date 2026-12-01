@@ -480,7 +480,7 @@ def nsmallest(n, iterable, key=None):
     # Short-cut for n==1 is to use min()
     if n == 1:
         it = iter(iterable)
-        sentinel = []
+        sentinel = object()
         result = min(it, default=sentinel, key=key)
         return [] if result is sentinel else [result]
 
@@ -540,7 +540,7 @@ def nlargest(n, iterable, key=None):
     # Short-cut for n==1 is to use max()
     if n == 1:
         it = iter(iterable)
-        sentinel = []
+        sentinel = object()
         result = max(it, default=sentinel, key=key)
         return [] if result is sentinel else [result]
 
