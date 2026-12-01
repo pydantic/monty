@@ -28,6 +28,15 @@ attribute = None
 assert hook() is None
 values = {1, 2}
 assert set.symmetric_difference(values, {2, 3}) == {1, 3}
+method_name = ''.join(['symmetric', '_difference'])
+unbound_difference = getattr(set, method_name)
+bound_difference = getattr(values, method_name)
+method_name = None
+assert unbound_difference.__name__ == 'symmetric_difference'
+assert unbound_difference.__objclass__ is set
+assert bound_difference.__self__ is values
+assert unbound_difference(values, {2, 3}) == {1, 3}
+assert bound_difference({2, 3}) == {1, 3}
 
 missing = ''.join(['missing_native', '_attribute_name'])
 try:

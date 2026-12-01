@@ -23,9 +23,8 @@ use crate::{
     py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple,
+        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple,
         bytes::bytes_repr,
-        instance::BoundMethod,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr},
     },
@@ -111,7 +110,10 @@ impl Type {
     /// Returns the first definition in the MRO and the native namespace that owns it.
     /// The owner validates descriptors; class methods bind to the accessing class.
     pub(crate) fn lookup_attr<'h>(self, attr: &PyStr<'h>, vm: &VM<'h>) -> Option<(Self, AttrDef)> {
-        let name = attr.static_string(vm)?;
+        self.lookup_static_attr(attr.static_string(vm)?)
+    }
+
+    pub(crate) fn lookup_static_attr(self, name: StaticStrings) -> Option<(Self, AttrDef)> {
         self.mro()
             .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
     }
@@ -126,22 +128,20 @@ impl Type {
     ) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
-            Some((_, AttrDef::ClassMethod(classmethod))) => classmethod(obj.py_type(vm), args, vm),
+            Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
+                Some(class) => call(class, args, vm),
+                None => obj.call_dynamic_attr(vm, attr, args),
+            },
             _ => obj.call_dynamic_attr(vm, attr, args),
         }
     }
 
-    /// Dispatches calls on a type object's attribute (`dict.fromkeys(...)`).
+    /// Calls an attribute through the class object, as in `list.append(items, x)`.
     ///
-    /// A type's own class methods run first, then `__class_getitem__`; any
-    /// other name is looked up as a plain attribute and the result called, so
-    /// `list.__name__()` raises `'str' object is not callable`.
-    pub(crate) fn call_class_method<'h>(
-        self,
-        attr: &PyStr<'h>,
-        args: ArgValues,
-        vm: &mut VM<'h>,
-    ) -> RunResult<CallResult> {
+    /// Instance methods take the receiver from the first positional argument.
+    /// Class methods receive this class. Other attributes are read and then called.
+    /// Generic classes also support a direct call to `__class_getitem__`.
+    pub(crate) fn call_on_class<'h>(self, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
@@ -189,7 +189,7 @@ impl Type {
                 vm.heap,
             ),
             "__init_subclass__" => bind_init_subclass(type_value(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => self.class_constant(attr, vm)?,
+            _ => py_attrs::read_member(self, attr, None, vm)?,
         })
     }
 

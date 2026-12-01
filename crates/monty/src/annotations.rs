@@ -33,27 +33,37 @@ def __monty_class_annotations(cls, annotate, classdict, call_annotate, cache):
     return result
 ";
 
-/// `f.__annotate__` and `f.__annotations__` of a `def`, the only attributes
-/// Monty's functions have (see `limitations/language.md`); `None` for any other
-/// name. `globals` is the exec dict the `def` was made under, if any.
+/// `f.__annotate__`, `f.__annotations__`, `f.__defaults__` and `f.__kwdefaults__`
+/// of a `def`, the only attributes Monty's functions have (see `limitations/language.md`);
+/// `None` for any other name. `globals` is the exec dict the `def` was made under, if any.
 pub(crate) fn function_getattr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
+    defaults: &[Value],
     attr: &PyStr<'h>,
     vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
     match attr.as_str(vm) {
+        "__defaults__" => {
+            let sig = &vm.interns.get_function(func_id).signature;
+            Some(Ok(CallResult::Value(sig.defaults_tuple(defaults, vm.heap))))
+        }
+        "__kwdefaults__" => {
+            let sig = &vm.interns.get_function(func_id).signature;
+            Some(sig.kwdefaults_dict(defaults, vm).map(CallResult::Value))
+        }
         "__annotate__" => Some(Ok(CallResult::Value(function_annotate(func_id, globals, vm)))),
         "__annotations__" => Some(function_annotations(func_id, globals, vm)),
         _ => None,
     }
 }
 
-/// `f.__annotate__(format)` and `f.__annotations__(...)`: the attribute, called.
-/// `None` for any other name, which has no attribute to call.
+/// Calls a function attribute (`f.__annotate__(format)`, etc.).
+/// `None` for any unknown attribute name.
 pub(crate) fn function_call_attr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
+    defaults: &[Value],
     attr: &PyStr<'h>,
     args: ArgValues,
     vm: &mut VM<'h>,
@@ -61,7 +71,7 @@ pub(crate) fn function_call_attr<'h>(
     // The guard releases `args` when there is no attribute or computing it fails.
     let mut args_guard = DropGuard::new(args, vm);
     let (_, vm) = args_guard.as_parts_mut();
-    let callee = match function_getattr(func_id, globals, attr, vm) {
+    let callee = match function_getattr(func_id, globals, defaults, attr, vm) {
         Some(Ok(callee)) => callee.require_synchronous(vm),
         Some(Err(err)) => Err(err),
         None => return None,

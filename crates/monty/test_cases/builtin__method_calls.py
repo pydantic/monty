@@ -274,6 +274,7 @@ items
 # === Bound methods and class methods (2) ===
 assert date.fromisoformat('2024-01-02') == date(2024, 1, 2)
 assert time.fromisoformat('01:02:03') == time(1, 2, 3)
+assert float.from_number(2) == 2.0
 assert complex.from_number(2) == complex(2)
 try:
     date.today(1)

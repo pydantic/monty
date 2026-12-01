@@ -34,6 +34,56 @@ fn restore_idle(repl: MontyRepl) -> MontyRepl {
     *repl
 }
 
+#[test]
+fn saved_native_methods_survive_restore() {
+    let mut repl = repl();
+    repl.feed_run(
+        "from collections import namedtuple
+Point = namedtuple('Point', ['x'])
+make_point = Point(1)._make
+items = []
+append = items.append
+unbound = list.append
+make = dict.fromkeys
+lookup = {unbound: 1}
+class_name = ''.join(['DynamicSaved', 'NamedTupleClass'])
+field_name = ''.join(['dynamic_saved', '_field_name'])
+Named = namedtuple(class_name, [field_name])
+make_named = Named(1)._make
+Named = None
+values = {1, 2}
+method_name = ''.join(['symmetric', '_difference'])
+bound_difference = getattr(values, method_name)
+unbound_difference = getattr(set, method_name)
+method_name = None",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    restore_idle(repl)
+        .feed_run(
+            "append(1)
+unbound(items, 2)
+assert items == [1, 2]
+assert append.__self__ is items
+assert lookup[list.append] == 1
+assert make(items) == {1: None, 2: None}
+assert make_point.__self__ is Point
+assert type(make_point([3])) is Point
+made = make_named([5])
+assert type(made).__name__ is class_name
+assert made._fields[0] is field_name
+assert make_named.__self__ is type(made)
+assert getattr(made, field_name) == 5
+assert bound_difference.__self__ is values
+assert bound_difference({2, 3}) == {1, 3}
+assert unbound_difference(values, {2, 3}) == {1, 3}",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
 /// Forwarded annotation getters retain the caller's fallback across a host error and restore.
 #[test]
 fn bound_method_attribute_errors_survive_suspension_and_restore() {

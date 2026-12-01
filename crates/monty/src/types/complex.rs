@@ -454,24 +454,6 @@ impl FromValue for Part {
     }
 }
 
-/// `complex.from_number(x)`: a number or complex, never a string.
-pub(crate) fn class_from_number(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("complex.from_number", vm.heap)?;
-    if let Value::Ref(id) = &value
-        && matches!(vm.heap.get(*id), HeapData::Complex(_))
-    {
-        return Ok(value);
-    }
-    defer_drop!(value, vm);
-    match operand(value, vm)? {
-        Some(op) => Ok(widen(op).into_value(vm.heap)),
-        None => Err(ExcType::type_error(format!(
-            "must be real number, not {}",
-            value.py_type_name(vm)
-        ))),
-    }
-}
-
 /// Parses the string form CPython's `complex()` accepts: `<float>`,
 /// `<float>j`, `<float><signed-float>j`, plus the legacy `<float><sign>j`,
 /// `<sign>j` and `j`, optionally parenthesised and whitespace-padded.
@@ -781,6 +763,19 @@ impl<'heap> PyAttrs<'heap> for PyComplexImpl {
 
     #[pyclassmethod(FromNumber)]
     fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        class_from_number(vm, args).map(CallResult::Value)
+        let value = args.get_one_arg("complex.from_number", vm.heap)?;
+        if let Value::Ref(id) = &value
+            && matches!(vm.heap.get(*id), HeapData::Complex(_))
+        {
+            return Ok(CallResult::Value(value));
+        }
+        defer_drop!(value, vm);
+        match operand(value, vm)? {
+            Some(op) => Ok(CallResult::Value(widen(op).into_value(vm.heap))),
+            None => Err(ExcType::type_error(format!(
+                "must be real number, not {}",
+                value.py_type_name(vm)
+            ))),
+        }
     }
 }
