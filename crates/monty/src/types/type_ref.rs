@@ -143,6 +143,12 @@ impl TypeRef {
         }
     }
 
+    /// Whether this is `type` or a subclass of it.
+    #[must_use]
+    pub(crate) fn is_metaclass(self, heap: &Heap) -> bool {
+        self.is_subclass_of(Type::Type.into(), heap)
+    }
+
     /// Whether `self` is `other` or inherits from it: `issubclass(self, other)`.
     #[must_use]
     pub(crate) fn is_subclass_of(self, other: Self, heap: &Heap) -> bool {
