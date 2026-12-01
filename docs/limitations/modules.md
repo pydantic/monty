@@ -163,7 +163,7 @@ pure-Python functions accept.
 (see [builtins.md](builtins.md) and [classes.md](classes.md)): `merge` keeps each input's iterator in its heap entry and calls `next()` on it where
 CPython binds `it.__next__`, and the `n == 1` paths of `nlargest` and `nsmallest` use a fresh list as their
 `max()`/`min()` sentinel.
-Neither change is visible to callers.
+The only visible difference is that `merge` ignores a `__next__` assigned on an iterator instance, which CPython calls.
 
 ## Star imports
 
