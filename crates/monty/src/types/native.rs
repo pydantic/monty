@@ -1240,6 +1240,10 @@ native_types! {
 }
 
 #[cfg(test)]
+#[path = "../../tests/unit/native_subclass_layout.rs"]
+mod native_subclass_layout_tests;
+
+#[cfg(test)]
 mod tests {
     use monty_types::{BuiltinsFunctions, MontyType, ResourceTracker};
     use strum::{IntoEnumIterator, VariantNames};
