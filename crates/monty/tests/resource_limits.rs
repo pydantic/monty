@@ -2603,3 +2603,18 @@ fn bytes_iterable_respects_max_memory() {
     let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
     assert_eq!(err.exc_type(), ExcType::MemoryError);
 }
+
+/// Amplifying tabs with a large `tabsize` checks buffer growth and halts with MemoryError.
+#[test]
+fn bytes_expandtabs_respects_max_memory() {
+    let mut ex = MontyRun::new(
+        "b'\\t'.expandtabs(64 * 1024 * 1024)".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(10_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}

@@ -19,10 +19,22 @@ try:
 except OverflowError:
     pass
 
+try:
+    b'\thello'.expandtabs(big)
+    assert False, 'expected an out-of-range tabsize to overflow'
+except OverflowError:
+    pass
+
 # The same rejection reached through `__index__`, where the instance and the
 # value its dunder returns are both temporaries that must be released.
 try:
     '\thello'.expandtabs(BigIndex())
+    assert False, 'expected an out-of-range __index__ tabsize to overflow'
+except OverflowError:
+    pass
+
+try:
+    b'\thello'.expandtabs(BigIndex())
     assert False, 'expected an out-of-range __index__ tabsize to overflow'
 except OverflowError:
     pass
