@@ -43,7 +43,13 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
+    #[serde(rename = "N", default, skip_serializing_if = "Option::is_none")]
+    native: Option<NativeStorage>,
 }
+
+/// Storage contributed by a native base. An ordinary Python class has none.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+enum NativeStorage {}
 
 impl Instance {
     /// Creates a new instance of `class` with the given initial attributes.
@@ -53,6 +59,7 @@ impl Instance {
             class,
             attrs,
             uuid: None,
+            native: None,
         }
     }
 
@@ -1169,6 +1176,34 @@ mod tests {
 
     use super::*;
     use crate::{bytecode::FrameExit, heap::HeapReader, run::Executor};
+
+    #[test]
+    fn plain_instances_keep_their_dump_encoding() {
+        #[derive(serde::Serialize)]
+        struct PlainInstance {
+            #[serde(rename = "C")]
+            class: HeapId,
+            #[serde(rename = "A")]
+            attrs: Dict,
+            #[serde(rename = "U")]
+            uuid: Option<MontyUuid>,
+        }
+
+        let class = HeapId::from_index(42);
+        let bytes = minicbor_serde::to_vec(PlainInstance {
+            class,
+            attrs: Dict::new(),
+            uuid: None,
+        })
+        .unwrap();
+        let restored: Instance = minicbor_serde::from_slice(&bytes).unwrap();
+        assert_eq!(restored.class(), class);
+        assert!(restored.native.is_none());
+        assert_eq!(
+            minicbor_serde::to_vec(Instance::new(class, Dict::new())).unwrap(),
+            bytes
+        );
+    }
 
     struct FailingWriter;
 
