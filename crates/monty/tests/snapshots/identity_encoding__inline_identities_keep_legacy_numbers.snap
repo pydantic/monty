@@ -46,6 +46,8 @@ type.mro: 2098474
 delattr: 2098506
 ascii: 2098538
 callable: 2098570
+list.__new__: 2098602
+str.__new__: 2098634
 Exception: 2105354
 BaseException: 2105386
 SystemExit: 2105418

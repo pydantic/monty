@@ -11,15 +11,17 @@ use super::{
 };
 use crate::{
     args::ArgValues,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    expressions::CmpOperator,
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
         HeapReadOutput, HeapReader,
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
-    py_attrs::PyAttrs,
+    py_attrs::{self, PyAttrs},
     py_value::PyValue,
     resource_checks::{check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity},
     sorting::parse_and_sort,
@@ -119,6 +121,31 @@ impl List {
         if self.contains_refs {
             self.items.iter().filter_map(Value::ref_id).for_each(on_child);
         }
+    }
+}
+
+pub(crate) fn list_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let (class, rest) = match py_attrs::take_receiver(args) {
+        Ok(parts) => parts,
+        Err(args) => {
+            args.drop_with(vm);
+            return Err(ExcType::type_error("list.__new__(): not enough arguments"));
+        }
+    };
+    rest.drop_with(vm);
+    defer_drop!(class, vm);
+    match TypeRef::from_value(class, vm.heap) {
+        Some(TypeRef::Native(Type::List)) => Ok(Value::allocate(List::default(), vm.heap)),
+        Some(ty) => {
+            let name = ty.dunder_name(vm.heap, vm.interns);
+            Err(ExcType::type_error(format!(
+                "list.__new__({name}): {name} is not a subtype of list"
+            )))
+        }
+        None => Err(ExcType::type_error(format!(
+            "list.__new__(X): X is not a type object ({})",
+            class.py_type_name(vm)
+        ))),
     }
 }
 
@@ -505,6 +532,17 @@ impl<'h, C: ContainsVM<'h>> DropWithContext<C> for ListIter<'_, 'h> {
     fn drop_with(self, container: &mut C) {
         self.current.drop_with(container);
         self.token.drop_with(container);
+    }
+}
+
+impl<'h> HeapObjectRead<'h, List> {
+    fn compare_order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        if other.get_as::<List>(vm.heap).is_none() {
+            return Ok(None);
+        }
+        let lhs = self.clone_value(vm.heap);
+        defer_drop!(lhs, vm);
+        vm.cmp_values(op, lhs, other).map(Some)
     }
 }
 
@@ -1028,7 +1066,154 @@ pub(crate) struct PyListImpl;
 
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyListImpl {
-    type Receiver = HeapReadMut<'heap, List>;
+    type Receiver = HeapObjectRead<'heap, List>;
+
+    #[pyvalue(DunderNew)]
+    fn __new__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::ListNew))
+    }
+
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let iterable = args.get_zero_one_arg("list", vm.heap)?;
+        defer_drop!(iterable, vm);
+        let items = mem::take(&mut list.get_mut(vm.heap).items);
+        list.get_mut(vm.heap).contains_refs = false;
+        items.drop_with(vm);
+        if let Some(iterable) = iterable {
+            list.py_iadd_impl(iterable, vm)?;
+        }
+        Ok(Value::None)
+    }
+
+    #[pymethod(DunderLen)]
+    fn __len__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("list.__len__", vm.heap)?;
+        Ok(Value::Int(
+            i64::try_from(list.get(vm.heap).len()).map_err(|_| ExcType::overflow_c_ssize_t())?,
+        ))
+    }
+
+    #[pymethod(DunderIter)]
+    fn __iter__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        args.check_zero_args("list.__iter__", vm.heap)?;
+        list.py_iter(vm)
+    }
+
+    #[pymethod(DunderGetitem)]
+    fn __getitem__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let key = args.get_one_arg("list.__getitem__", vm.heap)?;
+        defer_drop!(key, vm);
+        list.py_getitem(key, vm)
+    }
+
+    #[pymethod(DunderSetitem)]
+    fn __setitem__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (key, value) = args.get_two_args("list.__setitem__", vm.heap)?;
+        list.py_setitem(key, value, vm)?;
+        Ok(Value::None)
+    }
+
+    #[pymethod(DunderContains)]
+    fn __contains__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let item = args.get_one_arg("list.__contains__", vm.heap)?;
+        defer_drop!(item, vm);
+        Ok(Value::Bool(list.py_contains_impl(item, vm)?.unwrap_or(false)))
+    }
+
+    #[pymethod(DunderEq)]
+    fn __eq__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__eq__", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(list.py_eq_impl(other, vm)?.map_or(Value::NotImplemented, Value::Bool))
+    }
+
+    #[pymethod(DunderLt)]
+    fn __lt__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__lt__", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(list
+            .compare_order(other, CmpOperator::Lt, vm)?
+            .map_or(Value::NotImplemented, Value::Bool))
+    }
+
+    #[pymethod(DunderLe)]
+    fn __le__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__le__", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(list
+            .compare_order(other, CmpOperator::LtE, vm)?
+            .map_or(Value::NotImplemented, Value::Bool))
+    }
+
+    #[pymethod(DunderGt)]
+    fn __gt__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__gt__", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(list
+            .compare_order(other, CmpOperator::Gt, vm)?
+            .map_or(Value::NotImplemented, Value::Bool))
+    }
+
+    #[pymethod(DunderGe)]
+    fn __ge__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__ge__", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(list
+            .compare_order(other, CmpOperator::GtE, vm)?
+            .map_or(Value::NotImplemented, Value::Bool))
+    }
+
+    #[pymethod(DunderRepr)]
+    fn __repr__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("list.__repr__", vm.heap)?;
+        list.py_repr(vm)
+    }
+
+    #[pymethod(DunderAdd)]
+    fn __add__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__add__", vm.heap)?;
+        defer_drop!(other, vm);
+        list.py_add_impl(other, vm)?
+            .ok_or_else(|| ExcType::binary_type_error("+", Type::List.into(), "list", other.py_type_name(vm)))
+    }
+
+    #[pymethod(DunderMul)]
+    fn __mul__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__mul__", vm.heap)?;
+        defer_drop!(other, vm);
+        list.py_mul_impl(other, vm)?
+            .ok_or_else(|| ExcType::type_error_not_integer(&other.py_type_name(vm)))
+    }
+
+    #[pymethod(DunderRmul)]
+    fn __rmul__<'h>(list: &HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__rmul__", vm.heap)?;
+        defer_drop!(other, vm);
+        list.py_rmul_impl(other, vm)?
+            .ok_or_else(|| ExcType::type_error_not_integer(&other.py_type_name(vm)))
+    }
+
+    #[pymethod(DunderIadd)]
+    fn __iadd__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__iadd__", vm.heap)?;
+        defer_drop!(other, vm);
+        if list.py_iadd_impl(other, vm)? {
+            Ok(list.clone_value(vm.heap))
+        } else {
+            Ok(Value::NotImplemented)
+        }
+    }
+
+    #[pymethod(DunderImul)]
+    fn __imul__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let other = args.get_one_arg("list.__imul__", vm.heap)?;
+        defer_drop!(other, vm);
+        if !list.py_imul_impl(other, vm)? {
+            return Err(ExcType::type_error_not_integer(&other.py_type_name(vm)));
+        }
+        Ok(list.clone_value(vm.heap))
+    }
 
     #[pymethod(Append)]
     fn append<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
