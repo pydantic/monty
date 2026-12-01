@@ -44,14 +44,18 @@ pub(crate) struct Instance {
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
     #[serde(rename = "N", alias = "E", default, skip_serializing_if = "Option::is_none")]
-    native: Option<NativeStorage>,
+    native: NativeStorage,
 }
+
+/// One word per instance, regardless of the native base's payload size.
+type NativeStorage = Option<Box<NativePayload>>;
+const _: () = assert!(size_of::<NativeStorage>() == size_of::<usize>());
 
 /// Storage contributed by a native base. An ordinary Python class has none.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
-enum NativeStorage {
-    Exception(Box<custom::ExceptionSlots>),
+enum NativePayload {
+    Exception(custom::ExceptionSlots),
 }
 
 impl Instance {
@@ -68,28 +72,28 @@ impl Instance {
 
     pub(crate) fn new_exception(class: HeapId, slots: custom::ExceptionSlots) -> Self {
         Self {
-            native: Some(NativeStorage::Exception(Box::new(slots))),
+            native: Some(Box::new(NativePayload::Exception(slots))),
             ..Self::new(class, Dict::new())
         }
     }
 
     pub(crate) fn exception(&self) -> Option<&custom::ExceptionSlots> {
-        match &self.native {
-            Some(NativeStorage::Exception(slots)) => Some(slots),
+        match self.native.as_deref() {
+            Some(NativePayload::Exception(slots)) => Some(slots),
             None => None,
         }
     }
 
     pub(crate) fn exception_mut(&mut self) -> Option<&mut custom::ExceptionSlots> {
-        match &mut self.native {
-            Some(NativeStorage::Exception(slots)) => Some(slots),
+        match self.native.as_deref_mut() {
+            Some(NativePayload::Exception(slots)) => Some(slots),
             None => None,
         }
     }
 
     pub(crate) fn visit_native_children(&self, visit: impl FnMut(HeapId)) {
-        match &self.native {
-            Some(NativeStorage::Exception(slots)) => slots.fields().filter_map(Value::ref_id).for_each(visit),
+        match self.native.as_deref() {
+            Some(NativePayload::Exception(slots)) => slots.fields().filter_map(Value::ref_id).for_each(visit),
             None => {}
         }
     }
@@ -157,8 +161,8 @@ impl<'h> HeapRead<'h, Instance> {
     pub(crate) fn allocate_empty_like(&self, vm: &mut VM<'h>) -> HeapId {
         let class_id = self.get(vm.heap).class();
         vm.heap.inc_ref(class_id);
-        let copy = match &self.get(vm.heap).native {
-            Some(NativeStorage::Exception(slots)) => Instance::new_exception(class_id, slots.copy_args(vm.heap)),
+        let copy = match self.get(vm.heap).native.as_deref() {
+            Some(NativePayload::Exception(slots)) => Instance::new_exception(class_id, slots.copy_args(vm.heap)),
             None => Instance::new(class_id, Dict::new()),
         };
         vm.heap.allocate(HeapData::Instance(Box::new(copy)))
@@ -629,8 +633,8 @@ impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
-        match &mut self.native {
-            Some(NativeStorage::Exception(slots)) => slots.dec_refs(stack),
+        match self.native.as_deref_mut() {
+            Some(NativePayload::Exception(slots)) => slots.dec_refs(stack),
             None => {}
         }
     }
