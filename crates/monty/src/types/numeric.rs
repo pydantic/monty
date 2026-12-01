@@ -279,6 +279,20 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
         };
         Ok(CallResult::Value(Value::Float(parse_float_fromhex(s)?)))
     }
+
+    #[pyclassmethod(FromNumber)]
+    fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let args = args.reject_kwargs("float.from_number", vm.heap)?;
+        let value = args.get_one_arg("float.from_number", vm.heap)?;
+        defer_drop!(value, vm);
+        match value.py_float(vm)? {
+            Some(f) => Ok(CallResult::Value(Value::Float(f))),
+            None => Err(ExcType::type_error(format!(
+                "must be real number, not {}",
+                value.py_type_name(vm)
+            ))),
+        }
+    }
 }
 
 /// Formats an `f64` as CPython's `float.hex()` representation.

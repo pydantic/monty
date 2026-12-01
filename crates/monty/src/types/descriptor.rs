@@ -5,9 +5,9 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, Type,
+    Dict, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
-    instance::{bind_method, class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
+    instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     tuple::allocate_tuple,
 };
 use crate::{
@@ -110,7 +110,8 @@ pub(crate) fn attribute_helper() -> Value {
 
 /// Instances remain candidates even before their class defines descriptor hooks.
 pub(crate) fn may_be_descriptor(value: &Value, heap: &Heap) -> bool {
-    matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
+    matches!(value, Value::NativeMethod(_))
+        || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
 }
 
 /// User-defined members may gain setter/deleter hooks through mutations of their type.
@@ -263,12 +264,24 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
 
 /// Builtin wrappers always have a getter; user hooks are looked up on their type.
 pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
-    matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))
+    matches!(value, Value::NativeMethod(_))
+        || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))
         || descriptor_class(value, vm).is_some_and(|class| class_defines(class, "__get__", vm))
 }
 
 /// A plain function binds an instance; arbitrary descriptors may install a Python frame.
 pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    // For a class attribute such as `member = list.append`, a class read keeps the
+    // descriptor unbound. An instance read validates the receiver before binding.
+    if let Value::NativeMethod(method) = value {
+        let Some(id) = instance else {
+            return Ok(CallResult::Value(Value::NativeMethod(*method)));
+        };
+        vm.heap.inc_ref(id);
+        let receiver = Value::Ref(id);
+        defer_drop!(receiver, vm);
+        return method.bind(receiver, vm).map(CallResult::Value);
+    }
     if let Value::Ref(id) = value
         && matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_))
     {
@@ -357,15 +370,17 @@ pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(member, vm);
     defer_drop!(instance, vm);
     defer_drop!(owner, vm);
-    let (Value::Ref(instance), Value::Ref(owner)) = (instance, owner) else {
-        return Err(ExcType::type_error(
-            "descriptor binding requires a member, instance and class",
-        ));
+    let instance = match instance {
+        Value::None => None,
+        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
+        _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
     };
-    if matches!(vm.heap.get(*instance), HeapData::Instance(_)) && matches!(vm.heap.get(*owner), HeapData::Class(_)) {
-        get(member, Some(*instance), *owner, vm)
+    if let Value::Ref(owner) = owner
+        && matches!(vm.heap.get(*owner), HeapData::Class(_))
+    {
+        get(member, instance, *owner, vm)
     } else {
-        Err(ExcType::type_error("descriptor binding requires an instance and class"))
+        Err(ExcType::type_error("descriptor binding requires a class"))
     }
 }
 
@@ -384,30 +399,43 @@ struct BindingArgs {
 /// Call a class-only special method, binding native functions directly and suspending getters.
 pub(crate) fn call_member(member: &Value, instance: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     if has_get(member, vm) {
-        let (args, kwargs) = pack_args(args, vm)?;
         let HeapData::Instance(object) = vm.heap.get(instance) else {
             unreachable!("special method receiver is an instance")
         };
-        let owner = object.class();
-        vm.heap.inc_ref(instance);
-        vm.heap.inc_ref(owner);
-        vm.call_frozen_exact(
-            FrozenFunction::DescriptorBindCall,
-            [
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BindDescriptor)),
-                member.clone_with_heap(vm.heap),
-                Value::Ref(instance),
-                Value::Ref(owner),
-                args,
-                kwargs,
-            ],
-        )
+        bind_and_call(member, Some(instance), object.class(), args, vm)
     } else if is_method_value(member, vm) {
         vm.heap.inc_ref(instance);
         vm.call_function(member, args.prepend(Value::Ref(instance)))
     } else {
         vm.call_function(member, args)
     }
+}
+
+/// Bind a descriptor before calling its result, preserving arguments across suspension.
+pub(crate) fn bind_and_call(
+    member: &Value,
+    instance: Option<HeapId>,
+    owner: HeapId,
+    args: ArgValues,
+    vm: &mut VM<'_>,
+) -> RunResult<CallResult> {
+    let (args, kwargs) = pack_args(args, vm)?;
+    let instance = instance.map_or(Value::None, |id| {
+        vm.heap.inc_ref(id);
+        Value::Ref(id)
+    });
+    vm.heap.inc_ref(owner);
+    vm.call_frozen_exact(
+        FrozenFunction::DescriptorBindCall,
+        [
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BindDescriptor)),
+            member.clone_with_heap(vm.heap),
+            instance,
+            Value::Ref(owner),
+            args,
+            kwargs,
+        ],
+    )
 }
 
 /// Execute a mutation hook as an ordinary frame and ignore its result.
