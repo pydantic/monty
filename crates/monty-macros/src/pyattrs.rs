@@ -42,13 +42,13 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         arms.push(quote!(#key => Some(Self::TABLE.entries[#index].1)));
         Ok(())
     };
-    let method_entry = |name: &syn::Ident, handler: TokenStream| {
+    let method_entry = |name: &syn::Ident, call: TokenStream| {
         quote! {
             crate::py_attrs::AttrDef::Method(|this, args, vm| {
                 let Some(receiver) = (#projection) else {
                     return crate::py_attrs::invalid_receiver(crate::intern::StaticStrings::#name, args, vm);
                 };
-                #handler(receiver, args, vm).map(Into::into)
+                (#call).map(Into::into)
             })
         }
     };
@@ -58,18 +58,8 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
             return Err(syn::Error::new_spanned(options.path, "expected pytrait_adapters(...)"));
         }
         for adapter in options.parse_args_with(Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)? {
-            let key = match adapter.to_string().as_str() {
-                "__getitem__" => "DunderGetitem",
-                "__iter__" => "DunderIter",
-                "__repr__" => "DunderRepr",
-                "__eq__" => "DunderEq",
-                _ => return Err(syn::Error::new_spanned(adapter, "unknown PyTrait adapter")),
-            };
-            let name = syn::Ident::new(key, adapter.span());
-            register(
-                &name,
-                method_entry(&name, quote!(crate::py_attrs::pytrait_adapters::#adapter)),
-            )?;
+            let (name, call) = trait_adapter(&adapter)?;
+            register(&name, method_entry(&name, call))?;
         }
     }
 
@@ -117,7 +107,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                 let handler = &method.sig.ident;
                 let key = quote!(crate::intern::StaticStrings::#name);
                 let definition = match kind {
-                    Kind::Method => method_entry(&name, quote!(<#owner>::#handler)),
+                    Kind::Method => method_entry(&name, quote!(<#owner>::#handler(receiver, args, vm))),
                     Kind::ClassMethod => quote! {
                         crate::py_attrs::AttrDef::ClassMethod(|this, args, vm| <#owner>::#handler(#key, this, args, vm))
                     },
@@ -144,6 +134,85 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         };
     });
     Ok(quote!(#input #table_impl))
+}
+
+/// Binds positional operands before calling the native receiver. Only assignment takes ownership of them.
+fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)> {
+    let (key, arity, call): (_, usize, _) = match adapter.to_string().as_str() {
+        "__len__" => ("DunderLen", 0, quote!(ops::length(receiver, vm))),
+        "__iter__" => ("DunderIter", 0, quote!(receiver.py_iter(vm))),
+        "__repr__" => ("DunderRepr", 0, quote!(receiver.py_repr(vm))),
+        "__str__" => ("DunderStr", 0, quote!(receiver.py_str(vm))),
+        "__hash__" => ("DunderHash", 0, quote!(ops::hash(receiver, vm))),
+        "__getitem__" => ("DunderGetitem", 1, quote!(receiver.py_getitem(other, vm))),
+        "__contains__" => ("DunderContains", 1, quote!(ops::contains(receiver, other, vm))),
+        "__eq__" => ("DunderEq", 1, quote!(ops::equal(receiver, other, vm))),
+        "__lt__" => (
+            "DunderLt",
+            1,
+            quote!(ops::order(receiver, other, crate::expressions::CmpOperator::Lt, vm)),
+        ),
+        "__le__" => (
+            "DunderLe",
+            1,
+            quote!(ops::order(receiver, other, crate::expressions::CmpOperator::LtE, vm)),
+        ),
+        "__gt__" => (
+            "DunderGt",
+            1,
+            quote!(ops::order(receiver, other, crate::expressions::CmpOperator::Gt, vm)),
+        ),
+        "__ge__" => (
+            "DunderGe",
+            1,
+            quote!(ops::order(receiver, other, crate::expressions::CmpOperator::GtE, vm)),
+        ),
+        "__add__" => ("DunderAdd", 1, quote!(ops::add(receiver, other, vm))),
+        "__mul__" => (
+            "DunderMul",
+            1,
+            quote!(ops::repeat(receiver.py_mul_impl(other, vm)?, other, vm)),
+        ),
+        "__rmul__" => (
+            "DunderRmul",
+            1,
+            quote!(ops::repeat(receiver.py_rmul_impl(other, vm)?, other, vm)),
+        ),
+        "__mod__" => (
+            "DunderMod",
+            1,
+            quote!(
+                receiver
+                    .py_mod_impl(other, vm)
+                    .map(|result| result.unwrap_or(crate::value::Value::NotImplemented))
+            ),
+        ),
+        "__iadd__" => ("DunderIadd", 1, quote!(ops::inplace_add(receiver, other, vm))),
+        "__imul__" => ("DunderImul", 1, quote!(ops::inplace_repeat(receiver, other, vm))),
+        "__setitem__" => (
+            "DunderSetitem",
+            2,
+            quote!(receiver.py_setitem(key, value, vm).map(|()| crate::value::Value::None)),
+        ),
+        _ => return Err(syn::Error::new_spanned(adapter, "unknown PyTrait adapter")),
+    };
+    let (pattern, guard) = match arity {
+        0 => (quote!(Empty), quote!()),
+        1 => (quote!(One(other)), quote!(crate::defer_drop!(other, vm);)),
+        2 => (quote!(Two(key, value)), quote!()),
+        _ => unreachable!(),
+    };
+    let key = syn::Ident::new(key, adapter.span());
+    let call = quote! {{
+        use crate::py_attrs::pytrait_adapters as ops;
+        use crate::types::PyTrait as _;
+        let crate::args::ArgValues::#pattern = args else {
+            return Err(ops::wrong_args(receiver, stringify!(#adapter), #arity, args, vm));
+        };
+        #guard
+        #call
+    }};
+    Ok((key, call))
 }
 
 #[derive(Clone, Copy)]

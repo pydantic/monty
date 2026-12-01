@@ -731,7 +731,24 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
-#[pyattrs(pytrait_adapters(__getitem__, __iter__, __repr__, __eq__))]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __iter__,
+    __repr__,
+    __str__,
+    __hash__,
+    __getitem__,
+    __contains__,
+    __eq__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __mod__
+))]
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
 
@@ -740,15 +757,11 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         Value::Builtin(Builtins::Function(BuiltinsFunctions::StrNew))
     }
 
-    #[pymethod(DunderStr)]
-    fn __str__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("str.__str__", vm.heap)?;
-        s.py_str(vm)
-    }
-
     #[pymethod(DunderFormat)]
     fn __format__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let spec = args.get_one_arg("str.__format__", vm.heap)?;
+        let spec = args
+            .reject_kwargs("str.__format__", vm.heap)?
+            .get_one_arg("str.__format__", vm.heap)?;
         defer_drop!(spec, vm);
         let spec = spec.as_str(vm).ok_or_else(|| {
             ExcType::type_error(format!(
@@ -758,94 +771,6 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         })?;
         let formatted = vm.format_runtime_string(s.as_str(vm), spec)?;
         Ok(Value::from_str(formatted, vm.heap))
-    }
-
-    #[pymethod(DunderLen)]
-    fn __len__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("str.__len__", vm.heap)?;
-        Ok(Value::Int(
-            i64::try_from(s.checked_char_len(vm)?).map_err(|_| ExcType::overflow_c_ssize_t())?,
-        ))
-    }
-
-    #[pymethod(DunderHash)]
-    fn __hash__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("str.__hash__", vm.heap)?;
-        Ok(Value::Int(s.py_hash(vm)?.expect("str is hashable").raw().cast_signed()))
-    }
-
-    #[pymethod(DunderContains)]
-    fn __contains__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let item = args.get_one_arg("str.__contains__", vm.heap)?;
-        defer_drop!(item, vm);
-        str_contains(s.as_str(vm), item, vm.heap, vm.interns).map(Value::Bool)
-    }
-
-    #[pymethod(DunderLt)]
-    fn __lt__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__lt__", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(other.as_str(vm).map_or(Value::NotImplemented, |other| {
-            Value::Bool(s.as_str(vm).cmp(other).is_lt())
-        }))
-    }
-
-    #[pymethod(DunderLe)]
-    fn __le__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__le__", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(other.as_str(vm).map_or(Value::NotImplemented, |other| {
-            Value::Bool(s.as_str(vm).cmp(other).is_le())
-        }))
-    }
-
-    #[pymethod(DunderGt)]
-    fn __gt__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__gt__", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(other.as_str(vm).map_or(Value::NotImplemented, |other| {
-            Value::Bool(s.as_str(vm).cmp(other).is_gt())
-        }))
-    }
-
-    #[pymethod(DunderGe)]
-    fn __ge__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__ge__", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(other.as_str(vm).map_or(Value::NotImplemented, |other| {
-            Value::Bool(s.as_str(vm).cmp(other).is_ge())
-        }))
-    }
-
-    #[pymethod(DunderAdd)]
-    fn __add__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__add__", vm.heap)?;
-        defer_drop!(other, vm);
-        s.py_add_impl(other, vm)?
-            .ok_or_else(|| ExcType::binary_type_error("+", Type::Str.into(), "str", other.py_type_name(vm)))
-    }
-
-    #[pymethod(DunderMul)]
-    fn __mul__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__mul__", vm.heap)?;
-        defer_drop!(other, vm);
-        s.py_mul_impl(other, vm)?
-            .ok_or_else(|| ExcType::type_error_not_integer(&other.py_type_name(vm)))
-    }
-
-    #[pymethod(DunderRmul)]
-    fn __rmul__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__rmul__", vm.heap)?;
-        defer_drop!(other, vm);
-        s.py_rmul_impl(other, vm)?
-            .ok_or_else(|| ExcType::type_error_not_integer(&other.py_type_name(vm)))
-    }
-
-    #[pymethod(DunderMod)]
-    fn __mod__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__mod__", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(s.py_mod_impl(other, vm)?.unwrap_or(Value::NotImplemented))
     }
 
     /// Copies the receiver before lookups can run Python code that re-enters the heap.
@@ -2421,6 +2346,25 @@ mod tests {
             assert_eq!(text.char_index_of(5, start, vm).unwrap(), 5);
             assert_eq!(text.known_char_len(vm), Some(128 * 1024));
             assert_eq!(text.char_index_of(10, start, vm).unwrap(), 10);
+        });
+    }
+
+    #[test]
+    fn len_descriptor_checks_the_deadline_on_uncached_heap_strings() {
+        let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
+        let mut heap = Heap::new(16, ResourceTracker::new(limits));
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        let Some(py_attrs::AttrDef::Method(call)) = (PyStr::TABLE.lookup)(StaticStrings::DunderLen) else {
+            panic!("missing str.__len__")
+        };
+        heap.tracker.on_execution_start();
+        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
+            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+            let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
+            defer_drop!(value, vm);
+            let result = call(&mut value.py_value(vm), ArgValues::Empty, vm);
+            assert!(matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError));
         });
     }
 

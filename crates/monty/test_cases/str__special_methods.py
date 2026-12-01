@@ -33,3 +33,21 @@ try:
     assert False
 except TypeError as exc:
     assert str(exc) == '__format__() argument must be str, not int'
+
+try:
+    text.__len__(1)
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'expected 0 arguments, got 1'
+
+try:
+    str.__rmul__(text, 1.5)
+    assert False
+except TypeError as exc:
+    assert str(exc) == "'float' object cannot be interpreted as an integer"
+
+try:
+    str.__format__(text, format_spec='')
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'str.__format__() takes no keyword arguments'
