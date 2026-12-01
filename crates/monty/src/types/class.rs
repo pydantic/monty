@@ -21,8 +21,8 @@ use crate::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
         HeapReader, heap_read_ref_as_field_mut,
     },
-    intern::{Interns, StringId},
-    types::{Union, str::allocate_string, r#type::bind_init_subclass},
+    intern::{Interns, StaticStrings, StringId},
+    types::{Union, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
 
@@ -203,6 +203,14 @@ impl<'h> HeapReadMut<'h, Class> {
                 [name, value].drop_with(vm);
                 Err(ExcType::attribute_error_not_writable("__mro__", "type"))
             }
+            Some("__qualname__") if !value.is_str(vm.heap) => {
+                let class_name = self.get(vm.heap).name.as_str(vm.interns).to_owned();
+                let value_type = value.py_type_name(vm).into_owned();
+                [name, value].drop_with(vm);
+                Err(ExcType::type_error(format!(
+                    "can only assign string to {class_name}.__qualname__, not '{value_type}'"
+                )))
+            }
             _ => self.namespace_mut().set(name, value, vm),
         }
     }
@@ -247,10 +255,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         // The type of a class object is `type` (matching `type(Foo) is type`).
         Type::Type.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -320,7 +324,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         // Synthesized metaclass attributes must follow the same read path as LoadAttr.
         if !matches!(
             attr.as_str(vm.interns),
-            "__name__" | "__bases__" | "__mro__" | "__annotate__" | "__annotate_func__" | "__annotations__"
+            "__name__"
+                | "__qualname__"
+                | "__module__"
+                | "__bases__"
+                | "__mro__"
+                | "__annotate__"
+                | "__annotate_func__"
+                | "__annotations__"
         ) && matches!(
             descriptor::resolve_class(self.id(), attr.as_str(vm.interns), vm),
             descriptor::AttributeResolution::Getter(_)
@@ -352,7 +363,26 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
     };
     let attr_str = attr.as_str(vm.interns);
     Ok(Some(CallResult::Value(match attr_str {
-        "__name__" => allocate_string(class.name.as_str(vm.interns).to_owned(), vm.heap),
+        "__name__" => Value::from_str(class.name.as_str(vm.interns).to_owned(), vm.heap),
+        "__qualname__" => class
+            .namespace
+            .get_by_str("__qualname__", vm.heap, vm.interns)
+            .map_or_else(
+                || Value::from_str(class.name.as_str(vm.interns).to_owned(), vm.heap),
+                |value| value.clone_with_heap(vm.heap),
+            ),
+        "__module__" => {
+            if let Some(member) = class.namespace.get_by_str("__module__", vm.heap, vm.interns) {
+                let member = member.clone_with_heap(vm.heap);
+                if descriptor::has_get(&member, vm) {
+                    defer_drop!(member, vm);
+                    return descriptor::get(member, None, class_id, vm).map(Some);
+                }
+                member
+            } else {
+                Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))
+            }
+        }
         "__bases__" => bases_tuple(class, vm.heap),
         "__mro__" => mro_tuple(class_id, vm.heap),
         // Annotations are per class: an inherited `__annotate__` would describe the base.

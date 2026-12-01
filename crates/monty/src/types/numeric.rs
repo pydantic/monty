@@ -14,7 +14,7 @@ use crate::{
     heap::Heap,
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{LongInt, TypeRef, allocate_string, allocate_tuple, long_int::bigint_true_divide},
+    types::{LongInt, TypeRef, allocate_tuple, long_int::bigint_true_divide},
     value::Value,
 };
 
@@ -182,16 +182,6 @@ fn round_float_to_digits_u128(mantissa: u64, exponent: i16, digits: i64) -> Opti
     Some(exact_float(numerator)? / exact_float(denominator)?)
 }
 
-/// Returns `true` if `value` is finite and has an integral value (`float.is_integer()`).
-#[inline]
-#[expect(
-    clippy::float_cmp,
-    reason = "integral float definition requires exact equality with truncation"
-)]
-pub(crate) fn float_is_integer(value: f64) -> bool {
-    value.is_finite() && value.trunc() == value
-}
-
 /// `abs(f).as_integer_ratio()` as `(n, k)` with denominator `2**k`, in lowest terms.
 ///
 /// Caller must ensure `value` is finite and non-negative (`value.abs()`).
@@ -258,20 +248,36 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
     }
 
     #[pymethod(IsInteger)]
+    #[expect(
+        clippy::float_cmp,
+        reason = "integral float definition requires exact equality with truncation"
+    )]
     fn is_integer(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         args.check_zero_args("float.is_integer", vm.heap)?;
-        Ok(Value::Bool(float_is_integer(value)))
+        Ok(Value::Bool(value.is_finite() && value.trunc() == value))
     }
 
     #[pymethod(Hex)]
     fn hex(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         args.check_zero_args("float.hex", vm.heap)?;
-        Ok(allocate_string(float_hex(value), vm.heap))
+        Ok(Value::from_str(float_hex(value), vm.heap))
+    }
+
+    #[pymethod(Conjugate)]
+    fn conjugate(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("float.conjugate", vm.heap)?;
+        Ok(Value::Float(value))
     }
 
     #[pyclassmethod(Fromhex)]
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        float_fromhex(args, vm).map(CallResult::Value)
+        let args = args.reject_kwargs("float.fromhex", vm.heap)?;
+        let arg = args.get_one_arg("float.fromhex", vm.heap)?;
+        defer_drop!(arg, vm);
+        let Some(s) = arg.as_str(vm) else {
+            return Err(ExcType::type_error("bad argument type for built-in operation"));
+        };
+        Ok(CallResult::Value(Value::Float(parse_float_fromhex(s)?)))
     }
 }
 
@@ -301,17 +307,6 @@ pub(crate) fn float_hex(value: f64) -> String {
         let unbiased = exponent - 1023;
         format!("{sign}0x1.{fraction:013x}p{unbiased:+}")
     }
-}
-
-/// Implements `float.fromhex(string)` (both classmethod and instance method).
-pub(crate) fn float_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let args = args.reject_kwargs("float.fromhex", vm.heap)?;
-    let arg = args.get_one_arg("float.fromhex", vm.heap)?;
-    defer_drop!(arg, vm);
-    let Some(s) = arg.as_str(vm) else {
-        return Err(ExcType::type_error("bad argument type for built-in operation"));
-    };
-    parse_float_fromhex(s).map(Value::Float)
 }
 
 /// Returns `true` if `b` is an ASCII whitespace character recognized by CPython's `Py_ISSPACE`.

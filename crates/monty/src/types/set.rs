@@ -1646,10 +1646,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SetIterator> {
         Type::SetIterator.into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
@@ -1753,18 +1749,14 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("frozenset.copy", vm.heap)?;
-            Ok(this.clone_value(vm.heap))
-        }
+        args.check_zero_args("frozenset.copy", vm.heap)?;
+        Ok(this.clone_value(vm.heap))
     }
 
     #[pymethod(Union)]
     fn union<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let others = args.into_pos_only("frozenset.union", vm.heap)?;
-            this.set_algebra(others, SetAlgebra::Union, vm)
-        }
+        let others = args.into_pos_only("frozenset.union", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Union, vm)
     }
 
     #[pymethod(Intersection)]
@@ -1773,18 +1765,14 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        {
-            let others = args.into_pos_only("frozenset.intersection", vm.heap)?;
-            this.set_algebra(others, SetAlgebra::Intersection, vm)
-        }
+        let others = args.into_pos_only("frozenset.intersection", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Intersection, vm)
     }
 
     #[pymethod(Difference)]
     fn difference<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let others = args.into_pos_only("frozenset.difference", vm.heap)?;
-            this.set_algebra(others, SetAlgebra::Difference, vm)
-        }
+        let others = args.into_pos_only("frozenset.difference", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Difference, vm)
     }
 
     #[pymethod(SymmetricDifference)]
@@ -1793,49 +1781,41 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        {
-            let other = args.get_one_arg("frozenset.symmetric_difference", vm.heap)?;
-            this.set_algebra(ArgPosIter::One(other), SetAlgebra::SymmetricDifference, vm)
-        }
+        let other = args.get_one_arg("frozenset.symmetric_difference", vm.heap)?;
+        this.set_algebra(ArgPosIter::One(other), SetAlgebra::SymmetricDifference, vm)
     }
 
     #[pymethod(Issubset)]
     fn issubset<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let other = args.get_one_arg("frozenset.issubset", vm.heap)?;
-            defer_drop!(other, vm);
-            Ok(Value::Bool(this.storage().comparison_op(
-                other,
-                SetComparison::Subset,
-                vm,
-            )?))
-        }
+        let other = args.get_one_arg("frozenset.issubset", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(Value::Bool(this.storage().comparison_op(
+            other,
+            SetComparison::Subset,
+            vm,
+        )?))
     }
 
     #[pymethod(Issuperset)]
     fn issuperset<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let other = args.get_one_arg("frozenset.issuperset", vm.heap)?;
-            defer_drop!(other, vm);
-            Ok(Value::Bool(this.storage().comparison_op(
-                other,
-                SetComparison::Superset,
-                vm,
-            )?))
-        }
+        let other = args.get_one_arg("frozenset.issuperset", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(Value::Bool(this.storage().comparison_op(
+            other,
+            SetComparison::Superset,
+            vm,
+        )?))
     }
 
     #[pymethod(Isdisjoint)]
     fn isdisjoint<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let other = args.get_one_arg("frozenset.isdisjoint", vm.heap)?;
-            defer_drop!(other, vm);
-            Ok(Value::Bool(this.storage().comparison_op(
-                other,
-                SetComparison::Disjoint,
-                vm,
-            )?))
-        }
+        let other = args.get_one_arg("frozenset.isdisjoint", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(Value::Bool(this.storage().comparison_op(
+            other,
+            SetComparison::Disjoint,
+            vm,
+        )?))
     }
 }
 
@@ -1847,94 +1827,74 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Add)]
     fn add<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let value = args.get_one_arg("set.add", vm.heap)?;
-            this.add(value, vm)?;
-            Ok(Value::None)
-        }
+        let value = args.get_one_arg("set.add", vm.heap)?;
+        this.add(value, vm)?;
+        Ok(Value::None)
     }
 
     #[pymethod(Remove)]
     fn remove<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let value = args.get_one_arg("set.remove", vm.heap)?;
-            defer_drop!(value, vm);
-            this.remove(value, vm)?;
-            Ok(Value::None)
-        }
+        let value = args.get_one_arg("set.remove", vm.heap)?;
+        defer_drop!(value, vm);
+        this.remove(value, vm)?;
+        Ok(Value::None)
     }
 
     #[pymethod(Discard)]
     fn discard<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let value = args.get_one_arg("set.discard", vm.heap)?;
-            defer_drop!(value, vm);
-            this.discard(value, vm)?;
-            Ok(Value::None)
-        }
+        let value = args.get_one_arg("set.discard", vm.heap)?;
+        defer_drop!(value, vm);
+        this.discard(value, vm)?;
+        Ok(Value::None)
     }
 
     #[pymethod(Pop)]
     fn pop<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("set.pop", vm.heap)?;
-            this.pop(vm)
-        }
+        args.check_zero_args("set.pop", vm.heap)?;
+        this.pop(vm)
     }
 
     #[pymethod(Clear)]
     fn clear<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("set.clear", vm.heap)?;
-            this.clear(vm);
-            Ok(Value::None)
-        }
+        args.check_zero_args("set.clear", vm.heap)?;
+        this.clear(vm);
+        Ok(Value::None)
     }
 
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("set.copy", vm.heap)?;
-            let copy = this.copy(vm)?;
-            let heap_id = vm.heap.allocate(HeapData::Set(copy));
-            Ok(Value::Ref(heap_id))
-        }
+        args.check_zero_args("set.copy", vm.heap)?;
+        let copy = this.copy(vm)?;
+        let heap_id = vm.heap.allocate(HeapData::Set(copy));
+        Ok(Value::Ref(heap_id))
     }
 
     #[pymethod(Update)]
     fn update<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let others = args.into_pos_only("set.update", vm.heap)?;
-            defer_drop_mut!(others, vm);
-            for other in others.by_ref() {
-                this.hr_update(other, vm)?;
-            }
-            Ok(Value::None)
+        let others = args.into_pos_only("set.update", vm.heap)?;
+        defer_drop_mut!(others, vm);
+        for other in others.by_ref() {
+            this.hr_update(other, vm)?;
         }
+        Ok(Value::None)
     }
 
     #[pymethod(Union)]
     fn union<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let others = args.into_pos_only("set.union", vm.heap)?;
-            this.set_algebra(others, SetAlgebra::Union, vm)
-        }
+        let others = args.into_pos_only("set.union", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Union, vm)
     }
 
     #[pymethod(Intersection)]
     fn intersection<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let others = args.into_pos_only("set.intersection", vm.heap)?;
-            this.set_algebra(others, SetAlgebra::Intersection, vm)
-        }
+        let others = args.into_pos_only("set.intersection", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Intersection, vm)
     }
 
     #[pymethod(Difference)]
     fn difference<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let others = args.into_pos_only("set.difference", vm.heap)?;
-            this.set_algebra(others, SetAlgebra::Difference, vm)
-        }
+        let others = args.into_pos_only("set.difference", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Difference, vm)
     }
 
     #[pymethod(SymmetricDifference)]
@@ -1943,48 +1903,40 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        {
-            let other = args.get_one_arg("set.symmetric_difference", vm.heap)?;
-            this.set_algebra(ArgPosIter::One(other), SetAlgebra::SymmetricDifference, vm)
-        }
+        let other = args.get_one_arg("set.symmetric_difference", vm.heap)?;
+        this.set_algebra(ArgPosIter::One(other), SetAlgebra::SymmetricDifference, vm)
     }
 
     #[pymethod(Issubset)]
     fn issubset<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let other = args.get_one_arg("set.issubset", vm.heap)?;
-            defer_drop!(other, vm);
-            Ok(Value::Bool(this.storage().comparison_op(
-                other,
-                SetComparison::Subset,
-                vm,
-            )?))
-        }
+        let other = args.get_one_arg("set.issubset", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(Value::Bool(this.storage().comparison_op(
+            other,
+            SetComparison::Subset,
+            vm,
+        )?))
     }
 
     #[pymethod(Issuperset)]
     fn issuperset<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let other = args.get_one_arg("set.issuperset", vm.heap)?;
-            defer_drop!(other, vm);
-            Ok(Value::Bool(this.storage().comparison_op(
-                other,
-                SetComparison::Superset,
-                vm,
-            )?))
-        }
+        let other = args.get_one_arg("set.issuperset", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(Value::Bool(this.storage().comparison_op(
+            other,
+            SetComparison::Superset,
+            vm,
+        )?))
     }
 
     #[pymethod(Isdisjoint)]
     fn isdisjoint<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let other = args.get_one_arg("set.isdisjoint", vm.heap)?;
-            defer_drop!(other, vm);
-            Ok(Value::Bool(this.storage().comparison_op(
-                other,
-                SetComparison::Disjoint,
-                vm,
-            )?))
-        }
+        let other = args.get_one_arg("set.isdisjoint", vm.heap)?;
+        defer_drop!(other, vm);
+        Ok(Value::Bool(this.storage().comparison_op(
+            other,
+            SetComparison::Disjoint,
+            vm,
+        )?))
     }
 }

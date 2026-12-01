@@ -22,11 +22,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
-        str::{StringRepr, allocate_string},
-        r#type::strip_underscores,
-    },
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, str::StringRepr, r#type::strip_underscores},
     value::{EitherStr, Value, eq_f64},
 };
 
@@ -454,24 +450,6 @@ impl FromValue for Part {
     }
 }
 
-/// `complex.from_number(x)`: a number or complex, never a string.
-pub(crate) fn class_from_number(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("complex.from_number", vm.heap)?;
-    if let Value::Ref(id) = &value
-        && matches!(vm.heap.get(*id), HeapData::Complex(_))
-    {
-        return Ok(value);
-    }
-    defer_drop!(value, vm);
-    match operand(value, vm)? {
-        Some(op) => Ok(widen(op).into_value(vm.heap)),
-        None => Err(ExcType::type_error(format!(
-            "must be real number, not {}",
-            value.py_type_name(vm)
-        ))),
-    }
-}
-
 /// Parses the string form CPython's `complex()` accepts: `<float>`,
 /// `<float>j`, `<float><signed-float>j`, plus the legacy `<float><sign>j`,
 /// `<sign>j` and `j`, optionally parenthesised and whitespace-padded.
@@ -584,10 +562,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
         Type::Complex.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Equal to another complex part-wise, and to a real number when the
     /// imaginary part is zero and the real part matches it exactly.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -631,7 +605,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
             imag: c.imag,
         }
         .to_string();
-        Ok(allocate_string(text, vm.heap))
+        Ok(Value::from_str(text, vm.heap))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -785,6 +759,19 @@ impl<'heap> PyAttrs<'heap> for PyComplexImpl {
 
     #[pyclassmethod(FromNumber)]
     fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        class_from_number(vm, args).map(CallResult::Value)
+        let value = args.get_one_arg("complex.from_number", vm.heap)?;
+        if let Value::Ref(id) = &value
+            && matches!(vm.heap.get(*id), HeapData::Complex(_))
+        {
+            return Ok(CallResult::Value(value));
+        }
+        defer_drop!(value, vm);
+        match operand(value, vm)? {
+            Some(op) => Ok(CallResult::Value(widen(op).into_value(vm.heap))),
+            None => Err(ExcType::type_error(format!(
+                "must be real number, not {}",
+                value.py_type_name(vm)
+            ))),
+        }
     }
 }

@@ -404,10 +404,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         TypeRef::Class(self.get(vm.heap).class)
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(vm.interns), vm) {
             defer_drop!(member, vm);
@@ -610,10 +606,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         Type::Function.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
@@ -628,13 +620,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         Ok(write!(f, "<bound method>")?)
     }
 
-    /// Bound receivers and functions are inspectable; annotation metadata belongs to the function.
+    /// Bound receivers and functions are inspectable; function metadata forwards to `__func__`.
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let bound = self.get(vm.heap);
         match attr.as_str(vm.interns) {
             "__func__" => return Ok(Some(CallResult::Value(bound.func.clone_with_heap(vm.heap)))),
             "__self__" => return Ok(Some(CallResult::Value(bound.instance.clone_with_heap(vm.heap)))),
-            "__annotations__" | "__annotate__" => {}
+            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" => {}
             _ => return Ok(None),
         }
         let func = self.get(vm.heap).func.clone_with_heap(vm);
@@ -647,7 +639,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         let callable = match attr.as_str(vm.interns) {
             "__func__" => bound.func.clone_with_heap(vm.heap),
             "__self__" => bound.instance.clone_with_heap(vm.heap),
-            "__annotations__" | "__annotate__" => {
+            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" => {
                 let function = bound.func.clone_with_heap(vm.heap);
                 defer_drop!(function, vm);
                 return function.py_value(vm).py_call_attr(vm, attr, args);

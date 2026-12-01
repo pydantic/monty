@@ -667,6 +667,7 @@ assert isinstance(chained.__cause__, KeyError) and isinstance(chained.__cause__,
 assert Holder.kind is int and Holder.err is ValueError and Holder.kind(3) == 3
 assert repr(Holder.err) == '<class \'ValueError\'>' and repr(Holder.kind) == '<class \'int\'>'
 assert Dynamic.x == 1 and Dynamic().x == 1 and Dynamic.__name__ == 'Dynamic'
+assert Dynamic.__qualname__ == 'Dynamic' and Dynamic.__module__ == '__main__' and Dynamic().__module__ == '__main__'
 assert int_id == id(int)
 assert type_tuple == (int, str, ValueError, KeyError)
 try:
