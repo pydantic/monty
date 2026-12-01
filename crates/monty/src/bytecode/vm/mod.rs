@@ -1415,6 +1415,7 @@ impl<'h> VM<'h> {
                             let candidate = self.pop();
                             candidate.drop_with(self);
                             self.push(winner);
+                            // Put the callable below its arguments for the call after the class body.
                             self.stack[bases - 1..].rotate_right(1);
                         }
                         Err(error) => catch!(self, error),

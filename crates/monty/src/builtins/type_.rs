@@ -123,8 +123,8 @@ fn create_class(
     };
     // A class statement selects its metaclass before the body runs. A direct call like
     // `M(name, bases, namespace)` starts with M, and a base can supply a more-derived metaclass.
-    let winner = select_metaclass(initial_metaclass, bases, vm)?;
-    if let TypeRef::Class(id) = winner {
+    let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
+    if let TypeRef::Class(id) = metaclass {
         reject_metaclass_hooks(id, &["__new__", "__init__", "mro"], vm)?;
     }
     let bases = class_bases(bases, vm)?;
@@ -191,14 +191,22 @@ fn create_class(
 
     let class_name = name.clone_either_str(vm.heap).expect("class name was validated");
     let owned_bases = bases.iter().map(|base| base.to_owned_ref(vm.heap)).collect();
-    let metaclass = match winner {
+    let metaclass_id = match metaclass {
         TypeRef::Class(id) => {
             vm.heap.inc_ref(id);
             Some(id)
         }
+        // Native `type` is the default and needs no heap reference.
         TypeRef::Native(_) => None,
     };
-    let class = Class::with_bases(class_name, namespace_dict, metaclass, owned_bases, mro.into(), vm.heap);
+    let class = Class::with_bases(
+        class_name,
+        namespace_dict,
+        metaclass_id,
+        owned_bases,
+        mro.into(),
+        vm.heap,
+    );
     let class_value = Value::allocate(class, vm.heap);
 
     if let Some(cell_id) = class_cell {
@@ -217,20 +225,20 @@ fn create_class(
 /// Selects a metaclass by nominal subtyping. Duplicate bases and C3 conflicts belong to allocation, after the body.
 ///
 /// [Python's metaclass selection rules](https://docs.python.org/3.14/reference/datamodel.html#determining-the-appropriate-metaclass)
-fn select_metaclass(mut winner: TypeRef, tuple: &Tuple, vm: &VM<'_>) -> RunResult<TypeRef> {
+fn select_metaclass(mut metaclass: TypeRef, tuple: &Tuple, vm: &VM<'_>) -> RunResult<TypeRef> {
     for (index, base) in tuple.as_slice().iter().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
-        let other = base.py_class(vm);
-        if winner.is_subclass_of(other, vm.heap) {
+        let base_metaclass = base.py_class(vm);
+        if metaclass.is_subclass_of(base_metaclass, vm.heap) {
             continue;
         }
-        if other.is_subclass_of(winner, vm.heap) {
-            winner = other;
+        if base_metaclass.is_subclass_of(metaclass, vm.heap) {
+            metaclass = base_metaclass;
         } else {
             return Err(metaclass_conflict());
         }
     }
-    Ok(winner)
+    Ok(metaclass)
 }
 
 fn metaclass_conflict() -> RunError {
