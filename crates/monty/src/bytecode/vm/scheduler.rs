@@ -61,6 +61,9 @@ pub(crate) struct Task {
     /// `asyncio.create_task`, owned by the scheduler until it completes, fails or is cancelled.
     #[serde(default)]
     pub python_handle: Option<HeapId>,
+    /// Keeps a custom exception alive from wakeup until this task resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) resume_exception: Option<Value>,
     /// Current execution state.
     state: TaskState,
 }
@@ -73,6 +76,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
             frame.namespace.drop_with(heap);
             frame.generator.drop_with(heap);
         }
+        self.resume_exception.drop_with(heap);
         self.state.drop_with(heap);
         if let Some(coro_id) = self.coroutine_id.take() {
             heap.heap_mut().dec_ref(coro_id);
@@ -132,6 +136,7 @@ impl Task {
             coroutine_id,
             awaiter,
             python_handle: None,
+            resume_exception: None,
             state: TaskState::Ready(Ok(())),
         }
     }
@@ -372,6 +377,7 @@ impl Scheduler {
     pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut Heap) {
         let task = self.get_task_mut(task_id);
         debug_assert!(matches!(task.state, TaskState::Blocked(_)));
+        task.resume_exception = result.as_ref().err().and_then(|error| error.custom_value(heap));
         let old_state = mem::replace(&mut task.state, TaskState::Ready(result));
         old_state.drop_with(heap);
         self.ready_queue.push_back(task_id);

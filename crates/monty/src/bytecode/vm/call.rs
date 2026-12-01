@@ -15,7 +15,7 @@ use super::{
 use crate::{
     args::{ArgValues, KwargsValues},
     asyncio::Coroutine,
-    builtins::{BuiltinsFunctions, BuiltinsFunctionsExt, object::takes_no_arguments},
+    builtins::{Builtins, BuiltinsFunctions, BuiltinsFunctionsExt, object::takes_no_arguments},
     bytecode::FrameExit,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -1250,7 +1250,11 @@ impl<'h> VM<'h> {
                 // Bound methods already carry their own receiver, and builtins,
                 // classes and other values are called with the constructor
                 // arguments unchanged.
-                let init_args = if this.is_function_value(init_func) {
+                let init_args = if this.is_function_value(init_func)
+                    || matches!(
+                        init_func,
+                        Value::Builtin(Builtins::Function(BuiltinsFunctions::ExceptionInit))
+                    ) {
                     this.heap.inc_ref(instance_id);
                     args.prepend(Value::Ref(instance_id))
                 } else {

@@ -27,7 +27,7 @@ use crate::{
         type_::builtin_type,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
-    exception_private::{ExcType, RunResult, exc_new},
+    exception_private::{ExcType, ExceptionValue, RunResult, exc_new},
     modules::{collections, csv, hashlib, itertools},
     py_attrs::{AttrTable, PyAttrs, SubtypeCall},
     types::{
@@ -83,6 +83,8 @@ pub(crate) struct TypeDef {
 pub(crate) enum SubclassLayout {
     /// A Python instance with no native payload.
     Object,
+    /// BaseException arguments and exception chaining fields.
+    Exception,
 }
 
 /// How calling a native type builds its instance.
@@ -195,7 +197,7 @@ impl TypeDef {
         self.exc = Some(exc);
         self.basetype = true;
         self.ctor = Constructor::Typed(exc_new);
-        self
+        self.supports_subclassing(SubclassLayout::Exception)
     }
 }
 
@@ -998,6 +1000,7 @@ native_types! {
         .exc(ExcType::Exception),
     /// The root of every exception class.
     BaseException("BaseException", Object)
+        .attrs(<ExceptionValue as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::BaseException),
     SystemExit("SystemExit", BaseException)

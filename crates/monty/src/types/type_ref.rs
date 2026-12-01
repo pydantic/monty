@@ -57,6 +57,13 @@ impl TypeRef {
         }
     }
 
+    /// The first native exception in this type's method resolution order.
+    pub(crate) fn exception_base(self, heap: &Heap) -> Option<Type> {
+        self.mro(heap)
+            .find_map(Self::native)
+            .filter(|ty| matches!(ty.def().subclass_layout, Some(super::native::SubclassLayout::Exception)))
+    }
+
     /// The type a value denotes, if it is a type object: a native type or a class.
     #[must_use]
     pub(crate) fn from_value(value: &Value, heap: &Heap) -> Option<Self> {

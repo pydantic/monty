@@ -41,8 +41,7 @@ too, rather than something that type-checks and then fails at runtime.
 
 `del d[i]` fails at *compile* time, since the `del` statement is unimplemented
 Monty-wide (see [language.md](language.md)), and subclassing (`class Q(deque)`)
-raises `TypeError`, since classes inherit only from classes and `object` (see
-[classes.md](classes.md#inheritance)); neither is a deque limitation.
+raises `TypeError` (see [class inheritance](classes.md#inheritance)).
 
 ## `namedtuple`
 

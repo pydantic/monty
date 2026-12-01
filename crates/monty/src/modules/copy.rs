@@ -6,6 +6,8 @@
 //! raises the `TypeError` CPython's pickler would. `__copy__`/`__deepcopy__`
 //! are still honoured. Divergences are listed in `limitations/copy.md`.
 
+use std::mem;
+
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::object::Object,
@@ -15,7 +17,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Dict, List, Module, Type, hash_table::TableCursor, instance_call_copy_hook},
+    types::{Dict, Instance, List, Module, Type, hash_table::TableCursor, instance_call_copy_hook},
     value::{VALUE_SIZE, Value},
 };
 
@@ -416,6 +418,27 @@ pub(crate) fn deep_copy_attrs(
     let mut guard = DropGuard::new(Value::Ref(copy_id), vm);
     let (copy, vm) = guard.as_parts_mut();
     memo.insert(source, copy, vm)?;
+    if let Some(slots) = source.get_as::<Instance>(vm.heap).and_then(|i| i.exception.as_ref()) {
+        let args = slots.args.clone_with_heap(vm.heap);
+        let stop_value = slots.stop_value.as_ref().map(|value| value.clone_with_heap(vm.heap));
+        let fields = (args, stop_value);
+        defer_drop!(fields, vm);
+        let copied_args = deep_copy(&fields.0, memo, vm)?;
+        let mut copied_args = DropGuard::new(copied_args, vm);
+        let stop_value = fields
+            .1
+            .as_ref()
+            .map(|v| deep_copy(v, memo, copied_args.ctx()))
+            .transpose()?;
+        let (args, vm) = copied_args.into_parts();
+        let HeapReadOutput::Instance(instance) = vm.heap.read(copy_id) else {
+            unreachable!()
+        };
+        let slots = instance.get_mut(vm.heap).exception.as_mut().expect("exception copy");
+        let old_args = mem::replace(&mut slots.args, args);
+        let old_stop = mem::replace(&mut slots.stop_value, stop_value);
+        (old_args, old_stop).drop_with(vm);
+    }
     let expected_len = attrs(source_id, vm).len();
     // Preflighted whole, for the reason the dict copy is: the loop below
     // rejects a resize rather than following it, so this is the final width.

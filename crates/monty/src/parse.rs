@@ -3299,6 +3299,7 @@ impl ParseError {
             exc: SimpleException::new_msg(exc_type, msg),
             frame: None,
             snippet_frame: Some(Box::new(frame)),
+            custom: None,
             hide_caret: true,
         })
     }

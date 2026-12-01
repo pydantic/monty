@@ -32,7 +32,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
 - List, dict and set comprehensions
-- `try` / `except` / `else` / `finally`, `raise ... from ...`
+- `try` / `except` / `else` / `finally`, `raise ... from ...`, and [custom exception classes](exceptions.md#custom-subclasses)
 - `for`, `while`, `if` / `elif` / `else`, `break`, `continue`, `pass`, `assert`, `global`, `nonlocal`, `return`
 - Descriptors, `property`, `classmethod`, `staticmethod`, and decorators on methods
 - `with` statements, for files and for classes implementing `__enter__` / `__exit__`
@@ -63,8 +63,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 **Missing in other ways:**
 
-- User-defined exception classes, and subclasses of other native types.
-    Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
+- Subclasses of native types other than `object` and exception classes.
 - Function attributes.
     `fn.__name__`, `fn.__doc__` and friends raise `AttributeError`, and new attributes cannot be set — so
     `functools.wraps`-style metadata copying and registries keyed on `fn.__name__` have no equivalent.

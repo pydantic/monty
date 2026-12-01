@@ -1854,3 +1854,39 @@ Base(*args)
     let exc = result.unwrap_err();
     assert_eq!(exc.exc_type(), ExcType::MemoryError);
 }
+
+#[test]
+fn uncaught_custom_exception_formats_at_the_host_boundary() {
+    let code = r"
+class BadRequest(ValueError):
+    def __str__(self):
+        return f'HTTP {self.args[0]}'
+
+raise BadRequest(404)
+";
+    let err = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run_no_limits(vec![])
+        .unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::ValueError);
+    assert_eq!(err.message(), Some("BadRequest: HTTP 404"));
+}
+
+#[test]
+fn custom_exception_survives_dump_restore() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "class E(Exception): pass\nerror = E(42)\ntry:\n    raise error from ValueError('bad')\nexcept E:\n    pass",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session")
+    };
+    restored.feed_run(
+        "try:\n    raise error\nexcept E as caught:\n    assert caught is error\n    assert caught.args == (42,)\n    assert str(caught.__cause__) == 'bad'",
+        vec![], PrintWriter::Stdout,
+    ).unwrap();
+}

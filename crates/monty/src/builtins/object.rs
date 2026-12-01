@@ -184,6 +184,10 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             )));
         }
     };
+    if let Some(base) = TypeRef::Class(class_id).exception_base(vm.heap) {
+        let name = TypeRef::Class(class_id).name(vm.heap, vm.interns);
+        return Err(ExcType::type_error_unsafe_object_new(&name, base.dunder_name()));
+    }
     if excess {
         if class_defines(class_id, "__new__", vm) {
             return Err(ExcType::type_error(
