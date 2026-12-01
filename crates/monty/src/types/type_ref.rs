@@ -143,7 +143,8 @@ impl TypeRef {
         }
     }
 
-    /// The first native type in the MRO owns the instance layout.
+    /// Returns the first native type in the MRO, which supplies the instance layout.
+    /// Plain Python classes use `object`.
     pub(crate) fn native_base(self, heap: &Heap) -> Type {
         self.mro(heap)
             .find_map(Self::native)
