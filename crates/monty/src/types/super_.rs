@@ -136,8 +136,8 @@ impl Super {
 enum Member {
     Value(Value),
     Descriptor(Value, Option<HeapId>, HeapId),
-    Method(Type, MethodCall, TypeRef),
-    ClassMethod(ClassMethodCall, TypeRef),
+    Method(Type, StaticStrings, MethodCall, TypeRef),
+    ClassMethod(Type, StaticStrings, ClassMethodCall, TypeRef),
 }
 
 impl<'h> HeapRead<'h, Super> {
@@ -160,17 +160,15 @@ impl<'h> HeapRead<'h, Super> {
                         }
                     }
                     TypeRef::Native(ty) => {
-                        let Some(definition) = attr
-                            .static_string(vm.interns)
-                            .and_then(|key| (ty.def().attrs?.lookup)(key))
-                        else {
-                            continue;
-                        };
-                        return Some(match definition {
-                            AttrDef::Value(get) => self.bind_value(get(vm), name, receiver_type, vm),
-                            AttrDef::Method(call) => Member::Method(ty, call, receiver_type),
-                            AttrDef::ClassMethod(call) => Member::ClassMethod(call, receiver_type),
-                        });
+                        if let (Some(key), Some(attrs)) = (attr.static_string(vm.interns), ty.def().attrs)
+                            && let Some(definition) = (attrs.lookup)(key)
+                        {
+                            return Some(match definition {
+                                AttrDef::Value(get) => self.bind_value(get(vm), name, receiver_type, vm),
+                                AttrDef::Method(call) => Member::Method(ty, key, call, receiver_type),
+                                AttrDef::ClassMethod(call) => Member::ClassMethod(ty, key, call, receiver_type),
+                            });
+                        }
                     }
                 }
             }
@@ -226,7 +224,24 @@ impl<'h> HeapRead<'h, Super> {
                 defer_drop!(member, vm);
                 descriptor::get(member, instance, owner, vm).map(Some)
             }
-            _ => Ok(None),
+            Some(Member::Method(owner, key, _, receiver_type)) => {
+                let receiver = &self.get(vm.heap).receiver;
+                let bound = (TypeRef::from_value(receiver, vm.heap) != Some(receiver_type))
+                    .then(|| receiver.clone_with_heap(vm.heap));
+                Ok(Some(CallResult::Value(py_attrs::native_method_value(
+                    owner, key, bound, vm,
+                ))))
+            }
+            Some(Member::ClassMethod(owner, key, _, receiver_type)) => {
+                let class = receiver_type.to_value(vm.heap);
+                Ok(Some(CallResult::Value(py_attrs::native_method_value(
+                    owner,
+                    key,
+                    Some(class),
+                    vm,
+                ))))
+            }
+            None => Ok(None),
         }
     }
 }
@@ -311,7 +326,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
                 defer_drop!(member, vm);
                 descriptor::bind_and_call(member, instance, owner, args, vm)
             }
-            Some(Member::Method(owner, call, receiver_type)) => {
+            Some(Member::Method(owner, _, call, receiver_type)) => {
                 let receiver = &self.get(vm.heap).receiver;
                 if TypeRef::from_value(receiver, vm.heap) == Some(receiver_type) {
                     py_attrs::call_unbound(owner, attr, call, args, vm)
@@ -319,7 +334,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
                     py_attrs::call_method(owner, &mut receiver.py_value(vm), attr, call, args, vm)
                 }
             }
-            Some(Member::ClassMethod(call, receiver_type)) => call(receiver_type, args, vm),
+            Some(Member::ClassMethod(_, _, call, receiver_type)) => call(receiver_type, args, vm),
             None => {
                 args.drop_with(vm);
                 Err(ExcType::attribute_error("super", attr.as_str(vm.interns)))

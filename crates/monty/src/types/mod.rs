@@ -1,5 +1,6 @@
 //! Runtime value types and their Python operations.
 
+mod bound_method;
 pub(crate) mod builtin_descriptor;
 pub mod bytes;
 pub mod callable_iterator;
@@ -58,6 +59,7 @@ mod unicode_type;
 mod unicode_type_data;
 pub mod union;
 
+pub(crate) use bound_method::{BoundMethod, bind_method};
 pub(crate) use builtin_descriptor::BuiltinDescriptor;
 pub(crate) use bytes::{Bytes, BytesIterator};
 pub(crate) use class::Class;
@@ -73,7 +75,7 @@ pub(crate) use forward_ref::ForwardRef;
 pub(crate) use generic_alias::GenericAlias;
 pub(crate) use hashlib::HashObject;
 pub(crate) use host_class::{HostClass, HostClassType};
-pub(crate) use instance::{BoundMethod, Instance, instance_call_copy_hook};
+pub(crate) use instance::{Instance, instance_call_copy_hook};
 pub(crate) use iter::{collect_iterable, collect_iterable_bounded};
 pub(crate) use itertools::ItertoolsIter;
 pub(crate) use list::List;

@@ -3,7 +3,7 @@
 # ///
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 
 
 # === Cooperative lookup uses the receiver's MRO, not the defining class's bases ===
@@ -100,12 +100,19 @@ assert super(Left, None).__self_class__ is None
 dt = datetime(2026, 8, 24, 12, 34)
 assert super(datetime, dt).isoformat() == '2026-08-24'
 assert super(datetime, datetime).isoformat(dt) == '2026-08-24'
+saved_isoformat = super(datetime, dt).isoformat
+assert saved_isoformat.__self__ is dt
+assert saved_isoformat() == '2026-08-24'
+assert super(datetime, datetime).isoformat is date.isoformat
 
 # The inherited class method binds to defaultdict, not dict.
 for receiver in (defaultdict, defaultdict()):
     result = super(defaultdict, receiver).fromkeys(['key'], 1)
     assert type(result) is defaultdict
     assert result == {'key': 1}
+    factory = super(defaultdict, receiver).fromkeys
+    assert factory.__self__ is defaultdict
+    assert type(factory(['key'], 1)) is defaultdict
 
 
 # === Class-bound super passes the most-derived class to the next hook ===

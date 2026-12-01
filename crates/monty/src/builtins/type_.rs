@@ -10,7 +10,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
-    types::{Class, Dict, List, PyTrait, Tuple, Type, TypeRef, descriptor, instance::bind_method, type_ref::c3_merge},
+    types::{Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, type_ref::c3_merge},
     value::Value,
 };
 
