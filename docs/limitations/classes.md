@@ -51,6 +51,7 @@ multiple bases. The MRO is CPython's C3 linearisation (`__mro__`, `mro()`,
 it. `isinstance`, `issubclass`,
 `__new__`, `__init_subclass__` with class keyword arguments, and the
 subclass-first rule for reflected operators and `==` all follow CPython.
+`super()` searches that same MRO and binds descriptors to the receiver and its most-derived class.
 
 ## Inheritance
 
@@ -61,9 +62,8 @@ subclass-first rule for reflected operators and `==` all follow CPython.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
     `type 'bool' is not an acceptable base type`. In particular there are no
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
-- **No `super()`**: the name is undefined, so `super().__init__()` raises
-    `NameError: name 'super' is not defined`. Call the base class explicitly
-    (`Base.__init__(self, ...)`, `object.__init_subclass__(**kwargs)`).
+- **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
+    Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
 - **No metaclasses**: `class Foo(metaclass=M)` and `**kwargs` unpacking in a
     class statement are rejected at parse time.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
@@ -107,7 +107,7 @@ order and error wording, but with these divergences:
     `Foo.__init__() missing ...`.
 - **`type(obj)`** returns the class object (so identity works), but its own
     `repr` is `<class 'Foo'>` with the bare name; CPython qualifies it.
-- **Bound methods report `function`, not `method`.** `type(obj.method)` is
+- **Python-defined bound methods report `function`, not `method`.** `type(obj.method)` is
     `<class 'function'>` where CPython says `<class 'method'>`; Monty has no
     dedicated `method` type.
 - **Ordering comparisons on instances raise, but a user `__lt__`/`__gt__`/… is
@@ -138,11 +138,11 @@ order and error wording, but with these divergences:
     `__call__` uses the ordinary suspendable call path.
 - **Ordering dunders are still not dispatched**; see the entry above.
     Instances are always truthy (no `__bool__`/`__len__` dispatch).
-- **Bound methods compare and hash by identity**: each `obj.method` access
+- **Python-defined bound methods compare and hash by identity**: each `obj.method` access
     creates a fresh object, so `obj.method == obj.method` is `False` and two
     accesses hash differently. CPython compares/hashes bound methods by
     `(instance, func)`, making separate accesses equal.
-- **Bound-method `repr`** is the bare `<bound method>`; CPython renders
+- **Python-defined bound-method `repr`** is the bare `<bound method>`; CPython renders
     `<bound method Foo.m of <__main__.Foo object at 0x..>>`.
 - **Assigning `Foo.__name__`** stores an ordinary class member. Unlike CPython,
     where `type.__name__` is a metaclass descriptor whose setter renames the

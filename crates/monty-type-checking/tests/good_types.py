@@ -12,6 +12,7 @@ import json
 import os
 import random
 import re
+import shlex
 import statistics
 import sys
 import this
@@ -143,6 +144,19 @@ class DescriptorExample:
 assert_type(DescriptorExample.from_string('42'), DescriptorExample)
 assert_type(DescriptorExample.encode('hello'), bytes)
 delattr(DescriptorExample(42), 'value')
+
+
+# === Super ===
+
+
+class SuperBase:
+    def value(self) -> int:
+        return 42
+
+
+class SuperChild(SuperBase):
+    def value(self) -> int:
+        return super().value() + 1
 
 
 # === Primitive Types ===
@@ -888,3 +902,14 @@ assert_type(io.text_encoding(None), Literal['locale', 'utf-8'])
 assert_type(BlockingIOError('x'), BlockingIOError)
 assert_type(_io.StringIO('x'), StringIO)
 assert_type(_io.DEFAULT_BUFFER_SIZE, Literal[131072])
+
+# === shlex ===
+
+assert_type(shlex.split('a "b c"'), list[str])
+assert_type(shlex.split(StringIO('a b'), comments=True, posix=False), list[str])
+assert_type(shlex.quote('hello world'), str)
+assert_type(shlex.join(['echo', 'hi']), str)
+lexer = shlex.shlex('a && b', posix=True, punctuation_chars=True)
+assert_type(lexer.punctuation_chars, str)
+assert_type(lexer.get_token(), str | None)
+assert_type(lexer.error_leader(), str)
