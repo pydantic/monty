@@ -1606,6 +1606,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import _io\n_io.TextIOWrapper(_io.BytesIO()).write('x' * 300_000)",
             1_546_444,
         ),
+        // The constructor copies its `encoding` and `errors` strings.
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO(), errors='x' * 600_000)",
+            1_246_074,
+        ),
         // `newline='\r\n'` doubles a run of newlines before it is encoded.
         (
             "import _io\n_io.TextIOWrapper(_io.BytesIO(), newline='\\r\\n').write('\\n' * 200_000)",

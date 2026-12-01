@@ -221,7 +221,11 @@ fn str_or_none(name: &str, value: &Value, vm: &VM<'_>) -> RunResult<Option<Strin
     match value {
         Value::None => Ok(None),
         value => match PyStr::from_value(value, vm) {
-            Some(text) => Ok(Some(text.as_str(vm).to_owned())),
+            Some(text) => {
+                let text = text.as_str(vm);
+                vm.heap.tracker.check_allocation(text.len())?;
+                Ok(Some(text.to_owned()))
+            }
             None => Err(ExcType::type_error_bad_arg_named(
                 "TextIOWrapper",
                 name,
@@ -324,8 +328,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TextWrapper> {
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let value = match attr.static_string(vm.interns) {
-            Some(StaticStrings::Encoding) => Value::from_str(self.get(vm.heap).encoding.clone(), vm.heap),
-            Some(StaticStrings::Errors) => Value::from_str(self.get(vm.heap).errors.clone(), vm.heap),
+            Some(attr @ (StaticStrings::Encoding | StaticStrings::Errors)) => {
+                let wrapper = self.get(vm.heap);
+                let text = if attr == StaticStrings::Encoding {
+                    &wrapper.encoding
+                } else {
+                    &wrapper.errors
+                };
+                vm.heap.tracker.check_allocation(text.len())?;
+                Value::from_str(text.clone(), vm.heap)
+            }
             Some(StaticStrings::LineBuffering) => Value::Bool(self.get(vm.heap).line_buffering),
             Some(StaticStrings::WriteThrough) => Value::Bool(self.get(vm.heap).write_through),
             Some(StaticStrings::Newlines) => {

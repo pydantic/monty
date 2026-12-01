@@ -579,12 +579,12 @@ impl<'h> HeapObjectRead<'h, Buffered> {
 
     /// `read(size)`: the held bytes, then raw reads until `size` bytes or the end.
     fn read(&self, size: Option<usize>, vm: &mut VM<'h>) -> RunResult<Vec<u8>> {
+        self.preflight_split(size, vm)?;
         let mut out = mem::take(&mut self.get_mut(vm.heap).ahead);
         match size {
             None => out.extend(self.read_raw(None, vm)?),
             Some(size) => {
                 if out.len() > size {
-                    vm.heap.tracker.check_allocation(out.len() - size)?;
                     self.get_mut(vm.heap).ahead = out.split_off(size);
                 }
                 // Each raw read runs no bytecode of this loop's own, so poll the limits here.
@@ -613,14 +613,25 @@ impl<'h> HeapObjectRead<'h, Buffered> {
             let chunk_size = size.unwrap_or(stream.buffer_size);
             return self.read_raw(Some(chunk_size), vm);
         }
+        self.preflight_split(size, vm)?;
+        let stream = self.get_mut(vm.heap);
         let mut out = mem::take(&mut stream.ahead);
         if let Some(size) = size
             && out.len() > size
         {
-            vm.heap.tracker.check_allocation(out.len() - size)?;
-            self.get_mut(vm.heap).ahead = out.split_off(size);
+            stream.ahead = out.split_off(size);
         }
         Ok(out)
+    }
+
+    /// Preflights the tail a read of `size` splits off the held bytes, before they
+    /// are taken, so a refused split leaves them in place.
+    fn preflight_split(&self, size: Option<usize>, vm: &VM<'h>) -> RunResult<()> {
+        let held = self.get(vm.heap).ahead.len();
+        match size {
+            Some(size) if held > size => Ok(vm.heap.tracker.check_allocation(held - size)?),
+            _ => Ok(()),
+        }
     }
 
     /// The next `\n`-terminated line, cut to `limit` bytes, reading chunks as needed.
