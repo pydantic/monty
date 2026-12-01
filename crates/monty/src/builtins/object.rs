@@ -183,10 +183,18 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             )));
         }
     };
-    let base = TypeRef::Class(class_id).native_base(vm.heap);
-    if base != Type::Object {
-        let name = TypeRef::Class(class_id).dunder_name(vm.heap, vm.interns);
-        return Err(ExcType::type_error_unsafe_object_new(&name, base.dunder_name()));
+    let class = TypeRef::Class(class_id);
+    let base = class.native_base(vm.heap);
+    let data = vm.heap.get(class_id);
+    if base != Type::Object || !matches!(data, HeapData::Class(_)) {
+        let name = class.dunder_name(vm.heap, vm.interns);
+        let allocator = if matches!(data, HeapData::HostClassType(_)) {
+            // Opaque host classes name their own constructor.
+            name.as_ref()
+        } else {
+            base.dunder_name()
+        };
+        return Err(ExcType::type_error_unsafe_object_new(&name, allocator));
     }
     if excess {
         if class_defines(class_id, "__new__", vm) {
