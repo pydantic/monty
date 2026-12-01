@@ -11,9 +11,9 @@
 //! - Compound (multiple operands): `CallFunctionKw` (u8 + u8), `MakeClosure` (u16 + u8 + u8),
 //!   `LoadName` (u16 + u16 + u8)
 
+use strum::FromRepr;
 #[cfg(test)]
 use strum::IntoEnumIterator;
-use strum::{EnumIter, FromRepr};
 
 use crate::{bytecode::builder::RelativeOffset, expressions::CmpOperator};
 
@@ -33,6 +33,10 @@ pub const FORMAT_VALUE_STATIC_SPEC: u8 = 0x08;
 /// the opcode pops two comparison operands instead of one test value.
 pub const ASSERT_CMP_FLAG: u8 = 0x10;
 
+/// `Assert` flag: the validated truth value sits above the retained operands.
+/// Older bytecode leaves it unset and the opcode evaluates the test itself.
+pub const ASSERT_CHECKED: u8 = 0x20;
+
 /// `MatchShape` flag: test for a mapping (`dict` and its subclasses) rather
 /// than a sequence (`list`, `tuple`, `range`, `deque` - never `str`/`bytes`).
 pub const MATCH_SHAPE_MAPPING: u8 = 0x01;
@@ -48,6 +52,25 @@ pub const MATCH_KEYS_VALUES: u8 = 0;
 /// `MatchKeys` mode: pop the subject and keys and push a new `dict` of the
 /// entries the keys did not consume, for a `**rest` capture.
 pub const MATCH_KEYS_REST: u8 = 1;
+
+/// `ImportStar` mode: `[module] -> [module, names]`, the list of names
+/// `from module import *` binds: `module.__all__`, else its public names.
+pub const IMPORT_STAR_NAMES: u8 = 0;
+
+/// `ImportStar` mode: `[module, iter, name] -> [module, iter, name, value]`,
+/// reading the attribute. May suspend, for a property such as `os.environ`.
+pub const IMPORT_STAR_LOAD: u8 = 1;
+
+/// `ImportStar` mode: `[name, value] -> []`, binding the name in the frame's
+/// namespace (locals dict, globals dict or a global slot).
+pub const IMPORT_STAR_BIND: u8 = 2;
+
+/// `Yield` mode: `[value] -> [sent]`, suspending the generator with `value`.
+pub const YIELD_VALUE: u8 = 0;
+
+/// `Yield` mode: `[iterator, sent] -> [result]`, advancing the delegate of a
+/// `yield from` and re-executing until it is exhausted with `result`.
+pub const YIELD_FROM: u8 = 1;
 
 /// Encodes an optional comparison operator into the `Assert`/`AssertFailed`
 /// flags operand: `ASSERT_CMP_FLAG | as_operand` when present, `0` when not.
@@ -81,8 +104,10 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
+#[monty_macros::explicit_discriminants(checksum = 0x0f2f_265c_b702_1fe3)]
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, FromRepr)]
+#[cfg_attr(test, derive(strum::EnumIter))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 pub enum Opcode {
     // === Stack Operations (no operand) ===
     /// Discard top of stack.
@@ -380,13 +405,13 @@ pub enum Opcode {
     // === Control Flow ===
     /// Unconditional relative jump. Operand: i16 offset.
     Jump = 88,
-    /// Pop a validated bool and jump if true. Operand: i16 offset.
+    /// Pop the condition and jump if true. Operand: i16 offset.
     JumpIfTrue = 89,
-    /// Pop a validated bool and jump if false. Operand: i16 offset.
+    /// Pop the condition and jump if false. Operand: i16 offset.
     JumpIfFalse = 90,
-    /// Pop a validated bool; if true jump keeping the operand below it, else pop that too.
+    /// Legacy short-circuit jump: truth-test TOS, keeping it only on a true jump.
     JumpIfTrueOrPop = 91,
-    /// Pop a validated bool; if false jump keeping the operand below it, else pop that too.
+    /// Legacy short-circuit jump: truth-test TOS, keeping it only on a false jump.
     JumpIfFalseOrPop = 92,
 
     // === Iteration ===
@@ -405,7 +430,6 @@ pub enum Opcode {
     // Note: No SetupTry/PopExceptHandler - we use static exception_table
     /// Raise TOS as exception.
     Raise = 97,
-    // NOTE: RaiseFrom removed - `raise ... from ...` not supported by parser
     /// Re-raise current exception (bare `raise`).
     Reraise = 98,
     /// Clear current_exception when exiting except block.
@@ -446,6 +470,7 @@ pub enum Opcode {
     // === Module Operations ===
     /// Load a top-level module. Operand: u16 module-name StringId.
     /// Pushes a built-in module or suspends with an import OS call for the host's value.
+    /// A name of only dots (`..`) loads a relative import's package, found from `__package__` or `__name__`.
     LoadModule = 106,
     /// Pop a module, push its submodule. Operands: u16 attribute ID, u16 dotted-path ID.
     /// Missing submodules raise `ModuleNotFoundError`; built-ins add "is not a package".
@@ -548,10 +573,9 @@ pub enum Opcode {
 
     // Both assert opcodes use `assert_flags`; `ASSERT_CMP_FLAG` selects
     // comparison detail and the low nibble stores the comparison operator.
-    /// Bare `assert`: stack [..., test, bool] -> [...], or with
-    /// `ASSERT_CMP_FLAG` [..., lhs, rhs, bool] -> [...]. Consumes the validated
-    /// test result; failures raise with the retained operand repr(s), except
-    /// literal `False` which has no detail.
+    /// Bare `assert`: consumes the test or comparison operands for failure detail.
+    /// With `ASSERT_CHECKED`, consumes the validated bool above them; otherwise
+    /// evaluates the test itself for compatibility with older bytecode.
     Assert = 118,
     /// Raise for failed `assert test, msg`: stack [..., test, msg] -> raises,
     /// or with `ASSERT_CMP_FLAG` [..., lhs, rhs, msg] -> raises. The message
@@ -598,8 +622,22 @@ pub enum Opcode {
     /// becomes `[v, a, b, c]`. Operand: u8 n. The inverse of `LiftToTop`; the
     /// pattern compiler uses it to park a capture under the pattern's temporaries.
     SinkTop = 129,
+    /// `raise exc from cause`: stack `[exc, cause] -> []`. The cause becomes the
+    /// raised exception's `__cause__` and suppresses its `__context__`.
+    RaiseFrom = 130,
+    /// One step of `from m import *`. Operand: u8 mode (`IMPORT_STAR_NAMES`,
+    /// `IMPORT_STAR_LOAD` or `IMPORT_STAR_BIND`); see `Compiler::compile_import_star`
+    /// for the loop the three modes form.
+    ImportStar = 131,
+    /// Suspends the running generator. Operand: u8 mode, `YIELD_VALUE` or
+    /// `YIELD_FROM`; see `VM::yield_from` for how delegation re-executes it.
+    Yield = 132,
     /// Replace TOS with its validated truth value, suspending in user hooks if needed.
-    ToBool = 130,
+    ToBool = 133,
+    /// Pop a validated bool; if true jump keeping the operand below it, else pop that too.
+    JumpIfBoolTrueOrPop = 134,
+    /// Pop a validated bool; if false jump keeping the operand below it, else pop that too.
+    JumpIfBoolFalseOrPop = 135,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -698,6 +736,7 @@ impl Opcode {
             | Self::StoreSubscr
             | Self::GetIter
             | Self::Raise
+            | Self::RaiseFrom
             | Self::Reraise
             | Self::ClearException
             | Self::CheckExcMatch
@@ -726,7 +765,9 @@ impl Opcode {
             | Self::MatchKeys
             | Self::MatchClass
             | Self::MatchAttr
-            | Self::SinkTop => OperandShape::U8,
+            | Self::SinkTop
+            | Self::ImportStar
+            | Self::Yield => OperandShape::U8,
             Self::LoadSmallInt => OperandShape::I8,
             Self::LoadModule
             | Self::LoadConst
@@ -754,6 +795,8 @@ impl Opcode {
             | Self::JumpIfFalse
             | Self::JumpIfTrueOrPop
             | Self::JumpIfFalseOrPop
+            | Self::JumpIfBoolTrueOrPop
+            | Self::JumpIfBoolFalseOrPop
             | Self::ForIter => OperandShape::Offset,
             Self::CallBuiltinFunction | Self::CallBuiltinType | Self::UnpackEx => OperandShape::U8U8,
             Self::CallAttr | Self::CallAttrExtended | Self::MakeFunction | Self::MatchShape => OperandShape::U16U8,
@@ -789,7 +832,7 @@ pub enum Operand<'a> {
     /// Absolute jump target. `emit_with_operand` computes the signed i16
     /// relative offset (`target - (jump_start + 3)`) and writes it to bytecode
     /// as a little-endian i16. Required for jump opcodes: `Jump`, `JumpIfTrue`,
-    /// `JumpIfFalse`, `JumpIfTrueOrPop`, `JumpIfFalseOrPop`, `ForIter`.
+    /// the conditional jumps, and `ForIter`.
     ///
     /// Forward jumps pass `current_offset()` as a self-referential placeholder
     /// (yielding a -3 relative offset); `patch_jump` overwrites it once the
@@ -880,13 +923,8 @@ impl Opcode {
                 if flags & FORMAT_VALUE_HAS_SPEC != 0 { -1 } else { 0 }
             }
             (UnpackSequence, Operand::U8(n)) => i32::from(n) - 1,
-            // Assertions consume retained detail plus either a bool or an explicit message.
             (Assert, Operand::U8(flags)) => {
-                if flags & ASSERT_CMP_FLAG != 0 {
-                    -3
-                } else {
-                    -2
-                }
+                -1 - i32::from(flags & ASSERT_CMP_FLAG != 0) - i32::from(flags & ASSERT_CHECKED != 0)
             }
             (AssertFailed, Operand::U8(flags)) => {
                 if flags & ASSERT_CMP_FLAG != 0 {
@@ -964,6 +1002,7 @@ impl Opcode {
             (StoreSubscr, Operand::None) => -3,
             (GetIter | Await, Operand::None) => 0,
             (Raise, Operand::None) => -1,
+            (RaiseFrom, Operand::None) => -2,
             (Reraise | ClearException | CheckExcMatch, Operand::None) => 0,
             (ReturnValue, Operand::None) => -1,
             (Nop, Operand::None) => 0,
@@ -997,6 +1036,22 @@ impl Opcode {
             (MatchClass, Operand::U8(_)) => 1,
             // `MatchAttr` pushes `[value, bool]` above the subject, class and names.
             (MatchAttr, Operand::U8(_)) => 2,
+            // `ImportStar` pushes the names or a value, or pops a name and its value.
+            (ImportStar, Operand::U8(mode)) => {
+                if mode == IMPORT_STAR_BIND {
+                    -2
+                } else {
+                    1
+                }
+            }
+            // A yielded value is replaced by the sent one; a delegate is replaced by its result.
+            (Yield, Operand::U8(mode)) => {
+                if mode == YIELD_FROM {
+                    -1
+                } else {
+                    0
+                }
+            }
 
             // === Fixed-effect, no operand (context managers) ===
             // `BeforeWith` pushes the `__enter__` result on top of the existing ctx.
@@ -1040,8 +1095,8 @@ impl Opcode {
             // the moment before that transition.
             (Jump, Operand::Offset(_)) => 0,
             // Conditional jumps pop the condition on either path, so the tracker absorbs the pop immediately.
-            (JumpIfTrue | JumpIfFalse, Operand::Offset(_)) => -1,
-            (JumpIfTrueOrPop | JumpIfFalseOrPop, Operand::Offset(_)) => -2,
+            (JumpIfTrue | JumpIfFalse | JumpIfTrueOrPop | JumpIfFalseOrPop, Operand::Offset(_)) => -1,
+            (JumpIfBoolTrueOrPop | JumpIfBoolFalseOrPop, Operand::Offset(_)) => -2,
             // `ForIter` adds the value yielded by the iterator to the stack.
             (ForIter, Operand::Offset(_)) => 1,
 
@@ -1068,8 +1123,9 @@ impl Opcode {
             Self::Jump => 0,
             // Pop condition on either path.
             Self::JumpIfTrue | Self::JumpIfFalse => -1,
+            Self::JumpIfTrueOrPop | Self::JumpIfFalseOrPop => 0,
             // Pop the bool, retaining the original operand on jump-taken.
-            Self::JumpIfTrueOrPop | Self::JumpIfFalseOrPop => -1,
+            Self::JumpIfBoolTrueOrPop | Self::JumpIfBoolFalseOrPop => -1,
             // Pop iterator on jump-taken (no value pushed).
             Self::ForIter => -1,
             _ => panic!("Opcode::jump_taken_delta: {self:?} is not a jump opcode"),
@@ -1077,9 +1133,9 @@ impl Opcode {
     }
 }
 
-/// Computes an FNV-1a hash over the canonical opcode table.
+/// Pins the operand layout for each opcode byte independently of the discriminant check.
 #[cfg(test)]
-pub(crate) fn opcode_fingerprint() -> u64 {
+pub(crate) fn opcode_operand_shapes_fingerprint() -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0100_0000_01b3;
 
@@ -1087,12 +1143,7 @@ pub(crate) fn opcode_fingerprint() -> u64 {
     let mut opcodes = Opcode::iter().collect::<Vec<_>>();
     opcodes.sort_unstable_by_key(|opcode| *opcode as u8);
     for opcode in opcodes {
-        let byte = opcode as u8;
-        for value in [byte]
-            .into_iter()
-            .chain(format!("{opcode:?}").bytes())
-            .chain([0, opcode.operand_shape() as u8])
-        {
+        for value in [opcode as u8, opcode.operand_shape() as u8] {
             hash ^= u64::from(value);
             hash = hash.wrapping_mul(PRIME);
         }

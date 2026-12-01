@@ -5,7 +5,10 @@ use std::sync::Arc;
 use ahash::AHashMap;
 use num_bigint::BigInt;
 
-use super::{BytesId, InternedString, Interns, LongIntId, SOURCE_ID_BASE, StaticStrings, StringId, next_string_id};
+use super::{
+    BytesId, FILE_SOURCE_ID_BASE, FileSource, InternedString, Interns, LongIntId, SOURCE_ID_BASE, StaticStrings,
+    StringId, next_string_id,
+};
 use crate::{function::Function, hash::WithHash};
 
 /// Compilation tables with final IDs assigned before execution.
@@ -21,12 +24,13 @@ pub(crate) struct CompileInterns<'i> {
 #[derive(Debug, Default)]
 struct PendingInterns {
     strings: Vec<InternedString>,
-    string_ids: AHashMap<String, StringId>,
+    string_ids: AHashMap<Arc<str>, StringId>,
     static_string_ids: AHashMap<StaticStrings, StringId>,
     bytes: Vec<WithHash<Vec<u8>>>,
     long_ints: Vec<WithHash<BigInt>>,
     functions: Vec<Function>,
     sources: Vec<Arc<str>>,
+    file_sources: Vec<FileSource>,
 }
 
 impl<'i> CompileInterns<'i> {
@@ -72,6 +76,9 @@ impl<'i> CompileInterns<'i> {
             for source in pending.sources.drain(..) {
                 self.base.eval_sources.push(source);
             }
+            for file in pending.file_sources.drain(..) {
+                self.base.file_sources.push(file);
+            }
         }
     }
 
@@ -90,7 +97,7 @@ impl<'i> CompileInterns<'i> {
             if let Some(id) = existing {
                 id
             } else {
-                self.push_string(InternedString::owned(text.to_owned()))
+                self.push_string(InternedString::owned(Arc::from(text)))
             }
         }
     }
@@ -204,6 +211,20 @@ impl<'i> CompileInterns<'i> {
         id
     }
 
+    /// Records an imported file's source; tracebacks display `path` and its source lines.
+    pub(crate) fn add_file_source(&mut self, path: Arc<str>, source: Arc<str>) -> StringId {
+        let pending_len = self.pending.as_ref().map_or(0, |pending| pending.file_sources.len());
+        let index = FILE_SOURCE_ID_BASE + self.base.file_sources.len() + pending_len;
+        let id = StringId(index.try_into().expect("source ID overflow"));
+        let file = FileSource { path, source };
+        if let Some(pending) = &mut self.pending {
+            pending.file_sources.push(file);
+        } else {
+            self.base.file_sources.push(file);
+        }
+        id
+    }
+
     /// Appends a compiled function under its final session ID.
     pub(crate) fn push_function(&mut self, function: Function) -> usize {
         let index = self.functions_len();
@@ -235,7 +256,7 @@ impl<'i> CompileInterns<'i> {
             if let Some(tag) = entry.static_value() {
                 pending.static_string_ids.insert(tag, id);
             } else {
-                pending.string_ids.insert(entry.as_str().to_owned(), id);
+                pending.string_ids.insert(Arc::clone(entry.owned_text()), id);
             }
             pending.strings.push(entry);
             id
@@ -247,7 +268,7 @@ impl<'i> CompileInterns<'i> {
                 self.base
                     .string_id_by_name
                     .borrow_mut()
-                    .insert(entry.as_str().to_owned(), id);
+                    .insert(Arc::clone(entry.owned_text()), id);
             }
             self.base.strings.push(entry);
             id

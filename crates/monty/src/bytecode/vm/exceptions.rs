@@ -2,15 +2,20 @@
 
 use std::fmt::{self, Write};
 
+use monty_types::ResourceError;
+
 use super::VM;
 use crate::{
     builtins::Builtins,
+    bytecode::code::HandlerKind,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RawStackFrame, RunError, RunResult, SimpleException},
+    exception_private::{
+        ExcType, ExcTypeExt, ExceptionRaise, ExceptionValue, RawStackFrame, RunError, RunResult, SimpleException,
+    },
     expressions::CmpOperator,
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{StaticStrings, StringId},
-    types::{LazyHeapSet, PyTrait, Type},
+    types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef},
     value::Value,
 };
 
@@ -27,7 +32,14 @@ pub(super) enum CaughtException {
 
 impl CaughtException {
     /// Borrows the exception object without exposing its internal traceback metadata.
-    fn value(&self) -> &Value {
+    pub(super) fn value(&self) -> &Value {
+        match self {
+            Self::Value(value) | Self::Frozen { value, .. } => value,
+        }
+    }
+
+    /// Mutably borrows the exception object, for a saved generator frame's cleanup.
+    pub(super) fn value_mut(&mut self) -> &mut Value {
         match self {
             Self::Value(value) | Self::Frozen { value, .. } => value,
         }
@@ -75,6 +87,14 @@ impl VM<'_> {
             .is_some_and(|id| self.interns.is_internal_function(id))
     }
 
+    /// Whether the current frame runs an `async def` body, whose `StopIteration`
+    /// PEP 479 turns into `RuntimeError` like a generator's.
+    fn current_frame_is_coroutine(&self) -> bool {
+        self.current_frame()
+            .function_id
+            .is_some_and(|id| self.interns.get_function(id).is_async)
+    }
+
     /// Attaches initial frame information to an error if it doesn't have any.
     ///
     /// Only sets the innermost frame if the exception doesn't already have one.
@@ -114,17 +134,12 @@ impl VM<'_> {
     pub(super) fn make_exception(&mut self, exc_value: &Value, is_raise: bool) -> RunError {
         let simple_exc = match exc_value {
             // Exception instance on heap
-            Value::Ref(heap_id) => {
-                if let HeapData::Exception(exc) = self.heap.get(*heap_id) {
-                    exc.clone()
-                } else {
-                    // Not an exception type
-                    SimpleException::new_msg(ExcType::TypeError, "exceptions must derive from BaseException")
-                }
-            }
+            value if let Some(exc) = value.get_as::<ExceptionValue>(self.heap) => exc.exception.clone(),
             // Exception type (e.g., `raise ValueError` instead of `raise ValueError()`)
             // Instantiate with no message
-            Value::Builtin(Builtins::ExcType(exc_type)) => SimpleException::new_none(*exc_type),
+            Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
+                SimpleException::new_none(exc_type)
+            }
             // Invalid exception value
             _ => SimpleException::new_msg(ExcType::TypeError, "exceptions must derive from BaseException"),
         };
@@ -143,6 +158,126 @@ impl VM<'_> {
             snippet_frame: None,
             hide_caret: false,
         })
+    }
+
+    /// Runs `raise exc from cause`.
+    ///
+    /// `exc` is checked first, as in CPython, then `cause` must be `None`, an
+    /// exception or an exception class (instantiated without a message). The
+    /// raised object records the cause and suppresses its context; a bare class
+    /// is instantiated here so there is an object to record it on.
+    pub(super) fn raise_with_cause(&mut self, exc: Value, cause: Value) -> Option<RunError> {
+        let error = self.make_exception(&exc, true);
+        let raised = match self.exception_object(exc) {
+            Ok(raised) => raised,
+            Err(other) => {
+                // `error` is the `exceptions must derive from BaseException` TypeError.
+                other.drop_with(self);
+                cause.drop_with(self);
+                return self.handle_exception_with_value(error, None);
+            }
+        };
+        let cause = match cause {
+            Value::None => None,
+            other => match self.exception_object(other) {
+                Ok(cause) => cause.into_ref_id(),
+                Err(other) => {
+                    other.drop_with(self);
+                    raised.drop_with(self);
+                    let error = ExcType::type_error("exception causes must derive from BaseException");
+                    return self.handle_exception_with_value(error, None);
+                }
+            },
+        };
+        let Value::Ref(raised_id) = &raised else {
+            unreachable!("exceptions are heap values")
+        };
+        self.set_exception_cause(*raised_id, cause);
+        self.handle_exception_with_value(error, Some(raised))
+    }
+
+    /// The exception object `value` denotes: itself for an exception, a fresh
+    /// instance for an exception class. Anything else comes back as `Err` for the
+    /// caller to release and report.
+    fn exception_object(&mut self, value: Value) -> Result<Value, Value> {
+        match value {
+            Value::Ref(id) if matches!(self.heap.get(id), HeapData::Exception(_)) => Ok(value),
+            Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
+                Ok(self.allocate_exception(exc_type))
+            }
+            other => Err(other),
+        }
+    }
+
+    /// Allocates `exc_type()` with no message, for `raise ExcType from ...` and its cause.
+    fn allocate_exception(&mut self, exc_type: ExcType) -> Value {
+        Value::allocate(ExceptionValue::from(SimpleException::new_none(exc_type)), self.heap)
+    }
+
+    /// Stores `cause` (an owned reference) as `__cause__` of the exception `id`,
+    /// releasing any previous cause, and sets `__suppress_context__`.
+    fn set_exception_cause(&mut self, id: HeapId, cause: Option<HeapId>) {
+        let previous = match self.heap.read(id) {
+            HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_cause(cause),
+            _ => unreachable!("set_exception_cause is only called on exceptions"),
+        };
+        previous.map(Value::Ref).drop_with(self);
+    }
+
+    /// Records the exception being handled as `__context__` of the newly raised
+    /// `raised`, as CPython's `_PyErr_SetObject` does: a bare `raise` of the handled
+    /// exception itself gets none, and a link that would make the chain circular is
+    /// cut first. An internal (frozen) handler's exception is skipped, since the
+    /// equivalent CPython code is C and leaves the user's handled exception in place.
+    fn attach_context(&mut self, raised: &Value) -> Result<(), ResourceError> {
+        let handled = self.exception_stack.iter().rev().find_map(|caught| match caught {
+            CaughtException::Value(Value::Ref(id)) => Some(*id),
+            _ => None,
+        });
+        let Some(handled_id) = handled else {
+            return Ok(());
+        };
+        let Value::Ref(raised_id) = raised else {
+            return Ok(());
+        };
+        if *raised_id == handled_id {
+            return Ok(());
+        }
+        // Each re-raise inside a handler adds a link, so an unchecked scan of a
+        // chain grown by a loop would be quadratic: poll the clock.
+        let mut cursor = handled_id;
+        for step in 0usize.. {
+            let Some(next) = self.exception_context(cursor) else {
+                break;
+            };
+            if next == *raised_id {
+                self.set_exception_context(cursor, None);
+                break;
+            }
+            self.heap.tracker.check_time_every(step)?;
+            cursor = next;
+        }
+        self.heap.inc_ref(handled_id);
+        self.set_exception_context(*raised_id, Some(handled_id));
+        Ok(())
+    }
+
+    /// The `__context__` of the exception `id`, borrowed.
+    fn exception_context(&self, id: HeapId) -> Option<HeapId> {
+        match self.heap.get(id) {
+            HeapData::Exception(exc) => exc.context(),
+            _ => None,
+        }
+    }
+
+    /// Stores `context` (an owned reference) as `__context__` of the exception
+    /// `id`, releasing any previous context.
+    fn set_exception_context(&mut self, id: HeapId, context: Option<HeapId>) {
+        let previous = match self.heap.read(id) {
+            HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_context(context),
+            _ => unreachable!("set_exception_context is only called on exceptions"),
+        };
+        previous.map(Value::Ref).drop_with(self);
     }
 
     /// Re-raises the active exception without replacing a user traceback with an internal handler.
@@ -168,7 +303,13 @@ impl VM<'_> {
     /// Consumes a completed truth test and its retained assertion operands.
     /// Formatting happens only on failure, after any suspension in the test.
     pub(super) fn assert_test(&mut self, cmp_op: Option<CmpOperator>) -> Result<(), RunError> {
-        if self.pop_bool() {
+        let passed = self.pop_bool();
+        self.finish_assert(cmp_op, passed)
+    }
+
+    /// Drops assertion operands, formatting them first only on failure.
+    fn finish_assert(&mut self, cmp_op: Option<CmpOperator>, passed: bool) -> RunResult<()> {
+        if passed {
             self.pop().drop_with(self);
             if cmp_op.is_some() {
                 self.pop().drop_with(self);
@@ -178,6 +319,21 @@ impl VM<'_> {
             let detail = self.assert_detail(cmp_op);
             Err(self.assert_failure(detail))
         }
+    }
+
+    /// Runs an assertion saved before bytecode separated evaluation from failure formatting.
+    pub(super) fn assert_legacy(&mut self, cmp_op: Option<CmpOperator>) -> RunResult<()> {
+        let passed = if let Some(op) = cmp_op {
+            let this = &mut *self;
+            let rhs = this.peek().clone_with_heap(this.heap);
+            let lhs = this.stack[this.stack.len() - 2].clone_with_heap(this.heap);
+            defer_drop!(rhs, this);
+            defer_drop!(lhs, this);
+            this.cmp_values(op, lhs, rhs)?
+        } else {
+            self.peek_truth_sync()?
+        };
+        self.finish_assert(cmp_op, passed)
     }
 
     /// Converts best-effort detail into an `AssertionError` message.
@@ -315,6 +471,10 @@ impl VM<'_> {
             };
             self.create_exception_value(exc)
         };
+        if let Err(error) = self.attach_context(&exc_value) {
+            exc_value.drop_with(self);
+            return ExceptionHandlingResult::Unhandled(self.unwind_for_traceback(error.into()));
+        }
 
         // Use DropGuard because exc_value is conditionally consumed (pushed onto
         // exception_stack when handler found) or dropped (when no handler found)
@@ -335,7 +495,7 @@ impl VM<'_> {
                 let target_stack_depth =
                     frame.stack_base() + frame.locals_count as usize + entry.stack_depth() as usize;
                 let target_exc_stack_depth = frame.exception_stack_base() + entry.exception_stack_count() as usize;
-                let pushes_exception = entry.pushes_exception();
+                let kind = entry.kind();
 
                 // Unwind stack to target depth (drop excess values)
                 for value in this.stack.drain(target_stack_depth..).rev() {
@@ -349,9 +509,8 @@ impl VM<'_> {
                     value.drop_with(this);
                 }
 
-                // Push the exception only for handlers that read it; cleanup
-                // handlers re-raise straight from `exception_stack`.
-                if pushes_exception {
+                this.current_frame_mut().ip = handler_offset;
+                if kind == HandlerKind::Consuming {
                     let exc_for_stack = exc_value.clone_with_heap(this);
                     this.push(exc_for_stack);
                 }
@@ -375,10 +534,33 @@ impl VM<'_> {
                 };
                 this.exception_stack.push(caught);
 
-                // Jump to handler
-                this.current_frame_mut().ip = handler_offset;
-
                 return ExceptionHandlingResult::Caught;
+            }
+
+            // A `StopIteration` leaving a generator or coroutine becomes `RuntimeError`
+            // (PEP 479); leaving a `yield from` delegate, it ends the delegation instead.
+            if error.is_stop_iteration() {
+                let role = &this.current_frame.generator;
+                let kind = if role.is_generator() {
+                    Some("generator")
+                } else if role.is_plain() {
+                    this.current_frame_is_coroutine().then_some("coroutine")
+                } else {
+                    None
+                };
+                let is_delegate = !role.is_plain() && kind.is_none();
+                if is_delegate {
+                    let (stop, this) = exc_guard.into_parts();
+                    this.end_yield_from_with(stop);
+                    return ExceptionHandlingResult::Caught;
+                }
+                if let Some(kind) = kind {
+                    let (stop, this) = exc_guard.into_parts();
+                    let (runtime_error, replacement) = this.stop_iteration_runtime_error(stop, kind);
+                    error = runtime_error;
+                    exc_guard = DropGuard::new(replacement, this);
+                    continue;
+                }
             }
 
             // No handler in this frame - pop frame and try outer
@@ -407,9 +589,13 @@ impl VM<'_> {
             // This is where the caller invoked the function that's failing.
             let call_offset = this.current_frame().call_offset;
 
+            // A raising module body must not stay cached; checked before the pop.
+            let is_initializer = this.current_frame().is_initializer;
             // Synchronous evaluation stops unwinding here, but its caller still
             // belongs in the traceback when the error crosses that boundary.
             let should_return = this.pop_frame();
+            // CPython shows no carets under the `import` a module body's error unwinds through.
+            let from_module_body = is_initializer && this.forget_failed_module();
 
             // Add caller frame info to traceback (if we have a call site).
             // Resolve the offset now — against the caller, which is the current
@@ -420,29 +606,34 @@ impl VM<'_> {
                 let pos = this.resolve_offset(off);
                 let frame_name = this.current_frame_name();
                 match &mut error {
-                    RunError::Exc(exc) => exc.add_caller_frame(pos, frame_name),
-                    RunError::UncatchableExc(exc) => exc.add_caller_frame(pos, frame_name),
+                    RunError::Exc(exc) => exc.add_caller_frame(pos, frame_name, from_module_body),
+                    RunError::UncatchableExc(exc) => exc.add_caller_frame(pos, frame_name, from_module_body),
                     RunError::Internal(_) => {}
                 }
             }
             if should_return {
                 return ExceptionHandlingResult::Unhandled(error);
             }
+            // Look up the caller's handler at the faulting call, not its return IP
+            // (which may already be outside the protected region).
+            if let Some(offset) = call_offset {
+                this.instruction_ip = offset as usize;
+            }
         }
     }
 
-    /// Unwinds the call stack to collect all frames for a traceback.
-    ///
-    /// Used for terminal resource errors that can't be handled
-    /// but still need a complete traceback showing all active call frames.
+    /// Collects terminal-error traceback frames up to the next synchronous boundary.
+    /// Native callers must release their borrows before their Python frames are unwound.
     fn unwind_for_traceback(&mut self, mut error: RunError) -> RunError {
         // Pop frames and add caller frame info to the traceback
         while !self.suspended_frames.is_empty() {
             // Get the caller's call-site offset before popping frame
             let call_offset = self.current_frame().call_offset;
 
-            // Pop this frame (cleans up namespace, etc.)
-            self.pop_frame();
+            let is_initializer = self.current_frame().is_initializer;
+            let should_return = self.pop_frame();
+            // CPython shows no carets under the `import` a module body's error unwinds through.
+            let from_module_body = is_initializer && self.forget_failed_module();
 
             // Add caller frame info to traceback. Resolve the offset against the
             // caller, which is the current frame after the pop above.
@@ -452,10 +643,13 @@ impl VM<'_> {
                 let pos = self.resolve_offset(off);
                 let frame_name = self.current_frame_name();
                 match &mut error {
-                    RunError::Exc(exc) => exc.add_caller_frame(pos, frame_name),
-                    RunError::UncatchableExc(exc) => exc.add_caller_frame(pos, frame_name),
+                    RunError::Exc(exc) => exc.add_caller_frame(pos, frame_name, from_module_body),
+                    RunError::UncatchableExc(exc) => exc.add_caller_frame(pos, frame_name, from_module_body),
                     RunError::Internal(_) => {}
                 }
+            }
+            if should_return {
+                break;
             }
         }
         error
@@ -466,8 +660,23 @@ impl VM<'_> {
     /// Allocates an Exception on the heap and returns a Value::Ref to it.
     fn create_exception_value(&mut self, exc: &ExceptionRaise) -> Value {
         let exception = exc.exc.clone();
-        let heap_id = self.heap.allocate(HeapData::Exception(exception));
-        Value::Ref(heap_id)
+        Value::allocate(ExceptionValue::from(exception), self.heap)
+    }
+
+    /// Wraps an escaping `StopIteration` as a `RuntimeError` (PEP 479).
+    /// The owned `stop` is both the cause and the context.
+    fn stop_iteration_runtime_error(&mut self, stop: Value, kind: &str) -> (RunError, Value) {
+        let error = self.attach_frame_to_error(ExcType::runtime_error_raised_stop_iteration(kind));
+        let RunError::Exc(raise) = &error else {
+            unreachable!("a fresh RuntimeError is catchable")
+        };
+        let replacement = self.create_exception_value(raise);
+        let Value::Ref(id) = &replacement else {
+            unreachable!("raised exceptions are heap objects")
+        };
+        self.set_exception_context(*id, stop.clone_with_heap(self).into_ref_id());
+        self.set_exception_cause(*id, stop.into_ref_id());
+        (error, replacement)
     }
 
     /// Checks if an exception matches an `except` clause's exception type.
@@ -493,49 +702,40 @@ impl VM<'_> {
     /// earlier element already matched (e.g. `except (TypeError, (ValueError,))`
     /// raising `TypeError` still raises the `TypeError` about catching classes).
     pub(super) fn check_exc_match(&self, exception: &Value, exc_type: &Value) -> Result<bool, RunError> {
-        let exc_type_enum = exception.py_type(self);
-        match exc_type {
-            // Single exception class.
-            Value::Builtin(Builtins::ExcType(handler_type)) => {
-                Ok(Self::exc_matches_handler(exc_type_enum, *handler_type))
-            }
-            // Flat tuple of exception classes. CPython does not descend into
-            // nested tuples in this position, so neither do we.
-            Value::Ref(id) => {
-                if let HeapData::Tuple(tuple) = self.heap.get(*id) {
-                    let mut matched = false;
-                    for v in tuple.as_slice() {
-                        match v {
-                            Value::Builtin(Builtins::ExcType(handler_type)) => {
-                                if !matched && Self::exc_matches_handler(exc_type_enum, *handler_type) {
-                                    matched = true;
-                                }
-                            }
-                            // A nested tuple or any non-exception value is
-                            // rejected exactly as CPython rejects it, even if a
-                            // previous element already matched.
-                            _ => return Err(ExcType::except_invalid_type_error()),
-                        }
-                    }
-                    Ok(matched)
-                } else {
-                    // A non-tuple heap value (e.g. an exception instance) is not
-                    // a valid exception type for an `except` clause.
-                    Err(ExcType::except_invalid_type_error())
-                }
-            }
-            // Any other value is invalid for an `except` clause.
-            _ => Err(ExcType::except_invalid_type_error()),
+        let raised = exception.py_type(self);
+        if let Some(handler) = self.exception_class(exc_type) {
+            return Ok(raised.is_subclass_of(handler, self.heap));
         }
+        // Flat tuple of exception classes. CPython does not descend into
+        // nested tuples in this position, so neither do we.
+        let Some(tuple) = exc_type.get_as::<Tuple>(self.heap) else {
+            // A non-tuple heap value (e.g. an exception instance) is not a
+            // valid exception type for an `except` clause.
+            return Err(ExcType::except_invalid_type_error());
+        };
+        let mut matched = false;
+        for value in tuple.as_slice() {
+            // A nested tuple or any non-exception value is rejected exactly as
+            // CPython rejects it, even if a previous element already matched.
+            let handler = self
+                .exception_class(value)
+                .ok_or_else(ExcType::except_invalid_type_error)?;
+            matched = matched || raised.is_subclass_of(handler, self.heap);
+        }
+        Ok(matched)
     }
 
-    /// Returns whether a raised exception's type is caught by `handler_type`.
+    /// The type `value` denotes if it is an exception class, for an `except` clause.
     ///
-    /// Helper shared by the single-class and flat-tuple arms of
-    /// [`check_exc_match`]; the raised value only matches when its type is an
-    /// exception that is a subclass of the handler's class.
-    fn exc_matches_handler(exc_type_enum: Type, handler_type: ExcType) -> bool {
-        matches!(exc_type_enum, Type::Exception(et) if et.is_subclass_of(handler_type))
+    /// Every native exception class carries an `ExcType`, so only a user class
+    /// needs its MRO walked.
+    fn exception_class(&self, value: &Value) -> Option<TypeRef> {
+        match TypeRef::from_value(value, self.heap)? {
+            native @ TypeRef::Native(ty) => ty.exc_type().is_some().then_some(native),
+            class => class
+                .is_subclass_of(TypeRef::Native(Type::BaseException), self.heap)
+                .then_some(class),
+        }
     }
 }
 
@@ -558,7 +758,7 @@ fn assert_operand_repr(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
 fn assert_msg_str(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
     let str_value = value.py_str(vm)?;
     defer_drop!(str_value, vm);
-    Ok(str_value.to_str(vm)?.to_owned())
+    Ok(str_value.as_str(vm).expect("py_str returns str").to_owned())
 }
 
 /// Byte-capped sink that stops repr formatting on a character boundary.

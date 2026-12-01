@@ -23,10 +23,10 @@ use crate::{
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     expressions::Identifier,
-    heap::{DropGuard, DropWithContext, HeapData},
+    heap::{DropGuard, DropWithContext, Heap},
     intern::{Interns, StringId},
     resource_checks::check_estimated_size,
-    types::{Dict, allocate_tuple},
+    types::{Dict, allocate_tuple, dict},
     value::{VALUE_SIZE, Value},
 };
 
@@ -301,7 +301,7 @@ impl Signature {
                 }
             }
 
-            return self.wrong_arg_count_error(actual_count, vm.interns, func_name);
+            return self.wrong_arg_count_error(actual_count, vm.interns, func_name.name_id);
         }
 
         // Full binding algorithm for complex signatures or kwargs. Convert
@@ -562,9 +562,8 @@ impl Signature {
         // Namespace layout: [pos_args][args][*args?][kwargs][**kwargs?]
         let (excess_kwargs, vm) = excess_kwargs_guard.into_parts();
         if let Some(excess_kwargs) = excess_kwargs {
-            let dict_id = vm.heap.allocate(HeapData::Dict(excess_kwargs));
             let last_slot = namespace.len() - 1;
-            namespace[last_slot] = Value::Ref(dict_id);
+            namespace[last_slot] = Value::allocate(excess_kwargs, vm.heap);
         }
 
         Ok(())
@@ -599,6 +598,40 @@ impl Signature {
         self.pos_defaults_count + self.arg_defaults_count + self.kwarg_defaults_count()
     }
 
+    /// Builds `f.__defaults__`: a tuple of positional default values, or `None` when none exist.
+    pub(crate) fn defaults_tuple(&self, defaults: &[Value], heap: &Heap) -> Value {
+        let count = self.pos_defaults_count + self.arg_defaults_count;
+        if count == 0 || defaults.len() < count {
+            Value::None
+        } else {
+            let items = defaults[..count].iter().map(|v| v.clone_with_heap(heap)).collect();
+            allocate_tuple(items, heap)
+        }
+    }
+
+    /// Builds `f.__kwdefaults__`: a dict of keyword-only default values, or `None` when none exist.
+    pub(crate) fn kwdefaults_dict(&self, defaults: &[Value], vm: &mut VM<'_>) -> RunResult<Value> {
+        let (Some(kwargs), Some(default_map)) = (&self.kwargs, &self.kwarg_default_map) else {
+            return Ok(Value::None);
+        };
+        let pair_count = self.kwarg_defaults_count();
+        if pair_count == 0 {
+            return Ok(Value::None);
+        }
+        dict::check_pairs_into_fresh_dict(pair_count, vm)?;
+        let kw_offset = self.pos_defaults_count + self.arg_defaults_count;
+        let mut pairs = Vec::with_capacity(pair_count);
+        for (&name_id, slot) in kwargs.iter().zip(default_map.iter()) {
+            if let Some(slot_idx) = slot
+                && let Some(val) = defaults.get(kw_offset + slot_idx)
+            {
+                pairs.push((Value::InternString(name_id), val.clone_with_heap(vm.heap)));
+            }
+        }
+        let dict = Dict::from_pairs(pairs, vm)?;
+        Ok(Value::allocate(dict, vm.heap))
+    }
+
     /// Returns the minimum number of positional arguments required.
     ///
     /// This is the total positional param count minus the number of defaults.
@@ -611,8 +644,7 @@ impl Signature {
     fn kwarg_defaults_count(&self) -> usize {
         self.kwarg_default_map
             .as_deref()
-            .map(|v| v.iter().filter(|&x| x.is_some()).count())
-            .unwrap_or_default()
+            .map_or_default(|v| v.iter().filter(|&x| x.is_some()).count())
     }
 
     /// Returns the number of positional-only parameters.
@@ -661,8 +693,9 @@ impl Signature {
     /// # Arguments
     /// * `actual_count` - Number of arguments actually provided
     /// * `interns` - String storage for looking up interned names
-    fn wrong_arg_count_error<T>(&self, actual_count: usize, interns: &Interns, func_name: Identifier) -> RunResult<T> {
-        let name_str = interns.get_str(func_name.name_id);
+    /// * `func_name_id` - Function name for the message; the VM supplies the traceback frame
+    fn wrong_arg_count_error<T>(&self, actual_count: usize, interns: &Interns, func_name_id: StringId) -> RunResult<T> {
+        let name_str = interns.get_str(func_name_id);
         let param_count = self.param_count();
         // Only reached from the Simple/SimpleWithDefaults fast paths, so there
         // are no pos-only, kw-only, or `*args` params: every param is
@@ -682,8 +715,8 @@ impl Signature {
         } else {
             ExcType::too_many_positional_range_msg(name_str, required, param_count, actual_count, 0)
         };
-        Err(SimpleException::new_msg(ExcType::TypeError, msg)
-            .with_position(func_name.position)
-            .into())
+        // No position: the VM attaches the calling frame, so the traceback
+        // points at the call, as CPython's does, not at the `def`.
+        Err(SimpleException::new_msg(ExcType::TypeError, msg).into())
     }
 }

@@ -147,8 +147,9 @@ Python snapshots expose [`trace_context()`][pydantic_monty.FunctionSnapshot.trac
 `traceContext()`.
 Both return a standard OpenTelemetry `Context`, preserving baggage and other entries captured at feed/load entry and
 replacing its span with the suspension's span when Monty tracing is enabled.
+Without Monty tracing, the span is replaced with the one a remote server named for the suspension, if it named one.
 The returned context does not depend on which thread or task later calls the method.
-Without Monty tracing, including on Browser/WASM, the methods return the captured context unchanged.
+Without either, including on Browser/WASM, the methods return the captured context unchanged.
 If JavaScript context composition fails, `traceContext()` returns the captured context and reports the error through
 OpenTelemetry's `diag.warn`; disabled tracing does not produce a warning.
 Python's method requires `opentelemetry-api` and raises `ImportError` if it is not installed.
@@ -348,11 +349,22 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     `checkout()` that restored it.
     The worker caps each restored resource limit at the restoring `checkout()` limit; stricter dump limits remain in
     effect.
+    The execution clock must match the snapshot; a mismatched load fails. Snapshots without a clock use wall time.
     Elapsed execution time is restored, not reset, and counts against the capped limits: a dump taken mid-feed that
     has already used more than the restoring `max_feed_duration` raises `TimeoutError` at its next time check.
     Module stubs are retained even when type checking is off, so a restored session requests stubs only for modules
     it never asked about; every `import` still asks the host for the module value.
     The restoring `checkout()`'s `external_modules` answer those imports and function calls.
+- **The restoring `checkout()`'s `os_policy` applies, not the dump's.** Its clock, zone, sleep, process-clock and
+    random-start settings govern every call after restoration, including the rest of a restored suspended feed.
+    A call already suspended when the dump was taken keeps the form it was issued in, and a `random` generator that
+    had already started keeps its state.
+    A `checkout()` without `os_policy` restores under the default policy (system clock, UTC, OS entropy), so pass the
+    dumped session's policy again to keep a fixed clock or seed.
+- **Generators keep their place.** A paused generator keeps its local variables, any partly evaluated expression and
+    the exceptions it is handling, and objects it shares with the rest of the session stay shared.
+    A dump taken while a host call inside a generator, or inside a `yield from` delegate, is suspended resumes that
+    generator with the host's answer.
 - **Host modules restore as module objects.** Their attributes, including functions named `tools.<attr>`, survive
     restoration, and a function call resolves through the restoring `checkout()`'s `external_modules`.
     An `import` after restoration asks the host again.
@@ -372,24 +384,36 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     Any `'overlay'` writes made before the dump are gone — the restored overlay starts empty.
 - **A restored [`FutureSnapshot`][pydantic_monty.FutureSnapshot] cannot be driven with `resume_auto()`.** Its pending coroutines lived in the previous
     process.
-    Resolve them by hand with `resume({call_id: ...})`.
+    In Python and JavaScript, rejecting automatic resolution when no host coroutines or promises are registered leaves
+    the snapshot and session available for manual resolution.
+    Resolve them by hand with `resume({call_id: ...})` in Python or `resume([{callId, value}])` in JavaScript.
+    The same applies to a JavaScript future created with `resumeFuture()` when no host promises were registered.
 - **A dump is your own session state, not untrusted input.** Loading checks the magic, the version, the size cap and the
     structural invariants the interpreter relies on (function metadata, for one), but it is not a security boundary:
     load only dumps this host produced.
-- **Dumps carry a format version.** The bytes are Monty's own dump format, a `MONTY\0` magic followed by a dump-format
-    version, then the state encoded as CBOR with every field and variant named.
-    A release that only changes the layout of stored data, adding fields that default when absent or removing and
-    reordering named fields, keeps the version, so its builds still load dumps written by earlier releases at that
-    version.
-    A release that changes what stored data means, such as the bytecode, bumps the version and says so in its release
-    notes; a build then refuses dumps from before the bump as too old, and the session has to be rebuilt by replaying
-    its feeds.
-    The same bytes load in-process, in a subprocess and over WebSocket.
+- **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
+    Published releases with the same dump version can read and resume each other's dumps.
+    This guarantee does not extend to unreleased Git revisions.
+    A release that breaks compatibility in either direction, including a patch release, uses a new dump version and
+    notes the change in its release notes.
+    Older releases reject the new dumps even if the new release can still read older dumps.
+    Version 18 adds bytecode support for relative imports.
+    Version 19 adds bytecode for suspendable truth tests and can still resume older supported dumps.
+    Where the old data still holds everything the new meaning needs, the newer build upgrades older dumps as it loads
+    them: version 14 builds load version 13 dumps from 1.0 and 1.1, generating the methods their dataclasses lack, and
+    version 15 builds rebase the source positions of `eval()` code in version 13 and 14 dumps.
+    An older `eval()` whose source is also a valid module, because only blank or comment-only lines precede unindented
+    code, cannot be told apart from an `exec()`, and keeps positions that can point a few lines early.
+    Otherwise it refuses them as too old, and the session has to be rebuilt by replaying its feeds.
+    The same bytes load in-process, in a subprocess and over gRPC.
+- **Restoring a dump does not pin builtin behavior.** For example, `map` and `filter` calls executed after restore now return lazy iterators, even in previously compiled functions.
+    Lists those calls produced before the dump remain lists.
 
 ## Async
 
 [`AsyncMonty`][pydantic_monty.AsyncMonty] sessions expose the same `feed_start`, `load_session`, `load_snapshot` and `dump`, with awaitable
 `resume(...)` and `resume_auto()`.
+Creating a resume coroutine does not claim the snapshot; the first resume to start running claims it after validation.
 A coroutine host function, or a coroutine answer to `asyncio.sleep()` under `os_policy={'sleep': 'call_host'}`, is awaited directly by `resume_auto()` when the
 snapshot's `allow_eager_await` is true,
 which it is for a call that is awaited immediately while no other sandbox task can run and no external future is pending.
@@ -413,4 +437,4 @@ See the [Rust quickstart](quickstart/rust.md#serialization).
 - **Forking.** One snapshot restored into several sessions explores several branches from the same state.
 - **Surviving restarts.** A remote server draining for deploy answers with a dump you can restore elsewhere.
     A server that stores sessions instead resumes them for you; see
-    [stored sessions](api/python/websocket.md#stored-sessions).
+    [stored sessions](api/python/remote.md#stored-sessions).

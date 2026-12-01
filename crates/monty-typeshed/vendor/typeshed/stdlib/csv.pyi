@@ -1,15 +1,16 @@
 # Based on python/typeshed's `stdlib/csv.pyi` and `_csv.pyi`, folded into one
 # module and cut down to what Monty implements at runtime: `register_dialect`,
-# `unregister_dialect`, `Sniffer` and `__version__` are absent and
+# `unregister_dialect` and `Sniffer` are absent and
 # `field_size_limit` takes no argument, so type checking rejects them up front
 # instead of letting them fail at runtime. The built-in dialects are `Dialect`
 # instances rather than subclasses, since `csv.excel()` is not callable in Monty.
 # Extend in lockstep with `crates/monty/src/modules/csv.rs`.
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from typing import Any, Final, Generic, Literal, TypeVar
+from typing import Any, Final, Generic, Literal, TypeVar, final
 
 from _typeshed import SupportsWrite
+from _typeshed._monty import _CsvReader, _CsvWriter
 from typing_extensions import Self, TypeAlias
 
 __all__ = [
@@ -35,6 +36,8 @@ __all__ = [
 
 _T = TypeVar('_T')
 
+__version__: Final[str]
+
 QUOTE_MINIMAL: Final = 0
 QUOTE_ALL: Final = 1
 QUOTE_NONNUMERIC: Final = 2
@@ -47,6 +50,7 @@ _DialectLike: TypeAlias = str | Dialect | type | object
 
 class Error(Exception): ...
 
+@final
 class Dialect:
     delimiter: str
     quotechar: str | None
@@ -74,19 +78,6 @@ excel: Dialect
 excel_tab: Dialect
 unix_dialect: Dialect
 
-class Reader:
-    @property
-    def dialect(self) -> Dialect: ...
-    line_num: int
-    def __iter__(self) -> Self: ...
-    def __next__(self) -> list[str]: ...
-
-class Writer:
-    @property
-    def dialect(self) -> Dialect: ...
-    def writerow(self, row: Iterable[Any], /) -> Any: ...
-    def writerows(self, rows: Iterable[Iterable[Any]], /) -> None: ...
-
 def reader(
     csvfile: Iterable[str],
     /,
@@ -100,7 +91,7 @@ def reader(
     lineterminator: str = '\r\n',
     quoting: _QuotingType = 0,
     strict: bool = False,
-) -> Reader: ...
+) -> _CsvReader: ...
 def writer(
     csvfile: SupportsWrite[str],
     /,
@@ -114,16 +105,17 @@ def writer(
     lineterminator: str = '\r\n',
     quoting: _QuotingType = 0,
     strict: bool = False,
-) -> Writer: ...
+) -> _CsvWriter: ...
 def get_dialect(name: str) -> Dialect: ...
 def list_dialects() -> list[str]: ...
 def field_size_limit() -> int: ...
 
+@final
 class DictReader(Generic[_T]):
     fieldnames: Sequence[_T] | None
     restkey: _T | None
     restval: str | Any | None
-    reader: Reader
+    reader: _CsvReader
     dialect: _DialectLike
     line_num: int
     def __init__(
@@ -146,11 +138,12 @@ class DictReader(Generic[_T]):
     def __iter__(self) -> Self: ...
     def __next__(self) -> dict[_T | Any, str | Any]: ...
 
+@final
 class DictWriter(Generic[_T]):
     fieldnames: Collection[_T]
     restval: Any | None
     extrasaction: Literal['raise', 'ignore']
-    writer: Writer
+    writer: _CsvWriter
     def __init__(
         self,
         f: SupportsWrite[str],

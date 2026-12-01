@@ -1,10 +1,8 @@
 //! Per-run string cache for `json.loads()`.
 //!
-//! Repeated JSON parsing within a single execution often encounters the same
-//! strings — especially dict keys like `"id"`, `"name"`, `"type"` — across
-//! multiple `json.loads()` calls. This cache deduplicates heap allocations for
-//! those strings by hashing incoming bytes and returning a `clone_with_heap` of
-//! a previously allocated `Value` on cache hits.
+//! This cache deduplicates repeated strings of 16–64 UTF-8 bytes across
+//! `json.loads()` calls within one execution. Shorter strings are interned or
+//! stored inline. Cache hits return a `clone_with_heap` of the existing `Value`.
 //!
 //! The design is modelled on jiter's `PyStringCache`: a fixed-capacity
 //! fully-associative cache with linear probing and no eviction (when all probe
@@ -22,7 +20,6 @@ use ahash::RandomState;
 
 use crate::{
     heap::{ContainsHeap, HeapReader},
-    types::str::{allocate_string, allocate_string_no_interning},
     value::Value,
 };
 
@@ -33,9 +30,8 @@ const CAPACITY: usize = 16_384;
 
 /// Minimum string length eligible for caching.
 ///
-/// Empty strings and single-ASCII-character strings are already interned by
-/// `allocate_string`, so caching them would be redundant.
-const MIN_LEN: usize = 2;
+/// Shorter strings use reserved IDs or inline storage.
+const MIN_LEN: usize = 16;
 
 /// Maximum string length eligible for caching.
 ///
@@ -54,7 +50,7 @@ type CacheEntry = Option<(u64, Box<str>, Value)>;
 ///
 /// - Created as empty (`None`) when the VM starts.
 /// - Backing storage allocated on the first `get_or_allocate` call with an
-///   eligible string (2–64 bytes).
+///   eligible string (16–64 bytes).
 /// - Persists across multiple `json.loads()` calls within the same run.
 /// - Cleaned up when the VM is dropped via [`drop_all`](Self::drop_all).
 /// - Cached values keep themselves alive via the refcount on each cached
@@ -83,7 +79,7 @@ impl JsonStringCache {
     pub fn get_or_allocate(&mut self, s: String, heap: &HeapReader<'_>) -> Value {
         let len = s.len();
         if !(MIN_LEN..=MAX_LEN).contains(&len) {
-            return allocate_string(s, heap.heap());
+            return Value::from_str(s, heap.heap());
         }
 
         let inner = self.inner.get_or_insert_with(CacheInner::new);
@@ -146,18 +142,83 @@ impl CacheInner {
             }
         }
         // All 5 probe slots occupied — allocate without caching.
-        // Length is in [MIN_LEN..=MAX_LEN] here so interning would never apply.
-        allocate_string_no_interning(s, heap.heap())
+        Value::from_str(s, heap.heap())
     }
 
     /// Allocates `s` on the heap, stores a clone in `entries[index]`, and
     /// returns the original `Value`.
     fn insert_at(&mut self, index: usize, hash: u64, s: String, heap: &HeapReader<'_>) -> Value {
         let key = s.clone().into_boxed_str();
-        // Length is in [MIN_LEN..=MAX_LEN] here so interning would never apply.
-        let value = allocate_string_no_interning(s, heap.heap());
+        let value = Value::from_str(s, heap.heap());
         let cached = value.clone_with_heap(heap);
         self.entries[index] = Some((hash, key, cached));
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use monty_types::ResourceTracker;
+
+    use super::*;
+    use crate::{heap::Heap, types::HeapStr, value::Value};
+
+    #[test]
+    fn inline_strings_bypass_the_cache() {
+        let mut cache = JsonStringCache::default();
+        let mut heap = Heap::new(16, ResourceTracker::default());
+
+        HeapReader::with(&mut heap, &mut (), |reader, ()| {
+            let value = cache.get_or_allocate("123456789012345".to_owned(), reader);
+            assert!(matches!(value, Value::InlineString(_)));
+        });
+
+        assert!(cache.inner.is_none());
+    }
+
+    #[test]
+    fn sixteen_byte_strings_use_the_cache() {
+        let mut cache = JsonStringCache::default();
+        let mut heap = Heap::new(16, ResourceTracker::default());
+
+        HeapReader::with(&mut heap, &mut (), |reader, ()| {
+            let first = cache.get_or_allocate("1234567890123456".to_owned(), reader);
+            let second = cache.get_or_allocate("1234567890123456".to_owned(), reader);
+            assert!(matches!((&first, &second), (Value::Ref(a), Value::Ref(b)) if a == b));
+            first.drop_with(reader);
+            second.drop_with(reader);
+        });
+        assert!(cache.inner.is_some());
+        cache.drop_all(&mut heap);
+    }
+
+    #[test]
+    fn full_probe_window_allocates_without_caching() {
+        let mut cache = JsonStringCache {
+            inner: Some(CacheInner::new()),
+        };
+        let mut heap = Heap::new(16, ResourceTracker::default());
+
+        HeapReader::with(&mut heap, &mut (), |reader, ()| {
+            let key = "cache probe overflow";
+            let inner = cache.inner.as_mut().unwrap();
+            let hash = inner.hash_builder.hash_one(key);
+            let primary = usize::try_from(hash % u64::try_from(CAPACITY).unwrap()).unwrap();
+            for offset in 0..5 {
+                let occupied = format!("occupied probe slot {offset}");
+                let hash = inner.hash_builder.hash_one(occupied.as_str());
+                let index = (primary + offset) & (CAPACITY - 1);
+                inner.insert_at(index, hash, occupied, reader).drop_with(reader);
+            }
+
+            let first = cache.get_or_allocate(key.to_owned(), reader);
+            let second = cache.get_or_allocate(key.to_owned(), reader);
+            let id = first.ref_id().unwrap();
+            assert_ne!(id, second.ref_id().unwrap());
+            assert_eq!(reader.read_as::<HeapStr>(id).unwrap().get(reader).as_str(), key);
+            first.drop_with(reader);
+            second.drop_with(reader);
+        });
+        cache.drop_all(&mut heap);
     }
 }

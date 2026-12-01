@@ -21,12 +21,10 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{
-        ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
-    },
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
-    types::{Dict, LazyHeapSet, PyTrait, Type, list::repr_check_time, tuple::allocate_tuple},
+    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, list::repr_should_truncate, tuple::allocate_tuple},
     value::{EitherStr, VALUE_SIZE, Value},
 };
 
@@ -99,7 +97,7 @@ impl Partial {
         merge_keywords(&mut partial.keywords, keywords.drain(..), vm);
 
         let (partial, vm) = guard.into_parts();
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Partial(Box::new(partial)))))
+        Ok(Value::allocate(partial, vm.heap))
     }
 
     /// Invokes `on_child` for each heap id this partial owns (GC trace hook).
@@ -130,8 +128,7 @@ impl Partial {
             self.keywords.is_empty(),
             "flatten() overwrites keywords rather than merging"
         );
-        let Value::Ref(inner_id) = self.func else { return Ok(()) };
-        let HeapData::Partial(inner) = vm.heap.get(inner_id) else {
+        let Some(inner) = self.func.get_as::<Self>(vm.heap) else {
             return Ok(());
         };
         let (func, mut args, keywords) = inner.clone_parts(vm)?;
@@ -230,7 +227,7 @@ fn merge_keywords(bound: &mut Vec<(Value, Value)>, keywords: impl Iterator<Item 
         }
         let position = match &index {
             Some(index) => name
-                .to_str_heap(vm.heap, vm.interns)
+                .try_as_str_heap(vm.heap, vm.interns)
                 .ok()
                 .and_then(|name| index.get(name).copied()),
             None => keyword_index(bound, &name, vm),
@@ -241,7 +238,7 @@ fn merge_keywords(bound: &mut Vec<(Value, Value)>, keywords: impl Iterator<Item 
             old_value.drop_with(vm);
         } else {
             if let Some(index) = &mut index
-                && let Ok(name) = name.to_str_heap(vm.heap, vm.interns)
+                && let Ok(name) = name.try_as_str_heap(vm.heap, vm.interns)
             {
                 index.insert(name.to_owned(), bound.len());
             }
@@ -255,10 +252,12 @@ fn merge_keywords(bound: &mut Vec<(Value, Value)>, keywords: impl Iterator<Item 
 /// A non-`str` name never matches; the binder rejects it when the merged
 /// arguments reach the wrapped callable.
 fn keyword_index(bound: &[(Value, Value)], name: &Value, vm: &VM<'_>) -> Option<usize> {
-    let name = name.to_str_heap(vm.heap, vm.interns).ok()?;
-    bound
-        .iter()
-        .position(|(bound, _)| bound.to_str_heap(vm.heap, vm.interns).is_ok_and(|bound| bound == name))
+    let name = name.as_str_heap(vm.heap, vm.interns)?;
+    bound.iter().position(|(bound, _)| {
+        bound
+            .as_str_heap(vm.heap, vm.interns)
+            .is_some_and(|bound| bound == name)
+    })
 }
 
 /// Maps each bound keyword name to its position, for [`merge_keywords`].
@@ -270,7 +269,7 @@ fn keyword_index_map(bound: &[(Value, Value)], vm: &VM<'_>) -> AHashMap<String, 
     bound
         .iter()
         .enumerate()
-        .filter_map(|(position, (name, _))| Some((name.to_str_heap(vm.heap, vm.interns).ok()?.to_owned(), position)))
+        .filter_map(|(position, (name, _))| Some((name.as_str_heap(vm.heap, vm.interns)?.to_owned(), position)))
         .collect()
 }
 
@@ -332,8 +331,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
         vm.call_function(func, args)
     }
 
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::Partial
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::Partial.into()
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -367,7 +366,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
         let mut item = 0;
         'items: {
             for index in 0..self.get(vm.heap).args.len() {
-                if repr_check_time(item, vm) {
+                if repr_should_truncate(item, vm)? {
                     f.write_str(", ...[timeout]")?;
                     break 'items;
                 }
@@ -379,7 +378,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
             }
 
             for index in 0..self.get(vm.heap).keywords.len() {
-                if repr_check_time(item, vm) {
+                if repr_should_truncate(item, vm)? {
                     f.write_str(", ...[timeout]")?;
                     break 'items;
                 }
@@ -391,7 +390,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
                 // CPython writes the name unquoted, as keyword syntax rather than
                 // as a dict key. The `repr` fallback is for a non-`str` name, which
                 // Monty rejects at the `**` unpack before it can reach a partial.
-                if let Ok(name) = name.to_str_heap(vm.heap, vm.interns) {
+                if let Ok(name) = name.try_as_str_heap(vm.heap, vm.interns) {
                     write!(f, ", {name}=")?;
                 } else {
                     f.write_str(", ")?;
@@ -438,9 +437,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
                     })
                     .collect();
                 let dict = Dict::from_pairs(pairs, vm)?;
-                Ok(Some(CallResult::Value(Value::Ref(
-                    vm.heap.allocate(HeapData::Dict(dict)),
-                ))))
+                Ok(Some(CallResult::Value(Value::allocate(dict, vm.heap))))
             }
             _ => Ok(None),
         }
@@ -455,11 +452,7 @@ impl<'h> HeapRead<'h, Partial> {
     /// partials share everything they hold.
     pub(crate) fn allocate_like(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let (func, args, keywords) = self.get(vm.heap).clone_parts(vm.heap)?;
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Partial(Box::new(Partial {
-            func,
-            args,
-            keywords,
-        })))))
+        Ok(Value::allocate(Partial { func, args, keywords }, vm.heap))
     }
 }
 
@@ -484,11 +477,14 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Partial> {
             copied.drop_with(vm);
             return Err(ExcType::partial_not_callable());
         }
-        let copy = Value::Ref(vm.heap.allocate(HeapData::Partial(Box::new(Partial {
-            func: copied,
-            args: Vec::new(),
-            keywords: Vec::new(),
-        }))));
+        let copy = Value::allocate(
+            Partial {
+                func: copied,
+                args: Vec::new(),
+                keywords: Vec::new(),
+            },
+            vm.heap,
+        );
         let copy_id = copy.ref_id().expect("partial is heap allocated");
 
         let mut guard = DropGuard::new(copy, vm);
@@ -558,4 +554,39 @@ fn deep_copy_keywords<'h>(
         dest.get_mut(vm.heap).keywords.push(pair);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use monty_types::{PrintWriter, ResourceTracker};
+
+    use super::*;
+    use crate::{
+        heap::{Heap, HeapReader},
+        run::{Program, SessionTables},
+    };
+
+    #[test]
+    fn keyword_indexes_ignore_non_string_names_until_binding() {
+        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+
+        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
+            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+            let bound = vec![
+                (Value::Int(1), Value::Int(10)),
+                (Value::from_str("key", vm.heap), Value::Int(20)),
+            ];
+            defer_drop!(bound, vm);
+            let key = Value::from_str("key", vm.heap);
+            defer_drop!(key, vm);
+
+            assert_eq!(keyword_index(bound, key, vm), Some(1));
+            assert_eq!(keyword_index(bound, &Value::Int(1), vm), None);
+            let index = keyword_index_map(bound, vm);
+            assert_eq!(index.len(), 1);
+            assert_eq!(index.get("key"), Some(&1));
+        });
+    }
 }

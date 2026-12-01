@@ -3,7 +3,13 @@ use std::{
     fmt::{self, Write},
 };
 
-use crate::{args::Signature, bytecode::Code, expressions::Identifier, intern::Interns, namespace::NamespaceId};
+use crate::{
+    args::Signature,
+    bytecode::Code,
+    expressions::Identifier,
+    intern::{FunctionId, Interns},
+    namespace::NamespaceId,
+};
 
 /// How an exact positional call can bypass argument binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +86,10 @@ pub(crate) struct Function {
     /// and starts execution only when awaited.
     #[serde(rename = "A")]
     pub is_async: bool,
+    /// Whether the body yields: calling it binds the arguments into a `Generator`
+    /// whose frame runs only when advanced. Never set together with `is_async`.
+    #[serde(rename = "Y", default)]
+    pub is_generator: bool,
     /// Cached binder-free call plan, derived from the fields above and cached
     /// via [`Self::exact_positional_call`].
     ///
@@ -89,6 +99,10 @@ pub(crate) struct Function {
     /// than merely checked.
     #[serde(skip)]
     exact_positional_call: OnceCell<Option<ExactPositionalCall>>,
+    /// The compiled `__annotate__(format)` of an annotated `def` (PEP 649), run
+    /// for `f.__annotations__` and `typing.get_type_hints()`; `None` when unannotated.
+    #[serde(rename = "T", default, skip_serializing_if = "Option::is_none")]
+    pub annotate: Option<FunctionId>,
     /// Compiled body borrowed by active frames, which track body-relative instruction offsets.
     #[serde(rename = "B")]
     pub code: Code,
@@ -133,9 +147,25 @@ impl Function {
             cell_param_indices,
             defaults_count,
             is_async,
+            is_generator: false,
             exact_positional_call: OnceCell::new(),
+            annotate: None,
             code,
         }
+    }
+
+    /// Marks the function as a generator, so a call creates a `Generator`.
+    #[must_use]
+    pub fn with_generator(mut self, is_generator: bool) -> Self {
+        self.is_generator = is_generator;
+        self
+    }
+
+    /// Attaches the compiled `__annotate__` function.
+    #[must_use]
+    pub fn with_annotate(mut self, annotate: Option<FunctionId>) -> Self {
+        self.annotate = annotate;
+        self
     }
 
     /// Returns the binder-free call plan for this function, deriving and
@@ -148,7 +178,8 @@ impl Function {
 
     /// Derives the binder-free call plan from authoritative function metadata.
     fn derive_exact_positional_call(&self) -> Option<ExactPositionalCall> {
-        if self.cell_var_slots.is_empty() && self.free_var_slots.is_empty() {
+        // A generator call never pushes a frame, so it takes the ordinary binding path.
+        if !self.is_generator && self.cell_var_slots.is_empty() && self.free_var_slots.is_empty() {
             self.signature.exact_positional_count().map(|count| {
                 if self.is_async {
                     ExactPositionalCall::Async(count)
@@ -161,13 +192,9 @@ impl Function {
         }
     }
 
-    /// Writes the Python repr() string for this function to a formatter.
+    /// Writes the Python repr() string for this function to a formatter, as
+    /// CPython does: `<function name at 0x...>`, with the name unquoted.
     pub fn py_repr_fmt<W: Write>(&self, f: &mut W, interns: &Interns, py_id: impl fmt::LowerHex) -> fmt::Result {
-        write!(
-            f,
-            "<function '{}' at 0x{:x}>",
-            interns.get_str(self.name.name_id),
-            py_id
-        )
+        write!(f, "<function {} at 0x{:x}>", interns.get_str(self.name.name_id), py_id)
     }
 }

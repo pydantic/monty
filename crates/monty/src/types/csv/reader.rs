@@ -13,11 +13,10 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, Heap, HeapData, HeapId, HeapReadMut},
+    heap::{DropGuard, Heap, HeapId, HeapReadMut},
     types::{
         CsvObject, List,
         csv::dialect::{Dialect, Quoting},
-        str::allocate_string,
         r#type::parse_f64_from_str,
     },
     value::{VALUE_SIZE, Value},
@@ -67,7 +66,7 @@ impl Reader {
 /// One record as a `list` of fields, or `None` once the source is exhausted.
 pub(super) fn next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let fields = next_fields(obj, vm)?;
-    Ok(fields.map(|fields| Value::Ref(vm.heap.allocate(HeapData::List(List::new(fields))))))
+    Ok(fields.map(|fields| Value::allocate(List::new(fields), vm.heap)))
 }
 
 /// The fields of the next record, or `None` once the source is exhausted. `DictReader`
@@ -123,7 +122,9 @@ pub(super) fn next_fields<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
         }
         // The parser only allocates, so the line is read in place rather than copied.
         let heap: &Heap = vm.heap;
-        let mut rest = line.to_str_heap(heap, vm.interns)?;
+        let mut rest = line
+            .as_str_heap(heap, vm.interns)
+            .expect("reader line type checked above");
         while !rest.is_empty() {
             heap.tracker.check_time_every(polls)?;
             polls += 1;
@@ -371,7 +372,7 @@ impl<'d> Parser<'d> {
             Value::Float(parse_f64_from_str(&self.field)?)
         } else {
             // From the slice: one exact-size allocation, and the buffer keeps its capacity.
-            allocate_string(self.field.as_str(), heap)
+            Value::from_str(self.field.as_str(), heap)
         };
         self.field.clear();
         self.field_len = 0;

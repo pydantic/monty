@@ -4,7 +4,7 @@
 //! and can be used in Python code execution.
 
 use monty::MontyRun;
-use monty_types::{CompileOptions, ExcType, MontyObject, MontyUuid};
+use monty_types::{CompileOptions, ExcType, MontyObject, MontyTime, MontyTimeDelta, MontyTimeZone, MontyUuid};
 
 // === Immediate Value Tests ===
 
@@ -196,6 +196,60 @@ fn input_tuple() {
         result,
         MontyObject::tuple([MontyObject::int(1), MontyObject::string("two".to_string())])
     );
+}
+
+#[test]
+fn input_set_and_frozenset() {
+    let mut ex = MontyRun::new(
+        "s, frozen = x\ns.add(2)\ntype(frozen) is frozenset and frozen == {1} and s == {1, 2}".to_owned(),
+        "test.py",
+        vec!["x".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let x = MontyObject::tuple([
+        MontyObject::set([MontyObject::int(1)]),
+        MontyObject::frozenset([MontyObject::int(1)]),
+    ]);
+    assert_eq!(ex.run_no_limits(vec![x]).unwrap(), MontyObject::bool(true));
+}
+
+#[test]
+fn input_time_delta_and_timezone() {
+    let code = r"
+t, delta, tz = x
+assert (t.hour, t.minute, t.second, t.microsecond, t.fold) == (12, 30, 45, 123456, 1)
+assert tz.utcoffset(None) == delta
+tz.tzname(None)
+";
+    let mut ex = MontyRun::new(
+        code.to_owned(),
+        "test.py",
+        vec!["x".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let x = MontyObject::tuple([
+        MontyObject::time(MontyTime {
+            hour: 12,
+            minute: 30,
+            second: 45,
+            microsecond: 123_456,
+            offset_seconds: None,
+            timezone_name: None,
+            fold: 1,
+        }),
+        MontyObject::timedelta(MontyTimeDelta {
+            days: 0,
+            seconds: 5400,
+            microseconds: 0,
+        }),
+        MontyObject::timezone(MontyTimeZone {
+            offset_seconds: 5400,
+            name: Some("East".to_owned()),
+        }),
+    ]);
+    assert_eq!(ex.run_no_limits(vec![x]).unwrap(), MontyObject::string("East"));
 }
 
 #[test]
@@ -442,6 +496,96 @@ fn invalid_input_repr_nested_in_list() {
     // Repr nested inside a list should still be invalid
     let result = ex.run_no_limits(vec![MontyObject::list([MontyObject::repr("nested repr".to_string())])]);
     assert!(result.is_err(), "Repr nested in list should be invalid");
+}
+
+// === Decimal Tests ===
+
+#[test]
+fn decimal_input_round_trips_exactly() {
+    for text in [
+        "1.20",
+        "-0",
+        "1E+5",
+        "-NaN12",
+        "sNaN",
+        "Infinity",
+        "-1.2345678901234567890123456789E-30",
+    ] {
+        let input = MontyObject::decimal(text);
+        assert_eq!(run_input(input.clone()).unwrap(), input);
+    }
+}
+
+#[test]
+fn decimal_input_is_parsed_like_decimal_str() {
+    // Any numeric string `Decimal()` accepts comes back in canonical form.
+    assert_eq!(
+        run_input(MontyObject::decimal(" 1e5 ")).unwrap(),
+        MontyObject::decimal("1E+5")
+    );
+    assert_eq!(
+        run_input(MontyObject::decimal("nan")).unwrap(),
+        MontyObject::decimal("NaN")
+    );
+}
+
+#[test]
+fn decimal_input_supports_arithmetic() {
+    let mut ex = MontyRun::new(
+        "(str(x), x > 1, type(x).__name__)".to_owned(),
+        "test.py",
+        vec!["x".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let result = ex.run_no_limits(vec![MontyObject::decimal("19.99")]).unwrap();
+    assert_eq!(
+        result,
+        MontyObject::tuple([
+            MontyObject::string("19.99"),
+            MontyObject::bool(true),
+            MontyObject::string("Decimal"),
+        ])
+    );
+}
+
+#[test]
+fn decimal_output_uses_canonical_exponent() {
+    // `capitals = 0` only changes the sandbox's own `str()`; the host still gets `E`.
+    let mut ex = MontyRun::new(
+        "import decimal\ndecimal.getcontext().capitals = 0\n[decimal.Decimal('1e5'), str(decimal.Decimal('1e5'))]"
+            .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let result = ex.run_no_limits(vec![]).unwrap();
+    assert_eq!(
+        result,
+        MontyObject::list([MontyObject::decimal("1E+5"), MontyObject::string("1e+5")])
+    );
+}
+
+#[test]
+fn invalid_decimal_input_is_rejected() {
+    for text in ["abc", "", "1e99999999999999999999", "1.5.5", "NaNx"] {
+        assert!(
+            run_input(MontyObject::decimal(text)).is_err(),
+            "{text:?} should be rejected"
+        );
+    }
+    let long = "1".repeat(5000);
+    assert!(
+        run_input(MontyObject::decimal(long)).is_err(),
+        "over-long coefficient should be rejected"
+    );
+}
+
+#[test]
+fn invalid_decimal_input_in_list_after_heap_values() {
+    let result = run_input(MontyObject::list([heap_element(), MontyObject::decimal("bad")]));
+    assert!(result.is_err());
 }
 
 // === Error-Path Cleanup Tests ===
@@ -834,4 +978,31 @@ fn invalid_is_keyword() {
     .unwrap_err();
     assert_eq!(err.exc_type(), ExcType::SyntaxError);
     assert_eq!(err.message(), Some("Input name 'async' not a valid identifier"));
+}
+
+#[test]
+fn host_class_repr_formats_non_string_attribute_keys() {
+    let object = MontyObject::class_instance(
+        MontyObject::class_type("Odd", MontyUuid::from_u128(101), true, false, []),
+        MontyUuid::from_u128(102),
+        [(MontyObject::int(42), MontyObject::int(7))],
+    );
+    let mut runner = MontyRun::new(
+        "repr(obj)".to_owned(),
+        "test.py",
+        vec!["obj".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        runner.run_no_limits(vec![object]).unwrap(),
+        MontyObject::string("Odd(42=7)")
+    );
+}
+
+#[test]
+fn builtin_method_values_are_not_exposed() {
+    let code = "for owner, name in [(str, 'upper'), (list, 'append'), (tuple, 'count')]:\n    try:\n        getattr(owner, name)\n    except AttributeError:\n        pass\n    else:\n        assert False, 'method unexpectedly exposed as a value'\nTrue";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    assert_eq!(run.run_no_limits(vec![]).unwrap(), MontyObject::bool(true));
 }

@@ -8,17 +8,18 @@ use monty_types::CompileOptions;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    annotations,
     args::ArgValues,
     builtins::next,
-    bytecode::{CallResult, Compiler, VM},
+    bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
-    modules::functools,
+    modules::{functools, typing},
     name_map::NameMap,
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
     truthiness,
-    types::{iter, lru_cache},
+    types::{descriptor, forward_ref, generic_alias, iter, lru_cache, map_filter},
 };
 
 /// Identifies an internal implementation with one authoritative source definition.
@@ -34,9 +35,60 @@ pub(crate) enum FrozenFunction {
     /// Store a cached call's result only after it returns successfully.
     #[serde(rename = "functools._lru_cache_miss")]
     LruCacheMiss,
-    /// Return a default when a suspendable user `__next__` method is exhausted.
+    /// Acquire a map's sources without consuming them.
+    #[serde(rename = "builtins.map")]
+    MapInit,
+    /// Advance a map's sources and call its callback once.
+    #[serde(rename = "builtins.map_next")]
+    MapNext,
+    /// Acquire a filter's source without testing its predicate.
+    #[serde(rename = "builtins.filter")]
+    FilterInit,
+    /// Search a filter's source for its next accepted item.
+    #[serde(rename = "builtins.filter_next")]
+    FilterNext,
+    /// Return a default when a suspendable iterator is exhausted.
     #[serde(rename = "builtins.next_default")]
     NextDefault,
+    /// Forward a deferred loop item or exit the waiting loop on exhaustion.
+    #[serde(rename = "builtins.for_iter")]
+    ForIter,
+    /// Evaluate annotations for `annotationlib.get_annotations` and `typing.get_type_hints`.
+    #[serde(rename = "annotationlib.get_annotations")]
+    GetAnnotations,
+    /// `ForwardRef.evaluate()`, applying the format's rules to one evaluation.
+    #[serde(rename = "annotationlib.ForwardRef.evaluate")]
+    ForwardRefEvaluate,
+    /// Evaluate and cache a class's `__annotations__` from its `__annotate__`.
+    #[serde(rename = "type.__annotations__")]
+    ClassAnnotations,
+    /// Resolve an attribute before calling it, preserving arguments across suspension.
+    #[serde(rename = "descriptors.call")]
+    DescriptorCall,
+    /// Bind a selected descriptor and call its result.
+    #[serde(rename = "descriptors.bind_call")]
+    DescriptorBindCall,
+    /// Discard the return value of a suspendable hook.
+    #[serde(rename = "descriptors.discard")]
+    DescriptorDiscard,
+    /// Bind and run a descriptor setter or deleter.
+    #[serde(rename = "descriptors.mutation")]
+    DescriptorMutation,
+    /// Call namespace descriptors' name hooks in definition order.
+    #[serde(rename = "descriptors.set_names")]
+    DescriptorNames,
+    /// Apply a getattr default after a suspendable getter.
+    #[serde(rename = "descriptors.getattr")]
+    DescriptorGetattr,
+    /// Catch AttributeError from a suspendable getter.
+    #[serde(rename = "descriptors.hasattr")]
+    DescriptorHasattr,
+    /// Return an attribute value and its pattern-match flag.
+    #[serde(rename = "descriptors.match")]
+    DescriptorMatch,
+    /// Resolve and validate descriptor-backed class pattern names.
+    #[serde(rename = "descriptors.match_class")]
+    DescriptorMatchClass,
     /// Validate a user length after both length and index hooks return.
     #[serde(rename = "builtins.len")]
     Len,
@@ -52,17 +104,59 @@ pub(crate) enum FrozenFunction {
 }
 
 impl FrozenFunction {
+    /// Publishes the implementation on first use; callers can install its frame without further binding.
+    pub(crate) fn resolve(self, interns: &Interns) -> RunResult<FunctionId> {
+        if let Some(id) = interns.frozen_function(self) {
+            Ok(id)
+        } else {
+            let (id, overlay) = self.compile(interns)?;
+            overlay.commit();
+            interns.set_frozen_function(self, id);
+            Ok(id)
+        }
+    }
+
     /// Prepares an unpublished implementation using this session's intern IDs.
     /// The caller publishes the overlay before installing its frame.
-    pub(crate) fn compile(self, interns: &Interns) -> RunResult<(FunctionId, CompileInterns<'_>)> {
-        let source = self.source();
+    fn compile(self, interns: &Interns) -> RunResult<(FunctionId, CompileInterns<'_>)> {
         let mut overlay = CompileInterns::new(interns);
         let index = overlay.functions_len();
+        let source = match self {
+            Self::ForIter => {
+                let id = compile_iteration_catcher(&mut overlay)?;
+                return Ok((id, overlay));
+            }
+            Self::FunctoolsReduce => functools::REDUCE_SOURCE,
+            Self::Iter => iter::ITER_SOURCE,
+            Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
+            Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
+            Self::Len => truthiness::LEN_SOURCE,
+            Self::Bool => truthiness::BOOL_SOURCE,
+            Self::Index => truthiness::INDEX_SOURCE,
+            Self::Not => truthiness::NOT_SOURCE,
+            Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,
+            Self::ForwardRefEvaluate => forward_ref::EVALUATE_SOURCE,
+            Self::ClassAnnotations => annotations::CLASS_ANNOTATIONS_SOURCE,
+            Self::DescriptorBindCall => descriptor::BIND_CALL_SOURCE,
+            Self::DescriptorCall => descriptor::CALL_SOURCE,
+            Self::DescriptorMutation => descriptor::MUTATION_SOURCE,
+            Self::DescriptorDiscard => descriptor::DISCARD_SOURCE,
+            Self::DescriptorNames => descriptor::NAMES_SOURCE,
+            Self::DescriptorGetattr => descriptor::GETATTR_SOURCE,
+            Self::DescriptorMatch => descriptor::MATCH_SOURCE,
+            Self::DescriptorMatchClass => descriptor::MATCH_CLASS_SOURCE,
+            Self::DescriptorHasattr => descriptor::HASATTR_SOURCE,
+            Self::MapInit => map_filter::MAP_INIT_SOURCE,
+            Self::MapNext => map_filter::MAP_NEXT_SOURCE,
+            Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
+            Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
+        };
         let mut globals = NameMap::new();
+        let parsed =
+            parse_with_interner(source, "<monty-frozen>", &mut overlay, false).map_err(|e| e.into_run_error(source))?;
         let nodes =
-            parse_with_interner(source, "<monty-frozen>", &mut overlay).map_err(|e| e.into_run_error(source))?;
-        let nodes = prepare_with_existing_names(nodes, &overlay, &mut globals).map_err(|e| e.into_run_error(source))?;
-        Compiler::compile_module(&nodes, &mut overlay, &globals, CompileOptions::default())
+            prepare_with_existing_names(parsed.nodes, &overlay, &mut globals).map_err(|e| e.into_run_error(source))?;
+        Compiler::compile_module(&nodes, &mut overlay, &globals, CompileOptions::default(), false)
             .map_err(|e| e.into_run_error(source))?;
         assert_eq!(
             overlay.functions_len(),
@@ -78,61 +172,101 @@ impl FrozenFunction {
         let id = FunctionId::from_index(u16::try_from(index).expect("compiled function ID fits u16"));
         Ok((id, overlay))
     }
-
-    /// Selects one self-contained function; dependencies arrive as arguments, not globals.
-    fn source(self) -> &'static str {
-        match self {
-            Self::FunctoolsReduce => functools::REDUCE_SOURCE,
-            Self::Iter => iter::ITER_SOURCE,
-            Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
-            Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
-            Self::Len => truthiness::LEN_SOURCE,
-            Self::Bool => truthiness::BOOL_SOURCE,
-            Self::Index => truthiness::INDEX_SOURCE,
-            Self::Not => truthiness::NOT_SOURCE,
-        }
-    }
 }
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
+#[monty_macros::explicit_discriminants(checksum = 0xac4d_55d7_e066_a901)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
+    /// Rebuild a generic alias around resolved arguments (see `generic_alias::call_alias_with`).
+    AliasWith = 0,
+    /// Cache a class's evaluated `__annotations__` under `__annotations_cache__`.
+    CacheClassAnnotations = 1,
+    /// Call an `__annotate__` function in an `annotationlib.Format` (see `annotations::call_annotate_helper`).
+    CallAnnotate = 2,
+    /// Evaluate one annotation string in explicit namespaces and name-resolution mode.
+    EvalHint = 3,
     /// Call a user `__iter__` without validating its result yet.
-    GetIter,
+    GetIter = 4,
     /// Insert a successful result into a cache wrapper.
-    Store,
+    Store = 5,
+    /// `annotationlib.type_repr`: a type by name, anything else by repr.
+    TypeRepr = 6,
     /// Check the result returned by a user `__iter__` method.
-    ValidateIterator,
+    ValidateIterator = 7,
+    /// Build a map from already-acquired source iterators.
+    BuildMap = 8,
+    /// Build a filter from an already-acquired source iterator.
+    BuildFilter = 9,
+    /// Raise a strict map's length-mismatch error.
+    MapLengthError = 10,
+    /// Exit the loop beneath a deferred advancement's catcher, without pushing an item.
+    EndForIter = 11,
+    /// Resolve an attribute for a frozen continuation.
+    GetAttribute = 12,
+    /// Bind a descriptor to a checked instance and owner.
+    BindDescriptor = 13,
+    /// Resolve the next __set_name__ hook.
+    SetNameLookup = 14,
+    /// Validate descriptor-provided pattern metadata.
+    MatchClassNames = 15,
+    /// Run __init_subclass__ after descriptor name hooks.
+    InitSubclass = 16,
     /// Complete a length protocol, including index coercion and validation.
-    Len,
+    Len = 17,
     /// Complete truth testing, including validation or a length fallback.
-    Bool,
+    Bool = 18,
     /// Complete and validate an index conversion without narrowing its magnitude.
-    Index,
+    Index = 19,
     /// Call a class-only `__len__` without validating its result yet.
-    GetLen,
+    GetLen = 20,
     /// Call a class-only `__bool__` without validating its result yet.
-    GetBool,
+    GetBool = 21,
     /// Call a class-only `__index__` without validating its result yet.
-    GetIndex,
+    GetIndex = 22,
     /// Check a coerced length's sign and range.
-    ValidateLength,
+    ValidateLength = 23,
     /// Require a boolean result from `__bool__`.
-    ValidateBool,
+    ValidateBool = 24,
     /// Require an integer result from `__index__`.
-    ValidateIndex,
+    ValidateIndex = 25,
     /// Truth-test an already validated length.
-    LengthBool,
+    LengthBool = 26,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
 pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     match function {
+        FrozenFunctions::AliasWith => generic_alias::call_alias_with(args, vm).map(CallResult::Value),
+        FrozenFunctions::CacheClassAnnotations => {
+            annotations::cache_class_annotations_helper(args, vm).map(CallResult::Value)
+        }
+        FrozenFunctions::CallAnnotate => annotations::call_annotate_helper(args, vm),
+        FrozenFunctions::EvalHint => typing::call_eval_hint(args, vm),
+        FrozenFunctions::InitSubclass => descriptor::init_subclass(args, vm),
+        FrozenFunctions::MatchClassNames => vm.match_class_names(args),
+        FrozenFunctions::SetNameLookup => descriptor::lookup_set_name(args, vm),
+        FrozenFunctions::BindDescriptor => descriptor::bind_descriptor(args, vm),
+        FrozenFunctions::GetAttribute => descriptor::get_attribute(args, vm),
         FrozenFunctions::GetIter => iter::call_get_iter(args, vm),
         FrozenFunctions::Store => lru_cache::call_store(args, vm).map(CallResult::Value),
+        FrozenFunctions::TypeRepr => typing::call_type_repr(args, vm).map(CallResult::Value),
         FrozenFunctions::ValidateIterator => iter::call_validate_iterator(args, vm).map(CallResult::Value),
-        function => truthiness::call_helper(function, args, vm),
+        FrozenFunctions::Len
+        | FrozenFunctions::Bool
+        | FrozenFunctions::Index
+        | FrozenFunctions::GetLen
+        | FrozenFunctions::GetBool
+        | FrozenFunctions::GetIndex
+        | FrozenFunctions::ValidateLength
+        | FrozenFunctions::ValidateBool
+        | FrozenFunctions::ValidateIndex
+        | FrozenFunctions::LengthBool => truthiness::call_helper(function, args, vm),
+        FrozenFunctions::BuildMap => map_filter::build_map(args, vm).map(CallResult::Value),
+        FrozenFunctions::BuildFilter => map_filter::build_filter(args, vm).map(CallResult::Value),
+        FrozenFunctions::EndForIter => vm.end_for_iter(args),
+        FrozenFunctions::MapLengthError => map_filter::map_length_error(args, vm).map(CallResult::Value),
     }
 }

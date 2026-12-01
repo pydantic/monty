@@ -18,8 +18,8 @@ use crate::{
     bytecode::VM,
     defer_drop_mut,
     exception_private::RunResult,
-    heap::{ContainsHeap, DropWithContext, HeapData},
-    types::{Dict, List, LongInt, TimeZone, date, datetime, str::allocate_string, time},
+    heap::{ContainsHeap, DropWithContext},
+    types::{Dict, List, LongInt, TimeZone, date, datetime, time},
     value::{VALUE_SIZE, Value},
 };
 
@@ -54,7 +54,7 @@ pub(super) fn table_into_value(table: TomlTable, vm: &mut VM<'_>) -> RunResult<V
                 } => match entries.next() {
                     Some((key, item)) => {
                         vm.heap.tracker.check_memory_time_every(dict.len())?;
-                        *pending_key = Some(allocate_string(key, vm.heap));
+                        *pending_key = Some(Value::from_str(key, vm.heap));
                         next = Step::Convert(item);
                         continue;
                     }
@@ -116,7 +116,7 @@ impl Frame {
                     pending_key: None,
                 }));
             }
-            TomlValue::Str(text) => allocate_string(text, vm.heap),
+            TomlValue::Str(text) => Value::from_str(text, vm.heap),
             TomlValue::Int(TomlInt::Small(value)) => Value::Int(value),
             TomlValue::Int(TomlInt::Big(value)) => LongInt::new(value).into_value(vm.heap),
             TomlValue::Float(value) => Value::Float(value),
@@ -153,8 +153,8 @@ impl Frame {
     /// Allocates the heap object for a frame whose children are all stored.
     fn finish(frame: Option<Self>, vm: &mut VM<'_>) -> Value {
         match frame.expect("Descend follows a push") {
-            Self::List { values, .. } => Value::Ref(vm.heap.allocate(HeapData::List(List::new(values)))),
-            Self::Dict { dict, .. } => Value::Ref(vm.heap.allocate(HeapData::Dict(dict))),
+            Self::List { values, .. } => Value::allocate(List::new(values), vm.heap),
+            Self::Dict { dict, .. } => Value::allocate(dict, vm.heap),
         }
     }
 }
@@ -187,5 +187,5 @@ fn allocate_datetime(date: TomlDate, time: TomlTime, offset_seconds: Option<i32>
         None,
         vm.heap,
     )?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::DateTime(datetime))))
+    Ok(Value::allocate(datetime, vm.heap))
 }

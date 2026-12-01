@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 
 # === loads basics ===
 assert json.loads('null') is None
@@ -29,6 +30,21 @@ assert json.loads('{"a": 1, "a": 2}') == {'a': 2}
 big = 1234567890123456789012345678901234567890
 assert json.loads(str(big)) == big
 
+# === loads parse_float / parse_int ===
+prices = json.loads('{"a": 1.10, "b": [2.50, 3], "c": NaN}', parse_float=Decimal)
+assert prices['a'] == Decimal('1.10')
+assert str(prices['a']) == '1.10'
+assert prices['b'] == [Decimal('2.50'), 3]
+assert prices['c'] != prices['c'], 'NaN goes to parse_constant, not parse_float'
+assert json.loads('[1, 2.5]', parse_int=str) == ['1', 2.5]
+assert json.loads('[1e3, -0.5]', parse_float=str, parse_int=float) == ['1e3', '-0.5']
+assert json.loads('10', parse_int=Decimal) == Decimal(10)
+try:
+    json.loads('1.5', parse_float=int)
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == "invalid literal for int() with base 10: '1.5'"
+
 # === dumps basics ===
 assert json.dumps(None) == 'null'
 assert json.dumps(True) == 'true'
@@ -53,6 +69,7 @@ assert json.dumps('☃', ensure_ascii=False) == ('"☃"')
 assert json.dumps(float('nan')) == 'NaN'
 assert json.dumps(float('inf')) == ('Infinity')
 assert json.dumps(float('-inf')) == ('-Infinity')
+assert json.dumps([2**50 + 0.25, {2**47 + 0.125: 1}]) == '[1125899906842624.2, {"140737488355328.12": 1}]'
 
 # === dumps key coercion ===
 assert json.dumps({True: 1, False: 2, None: 3, 4: 5, 1.5: 6}) == '{"true": 1, "false": 2, "null": 3, "4": 5, "1.5": 6}'

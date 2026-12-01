@@ -48,7 +48,7 @@ fn import_error(code: &str, module: &str, value: MontyObject) -> String {
 fn try_answer_import(progress: RunProgress, module: &str, value: MontyObject) -> Result<RunProgress, MontyException> {
     let call = progress.into_os_call().unwrap();
     assert_eq!(call.function_call.name(), IMPORT_CALL);
-    assert!(matches!(&call.function_call, OsFunctionCall::Import(name) if name == module));
+    assert!(matches!(&call.function_call, OsFunctionCall::Import(args) if args.module == module));
     assert!(!call.allow_eager_await);
     call.resume(value, PrintWriter::Stdout)
 }
@@ -62,6 +62,23 @@ fn an_unknown_import_suspends_and_binds_the_answer() {
         host_module("tools", 1, vec![("x", MontyObject::int(41))]),
     );
     assert_eq!(done.into_complete(), Some(MontyObject::int(42)));
+}
+
+/// `stat` uses its Python implementation without asking the host for an accelerator.
+#[test]
+fn stat_import_does_not_suspend() {
+    let done = start("import stat\nstat.filemode(0o100644)");
+    assert_eq!(done.into_complete(), Some(MontyObject::string("-rw-r--r--")));
+}
+
+/// A reserved accelerator is unavailable even when the host can answer imports.
+#[test]
+fn stat_accelerator_import_fails_without_suspending() {
+    let done = start("try:\n    import _stat\nexcept ModuleNotFoundError as exc:\n    message = str(exc)\nmessage");
+    assert_eq!(
+        done.into_complete(),
+        Some(MontyObject::string("No module named '_stat'"))
+    );
 }
 
 #[test]
@@ -185,9 +202,7 @@ fn a_not_found_answer_is_a_module_not_found_error() {
 
     let call = start("import nope").into_os_call().unwrap();
     let err = call
-        .resume_with(PrintWriter::Stdout, |call| {
-            ExtFunctionResult::Error(call.on_no_handler())
-        })
+        .resume_with(PrintWriter::Stdout, |call| call.no_handler_result())
         .unwrap_err();
     assert_snapshot!(err.to_string(), @r#"
     Traceback (most recent call last):
@@ -236,7 +251,7 @@ fn a_repl_import_suspends_and_the_module_persists() {
     else {
         panic!("expected the import to suspend");
     };
-    assert!(matches!(&call.function_call, OsFunctionCall::Import(name) if name == "tools"));
+    assert!(matches!(&call.function_call, OsFunctionCall::Import(args) if args.module == "tools"));
     let module = host_module("tools", 1, vec![("x", MontyObject::int(2))]);
     let ReplProgress::Complete { repl, .. } = call.resume(module, PrintWriter::Stdout).unwrap() else {
         panic!("expected the snippet to complete");
@@ -292,6 +307,43 @@ fn a_dumped_host_module_restores_as_the_same_module() {
     assert_eq!(
         err.error.to_string().lines().last(),
         Some("AttributeError: module 'tools' has no attribute 'nope'")
+    );
+}
+
+#[test]
+fn star_import_interns_host_export_names_for_later_feeds() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let ReplProgress::OsCall(call) = repl
+        .feed_start("from tools import *", vec![], PrintWriter::Stdout)
+        .unwrap()
+    else {
+        panic!("expected the import to suspend");
+    };
+    let module = host_module(
+        "tools",
+        1,
+        vec![
+            ("host_exported_name", MontyObject::int(40)),
+            ("casefold", MontyObject::int(2)),
+        ],
+    );
+    let ReplProgress::Complete { mut repl, .. } = call.resume(module, PrintWriter::Stdout).unwrap() else {
+        panic!("expected the snippet to complete");
+    };
+
+    let code = "host_exported_name + casefold";
+    assert_eq!(
+        repl.feed_run(code, vec![], PrintWriter::Stdout).unwrap(),
+        MontyObject::int(42)
+    );
+
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dumped while idle");
+    };
+    assert_eq!(
+        restored.feed_run(code, vec![], PrintWriter::Stdout).unwrap(),
+        MontyObject::int(42)
     );
 }
 

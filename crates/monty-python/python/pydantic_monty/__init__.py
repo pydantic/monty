@@ -11,8 +11,9 @@ from ._monty import (
     AsyncFunctionSnapshot,
     AsyncFutureSnapshot,
     AsyncMonty,
+    AsyncMontyRemote,
     AsyncMontySession,
-    AsyncMontyWebsocket,
+    AsyncMontyWebsocket,  # pyright: ignore[reportDeprecated]
     AsyncNameLookupSnapshot,
     CollectStreams,
     CollectString,
@@ -24,11 +25,15 @@ from ._monty import (
     MontyClassProxy,
     MontyClassTypeProxy,
     MontyComplete,
+    MontyConfigurationError,
+    MontyConnectError,
     MontyConversionError,
     MontyCrashedError,
     MontyDisconnectError,
     MontyError,
     MontyFileHandle,
+    MontyNamedTuple,
+    MontyRefusedError,
     MontyRuntimeError,
     MontySession,
     MontyShutdown,
@@ -80,6 +85,7 @@ __all__ = (
     '__version__',
     'AsyncMonty',
     'AsyncMontySession',
+    'AsyncMontyRemote',
     'AsyncMontyWebsocket',
     'CollectStreams',
     'CollectString',
@@ -95,6 +101,10 @@ __all__ = (
     'MontyDisconnectError',
     'MontyError',
     'MontyFileHandle',
+    'MontyNamedTuple',
+    'MontyRefusedError',
+    'MontyConfigurationError',
+    'MontyConnectError',
     'MontySession',
     'MontyShutdown',
     'MontySyntaxError',
@@ -260,6 +270,7 @@ ExcType = Literal[
     'IndexError',
     'KeyError',
     'RuntimeError',
+    'asyncio.exceptions.InvalidStateError',
     'NotImplementedError',
     'RecursionError',
     'AttributeError',
@@ -286,18 +297,35 @@ ExcType = Literal[
     'StopIteration',
     'SyntaxError',
     'TimeoutError',
+    'BlockingIOError',
     'TypeError',
     're.PatternError',
     'binascii.Error',
     'binascii.Incomplete',
+    'statistics.StatisticsError',
+    'decimal.DecimalException',
+    'decimal.Clamped',
+    'decimal.InvalidOperation',
+    'decimal.ConversionSyntax',
+    'decimal.DivisionByZero',
+    'decimal.DivisionImpossible',
+    'decimal.DivisionUndefined',
+    'decimal.Inexact',
+    'decimal.InvalidContext',
+    'decimal.Rounded',
+    'decimal.Subnormal',
+    'decimal.Overflow',
+    'decimal.Underflow',
+    'decimal.FloatOperation',
 ]
 """String names of Python exception types that Monty understands.
 
 Used by `ExternalExceptionData` to identify an exception by name rather than
 passing a concrete Python exception instance. Names match Python's built-in
 exception classes, except for `json.JSONDecodeError`, `tomllib.TOMLDecodeError`,
-`re.PatternError`, `binascii.Error`, `binascii.Incomplete` and `_csv.Error`, which
-are dotted to disambiguate from their `ValueError` / `Exception` parents.
+`asyncio.exceptions.InvalidStateError`, `re.PatternError`, `binascii.Error`, `binascii.Incomplete`,
+`statistics.StatisticsError`, `_csv.Error` and the `decimal` signals (`decimal.InvalidOperation`, ...), which are
+dotted to disambiguate from their `ValueError` / `Exception` / `ArithmeticError` parents.
 """
 
 

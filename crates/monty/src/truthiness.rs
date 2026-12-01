@@ -1,5 +1,7 @@
 //! Suspendable length and truth testing, with native validation after user calls return.
 
+use num_traits::Signed;
+
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -140,7 +142,7 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         }
         FrozenFunctions::ValidateLength => {
             // Negative lengths raise ValueError even when their magnitude exceeds i64.
-            if matches!(value, Value::Int(n) if *n < 0) || value.long_int_is_negative(vm) {
+            if matches!(value, Value::Int(n) if *n < 0) || value.as_long_int(vm).is_some_and(Signed::is_negative) {
                 Err(ExcType::value_error_negative_len())
             } else {
                 value
