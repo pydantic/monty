@@ -69,9 +69,9 @@ behaviour also needs a `limitations/` entry.
 Patches stack: each applies, with no fuzz and in file-name order, on top of the ones before it, so several may edit one
 file. `--make-patch` saves only the edits the earlier patches do not make, so it adds a new last patch or replaces the
 last one; changing an earlier patch means editing it by hand and checking the later ones still apply.
-`make check-stdlib-patches` (CI) fails once a patch is no longer needed, i.e. its module's `<module>__module.py` case
-passes without it, so the PR that fixes the Monty gap drops the patch; that test case must exercise the patched code. A `Permanent: <why>`
-line in a patch's reason exempts it.
+`make check-stdlib-patches` (CI) fails if a module's `<module>__module.py` case passes without its patch.
+That test case must exercise the patched code.
+A `Permanent: <why>` line in a patch's reason exempts it from the check.
 An import finds them after the native `StandardLib` modules and before the host (`module_finder.rs`), running them like
 a module from a file with no OS call. A newly vendored module also goes in `SANDBOX_MODULE_NAMES`, the typeshed
 `crates/monty-typeshed/vendor.toml` and `VERSIONS` patch, `limitations/modules.md` and a `test_cases` file.
@@ -85,6 +85,10 @@ blockers).
 Use `make prepare-cpython-tests`, edit the generated sources, then use `--test --make-patch NNNN-name --reason '...'`
 to save adaptations against the full upstream files.
 Keep definitions unless they block execution, and preserve the upstream inputs and assertions when adapting suite setup.
+
+When a PR closes a CPython compatibility gap, remove the corresponding workarounds from the vendored stdlib and test patches in the same PR.
+If a patch is still needed for other gaps, remove only the obsolete hunks.
+Restore the upstream test layout and remove any Monty-only exclusions or type-check suppressions that are no longer needed.
 
 Keep the CPython change summary in `crates/monty/stdlib/NOTICE` current when runtime patches change.
 `make update-licenses` regenerates the licence bundle shipped with native and WASM workers.
