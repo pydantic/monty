@@ -22,7 +22,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    types::{Union, str::allocate_string, r#type::bind_init_subclass},
+    types::{Union, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
 
@@ -363,12 +363,12 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
     };
     let attr_str = attr.as_str(vm.interns);
     Ok(Some(CallResult::Value(match attr_str {
-        "__name__" => allocate_string(class.name.as_str(vm.interns).to_owned(), vm.heap),
+        "__name__" => Value::from_str(class.name.as_str(vm.interns).to_owned(), vm.heap),
         "__qualname__" => class
             .namespace
             .get_by_str("__qualname__", vm.heap, vm.interns)
             .map_or_else(
-                || allocate_string(class.name.as_str(vm.interns).to_owned(), vm.heap),
+                || Value::from_str(class.name.as_str(vm.interns).to_owned(), vm.heap),
                 |value| value.clone_with_heap(vm.heap),
             ),
         "__module__" => {
