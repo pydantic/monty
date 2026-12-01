@@ -135,6 +135,9 @@ Lookup follows the native MRO and retains the defining namespace for descriptor 
 Class methods receive the accessing class as a borrowed `TypeRef`; the caller keeps that class alive during the call.
 Bases with different native payloads register a `TypeDef::subtype_call` adapter for their instance methods.
 
+A namespace can register shared `PyTrait` methods with `#[pyattrs(pytrait_adapters(__getitem__, __iter__, __repr__, __eq__))]`.
+List only the methods the type exposes. A handwritten attribute and a `PyTrait` adapter cannot register the same key.
+
 Each annotation names its `StaticStrings` key explicitly:
 
 - `#[pymethod(Sort)]` registers an instance method with a native receiver, `ArgValues`, and `&mut VM`.

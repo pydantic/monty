@@ -3,7 +3,13 @@ assert items == []
 assert list.__init__(items, (1, 2)) is None
 assert list.__len__(items) == 2
 assert next(list.__iter__(items)) == 1
+assert list.__getitem__(items, -1) == 2
 assert items.__getitem__(-1) == 2
+try:
+    list.__getitem__(items, key=[0])
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'list.__getitem__() takes no keyword arguments'
 assert list.__setitem__(items, 0, 3) is None
 assert list.__contains__(items, 3) is True
 assert list.__eq__(items, [3, 2]) is True

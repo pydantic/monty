@@ -4,7 +4,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Attribute, GenericArgument, ImplItem, ItemImpl, PathArguments, Type, punctuated::Punctuated};
 
-pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
+pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<TokenStream> {
     if input.trait_.is_none() {
         return Err(syn::Error::new_spanned(
             &input,
@@ -31,6 +31,47 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
     let mut names = HashSet::new();
     let mut entries = Vec::new();
     let mut arms = Vec::new();
+
+    let mut register = |name: &syn::Ident, definition: TokenStream| -> syn::Result<()> {
+        if !names.insert(name.to_string()) {
+            return Err(syn::Error::new_spanned(name, "duplicate Python attribute name"));
+        }
+        let key = quote!(crate::intern::StaticStrings::#name);
+        let index = entries.len();
+        entries.push(quote!((#key, #definition)));
+        arms.push(quote!(#key => Some(Self::TABLE.entries[#index].1)));
+        Ok(())
+    };
+    let method_entry = |name: &syn::Ident, handler: TokenStream| {
+        quote! {
+            crate::py_attrs::AttrDef::Method(|this, args, vm| {
+                let Some(receiver) = (#projection) else {
+                    return crate::py_attrs::invalid_receiver(crate::intern::StaticStrings::#name, args, vm);
+                };
+                #handler(receiver, args, vm).map(Into::into)
+            })
+        }
+    };
+    if !args.is_empty() {
+        let options: syn::MetaList = syn::parse2(args)?;
+        if !options.path.is_ident("pytrait_adapters") {
+            return Err(syn::Error::new_spanned(options.path, "expected pytrait_adapters(...)"));
+        }
+        for adapter in options.parse_args_with(Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)? {
+            let key = match adapter.to_string().as_str() {
+                "__getitem__" => "DunderGetitem",
+                "__iter__" => "DunderIter",
+                "__repr__" => "DunderRepr",
+                "__eq__" => "DunderEq",
+                _ => return Err(syn::Error::new_spanned(adapter, "unknown PyTrait adapter")),
+            };
+            let name = syn::Ident::new(key, adapter.span());
+            register(
+                &name,
+                method_entry(&name, quote!(crate::py_attrs::pytrait_adapters::#adapter)),
+            )?;
+        }
+    }
 
     for item in &mut input.items {
         match item {
@@ -73,30 +114,16 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
                         "conditional Python attributes are not supported",
                     ));
                 }
-                if !names.insert(name.to_string()) {
-                    return Err(syn::Error::new_spanned(name, "duplicate Python attribute name"));
-                }
                 let handler = &method.sig.ident;
                 let key = quote!(crate::intern::StaticStrings::#name);
                 let definition = match kind {
-                    Kind::Method => {
-                        quote! {
-                            crate::py_attrs::AttrDef::Method(|this, args, vm| {
-                                let Some(receiver) = (#projection) else {
-                                    return crate::py_attrs::invalid_receiver(#key, args, vm);
-                                };
-                                <#owner>::#handler(receiver, args, vm).map(Into::into)
-                            })
-                        }
-                    }
+                    Kind::Method => method_entry(&name, quote!(<#owner>::#handler)),
                     Kind::ClassMethod => quote! {
                         crate::py_attrs::AttrDef::ClassMethod(|this, args, vm| <#owner>::#handler(#key, this, args, vm))
                     },
                     Kind::Value => quote!(crate::py_attrs::AttrDef::Value(<#owner>::#handler)),
                 };
-                let index = entries.len();
-                entries.push(quote!((#key, #definition)));
-                arms.push(quote!(#key => Some(Self::TABLE.entries[#index].1)));
+                register(&name, definition)?;
             }
             _ => {
                 return Err(syn::Error::new_spanned(

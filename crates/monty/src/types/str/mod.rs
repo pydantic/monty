@@ -704,7 +704,7 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__getitem__, __iter__, __repr__, __eq__))]
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
 
@@ -717,12 +717,6 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn __str__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.__str__", vm.heap)?;
         s.py_str(vm)
-    }
-
-    #[pymethod(DunderRepr)]
-    fn __repr__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("str.__repr__", vm.heap)?;
-        s.py_repr(vm)
     }
 
     #[pymethod(DunderFormat)]
@@ -753,31 +747,11 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         Ok(Value::Int(s.py_hash(vm)?.expect("str is hashable").raw().cast_signed()))
     }
 
-    #[pymethod(DunderIter)]
-    fn __iter__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        args.check_zero_args("str.__iter__", vm.heap)?;
-        s.py_iter(vm)
-    }
-
-    #[pymethod(DunderGetitem)]
-    fn __getitem__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let key = args.get_one_arg("str.__getitem__", vm.heap)?;
-        defer_drop!(key, vm);
-        s.py_getitem(key, vm)
-    }
-
     #[pymethod(DunderContains)]
     fn __contains__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let item = args.get_one_arg("str.__contains__", vm.heap)?;
         defer_drop!(item, vm);
         str_contains(s.as_str(vm), item, vm.heap, vm.interns).map(Value::Bool)
-    }
-
-    #[pymethod(DunderEq)]
-    fn __eq__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("str.__eq__", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(eq_str(s.as_str(vm), other, vm).map_or(Value::NotImplemented, Value::Bool))
     }
 
     #[pymethod(DunderLt)]
