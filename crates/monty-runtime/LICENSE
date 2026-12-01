@@ -22,17 +22,14 @@ SOFTWARE.
 
 === CPython standard library ===
 
-Monty includes selected modules from CPython under the accompanying Python licence.
-The upstream revision is recorded in vendor.toml. Monty embeds the source and
-compiles it on import. The files colorsys.py, shlex.py and this.py are unmodified.
-In keyword, Monty replaces the bound frozenset membership methods with Python functions. In stat,
-Monty removes the optional _stat accelerator import. In textwrap, Monty removes
-the del statements and calls pattern.search directly. In io, Monty removes the
-abstract base classes, the Reader and Writer protocols and the _io names it does
-not provide. In contextlib, Monty removes the ABC machinery, asynccontextmanager,
-AsyncContextDecorator, AsyncExitStack and stream redirection, and adapts the
-remaining helpers to Monty's context manager and exception support. See patches/
-for the source changes.
+Monty vendors selected CPython modules. See vendor.toml for the revision and
+patches/ for the changes summarized below.
+
+- contextlib: omit ABCs, asynccontextmanager, AsyncContextDecorator, AsyncExitStack,
+  and stream redirection; adapt context management and exception handling.
+- io: omit ABCs, the Reader and Writer protocols, and unsupported _io exports.
+- keyword: replace bound frozenset membership methods with Python functions.
+- stat: omit the optional _stat accelerator import.
 
 A. HISTORY OF THE SOFTWARE
 ==========================
