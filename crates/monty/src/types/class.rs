@@ -4,8 +4,7 @@ use monty_types::MontyUuid;
 use smallvec::smallvec;
 
 use super::{
-    Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
-    instance::{BoundMethod, is_method_value},
+    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, instance::is_method_value,
     tuple::allocate_tuple,
 };
 use crate::{

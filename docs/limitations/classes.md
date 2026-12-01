@@ -37,7 +37,7 @@ and function-attributes-become-methods), bound methods, class variables
 (arbitrary expressions, evaluated in a real suspendable class-body scope),
 class and method decorators (including `property`, `classmethod`, and `staticmethod`),
 `__repr__`/`__str__`/`__enter__`/`__exit__`/`__eq__`/`__hash__` dispatch,
-`__call__`, `__getitem__`/`__setitem__`, unary `+`/`-`, and binary numeric operators
+`__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`, and binary numeric operators
 (including `@`, `divmod()` and `pow()`) with their reflected forms,
 `obj.__class__`, `Foo.__name__`, `Foo.__qualname__`, `Foo.__module__`/`obj.__module__`, `Foo.__doc__`/`obj.__doc__`,
 `Foo.__annotations__` (evaluated lazily, see [typing.md](typing.md#annotations)),
@@ -51,14 +51,14 @@ multiple bases. The MRO is CPython's C3 linearisation (`__mro__`, `mro()`,
 it. `isinstance`, `issubclass`,
 `__new__`, `__init_subclass__` with class keyword arguments, and the
 subclass-first rule for reflected operators and `==` all follow CPython.
+`super()` searches that same MRO and binds descriptors to the receiver and its most-derived class.
 
 ## Inheritance
 
 - Classes can inherit from Python classes, `object`, and [exception types](exceptions.md).
     Subclassing another native type, such as `int` or `list`, raises `TypeError`.
-- **No `super()`**: the name is undefined, so `super().__init__()` raises
-    `NameError: name 'super' is not defined`. Call the base class explicitly
-    (`Base.__init__(self, ...)`, `object.__init_subclass__(**kwargs)`).
+- **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
+    Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
 - **No metaclasses**: `class Foo(metaclass=M)` and `**kwargs` unpacking in a
     class statement are rejected at parse time.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
@@ -101,7 +101,7 @@ order and error wording, but with these divergences:
     `Foo.__init__() missing ...`.
 - **`type(obj)`** returns the class object (so identity works), but its own
     `repr` is `<class 'Foo'>` with the bare name; CPython qualifies it.
-- **Bound methods report `function`, not `method`.** `type(obj.method)` is
+- **Python-defined bound methods report `function`, not `method`.** `type(obj.method)` is
     `<class 'function'>` where CPython says `<class 'method'>`; Monty has no
     dedicated `method` type.
 - **Ordering comparisons on instances raise, but a user `__lt__`/`__gt__`/… is
@@ -127,16 +127,17 @@ order and error wording, but with these divergences:
     comparison.
 - **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
     `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
-    `__trunc__`, binary numeric dunders (including reflected forms), `__getitem__` and `__setitem__` run synchronously.
+    `__trunc__`, binary numeric dunders (including reflected forms), and `__getitem__`, `__setitem__` and `__delitem__`
+    run synchronously.
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
 - **Ordering dunders are still not dispatched**; see the entry above.
     Instances are always truthy (no `__bool__`/`__len__` dispatch).
-- **Bound methods compare and hash by identity**: each `obj.method` access
+- **Python-defined bound methods compare and hash by identity**: each `obj.method` access
     creates a fresh object, so `obj.method == obj.method` is `False` and two
     accesses hash differently. CPython compares/hashes bound methods by
     `(instance, func)`, making separate accesses equal.
-- **Bound-method `repr`** is the bare `<bound method>`; CPython renders
+- **Python-defined bound-method `repr`** is the bare `<bound method>`; CPython renders
     `<bound method Foo.m of <__main__.Foo object at 0x..>>`.
 - **Assigning `Foo.__name__`** stores an ordinary class member. Unlike CPython,
     where `type.__name__` is a metaclass descriptor whose setter renames the
@@ -507,7 +508,7 @@ every construction request. Divergences:
     `obj.__repr__()` / `obj.__str__()` calls when the class defines none, all
     raise `AttributeError`.
 - Class-body statements other than a `def`, a simple `name [: T] = <expr>`
-    variable assignment, `pass`, `...`, or a docstring, e.g. `if`/`for`/`while`
+    variable assignment, `del`, `pass`, `...`, or a docstring, e.g. `if`/`for`/`while`
     in the class body, or tuple/multiple assignment targets (rejected at parse
     time).
 - Assignment expressions (`:=`) that bind in the class-body scope: in
@@ -519,7 +520,8 @@ every construction request. Divergences:
     (`f = lambda: (z := 1)`) binds in the lambda's own scope and works. A walrus
     in a comprehension in the class body is also rejected (CPython rejects that
     too, but as a `SyntaxError` with different wording).
-- `del obj.attr` (the `del` statement is unsupported generally).
+- **Implicit class attributes are not all bound during the class body.** For example, `del __module__` raises
+    `NameError`, where CPython deletes the binding.
 
 ## `object`
 

@@ -228,7 +228,7 @@ impl VM<'_> {
         let previous = match self.heap.read(id) {
             HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_cause(cause),
             HeapReadOutput::Instance(instance) => {
-                let slots = instance.get_mut(self.heap).exception.as_mut().expect("exception slots");
+                let slots = instance.get_mut(self.heap).exception_mut().expect("exception slots");
                 slots.suppress_context = true;
                 mem::replace(&mut slots.cause, cause.map_or(Value::None, Value::Ref)).drop_with(self);
                 return;
@@ -280,7 +280,7 @@ impl VM<'_> {
     fn exception_context(&self, id: HeapId) -> Option<HeapId> {
         match self.heap.get(id) {
             HeapData::Exception(exc) => exc.context(),
-            HeapData::Instance(instance) => instance.exception.as_ref().and_then(|s| s.context.ref_id()),
+            HeapData::Instance(instance) => instance.exception().and_then(|s| s.context.ref_id()),
             _ => None,
         }
     }
@@ -291,7 +291,7 @@ impl VM<'_> {
         let previous = match self.heap.read(id) {
             HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_context(context),
             HeapReadOutput::Instance(instance) => {
-                let slots = instance.get_mut(self.heap).exception.as_mut().expect("exception slots");
+                let slots = instance.get_mut(self.heap).exception_mut().expect("exception slots");
                 mem::replace(&mut slots.context, context.map_or(Value::None, Value::Ref)).drop_with(self);
                 return;
             }

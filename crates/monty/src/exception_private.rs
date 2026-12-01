@@ -266,6 +266,11 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, format!("'{type_}' object can't be awaited")).into()
     }
 
+    /// Creates the `RuntimeError` for a zero-argument `super()` with no usable frame context.
+    fn runtime_error_super(message: impl Display) -> RunError {
+        SimpleException::new_msg(ExcType::RuntimeError, format!("super(): {message}")).into()
+    }
+
     /// Creates the canonical `RuntimeError: cannot reuse already awaited coroutine`,
     /// raised on direct re-await and on cross-gather coroutine reuse.
     #[must_use]
@@ -322,6 +327,13 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("'{type_}' object does not support item assignment"),
         )
         .into()
+    }
+
+    /// Creates the TypeError for `del obj[key]` on an unsupported type.
+    #[must_use]
+    fn type_error_not_sub_deletion(type_: &str, contracted: bool) -> RunError {
+        let negative = if contracted { "doesn't" } else { "does not" };
+        Self::type_error(format!("'{type_}' object {negative} support item deletion"))
     }
 
     /// Creates a TypeError for unhashable types when calling `hash()`.
@@ -1814,6 +1826,7 @@ pub(crate) trait ExcTypeExt: Sized {
         let message = match container {
             Type::Str => format!("string indices must be integers, not '{index_type}'"),
             Type::Bytes => format!("byte indices must be integers or slices, not {index_type}"),
+            Type::Deque => return Self::type_error_sequence_index(index_type),
             _ => format!("{container} indices must be integers or slices, not {index_type}"),
         };
         SimpleException::new_msg(ExcType::TypeError, message).into()

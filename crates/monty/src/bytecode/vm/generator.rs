@@ -558,8 +558,7 @@ impl VM<'_> {
             Value::Ref(id) => match self.heap.get(*id) {
                 HeapData::Exception(exception) => exception.stop_iteration_value(self),
                 HeapData::Instance(instance) => instance
-                    .exception
-                    .as_ref()
+                    .exception()
                     .and_then(|s| s.stop_value.as_ref())
                     .map_or(Value::None, |v| v.clone_with_heap(self.heap)),
                 _ => Value::None,

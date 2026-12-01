@@ -13,7 +13,7 @@ use crate::{
     exception_private::RunResult,
     heap::{DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReadOutput},
     py_attrs::{PyAttrs, take_receiver},
-    types::{Dict, Instance, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, allocate_tuple, list::repr_sequence_fmt},
+    types::{Instance, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, allocate_tuple, list::repr_sequence_fmt},
     value::{VALUE_SIZE, Value},
 };
 
@@ -114,8 +114,7 @@ fn new_instance(class: HeapId, base: Type, args: ArgValues, vm: &mut VM<'_>) -> 
             .first()
             .map_or(Value::None, |v| v.clone_with_heap(vm.heap))
     });
-    let mut instance = Instance::new(class, Dict::new());
-    instance.exception = Some(Box::new(ExceptionSlots::new(args, stop_value)));
+    let instance = Instance::new_exception(class, ExceptionSlots::new(args, stop_value));
     vm.heap.inc_ref(class);
     Ok(Value::allocate(instance, vm.heap))
 }
@@ -149,15 +148,14 @@ pub(crate) fn exception_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Valu
     let args = args.reject_kwargs(&name, vm.heap)?;
     if let Some(id) = receiver.ref_id()
         && let HeapReadOutput::Instance(instance) = vm.heap.read(id)
-        && instance.get(vm.heap).exception.is_some()
+        && instance.get(vm.heap).exception().is_some()
     {
         let (positional, kwargs) = args.into_parts();
         kwargs.drop_with(vm);
         let tuple = positional_tuple(positional, vm)?;
         let slots = instance
             .get_mut(vm.heap)
-            .exception
-            .as_mut()
+            .exception_mut()
             .expect("custom exception slots");
         mem::replace(&mut slots.args, tuple).drop_with(vm);
         return Ok(Value::None);
@@ -189,8 +187,7 @@ fn args(id: HeapId, vm: &VM<'_>) -> Value {
         unreachable!()
     };
     instance
-        .exception
-        .as_ref()
+        .exception()
         .expect("custom exception slots")
         .args
         .clone_with_heap(vm.heap)

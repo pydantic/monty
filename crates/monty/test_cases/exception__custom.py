@@ -4,7 +4,7 @@ from copy import deepcopy
 class RequestError(ValueError):
     def __init__(self, path, status):
         self.path = path
-        ValueError.__init__(self, status, path)
+        super().__init__(status, path)
 
 
 class Missing(RequestError):
