@@ -29,7 +29,10 @@ In keyword, Monty replaces the bound frozenset membership methods with Python fu
 Monty removes the optional _stat accelerator import. In textwrap, Monty removes
 the del statements and calls pattern.search directly. In io, Monty removes the
 abstract base classes, the Reader and Writer protocols and the _io names it does
-not provide. See patches/ for the source changes.
+not provide. In contextlib, Monty removes the ABC machinery, asynccontextmanager,
+AsyncContextDecorator, AsyncExitStack and stream redirection, and adapts the
+remaining helpers to Monty's context manager and exception support. See patches/
+for the source changes.
 
 A. HISTORY OF THE SOFTWARE
 ==========================

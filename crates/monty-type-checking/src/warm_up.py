@@ -66,6 +66,7 @@ zip
 Ellipsis
 NotImplemented
 BaseException
+GeneratorExit
 KeyboardInterrupt
 SystemExit
 Exception

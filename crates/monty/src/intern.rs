@@ -3052,6 +3052,8 @@ pub enum StaticStrings {
     ThreadTime,
     /// `time.thread_time_ns()` function.
     ThreadTimeNs,
+    /// `generator.throw()` method.
+    Throw,
     /// `datetime.time` class name.
     Time,
     /// `time.time_ns()` function.

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use monty::{Dump, MontyRepl, MontyRun, Session, SessionRef, dump};
 use monty_types::{
-    CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, PrintWriter, ResourceLimits,
+    CallArgs, CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, PrintWriter, ResourceLimits,
     ResourceTracker,
 };
 
@@ -168,6 +168,56 @@ fn abandoned_running_generators_complete() {
     restored
         .feed_run("assert next(g, 'done') == 'done'", vec![], PrintWriter::Stdout)
         .unwrap();
+}
+
+/// An in-flight throw or close can call the host and still finish after a dump/restore.
+#[test]
+fn generator_throw_and_close_survive_suspension_and_restore() {
+    for (action, expected) in [
+        ("assert g.throw(error) is error", "throw"),
+        ("assert g.close() is None", "close"),
+    ] {
+        let code = format!(
+            r"
+error = ValueError('injected')
+def inner():
+    try:
+        yield 'ready'
+    except ValueError as exc:
+        host_call('throw')
+        yield exc
+    except GeneratorExit:
+        host_call('close')
+def outer():
+    yield from inner()
+g = outer()
+assert next(g) == 'ready'
+{action}
+assert next(g, None) is None
+"
+        );
+        let progress = MontyRun::new(code, "test.py", vec!["host_call".to_owned()], CompileOptions::default())
+            .unwrap()
+            .start(
+                vec![MontyObject::function("host_call", None)],
+                ResourceTracker::default(),
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+        let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected a running session")
+        };
+        for progress in [progress, *restored] {
+            let call = progress.into_function_call().expect("expected host_call");
+            assert_eq!(call.function_name, "host_call");
+            assert_eq!(call.args, CallArgs::from(vec![MontyObject::string(expected)]));
+            call.resume(MontyObject::none(), PrintWriter::Disabled)
+                .unwrap()
+                .into_complete()
+                .unwrap();
+        }
+    }
 }
 
 /// A host function raising `StopIteration('done')` inside a delegate's `__next__`

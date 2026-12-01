@@ -244,7 +244,7 @@ fn frames_are_identical(a: &StackFrame, b: &StackFrame) -> bool {
 /// `pydantic_monty/__init__.py`. Both are hand-written, so `monty-proto`'s `exc_type_bridges` test
 /// reads them and pins them here — adding a variant without wiring the bridges fails that test.
 /// Explicit discriminants are permanent exception-class identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x1e4e_16e0_f0a7_88c2)]
+#[monty_macros::explicit_discriminants(checksum = 0x3e01_edad_24d2_7dd6)]
 #[derive(
     Debug,
     Clone,
@@ -269,6 +269,7 @@ pub enum ExcType {
     BaseException = 1,
     SystemExit = 2,
     KeyboardInterrupt = 3,
+    GeneratorExit = 58,
 
     // --- ArithmeticError hierarchy ---
     /// Intermediate class for arithmetic errors.

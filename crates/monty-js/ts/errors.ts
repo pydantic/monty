@@ -398,6 +398,7 @@ export const PYTHON_EXC_NAMES: ReadonlySet<string> = new Set([
   'BaseException',
   'SystemExit',
   'KeyboardInterrupt',
+  'GeneratorExit',
   'ArithmeticError',
   'OverflowError',
   'ZeroDivisionError',

@@ -445,6 +445,7 @@ impl Type {
             Self::BlockingIOError => 169,
             Self::ClassMethod => 170,
             Self::StaticMethod => 171,
+            Self::GeneratorExit => 172,
         }
     }
 
@@ -990,6 +991,9 @@ native_types! {
     KeyboardInterrupt("KeyboardInterrupt", BaseException)
         .builtin()
         .exc(ExcType::KeyboardInterrupt),
+    GeneratorExit("GeneratorExit", BaseException)
+        .builtin()
+        .exc(ExcType::GeneratorExit),
     ArithmeticError("ArithmeticError", Exception)
         .builtin()
         .exc(ExcType::ArithmeticError),

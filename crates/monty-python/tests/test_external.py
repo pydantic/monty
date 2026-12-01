@@ -452,6 +452,7 @@ def test_external_function_json_decode_error_missing_attributes(monty_run: RunMo
         (NameError, 'NameError'),
         (AssertionError, 'AssertionError'),
         (StopIteration, 'StopIteration'),
+        (GeneratorExit, 'GeneratorExit'),
         (re.error, 're.PatternError'),
         (binascii.Error, 'binascii.Error'),
         (binascii.Incomplete, 'binascii.Incomplete'),

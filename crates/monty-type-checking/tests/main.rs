@@ -768,6 +768,26 @@ insort([1, 2], 2)
 }
 
 #[test]
+fn contextlib_exposes_only_supported_helpers() {
+    let code = r"
+from contextlib import ExitStack, contextmanager, nullcontext
+from typing import Generator, assert_type
+
+@contextmanager
+def managed() -> Generator[str]:
+    yield 'managed'
+
+with ExitStack() as stack:
+    assert_type(stack.enter_context(nullcontext(1)), int)
+    assert_type(stack.enter_context(managed()), str)
+";
+    assert_eq!(check_concise(code, "main.py"), None);
+
+    let diagnostics = check_concise("from contextlib import asynccontextmanager", "main.py").unwrap();
+    assert_snapshot!(diagnostics, @"main.py:1:24: error[import-not-found] Module `contextlib` has no member `asynccontextmanager`");
+}
+
+#[test]
 fn bisect_does_not_declare_runtime_all_metadata() {
     let diagnostics = check_concise("import bisect\nbisect.__all__", "main.py").expect("__all__ is absent at runtime");
     assert_snapshot!(diagnostics, @"main.py:2:1: error[unresolved-attribute] Module `bisect` has no member `__all__`");
