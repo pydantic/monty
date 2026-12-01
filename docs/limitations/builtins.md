@@ -34,15 +34,10 @@ These raise `NameError`:
 
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
     when reading `__class__`. Use `type(x)`.
-- **Builtin methods are call-only** — reading one without calling it raises
-    `AttributeError`, so `[1].append`, `'a'.upper`, `{}.get`, `dict.fromkeys`
-    and `list.__class_getitem__` cannot be assigned, passed as a callback or
-    reached through `getattr`.
-    Direct calls with an explicit first positional receiver, such as `str.upper('foo')` and `list.append(items, value)`,
-    are supported for registered builtin instance methods.
-    Date methods called directly accept datetime receivers, but only the implemented date methods are available
-    (see [datetime.md](datetime.md)).
+- **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
+    even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
     (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
     hold lone surrogates.
@@ -153,6 +148,8 @@ These raise `NameError`:
 - **`float(x)`** — string parsing accepts ASCII digits only; CPython also accepts Unicode decimal digits
     (`float('١.٥')` == 1.5), which Monty rejects with `could not convert string to float`.
 - **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
+- **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
+    probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.
 - **`isinstance(obj, T)`** — `T` must be a built-in type (`int`, `str`,
     `list`, ...), a built-in exception class, a sandbox-defined class (see
     [classes.md](classes.md)), a `|` union of those (see [typing.md](typing.md)),

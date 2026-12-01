@@ -186,8 +186,9 @@ class TextWrapper:
         space to two.
         """
         i = 0
+        patsearch = self.sentence_end_re.search
         while i < len(chunks)-1:
-            if chunks[i+1] == " " and self.sentence_end_re.search(chunks[i]):
+            if chunks[i+1] == " " and patsearch(chunks[i]):
                 chunks[i+1] = "  "
                 i += 2
             else:
