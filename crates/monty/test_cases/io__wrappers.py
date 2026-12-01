@@ -22,7 +22,7 @@ assert w.read() == 'héllo\nworld\nx\n'
 assert w.read() == ''
 assert w.newlines == ('\r', '\n', '\r\n')
 assert TextIOWrapper(BytesIO(b'a\r\nb'), newline='').read() == 'a\r\nb'
-w = TextIOWrapper(BytesIO(b'h\xc3\xa9llo\r\nworld'))
+w = TextIOWrapper(BytesIO(b'h\xc3\xa9llo\r\nworld'), encoding='utf-8')
 assert w.read(2) == 'hé'
 assert w.tell() == 3
 assert w.read(3) == 'llo'
@@ -35,6 +35,10 @@ assert w.read(2) == 'a\n'
 assert w.tell() == 3
 assert TextIOWrapper(BytesIO(b'abc')).read(-1) == 'abc'
 assert TextIOWrapper(BytesIO(b'abc')).read(None) == 'abc'
+b = BytesIO(b'abc')
+w = TextIOWrapper(b, encoding='utf-8')
+assert w.read(0) == ''
+assert b.tell() == 0
 check(TypeError, "argument should be integer or None, not 'float'", lambda: TextIOWrapper(BytesIO()).read(1.0))
 check(TypeError, 'TextIOWrapper.read() takes no keyword arguments', lambda: TextIOWrapper(BytesIO()).read(size=1))
 
@@ -120,7 +124,7 @@ assert w.seek(0, 1) == 6
 w = TextIOWrapper(BytesIO(b'ab\ncd'))
 assert w.read() == 'ab\ncd'
 assert w.tell() == 5
-w = TextIOWrapper(BytesIO(b'\xc3\xa9x'))
+w = TextIOWrapper(BytesIO(b'\xc3\xa9x'), encoding='utf-8')
 assert w.read(1) == 'é'
 assert w.tell() == 2
 check(io.UnsupportedOperation, "can't do nonzero cur-relative seeks", lambda: TextIOWrapper(BytesIO(b'ab')).seek(1, 1))
@@ -286,7 +290,7 @@ assert w.close() is None
 assert w.closed is True
 assert b.closed is True
 assert w.close() is None
-closed = TextIOWrapper(BytesIO(b'x'))
+closed = TextIOWrapper(BytesIO(b'x'), encoding='UTF-8')
 closed.close()
 check(ValueError, 'I/O operation on closed file.', lambda: closed.read())
 check(ValueError, 'I/O operation on closed file.', lambda: closed.write('x'))
@@ -296,7 +300,7 @@ check(ValueError, 'I/O operation on closed file.', lambda: closed.readable())
 check(ValueError, 'I/O operation on closed file.', lambda: next(closed))
 assert repr(closed) == "<_io.TextIOWrapper encoding='UTF-8'>"
 b = BytesIO(b'x')
-w = TextIOWrapper(b)
+w = TextIOWrapper(b, encoding='UTF-8')
 assert w.detach() is b
 check(ValueError, 'underlying buffer has been detached', lambda: w.read())
 check(ValueError, 'underlying buffer has been detached', lambda: w.closed)
@@ -392,6 +396,8 @@ assert r.readline(3) == b'hel'
 assert r.readline(10) == b'lo\n'
 assert r.readline(2) == b'wo'
 assert BufferedReader(BytesIO(b'a\nbb\nccc\n')).readlines(2) == [b'a\n', b'bb\n']
+# A one-byte buffer reads a long line in many chunks.
+assert len(BufferedReader(BytesIO(b'x' * 5000 + b'\nz'), 1).readline()) == 5001
 
 # === buffered writelines ===
 b = BytesIO()
@@ -404,6 +410,12 @@ check(io.UnsupportedOperation, 'write', lambda: BufferedReader(BytesIO()).writel
 w = BufferedWriter(BytesIO())
 w.close()
 check(ValueError, 'I/O operation on closed file.', lambda: w.writelines([b'x']))
+check(
+    TypeError, '_IOBase.writelines() takes no keyword arguments', lambda: BufferedWriter(BytesIO()).writelines(lines=[])
+)
+check(
+    TypeError, '_IOBase.writelines() takes no keyword arguments', lambda: TextIOWrapper(BytesIO()).writelines(lines=[])
+)
 
 # === BufferedRandom: a write after a peek lands at the read position ===
 b = BytesIO(b'abcdef')
@@ -467,6 +479,26 @@ assert b.getvalue() == b'out'
 assert (p.readable(), p.writable(), p.seekable(), p.closed) == (True, True, False, False)
 assert p.close() is None
 assert (a.closed, b.closed) == (True, True)
+
+
+# A pair still closes its reader when closing its writer fails.
+class FailingClose:
+    closed = False
+
+    def writable(self):
+        return True
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.closed = True
+        raise OSError('writer close')
+
+
+a = BytesIO()
+check(OSError, 'writer close', lambda: BufferedRWPair(a, FailingClose()).close())
+assert a.closed is True
 check(io.UnsupportedOperation, 'seek', lambda: BufferedRWPair(BytesIO(), BytesIO()).seek(0))
 check(io.UnsupportedOperation, 'seek', lambda: BufferedRWPair(BytesIO(), BytesIO()).tell())
 check(io.UnsupportedOperation, 'detach', lambda: BufferedRWPair(BytesIO(), BytesIO()).detach())
@@ -542,6 +574,32 @@ assert json.load(TextIOWrapper(BytesIO(b'[1, 2]'))) == [1, 2]
 assert list(csv.reader(TextIOWrapper(BytesIO(b'a,b\n1,2\n')))) == [['a', 'b'], ['1', '2']]
 check(TypeError, "a bytes-like object is required, not 'str'", lambda: json.dump([1], BufferedWriter(BytesIO())))
 
+
+# === a name leading back to its wrapper ===
+class LoopNamedRaw:
+    closed = True
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+    def writable(self):
+        return True
+
+
+raw = LoopNamedRaw()
+r = BufferedReader(raw)
+raw.name = r
+check(RuntimeError, 'reentrant call inside _io.BufferedReader.__repr__', lambda: repr(r))
+raw.name = [r]
+check(RuntimeError, 'reentrant call inside _io.BufferedReader.__repr__', lambda: repr(r))
+raw = LoopNamedRaw()
+t = TextIOWrapper(raw, encoding='utf-8')
+raw.name = t
+check(RuntimeError, 'reentrant call inside _io.TextIOWrapper.__repr__', lambda: repr(t))
+
 # === copying ===
 check(TypeError, "cannot pickle 'TextIOWrapper' instances", lambda: copy.copy(TextIOWrapper(BytesIO())))
 check(TypeError, "cannot pickle 'BufferedReader' instances", lambda: copy.deepcopy(BufferedReader(BytesIO())))
@@ -575,6 +633,9 @@ d = D(None, True)
 d.setstate((b'', 1))
 assert d.decode('x') == '\nx'
 assert d.getstate() == (b'', 0)
+# The flag is masked to its low bit, whatever its size.
+d.setstate((b'', 2**100 + 1))
+assert d.getstate() == (b'', 1)
 d = D(None, True)
 d.decode('a\r\n')
 assert d.reset() is None
@@ -613,3 +674,14 @@ if sys.platform == 'monty':
         "underlying read() should have returned a bytes-like object, not 'NoneType'",
         lambda: TextIOWrapper(NoneBuffer(), encoding='utf-8').readline(),
     )
+    # The sandbox's locale encoding is UTF-8; CPython's depends on the host.
+    assert TextIOWrapper(BytesIO()).encoding == 'UTF-8'
+    assert repr(TextIOWrapper(BytesIO())) == "<_io.TextIOWrapper encoding='UTF-8'>"
+    # Each layer of wrapping holds a native re-entry level, so deep nesting is refused.
+    nested = BytesIO()
+    try:
+        for _ in range(20):
+            nested = BufferedReader(nested)
+        assert False, 'expected RecursionError'
+    except RecursionError:
+        pass

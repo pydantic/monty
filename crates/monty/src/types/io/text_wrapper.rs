@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     call_bool, call_method, get_attr,
     newline::{Newline, SeenNewlines},
-    optional_size, position_value, reject_open_file, seek_args,
+    optional_size, position_value, reject_open_file, seek_args, write_name_repr,
 };
 use crate::{
     args::{ArgValues, FromArgs},
@@ -278,16 +278,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TextWrapper> {
     }
 
     /// `<_io.TextIOWrapper name='x' encoding='utf-8'>`, the name being the buffer's when it has one.
-    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let wrapper = self.get(vm.heap);
         let (buffer, detached) = (wrapper.buffer.clone_with_heap(vm.heap), wrapper.detached);
         defer_drop!(buffer, vm);
         f.write_str("<_io.TextIOWrapper")?;
-        if !detached && let Ok(name) = get_attr(buffer, StaticStrings::Name, vm) {
-            defer_drop!(name, vm);
-            let name = name.py_repr(vm)?;
-            defer_drop!(name, vm);
-            write!(f, " name={}", name.as_str_heap(vm.heap, vm.interns).unwrap_or_default())?;
+        if !detached {
+            write_name_repr(f, self.id(), buffer, "_io.TextIOWrapper", vm, heap_ids)?;
         }
         let encoding = &self.get(vm.heap).encoding;
         Ok(write!(f, " encoding={}>", StringRepr(encoding))?)
@@ -386,7 +383,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TextWrapper> {
                 self.write_value(text, vm)?
             }
             Some(StaticStrings::Writelines) => {
-                let lines = args.get_one_arg("_IOBase.writelines", vm.heap)?;
+                let lines = args
+                    .reject_kwargs("_IOBase.writelines", vm.heap)?
+                    .get_one_arg("_IOBase.writelines", vm.heap)?;
                 defer_drop!(lines, vm);
                 self.ensure_open(vm)?;
                 let iter = lines
@@ -507,6 +506,9 @@ impl<'h> HeapObjectRead<'h, TextWrapper> {
         if !self.get(vm.heap).can.readable {
             return Err(ExcType::unsupported_operation("not readable"));
         }
+        if limit == Some(0) {
+            return Ok(String::new());
+        }
         let mut out = String::new();
         loop {
             if self.get(vm.heap).remaining().is_empty() && !self.load(limit.is_none() && !line, vm)? {
@@ -534,7 +536,12 @@ impl<'h> HeapObjectRead<'h, TextWrapper> {
         let data = call_method(buffer, StaticStrings::Read, ArgValues::Empty, vm)?;
         defer_drop!(data, vm);
         let bytes = match data.py_value(vm) {
-            PyValue::Bytes(bytes) => bytes.as_slice(vm).to_vec(),
+            PyValue::Bytes(bytes) => {
+                // The copy and its decoded text are live together; preflight both.
+                let len = bytes.as_slice(vm).len();
+                vm.heap.tracker.check_allocation(len.saturating_mul(2))?;
+                bytes.as_slice(vm).to_vec()
+            }
             PyValue::None if read_all => {
                 return Err(SimpleException::new_msg(ExcType::BlockingIOError, "Read returned None.").into());
             }

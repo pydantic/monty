@@ -114,7 +114,7 @@ fn print_target<'a>(file: &'a Value, vm: &VM<'_>) -> RunResult<PrintTarget<'a>> 
         _ => Err(SimpleException::new_msg(
             ExcType::TypeError,
             format!(
-                "print() 'file' argument must be sys.stdout, sys.stderr, io.StringIO or io.BytesIO, not {}",
+                "print() 'file' argument must be sys.stdout, sys.stderr or an io stream, not {}",
                 file.py_type_name(vm)
             ),
         )

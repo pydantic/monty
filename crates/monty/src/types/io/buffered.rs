@@ -12,8 +12,8 @@ use std::{fmt::Write, mem};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DEFAULT_BUFFER_SIZE, bytes_io::bytes_payload, call_bool, call_method, get_attr, non_negative, optional_size,
-    position_value, reject_open_file, seek_args,
+    DEFAULT_BUFFER_SIZE, buffer_growth, bytes_io::bytes_payload, call_bool, call_method, get_attr, non_negative,
+    optional_size, position_value, reject_open_file, seek_args, write_name_repr,
 };
 use crate::{
     args::{ArgValues, FromArgs},
@@ -249,7 +249,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
 
     /// `<_io.BufferedReader>`, with the raw stream's `name` when it has one; a
     /// pair uses the default object repr, as in CPython.
-    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let stream = self.get(vm.heap);
         let (kind, raw, detached) = (stream.kind, stream.raw.clone_with_heap(vm.heap), stream.detached);
         defer_drop!(raw, vm);
@@ -257,11 +257,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
             return self.py_default_repr_fmt(f, vm);
         }
         write!(f, "<{}", kind.py_type())?;
-        if !detached && let Ok(name) = get_attr(raw, StaticStrings::Name, vm) {
-            defer_drop!(name, vm);
-            let name = name.py_repr(vm)?;
-            defer_drop!(name, vm);
-            write!(f, " name={}", name.as_str_heap(vm.heap, vm.interns).unwrap_or_default())?;
+        if !detached {
+            write_name_repr(f, self.id(), raw, &kind.py_type().to_string(), vm, heap_ids)?;
         }
         Ok(f.write_char('>')?)
     }
@@ -379,7 +376,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
                 self.write(data, vm)?
             }
             Some(StaticStrings::Writelines) => {
-                let lines = args.get_one_arg("_IOBase.writelines", vm.heap)?;
+                let lines = args
+                    .reject_kwargs("_IOBase.writelines", vm.heap)?
+                    .get_one_arg("_IOBase.writelines", vm.heap)?;
                 defer_drop!(lines, vm);
                 self.ensure_attached(vm)?;
                 if self.is_closed(vm)? {
@@ -624,9 +623,19 @@ impl<'h> HeapObjectRead<'h, Buffered> {
             return Err(ExcType::unsupported_operation("read"));
         }
         self.ensure_open(vm, "readline of closed file")?;
+        // Bytes of `ahead` already searched for `\n`, so each chunk is scanned once.
+        let mut scanned = 0;
+        let mut chunks = 0;
         loop {
+            // A small `buffer_size` makes many raw reads per line; poll the limits between them.
+            vm.heap.tracker.check_memory_time_every(chunks)?;
+            chunks += 1;
             let stream = self.get_mut(vm.heap);
-            let end = stream.ahead.iter().position(|&b| b == b'\n').map(|i| i + 1);
+            let end = stream.ahead[scanned..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map(|i| scanned + i + 1);
+            scanned = stream.ahead.len();
             let cut = match (end, limit) {
                 (Some(end), Some(limit)) => Some(end.min(limit)),
                 (Some(end), None) => Some(end),
@@ -642,6 +651,9 @@ impl<'h> HeapObjectRead<'h, Buffered> {
             if chunk.is_empty() {
                 return Ok(mem::take(&mut self.get_mut(vm.heap).ahead));
             }
+            let ahead = &self.get(vm.heap).ahead;
+            let growth = buffer_growth(ahead.len() + chunk.len(), ahead.capacity());
+            vm.heap.tracker.check_allocation(growth)?;
             self.get_mut(vm.heap).ahead.extend(chunk);
         }
     }
@@ -760,13 +772,15 @@ impl<'h> HeapObjectRead<'h, Buffered> {
         );
         defer_drop!(raw, vm);
         defer_drop!(writer, vm);
+        // A pair still closes its reader when closing the writer fails; the first error wins.
+        let mut result = flushed;
         for target in [writer, raw] {
             if !matches!(target, Value::None) {
-                let result = call_method(target, StaticStrings::Close, ArgValues::Empty, vm)?;
-                result.drop_with(vm);
+                let closed = call_method(target, StaticStrings::Close, ArgValues::Empty, vm).map(|v| v.drop_with(vm));
+                result = result.and(closed);
             }
         }
-        flushed
+        result
     }
 
     /// `raw.tell()` less the bytes held for reading.

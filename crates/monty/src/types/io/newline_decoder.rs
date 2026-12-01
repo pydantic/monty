@@ -146,6 +146,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NewlineDecoder> {
                         input.py_type_name(vm)
                     )));
                 };
+                // The copy, the joined text and its translation are live together.
+                let len = text.as_str(vm).len();
+                vm.heap.tracker.check_allocation(len.saturating_mul(3))?;
                 let text = text.as_str(vm).to_owned();
                 let output = self.get_mut(vm.heap).decode(&text, is_final);
                 Value::from_str(output, vm.heap)
@@ -161,7 +164,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NewlineDecoder> {
             Some(StaticStrings::Setstate) => {
                 let state = args.get_one_arg("IncrementalNewlineDecoder.setstate", vm.heap)?;
                 defer_drop!(state, vm);
-                let pending_cr = state_flag(state, vm)? & 1 == 1;
+                let pending_cr = state_flag(state, vm)?;
                 self.get_mut(vm.heap).pending_cr = pending_cr;
                 Value::None
             }
@@ -184,9 +187,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NewlineDecoder> {
     }
 }
 
-/// The flag of a `setstate((buffer, flag))` argument; the buffer is ignored,
+/// The low bit of a `setstate((buffer, flag))` argument's flag, masked from an
+/// `int` of any size as CPython's `K` format does; the buffer is ignored,
 /// having no wrapped decoder to restore.
-fn state_flag(state: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
+fn state_flag(state: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
     let PyValue::Tuple(tuple) = state.py_value(vm) else {
         return Err(ExcType::type_error("state argument must be a tuple"));
     };
@@ -195,8 +199,9 @@ fn state_flag(state: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
         _ => return Err(illegal_state()),
     };
     defer_drop!(flag, vm);
-    match flag {
-        Value::Int(_) | Value::Bool(_) => flag.as_int(vm),
+    match flag.py_value(vm) {
+        PyValue::Bool(flag) => Ok(flag),
+        PyValue::Int(flag) => Ok(flag.with_value(vm, |flag| flag & 1 == 1, |flag| flag.bit(0))),
         _ => Err(illegal_state()),
     }
 }

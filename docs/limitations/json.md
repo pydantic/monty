@@ -72,7 +72,8 @@ what is observable when something fails:
 A file from `open()` or `Path.open()` takes a single host write, with the same
 checks as `fp.write(str)`: `TypeError: a bytes-like object is required, not 'str'` in binary mode, `ValueError` on a closed file,
 `io.UnsupportedOperation: not writable` on a read-only one. An `io` stream gets one
-`write()` call. Any other object
+`write()` call; a binary one (`BytesIO` or a buffered stream) raises `TypeError: a bytes-like object is required, not 'str'` from it, as in CPython.
+Any other object
 has its `write` attribute called synchronously, under the same restrictions as
 `load`'s `read` above.
 

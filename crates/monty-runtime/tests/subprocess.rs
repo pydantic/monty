@@ -1571,6 +1571,15 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import _io\n_io.BufferedReader(_io.BytesIO(b'\\n' * 100_000)).readlines()",
             1_154_876,
         ),
+        // A wrapper's read copies the buffer's bytes and decodes them; both are preflighted.
+        (
+            "import _io\nt = _io.TextIOWrapper(_io.BytesIO(b'x' * 300_000))\nt.read()",
+            1_254_747,
+        ),
+        (
+            "import _io\nd = _io.IncrementalNewlineDecoder(None, True)\nd.decode('x' * 300_000)",
+            1_246_345,
+        ),
         // A write past the end of an io stream pads the gap, which is preflighted.
         (
             "import _io\ns = _io.StringIO()\ns.seek(10_000_000)\ns.write('x')",

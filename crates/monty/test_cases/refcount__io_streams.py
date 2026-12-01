@@ -34,9 +34,9 @@ text = _io.StringIO('a\r\nb\rc\n', newline=None)
 data = _io.BytesIO(b'one\ntwo\nthree\n')
 text.__init__('again\n')
 data.__init__(b'again\n')
-expect(TypeError, lambda: _io.StringIO(1))
-expect(TypeError, lambda: _io.StringIO('', newline=1))
-expect(TypeError, lambda: _io.BytesIO('str'))
+assert expect(TypeError, lambda: _io.StringIO(1))
+assert expect(TypeError, lambda: _io.StringIO('', newline=1))
+assert expect(TypeError, lambda: _io.BytesIO('str'))
 
 # === writing ===
 s = _io.StringIO()
@@ -46,16 +46,16 @@ s.writelines(iter(lines))
 s.write('z')
 # A bad item part way through releases the items already taken and the iterator.
 mixed = ['ok', 1, 'never']
-expect(TypeError, lambda: s.writelines(mixed))
-expect(TypeError, lambda: s.write(b'bytes'))
+assert expect(TypeError, lambda: s.writelines(mixed))
+assert expect(TypeError, lambda: s.write(b'bytes'))
 b = _io.BytesIO()
 chunks = [b'p', b'q']
 b.writelines(chunks)
 bad_chunks = [b'ok', 'str']
-expect(TypeError, lambda: b.writelines(bad_chunks))
+assert expect(TypeError, lambda: b.writelines(bad_chunks))
 closed = _io.StringIO()
 closed.close()
-expect(ValueError, lambda: closed.writelines(lines))
+assert expect(ValueError, lambda: closed.writelines(lines))
 
 # === reading ===
 data.seek(0)
@@ -66,9 +66,9 @@ text.seek(0)
 iterated = [line for line in text]
 data.seek(Index(1))
 partial = data.read(Index(2))
-expect(ValueError, lambda: data.read(BadIndex()))
-expect(ValueError, lambda: data.seek(BadIndex()))
-expect(TypeError, lambda: data.truncate('0'))
+assert expect(ValueError, lambda: data.read(BadIndex()))
+assert expect(ValueError, lambda: data.seek(BadIndex()))
+assert expect(TypeError, lambda: data.truncate('0'))
 
 # === copying ===
 text_copy = copy.copy(text)
@@ -81,7 +81,7 @@ doc = {'k': [1, 2]}
 json.dump(doc, out)
 out.seek(0)
 loaded = json.load(out)
-expect(TypeError, lambda: json.dump(doc, _io.BytesIO()))
+assert expect(TypeError, lambda: json.dump(doc, _io.BytesIO()))
 rows = [['a', 'b'], ['c', 'd']]
 csv_out = _io.StringIO()
 csv.writer(csv_out).writerows(rows)
@@ -89,7 +89,7 @@ csv_out.seek(0)
 csv_rows = list(csv.reader(csv_out))
 printed = _io.StringIO()
 print('hello', 1, file=printed)
-expect(TypeError, lambda: print('x', file=_io.BytesIO()))
+assert expect(TypeError, lambda: print('x', file=_io.BytesIO()))
 
 len(read_lines)
 # ref-counts={'_io': 1, 'copy': 1, 'csv': 1, 'json': 1, 'Index': 1, 'BadIndex': 1, 'text': 1, 'data': 1, 's': 1, 'lines': 1, 'mixed': 1, 'b': 1, 'chunks': 1, 'bad_chunks': 1, 'closed': 1, 'read_lines': 1, 'hinted': 1, 'iterated': 1, 'partial': 1, 'text_copy': 1, 'data_copy': 1, 'nested': 1, 'out': 1, 'doc': 1, 'loaded': 1, 'rows': 1, 'csv_out': 1, 'csv_rows': 1, 'printed': 1}

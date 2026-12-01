@@ -2961,6 +2961,13 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// `RuntimeError: reentrant call inside _io.BufferedReader.__repr__`, for an
+    /// `io` wrapper whose `name` leads back to itself.
+    #[must_use]
+    fn runtime_error_reentrant_repr(class: &str) -> RunError {
+        SimpleException::new_msg(ExcType::RuntimeError, format!("reentrant call inside {class}.__repr__")).into()
+    }
+
     /// `ValueError: I/O operation on closed file.` — the wording of `IOBase`
     /// methods and of `BytesIO`, `open()` files and text-mode reads.
     #[must_use]

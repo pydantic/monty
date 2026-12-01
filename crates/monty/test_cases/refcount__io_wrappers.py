@@ -58,16 +58,16 @@ def expect(exc_type, fn):
 
 # === error paths release what they took ===
 failing = Failing()
-expect(OSError, lambda: _io.BufferedReader(failing).read(1))
-expect(OSError, lambda: _io.BufferedWriter(failing).write(b'x'))
-expect(OSError, lambda: _io.TextIOWrapper(failing).read())
-expect(OSError, lambda: _io.TextIOWrapper(failing).write('x'))
+assert expect(OSError, lambda: _io.BufferedReader(failing).read(1))
+assert expect(OSError, lambda: _io.BufferedWriter(failing, 1).write(b'xx'))
+assert expect(OSError, lambda: _io.TextIOWrapper(failing).read())
+assert expect(OSError, lambda: _io.TextIOWrapper(failing, write_through=True).write('x'))
 mixed = [b'ok', 'str']
-expect(TypeError, lambda: _io.BufferedWriter(_io.BytesIO()).writelines(mixed))
+assert expect(TypeError, lambda: _io.BufferedWriter(_io.BytesIO()).writelines(mixed))
 text_mixed = ['ok', 1]
-expect(TypeError, lambda: _io.TextIOWrapper(_io.BytesIO()).writelines(text_mixed))
-expect(TypeError, lambda: copy.copy(reader))
-expect(TypeError, lambda: copy.deepcopy([text]))
+assert expect(TypeError, lambda: _io.TextIOWrapper(_io.BytesIO()).writelines(text_mixed))
+assert expect(TypeError, lambda: copy.copy(reader))
+assert expect(TypeError, lambda: copy.deepcopy([text]))
 
 # === reading, detaching and file arguments ===
 lines = _io.TextIOWrapper(_io.BytesIO(b'a\nb\n')).readlines()

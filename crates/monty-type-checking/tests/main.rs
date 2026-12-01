@@ -52,6 +52,7 @@ import asyncio
 import csv
 import functools
 import hashlib
+import io
 import itertools
 import random
 import sys
@@ -67,6 +68,7 @@ assert_type(tomllib.load(open('config.toml', 'rb')), dict[str, Any])
 assert_type(csv.reader(['a,b']).dialect.delimiter, str)
 assert_type(hashlib.sha256().copy().digest(), bytes)
 assert_type(hashlib.shake_128().hexdigest(3), str)
+assert_type(io.IncrementalNewlineDecoder(None, True).decode('a'), str)
 
 @functools.cache
 def identity(n: int) -> int:

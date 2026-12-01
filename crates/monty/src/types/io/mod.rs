@@ -18,6 +18,8 @@ pub(crate) mod newline_decoder;
 pub(crate) mod string_io;
 pub(crate) mod text_wrapper;
 
+use std::fmt::Write;
+
 pub(crate) use buffered::Buffered;
 pub(crate) use bytes_io::{BytesIo, PyBytesIoImpl};
 pub(crate) use newline::{Newline, translate_newlines};
@@ -27,12 +29,12 @@ pub(crate) use text_wrapper::TextWrapper;
 
 use crate::{
     args::ArgValues,
-    bytecode::VM,
+    bytecode::{RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropWithContext, Heap, HeapData},
+    heap::{DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
-    types::PyTrait,
+    types::{LazyHeapSet, PyTrait},
     value::{EitherStr, Value},
 };
 
@@ -44,16 +46,53 @@ pub(crate) const DEFAULT_BUFFER_SIZE: i64 = 128 * 1024;
 /// A Python-defined method runs in a nested frame; one that reaches the host
 /// (an `open()` file's `read`) raises `NotImplementedError`, since a wrapper's
 /// Rust code cannot suspend. That is why the wrappers refuse `open()` files.
+///
+/// A native re-entry level is held for the call even when `stream` is itself a
+/// wrapper, so a deep stack of wrappers raises `RecursionError` instead of
+/// overflowing the Rust stack.
 pub(crate) fn call_method(stream: &Value, method: StaticStrings, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    if let Err(error) = vm.enter_run_reentry() {
+        args.drop_with(vm);
+        return Err(error.into());
+    }
+    let mut vm = RunReentryGuard::new(vm);
     let name = vm.interns.intern_static(method);
     let stream = stream.clone_with_heap(vm.heap);
-    vm.call_attr(stream, name, args)?.require_synchronous(vm)
+    vm.call_attr(stream, name, args)?.finish_synchronously(&mut vm)
 }
 
 /// `stream.<attr>`, run to completion like [`call_method`].
 pub(crate) fn get_attr(stream: &Value, attr: StaticStrings, vm: &mut VM<'_>) -> RunResult<Value> {
+    vm.enter_run_reentry()?;
+    let mut vm = RunReentryGuard::new(vm);
     let attr = EitherStr::Interned(vm.interns.intern_static(attr));
-    stream.py_getattr(&attr, vm)?.require_synchronous(vm)
+    stream.py_getattr(&attr, &mut vm)?.finish_synchronously(&mut vm)
+}
+
+/// Writes ` name=<repr>` for the repr of wrapper `self_id` when `stream` has a `name`.
+///
+/// CPython's `Py_ReprEnter` guard: a name whose repr leads back to the wrapper
+/// raises `RuntimeError` rather than recursing.
+pub(crate) fn write_name_repr(
+    f: &mut impl Write,
+    self_id: HeapId,
+    stream: &Value,
+    class: &str,
+    vm: &mut VM<'_>,
+    heap_ids: &mut LazyHeapSet,
+) -> RunResult<()> {
+    if heap_ids.contains(&self_id) {
+        return Err(ExcType::runtime_error_reentrant_repr(class));
+    }
+    let Ok(name) = get_attr(stream, StaticStrings::Name, vm) else {
+        return Ok(());
+    };
+    defer_drop!(name, vm);
+    f.write_str(" name=")?;
+    heap_ids.insert(self_id);
+    let result = name.py_repr_fmt(f, vm, heap_ids);
+    heap_ids.remove(&self_id);
+    result
 }
 
 /// `bool(stream.<method>())`, the capability checks the wrappers make.

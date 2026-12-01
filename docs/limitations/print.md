@@ -19,7 +19,7 @@ Output to an `io` stream stays in the stream.
     `sys.stdout` and `sys.stderr` are opaque markers matched by identity (see [sys.md](sys.md)).
     A `BytesIO` raises CPython's `TypeError: a bytes-like object is required, not 'str'` from its `write()`.
     Anything else raises
-    `TypeError: "print() 'file' argument must be sys.stdout, sys.stderr, io.StringIO or io.BytesIO, not {type}"`,
+    `TypeError: "print() 'file' argument must be sys.stdout, sys.stderr or an io stream, not {type}"`,
     including an `open()` file and an object defining `write()`, both of which CPython would write to.
     CPython instead raises `AttributeError: '{type}' object has no attribute 'write'`
     for an object without one.

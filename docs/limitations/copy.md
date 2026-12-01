@@ -43,7 +43,7 @@ has.
 for modules, coroutines, futures, external functions, iterators of
 every kind, dict views, host class instances, `io.BufferedRWPair` and
 `io.IncrementalNewlineDecoder`.
-Open files, `io.TextIOWrapper` and the other buffered streams raise
+Open files, `io.TextIOWrapper`, `io.BufferedReader`, `io.BufferedWriter` and `io.BufferedRandom` raise
 `TypeError: cannot pickle 'TextIOWrapper' instances` (with their own class name), as in CPython.
 
 A host class instance is refused because its identity belongs to the host: a

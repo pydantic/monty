@@ -28,6 +28,9 @@ methods they call.
     host call the wrapper cannot wait for; open the file in the mode you need instead.
 - **The wrapped stream is called synchronously.** A Python method on it that calls an external function or does host
     I/O raises `NotImplementedError` (see [classes.md](classes.md)).
+- **Wrappers nest about a dozen deep.** Each call into the wrapped stream holds one level of Monty's fixed native
+    re-entry budget (see [resource_limits.md](resource_limits.md)), so wrapping a stack of 12 wrappers raises
+    `RecursionError`, where CPython allows thousands.
 - **Writes are not buffered.** Every `write()` reaches the wrapped stream at once, and `flush()` only flushes it,
     where CPython holds writes until `flush()`, `close()` or a full buffer.
     `write_through` and `buffer_size` change nothing.
@@ -82,10 +85,11 @@ methods they call.
 ## Streams as file arguments
 
 `json.load()`, `json.dump()`, `csv.reader()`, `csv.writer()`, `csv.DictReader()`, `csv.DictWriter()` and
-`print(file=...)` take a `StringIO`, `BytesIO`, `TextIOWrapper` or buffered stream and call its `read()` or `write()`
-as CPython does.
-Only `json.load()` can use a `BytesIO`: the writers pass `str` to `BytesIO.write()`, which raises `TypeError`, and
-the CSV readers raise `csv.Error` on its `bytes` lines, both as in CPython.
+`print(file=...)` take a text stream (`StringIO` or `TextIOWrapper`) and call its `read()` or `write()` as CPython
+does.
+Of the binary streams (`BytesIO` and the buffered streams), only `json.load()` can use one: the writers pass `str`
+to its `write()`, which raises `TypeError`, and the CSV readers raise `csv.Error` on its `bytes` lines, both as in
+CPython.
 `json.dump()` makes fewer `write()` calls than CPython, writing the whole document once (see [json.md](json.md)).
 A stream's `write()` returns the length written, so the visible result is the same.
 

@@ -671,7 +671,10 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        if let Some(id) = self.repr_heap_id() {
+        if matches!(self, Self::TextWrapper(_) | Self::Buffered(_)) {
+            // `io` wrappers raise on re-entry, as CPython's `Py_ReprEnter` guard does.
+            self.repr_inner(f, vm, heap_ids)
+        } else if let Some(id) = self.repr_heap_id() {
             if heap_ids.contains(&id) {
                 Ok(f.write_str(match self {
                     Self::List(_) | Self::Deque(_) => "[...]",
