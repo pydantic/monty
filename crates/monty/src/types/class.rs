@@ -1,7 +1,6 @@
 use std::fmt::Write;
 
 use monty_types::MontyUuid;
-use smallvec::smallvec;
 
 use super::{
     BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, instance::is_method_value,
@@ -428,12 +427,11 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
 
 /// `cls.__bases__`: the declared bases, or `(object,)` for a class with none.
 fn bases_tuple(class: &Class, heap: &Heap) -> Value {
-    let items = if class.bases.is_empty() {
-        smallvec![Value::Builtin(Builtins::Type(Type::Object))]
+    if class.bases.is_empty() {
+        Tuple::one(Value::Builtin(Builtins::Type(Type::Object)), heap)
     } else {
-        class.bases.iter().map(|base| base.borrow().to_value(heap)).collect()
-    };
-    Tuple::allocate(items, heap)
+        Tuple::allocate_from_iter(class.bases.iter().map(|base| base.borrow().to_value(heap)), heap)
+    }
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
