@@ -37,6 +37,7 @@ These raise `NameError`:
     when reading `__class__`. Use `type(x)`.
 - **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
     even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
+    Direct calls to registered special methods include `list.__getitem__(items, 0)` and `str.__format__('x', '>5')`.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
 - **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
     `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
