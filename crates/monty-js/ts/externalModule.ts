@@ -144,6 +144,7 @@ const SANDBOX_MODULES = new Set([
   'posixpath',
   'random',
   're',
+  'shlex',
   'stat',
   'statistics',
   'sys',
