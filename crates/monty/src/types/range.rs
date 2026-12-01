@@ -19,8 +19,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{LazyHeapSet, PyTrait, Slice, Type, TypeRef, long_int::wide_i128_into_value},
     value::{EitherStr, Value},
 };
@@ -325,7 +325,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let range = self.get(vm.heap);
-        match attr.static_string(vm.interns) {
+        match attr.static_string(vm.symbols) {
             Some(StaticStrings::Start) => Ok(Some(CallResult::Value(Value::Int(range.start)))),
             Some(StaticStrings::Stop) => Ok(Some(CallResult::Value(Value::Int(range.stop)))),
             Some(StaticStrings::Step) => Ok(Some(CallResult::Value(Value::Int(range.step)))),
@@ -335,11 +335,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
 
     fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        Err(match name.static_string(vm.interns) {
+        Err(match name.static_string(vm.symbols) {
             Some(StaticStrings::Start | StaticStrings::Stop | StaticStrings::Step) => {
                 ExcType::attribute_error_readonly()
             }
-            _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm.interns)),
+            _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm.symbols)),
         })
     }
 }

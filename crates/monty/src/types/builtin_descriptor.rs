@@ -390,7 +390,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let descriptor = self.get(vm.heap);
-        let name = attr.as_str(vm.interns);
+        let name = attr.as_str(vm.symbols);
         let method = match descriptor {
             BuiltinDescriptor::Property {
                 fget,
@@ -445,7 +445,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
         let Some(CallResult::Value(callable)) = self.py_getattr(attr, vm)? else {
             return Err(ExcType::attribute_error(
                 self.get(vm.heap).kind(),
-                attr.as_str(vm.interns),
+                attr.as_str(vm.symbols),
             ));
         };
         let (args, vm) = guard.into_parts();
@@ -482,7 +482,7 @@ fn function_name(function: &Value, vm: &VM<'_>) -> Option<String> {
         },
         _ => return None,
     };
-    Some(vm.interns.get_str(vm.interns.get_function(id).name.name_id).to_owned())
+    Some(vm.symbols.get_str(vm.symbols.get_function(id).name.name_id).to_owned())
 }
 
 /// Store the name passed to property.__set_name__; CPython permits non-string values too.

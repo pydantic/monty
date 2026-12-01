@@ -116,6 +116,20 @@ fn missing_nonlocal_binding_in_nested_function_returns_syntax_error() {
 }
 
 #[test]
+fn reading_a_name_before_its_scope_declaration_is_a_syntax_error() {
+    for declaration in ["global", "nonlocal"] {
+        let code =
+            format!("def outer():\n    count = 0\n    def inner():\n        print(count)\n        {declaration} count");
+        let err = get_parse_err(code);
+        assert_eq!(err.exc_type(), ExcType::SyntaxError);
+        assert_eq!(
+            err.message().unwrap(),
+            format!("name 'count' is used prior to {declaration} declaration")
+        );
+    }
+}
+
+#[test]
 fn default_assignment_before_global_declaration_returns_syntax_error() {
     let err = get_parse_err(
         "def outer():\n    def inner(value=(bound := 0)):\n        return value\n    global bound\nouter()",
@@ -1069,8 +1083,8 @@ fn module_with_too_many_names_returns_syntax_error() {
 }
 
 #[test]
-fn module_with_too_many_interned_strings_returns_syntax_error() {
-    // 66 000 distinct attribute references push the executor-local interner
+fn module_with_too_many_symbols_returns_syntax_error() {
+    // 66 000 distinct attribute references push the executor-local symbol table
     // beyond the bytecode format's `u16` ID range.
     let mut code = "x = None\n".to_owned();
     for i in 0..66_000 {
@@ -1081,13 +1095,13 @@ fn module_with_too_many_interned_strings_returns_syntax_error() {
     assert_eq!(err.exc_type(), ExcType::SyntaxError);
     assert_eq!(
         err.message(),
-        Some("module has too many distinct names; the bytecode format supports up to 65536 interned strings"),
+        Some("module has too many distinct names; the bytecode format supports up to 65536 symbols"),
     );
 }
 
 #[test]
 fn dotted_import_with_too_many_components_returns_syntax_error() {
-    // each component interns the path through it, so the chain is capped
+    // each component registers a symbol for the path through it, so the chain is capped
     let code = format!("import a{}", ".a".repeat(32));
     let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
     let err = result.expect_err("expected compile error");

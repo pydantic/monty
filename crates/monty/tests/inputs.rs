@@ -752,6 +752,57 @@ fn type_object_missing_attr_uses_type_object_wording() {
 }
 
 #[test]
+fn host_class_type_operation_errors() {
+    for (code, kind, message) in [
+        ("x[int]", ExcType::TypeError, "type 'Point' is not subscriptable"),
+        (
+            "x._hidden",
+            ExcType::AttributeError,
+            "type object 'Point' has no attribute '_hidden'",
+        ),
+        (
+            "x._hidden([])",
+            ExcType::AttributeError,
+            "type object 'Point' has no attribute '_hidden'",
+        ),
+        ("x.data()", ExcType::TypeError, "'list' object is not callable"),
+    ] {
+        let mut run = MontyRun::new(code.to_owned(), "test.py", vec!["x".into()], CompileOptions::default()).unwrap();
+        let err = run.run_no_limits(vec![host_class_type_input()]).unwrap_err();
+        assert_eq!(err.exc_type(), kind, "{code}");
+        assert_eq!(err.message(), Some(message), "{code}");
+    }
+}
+
+#[test]
+fn sort_key_reports_host_lookup_and_call_errors() {
+    let point = MontyObject::class_instance(host_class_type_input(), MontyUuid::from_u128(2), []);
+    for (receiver, expected) in [
+        (host_class_type_input(), "type object 'Point' has no attribute 'rank'"),
+        (point, "'Point' object has no attribute 'rank'"),
+    ] {
+        for key in ["partial(getattr, obj)", "lambda name: obj.rank"] {
+            let code = format!("from functools import partial\nsorted(['rank'], key={key})");
+            let mut run = MontyRun::new(code, "test.py", vec!["obj".into()], CompileOptions::default()).unwrap();
+            let err = run.run_no_limits(vec![receiver.clone()]).unwrap_err();
+            assert_eq!(err.exc_type(), ExcType::AttributeError);
+            assert_eq!(err.message(), Some(expected), "{key}");
+        }
+    }
+
+    for (key, method) in [("cls", "__call__"), ("lambda item: cls.lookup(item)", "lookup")] {
+        let code = format!("sorted([1], key={key})");
+        let mut run = MontyRun::new(code, "test.py", vec!["cls".into()], CompileOptions::default()).unwrap();
+        let err = run.run_no_limits(vec![host_class_type_input()]).unwrap_err();
+        assert_eq!(err.exc_type(), ExcType::NotImplementedError);
+        assert_eq!(
+            err.message().unwrap(),
+            format!("method call '{method}' cannot suspend in this synchronous context")
+        );
+    }
+}
+
+#[test]
 fn host_class_type_attr_cycle_is_collected() {
     // Sandbox code can reach a container in a host class type's eager attrs
     // and close a cycle back to the type object. The run must still complete

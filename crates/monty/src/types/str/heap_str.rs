@@ -39,7 +39,7 @@ impl HeapStr {
         if let Some(hash) = self.cached_hash.get() {
             hash
         } else {
-            // Use the same hash as inline and interned strings for dictionary lookup.
+            // Use the same hash as inline and symbols for dictionary lookup.
             let hash = hash_python_str(self.as_str());
             self.cached_hash.set(Some(hash));
             hash
