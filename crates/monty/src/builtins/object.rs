@@ -170,10 +170,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
                 // Opaque host classes name their own constructor.
                 HeapData::HostClassType(_) => name.as_ref(),
                 // For named tuples, the native base owns the instance layout.
-                _ => ty
-                    .mro(vm.heap)
-                    .find_map(TypeRef::native)
-                    .map_or("object", Type::dunder_name),
+                _ => ty.native_base(vm.heap).dunder_name(),
             };
             return Err(ExcType::type_error_unsafe_object_new(&name, base));
         }

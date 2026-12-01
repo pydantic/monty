@@ -402,9 +402,7 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
                 } else {
                     member
                 }
-            } else if let Some(native) = class.ancestors().iter().find_map(|ancestor| ancestor.native())
-                && let Some(member) = native.class_constant(attr, vm)
-            {
+            } else if let Some(member) = TypeRef::Class(class_id).native_base(vm.heap).class_constant(attr, vm) {
                 if attr_str == "__init_subclass__" {
                     vm.heap.inc_ref(class_id);
                     bind_init_subclass(Value::Ref(class_id), member, vm.heap)
