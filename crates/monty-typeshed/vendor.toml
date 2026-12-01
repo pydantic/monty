@@ -61,4 +61,6 @@ files = [
     "typing.pyi",
     "typing_extensions.pyi",
     "unicodedata.pyi",
+    "urllib/__init__.pyi",
+    "urllib/parse.pyi",
 ]

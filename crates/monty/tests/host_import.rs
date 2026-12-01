@@ -71,6 +71,26 @@ fn stat_import_does_not_suspend() {
     assert_eq!(done.into_complete(), Some(MontyObject::string("-rw-r--r--")));
 }
 
+#[test]
+fn vendored_urllib_does_not_ask_the_host_for_submodules() {
+    let done = start(
+        "\
+from urllib import parse
+try:
+    import urllib.request
+except ModuleNotFoundError as exc:
+    message = str(exc)
+(parse.urlsplit('https://example.com/dir').hostname, message)",
+    );
+    assert_eq!(
+        done.into_complete(),
+        Some(MontyObject::tuple([
+            MontyObject::string("example.com"),
+            MontyObject::string("No module named 'urllib.request'"),
+        ]))
+    );
+}
+
 /// A reserved accelerator is unavailable even when the host can answer imports.
 #[test]
 fn stat_accelerator_import_fails_without_suspending() {

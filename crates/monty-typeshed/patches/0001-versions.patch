@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,349 +1,51 @@
+@@ -1,349 +1,52 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -343,7 +343,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -unittest: 3.0-
 -unittest._log: 3.9-
 -unittest.async_case: 3.8-
--urllib: 3.0-
+ urllib: 3.0-
 -uu: 3.0-3.12
 -uuid: 3.0-
 -venv: 3.3-

@@ -21,6 +21,8 @@ files = [
     "stat.py",
     "textwrap.py",
     "this.py",
+    "urllib/__init__.py",
+    "urllib/parse.py",
 ]
 
 # `make test-cpython` prepares all of Lib/test but runs only these suites.
