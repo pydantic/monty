@@ -111,7 +111,7 @@ fn create_class(
         let got = name.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 1, "str", got));
     };
-    let Some(tuple) = bases.get_as::<Tuple>(vm.heap) else {
+    let Some(bases) = bases.get_as::<Tuple>(vm.heap) else {
         let got = bases.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 2, "tuple", got));
     };
@@ -119,11 +119,13 @@ fn create_class(
         let got = namespace.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 3, "dict", got));
     };
-    let winner = select_metaclass(initial_metaclass, tuple, vm)?;
+    // A class statement selects its metaclass before the body runs. A direct call like
+    // `M(name, bases, namespace)` starts with M, and a base can supply a more-derived metaclass.
+    let winner = select_metaclass(initial_metaclass, bases, vm)?;
     if let TypeRef::Class(id) = winner {
         reject_metaclass_hooks(id, &["__new__", "__init__", "mro"], vm)?;
     }
-    let bases = class_bases(tuple, vm)?;
+    let bases = class_bases(bases, vm)?;
     let mro = linearize(&bases, vm)?;
 
     // Monty divergence: CPython only emits a `RuntimeWarning` for non-string
@@ -222,7 +224,9 @@ fn create_class(
     descriptor::finish_class(class_value, kwargs, vm)
 }
 
-/// Selects by nominal subtyping. Duplicate bases and C3 conflicts belong to allocation, after the body.
+/// Selects a metaclass by nominal subtyping. Duplicate bases and C3 conflicts belong to allocation, after the body.
+///
+/// [Python's metaclass selection rules](https://docs.python.org/3.14/reference/datamodel.html#determining-the-appropriate-metaclass)
 fn select_metaclass(mut winner: TypeRef, tuple: &Tuple, vm: &VM<'_>) -> RunResult<TypeRef> {
     for (index, base) in tuple.as_slice().iter().enumerate() {
         vm.heap.tracker.check_time_every(index)?;
