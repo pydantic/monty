@@ -1,5 +1,6 @@
 //! Runtime value types and their Python operations.
 
+mod bound_method;
 pub(crate) mod builtin_descriptor;
 pub mod bytes;
 pub mod callable_iterator;
@@ -47,6 +48,7 @@ pub(crate) mod sequence;
 pub mod set;
 pub mod slice;
 pub mod str;
+pub(crate) mod super_;
 pub mod time;
 pub mod timedelta;
 pub mod timezone;
@@ -57,6 +59,7 @@ mod unicode_type;
 mod unicode_type_data;
 pub mod union;
 
+pub(crate) use bound_method::{BoundMethod, bind_method};
 pub(crate) use builtin_descriptor::BuiltinDescriptor;
 pub(crate) use bytes::{Bytes, BytesIterator};
 pub(crate) use class::Class;
@@ -72,7 +75,7 @@ pub(crate) use forward_ref::ForwardRef;
 pub(crate) use generic_alias::GenericAlias;
 pub(crate) use hashlib::HashObject;
 pub(crate) use host_class::{HostClass, HostClassType};
-pub(crate) use instance::{BoundMethod, Instance, instance_call_copy_hook};
+pub(crate) use instance::{Instance, instance_call_copy_hook};
 pub(crate) use iter::{collect_iterable, collect_iterable_bounded};
 pub(crate) use itertools::ItertoolsIter;
 pub(crate) use list::List;
@@ -90,7 +93,7 @@ pub(crate) use re_match::ReMatch;
 pub(crate) use re_pattern::{BoundedCompileError, RePattern};
 pub(crate) use set::{FrozenSet, Set, SetIterator};
 pub(crate) use slice::Slice;
-pub(crate) use str::{HeapStr, StringIterator, allocate_string};
+pub(crate) use str::{HeapStr, StringIterator};
 pub(crate) use timedelta::TimeDelta;
 pub(crate) use timezone::TimeZone;
 pub(crate) use tuple::{Tuple, TupleIterator, TupleVec, allocate_tuple};

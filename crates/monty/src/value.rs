@@ -26,6 +26,7 @@ use crate::{
     identity::Identity,
     intern::{BytesId, FunctionId, Interns, LongIntId, StaticStrings, StringId},
     modules::ModuleFunctions,
+    py_attrs::{self, NativeMethod},
     py_value::PyValue,
     types::{
         Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef,
@@ -36,7 +37,7 @@ use crate::{
             PyInt, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64,
         },
         namedtuple::cmp_item_seqs,
-        str::{InlineStr, PyStr, allocate_string},
+        str::{InlineStr, PyStr},
         tuple::allocate_tuple,
     },
 };
@@ -88,6 +89,9 @@ pub(crate) enum Value {
     /// Module functions require importing a module to access (e.g., `asyncio.gather`).
     #[serde(rename = "M")]
     ModuleFunction(ModuleFunctions),
+    /// A method descriptor read from a native class.
+    #[serde(rename = "W")]
+    NativeMethod(NativeMethod),
     /// A function defined in the module (not a closure, doesn't capture any variables)
     #[serde(rename = "D")]
     DefFunction(FunctionId),
@@ -263,6 +267,7 @@ impl<'h> PyTrait<'h> for Value {
             Self::InlineString(_) => Type::Str.into(),
             Self::InternBytes(_) => Type::Bytes.into(),
             Self::Builtin(c) => c.py_type().into(),
+            Self::NativeMethod(_) => Type::MethodDescriptor.into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
             Self::Marker(m) => m.py_type().into(),
@@ -303,6 +308,10 @@ impl<'h> PyTrait<'h> for Value {
             }),
             Self::Builtin(b) => Ok(match other {
                 Self::Builtin(o) => Some(b == o),
+                _ => None,
+            }),
+            Self::NativeMethod(m) => Ok(match other {
+                Self::NativeMethod(o) => Some(m == o),
                 _ => None,
             }),
             Self::ModuleFunction(mf) => Ok(match other {
@@ -430,7 +439,7 @@ impl<'h> PyTrait<'h> for Value {
     /// values whose repr is cheap to produce:
     /// - singletons (`None`/`True`/`False`/`Ellipsis`) resolve to a pre-interned
     ///   `StringId`, so `repr`/`str`/`print`/f-strings allocate nothing at all;
-    /// - `int` formats via `itoa` straight into a right-sized `allocate_string`,
+    /// - `int` formats via `itoa` straight into a right-sized `Value::from_str`,
     ///   skipping the grow-then-shrink intermediate `String`.
     ///
     /// Every other variant takes the generic `py_repr_fmt` buffered path. `str`
@@ -447,12 +456,12 @@ impl<'h> PyTrait<'h> for Value {
             Self::NotImplemented => Ok(Self::InternString(
                 vm.interns.intern_static(StaticStrings::NotImplementedRepr),
             )),
-            Self::Int(i) => Ok(allocate_string(itoa::Buffer::new().format(*i), vm.heap)),
+            Self::Int(i) => Ok(Self::from_str(itoa::Buffer::new().format(*i), vm.heap)),
             _ => {
                 let mut s = String::new();
                 let mut heap_ids = LazyHeapSet::default();
                 self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-                Ok(allocate_string(s, vm.heap))
+                Ok(Self::from_str(s, vm.heap))
             }
         }
     }
@@ -771,6 +780,10 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
+    fn py_delitem(&self, key: Self, vm: &mut VM<'_>) -> RunResult<()> {
+        self.py_value(vm).py_delitem(key, vm)
+    }
+
     fn py_is_iterator(&self, vm: &VM<'_>) -> bool {
         // No immediate value is an iterator; interned `str`/`bytes` are iterable
         // but, as in CPython, are not their own iterators.
@@ -905,6 +918,7 @@ impl Value {
             Self::Bool(value) => PyValue::Bool(*value),
             Self::Float(value) => PyValue::Float(*value),
             Self::Builtin(value) => PyValue::Builtin(*value),
+            Self::NativeMethod(method) => PyValue::NativeMethod(*method),
             Self::ModuleFunction(value) => PyValue::ModuleFunction(*value),
             Self::DefFunction(id) => PyValue::DefFunction(*id),
             Self::Marker(value) => PyValue::Marker(*value),
@@ -1022,6 +1036,7 @@ impl Value {
             Self::InlineString(_) => Type::Str,
             Self::InternBytes(_) => Type::Bytes,
             Self::Builtin(_) => Type::BuiltinFunction,
+            Self::NativeMethod(_) => Type::MethodDescriptor,
             Self::ModuleFunction(_) | Self::DefFunction(_) => Type::Function,
             Self::Marker(m) => m.py_type(),
             Self::Property(_) => Type::Property,
@@ -1234,6 +1249,11 @@ impl Value {
             Self::Builtin(Builtins::Type(Type::Type)) => Ok(Some(hash_named("builtin", "type"))),
             Self::Builtin(Builtins::Type(ty)) => Ok(Some(hash_named("type", ty.name()))),
             // the `Debug` form carries the module too, so `time.sleep` and `asyncio.sleep` differ
+            Self::NativeMethod(method) => Ok(Some(hash_one((
+                "method_descriptor",
+                method.owner.legacy_index(),
+                method.name.raw(),
+            )))),
             Self::ModuleFunction(function) => Ok(Some(hash_named("module_function", &format!("{function:?}")))),
             // Hash functions based on function ID
             Self::DefFunction(f_id) => Ok(Some(hash_one(f_id))),
@@ -1288,6 +1308,35 @@ impl Value {
     /// Returns `AttributeError` for other types or unknown attributes.
     pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'_>) -> RunResult<CallResult> {
         match self {
+            Self::Int(i) => match attr.static_string(vm.interns) {
+                Some(StaticStrings::Real | StaticStrings::Numerator) => {
+                    return Ok(CallResult::Value(Self::Int(*i)));
+                }
+                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
+                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
+                _ => {}
+            },
+            Self::InternLongInt(id) => match attr.static_string(vm.interns) {
+                Some(StaticStrings::Real | StaticStrings::Numerator) => {
+                    return Ok(CallResult::Value(Self::InternLongInt(*id)));
+                }
+                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
+                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
+                _ => {}
+            },
+            Self::Bool(b) => match attr.static_string(vm.interns) {
+                Some(StaticStrings::Real | StaticStrings::Numerator) => {
+                    return Ok(CallResult::Value(Self::Int(i64::from(*b))));
+                }
+                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
+                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
+                _ => {}
+            },
+            Self::Float(f) => match attr.static_string(vm.interns) {
+                Some(StaticStrings::Real) => return Ok(CallResult::Value(Self::Float(*f))),
+                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Float(0.0))),
+                _ => {}
+            },
             // Instances resolve attributes (instance dict → class methods/vars,
             // binding methods) in a dedicated path that has the heap id needed to
             // build bound methods.
@@ -1310,18 +1359,28 @@ impl Value {
             // `__name__`, class constants and the members handed out as values
             // all live with the type, including the `AttributeError`.
             Self::Builtin(Builtins::Type(t)) => {
-                return match t.class_getattr(attr, vm) {
-                    Some(value) => Ok(CallResult::Value(value)),
-                    None => Err(t.attribute_error(attr, vm)),
-                };
+                return t
+                    .class_getattr(attr, vm)
+                    .map(CallResult::Value)
+                    .ok_or_else(|| t.attribute_error(attr, vm));
             }
-            // A plain `def` has its PEP 649 attributes and nothing else.
+            Self::NativeMethod(method) => {
+                if let Some(value) = method.attr(attr.as_str(vm.interns), vm) {
+                    return Ok(CallResult::Value(value));
+                }
+            }
+            // A plain `def` has its PEP 649 and defaults attributes and nothing else.
             Self::DefFunction(func_id) => {
-                if let Some(result) = annotations::function_getattr(*func_id, None, attr.as_str(vm.interns), vm) {
+                if let Some(result) = annotations::function_getattr(*func_id, None, &[], attr.as_str(vm.interns), vm) {
                     return result;
                 }
             }
             _ => {}
+        }
+        if let TypeRef::Native(ty) = self.py_type(vm)
+            && let Some(method) = py_attrs::read_member(ty, attr, Some(self), vm)
+        {
+            return Ok(CallResult::Value(method));
         }
         let type_name = self.py_type_name(vm);
         Err(ExcType::attribute_error(type_name, attr.as_str(vm.interns)))
@@ -1333,8 +1392,32 @@ impl Value {
             PyValue::from_heap(*heap_id, vm.heap).py_set_attr(name, value, vm)
         } else {
             value.drop_with(vm);
-            let type_name = self.py_type_name(vm);
-            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm.interns)))
+            let is_readonly = match self {
+                Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) => matches!(
+                    name.static_string(vm.interns),
+                    Some(
+                        StaticStrings::Real
+                            | StaticStrings::Imag
+                            | StaticStrings::Numerator
+                            | StaticStrings::Denominator
+                    )
+                ),
+                Self::Float(_) => matches!(
+                    name.static_string(vm.interns),
+                    Some(StaticStrings::Real | StaticStrings::Imag)
+                ),
+                _ => false,
+            };
+            if is_readonly {
+                let owner_type = if matches!(self, Self::Float(_)) { "float" } else { "int" };
+                Err(ExcType::attribute_error_not_writable(
+                    name.as_str(vm.interns),
+                    owner_type,
+                ))
+            } else {
+                let type_name = self.py_type_name(vm);
+                Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm.interns)))
+            }
         }
     }
 
@@ -1826,6 +1909,7 @@ impl Value {
             Self::Int(v) => Self::Int(*v),
             Self::Float(v) => Self::Float(*v),
             Self::Builtin(b) => Self::Builtin(*b),
+            Self::NativeMethod(method) => Self::NativeMethod(*method),
             Self::ModuleFunction(mf) => Self::ModuleFunction(*mf),
             Self::DefFunction(f) => Self::DefFunction(*f),
             Self::InternString(s) => Self::InternString(*s),
@@ -1976,7 +2060,7 @@ impl Value {
     /// `__call__` enables the protocol even when that member is not callable.
     pub(crate) fn is_callable(&self, vm: &VM<'_>) -> bool {
         match self {
-            Self::Builtin(_) | Self::ModuleFunction(_) | Self::DefFunction(_) => true,
+            Self::Builtin(_) | Self::ModuleFunction(_) | Self::NativeMethod(_) | Self::DefFunction(_) => true,
             Self::Ref(id) => match vm.heap.get(*id) {
                 HeapData::Instance(instance) => class_defines(instance.class(), "__call__", vm),
                 value => value.is_callable(),
@@ -2075,7 +2159,7 @@ impl EitherStr {
         match self {
             Self::Interned(id) => Value::InternString(*id),
             Self::Inline(text) => Value::InlineString(*text),
-            Self::Heap(text) => allocate_string(text.as_str(), heap),
+            Self::Heap(text) => Value::from_str(text.as_str(), heap),
         }
     }
 
@@ -2384,10 +2468,7 @@ mod tests {
     use super::*;
     use crate::{
         run::{Program, SessionTables},
-        types::{
-            LongInt,
-            str::{allocate_string_no_interning, allocate_string_on_heap},
-        },
+        types::{LongInt, str::allocate_string_on_heap},
     };
 
     #[test]
@@ -2399,23 +2480,15 @@ mod tests {
     fn inline_string_capacity_is_fifteen_utf8_bytes() {
         let mut heap = Heap::new(16, ResourceTracker::default());
         for text in ["123456789012345", "ééééééabc"] {
-            for value in [
-                allocate_string(text.to_owned(), &heap),
-                allocate_string_no_interning(text.to_owned(), &heap),
-            ] {
-                assert!(matches!(value, Value::InlineString(_)));
-                assert_eq!(value.inline_str(), Some(text));
-                value.drop_with(&mut heap);
-            }
+            let value = Value::from_str(text.to_owned(), &heap);
+            assert!(matches!(value, Value::InlineString(_)));
+            assert_eq!(value.inline_str(), Some(text));
+            value.drop_with(&mut heap);
         }
         for text in ["1234567890123456", "ééééééabcd"] {
-            for value in [
-                allocate_string(text.to_owned(), &heap),
-                allocate_string_no_interning(text.to_owned(), &heap),
-            ] {
-                assert!(matches!(value, Value::Ref(_)));
-                value.drop_with(&mut heap);
-            }
+            let value = Value::from_str(text.to_owned(), &heap);
+            assert!(matches!(value, Value::Ref(_)));
+            value.drop_with(&mut heap);
         }
     }
 
@@ -2445,7 +2518,7 @@ mod tests {
     #[test]
     fn as_either_str_keeps_inline_text_inline() {
         let heap = Heap::new(16, ResourceTracker::default());
-        let value = allocate_string("abcdefghijklmno".to_owned(), &heap);
+        let value = Value::from_str("abcdefghijklmno".to_owned(), &heap);
 
         let name = value.as_either_str(&heap).unwrap();
         assert!(matches!(name, EitherStr::Inline(_)));
@@ -2457,7 +2530,7 @@ mod tests {
         let mut heap = Heap::new(16, ResourceTracker::default());
         let interns = Interns::default();
         let start = interns.intern_static(StaticStrings::Start);
-        let value = allocate_string("start".to_owned(), &heap);
+        let value = Value::from_str("start".to_owned(), &heap);
         let name = value.as_either_str(&heap).unwrap();
         assert!(name.matches(start, &interns));
         assert_eq!(name.string_id(), None);
@@ -2466,7 +2539,7 @@ mod tests {
         assert!(matches!(name.resolve_interned(&interns), EitherStr::Interned(id) if id == start));
         value.drop_with(&mut heap);
 
-        let value = allocate_string("zzq".to_owned(), &heap);
+        let value = Value::from_str("zzq".to_owned(), &heap);
         let name = value.as_either_str(&heap).unwrap().resolve_interned(&interns);
         assert!(matches!(name, EitherStr::Inline(_)));
         assert!(!name.matches(start, &interns));

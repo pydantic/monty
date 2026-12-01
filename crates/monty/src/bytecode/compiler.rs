@@ -18,7 +18,7 @@ use super::{
     code::{Code, HandlerKind},
     op::{
         FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD, IMPORT_STAR_NAMES,
-        NAME_CALLABLE, NAME_GLOBAL_ONLY, Opcode, assert_flags,
+        NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE, assert_flags,
     },
 };
 use crate::{
@@ -27,8 +27,8 @@ use crate::{
     exception_private::{ExcType, ExceptionRaise, RunError, SimpleException},
     expressions::{
         AssignTarget, Callable, CaptureSource, CmpOperator, Comprehension, DictItem, Expr, ExprLoc, Identifier,
-        ImportName, Literal, NameScope, Node, Operator, PreparedFunctionDef, PreparedNode, SequenceItem, Submodule,
-        UnpackTarget,
+        ImportName, Literal, NameScope, Node, Operator, PreparedFunctionDef, PreparedGeneratorExpression, PreparedNode,
+        SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec},
     function::Function,
@@ -148,7 +148,12 @@ fn target_position(target: &UnpackTarget) -> CodeRange {
 /// Whether an expression can resume a pushed/suspended call at its end offset.
 fn return_expr_needs_padding(expr: &ExprLoc) -> bool {
     match &expr.expr {
-        Expr::Call { .. } | Expr::AttrCall { .. } | Expr::IndirectCall { .. } | Expr::Await(_) => true,
+        Expr::Call { .. }
+        | Expr::AttrCall { .. }
+        | Expr::IndirectCall { .. }
+        | Expr::Await(_)
+        | Expr::Yield(_)
+        | Expr::YieldFrom(_) => true,
         Expr::IfElse { orelse, .. } => return_expr_needs_padding(orelse),
         Expr::Op {
             op: Operator::And | Operator::Or,
@@ -273,6 +278,9 @@ pub struct Compiler<'a, 'i> {
     /// globals array. In function bodies this is `false` and these scopes use local
     /// opcodes that index into the stack.
     is_module_scope: bool,
+
+    /// Whether unbound local deletion raises `NameError` (class namespace semantics).
+    is_class_scope: bool,
 
     /// Number of stack-resident locals in the running frame for this code object.
     ///
@@ -537,6 +545,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             fblocks: Vec::new(),
             finally_copies: 0,
             is_module_scope,
+            is_class_scope: false,
             frame_locals,
             comp_slots: Vec::new(),
             flags,
@@ -685,6 +694,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Node::Expr(expr) => {
                 self.compile_expr(expr)?;
                 self.code.emit(Opcode::Pop)?; // Discard result
+            }
+            Node::Delete(targets) => {
+                for target in targets {
+                    self.compile_delete_target(target)?;
+                }
             }
             Node::Return(expr) => {
                 self.compile_return(expr.as_ref())?;
@@ -981,6 +995,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             func_def.is_async,
             body_code,
         )
+        .with_generator(func_def.is_generator)
         .with_annotate(annotate);
         let func_id = self.interns.push_function(function);
 
@@ -1233,6 +1248,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         flags: ScopeFlags,
     ) -> Result<Code, CompileError> {
         let mut compiler = Compiler::new(interns, false, num_locals, flags);
+        compiler.is_class_scope = true;
         compiler.compile_block(body)?;
 
         // Assembly errors (e.g. resource limits while building the dict)
@@ -1581,6 +1597,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.compile_dict_comp(key, value, generators, captured_slots)?;
             }
 
+            Expr::Generator(generator) => self.compile_generator_expression(generator)?,
+            Expr::GeneratorRaw { .. } => unreachable!("unprepared generator expression"),
             Expr::Lambda { func_def } => {
                 self.compile_lambda(func_def)?;
             }
@@ -1606,6 +1624,21 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 // Restore the full expression's position for traceback caret range
                 self.code.set_location(expr_loc.position, None);
                 self.code.emit(Opcode::Await)?;
+            }
+
+            Expr::Yield(value) => {
+                self.compile_expr(value)?;
+                self.code.set_location(expr_loc.position, None);
+                self.code.emit_u8(Opcode::Yield, YIELD_VALUE)?;
+            }
+
+            Expr::YieldFrom(value) => {
+                // `[iterator, sent]`: the first advance sends `None`, as `next()` does.
+                self.compile_expr(value)?;
+                self.code.set_location(expr_loc.position, None);
+                self.code.emit(Opcode::GetIter)?;
+                self.code.emit(Opcode::LoadNone)?;
+                self.code.emit_u8(Opcode::Yield, YIELD_FROM)?;
             }
 
             Expr::Slice { lower, upper, step } => {
@@ -1701,6 +1734,12 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     self.code.emit_load_local(slot)
                 }
             }
+            NameScope::Global if self.class_annotations_global(ident) => self.code.emit_name_op(
+                Opcode::LoadName,
+                slot,
+                ident.name_id,
+                NAME_GLOBAL_ONLY | NAME_REQUIRE_BINDING,
+            ),
             NameScope::Global if self.flags.globals_by_name => {
                 self.code
                     .emit_name_op(Opcode::LoadName, slot, ident.name_id, NAME_GLOBAL_ONLY)
@@ -1742,6 +1781,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     fn compile_name_callable(&mut self, ident: &Identifier) -> Result<(), CompileError> {
         let slot = ident.namespace_id().as_u16();
         match ident.scope {
+            NameScope::Global if self.class_annotations_global(ident) => self.compile_name(ident),
             NameScope::Global if self.flags.globals_by_name => {
                 self.code
                     .emit_name_op(Opcode::LoadName, slot, ident.name_id, NAME_CALLABLE | NAME_GLOBAL_ONLY)
@@ -1761,6 +1801,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             // Local, Cell, and CompVar can't be external functions - use regular load
             NameScope::Local | NameScope::Cell | NameScope::CompVar => self.compile_name(ident),
         }
+    }
+
+    /// Class annotation lookups cannot fall back to Monty's synthetic module dict.
+    fn class_annotations_global(&self, ident: &Identifier) -> bool {
+        self.is_class_scope && self.flags.future_annotations && self.interns.get_str(ident.name_id) == "__annotations__"
     }
 
     /// Compiles storing the top of stack to a variable.
@@ -3093,6 +3138,48 @@ impl<'a, 'i> Compiler<'a, 'i> {
     // Comprehension Compilation
     // ========================================================================
 
+    /// Creates a generator function and calls it with the enclosing scope's first iterator.
+    fn compile_generator_expression(&mut self, generator: &PreparedGeneratorExpression) -> Result<(), CompileError> {
+        let PreparedGeneratorExpression {
+            func_def,
+            elt,
+            generators,
+            captured_slots,
+        } = generator;
+        check_comp_generators(generators.len(), elt.position)?;
+        let flags = ScopeFlags {
+            await_scope: AwaitScope::OutsideAsyncFunction,
+            ..self.flags
+        };
+        self.emit_make_callable(func_def, "generator expression", |interns, namespace_size| {
+            let mut body = Compiler::new(interns, false, namespace_size, flags);
+            body.code.set_location(generators[0].iter.position, None);
+            let iterator = func_def
+                .signature
+                .param_names()
+                .next()
+                .expect("generator iterator parameter");
+            body.code.register_local_name(0, iterator);
+            for (slot, name) in func_def.free_var_slots.iter().zip(&func_def.free_var_names) {
+                body.code.register_local_name(slot.as_u16(), *name);
+            }
+            body.enter_captured_comp_cells(captured_slots, elt.position)?;
+            body.code.emit_load_local(0)?;
+            body.compile_comprehension_generators(generators, 0, true, |body| {
+                body.compile_expr(elt)?;
+                body.code.emit_u8(Opcode::Yield, YIELD_VALUE)?;
+                body.code.emit(Opcode::Pop)
+            })?;
+            body.exit_captured_comp_cells(captured_slots)?;
+            body.code.emit(Opcode::LoadNone)?;
+            body.code.emit(Opcode::ReturnValue)?;
+            Ok(body.finish())
+        })?;
+        self.compile_expr(&generators[0].iter)?;
+        self.code.emit(Opcode::GetIter)?;
+        self.code.emit_u8(Opcode::CallFunction, 1)
+    }
+
     /// Compiles a list comprehension: `[elt for target in iter if cond...]`
     ///
     /// Bytecode structure:
@@ -3134,7 +3221,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             .expect("list comp: BuildList kept us live, stack_depth must be Some");
         self.enter_captured_comp_cells(captured_slots, elt.position)?;
 
-        self.compile_comprehension_generators(generators, 0, |compiler| {
+        self.compile_comprehension_generators(generators, 0, false, |compiler| {
             compiler.compile_expr(elt)?;
             if compiler.code.is_dead() {
                 return Ok(());
@@ -3165,7 +3252,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             .expect("set comp: BuildSet kept us live, stack_depth must be Some");
         self.enter_captured_comp_cells(captured_slots, elt.position)?;
 
-        self.compile_comprehension_generators(generators, 0, |compiler| {
+        self.compile_comprehension_generators(generators, 0, false, |compiler| {
             compiler.compile_expr(elt)?;
             if compiler.code.is_dead() {
                 return Ok(());
@@ -3197,7 +3284,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             .expect("dict comp: BuildDict kept us live, stack_depth must be Some");
         self.enter_captured_comp_cells(captured_slots, key.position)?;
 
-        self.compile_comprehension_generators(generators, 0, |compiler| {
+        self.compile_comprehension_generators(generators, 0, false, |compiler| {
             compiler.compile_expr(key)?;
             compiler.compile_expr(value)?;
             if compiler.code.is_dead() {
@@ -3284,7 +3371,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     ///    did with the dedicated-region scheme).
     /// 5. Either recurse for the next generator, or call `body_fn` at the
     ///    innermost level (which emits the element expression and
-    ///    `LIST_APPEND` / `SET_ADD` / `DICT_SET_ITEM`).
+    ///    `LIST_APPEND` / `SET_ADD` / `DICT_SET_ITEM` / `YIELD`).
     /// 6. Per-iteration `POP` for each comp-var leaf produced by this
     ///    generator's target, restoring the loop-start stack shape.
     /// 7. Jump back to loop start.
@@ -3292,13 +3379,15 @@ impl<'a, 'i> Compiler<'a, 'i> {
         &mut self,
         generators: &[Comprehension],
         index: usize,
+        iterator_ready: bool,
         body_fn: impl FnOnce(&mut Self) -> Result<(), CompileError>,
     ) -> Result<(), CompileError> {
         let generator = &generators[index];
 
-        // Compile iterator expression
-        self.compile_expr(&generator.iter)?;
-        self.code.emit(Opcode::GetIter)?;
+        if !iterator_ready {
+            self.compile_expr(&generator.iter)?;
+            self.code.emit(Opcode::GetIter)?;
+        }
 
         // Loop start
         let loop_start = self.code.current_jump_target();
@@ -3322,7 +3411,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
         // Recurse or emit body.
         if index + 1 < generators.len() {
-            self.compile_comprehension_generators(generators, index + 1, body_fn)?;
+            self.compile_comprehension_generators(generators, index + 1, false, body_fn)?;
         } else {
             body_fn(self)?;
         }
@@ -4085,34 +4174,58 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(())
     }
 
-    /// Compiles deletion of a variable.
-    ///
-    /// At module level, `Local` scope emits `DeleteGlobal`
-    /// because module-level locals live in the globals array.
-    ///
-    /// Function-scope `Local` deletes are limited to the first 256 slots
-    /// because the only available opcode (`DeleteLocal`) takes a `u8`
-    /// operand; a wide variant has not been added because slot-255 deletes
-    /// are essentially unreachable in real code (each `except ... as e`
-    /// implicitly emits a delete on the bound name, but functions with 256+
-    /// locals plus an `except as` are exotic enough that we surface a
-    /// `SyntaxError` rather than introduce a new opcode just for this).
+    /// Compiles deletion of a name, item, attribute or group of targets.
+    fn compile_delete_target(&mut self, target: &UnpackTarget) -> Result<(), CompileError> {
+        match target {
+            UnpackTarget::Name(name) => {
+                self.code.set_location(name.position, None);
+                self.compile_delete(name)?;
+            }
+            UnpackTarget::Subscript {
+                container,
+                index,
+                position,
+            } => {
+                self.compile_expr(container)?;
+                self.compile_expr(index)?;
+                self.code.set_location(*position, None);
+                self.code.emit(Opcode::DeleteSubscr)?;
+            }
+            UnpackTarget::Attr { object, attr, position } => {
+                let name = attr.string_id().expect("attribute name in AST must be interned");
+                self.compile_expr(object)?;
+                self.code.set_location(*position, None);
+                let name_const = self.code.add_const(Value::InternString(name))?;
+                self.code.emit_u16(Opcode::LoadConst, name_const)?;
+                self.code
+                    .emit_call_builtin_function(BuiltinsFunctions::Delattr as u8, 2)?;
+                self.code.emit(Opcode::Pop)?;
+            }
+            UnpackTarget::Tuple { targets, .. } => {
+                for target in targets {
+                    self.compile_delete_target(target)?;
+                }
+            }
+            UnpackTarget::Starred(_) => unreachable!("starred deletion targets are rejected by the parser"),
+        }
+        Ok(())
+    }
+
+    /// Unbinds a name in its resolved scope.
     fn compile_delete(&mut self, target: &Identifier) -> Result<(), CompileError> {
         let slot = target.namespace_id().as_u16();
         match target.scope {
             NameScope::Local => {
                 if self.is_module_scope {
                     self.code.emit_u16(Opcode::DeleteGlobal, slot)?;
-                } else if let Ok(s) = u8::try_from(slot) {
-                    self.code.emit_u8(Opcode::DeleteLocal, s)?;
                 } else {
-                    return Err(CompileError::new(
-                        format!(
-                            "cannot delete local variable in function with more than {} locals (slot {slot})",
-                            u16::from(u8::MAX) + 1,
-                        ),
-                        target.position,
-                    ));
+                    self.code.register_local_name(slot, target.name_id);
+                    match u8::try_from(slot) {
+                        Ok(slot) if !self.is_class_scope => self.code.emit_u8(Opcode::DeleteLocal, slot)?,
+                        _ => self
+                            .code
+                            .emit_u16_u8(Opcode::DeleteLocalW, slot, u8::from(self.is_class_scope))?,
+                    }
                 }
             }
             NameScope::Global if self.flags.globals_by_name => {
@@ -4126,8 +4239,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.code.emit_name_op(Opcode::DeleteName, slot, target.name_id, 0)?;
             }
             NameScope::Cell => {
-                // unbind the cell (CPython's DELETE_DEREF) so a captured
-                // `except ... as` target reads as unbound after cleanup
+                self.code.register_local_name(slot, target.name_id);
                 self.code.emit_u16(Opcode::DeleteCell, slot)?;
             }
             NameScope::CompVar => unreachable!("no syntax exists to `del` a comprehension variable"),

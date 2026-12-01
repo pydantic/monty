@@ -20,7 +20,7 @@ use crate::{
     builtins::Builtins,
     bytecode::VM,
     defer_drop,
-    exception_private::{RunError, RunResult, SimpleException},
+    exception_private::{ExceptionValue, RunError, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput},
     intern::StringId,
     modules::dataclasses,
@@ -34,7 +34,6 @@ use crate::{
         instance::{class_defines, class_defines_not_none, class_name},
         list::List,
         set::{FrozenSet, Set},
-        str::allocate_string,
         time as time_type, timedelta as timedelta_type,
     },
     value::{EitherStr, Value},
@@ -453,6 +452,7 @@ impl GraphExporter {
             HeapReadOutput::MapFilter(iter) => {
                 MontyNode::Repr(format!("<{} object>", iter.py_type(vm).name(vm.heap, vm.interns)))
             }
+            HeapReadOutput::Generator(generator) => MontyNode::Repr(generator.get(vm.heap).boundary_repr(vm.interns)),
             HeapReadOutput::DirScan(scan) => MontyNode::Repr(scan.get(vm.heap).boundary_repr()),
             // A placeholder despite the real in-sandbox repr (`count(0)`),
             // which would recurse into `repeat`'s arbitrary object.
@@ -905,7 +905,7 @@ impl MontyTypeExt for MontyType {
             Type::SpecialForm => Self::SpecialForm,
             Type::Path => Self::Path,
             Type::Property => Self::Property,
-            Type::ClassMethod | Type::StaticMethod => return None,
+            Type::ClassMethod | Type::StaticMethod | Type::MethodDescriptor => return None,
             Type::Object => Self::Object,
             Type::RePattern => Self::RePattern,
             Type::ReMatch => Self::ReMatch,
@@ -936,7 +936,7 @@ fn import_node(
         MontyNode::BigInt(bi) => Ok(LongInt::new(bi).into_value(vm.heap)),
         MontyNode::Float(f) => Ok(Value::Float(f)),
         MontyNode::Complex(c) => Ok(Complex::new(c.real, c.imag).into_value(vm.heap)),
-        MontyNode::String(s) => Ok(allocate_string(s, vm.heap)),
+        MontyNode::String(s) => Ok(Value::from_str(s, vm.heap)),
         MontyNode::Bytes(b) => Ok(Value::allocate(Bytes::new(b), vm.heap)),
         MontyNode::List(ids) => {
             let values = clone_children(&ids, built, vm);
@@ -1069,7 +1069,7 @@ fn import_node(
         }
         MontyNode::Exception { exc_type, arg } => {
             let exc = SimpleException::new(exc_type, arg);
-            Ok(Value::allocate(exc, vm.heap))
+            Ok(Value::allocate(ExceptionValue::from(exc), vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object
         // itself; a host class resolves to its single `HostClassType` entry,

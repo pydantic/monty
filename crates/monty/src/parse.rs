@@ -1,4 +1,4 @@
-use std::{borrow::Cow, cmp::Ordering, fmt};
+use std::{borrow::Cow, cmp::Ordering, fmt, mem};
 
 use ahash::AHashSet;
 use monty_types::{FormatComplex, FormatFloat, MontyException, StackFrame, StringRepr, bytes_repr};
@@ -17,7 +17,6 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::{
     args::{ArgExprs, CallArg, CallKwarg, Kwarg},
-    builtins::{Builtins, BuiltinsFunctions},
     exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RunError, SimpleException},
     expressions::{
         AssignTarget, Callable, CmpOperator, Comprehension, DictItem, Expr, ExprLoc, Identifier, ImportName, Literal,
@@ -148,6 +147,8 @@ pub struct RawFunctionDef {
     pub body: Vec<ParseNode>,
     /// Whether this is an async function (`async def`).
     pub is_async: bool,
+    /// Whether the body contains `yield` in its own scope, making a call create a generator.
+    pub is_generator: bool,
     /// The `__annotate__(format)` function of an annotated `def` (PEP 649), built by
     /// [`Parser::synthesize_annotate`]; `None` when nothing is annotated.
     pub annotate: Option<Box<Self>>,
@@ -435,6 +436,36 @@ pub struct Parser<'a, 'i> {
     /// Whether a `__future__` import may still appear: only a docstring and
     /// other `__future__` imports precede one, at module level.
     future_allowed: bool,
+    /// Where a `yield` parsed now would bind; see [`YieldScope`].
+    yield_scope: YieldScope,
+    comprehension: ComprehensionContext,
+}
+
+/// Syntax restrictions inherited through nested comprehensions.
+#[derive(Default)]
+struct ComprehensionContext {
+    /// Assignment expressions are forbidden here, even in nested scopes.
+    in_iterable: bool,
+    /// An `await` here would make a generator expression asynchronous.
+    in_generator: bool,
+}
+
+/// The scope a `yield` would belong to, tracked so the enclosing `def` or `lambda`
+/// learns it is a generator and misplaced yields get CPython's `SyntaxError`s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum YieldScope {
+    /// Module or class body, where `yield` is an error.
+    Outside,
+    /// A `def` or `lambda` body; `yields` records whether one has been seen, and
+    /// `is_async` rejects `yield from`.
+    Function {
+        yields: bool,
+        is_async: bool,
+    },
+    /// A comprehension's own scope, named for the error message. Its first
+    /// iterable is evaluated in the enclosing scope, so it is not in here.
+    Comprehension(&'static str),
+    GeneratorExpression,
 }
 
 impl<'a, 'i> Parser<'a, 'i> {
@@ -453,6 +484,8 @@ impl<'a, 'i> Parser<'a, 'i> {
             class_keyword_offsets,
             future_annotations,
             future_allowed: true,
+            yield_scope: YieldScope::Outside,
+            comprehension: ComprehensionContext::default(),
         }
     }
 
@@ -736,30 +769,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Some(value) => Some(self.parse_expression(*value)?),
                 None => None,
             })),
-            Stmt::Delete(d) => {
-                let position = self.convert_range(d.range);
-                let mut targets = d.targets.into_iter();
-                let Some(AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. })) = targets.next() else {
-                    return Err(ParseError::not_implemented("the 'del' statement", position));
-                };
-                if targets.next().is_some() {
-                    return Err(ParseError::not_implemented("multiple del targets", position));
-                }
-                let object = self.parse_expression(*value)?;
-                let name = self.interner.intern(attr.id());
-                // CPython underlines the deleted attribute, excluding the `del` keyword.
-                let target_position = self.convert_range(range);
-                Ok(Node::Expr(ExprLoc::new(
-                    target_position,
-                    Expr::Call {
-                        callable: Callable::Builtin(Builtins::Function(BuiltinsFunctions::Delattr)),
-                        args: Box::new(ArgExprs::Two(
-                            object,
-                            ExprLoc::new(position, Expr::Literal(Literal::Str(name))),
-                        )),
-                    },
-                )))
-            }
+            Stmt::Delete(d) => self.parse_delete(d.targets),
             Stmt::TypeAlias(t) => Err(ParseError::not_implemented("type aliases", self.convert_range(t.range))),
             Stmt::Assign(ast::StmtAssign {
                 mut targets,
@@ -1183,9 +1193,15 @@ impl<'a, 'i> Parser<'a, 'i> {
                 name.position,
             )?))
         };
-        // Parse function body recursively
-        let body = self.parse_statements(function.body)?;
+        // Parse function body recursively, recording whether its own scope yields.
         let is_async = function.is_async;
+        let (body, is_generator) = self.in_function_scope(is_async, |parser| parser.parse_statements(function.body))?;
+        if is_async && is_generator {
+            return Err(ParseError::not_implemented(
+                "async generator functions",
+                self.convert_range(function.range),
+            ));
+        }
 
         Ok((
             RawFunctionDef {
@@ -1193,6 +1209,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 signature,
                 body,
                 is_async,
+                is_generator,
                 annotate,
                 is_annotate: false,
             },
@@ -1286,6 +1303,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             },
             body,
             is_async: false,
+            is_generator: false,
             annotate: None,
             is_annotate: true,
         })
@@ -1303,19 +1321,23 @@ impl<'a, 'i> Parser<'a, 'i> {
         position: CodeRange,
     ) -> Result<Vec<DictItem>, ParseError> {
         let mut items = Vec::with_capacity(annotations.len());
-        for (name, mut annotation) in annotations {
-            self.check_annotation(&annotation)?;
+        for (name, annotation) in annotations {
             let key = ExprLoc::new(position, Expr::Literal(Literal::Str(name)));
-            let value = if self.future_annotations {
-                let range = self.convert_range(annotation.range());
-                let text_id = self.interner.intern(&stringize_annotation(&mut annotation));
-                ExprLoc::new(range, Expr::Literal(Literal::Str(text_id)))
-            } else {
-                self.parse_expression(*annotation)?
-            };
-            items.push(DictItem::Pair(key, value));
+            items.push(DictItem::Pair(key, self.parse_annotation(*annotation)?));
         }
         Ok(items)
+    }
+
+    /// Parses an annotation or stringizes it under `from __future__ import annotations`.
+    fn parse_annotation(&mut self, mut annotation: AstExpr) -> Result<ExprLoc, ParseError> {
+        self.check_annotation(&annotation)?;
+        if self.future_annotations {
+            let range = self.convert_range(annotation.range());
+            let text_id = self.interner.intern(&stringize_annotation(&mut annotation));
+            Ok(ExprLoc::new(range, Expr::Literal(Literal::Str(text_id))))
+        } else {
+            self.parse_expression(annotation)
+        }
     }
 
     /// Parses decorator expressions in source order.
@@ -1342,7 +1364,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// runs in its own scope and returns the namespace `Dict` that
     /// `type(name, bases, dict, **kw)` turns into the class. Methods become nested `FunctionDef`s; class variables become `Assign`s with arbitrary
     /// expressions (`name = <expr>` / `name: T = <expr>`). Every member name is
-    /// recorded in `members`, in source order, for namespace assembly.
+    /// collected during preparation for namespace assembly.
     ///
     /// `pass` and `...` are ignored; a leading docstring becomes a `__doc__`
     /// member, and annotated names the class's `__annotate__` function. Class
@@ -1381,16 +1403,18 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
 
         let name = self.identifier(&class.name.id, class.name.range);
-        // The class-body statements (in source order) and the member names they
-        // bind. Both methods and class vars are ordinary bindings of the body
-        // scope; `members` records the order so the compiler can assemble the
-        // namespace dict from the body's locals.
         let mut body = Vec::new();
-        let mut members = Vec::new();
-        // `(name, annotation)` pairs, compiled into the class's `__annotate__`
-        // below (or, under `from __future__ import annotations`, stringized
-        // into `__annotations__`).
-        let mut annotations: Vec<(StringId, Box<AstExpr>)> = Vec::new();
+        // CPython's SETUP_ANNOTATIONS creates this dict before any class-body statement.
+        let future_annotations_target =
+            (self.future_annotations && class.body.iter().any(|stmt| matches!(stmt, Stmt::AnnAssign(_)))).then(|| {
+                let target = Identifier::new(self.interner.intern("__annotations__"), position);
+                body.push(Node::Assign {
+                    target,
+                    object: ExprLoc::new(position, Expr::Dict(Vec::new())),
+                });
+                target
+            });
+        let mut annotations = Vec::new();
 
         // CPython stores the class docstring as a real `__doc__` entry in the
         // class dict (`None` when absent), so synthesize a `__doc__ = <docstring
@@ -1399,10 +1423,13 @@ impl<'a, 'i> Parser<'a, 'i> {
         // `__doc__ = ...` later in the body overwrites it, as in CPython.
         let doc_target = Identifier::new(self.interner.intern("__doc__"), self.convert_range(class.name.range));
         let mut doc_value = ExprLoc::new(self.convert_range(class.name.range), Expr::Literal(Literal::None));
-        // Pre-intern "__class__" so Prepare (which holds &CompileInterns) can look up
-        // StaticStrings::DunderClass even if no method body explicitly mentions the identifier.
+        // Prepare only borrows the interner. Intern `__class__` here because a
+        // `super` reference can capture it even if no method names it explicitly.
         self.interner.intern("__class__");
 
+        // A class body cannot yield, even inside a function; methods open their own scope.
+        // Not restored on error, which abandons the whole parse.
+        let outer_yield_scope = mem::replace(&mut self.yield_scope, YieldScope::Outside);
         for (i, stmt) in class.body.into_iter().enumerate() {
             match stmt {
                 Stmt::FunctionDef(function) => {
@@ -1417,7 +1444,6 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.reject_class_body_walrus(&decorator.expression)?;
                     }
                     let (method, decorators) = self.parse_function_def(function)?;
-                    members.push(method.name);
                     body.push(Node::FunctionDef {
                         def: method,
                         decorators,
@@ -1439,17 +1465,14 @@ impl<'a, 'i> Parser<'a, 'i> {
                         ));
                     };
                     let ident = self.identifier(id, *name_range);
-                    self.parse_class_var(ident, *value, &mut members, &mut body)?;
+                    self.parse_class_var(ident, *value, &mut body)?;
                 }
-                // `name: T [= <expr>]` — an annotated class-level name. The
-                // annotation goes into the class's `__annotate__` (see below); a
-                // value additionally makes it a class variable. A bare `name: T`
-                // records the annotation but binds no value (matching CPython).
                 Stmt::AnnAssign(ast::StmtAnnAssign {
                     target,
                     annotation,
                     value,
                     range,
+                    simple,
                     ..
                 }) => {
                     if let AstExpr::Name(ast::ExprName {
@@ -1457,9 +1480,25 @@ impl<'a, 'i> Parser<'a, 'i> {
                     }) = *target
                     {
                         let ident = self.identifier(&id, name_range);
-                        annotations.push((ident.name_id, annotation));
                         if let Some(value) = value {
-                            self.parse_class_var(ident, *value, &mut members, &mut body)?;
+                            self.parse_class_var(ident, *value, &mut body)?;
+                        }
+                        if let Some(target) = future_annotations_target {
+                            if simple {
+                                let target_position = self.convert_range(range);
+                                let target = Identifier::new(target.name_id, target_position);
+                                let value = self.parse_annotation(*annotation)?;
+                                body.push(Node::SubscriptAssign {
+                                    target: ExprLoc::new(target_position, Expr::Name(target)),
+                                    index: ExprLoc::new(ident.position, Expr::Literal(Literal::Str(ident.name_id))),
+                                    value,
+                                    target_position,
+                                });
+                            } else {
+                                self.check_annotation(&annotation)?;
+                            }
+                        } else {
+                            annotations.push((ident.name_id, annotation));
                         }
                     } else if value.is_some() {
                         // Complex target with a value (`x.y: T = v`) is unsupported;
@@ -1473,6 +1512,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                             self.convert_range(range),
                         ));
                     }
+                }
+                Stmt::Delete(d) => {
+                    for target in &d.targets {
+                        self.reject_class_body_walrus(target)?;
+                    }
+                    body.push(self.parse_delete(d.targets)?);
                 }
                 // `pass` and `...` (the common `class C: ...` stub idiom) are
                 // no-ops. A leading string literal is the class docstring and
@@ -1507,50 +1552,23 @@ impl<'a, 'i> Parser<'a, 'i> {
                 }
             }
         }
+        self.yield_scope = outer_yield_scope;
 
-        // The synthesized `__doc__` binding runs first (like CPython's docstring
-        // store); the namespace assembly loads final local values, so an explicit
-        // `__doc__` member still wins.
-        members.insert(0, doc_target);
         body.insert(
-            0,
+            usize::from(future_annotations_target.is_some()),
             Node::Assign {
                 target: doc_target,
                 object: doc_value,
             },
         );
 
-        // Last statement so the values are assembled after all members exist.
-        // CPython's compiler stores the class's `__annotate__` under
-        // `__annotate_func__`; under `from __future__ import annotations` it
-        // stores the stringized dict as `__annotations__` instead.
         if !annotations.is_empty() {
-            if self.future_annotations {
-                let annotations_target = Identifier::new(self.interner.intern("__annotations__"), position);
-                if members.iter().any(|m| m.name_id == annotations_target.name_id) {
-                    // Being last, the synthetic assignment would clobber the body's own
-                    // binding and lose these entries. CPython stores into whatever the name
-                    // holds instead — merging into a dict, `TypeError` otherwise.
-                    return Err(ParseError::not_implemented(
-                        "assigning `__annotations__` in a class body with annotated names",
-                        position,
-                    ));
-                }
-                let items = self.annotation_items(annotations, position)?;
-                members.push(annotations_target);
-                body.push(Node::Assign {
-                    target: annotations_target,
-                    object: ExprLoc::new(position, Expr::Dict(items)),
-                });
-            } else {
-                let annotate_target = Identifier::new(self.interner.intern("__annotate_func__"), position);
-                let def = self.synthesize_annotate(annotations, annotate_target.name_id, position)?;
-                members.push(annotate_target);
-                body.push(Node::FunctionDef {
-                    def,
-                    decorators: Vec::new(),
-                });
-            }
+            let annotate_id = self.interner.intern("__annotate_func__");
+            let def = self.synthesize_annotate(annotations, annotate_id, position)?;
+            body.push(Node::FunctionDef {
+                def,
+                decorators: Vec::new(),
+            });
         }
 
         // Wrap the body statements in a synthetic zero-arg function. The class
@@ -1562,6 +1580,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             signature: ParsedSignature::default(),
             body,
             is_async: false,
+            is_generator: false,
             annotate: None,
             is_annotate: false,
         };
@@ -1571,7 +1590,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             bases,
             keywords,
             body,
-            members,
+            members: Vec::new(),
             decorators,
             position,
         })
@@ -1609,19 +1628,15 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
     }
 
-    /// Parses a class-variable value and records the binding: rejects class-scope
-    /// walrus, parses the value expression, and appends the member / `Assign` pair
-    /// shared by the `Assign` and `AnnAssign` class-body arms.
+    /// Parses a class-variable assignment, rejecting class-scope walrus.
     fn parse_class_var(
         &mut self,
         ident: Identifier,
         value: AstExpr,
-        members: &mut Vec<Identifier>,
         body: &mut Vec<ParseNode>,
     ) -> Result<(), ParseError> {
         self.reject_class_body_walrus(&value)?;
         let object = self.parse_expression(value)?;
-        members.push(ident);
         body.push(Node::Assign { target: ident, object });
         Ok(())
     }
@@ -1816,6 +1831,12 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::Named(ast::ExprNamed {
                 target, value, range, ..
             }) => {
+                if self.comprehension.in_iterable {
+                    return Err(ParseError::syntax(
+                        "assignment expression cannot be used in a comprehension iterable expression",
+                        self.convert_range(range),
+                    ));
+                }
                 let target_ident = self.parse_identifier(*target)?;
                 let value_expr = self.parse_expression(*value)?;
                 Ok(ExprLoc::new(
@@ -1898,15 +1919,16 @@ impl<'a, 'i> Parser<'a, 'i> {
                     ParsedSignature::default()
                 };
 
-                // Parse the body expression
-                let body = Box::new(self.parse_expression(*body)?);
+                // Parse the body expression; `lambda: (yield)` is a generator.
+                let (body, is_generator) = self.in_function_scope(false, |parser| parser.parse_expression(*body))?;
 
                 Ok(ExprLoc::new(
                     position,
                     Expr::LambdaRaw {
                         name_id,
                         signature,
-                        body,
+                        body: Box::new(body),
+                        is_generator,
                     },
                 ))
             }
@@ -1951,8 +1973,9 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::ListComp(ast::ExprListComp {
                 elt, generators, range, ..
             }) => {
-                let elt = Box::new(self.parse_expression(*elt)?);
-                let generators = self.parse_comprehension_generators(generators)?;
+                let scope = YieldScope::Comprehension("list comprehension");
+                let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
+                let generators = self.parse_comprehension_generators(generators, scope)?;
                 Ok(ExprLoc::new(
                     self.convert_range(range),
                     Expr::ListComp {
@@ -1965,8 +1988,9 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::SetComp(ast::ExprSetComp {
                 elt, generators, range, ..
             }) => {
-                let elt = Box::new(self.parse_expression(*elt)?);
-                let generators = self.parse_comprehension_generators(generators)?;
+                let scope = YieldScope::Comprehension("set comprehension");
+                let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
+                let generators = self.parse_comprehension_generators(generators, scope)?;
                 Ok(ExprLoc::new(
                     self.convert_range(range),
                     Expr::SetComp {
@@ -1994,9 +2018,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.convert_range(range),
                     )
                 })?;
-                let key = Box::new(self.parse_expression(*key)?);
-                let value = Box::new(self.parse_expression(*value)?);
-                let generators = self.parse_comprehension_generators(generators)?;
+                let scope = YieldScope::Comprehension("dict comprehension");
+                let (key, value) = self.in_yield_scope(scope, |parser| {
+                    Ok((parser.parse_expression(*key)?, parser.parse_expression(*value)?))
+                })?;
+                let (key, value) = (Box::new(key), Box::new(value));
+                let generators = self.parse_comprehension_generators(generators, scope)?;
                 Ok(ExprLoc::new(
                     self.convert_range(range),
                     Expr::DictComp {
@@ -2010,32 +2037,43 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::Generator(ast::ExprGenerator {
                 elt, generators, range, ..
             }) => {
-                // TODO: When proper generators are implemented, this should produce
-                // Expr::Generator instead of Expr::ListComp. Currently we treat generator
-                // expressions as list comprehensions since we don't have generator support.
-                let elt = Box::new(self.parse_expression(*elt)?);
-                let generators = self.parse_comprehension_generators(generators)?;
+                let name_id = self.interner.intern("<genexpr>");
+                self.interner.intern(".0");
+                let scope = YieldScope::GeneratorExpression;
+                let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
+                let generators = self.parse_comprehension_generators(generators, scope)?;
                 Ok(ExprLoc::new(
                     self.convert_range(range),
-                    Expr::ListComp {
+                    Expr::GeneratorRaw {
+                        name_id,
                         elt,
                         generators,
-                        captured_slots: Vec::new(),
                     },
                 ))
             }
             AstExpr::Await(a) => {
+                if self.comprehension.in_generator {
+                    return Err(ParseError::not_implemented(
+                        "async generator expressions",
+                        self.convert_range(a.range),
+                    ));
+                }
                 let value = self.parse_expression(*a.value)?;
                 Ok(ExprLoc::new(self.convert_range(a.range), Expr::Await(Box::new(value))))
             }
-            AstExpr::Yield(y) => Err(ParseError::not_implemented(
-                "yield expressions",
-                self.convert_range(y.range),
-            )),
-            AstExpr::YieldFrom(y) => Err(ParseError::not_implemented(
-                "yield from expressions",
-                self.convert_range(y.range),
-            )),
+            AstExpr::Yield(y) => {
+                let position = self.mark_generator_scope(y.range, "yield")?;
+                let value = match y.value {
+                    Some(value) => self.parse_expression(*value)?,
+                    None => ExprLoc::new(position, Expr::Literal(Literal::None)),
+                };
+                Ok(ExprLoc::new(position, Expr::Yield(Box::new(value))))
+            }
+            AstExpr::YieldFrom(y) => {
+                let position = self.mark_generator_scope(y.range, "yield from")?;
+                let value = self.parse_expression(*y.value)?;
+                Ok(ExprLoc::new(position, Expr::YieldFrom(Box::new(value))))
+            }
             AstExpr::Compare(ast::ExprCompare {
                 ops, operands, range, ..
             }) => {
@@ -2449,31 +2487,55 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
     }
 
+    /// Parses a deletion using the same target shapes as unpacking, without stars.
+    fn parse_delete(&mut self, targets: Vec<AstExpr>) -> Result<ParseNode, ParseError> {
+        let targets = targets
+            .into_iter()
+            .map(|target| self.parse_target(target, true))
+            .collect::<Result<_, _>>()?;
+        Ok(Node::Delete(targets))
+    }
+
     /// Parses an unpack target - either a single identifier or a nested tuple.
     ///
     /// Handles patterns like `a` (single variable), `a, b` (flat tuple), or `(a, b), c` (nested).
     /// Includes depth tracking to prevent stack overflow from deeply nested structures.
     fn parse_unpack_target(&mut self, ast: AstExpr) -> Result<UnpackTarget, ParseError> {
+        self.parse_target(ast, false)
+    }
+
+    fn parse_target(&mut self, ast: AstExpr, deleting: bool) -> Result<UnpackTarget, ParseError> {
         self.decr_depth_remaining(|| ast.range())?;
-        let result = self.parse_unpack_target_impl(ast);
+        let result = self.parse_target_impl(ast, deleting);
         self.depth_remaining += 1;
         result
     }
 
-    fn parse_unpack_target_impl(&mut self, ast: AstExpr) -> Result<UnpackTarget, ParseError> {
+    fn parse_target_impl(&mut self, ast: AstExpr, deleting: bool) -> Result<UnpackTarget, ParseError> {
         match ast {
-            AstExpr::Name(ast::ExprName { id, range, .. }) => Ok(UnpackTarget::Name(self.identifier(&id, range))),
+            AstExpr::Name(ast::ExprName { id, range, .. }) => {
+                if deleting && id.as_str() == "__debug__" {
+                    Err(ParseError::syntax("cannot delete __debug__", self.convert_range(range)))
+                } else {
+                    Ok(UnpackTarget::Name(self.identifier(&id, range)))
+                }
+            }
             AstExpr::Tuple(ast::ExprTuple { elts, range, .. }) => {
                 let position = self.convert_range(range);
                 let targets = elts
                     .into_iter()
-                    .map(|e| self.parse_unpack_target(e)) // Recursive call for nested tuples
+                    .map(|e| self.parse_target(e, deleting))
                     .collect::<Result<Vec<_>, _>>()?;
-                if targets.is_empty() {
-                    return Err(ParseError::syntax("empty tuple in unpack target", position));
+                if !deleting {
+                    if targets.is_empty() {
+                        return Err(ParseError::syntax("empty tuple in unpack target", position));
+                    }
+                    check_single_starred(&targets, position)?;
                 }
-                check_single_starred(&targets, position)?;
                 Ok(UnpackTarget::Tuple { targets, position })
+            }
+            AstExpr::Starred(ast::ExprStarred { range, .. }) if deleting => {
+                Err(ParseError::syntax("cannot delete starred", self.convert_range(range)))
             }
             AstExpr::Starred(ast::ExprStarred { value, .. }) => {
                 // `*rest` captures into a list, which is then stored like any
@@ -2485,13 +2547,18 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let position = self.convert_range(range);
                 let targets = elts
                     .into_iter()
-                    .map(|e| self.parse_unpack_target(e))
+                    .map(|e| self.parse_target(e, deleting))
                     .collect::<Result<Vec<_>, _>>()?;
-                if targets.is_empty() {
-                    return Err(ParseError::syntax("empty list in unpack target", position));
+                if !deleting {
+                    if targets.is_empty() {
+                        return Err(ParseError::syntax("empty list in unpack target", position));
+                    }
+                    check_single_starred(&targets, position)?;
                 }
-                check_single_starred(&targets, position)?;
                 Ok(UnpackTarget::Tuple { targets, position })
+            }
+            AstExpr::Attribute(ast::ExprAttribute { attr, range, .. }) if deleting && attr.as_str() == "__debug__" => {
+                Err(ParseError::syntax("cannot delete __debug__", self.convert_range(range)))
             }
             AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. }) => Ok(UnpackTarget::Attr {
                 object: Box::new(self.parse_expression(*value)?),
@@ -2505,6 +2572,10 @@ impl<'a, 'i> Parser<'a, 'i> {
                 index: Box::new(self.parse_expression(*slice)?),
                 position: self.convert_range(range),
             }),
+            other if deleting => Err(ParseError::syntax(
+                format!("cannot delete {}", describe_expr_kind(&other)),
+                self.convert_range(other.range()),
+            )),
             other => Err(ParseError::syntax(
                 format!("invalid unpacking target: {}", describe_expr_kind(&other)),
                 self.convert_range(other.range()),
@@ -2541,13 +2612,16 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// Each generator represents one `for` clause with zero or more `if` filters.
     /// Multiple generators create nested iteration. Supports both single identifiers
     /// (`for x in ...`) and tuple unpacking (`for x, y in ...`).
+    /// Parses a comprehension's `for` clauses; all but the first iterable are in `scope`.
     fn parse_comprehension_generators(
         &mut self,
         generators: impl IntoIterator<Item = ast::Comprehension>,
+        scope: YieldScope,
     ) -> Result<Vec<Comprehension>, ParseError> {
         generators
             .into_iter()
-            .map(|comp| {
+            .enumerate()
+            .map(|(index, comp)| {
                 if comp.is_async {
                     return Err(ParseError::not_implemented(
                         "async comprehensions",
@@ -2555,12 +2629,21 @@ impl<'a, 'i> Parser<'a, 'i> {
                     ));
                 }
                 let target = self.parse_unpack_target_root(comp.target)?;
-                let iter = self.parse_expression(comp.iter)?;
-                let ifs = comp
-                    .ifs
-                    .into_iter()
-                    .map(|cond| self.parse_expression(cond))
-                    .collect::<Result<Vec<_>, _>>()?;
+                // The first iterable is evaluated in the enclosing scope.
+                let was_in_iterable = mem::replace(&mut self.comprehension.in_iterable, true);
+                let iter = if index == 0 {
+                    self.parse_expression(comp.iter)
+                } else {
+                    self.in_yield_scope(scope, |parser| parser.parse_expression(comp.iter))
+                };
+                self.comprehension.in_iterable = was_in_iterable;
+                let iter = iter?;
+                let ifs = self.in_yield_scope(scope, |parser| {
+                    comp.ifs
+                        .into_iter()
+                        .map(|cond| parser.parse_expression(cond))
+                        .collect::<Result<Vec<_>, _>>()
+                })?;
                 Ok(Comprehension { target, iter, ifs })
             })
             .collect()
@@ -2797,6 +2880,57 @@ impl<'a, 'i> Parser<'a, 'i> {
 
     fn convert_range(&self, range: TextRange) -> CodeRange {
         code_range(self.filename_id, range)
+    }
+
+    /// Parses a `def` or `lambda` body in its own yield scope, returning whether it yields.
+    fn in_function_scope<T>(
+        &mut self,
+        is_async: bool,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<(T, bool), ParseError> {
+        let scope = YieldScope::Function {
+            yields: false,
+            is_async,
+        };
+        let outer = mem::replace(&mut self.yield_scope, scope);
+        let was_in_generator = mem::take(&mut self.comprehension.in_generator);
+        let result = parse(self);
+        self.comprehension.in_generator = was_in_generator;
+        let inner = mem::replace(&mut self.yield_scope, outer);
+        result.map(|parsed| (parsed, matches!(inner, YieldScope::Function { yields: true, .. })))
+    }
+
+    /// Parses part of a class body or comprehension, where a `yield` is an error.
+    fn in_yield_scope<T>(
+        &mut self,
+        scope: YieldScope,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        let outer = mem::replace(&mut self.yield_scope, scope);
+        let was_in_generator = self.comprehension.in_generator;
+        self.comprehension.in_generator |= scope == YieldScope::GeneratorExpression;
+        let result = parse(self);
+        self.comprehension.in_generator = was_in_generator;
+        self.yield_scope = outer;
+        result
+    }
+
+    /// Marks the innermost function as a generator, or rejects a `yield` it cannot own.
+    /// `keyword` is `yield` or `yield from`, which CPython names only outside a function.
+    fn mark_generator_scope(&mut self, range: TextRange, keyword: &str) -> Result<CodeRange, ParseError> {
+        let position = self.convert_range(range);
+        match &mut self.yield_scope {
+            YieldScope::Function { is_async: true, .. } if keyword == "yield from" => {
+                Err(ParseError::syntax("'yield from' inside async function", position))
+            }
+            YieldScope::Function { yields, .. } => {
+                *yields = true;
+                Ok(position)
+            }
+            YieldScope::Outside => Err(ParseError::syntax(format!("'{keyword}' outside function"), position)),
+            YieldScope::Comprehension(kind) => Err(ParseError::syntax(format!("'yield' inside {kind}"), position)),
+            YieldScope::GeneratorExpression => Err(ParseError::syntax("'yield' inside generator expression", position)),
+        }
     }
 
     /// Decrements the depth remaining for nested parentheses.
