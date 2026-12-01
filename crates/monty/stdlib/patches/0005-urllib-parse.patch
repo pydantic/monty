@@ -1,0 +1,582 @@
+Adapt urllib.parse to Monty without requiring named-tuple or dict subclassing, ipaddress, types, warnings,
+mutable bytes, del or list slice assignment. Keep bracketed-host validation without importing ipaddress and
+cache URL components instead of mutable result instances.
+
+--- a/urllib/parse.py
++++ b/urllib/parse.py
+@@ -31,13 +31,10 @@
+ It serves as a useful guide when making changes.
+ """
+ 
+-from collections import namedtuple
++from io import BytesIO
+ import functools
+ import math
+ import re
+-import types
+-import warnings
+-import ipaddress
+ 
+ __all__ = ["urlparse", "urlunparse", "urljoin", "urldefrag",
+            "urlsplit", "urlunsplit", "urlencode", "parse_qs",
+@@ -93,7 +90,7 @@
+ 
+ def clear_cache():
+     """Clear internal performance caches. Undocumented; some tests want it."""
+-    urlsplit.cache_clear()
++    _cached_urlsplit.cache_clear()
+     _byte_quoter_factory.cache_clear()
+ 
+ # Helpers for bytes handling
+@@ -184,8 +181,6 @@
+                 raise ValueError("Port out of range 0-65535")
+         return port
+ 
+-    __class_getitem__ = classmethod(types.GenericAlias)
+-
+ 
+ class _NetlocResultMixinStr(_NetlocResultMixinBase, _ResultMixinStr):
+     __slots__ = ()
+@@ -247,71 +242,95 @@
+         return hostname, port
+ 
+ 
+-_DefragResultBase = namedtuple('_DefragResultBase', 'url fragment')
+-_SplitResultBase = namedtuple(
+-    '_SplitResultBase', 'scheme netloc path query fragment')
+-_ParseResultBase = namedtuple(
+-    '_ParseResultBase', 'scheme netloc path params query fragment')
+-
+-_DefragResultBase.__doc__ = """
+-DefragResult(url, fragment)
+-
+-A 2-tuple that contains the url without fragment identifier and the fragment
+-identifier as a separate argument.
+-"""
+-
+-_DefragResultBase.url.__doc__ = """The URL with no fragment identifier."""
+-
+-_DefragResultBase.fragment.__doc__ = """
+-Fragment identifier separated from URL, that allows indirect identification of a
+-secondary resource by reference to a primary resource and additional identifying
+-information.
+-"""
+-
+-_SplitResultBase.__doc__ = """
+-SplitResult(scheme, netloc, path, query, fragment)
+-
+-A 5-tuple that contains the different components of a URL. Similar to
+-ParseResult, but does not split params.
+-"""
+-
+-_SplitResultBase.scheme.__doc__ = """Specifies URL scheme for the request."""
+-
+-_SplitResultBase.netloc.__doc__ = """
+-Network location where the request is made to.
+-"""
+-
+-_SplitResultBase.path.__doc__ = """
+-The hierarchical path, such as the path to a file to download.
+-"""
+-
+-_SplitResultBase.query.__doc__ = """
+-The query component, that contains non-hierarchical data, that along with data
+-in path component, identifies a resource in the scope of URI's scheme and
+-network location.
+-"""
+-
+-_SplitResultBase.fragment.__doc__ = """
+-Fragment identifier, that allows indirect identification of a secondary resource
+-by reference to a primary resource and additional identifying information.
+-"""
+-
+-_ParseResultBase.__doc__ = """
+-ParseResult(scheme, netloc, path, params, query, fragment)
+-
+-A 6-tuple that contains components of a parsed URL.
+-"""
+-
+-_ParseResultBase.scheme.__doc__ = _SplitResultBase.scheme.__doc__
+-_ParseResultBase.netloc.__doc__ = _SplitResultBase.netloc.__doc__
+-_ParseResultBase.path.__doc__ = _SplitResultBase.path.__doc__
+-_ParseResultBase.params.__doc__ = """
+-Parameters for last path element used to dereference the URI in order to provide
+-access to perform some operation on the resource.
+-"""
+-
+-_ParseResultBase.query.__doc__ = _SplitResultBase.query.__doc__
+-_ParseResultBase.fragment.__doc__ = _SplitResultBase.fragment.__doc__
++class _ResultTuple:
++    """Tuple-backed result base for interpreters without namedtuple subclassing."""
++    _field_defaults = {}
++
++    def __iter__(self):
++        return iter(self._values)
++
++    def __getitem__(self, key):
++        return self._values[key]
++
++    def __contains__(self, value):
++        return value in self._values
++
++    def __eq__(self, other):
++        if isinstance(other, _ResultTuple):
++            other = other._values
++        if isinstance(other, tuple):
++            return self._values == other
++        return NotImplemented
++
++    def __hash__(self):
++        return hash(self._values)
++
++    def __repr__(self):
++        fields = ', '.join(f'{name}={value!r}' for name, value in zip(self._fields, self._values))
++        return f'{type(self).__name__}({fields})'
++
++    def count(self, value, /):
++        return self._values.count(value)
++
++    def index(self, value, /, *bounds):
++        return self._values.index(value, *bounds)
++
++    def _asdict(self):
++        return dict(zip(self._fields, self._values))
++
++    @classmethod
++    def _make(cls, iterable):
++        values = tuple(iterable)
++        if len(values) != len(cls._fields):
++            raise TypeError(f'Expected {len(cls._fields)} arguments, got {len(values)}')
++        return cls(*values)
++
++    def _replace(self, /, **kwds):
++        values = [kwds.pop(name, value) for name, value in zip(self._fields, self._values)]
++        if kwds:
++            raise TypeError(f'Got unexpected field names: {list(kwds)!r}')
++        return type(self)(*values)
++
++
++def _result_field(index):
++    return property(lambda self: self._values[index])
++
++
++class _DefragResultBase(_ResultTuple):
++    _fields = ('url', 'fragment')
++    __match_args__ = _fields
++    url = _result_field(0)
++    fragment = _result_field(1)
++
++    def __init__(self, url, fragment):
++        self._values = (url, fragment)
++
++
++class _SplitResultBase(_ResultTuple):
++    _fields = ('scheme', 'netloc', 'path', 'query', 'fragment')
++    __match_args__ = _fields
++    scheme = _result_field(0)
++    netloc = _result_field(1)
++    path = _result_field(2)
++    query = _result_field(3)
++    fragment = _result_field(4)
++
++    def __init__(self, scheme, netloc, path, query, fragment):
++        self._values = (scheme, netloc, path, query, fragment)
++
++
++class _ParseResultBase(_ResultTuple):
++    _fields = ('scheme', 'netloc', 'path', 'params', 'query', 'fragment')
++    __match_args__ = _fields
++    scheme = _result_field(0)
++    netloc = _result_field(1)
++    path = _result_field(2)
++    params = _result_field(3)
++    query = _result_field(4)
++    fragment = _result_field(5)
++
++    def __init__(self, scheme, netloc, path, params, query, fragment):
++        self._values = (scheme, netloc, path, params, query, fragment)
+ 
+ 
+ # For backwards compatibility, alias _NetlocResultMixinStr
+@@ -369,15 +388,14 @@
+         _encoded._decoded_counterpart = _decoded
+ 
+ _fix_result_transcoding()
+-del _fix_result_transcoding
+ 
+ def urlparse(url, scheme='', allow_fragments=True):
+     """Parse a URL into 6 components:
+     <scheme>://<netloc>/<path>;<params>?<query>#<fragment>
+ 
+-    The result is a named 6-tuple with fields corresponding to the
+-    above. It is either a ParseResult or ParseResultBytes object,
+-    depending on the type of the url parameter.
++    The result has named fields corresponding to the components above.
++    It is either a ParseResult or ParseResultBytes object, depending on
++    the type of the url parameter.
+ 
+     The username, password, hostname, and port sub-components of netloc
+     can also be accessed as attributes of the returned object.
+@@ -464,21 +482,48 @@
+     if hostname.startswith(('v', 'V')):
+         if not re.match(r"\A[vV][a-fA-F0-9]+\..+\z", hostname):
+             raise ValueError(f"IPvFuture address is invalid")
++    elif _is_ipv4(hostname):
++        raise ValueError("An IPv4 address cannot be in brackets")
++    elif not _is_ipv6(hostname):
++        raise ValueError(f"{hostname!r} does not appear to be an IPv4 or IPv6 address")
++
++
++def _is_ipv4(hostname):
++    parts = hostname.split('.', 4)
++    return len(parts) == 4 and all(
++        1 <= len(part) <= 3 and part.isascii() and part.isdigit()
++        and (len(part) == 1 or part[0] != '0') and int(part) <= 255
++        for part in parts
++    )
++
++
++def _is_ipv6(hostname):
++    address, percent, scope = hostname.partition('%')
++    if percent and (not scope or '%' in scope):
++        return False
++    prefix, colon, last = address.rpartition(':')
++    if not colon:
++        return False
++    if '.' in last:
++        if not _is_ipv4(last):
++            return False
++        address = prefix + ':0:0'
++    left, compressed, right = address.partition('::')
++    if compressed:
++        parts = (left.split(':', 7) if left else []) + (right.split(':', 7) if right else [])
++        valid_count = len(parts) < 8
+     else:
+-        ip = ipaddress.ip_address(hostname) # Throws Value Error if not IPv6 or IPv4
+-        if isinstance(ip, ipaddress.IPv4Address):
+-            raise ValueError(f"An IPv4 address cannot be in brackets")
+-
+-# typed=True avoids BytesWarnings being emitted during cache key
+-# comparison since this API supports both bytes and str input.
+-@functools.lru_cache(typed=True)
++        parts = address.split(':', 8)
++        valid_count = len(parts) == 8
++    return valid_count and all(1 <= len(part) <= 4 and all(c in _hexdig for c in part) for part in parts)
++
+ def urlsplit(url, scheme='', allow_fragments=True):
+     """Parse a URL into 5 components:
+     <scheme>://<netloc>/<path>?<query>#<fragment>
+ 
+-    The result is a named 5-tuple with fields corresponding to the
+-    above. It is either a SplitResult or SplitResultBytes object,
+-    depending on the type of the url parameter.
++    The result has named fields corresponding to the components above.
++    It is either a SplitResult or SplitResultBytes object, depending on
++    the type of the url parameter.
+ 
+     The username, password, hostname, and port sub-components of netloc
+     can also be accessed as attributes of the returned object.
+@@ -493,10 +538,16 @@
+     Note that % escapes are not expanded.
+     """
+ 
+-    url, scheme, _coerce_result = _coerce_args(url, scheme)
+-    scheme, netloc, url, query, fragment = _urlsplit(url, scheme, allow_fragments)
++    (scheme, netloc, url, query, fragment), _coerce_result = _cached_urlsplit(url, scheme, allow_fragments)
+     v = SplitResult(scheme or '', netloc or '', url, query or '', fragment or '')
+     return _coerce_result(v)
++
++# Cache the immutable components, not the result instance returned to the caller.
++# typed=True avoids BytesWarnings when comparing bytes and str cache keys.
++@functools.lru_cache(typed=True)
++def _cached_urlsplit(url, scheme, allow_fragments):
++    url, scheme, _coerce_result = _coerce_args(url, scheme)
++    return _urlsplit(url, scheme, allow_fragments), _coerce_result
+ 
+ def _urlsplit(url, scheme=None, allow_fragments=True):
+     # Only lstrip url as some applications rely on preserving trailing space.
+@@ -616,7 +667,7 @@
+     if base_parts[-1] != '':
+         # the last item is not a directory, so will not be taken into account
+         # in resolving the relative path
+-        del base_parts[-1]
++        base_parts.pop()
+ 
+     # for rfc3986, ignore all base path should the first character be root.
+     if path[:1] == '/':
+@@ -625,7 +676,8 @@
+         segments = base_parts + path.split('/')
+         # filter out elements that would cause redundant slashes on re-joining
+         # the resolved_path
+-        segments[1:-1] = filter(None, segments[1:-1])
++        if len(segments) > 2:
++            segments = segments[:1] + [seg for seg in segments[1:-1] if seg] + segments[-1:]
+ 
+     resolved_path = []
+ 
+@@ -654,9 +706,8 @@
+ def urldefrag(url):
+     """Removes any existing fragment from URL.
+ 
+-    Returns a tuple of the defragmented URL and the fragment.  If
+-    the URL contained no fragments, the second element is the
+-    empty string.
++    Returns a result with the defragmented URL and the fragment. If
++    the URL contained no fragment, the fragment field is empty.
+     """
+     url, _coerce_result = _coerce_args(url)
+     if '#' in url:
+@@ -674,20 +725,20 @@
+     """unquote_to_bytes('abc%20def') -> b'abc def'."""
+     return bytes(_unquote_impl(string))
+ 
+-def _unquote_impl(string: bytes | bytearray | str) -> bytes | bytearray:
++def _unquote_impl(string: bytes | str) -> bytes:
+     # Note: strings are encoded as UTF-8. This is only an issue if it contains
+     # unescaped non-ASCII characters, which URIs should not.
+     if not string:
+-        # Is it a string-like object?
+-        string.split
++        if not isinstance(string, (str, bytes)):
++            string.split
+         return b''
+     if isinstance(string, str):
+         string = string.encode('utf-8')
+     bits = string.split(b'%')
+     if len(bits) == 1:
+         return string
+-    res = bytearray(bits[0])
+-    append = res.extend
++    res = BytesIO()
++    res.write(bits[0])
+     # Delay the initialization of the table to not waste memory
+     # if the function is never called
+     global _hextobyte
+@@ -696,12 +747,12 @@
+                       for a in _hexdig for b in _hexdig}
+     for item in bits[1:]:
+         try:
+-            append(_hextobyte[item[:2]])
+-            append(item[2:])
++            res.write(_hextobyte[item[:2]])
++            res.write(item[2:])
+         except KeyError:
+-            append(b'%')
+-            append(item)
+-    return res
++            res.write(b'%')
++            res.write(item)
++    return res.getvalue()
+ 
+ _asciire = re.compile('([\x00-\x7f]+)')
+ 
+@@ -728,8 +779,8 @@
+     if isinstance(string, bytes):
+         return _unquote_impl(string).decode(encoding, errors)
+     if '%' not in string:
+-        # Is it a string-like object?
+-        string.split
++        if not isinstance(string, str):
++            string.split
+         return string
+     if encoding is None:
+         encoding = 'utf-8'
+@@ -821,18 +872,10 @@
+     elif qs is None:
+         return []
+     else:
+-        try:
+-            # Use memoryview() to reject integers and iterables,
+-            # acceptable by the bytes constructor.
+-            qs = bytes(memoryview(qs))
+-        except TypeError:
++        if not isinstance(qs, bytes):
+             if not qs:
+-                warnings.warn(f"Accepting {type(qs).__name__} objects with "
+-                              f"false value in urllib.parse.parse_qsl() is "
+-                              f"deprecated as of 3.14",
+-                              DeprecationWarning, stacklevel=_stacklevel + 1)
+                 return []
+-            raise
++            raise TypeError(f"memoryview: a bytes-like object is required, not '{type(qs).__name__}'")
+         if isinstance(separator, str):
+             separator = bytes(separator, 'ascii')
+         eq = b'='
+@@ -877,27 +920,6 @@
+                          b'_.-~')
+ _ALWAYS_SAFE_BYTES = bytes(_ALWAYS_SAFE)
+ 
+-
+-class _Quoter(dict):
+-    """A mapping from bytes numbers (in range(0,256)) to strings.
+-
+-    String values are percent-encoded byte values, unless the key < 128, and
+-    in either of the specified safe set, or the always safe set.
+-    """
+-    # Keeps a cache internally, via __missing__, for efficiency (lookups
+-    # of cached keys don't call Python code at all).
+-    def __init__(self, safe):
+-        """safe: bytes object."""
+-        self.safe = _ALWAYS_SAFE.union(safe)
+-
+-    def __repr__(self):
+-        return f"<Quoter {dict(self)!r}>"
+-
+-    def __missing__(self, b):
+-        # Handle a cache miss. Store quoted string in cache and return.
+-        res = chr(b) if b in self.safe else '%{:02X}'.format(b)
+-        self[b] = res
+-        return res
+ 
+ def quote(string, safe='/', encoding=None, errors=None):
+     """quote('abc def') -> 'abc%20def'
+@@ -973,14 +995,15 @@
+ # Expectation: A typical program is unlikely to create more than 5 of these.
+ @functools.lru_cache
+ def _byte_quoter_factory(safe):
+-    return _Quoter(safe).__getitem__
++    safe = _ALWAYS_SAFE.union(safe)
++    return tuple(chr(b) if b in safe else '%{:02X}'.format(b) for b in range(256))
+ 
+ def quote_from_bytes(bs, safe='/'):
+     """Like quote(), but accepts a bytes object rather than a str, and does
+     not perform string-to-bytes encoding.  It always returns an ASCII string.
+     quote_from_bytes(b'abc def\x3f') -> 'abc%20def%3f'
+     """
+-    if not isinstance(bs, (bytes, bytearray)):
++    if not isinstance(bs, bytes):
+         raise TypeError("quote_from_bytes() expected bytes")
+     if not bs:
+         return ''
+@@ -994,11 +1017,11 @@
+         return bs.decode()
+     quoter = _byte_quoter_factory(safe)
+     if (bs_len := len(bs)) < 200_000:
+-        return ''.join(map(quoter, bs))
++        return ''.join(quoter[b] for b in bs)
+     else:
+         # This saves memory - https://github.com/python/cpython/issues/95865
+         chunk_size = math.isqrt(bs_len)
+-        chunks = [''.join(map(quoter, bs[i:i+chunk_size]))
++        chunks = [''.join(quoter[b] for b in bs[i:i+chunk_size])
+                   for i in range(0, bs_len, chunk_size)]
+         return ''.join(chunks)
+ 
+@@ -1019,7 +1042,7 @@
+     specified by quote_via (encoding and errors only if a component is a str).
+     """
+ 
+-    if hasattr(query, "items"):
++    if isinstance(query, dict) or hasattr(query, "items"):
+         query = query.items()
+     else:
+         # It's a bother at times that strings and string-like objects are
+@@ -1083,8 +1106,6 @@
+ 
+ 
+ def to_bytes(url):
+-    warnings.warn("urllib.parse.to_bytes() is deprecated as of 3.8",
+-                  DeprecationWarning, stacklevel=2)
+     return _to_bytes(url)
+ 
+ 
+@@ -1116,9 +1137,6 @@
+ 
+ 
+ def splittype(url):
+-    warnings.warn("urllib.parse.splittype() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splittype(url)
+ 
+ 
+@@ -1137,9 +1155,6 @@
+ 
+ 
+ def splithost(url):
+-    warnings.warn("urllib.parse.splithost() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splithost(url)
+ 
+ 
+@@ -1160,9 +1175,6 @@
+ 
+ 
+ def splituser(host):
+-    warnings.warn("urllib.parse.splituser() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splituser(host)
+ 
+ 
+@@ -1173,9 +1185,6 @@
+ 
+ 
+ def splitpasswd(user):
+-    warnings.warn("urllib.parse.splitpasswd() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splitpasswd(user)
+ 
+ 
+@@ -1186,9 +1195,6 @@
+ 
+ 
+ def splitport(host):
+-    warnings.warn("urllib.parse.splitport() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splitport(host)
+ 
+ 
+@@ -1209,9 +1215,6 @@
+ 
+ 
+ def splitnport(host, defport=-1):
+-    warnings.warn("urllib.parse.splitnport() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splitnport(host, defport)
+ 
+ 
+@@ -1233,9 +1236,6 @@
+ 
+ 
+ def splitquery(url):
+-    warnings.warn("urllib.parse.splitquery() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splitquery(url)
+ 
+ 
+@@ -1248,9 +1248,6 @@
+ 
+ 
+ def splittag(url):
+-    warnings.warn("urllib.parse.splittag() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splittag(url)
+ 
+ 
+@@ -1263,9 +1260,6 @@
+ 
+ 
+ def splitattr(url):
+-    warnings.warn("urllib.parse.splitattr() is deprecated as of 3.8, "
+-                  "use urllib.parse.urlparse() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splitattr(url)
+ 
+ 
+@@ -1277,9 +1271,6 @@
+ 
+ 
+ def splitvalue(attr):
+-    warnings.warn("urllib.parse.splitvalue() is deprecated as of 3.8, "
+-                  "use urllib.parse.parse_qsl() instead",
+-                  DeprecationWarning, stacklevel=2)
+     return _splitvalue(attr)
+ 
+ 

@@ -58,6 +58,7 @@ import sys
 import time
 import tomllib
 from typing import Any, Literal, assert_type
+from urllib import parse
 
 assert_type(sys.platform, Literal['monty'])
 assert_type(time.localtime()[0], int)
@@ -67,6 +68,26 @@ assert_type(tomllib.load(open('config.toml', 'rb')), dict[str, Any])
 assert_type(csv.reader(['a,b']).dialect.delimiter, str)
 assert_type(hashlib.sha256().copy().digest(), bytes)
 assert_type(hashlib.shake_128().hexdigest(3), str)
+assert_type(parse.quote('a b'), str)
+assert_type(parse.parse_qs('a=b'), dict[str, list[str]])
+assert_type(parse.parse_qsl(b'a=b', separator=b';'), list[tuple[bytes, bytes]])
+assert_type(parse.urlsplit('https://example.com').hostname, str | None)
+assert_type(parse.urlsplit(b'https://example.com').hostname, bytes | None)
+assert_type(parse.urlparse(b'https://example.com').decode(), parse.ParseResult)
+assert_type(parse.urlunsplit(parse.urlsplit('https://example.com')), str)
+
+match parse.urlsplit('https://example.com'):
+    case parse.SplitResult(scheme, _, path, _, _):
+        assert_type(scheme, str)
+        assert_type(path, str)
+
+match parse.urlparse(b'https://example.com'):
+    case parse.ParseResultBytes(_, _, _, params, _, _):
+        assert_type(params, bytes)
+
+match parse.urldefrag('https://example.com#frag'):
+    case parse.DefragResult(_, fragment):
+        assert_type(fragment, str)
 
 @functools.cache
 def identity(n: int) -> int:

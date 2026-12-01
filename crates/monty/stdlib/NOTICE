@@ -1,8 +1,12 @@
 Monty includes selected modules from CPython under the accompanying Python licence.
 The upstream revision is recorded in vendor.toml. Monty embeds the source and
-compiles it on import. The files colorsys.py, shlex.py and this.py are unmodified.
+compiles it on import. The files colorsys.py, shlex.py, this.py and
+urllib/__init__.py are unmodified.
 In keyword, Monty replaces the bound frozenset membership methods with Python functions. In stat,
 Monty removes the optional _stat accelerator import. In textwrap, Monty removes
 the del statements and calls pattern.search directly. In io, Monty removes the
 abstract base classes, the Reader and Writer protocols and the _io names it does
-not provide. See patches/ for the source changes.
+not provide. In urllib.parse, Monty replaces the named-tuple result bases,
+validates bracketed addresses without ipaddress, adapts byte handling and
+path joining, caches URL components instead of result instances, and drops
+deprecation warnings. See patches/ for the source changes.

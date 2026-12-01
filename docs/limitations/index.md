@@ -117,16 +117,18 @@ The following modules are present:
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
+| `urllib`        | [urllib-parse.md](urllib-parse.md)                |
+| `urllib.parse`  | [urllib-parse.md](urllib-parse.md)                |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
+`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this`, `urllib` and `urllib.parse` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
 raising `AttributeError` at runtime.
 
 Notably absent: `enum`, `contextlib`, `string`, `struct`, `operator`,
-`inspect`, `logging`, `traceback`, `uuid`, `urllib`.
+`inspect`, `logging`, `traceback`, `urllib.request`, `uuid`.
 Some of those are absent by design — `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` would breach
 the sandbox — and others are simply not implemented yet.
 

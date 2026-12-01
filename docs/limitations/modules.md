@@ -5,7 +5,7 @@ Other imports ask the host, which answers with a [host module](#host-modules) or
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.
 
-`os.path` (also importable as `posixpath`) is the only submodule.
+The bundled submodules are `os.path` (also importable as `posixpath`) and `urllib.parse`.
 
 Every import of a native module builds a fresh module object; there is no `sys.modules` cache, except for
 [vendored CPython modules](#vendored-cpython-modules) and [modules from files](#modules-from-files).
@@ -59,6 +59,8 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `tomllib`       | [tomllib.md](tomllib.md)              |
 | `typing`        | [typing.md](typing.md)                |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)      |
+| `urllib`        | [urllib-parse.md](urllib-parse.md)    |
+| `urllib.parse`  | [urllib-parse.md](urllib-parse.md)    |
 
 `collections` is importable and exposes `deque`, `Counter`, `defaultdict`,
 and `namedtuple`; `OrderedDict`, `ChainMap`, and the `UserDict` / `UserList`
@@ -76,7 +78,7 @@ Common modules that are *not* importable in Monty (non-exhaustive):
 `heapq`, `hmac`, `http`, `inspect`,
 `logging`, `multiprocessing`, `operator`, `pickle`, `queue`,
 `socket`, `string`, `struct`, `subprocess`, `tempfile`, `threading`,
-`traceback`, `unittest`, `urllib`, `uuid`, `warnings`, `weakref`,
+`traceback`, `unittest`, `urllib.request`, `uuid`, `warnings`, `weakref`,
 `zipfile`, `zlib`.
 
 `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` are
@@ -102,14 +104,15 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied from the
-release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
+`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this`, `urllib` and `urllib.parse` run CPython 3.14's own
+source, copied from the release pinned in `crates/monty/stdlib/vendor.toml` and patched where necessary.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
     [module from a file](#modules-from-files); a session dump keeps it.
-- `__file__` is `<stdlib>/<name>.py`, which is not a path in the sandbox's filesystem, and tracebacks through
-    the module show that name where CPython shows its installation path.
+- `__file__` is the source path relative to CPython's `Lib/` with a `<stdlib>/` prefix, such as
+    `<stdlib>/urllib/parse.py`.
+    It is not a path in the sandbox's filesystem, and tracebacks show it where CPython shows the installation path.
 - Their globals are those of a [module from a file](#modules-from-files): `__spec__`, `__loader__`, `__cached__`,
     `__builtins__` and `__doc__` are not defined.
 - The host is never asked for these names, so neither a host module nor a same-named `.py` file in the working
