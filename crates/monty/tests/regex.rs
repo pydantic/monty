@@ -9,8 +9,8 @@
 /// that grow unboundedly — a denial-of-service vector. Monty uses `fancy_regex`
 /// which enforces a default 1M-step backtrack limit, raising `re.PatternError`
 /// when exceeded. This is strictly better behavior for a sandbox.
-use monty::MontyRun;
-use monty_types::CompileOptions;
+use monty::{MontyRepl, MontyRun};
+use monty_types::{CompileOptions, ExcType, MontyObject, PrintWriter, ResourceLimits, ResourceTracker};
 
 /// Helper to run Python code and return the string result.
 fn run(code: &str) -> String {
@@ -105,6 +105,31 @@ assert re.findall('a{5000}', 'a' * 5000) == ['a' * 5000], 'oversize pattern find
 'ok'
 ");
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn inline_capture_does_not_need_a_copy_budget() {
+    for (pattern, subject, inline) in [
+        ("'.*'", "'abcdefghijklmno'", true),
+        ("'.*'", "'é' * 8", false),
+        ("b'.*'", "b'abcdefghijklmno'", false),
+    ] {
+        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        repl.feed_run(
+            &format!("import re\nsubject = {subject}\nm = re.match({pattern}, subject)"),
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(14));
+        let result = repl.feed_run("m.group() == subject", vec![], PrintWriter::Disabled);
+        if inline {
+            assert_eq!(result.unwrap(), MontyObject::bool(true), "{subject}");
+        } else {
+            assert_eq!(result.unwrap_err().exc_type(), ExcType::MemoryError, "{subject}");
+        }
+    }
 }
 
 #[test]

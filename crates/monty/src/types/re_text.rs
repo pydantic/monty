@@ -9,7 +9,7 @@ use crate::{
     heap::Heap,
     types::{
         bytes::{allocate_bytes, bytes_repr_fmt},
-        str::string_repr_fmt,
+        str::{InlineStr, string_repr_fmt},
     },
     value::Value,
 };
@@ -34,12 +34,19 @@ impl ReText {
         matches!(self, Self::Bytes(_))
     }
 
-    /// Copies this text into a Python value after checking the copy against the memory budget.
+    /// Copies this text into a Python value, preflighting any heap buffer.
     pub(crate) fn to_value(&self, heap: &Heap) -> RunResult<Value> {
-        heap.tracker.check_allocation(self.as_input().len())?;
         Ok(match self {
-            Self::Str(s) => Value::from_str(s.as_str(), heap),
-            Self::Bytes(b) => allocate_bytes(b.clone(), heap),
+            Self::Str(s) => {
+                if s.len() > InlineStr::CAPACITY {
+                    heap.tracker.check_allocation(s.len())?;
+                }
+                Value::from_str(s.as_str(), heap)
+            }
+            Self::Bytes(b) => {
+                heap.tracker.check_allocation(b.len())?;
+                allocate_bytes(b.clone(), heap)
+            }
         })
     }
 
