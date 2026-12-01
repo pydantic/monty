@@ -23,10 +23,15 @@ task = asyncio.create_task(child())
 order.append('created')
 assert order == ['created']
 assert task.done() is False
+is_done = task.done
+assert is_done.__self__ is task
+assert asyncio.Task.done(task) is False
 assert repr(task).startswith("<Task pending name='")
 assert await task == 1  # pyright: ignore
 assert order == ['created', 'child']
 assert task.done() is True
+assert is_done() is True
+assert asyncio.Task.result(task) == 1
 assert repr(task).startswith("<Task finished name='")
 
 

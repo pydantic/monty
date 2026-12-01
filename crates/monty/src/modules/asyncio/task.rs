@@ -1,20 +1,21 @@
 //! Python-visible `asyncio.Task` construction and methods.
 //!
 //! [`create_task`] wraps a coroutine in a scheduler task or adopts a host
-//! `ExternalFuture`; [`task_call_method`] serves the non-suspending `Task`
-//! attributes. The rest of the `asyncio` surface lives in the parent module.
+//! `ExternalFuture`.
+
+use monty_macros::pyattrs;
 
 use crate::{
     args::{ArgValues, FromArgs},
     asyncio::{Awaiter, ExternalFutureState, TaskFuture, TaskFutureState},
-    bytecode::{CallResult, VM},
+    bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     heap::{HEAP_ENTRY_SIZE, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     heap_traits::{DropGuard, DropWithContext},
-    intern::StaticStrings,
-    types::{PyTrait, Type},
-    value::{EitherStr, Value},
+    py_attrs::PyAttrs,
+    types::PyTrait,
+    value::Value,
 };
 
 /// Implementation of `asyncio.create_task(coro, *, name=None)`.
@@ -85,107 +86,104 @@ enum TaskStart {
     WaitFuture,
 }
 
-/// Serves `asyncio.Task` attributes that are plain Python values.
-///
-/// Methods that can run bytecode are not here: `Task` has none in the
-/// supported subset. `result` and `exception` clone the cached record, while
-/// pending access raises CPython's `InvalidStateError`.
-pub(crate) fn task_call_method<'h>(
-    task: &HeapObjectRead<'h, TaskFuture>,
-    attr: &EitherStr,
-    args: ArgValues,
-    vm: &mut VM<'h>,
-) -> RunResult<CallResult> {
-    let Some(name) = attr.static_string(vm.interns) else {
-        args.drop_with(vm);
+pub(crate) struct PyTaskImpl;
 
-        return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm.interns)));
-    };
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyTaskImpl {
+    type Receiver = HeapObjectRead<'heap, TaskFuture>;
 
-    let value = match name {
-        StaticStrings::Done => {
-            args.check_zero_args("Task.done", vm.heap)?;
-            Value::Bool(task.get(vm.heap).is_done())
+    #[pymethod(Done)]
+    fn done<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.done", vm.heap)?;
+        Ok(Value::Bool(task.get(vm.heap).is_done()))
+    }
+
+    #[pymethod(Cancelled)]
+    fn cancelled<'h>(_: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.cancelled", vm.heap)?;
+        // Monty never cancels a task, so every task it can produce reports
+        // the same answer CPython gives a task that was not cancelled.
+        Ok(Value::Bool(false))
+    }
+
+    #[pymethod(Cancel)]
+    fn cancel<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let message = args.get_zero_one_arg("Task.cancel", vm.heap)?;
+        message.drop_with(vm);
+
+        // CPython refuses to cancel a finished task. Monty cannot stop a
+        // pending one at all, and `False` would claim it had refused.
+        if !task.get(vm.heap).is_done() {
+            return Err(ExcType::not_implemented(
+                "Task.cancel() is not implemented: Monty does not support cancelling tasks",
+            )
+            .into());
         }
-        StaticStrings::Cancelled => {
-            args.check_zero_args("Task.cancelled", vm.heap)?;
-            // Monty never cancels a task, so every task it can produce reports
-            // the same answer CPython gives a task that was not cancelled.
-            Value::Bool(false)
-        }
-        StaticStrings::Cancel => {
-            let message = args.get_zero_one_arg("Task.cancel", vm.heap)?;
-            message.drop_with(vm);
+        Ok(Value::Bool(false))
+    }
 
-            // CPython refuses to cancel a finished task. Monty cannot stop a
-            // pending one at all, and `False` would claim it had refused.
-            if !task.get(vm.heap).is_done() {
-                return Err(ExcType::not_implemented(
-                    "Task.cancel() is not implemented: Monty does not support cancelling tasks",
-                )
-                .into());
+    #[pymethod(GetName)]
+    fn get_name<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.get_name", vm.heap)?;
+        let name = &task.get(vm.heap).name;
+        if let Err(error) = vm.heap.tracker.check_allocation(name.len()) {
+            return Err(error.into());
+        }
+        Ok(Value::from_str(name.as_str(), vm.heap))
+    }
+
+    #[pymethod(SetName)]
+    fn set_name<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let name = args.get_one_arg("Task.set_name", vm.heap)?;
+        defer_drop!(name, vm);
+
+        let name = value_to_string(name, vm)?;
+        task.get_mut(vm.heap).name = name;
+
+        Ok(Value::None)
+    }
+
+    #[pymethod(GetCoro)]
+    fn get_coro<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.get_coro", vm.heap)?;
+        let id = task.get(vm.heap).coroutine_id;
+        vm.heap.inc_ref(id);
+
+        Ok(Value::Ref(id))
+    }
+
+    #[pymethod(Result)]
+    fn result<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.result", vm.heap)?;
+        match &task.get(vm.heap).state {
+            TaskFutureState::Pending => {
+                Err(SimpleException::new_msg(ExcType::InvalidStateError, "Result is not set.").into())
             }
-            Value::Bool(false)
+            TaskFutureState::Completed(value) => Ok(value.clone_with_heap(vm)),
+            TaskFutureState::Failed(error) => Err(error.clone()),
         }
-        StaticStrings::GetName => {
-            args.check_zero_args("Task.get_name", vm.heap)?;
-            let name = &task.get(vm.heap).name;
-            if let Err(error) = vm.heap.tracker.check_allocation(name.len()) {
-                return Err(error.into());
+    }
+
+    #[pymethod(Exception)]
+    fn exception<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.exception", vm.heap)?;
+        match &task.get(vm.heap).state {
+            TaskFutureState::Pending => {
+                Err(SimpleException::new_msg(ExcType::InvalidStateError, "Exception is not set.").into())
             }
-            Value::from_str(name.as_str(), vm.heap)
-        }
-        StaticStrings::SetName => {
-            let name = args.get_one_arg("Task.set_name", vm.heap)?;
-            defer_drop!(name, vm);
-
-            let name = value_to_string(name, vm)?;
-            task.get_mut(vm.heap).name = name;
-
-            Value::None
-        }
-        StaticStrings::GetCoro => {
-            args.check_zero_args("Task.get_coro", vm.heap)?;
-            let id = task.get(vm.heap).coroutine_id;
-            vm.heap.inc_ref(id);
-
-            Value::Ref(id)
-        }
-        StaticStrings::Result => {
-            args.check_zero_args("Task.result", vm.heap)?;
-            match &task.get(vm.heap).state {
-                TaskFutureState::Pending => {
-                    return Err(SimpleException::new_msg(ExcType::InvalidStateError, "Result is not set.").into());
-                }
-                TaskFutureState::Completed(value) => value.clone_with_heap(vm),
-                TaskFutureState::Failed(error) => return Err(error.clone()),
+            TaskFutureState::Completed(_) => Ok(Value::None),
+            TaskFutureState::Failed(error) => {
+                // The cached error and the exception object built from it
+                // are alive together, so preflight both copies and the new
+                // heap entry.
+                vm.heap
+                    .tracker
+                    .check_allocation(exception_value_allocation_size(error))?;
+                let error = error.clone();
+                Ok(exception_value(&error, vm))
             }
         }
-        StaticStrings::Exception => {
-            args.check_zero_args("Task.exception", vm.heap)?;
-            match &task.get(vm.heap).state {
-                TaskFutureState::Pending => {
-                    return Err(SimpleException::new_msg(ExcType::InvalidStateError, "Exception is not set.").into());
-                }
-                TaskFutureState::Completed(_) => Value::None,
-                TaskFutureState::Failed(error) => {
-                    // The cached error and the exception object built from it
-                    // are alive together, so preflight both copies and the new
-                    // heap entry.
-                    vm.heap
-                        .tracker
-                        .check_allocation(exception_value_allocation_size(error))?;
-                    let error = error.clone();
-                    exception_value(&error, vm)
-                }
-            }
-        }
-        _ => {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm.interns)));
-        }
-    };
-    Ok(CallResult::Value(value))
+    }
 }
 
 /// Queues a coroutine-backed task, or marks its handle failed when the

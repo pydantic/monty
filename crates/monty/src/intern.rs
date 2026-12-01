@@ -1008,6 +1008,7 @@ pub enum StaticStrings {
     Delay,
     /// `delete` parameter of `bytes.translate()`.
     Delete,
+    Deleter,
     /// `delimiter` dialect attribute and `csv` format parameter.
     Delimiter,
     /// `int.denominator` attribute.
@@ -1145,6 +1146,8 @@ pub enum StaticStrings {
     /// `__delattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__delattr__")]
     DunderDelattr,
+    #[strum(serialize = "__delete__")]
+    DunderDelete,
     /// `Context.__delitem__()`.
     #[strum(serialize = "__delitem__")]
     DunderDelitem,
@@ -1242,6 +1245,10 @@ pub enum StaticStrings {
     /// `Decimal.__round__()`.
     #[strum(serialize = "__round__")]
     DunderRound,
+    #[strum(serialize = "__set__")]
+    DunderSet,
+    #[strum(serialize = "__set_name__")]
+    DunderSetName,
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__setattr__")]
     DunderSetattr,
@@ -1806,6 +1813,7 @@ pub enum StaticStrings {
     GetDialect,
     /// `asyncio.Task.get_name()` method.
     GetName,
+    Getter,
     /// `typing.get_type_hints()` function.
     GetTypeHints,
     /// `os.path.getatime()` function.
@@ -2338,6 +2346,7 @@ pub enum StaticStrings {
     Month,
     /// Value of `sys.platform`.
     Monty,
+    Mro,
     /// The value of `sys.copyright`.
     #[strum(serialize = "Copyright (c) Pydantic Services Inc. 2026 to present")]
     MontyCopyright,
@@ -2824,6 +2833,7 @@ pub enum StaticStrings {
     Serial,
     /// `asyncio.Task.set_name()` method.
     SetName,
+    Setter,
     /// `typing.Set` marker.
     #[strum(serialize = "Set")]
     SetType,

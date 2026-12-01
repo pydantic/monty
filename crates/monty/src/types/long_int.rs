@@ -18,6 +18,7 @@ use std::{
     sync::OnceLock,
 };
 
+use monty_macros::pyattrs;
 use monty_types::ResourceTracker;
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
@@ -30,9 +31,11 @@ use crate::{
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
-    heap::{DropWithContext, Heap, HeapObjectRead, HeapReader},
+    heap::{Heap, HeapObjectRead, HeapReader},
     identity::Identity,
     intern::{LongIntId, StaticStrings},
+    py_attrs::{MethodCall, PyAttrs},
+    py_value::PyValue,
     resource_checks::{check_div_size, check_lshift_size, check_mult_size, check_pow_size},
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef,
@@ -232,6 +235,55 @@ impl<'h> PyInt<'h> {
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
         allocate_tuple(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
+    }
+}
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyInt<'heap> {
+    type Receiver = PyInt<'heap>;
+
+    #[pymethod(BitLength)]
+    fn bit_length_method<'h>(value: &PyInt<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("int.bit_length", vm.heap)?;
+        Ok(value.bit_length(vm))
+    }
+
+    #[pymethod(BitCount)]
+    fn bit_count_method<'h>(value: &PyInt<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("int.bit_count", vm.heap)?;
+        Ok(value.bit_count(vm))
+    }
+
+    #[pymethod(AsIntegerRatio)]
+    fn as_integer_ratio_method<'h>(value: &PyInt<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("int.as_integer_ratio", vm.heap)?;
+        Ok(value.as_integer_ratio(vm))
+    }
+
+    #[pymethod(IsInteger)]
+    fn is_integer(_: &PyInt<'_>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("int.is_integer", vm.heap)?;
+        Ok(Value::Bool(true))
+    }
+
+    #[pymethod(Conjugate)]
+    fn conjugate<'h>(value: &PyInt<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("int.conjugate", vm.heap)?;
+        Ok(value.to_value(vm.heap))
+    }
+}
+
+pub(crate) fn call_subtype_descriptor<'h>(
+    receiver: &mut PyValue<'h>,
+    _: &EitherStr,
+    call: MethodCall,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    if let PyValue::Bool(value) = receiver {
+        call(&mut PyValue::Int(PyInt::Small(i64::from(*value))), args, vm)
+    } else {
+        call(receiver, args, vm)
     }
 }
 
@@ -483,35 +535,6 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         }
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
-            Some(StaticStrings::BitLength) => {
-                args.check_zero_args("int.bit_length", vm.heap)?;
-                Ok(CallResult::Value(self.bit_length(vm)))
-            }
-            Some(StaticStrings::BitCount) => {
-                args.check_zero_args("int.bit_count", vm.heap)?;
-                Ok(CallResult::Value(self.bit_count(vm)))
-            }
-            Some(StaticStrings::AsIntegerRatio) => {
-                args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                Ok(CallResult::Value(self.as_integer_ratio(vm)))
-            }
-            Some(StaticStrings::IsInteger) => {
-                args.check_zero_args("int.is_integer", vm.heap)?;
-                Ok(CallResult::Value(Value::Bool(true)))
-            }
-            Some(StaticStrings::Conjugate) => {
-                args.check_zero_args("int.conjugate", vm.heap)?;
-                Ok(CallResult::Value(self.to_value(vm.heap)))
-            }
-            _ => {
-                args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm.interns)))
-            }
-        }
-    }
-
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(match attr.static_string(vm.interns) {
             Some(StaticStrings::Real | StaticStrings::Numerator) => Some(CallResult::Value(self.to_value(vm.heap))),
@@ -657,19 +680,6 @@ impl LongInt {
     /// Mirrors CPython's `PyLong_AsDouble`, which every mixed int/float operation goes through.
     pub fn to_f64_checked(&self) -> RunResult<f64> {
         bigint_to_f64_checked(&self.0)
-    }
-
-    /// Returns the number of significant bits in this LongInt.
-    ///
-    /// Zero returns 0 bits. For non-zero values, this is the position of the
-    /// highest set bit plus one.
-    pub fn bits(&self) -> u64 {
-        self.0.bits()
-    }
-
-    /// Returns the number of ones in the binary representation of the absolute value.
-    pub fn bit_count(&self) -> u64 {
-        self.0.magnitude().count_ones()
     }
 
     /// Checks whether converting this LongInt to a decimal string would exceed
@@ -1047,33 +1057,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
 
     fn py_rrshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         IntArithmetic::rshift(self.get(vm.heap).inner(), other, vm, true)
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
-            Some(StaticStrings::BitLength) => {
-                args.check_zero_args("int.bit_length", vm.heap)?;
-                let bits = self.get(vm.heap).bits();
-                let result = match i64::try_from(bits) {
-                    Ok(small) => Value::Int(small),
-                    Err(_) => LongInt::new(BigInt::from(bits)).into_value(vm.heap),
-                };
-                Ok(CallResult::Value(result))
-            }
-            Some(StaticStrings::BitCount) => {
-                args.check_zero_args("int.bit_count", vm.heap)?;
-                let ones = self.get(vm.heap).bit_count();
-                let result = match i64::try_from(ones) {
-                    Ok(small) => Value::Int(small),
-                    Err(_) => LongInt::new(BigInt::from(ones)).into_value(vm.heap),
-                };
-                Ok(CallResult::Value(result))
-            }
-            _ => {
-                args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm.interns)))
-            }
-        }
     }
 }
 

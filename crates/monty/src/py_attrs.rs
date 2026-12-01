@@ -8,7 +8,7 @@ use crate::{
     heap::{DropGuard, DropWithContext},
     intern::{StaticStrings, StringId},
     py_value::PyValue,
-    types::{BoundMethod, PyTrait, Type, TypeRef},
+    types::{BoundMethod, PyTrait, Type, TypeRef, builtin_descriptor::BuiltinDescriptor},
     value::{EitherStr, Value},
 };
 
@@ -168,6 +168,9 @@ pub(crate) fn call_unbound(
 fn check_receiver(owner: Type, attr: &EitherStr, receiver: &Value, vm: &VM<'_>) -> RunResult<()> {
     let receiver_type = receiver.py_type(vm);
     if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
+        if BuiltinDescriptor::is_wrapper_type(owner) {
+            return Err(ExcType::type_error("invalid descriptor receiver"));
+        }
         return Err(ExcType::type_error(format!(
             "descriptor '{}' for '{}' objects doesn't apply to a '{}' object",
             attr.as_str(vm.interns),

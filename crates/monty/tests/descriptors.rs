@@ -90,6 +90,13 @@ items = []
 append = items.append
 unbound = list.append
 make = dict.fromkeys
+bit_length = int.bit_length
+from_bool = True.bit_count
+wide_value = 1 << 100
+from_heap_int = wide_value.bit_length
+from_interned_int = (1267650600228229401496703205376).bit_length
+bound_indices = slice(1, 10, 2).indices
+get_length = property.__get__
 lookup = {unbound: 1}",
         vec![],
         PrintWriter::Disabled,
@@ -104,7 +111,19 @@ assert append.__self__ is items
 assert lookup[list.append] == 1
 assert make(items) == {1: None, 2: None}
 assert make_point.__self__ is Point
-assert type(make_point([3])) is Point",
+assert type(make_point([3])) is Point
+assert bit_length(3) == 2
+assert bit_length(True) == 1
+assert bool.bit_length is int.bit_length
+assert from_bool() == 1
+assert from_heap_int() == from_interned_int() == 101
+assert bound_indices(5) == (1, 5, 2)
+assert slice.indices(bound_indices.__self__, 5) == (1, 5, 2)
+p = property(len)
+assert get_length(p, [1]) == 1
+assert p.__get__([1, 2]) == 2
+assert classmethod.__get__(classmethod(lambda cls: cls), None, int)() is int
+assert staticmethod.__get__(staticmethod(len), None, int) is len",
             vec![],
             PrintWriter::Disabled,
         )

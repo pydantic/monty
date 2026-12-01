@@ -28,12 +28,13 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
-    modules::{collections, csv, hashlib, itertools},
+    modules::{asyncio::PyTaskImpl, collections, csv, hashlib, itertools},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
         builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
+        long_int::{self, PyInt},
         numeric,
         str::PyStr,
         super_::super_new,
@@ -599,6 +600,7 @@ native_types! {
     Ellipsis("ellipsis"),
     NotImplementedType("NotImplementedType"),
     Type("type")
+        .attrs(<Type as PyAttrs<'static>>::TABLE)
         .builtin()
         .class_getitem()
         .ctor(Constructor::Call(builtin_type)),
@@ -607,6 +609,8 @@ native_types! {
         .builtin()
         .ctor(Constructor::Value(bool_init)),
     Int("int")
+        .attrs(<PyInt<'static> as PyAttrs<'static>>::TABLE)
+        .subtype_call(long_int::call_subtype_descriptor)
         .builtin()
         .basetype()
         .ctor(Constructor::Value(int_init)),
@@ -625,6 +629,7 @@ native_types! {
         .builtin()
         .ctor(Constructor::Value(Range::init)),
     Slice("slice")
+        .attrs(<Slice as PyAttrs<'static>>::TABLE)
         .builtin()
         .ctor(Constructor::Value(Slice::init)),
     /// The four `datetime` classes are qualified like `collections.deque`:
@@ -759,6 +764,7 @@ native_types! {
         .ctor(Constructor::Value(Path::init)),
     /// A property descriptor - displays as "property"
     Property("property")
+        .attrs(<builtin_descriptor::PyPropertyImpl as PyAttrs<'static>>::TABLE)
         .ctor(Constructor::Value(builtin_descriptor::property_init))
         .builtin()
         .basetype(),
@@ -1218,12 +1224,16 @@ native_types! {
     Filter("filter").builtin().iterator().ctor(Constructor::Call(builtin_filter)),
     /// `asyncio.Task`, whose `tp_name` is `_asyncio.Task`. Monty builds tasks only
     /// through `create_task`; calling the class directly is unsupported.
-    Task("_asyncio.Task"),
+    Task("_asyncio.Task").attrs(<PyTaskImpl as PyAttrs<'static>>::TABLE),
     /// `asyncio.InvalidStateError`, raised by `Task.result()` / `Task.exception()` on a pending task.
     InvalidStateError("asyncio.exceptions.InvalidStateError", Exception)
         .exc(ExcType::InvalidStateError),
-    ClassMethod("classmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
-    StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
+    ClassMethod("classmethod")
+        .attrs(<builtin_descriptor::PyFunctionDescriptorImpl as PyAttrs<'static>>::TABLE)
+        .builtin().basetype().ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
+    StaticMethod("staticmethod")
+        .attrs(<builtin_descriptor::PyFunctionDescriptorImpl as PyAttrs<'static>>::TABLE)
+        .builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
     MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
     Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
 }

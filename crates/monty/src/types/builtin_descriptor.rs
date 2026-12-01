@@ -2,7 +2,9 @@
 
 use std::fmt::{self, Write};
 
-use super::{BoundMethod, LazyHeapSet, PyTrait, Type, bind_method};
+use monty_macros::pyattrs;
+
+use super::{BoundMethod, LazyHeapSet, PyTrait, Type};
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::type_of_ref,
@@ -11,7 +13,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
-    modules::ModuleFunctions,
+    py_attrs::PyAttrs,
     value::{EitherStr, Value},
 };
 
@@ -31,6 +33,10 @@ pub(crate) enum BuiltinDescriptor {
 }
 
 impl BuiltinDescriptor {
+    pub(crate) fn is_wrapper_type(ty: Type) -> bool {
+        matches!(ty, Type::Property | Type::ClassMethod | Type::StaticMethod)
+    }
+
     /// Include every owned edge, including names installed by __set_name__, in cycle collection.
     pub(crate) fn visit_children(&self, on_child: &mut impl FnMut(HeapId)) {
         let mut visit = |value: &Value| {
@@ -347,6 +353,92 @@ impl DescriptorMethod {
     }
 }
 
+pub(crate) struct PyPropertyImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyPropertyImpl {
+    type Receiver = HeapObjectRead<'heap, BuiltinDescriptor>;
+
+    #[pymethod(Getter)]
+    fn getter<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Getter.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+
+    #[pymethod(Setter)]
+    fn setter<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Setter.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+
+    #[pymethod(Deleter)]
+    fn deleter<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Deleter.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+
+    #[pymethod(DunderGet)]
+    fn __get__<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Get.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+
+    #[pymethod(DunderSet)]
+    fn __set__<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Set.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+
+    #[pymethod(DunderDelete)]
+    fn __delete__<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Delete.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+
+    #[pymethod(DunderSetName)]
+    fn __set_name__<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::SetName.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+}
+
+pub(crate) struct PyFunctionDescriptorImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyFunctionDescriptorImpl {
+    type Receiver = HeapObjectRead<'heap, BuiltinDescriptor>;
+
+    #[pymethod(DunderGet)]
+    fn __get__<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Get.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+}
+
 impl HeapItem for BuiltinDescriptor {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         match self {
@@ -389,7 +481,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let descriptor = self.get(vm.heap);
         let name = attr.as_str(vm.interns);
-        let method = match descriptor {
+        Ok(match descriptor {
             BuiltinDescriptor::Property {
                 fget,
                 fset,
@@ -405,36 +497,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
                     "__name__" => property_name.as_ref(),
                     _ => None,
                 };
-                if let Some(value) = value {
-                    return Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap))));
-                }
-                match name {
-                    "getter" => DescriptorMethod::Getter,
-                    "setter" => DescriptorMethod::Setter,
-                    "deleter" => DescriptorMethod::Deleter,
-                    "__get__" => DescriptorMethod::Get,
-                    "__set__" => DescriptorMethod::Set,
-                    "__delete__" => DescriptorMethod::Delete,
-                    "__set_name__" => DescriptorMethod::SetName,
-                    _ => return Ok(None),
-                }
+                value.map(|value| CallResult::Value(value.clone_with_heap(vm.heap)))
             }
             BuiltinDescriptor::ClassMethod(function) | BuiltinDescriptor::StaticMethod(function) => match name {
-                "__get__" => DescriptorMethod::Get,
-                "__func__" | "__wrapped__" => return Ok(Some(CallResult::Value(function.clone_with_heap(vm.heap)))),
-                "__name__" => {
-                    return Ok(
-                        function_name(function, vm).map(|name| CallResult::Value(Value::from_str(name, vm.heap)))
-                    );
-                }
-                _ => return Ok(None),
+                "__func__" | "__wrapped__" => Some(CallResult::Value(function.clone_with_heap(vm.heap))),
+                "__name__" => function_name(function, vm).map(|name| CallResult::Value(Value::from_str(name, vm.heap))),
+                _ => None,
             },
-        };
-        Ok(Some(CallResult::Value(bind_method(
-            &Value::ModuleFunction(ModuleFunctions::Descriptor(method)),
-            self.id(),
-            vm,
-        ))))
+        })
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
