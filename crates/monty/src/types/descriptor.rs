@@ -19,6 +19,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
+    intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
     value::Value,
 };
@@ -139,6 +140,8 @@ pub(crate) enum AttributeResolution<'a> {
     Getter(&'a Value),
     /// The synthesized instance __class__ attribute.
     Class(HeapId),
+    /// The `'__main__'` fallback for `__module__` on classes loaded from older dumps.
+    DefaultModule,
     /// Neither storage nor the class provides this name.
     Missing,
 }
@@ -160,6 +163,7 @@ impl AttributeResolution<'_> {
                 vm.heap.inc_ref(class);
                 Some(Value::Ref(class))
             }
+            Self::DefaultModule => Some(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))),
             Self::Getter(_) | Self::Missing => None,
         }
     }
@@ -180,7 +184,13 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     {
         return AttributeResolution::Value(value);
     }
-    let member = class_dunder(class_id, name, vm);
+    let member = match name {
+        // `__qualname__` belongs to the type object, never inherited by instances.
+        "__qualname__" => None,
+        // Each class defines its own `__module__`; older dumps without one fall back below.
+        "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
+        _ => class_dunder(class_id, name, vm),
+    };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.
     if getter
@@ -200,6 +210,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             },
             Some(member) => AttributeResolution::Value(member),
             None if name == "__class__" => AttributeResolution::Class(class_id),
+            None if name == "__module__" => AttributeResolution::DefaultModule,
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
                 AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
             }),

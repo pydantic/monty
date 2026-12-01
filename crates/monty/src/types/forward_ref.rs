@@ -35,7 +35,7 @@ use crate::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
         generic_alias::repr_type_arg,
         sequence::SequenceItems,
-        str::{PyStr, StringRepr, allocate_string},
+        str::{PyStr, StringRepr},
     },
     value::{VALUE_SIZE, Value},
 };
@@ -333,7 +333,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
             vm.heap.inc_ref(id);
         }
         let composed = ForwardRef {
-            arg: allocate_string(text, vm.heap),
+            arg: Value::from_str(text, vm.heap),
             module: Value::None,
             owner: this.owner.clone_with_heap(vm.heap),
             is_argument: false,
@@ -511,10 +511,6 @@ fn bundled_module_dict(bundled: StandardLib, vm: &mut VM<'_>) -> RunResult<Value
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::ForwardRef.into()
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
     }
 
     /// Equal to another reference with the same text, module, class flag and

@@ -71,3 +71,20 @@ object.__setattr__(obj, attribute, 42)
 assert getattr(obj, attribute) == 42
 delattr(obj, attribute)
 assert obj.value is None
+
+
+# === Generator return values support computed exception attributes ===
+def return_sent_value():
+    value = yield None
+    return value
+
+
+returned_name = ''.join(['generator_', 'return_name'])
+iterator = return_sent_value()
+assert next(iterator) is None
+try:
+    iterator.send(returned_name)
+    assert False, 'expected StopIteration'
+except StopIteration as exc:
+    assert getattr(exc, ''.join(['va', 'lue'])) is returned_name
+    assert getattr(exc, ''.join(['ar', 'gs']))[0] is returned_name

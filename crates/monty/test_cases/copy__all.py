@@ -4,6 +4,13 @@ from collections import Counter, defaultdict, deque, namedtuple
 from dataclasses import dataclass
 from functools import partial
 
+# === copying object() creates a fresh instance ===
+sentinel = object()
+shallow_sentinel = copy.copy(sentinel)
+assert type(shallow_sentinel) is object and shallow_sentinel is not sentinel
+left, right = copy.deepcopy([sentinel, sentinel])
+assert type(left) is object and left is not sentinel and left is right
+
 # === shallow copy of containers ===
 lst = [[1], [2]]
 shallow = copy.copy(lst)

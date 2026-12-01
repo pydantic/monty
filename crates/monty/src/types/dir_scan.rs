@@ -26,7 +26,7 @@ use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
@@ -36,7 +36,7 @@ use crate::{
     types::{
         LazyHeapSet, List, Path, PyTrait, Type, TypeRef, allocate_tuple,
         list::ListIterator,
-        str::{PyStr, allocate_string, string_repr_fmt},
+        str::{PyStr, string_repr_fmt},
     },
     value::Value,
 };
@@ -186,10 +186,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
         self.get(vm.heap).py_type().into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
@@ -272,8 +268,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let value = match (self.get(vm.heap), attr.static_string(vm)) {
-            (DirScan::Entry(entry), Some(StaticStrings::Name)) => allocate_string(entry.name.as_str(), vm.heap),
-            (DirScan::Entry(entry), Some(StaticStrings::Path)) => allocate_string(entry.path.as_str(), vm.heap),
+            (DirScan::Entry(entry), Some(StaticStrings::Name)) => Value::from_str(entry.name.as_str(), vm.heap),
+            (DirScan::Entry(entry), Some(StaticStrings::Path)) => Value::from_str(entry.path.as_str(), vm.heap),
             _ => return Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm))),
         };
         Ok(Some(CallResult::Value(value)))
@@ -375,7 +371,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     let RunError::Exc(raise) = error else {
                         return Err(error);
                     };
-                    let exc = Value::allocate(raise.exc, vm.heap);
+                    let exc = Value::allocate(ExceptionValue::from(raise.exc), vm.heap);
                     let result = vm.evaluate_function(onerror, ArgValues::One(exc))?;
                     result.drop_with(vm);
                 }
@@ -387,21 +383,26 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                 files,
             } => {
                 let path_flavor = walk_mut(this, vm).path_flavor;
-                let dirpath = if path_flavor {
-                    Value::allocate(Path::new(spelled.clone()), vm.heap)
-                } else {
-                    allocate_string(spelled.as_str(), vm.heap)
-                };
                 let dirs = string_list(dirs, vm);
                 let files = string_list(files, vm);
-                if let (Some(relative), Value::Ref(dirnames)) = (relative, &dirs) {
-                    vm.heap.inc_ref(*dirnames);
-                    walk_mut(this, vm).pending = Some(PendingDirnames {
-                        relative,
-                        spelled,
-                        dirnames: *dirnames,
-                    });
-                }
+                let dirpath = match (relative, &dirs) {
+                    (Some(relative), Value::Ref(dirnames)) => {
+                        let dirpath = if path_flavor {
+                            Value::allocate(Path::new(spelled.clone()), vm.heap)
+                        } else {
+                            Value::from_str(spelled.as_str(), vm.heap)
+                        };
+                        vm.heap.inc_ref(*dirnames);
+                        walk_mut(this, vm).pending = Some(PendingDirnames {
+                            relative,
+                            spelled,
+                            dirnames: *dirnames,
+                        });
+                        dirpath
+                    }
+                    _ if path_flavor => Value::allocate(Path::new(spelled), vm.heap),
+                    _ => Value::from_str(spelled, vm.heap),
+                };
                 return Ok(Some(allocate_tuple(smallvec![dirpath, dirs, files], vm.heap)));
             }
         }
@@ -490,7 +491,7 @@ fn walk_mut<'a, 'h>(this: &'a mut HeapObjectRead<'h, DirScan>, vm: &'a mut VM<'h
 
 /// Allocates a list of `str`.
 fn string_list(items: Vec<String>, vm: &VM<'_>) -> Value {
-    let items = items.into_iter().map(|item| allocate_string(item, vm.heap)).collect();
+    let items = items.into_iter().map(|item| Value::from_str(item, vm.heap)).collect();
     Value::allocate(List::new(items), vm.heap)
 }
 
@@ -1082,7 +1083,7 @@ impl<'heap> PyAttrs<'heap> for PyDirEntryImpl {
         let path = entry.path.clone();
         let value = {
             args.check_zero_args("__fspath__", vm.heap)?;
-            allocate_string(path, vm.heap)
+            Value::from_str(path, vm.heap)
         };
         Ok(CallResult::Value(value))
     }

@@ -147,11 +147,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
             .to_cow(vm.heap, vm.interns)
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        // Host class instances don't have a length
-        None
-    }
-
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let mut value_guard = DropGuard::new(value, vm);
         let name = name.clone_value(value_guard.ctx().heap);
@@ -496,10 +491,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         Type::Type.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Union::heap_or(self, other, vm)
     }
@@ -541,8 +532,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         Ok(write!(f, "<class '{}'>", self.get(vm.heap).name(vm.heap, vm.interns))?)
     }
 
-    /// Resolves `Type.attr`: `__name__`, then eager class attrs, then a lazy
-    /// host lookup for public names.
+    /// Resolves `Type.attr`: `__name__`, then eager class attrs (with
+    /// `__qualname__` falling back to the class name), then a lazy host lookup
+    /// for public names.
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let attr_name = attr.as_str(vm);
         if attr_name == "__name__" {
@@ -551,6 +543,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         }
         match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.interns) {
             Some(value) => Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap)))),
+            None if attr_name == "__qualname__" => {
+                let name = self.get(vm.heap).name.clone_with_heap(vm.heap).into_value();
+                Ok(Some(CallResult::Value(name)))
+            }
             None if !attr_name.starts_with('_') => Ok(Some(CallResult::AttrLookup {
                 name: attr.as_str(vm).to_owned(),
                 class_name: self.get(vm.heap).name(vm.heap, vm.interns).to_owned(),

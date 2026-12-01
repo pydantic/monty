@@ -9,14 +9,11 @@ use crate::{
     asyncio::{Awaiter, ExternalFutureState, TaskFuture, TaskFutureState},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     heap::{HEAP_ENTRY_SIZE, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     heap_traits::{DropGuard, DropWithContext},
     intern::StaticStrings,
-    types::{
-        PyTrait, Type,
-        str::{PyStr, allocate_string},
-    },
+    types::{PyTrait, Type, str::PyStr},
     value::Value,
 };
 
@@ -136,7 +133,7 @@ pub(crate) fn task_call_method<'h>(
             if let Err(error) = vm.heap.tracker.check_allocation(name.len()) {
                 return Err(error.into());
             }
-            allocate_string(name.clone(), vm.heap)
+            Value::from_str(name.as_str(), vm.heap)
         }
         StaticStrings::SetName => {
             let name = args.get_one_arg("Task.set_name", vm.heap)?;
@@ -280,7 +277,7 @@ fn exception_value(error: &RunError, vm: &mut VM<'_>) -> Value {
         RunError::Exc(raise) | RunError::UncatchableExc(raise) => raise.exc.clone(),
         RunError::Internal(message) => SimpleException::new_msg(ExcType::RuntimeError, message),
     };
-    Value::allocate(exception, vm.heap)
+    Value::allocate(ExceptionValue::from(exception), vm.heap)
 }
 
 /// Renders a value with `str()` and extracts the resulting text.

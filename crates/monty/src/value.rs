@@ -36,7 +36,7 @@ use crate::{
             PyInt, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64,
         },
         namedtuple::cmp_item_seqs,
-        str::{InlineStr, PyStr, allocate_string},
+        str::{InlineStr, PyStr},
         tuple::allocate_tuple,
     },
 };
@@ -430,7 +430,7 @@ impl<'h> PyTrait<'h> for Value {
     /// values whose repr is cheap to produce:
     /// - singletons (`None`/`True`/`False`/`Ellipsis`) resolve to a pre-interned
     ///   `StringId`, so `repr`/`str`/`print`/f-strings allocate nothing at all;
-    /// - `int` formats via `itoa` straight into a right-sized `allocate_string`,
+    /// - `int` formats via `itoa` straight into a right-sized `Value::from_str`,
     ///   skipping the grow-then-shrink intermediate `String`.
     ///
     /// Every other variant takes the generic `py_repr_fmt` buffered path. `str`
@@ -447,12 +447,12 @@ impl<'h> PyTrait<'h> for Value {
             Self::NotImplemented => Ok(Self::InternString(
                 vm.interns.intern_static(StaticStrings::NotImplementedRepr),
             )),
-            Self::Int(i) => Ok(allocate_string(itoa::Buffer::new().format(*i), vm.heap)),
+            Self::Int(i) => Ok(Self::from_str(itoa::Buffer::new().format(*i), vm.heap)),
             _ => {
                 let mut s = String::new();
                 let mut heap_ids = LazyHeapSet::default();
                 self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-                Ok(allocate_string(s, vm.heap))
+                Ok(Self::from_str(s, vm.heap))
             }
         }
     }
@@ -2083,11 +2083,11 @@ impl<C: ContainsHeap> DropWithContext<C> for EitherStr {
 impl EitherStr {
     /// Allocates a name supplied from outside the interpreter.
     pub fn new(text: impl AsRef<str> + Into<Box<str>>, heap: &Heap) -> Self {
-        match allocate_string(text, heap) {
+        match Value::from_str(text, heap) {
             Value::InternString(id) => Self::Interned(id),
             Value::InlineString(text) => Self::Inline(text),
             value @ Value::Ref(_) => Self::Heap(value.into_ref_id().expect("matched a heap reference")),
-            _ => unreachable!("allocate_string always returns a string"),
+            _ => unreachable!("Value::from_str always returns a string"),
         }
     }
 
@@ -2383,10 +2383,7 @@ mod tests {
     use super::*;
     use crate::{
         run::{Program, SessionTables},
-        types::{
-            LongInt,
-            str::{allocate_string_no_interning, allocate_string_on_heap},
-        },
+        types::{LongInt, str::allocate_string_on_heap},
     };
 
     #[test]
@@ -2398,23 +2395,15 @@ mod tests {
     fn inline_string_capacity_is_fifteen_utf8_bytes() {
         let mut heap = Heap::new(16, ResourceTracker::default());
         for text in ["123456789012345", "ééééééabc"] {
-            for value in [
-                allocate_string(text.to_owned(), &heap),
-                allocate_string_no_interning(text.to_owned(), &heap),
-            ] {
-                assert!(matches!(value, Value::InlineString(_)));
-                assert_eq!(value.inline_str(), Some(text));
-                value.drop_with(&mut heap);
-            }
+            let value = Value::from_str(text.to_owned(), &heap);
+            assert!(matches!(value, Value::InlineString(_)));
+            assert_eq!(value.inline_str(), Some(text));
+            value.drop_with(&mut heap);
         }
         for text in ["1234567890123456", "ééééééabcd"] {
-            for value in [
-                allocate_string(text.to_owned(), &heap),
-                allocate_string_no_interning(text.to_owned(), &heap),
-            ] {
-                assert!(matches!(value, Value::Ref(_)));
-                value.drop_with(&mut heap);
-            }
+            let value = Value::from_str(text.to_owned(), &heap);
+            assert!(matches!(value, Value::Ref(_)));
+            value.drop_with(&mut heap);
         }
     }
 
@@ -2444,7 +2433,7 @@ mod tests {
     #[test]
     fn clone_either_str_keeps_inline_text_inline() {
         let mut heap = Heap::new(16, ResourceTracker::default());
-        let value = allocate_string("abcdefghijklmno".to_owned(), &heap);
+        let value = Value::from_str("abcdefghijklmno".to_owned(), &heap);
 
         let name = value.clone_either_str(&heap).unwrap();
         assert!(matches!(name, EitherStr::Inline(_)));
@@ -2461,7 +2450,7 @@ mod tests {
         HeapReader::with(&mut heap, &mut (&program, &mut tables), |heap, (program, tables)| {
             let vm = &mut VM::new(Vec::new(), tables, program, heap, PrintWriter::Disabled);
             let start = vm.interns.intern_static(StaticStrings::Start);
-            let value = allocate_string("start", vm.heap);
+            let value = Value::from_str("start", vm.heap);
             defer_drop!(value, vm);
             let name = PyStr::from_value(value, vm).unwrap();
             assert!(name.matches(start, vm));
@@ -2469,7 +2458,7 @@ mod tests {
             assert_eq!(name.static_string(vm), vm.interns.static_string(start));
             assert!(matches!(name.resolve_interned(vm), PyStr::Interned(id) if id == start));
 
-            let value = allocate_string("zzq", vm.heap);
+            let value = Value::from_str("zzq", vm.heap);
             defer_drop!(value, vm);
             let name = PyStr::from_value(value, vm).unwrap().resolve_interned(vm);
             assert!(matches!(name, PyStr::Inline(_)));

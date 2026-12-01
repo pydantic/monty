@@ -269,10 +269,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
         Type::GenericAlias.into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Two aliases are equal when their origins and `__args__` are; `Literal`
     /// compares its values as a set, as CPython does.
     ///

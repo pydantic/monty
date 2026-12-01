@@ -27,7 +27,7 @@ use crate::{
         bytes::bytes_repr,
         instance::BoundMethod,
         long_int::INT_MAX_STR_DIGITS,
-        str::{PyStr, StringRepr, allocate_string},
+        str::{PyStr, StringRepr},
     },
     value::Value,
 };
@@ -41,6 +41,26 @@ impl Type {
     pub(crate) fn dunder_name(self) -> &'static str {
         let name = self.name();
         name.rsplit_once('.').map_or(name, |(_, bare)| bare)
+    }
+
+    /// The module name CPython's `__module__` reports for this native type.
+    ///
+    /// Qualified `tp_name`s split at the last dot (`datetime.date` → `datetime`);
+    /// bare names belong to `"builtins"` except for stdlib types whose `tp_name`
+    /// is bare.
+    #[must_use]
+    pub(crate) fn dunder_module(self) -> &'static str {
+        if let Some((module, _)) = self.name().rsplit_once('.') {
+            module
+        } else {
+            match self {
+                Self::Counter => "collections",
+                Self::Path => "pathlib",
+                Self::DataclassField | Self::DataclassParams | Self::FrozenInstanceError => "dataclasses",
+                Self::DecimalSignalDict => "abc",
+                _ => "builtins",
+            }
+        }
     }
 
     /// [`name`](Self::name) as rendered by CPython's `_PyArg_BadArgument`
@@ -153,14 +173,11 @@ impl Type {
     /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
     /// there is no such member so the caller raises [`Self::attribute_error`].
     pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        let is_dunder_name = attr
-            .static_string(vm)
-            .map_or_else(|| attr.as_str(vm) == "__name__", |ss| ss == StaticStrings::DunderName);
-        if is_dunder_name {
-            return Some(allocate_string(self.dunder_name(), vm.heap));
-        }
         let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
         Some(match attr.as_str(vm) {
+            "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
+            "__module__" => Value::from_str(self.dunder_module(), vm.heap),
+            "__doc__" => Value::None,
             "__bases__" => allocate_tuple(self.def().bases.iter().copied().map(type_value).collect(), vm.heap),
             "__mro__" => allocate_tuple(self.mro().map(type_value).collect(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
