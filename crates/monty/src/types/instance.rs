@@ -50,6 +50,7 @@ pub(crate) struct Instance {
     native: NativeStorage,
 }
 
+/// Payload contributed by the native base of a Python class.
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 enum NativeStorage {
     #[default]
@@ -70,6 +71,25 @@ impl NativeStorage {
         match self {
             Self::Object => Type::Object,
             Self::Int(_) => Type::Int,
+        }
+    }
+
+    fn visit_children(&self, mut visit: impl FnMut(HeapId)) {
+        match self {
+            Self::Object => {}
+            Self::Int(value) => {
+                if let Some(id) = value.heap_id() {
+                    visit(id);
+                }
+            }
+        }
+    }
+
+    fn clone_with_heap(&self, heap: &Heap) -> Self {
+        self.visit_children(|id| heap.inc_ref(id));
+        match self {
+            Self::Object => Self::Object,
+            Self::Int(value) => Self::Int(value.clone()),
         }
     }
 
@@ -116,11 +136,8 @@ impl Instance {
         self.as_int(vm.heap)?.inherited_attr(receiver, name, vm)
     }
 
-    pub(crate) fn native_child(&self) -> Option<HeapId> {
-        match &self.native {
-            NativeStorage::Object => None,
-            NativeStorage::Int(value) => value.heap_id(),
-        }
+    pub(crate) fn visit_native_children(&self, visit: impl FnMut(HeapId)) {
+        self.native.visit_children(visit);
     }
 
     pub(crate) fn int_value(&self, heap: &HeapReader<'_>) -> Option<Value> {
@@ -188,12 +205,11 @@ impl<'h> HeapRead<'h, Instance> {
     /// What `copy` builds before filling a copy's `__dict__`; CPython's reducer
     /// path skips `__init__` the same way.
     pub(crate) fn allocate_empty_like(&self, vm: &mut VM<'h>) -> HeapId {
-        let class_id = self.get(vm.heap).class();
+        let original = self.get(vm.heap);
+        let class_id = original.class();
         vm.heap.inc_ref(class_id);
-        let copy = match self.get(vm.heap).int_value(vm.heap) {
-            Some(value) => Instance::new_int(class_id, value),
-            None => Instance::new(class_id, Dict::new()),
-        };
+        let mut copy = Instance::new(class_id, Dict::new());
+        copy.native = original.native.clone_with_heap(vm.heap);
         vm.heap.allocate(HeapData::Instance(Box::new(copy)))
     }
 }
@@ -701,7 +717,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
 impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        stack.extend(self.native_child());
+        self.visit_native_children(|id| stack.push(id));
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
     }

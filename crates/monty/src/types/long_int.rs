@@ -76,7 +76,7 @@ static INT_MAX_STR_DIGITS_THRESHOLD: OnceLock<BigInt> = OnceLock::new();
 pub struct LongInt(pub BigInt);
 
 /// An owned integer payload. Only the heap variant holds a counted reference.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum StoredInt {
     #[serde(rename = "Int")]
     Small(Unaligned<i64>),
