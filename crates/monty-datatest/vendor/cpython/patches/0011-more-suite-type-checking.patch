@@ -196,7 +196,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_dict_keys(self):
          d = {1: 10, "a": "ABC"}
-@@ -172,8 +172,8 @@
+@@ -168,8 +168,8 @@
          d4 = {'d': 4}
  
          class CustomSet(set):
@@ -207,7 +207,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          self.assertIs(type(d4.keys() & CustomSet(d3.keys())), set)
  
-@@ -238,10 +238,10 @@
+@@ -234,10 +234,10 @@
          self.assertFalse(d1.items().isdisjoint(d2.items()))
          self.assertFalse(d1.items().isdisjoint(list(d2.items())))
          self.assertFalse(d1.items().isdisjoint(set(d2.items())))
@@ -222,7 +222,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
          self.assertTrue(d1.items().isdisjoint({}))
          self.assertTrue(d1.items().isdisjoint(d3.items()))
  
-@@ -249,7 +249,7 @@
+@@ -245,7 +245,7 @@
          self.assertTrue(de.items().isdisjoint(set()))
          self.assertTrue(de.items().isdisjoint([]))
          self.assertTrue(de.items().isdisjoint(de.items()))
@@ -231,7 +231,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_set_operations_with_iterator(self):
          origin = {1: 2, 3: 4}
-@@ -266,22 +266,22 @@
+@@ -262,22 +262,22 @@
  
      def test_set_operations_with_noniterable(self):
          with self.assertRaises(TypeError):
@@ -270,7 +270,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_recursive_repr(self):
          d = {}
-@@ -336,7 +336,7 @@
+@@ -332,7 +332,7 @@
              v2 in d.values()
  
      def test_pickle(self):
@@ -353,7 +353,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_pos_only_definition(self):
          def f(a, b, c, /, d, e=1, *, f, g=2):
-@@ -122,84 +122,84 @@
+@@ -122,83 +122,83 @@
              pass
          expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'a'"
          with self.assertRaisesRegex(TypeError, expected):
@@ -367,7 +367,6 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
 -            f(a=1, b=2)
 +            f(a=1, b=2)  # ty: ignore[positional-only-parameter-as-kwarg]
  
-     def test_use_multiple_positionals_as_keywords(self):
          def f(a, b, /):
              pass
          expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'a, b'"
@@ -460,7 +459,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_no_standard_args_usage(self):
          def f(a, b, /, *, c):
-@@ -207,7 +207,7 @@
+@@ -206,7 +206,7 @@
  
          f(1, 2, c=3)
          with self.assertRaises(TypeError):
@@ -469,7 +468,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_change_default_pos_only(self):
          def f(a, b=2, /, c=3):
-@@ -259,14 +259,14 @@
+@@ -258,14 +258,14 @@
  
          self.assertEqual(Example().f(1, 2), (1, 2))
          self.assertEqual(Example.f(Example(), 1, 2), (1, 2))
@@ -487,7 +486,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
  
      def test_closures(self):
-@@ -329,7 +329,7 @@
+@@ -328,7 +328,7 @@
          self.assertEqual(f(42, something=42), (42, {'something': 42}))
  
          with self.assertRaisesRegex(TypeError, r"f\(\) missing 1 required positional argument: 'something'"):
@@ -496,7 +495,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          self.assertEqual(f(42), (42, {}))
  
-@@ -351,10 +351,10 @@
+@@ -350,10 +350,10 @@
      def test_too_many_arguments(self):
          # more than 255 positional-only arguments, should compile ok
          fundef = "def f(%s, /):\n  pass\n" % ', '.join('i%d' % i for i in range(300))
@@ -509,7 +508,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          pickled_posonly = pickle.dumps(global_pos_only_f)
          pickled_optional = pickle.dumps(global_pos_only_and_normal)
-@@ -388,7 +388,7 @@
+@@ -387,7 +387,7 @@
              return a, b
  
          with self.assertRaisesRegex(TypeError, r"f\(\) got some positional-only arguments passed as keyword arguments: 'a'"):
@@ -518,7 +517,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          def _check_call(*args, **kwargs):
              try:
-@@ -409,7 +409,7 @@
+@@ -408,7 +408,7 @@
              yield a, b
  
          with self.assertRaisesRegex(TypeError, r"f\(\) got some positional-only arguments passed as keyword arguments: 'a'"):
@@ -527,7 +526,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          gen = f(1, 2)
          self.assertEqual(next(gen), (1, 2))
-@@ -430,16 +430,16 @@
+@@ -429,16 +429,16 @@
  
          class C(A):
              def method(self, /):

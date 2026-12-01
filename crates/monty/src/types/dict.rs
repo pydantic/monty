@@ -1035,6 +1035,13 @@ impl<'a> IntoIterator for &'a Dict {
 /// Iterator over owned (key, value) pairs from a consumed dict.
 pub(crate) struct DictIntoIter(vec::IntoIter<DictEntry>);
 
+impl DictIntoIter {
+    /// Borrows the keys that have not yet been yielded.
+    pub(crate) fn remaining_keys(&self) -> impl Iterator<Item = &Value> {
+        self.0.as_slice().iter().map(|entry| &entry.key)
+    }
+}
+
 impl Iterator for DictIntoIter {
     type Item = (Value, Value);
 

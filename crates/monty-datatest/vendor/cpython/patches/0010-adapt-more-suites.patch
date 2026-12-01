@@ -271,26 +271,18 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          self.assertEqual(d1.keys() & d1.keys(), {'a', 'b'})
          self.assertEqual(d1.keys() & d2.keys(), {'b'})
          self.assertEqual(d1.keys() & d3.keys(), set())
-@@ -110,9 +114,6 @@
-         self.assertEqual(d3.keys() & d4.keys(), {'d'})
-         self.assertEqual(d4.keys() & d3.keys(), {'d'})
+@@ -112,7 +116,6 @@
          self.assertEqual(d4.keys() & set(d3.keys()), {'d'})
--        self.assertIsInstance(d4.keys() & frozenset(d3.keys()), set)
--        self.assertIsInstance(frozenset(d3.keys()) & d4.keys(), set)
+         self.assertIsInstance(d4.keys() & frozenset(d3.keys()), set)
+         self.assertIsInstance(frozenset(d3.keys()) & d4.keys(), set)
 -        self.assertIs(type(d4.keys() & CustomSet(d3.keys())), set)
          self.assertIs(type(d1.keys() & []), set)
          self.assertIs(type([] & d1.keys()), set)
  
-@@ -160,6 +161,22 @@
+@@ -160,6 +163,16 @@
          self.assertTrue(de.keys().isdisjoint(de.keys()))
          self.assertTrue(de.keys().isdisjoint([1]))
  
-+    def test_keys_intersection_with_frozenset(self):
-+        d3 = {'d': 4, 'e': 5}
-+        d4 = {'d': 4}
-+        self.assertIsInstance(d4.keys() & frozenset(d3.keys()), set)
-+        self.assertIsInstance(frozenset(d3.keys()) & d4.keys(), set)
-+
 +    def test_keys_intersection_with_set_subclass(self):
 +        d3 = {'d': 4, 'e': 5}
 +        d4 = {'d': 4}
@@ -304,7 +296,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
      def test_items_set_operations(self):
          d1 = {'a': 1, 'b': 2}
          d2 = {'a': 2, 'b': 2}
-@@ -279,10 +296,8 @@
+@@ -279,10 +292,8 @@
          # Again.
          self.assertIsInstance(r, str)
  
@@ -316,7 +308,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          d = {}
          for i in range(exceeds_recursion_limit()):
              d = {42: d.values()}
-@@ -321,6 +336,8 @@
+@@ -321,6 +332,8 @@
              v2 in d.values()
  
      def test_pickle(self):
@@ -325,7 +317,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          d = {1: 10, "a": "ABC"}
          for proto in range(pickle.HIGHEST_PROTOCOL + 1):
              self.assertRaises((TypeError, pickle.PicklingError),
-@@ -331,6 +348,8 @@
+@@ -331,6 +344,8 @@
                  pickle.dumps, d.items(), proto)
  
      def test_abc_registry(self):
@@ -462,15 +454,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
  import unittest
  
  from test.support import check_syntax_error
-@@ -133,6 +130,7 @@
-         with self.assertRaisesRegex(TypeError, expected):
-             f(a=1, b=2)
- 
-+    def test_use_multiple_positionals_as_keywords(self):
-         def f(a, b, /):
-             pass
-         expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'a, b'"
-@@ -356,6 +354,8 @@
+@@ -356,6 +353,8 @@
          compile(fundef, "<test>", "single")
  
      def test_serialization(self):
@@ -479,7 +463,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          pickled_posonly = pickle.dumps(global_pos_only_f)
          pickled_optional = pickle.dumps(global_pos_only_and_normal)
          pickled_defaults = pickle.dumps(global_pos_only_defaults)
-@@ -435,6 +435,9 @@
+@@ -435,6 +434,9 @@
          self.assertEqual(C().method(), sentinel)
  
      def test_annotations_constant_fold(self):

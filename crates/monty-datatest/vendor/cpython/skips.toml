@@ -64,8 +64,6 @@
 "test.test_dictviews.DictSetTest.test_abc_registry" = "Monty does not provide collections.abc."
 "test.test_dictviews.DictSetTest.test_compare_error" = "Monty does not support subclassing Exception."
 "test.test_dictviews.DictSetTest.test_deeply_nested_repr" = "Uses CPython's C-stack limit and sizes the fixture for that stack rather than Monty's recursion limit."
-"test.test_dictviews.DictSetTest.test_dict_mixed_keys_items" = "Monty compares keys views and items views as unequal even when their elements match."
-"test.test_dictviews.DictSetTest.test_keys_intersection_with_frozenset" = "With a frozenset on the left Monty returns a frozenset instead of a set."
 "test.test_dictviews.DictSetTest.test_keys_intersection_with_set_subclass" = "Monty does not support subclassing set or implement super()."
 "test.test_dictviews.DictSetTest.test_pickle" = "Monty does not provide pickle."
 
@@ -245,12 +243,10 @@
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_invalid_syntax_errors_async" = "The CPython syntax-error helper requires compile(), which Monty does not implement."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_invalid_syntax_lambda" = "The CPython syntax-error helper requires compile(), which Monty does not implement."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_pos_only_definition" = "Monty functions do not expose __code__ or __defaults__."
-"test.test_positional_only_arg.PositionalOnlyTestCase.test_same_keyword_as_positional_with_kwargs" = "Monty rejects a positional-only parameter's name in **kwargs."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_serialization" = "Monty does not provide pickle."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_super" = "Monty does not implement super()."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_syntax_for_many_positional_only" = "Monty does not implement compile()."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_too_many_arguments" = "Monty does not implement compile()."
-"test.test_positional_only_arg.PositionalOnlyTestCase.test_use_multiple_positionals_as_keywords" = "Monty reports only the first positional-only argument passed as a keyword."
 
 [suites."test_strftime.py".exclude]
 "test.test_strftime.StrftimeTest.test_strftime" = "The locale fixture and calendar module are unavailable in Monty."
