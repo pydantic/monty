@@ -334,8 +334,7 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
             TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {}
             _ => {
                 return Err(ExcType::type_error(format!(
-                    "Monty does not support subclassing '{name}': classes can only inherit from classes \
-                     defined in Python, object and type"
+                    "Monty does not support subclassing '{name}'"
                 )));
             }
         }
