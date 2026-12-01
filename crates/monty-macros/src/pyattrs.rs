@@ -15,9 +15,11 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
         ImplItem::Type(item) if item.ident == "Receiver" => Some(&item.ty),
         _ => None,
     });
-    let receiver = receiver
-        .ok_or_else(|| syn::Error::new_spanned(&input, "declare type Receiver"))?
-        .clone();
+    let receiver = receiver.ok_or_else(|| syn::Error::new_spanned(&input, "declare type Receiver"))?;
+    let projection = match receiver {
+        Type::Tuple(tuple) if tuple.elems.is_empty() => None,
+        _ => Some(project_receiver(receiver)?),
+    };
     // Both impls are generated, even though their bodies retain the source's spans.
     input.impl_token = syn::Token![impl](Span::call_site());
     let mut table_impl = input.clone();
@@ -81,7 +83,9 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
                 let key = quote!(crate::intern::StaticStrings::#name);
                 let definition = match kind {
                     Kind::Method => {
-                        let projection = project_receiver(&receiver)?;
+                        let projection = projection.as_ref().ok_or_else(|| {
+                            syn::Error::new_spanned(&method.sig, "instance methods require a native receiver type")
+                        })?;
                         quote! {
                             crate::py_attrs::AttrDef::Method(|this, args, vm| {
                                 let Some(receiver) = (#projection) else {

@@ -1008,6 +1008,7 @@ pub enum StaticStrings {
     Delay,
     /// `delete` parameter of `bytes.translate()`.
     Delete,
+    /// `property.deleter()` method.
     Deleter,
     /// `delimiter` dialect attribute and `csv` format parameter.
     Delimiter,
@@ -1146,6 +1147,7 @@ pub enum StaticStrings {
     /// `__delattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__delattr__")]
     DunderDelattr,
+    /// Descriptor hook for deleting an attribute.
     #[strum(serialize = "__delete__")]
     DunderDelete,
     /// `Context.__delitem__()`.
@@ -1245,8 +1247,10 @@ pub enum StaticStrings {
     /// `Decimal.__round__()`.
     #[strum(serialize = "__round__")]
     DunderRound,
+    /// Descriptor hook for assigning an attribute.
     #[strum(serialize = "__set__")]
     DunderSet,
+    /// Hook that receives the owning class and attribute name.
     #[strum(serialize = "__set_name__")]
     DunderSetName,
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
@@ -1813,7 +1817,6 @@ pub enum StaticStrings {
     GetDialect,
     /// `asyncio.Task.get_name()` method.
     GetName,
-    Getter,
     /// `typing.get_type_hints()` function.
     GetTypeHints,
     /// `os.path.getatime()` function.
@@ -1836,6 +1839,8 @@ pub enum StaticStrings {
     Getsize,
     /// `random.getstate()` function.
     Getstate,
+    /// `property.getter()` method.
+    Getter,
     /// `StringIO.getvalue()` / `BytesIO.getvalue()` method.
     Getvalue,
     /// `Path.glob()` method — yields a host scan.
@@ -2346,7 +2351,6 @@ pub enum StaticStrings {
     Month,
     /// Value of `sys.platform`.
     Monty,
-    Mro,
     /// The value of `sys.copyright`.
     #[strum(serialize = "Copyright (c) Pydantic Services Inc. 2026 to present")]
     MontyCopyright,
@@ -2356,6 +2360,8 @@ pub enum StaticStrings {
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]
     MostCommon,
+    /// `type.mro()` method.
+    Mro,
     /// `mu` parameter of `random.gauss()` and the other normal variates.
     Mu,
     /// `re.MULTILINE` flag
@@ -2833,7 +2839,6 @@ pub enum StaticStrings {
     Serial,
     /// `asyncio.Task.set_name()` method.
     SetName,
-    Setter,
     /// `typing.Set` marker.
     #[strum(serialize = "Set")]
     SetType,
@@ -2845,6 +2850,8 @@ pub enum StaticStrings {
     Setrecursionlimit,
     /// `random.setstate()` function.
     Setstate,
+    /// `property.setter()` method.
+    Setter,
     /// `hashlib.sha1()` function and hash name.
     Sha1,
     /// `hashlib.sha224()` function and hash name.

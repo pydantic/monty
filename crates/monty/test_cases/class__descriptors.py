@@ -259,6 +259,9 @@ length = property(len)
 assert length.__get__([1, 2], list) == 2
 assert length.__get__([1]) == 1
 assert length.__get__(None, Calls) is length
+assert length.getter(sum).__get__([1, 2]) == 3
+assert length.setter(len).fset is len
+assert length.deleter(len).fdel is len
 static = staticmethod(lambda x: x + 1)
 assert static(3) == 4
 assert static.__get__(None, Calls)(4) == 5
@@ -267,6 +270,11 @@ assert cm.__get__(None, Calls)() is Calls
 assert cm.__get__(calls)() is Calls
 assert isinstance(cm, classmethod)
 assert isinstance(static, staticmethod)
+
+for wrapper in (cm, static):
+    assert wrapper.__wrapped__ is wrapper.__func__
+    assert wrapper.__name__ == '<lambda>'
+    assert getattr(wrapper, 'missing', None) is None
 
 
 # Native and user __set_name__ hooks run together in namespace order.

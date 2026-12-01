@@ -995,9 +995,11 @@ mod tests {
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
+        py_attrs::AttrDef,
         run::Executor,
         types::{
             Bytes, List,
+            long_int::call_subtype_descriptor,
             property::ZeroArgOsProperty,
             str::{InlineStr, allocate_string_on_heap},
         },
@@ -1105,6 +1107,19 @@ mod tests {
             assert_eq!(view.py_hash(vm).unwrap(), descriptor.py_hash(vm).unwrap());
             assert_eq!(view.py_eq_impl(descriptor, vm).unwrap(), Some(true));
             assert_eq!(view.py_eq_impl(&Value::None, vm).unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn int_subtype_adapter_preserves_an_integer_receiver() {
+        with_vm(|vm, _| {
+            let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::BitLength));
+            let Some((Type::Int, AttrDef::Method(call))) = Type::Int.lookup_attr(&name, vm.interns) else {
+                panic!("expected int.bit_length method");
+            };
+            let mut receiver = PyValue::Int(PyInt::Small(8));
+            let result = call_subtype_descriptor(&mut receiver, &name, call, ArgValues::Empty, vm).unwrap();
+            assert!(matches!(result, CallResult::Value(Value::Int(4))));
         });
     }
 

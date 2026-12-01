@@ -31,7 +31,7 @@ use crate::{
 
 #[monty_macros::pyattrs]
 impl PyAttrs<'_> for Type {
-    type Receiver = TypeRef;
+    type Receiver = ();
 
     #[pyvalue(Mro)]
     fn mro_function(_: &mut VM<'_>) -> Value {
