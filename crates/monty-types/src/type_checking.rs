@@ -228,6 +228,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "posixpath",
     "random",
     "re",
+    "shlex",
     "stat",
     "statistics",
     "sys",

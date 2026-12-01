@@ -52,6 +52,7 @@ files = [
     "posixpath.pyi",
     "random.pyi",
     "re.pyi",
+    "shlex.pyi",
     "stat.pyi",
     "statistics.pyi",
     "textwrap.pyi",

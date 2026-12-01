@@ -28,7 +28,8 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - Decorators on functions and classes
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
     `__contains__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`, `__floor__`/`__ceil__`/`__trunc__`,
-    `__call__`, `__getitem__`/`__setitem__`, unary `+`/`-`/`~`, binary arithmetic and reflected operators, class variables
+    `__call__`, `__getitem__`/`__setitem__`, unary `+`/`-`/`~`, binary arithmetic and reflected operators, class variables,
+    multiple inheritance, and `super()` including the zero-argument form (see [classes.md](classes.md#inheritance))
 - `@dataclass`, with the `eq=` and `frozen=` options only (every other option raises `NotImplementedError`),
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
@@ -109,6 +110,7 @@ The following modules are present:
 | `posixpath`     | [os.md](os.md)                                    |
 | `random`        | [random.md](random.md)                            |
 | `re`            | [re.md](re.md)                                    |
+| `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `stat`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)                    |
 | `sys`           | [sys.md](sys.md)                                  |
@@ -120,7 +122,7 @@ The following modules are present:
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `contextlib`, `io`, `keyword`, `stat`, `textwrap` and `this` run vendored CPython source.
+`colorsys`, `contextlib`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as

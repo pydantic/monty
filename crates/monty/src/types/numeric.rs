@@ -263,6 +263,12 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
         Ok(Value::from_str(float_hex(value), vm.heap))
     }
 
+    #[pymethod(Conjugate)]
+    fn conjugate(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("float.conjugate", vm.heap)?;
+        Ok(Value::Float(value))
+    }
+
     #[pyclassmethod(Fromhex)]
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let args = args.reject_kwargs("float.fromhex", vm.heap)?;
@@ -272,6 +278,20 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
             return Err(ExcType::type_error("bad argument type for built-in operation"));
         };
         Ok(CallResult::Value(Value::Float(parse_float_fromhex(s)?)))
+    }
+
+    #[pyclassmethod(FromNumber)]
+    fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let args = args.reject_kwargs("float.from_number", vm.heap)?;
+        let value = args.get_one_arg("float.from_number", vm.heap)?;
+        defer_drop!(value, vm);
+        match value.py_float(vm)? {
+            Some(f) => Ok(CallResult::Value(Value::Float(f))),
+            None => Err(ExcType::type_error(format!(
+                "must be real number, not {}",
+                value.py_type_name(vm)
+            ))),
+        }
     }
 }
 

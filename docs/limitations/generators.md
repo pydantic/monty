@@ -6,8 +6,6 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
 
 - `gi_frame`, `gi_code`, `gi_running`, `gi_suspended`, `gi_yieldfrom`, `__name__` and `__qualname__` raise
     `AttributeError`.
-- `send()`, `throw()`, `close()` and `__next__()` work only as calls: reading `g.close` without calling it raises
-    `AttributeError` (see [iter.md](iter.md) for other built-in iterators).
 - `repr()` uses the function's name, not its qualified name: `<generator object inner at 0x...>` where CPython gives
     `<generator object outer.<locals>.inner at 0x...>`.
 

@@ -17,7 +17,8 @@ def handle():
 
 g = handle()
 assert next(g) == 'ready'
-assert g.throw(value) is value
+throw = g.throw
+assert throw(value) is value
 try:
     next(g)
 except StopIteration as exc:
@@ -70,7 +71,8 @@ def returns_on_close():
 
 g = returns_on_close()
 assert next(g) == 'ready'
-assert g.close() is value
+close = g.close
+assert close() is value
 assert g.close() is None
 assert next(g, None) is None
 

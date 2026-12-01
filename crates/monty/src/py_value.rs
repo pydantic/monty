@@ -26,6 +26,7 @@ use crate::{
     identity::Identity,
     intern::{FunctionId, StaticStrings},
     modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
+    py_attrs::NativeMethod,
     types::{
         GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union, allocate_tuple,
         bytes::PyBytes,
@@ -70,6 +71,7 @@ macro_rules! define_py_value {
             Float(f64),
             Builtin(Builtins),
             ModuleFunction(ModuleFunctions),
+            NativeMethod(NativeMethod),
             DefFunction(FunctionId),
             Marker(Marker),
             Property(Property),
@@ -109,6 +111,7 @@ macro_rules! define_py_value {
                     Self::Bool(value) => Identity::Bool(*value),
                     Self::Float(value) => Identity::Float(value.to_bits()),
                     Self::Builtin(value) => Identity::Builtin(*value),
+                    Self::NativeMethod(method) => Identity::NativeMethod(*method),
                     Self::ModuleFunction(value) => Identity::ModuleFunction(*value),
                     Self::DefFunction(id) => Identity::DefFunction(id.index()),
                     Self::Marker(value) => Identity::Marker(*value),
@@ -124,7 +127,7 @@ macro_rules! define_py_value {
                 match self {
                     Self::Str(_) | Self::Bytes(_) | Self::Int(_)
                     | Self::Undefined | Self::Ellipsis | Self::NotImplemented | Self::None
-                    | Self::Bool(_) | Self::Float(_) | Self::Builtin(_) | Self::ModuleFunction(_)
+                    | Self::Bool(_) | Self::Float(_) | Self::Builtin(_) | Self::ModuleFunction(_) | Self::NativeMethod(_)
                     | Self::DefFunction(_) | Self::Marker(_) | Self::Property(_) => None,
                     $(Self::$variant(value) => Some(value.id()),)*
                 }
@@ -202,6 +205,7 @@ macro_rules! forward_py_value {
             Self::Object($value) => $body,
             Self::BuiltinDescriptor($value) => $body,
             Self::BoundMethod($value) => $body,
+            Self::Super($value) => $body,
             Self::DataclassField($value) => $body,
             Self::DataclassMethod($value) => $body,
             Self::DataclassParams($value) => $body,
@@ -317,6 +321,15 @@ impl<'h> PyValue<'h> {
         ))
     }
 
+    /// Returns the receiver's class for a registered class method.
+    pub(crate) fn class_method_receiver(&self, vm: &VM<'h>) -> Option<TypeRef> {
+        match self {
+            // Struct sequences share the namedtuple view and have no factory class.
+            Self::NamedTuple(tuple) => tuple.get(vm.heap).class_id().map(TypeRef::Class),
+            _ => Some(self.py_type(vm)),
+        }
+    }
+
     /// Handles dynamic namespaces and callable attributes after a native table miss.
     pub(crate) fn call_dynamic_attr(
         &mut self,
@@ -327,7 +340,7 @@ impl<'h> PyValue<'h> {
         forward_py_value!(self, |value| value.py_call_attr(vm, attr, args), {
             Self::Module(value) => value.py_call_attr(vm, attr, args),
             Self::Task(value) => task_call_method(value, attr, args, vm),
-            Self::Builtin(Builtins::Type(ty)) => ty.call_class_method(attr, args, vm),
+            Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
             Self::Bool(value) => {
                 match attr.static_string(vm.interns) {
                     Some(StaticStrings::BitLength) => {
@@ -348,6 +361,10 @@ impl<'h> PyValue<'h> {
                     Some(StaticStrings::IsInteger) => {
                         args.check_zero_args("int.is_integer", vm.heap)?;
                         Ok(CallResult::Value(Value::Bool(true)))
+                    }
+                    Some(StaticStrings::Conjugate) => {
+                        args.check_zero_args("int.conjugate", vm.heap)?;
+                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
                     }
                     _ => {
                         args.drop_with(vm);
@@ -390,6 +407,7 @@ impl<'h> PyValue<'h> {
             Self::Bool(false) => Ok(f.write_str("False")?),
             Self::Float(value) => Ok(write!(f, "{}", FormatFloat(*value))?),
             Self::Builtin(value) => Ok(value.py_repr_fmt(f)?),
+            Self::NativeMethod(method) => Ok(write!(f, "<method '{}' of '{}' objects>", vm.interns.get_str(method.name), method.owner.name())?),
             Self::ModuleFunction(function) => {
                 let py_id = self.py_identity().into_value(vm.heap);
                 defer_drop!(py_id, vm);
@@ -572,6 +590,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Bool(value) => Value::Bool(*value).py_hash(vm),
             Self::Float(value) => Value::Float(*value).py_hash(vm),
             Self::Builtin(value) => Value::Builtin(*value).py_hash(vm),
+            Self::NativeMethod(method) => Value::NativeMethod(*method).py_hash(vm),
             Self::ModuleFunction(value) => Value::ModuleFunction(*value).py_hash(vm),
             Self::DefFunction(id) => Value::DefFunction(*id).py_hash(vm),
             Self::Marker(value) => Value::Marker(*value).py_hash(vm),
@@ -599,6 +618,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Bool(_) => Type::Bool.into(),
             Self::Float(_) => Type::Float.into(),
             Self::Builtin(value) => value.py_type().into(),
+            Self::NativeMethod(_) => Type::MethodDescriptor.into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
             Self::Marker(value) => value.py_type().into(),
@@ -675,6 +695,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Bool(value) => Value::Bool(*value).py_eq_impl(other, vm),
             Self::Float(value) => Value::Float(*value).py_eq_impl(other, vm),
             Self::Builtin(value) => Value::Builtin(*value).py_eq_impl(other, vm),
+            Self::NativeMethod(method) => Value::NativeMethod(*method).py_eq_impl(other, vm),
             Self::ModuleFunction(value) => Value::ModuleFunction(*value).py_eq_impl(other, vm),
             Self::DefFunction(id) => Value::DefFunction(*id).py_eq_impl(other, vm),
             Self::Marker(value) => Value::Marker(*value).py_eq_impl(other, vm),
@@ -1090,6 +1111,22 @@ mod tests {
             );
             defer_drop!(exception, vm);
             assert_eq!(exception.py_value(vm).py_hash(vm).unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn native_method_descriptor_preserves_its_value_semantics() {
+        with_vm(|vm, _| {
+            let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::Append));
+            let descriptor = Type::List.class_getattr(&name, vm).unwrap();
+            defer_drop!(descriptor, vm);
+            let view = descriptor.py_value(vm);
+            assert_eq!(view.py_type(vm), Type::MethodDescriptor);
+            assert_eq!(descriptor.py_type_heap(vm.heap), Type::MethodDescriptor);
+            assert!(view.py_identity() == descriptor.id());
+            assert_eq!(view.py_hash(vm).unwrap(), descriptor.py_hash(vm).unwrap());
+            assert_eq!(view.py_eq_impl(descriptor, vm).unwrap(), Some(true));
+            assert_eq!(view.py_eq_impl(&Value::None, vm).unwrap(), None);
         });
     }
 

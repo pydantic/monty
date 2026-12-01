@@ -4,6 +4,7 @@ object
 staticmethod
 classmethod
 type
+super
 int
 float
 complex
