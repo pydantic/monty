@@ -298,7 +298,7 @@ value). Divergences from real CPython objects:
     `init` on a `ClassType` wrapper (see below); and — like Monty class objects
     generally — it exposes `__name__` and `__qualname__` (defaulting to `__name__`)
     plus any eager class attrs the host sent
-    (`__module__`, `__doc__`, `__mro__`, `__bases__`, ... raise
+    (when not supplied as eager attrs, `__module__`, `__doc__`, `__mro__`, `__bases__`, ... raise
     `AttributeError`, and so does `__class__`, which CPython answers with
     `type`). Returned to the host, it resolves back to the real class object
     when the class is registered in the session.
