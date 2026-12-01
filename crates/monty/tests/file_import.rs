@@ -330,6 +330,14 @@ fn an_import_inside_a_function_shows_its_caller() {
 }
 
 #[test]
+fn a_compiler_error_in_an_import_preserves_its_location() {
+    let files = &[("/proj/bad.py", "x = 1\nbreak\n")];
+    let message = traceback("import bad", files);
+    assert!(message.contains("File \"/proj/bad.py\", line 2"), "{message}");
+    assert!(message.ends_with("SyntaxError: 'break' outside loop"), "{message}");
+}
+
+#[test]
 fn a_syntax_error_in_a_module_names_its_file() {
     let files = &[("/proj/bad.py", "x = 1\nx = = 2\n")];
     insta::assert_snapshot!(traceback("import bad", files), @r#"
