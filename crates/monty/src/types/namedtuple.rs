@@ -44,7 +44,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::{check_repeat_size, repeated_len},
     types::{
-        BoundMethod, Dict, Slice, Type, TypeRef, Union, allocate_tuple,
+        BoundMethod, Dict, Slice, Type, TypeRef, Union,
         iter::collect_owned_iterable,
         key_hash::hash_or_culprit,
         py_trait::LazyHeapSet,
@@ -427,7 +427,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             let items = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_vec().iter(), |v| {
                 v.clone_with_heap(vm)
             })?;
-            return Ok(allocate_tuple(items, vm.heap));
+            return Ok(Value::from_tuple(items, vm.heap));
         }
 
         // Extract integer index from key, returning TypeError if not an int
@@ -455,7 +455,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         let mut other_items = DropGuard::new(other_items, vm);
         let mut items = self.cloned_items(other_items.ctx())?;
         items.extend(other_items.into_inner());
-        Ok(Some(allocate_tuple(SmallVec::from_vec(items), vm.heap)))
+        Ok(Some(Value::from_tuple(SmallVec::from_vec(items), vm.heap)))
     }
 
     /// Reflected concatenation (`tuple + namedtuple`), reached when the left
@@ -468,7 +468,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         let mut self_items = self.cloned_items(items.ctx())?;
         let mut items = items.into_inner();
         items.append(&mut self_items);
-        Ok(Some(allocate_tuple(SmallVec::from_vec(items), vm.heap)))
+        Ok(Some(Value::from_tuple(SmallVec::from_vec(items), vm.heap)))
     }
 
     /// `namedtuple * int` — repetition into a plain tuple, matching CPython's
@@ -498,7 +498,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             vm.heap.tracker.check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
-        Ok(Some(allocate_tuple(items, vm.heap)))
+        Ok(Some(Value::from_tuple(items, vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -658,7 +658,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
     fn method_getnewargs(&self, vm: &mut VM<'h>, args: ArgValues, from_factory: bool) -> RunResult<Value> {
         args.check_zero_args("__getnewargs__", vm.heap)?;
         let items: TupleVec = self.cloned_items(vm)?.into_iter().collect();
-        let values = allocate_tuple(items, vm.heap);
+        let values = Value::from_tuple(items, vm.heap);
         if from_factory {
             Ok(values)
         } else {
@@ -666,7 +666,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
             // the one-element wrapper by pushing rather than `from_elem`.
             let mut wrapper = TupleVec::new();
             wrapper.push(values);
-            Ok(allocate_tuple(wrapper, vm.heap))
+            Ok(Value::from_tuple(wrapper, vm.heap))
         }
     }
 
@@ -921,14 +921,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
             _ if attr.as_str(vm.interns) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
             _ if attr.as_str(vm.interns) == "__bases__" => {
-                allocate_tuple(smallvec![Value::Builtin(Builtins::Type(Type::Tuple))], vm.heap)
+                Value::from_tuple(smallvec![Value::Builtin(Builtins::Type(Type::Tuple))], vm.heap)
             }
             _ if attr.as_str(vm.interns) == "__mro__" => {
                 let items = TypeRef::Class(self.id())
                     .mro(vm.heap)
                     .map(|ty| ty.to_value(vm.heap))
                     .collect();
-                allocate_tuple(items, vm.heap)
+                Value::from_tuple(items, vm.heap)
             }
             _ if attr.as_str(vm.interns) == "mro" => BoundMethod::allocate(
                 self.clone_value(vm.heap),
@@ -1252,7 +1252,7 @@ pub(crate) fn build_namedtuple(
 /// Builds a tuple `Value` of the given field names (as string values).
 fn fields_tuple_from(names: &[EitherStr], vm: &mut VM<'_>) -> Value {
     let items: Vec<Value> = names.iter().map(|name| name.as_value(vm.heap)).collect();
-    allocate_tuple(SmallVec::from_vec(items), vm.heap)
+    Value::from_tuple(SmallVec::from_vec(items), vm.heap)
 }
 
 /// Normalizes call kwargs into `(name, value)` pairs, dropping non-interned

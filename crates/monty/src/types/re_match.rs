@@ -22,7 +22,7 @@ use crate::{
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple, str::string_repr_fmt},
+    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, str::string_repr_fmt},
     value::{EitherStr, Value},
 };
 
@@ -245,7 +245,7 @@ impl ReMatch {
                 None => elements.push(Value::None),
             }
         }
-        allocate_tuple(elements, heap)
+        Value::from_tuple(elements, heap)
     }
 
     /// Returns the start character position for a given group.
@@ -295,7 +295,10 @@ impl ReMatch {
         match n.cmp(&0) {
             Ordering::Equal => {
                 let (start, end) = self.char_span(vm);
-                Ok(allocate_tuple(smallvec![Value::Int(start), Value::Int(end)], vm.heap))
+                Ok(Value::from_tuple(
+                    smallvec![Value::Int(start), Value::Int(end)],
+                    vm.heap,
+                ))
             }
             Ordering::Less => Err(ExcType::re_match_group_index_error()),
             Ordering::Greater => {
@@ -307,7 +310,7 @@ impl ReMatch {
                     Some((s, e)) => (self.char_offset(*s, vm), self.char_offset(*e, vm)),
                     None => (-1, -1),
                 };
-                Ok(allocate_tuple(smallvec![Value::Int(s), Value::Int(e)], vm.heap))
+                Ok(Value::from_tuple(smallvec![Value::Int(s), Value::Int(e)], vm.heap))
             }
         }
     }
@@ -471,7 +474,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
                     elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);
                 }
                 let (elements, vm) = elements_guard.into_parts();
-                Ok(allocate_tuple(elements, vm.heap))
+                Ok(Value::from_tuple(elements, vm.heap))
             }
         }
     }

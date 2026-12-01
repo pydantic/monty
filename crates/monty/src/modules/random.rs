@@ -42,7 +42,7 @@ use crate::{
         iter::collect_owned_iterable,
         long_int::{bigint_to_f64_checked, integer_value},
         random::{Mt19937, RandomTarget, SEED_BYTES, seed_key_from_value},
-        tuple::{TupleVec, allocate_tuple},
+        tuple::TupleVec,
     },
     value::{VALUE_SIZE, Value, float_pow},
 };
@@ -321,9 +321,9 @@ fn getstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
         .map(|word| Value::Int(i64::from(word)))
         .chain(once(Value::Int(i64::try_from(index).expect("index fits i64"))))
         .collect();
-    let internal = allocate_tuple(internal, vm.heap);
+    let internal = Value::from_tuple(internal, vm.heap);
     let gauss_next = gauss_next.map_or(Value::None, Value::Float);
-    Ok(allocate_tuple(
+    Ok(Value::from_tuple(
         SmallVec::from_vec(vec![Value::Int(3), internal, gauss_next]),
         vm.heap,
     ))

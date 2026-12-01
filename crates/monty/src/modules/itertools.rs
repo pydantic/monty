@@ -21,7 +21,7 @@ use crate::{
     py_attrs::PyAttrs,
     resource_checks::check_estimated_size,
     types::{
-        ItertoolsIter, Module, TupleVec, Type, allocate_tuple,
+        ItertoolsIter, Module, TupleVec, Type,
         iter::collect_owned_iterable,
         itertools::{
             Accumulate, Batched, Chain, Combinations, Compress, Count, Cycle, DropWhile, FilterFalse, GroupBy, Islice,
@@ -925,7 +925,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // iterable in that case: `tee(5, 0)` is the empty tuple, not a `TypeError`.
     if consumers == 0 {
         iterable.drop_with(vm);
-        return Ok(allocate_tuple(TupleVec::new(), vm.heap));
+        return Ok(Value::from_tuple(TupleVec::new(), vm.heap));
     }
 
     // Resolved first, then tested: CPython calls `iter()` before it reaches for
@@ -941,7 +941,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         tee::new_group(source, consumers, vm)
     };
-    Ok(allocate_tuple(TupleVec::from_vec(tees), vm.heap))
+    Ok(Value::from_tuple(TupleVec::from_vec(tees), vm.heap))
 }
 
 /// Coerces `tee`'s `n` and enforces CPython's "not negative" floor.

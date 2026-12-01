@@ -23,7 +23,6 @@ use crate::{
         Dict, PyTrait, Tuple, Type, TypeRef, descriptor,
         instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
         key_hash::set_element_hash,
-        tuple::allocate_tuple,
         type_ref::is_class_like,
     },
     value::{EitherStr, Value},
@@ -98,7 +97,7 @@ impl VM<'_> {
         vm.push(subject);
         vm.push(keys);
         if let Some(values) = values {
-            let tuple = allocate_tuple(values.into_iter().collect(), vm.heap);
+            let tuple = Value::from_tuple(values.into_iter().collect(), vm.heap);
             vm.push(tuple);
             vm.push(Value::Bool(true));
         } else {
@@ -154,7 +153,7 @@ impl VM<'_> {
             return this.match_descriptor_class(cls, kwd_names, nargs);
         }
         let names = class_pattern_names(cls, kwd_names, nargs, None, this)?;
-        let tuple = allocate_tuple(names.into_iter().collect(), this.heap);
+        let tuple = Value::from_tuple(names.into_iter().collect(), this.heap);
         this.push(tuple);
         this.push(Value::Bool(true));
         Ok(())
@@ -218,7 +217,7 @@ impl VM<'_> {
             ));
         }
         let names = class_pattern_names(cls, keywords, usize::from(nargs), Some(match_args), this)?;
-        Ok(CallResult::Value(allocate_tuple(
+        Ok(CallResult::Value(Value::from_tuple(
             names.into_iter().collect(),
             this.heap,
         )))

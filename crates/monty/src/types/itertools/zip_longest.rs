@@ -8,7 +8,7 @@ use crate::{
     exception_private::RunResult,
     heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
     types::{
-        TupleVec, allocate_tuple,
+        TupleVec,
         itertools::{ItertoolsIter, step::next_source},
     },
     value::Value,
@@ -113,6 +113,6 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         row.drop_with(vm);
         Ok(None)
     } else {
-        Ok(Some(allocate_tuple(TupleVec::from_vec(row), vm.heap)))
+        Ok(Some(Value::from_tuple(TupleVec::from_vec(row), vm.heap)))
     }
 }

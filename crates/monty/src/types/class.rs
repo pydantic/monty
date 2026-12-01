@@ -5,7 +5,6 @@ use smallvec::smallvec;
 
 use super::{
     BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, instance::is_method_value,
-    tuple::allocate_tuple,
 };
 use crate::{
     annotations,
@@ -434,13 +433,13 @@ fn bases_tuple(class: &Class, heap: &Heap) -> Value {
     } else {
         class.bases.iter().map(|base| base.borrow().to_value(heap)).collect()
     };
-    allocate_tuple(items, heap)
+    Value::from_tuple(items, heap)
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
 pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
     let items = TypeRef::Class(class_id).mro(heap).map(|ty| ty.to_value(heap)).collect();
-    allocate_tuple(items, heap)
+    Value::from_tuple(items, heap)
 }
 
 impl HeapItem for Class {

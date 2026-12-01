@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     heap::{Heap, HeapId},
-    types::{TupleVec, allocate_tuple},
+    types::TupleVec,
     value::Value,
 };
 
@@ -28,7 +28,7 @@ pub(super) enum Phase {
 /// Builds the result tuple from the pool items at `indices`.
 pub(super) fn gather(pool: &[Value], indices: &[usize], heap: &Heap) -> Value {
     let items: TupleVec = indices.iter().map(|&i| pool[i].clone_with_heap(heap)).collect();
-    allocate_tuple(items, heap)
+    Value::from_tuple(items, heap)
 }
 
 /// Invokes `on_child` for each heap id the pool owns (GC trace hook).
