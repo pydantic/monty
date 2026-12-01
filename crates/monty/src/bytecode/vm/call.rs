@@ -1165,6 +1165,12 @@ impl<'h> VM<'h> {
             let new_func = new_func.clone_with_heap(self.heap);
             return self.instantiate_with_new(class_id, new_func, args);
         }
+        let base = TypeRef::Class(class_id).native_base(self.heap);
+        if base != Type::Object {
+            let attr = PyStr::Interned(self.interns.intern_static(StaticStrings::DunderNew));
+            let new = base.class_constant(&attr, self).expect("native subclass constructor");
+            return self.instantiate_with_new(class_id, new, args);
+        }
         let instance_id = self
             .heap
             .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))));
@@ -1215,7 +1221,9 @@ impl<'h> VM<'h> {
         match init {
             None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(Value::Ref(instance_id))),
             // `object.__init__` ignores extra arguments when `__new__` is overridden.
-            None if class_defines(class_id, "__new__", self) => {
+            None if class_defines(class_id, "__new__", self)
+                || TypeRef::Class(class_id).native_base(self.heap) != Type::Object =>
+            {
                 args.drop_with(self);
                 Ok(CallResult::Value(Value::Ref(instance_id)))
             }

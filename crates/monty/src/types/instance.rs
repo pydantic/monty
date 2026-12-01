@@ -44,17 +44,41 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
-    #[serde(rename = "N", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "N", default, skip_serializing_if = "NativeStorage::is_object")]
     native: NativeStorage,
 }
 
-/// One word per instance, regardless of the native base's payload size.
-type NativeStorage = Option<Box<NativePayload>>;
-const _: () = assert!(size_of::<NativeStorage>() == size_of::<usize>());
+/// Payload contributed by the native base of a Python class.
+#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
+enum NativeStorage {
+    #[default]
+    Object,
+}
 
-/// Storage contributed by a native base. An ordinary Python class has none.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-enum NativePayload {}
+impl NativeStorage {
+    fn is_object(&self) -> bool {
+        matches!(self, Self::Object)
+    }
+
+    fn native_type(&self) -> Type {
+        match self {
+            Self::Object => Type::Object,
+        }
+    }
+
+    fn visit_children(&self, _visit: impl FnMut(HeapId)) {
+        match self {
+            Self::Object => {}
+        }
+    }
+
+    fn clone_with_heap(&self, heap: &Heap) -> Self {
+        self.visit_children(|id| heap.inc_ref(id));
+        match self {
+            Self::Object => Self::Object,
+        }
+    }
+}
 
 impl Instance {
     /// Creates a new instance of `class` with the given initial attributes.
@@ -64,8 +88,12 @@ impl Instance {
             class,
             attrs,
             uuid: None,
-            native: None,
+            native: NativeStorage::Object,
         }
+    }
+
+    pub(crate) fn visit_native_children(&self, visit: impl FnMut(HeapId)) {
+        self.native.visit_children(visit);
     }
 
     /// Boundary identity of the instance, generated and stored on first use
@@ -129,10 +157,12 @@ impl<'h> HeapRead<'h, Instance> {
     /// What `copy` builds before filling a copy's `__dict__`; CPython's reducer
     /// path skips `__init__` the same way.
     pub(crate) fn allocate_empty_like(&self, vm: &mut VM<'h>) -> HeapId {
-        let class_id = self.get(vm.heap).class();
+        let original = self.get(vm.heap);
+        let class_id = original.class();
         vm.heap.inc_ref(class_id);
-        vm.heap
-            .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))))
+        let mut copy = Instance::new(class_id, Dict::new());
+        copy.native = original.native.clone_with_heap(vm.heap);
+        vm.heap.allocate(HeapData::Instance(Box::new(copy)))
     }
 }
 
@@ -177,11 +207,20 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// `obj.__class__ = cls`: every class shares the instance layout, so any
-    /// class is compatible; the instance takes `value`'s reference to it.
+    /// Transfers the class reference after checking that both classes use the same native storage.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
             Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
+                let old = self.get(vm.heap).class;
+                if TypeRef::Class(id).native_base(vm.heap) != self.get(vm.heap).native.native_type() {
+                    let msg = format!(
+                        "__class__ assignment: '{}' object layout differs from '{}'",
+                        class_name(id, vm.heap, vm.interns),
+                        class_name(old, vm.heap, vm.interns)
+                    );
+                    value.drop_with(vm);
+                    return Err(ExcType::type_error(msg));
+                }
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);
@@ -566,6 +605,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
 impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        self.visit_native_children(|id| stack.push(id));
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
     }
@@ -1084,7 +1124,7 @@ mod tests {
         .unwrap();
         let restored: Instance = minicbor_serde::from_slice(&bytes).unwrap();
         assert_eq!(restored.class(), class);
-        assert!(restored.native.is_none());
+        assert_eq!(restored.native.native_type(), Type::Object);
         assert_eq!(
             minicbor_serde::to_vec(Instance::new(class, Dict::new())).unwrap(),
             bytes
