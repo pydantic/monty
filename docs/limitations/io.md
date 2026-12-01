@@ -61,9 +61,12 @@ methods they call.
     That is CPython's cookie whenever its decoder holds no state, but it is wrong after a decode that substituted
     characters (`errors='replace'`).
     `seek()` takes only an `int` cookie, where CPython also accepts a `float`.
-- **Methods called through the class fail.** `io.TextIOWrapper.readline(w)` raises
-    `TypeError: unsupported native receiver for 'readline'` on a wrapper, since the class's methods are those of
-    `open()` files; `w.readline()` works.
+- **Some methods are call-only.** The wrappers share their classes with `open()` files, so only the methods those
+    files have (`read`, `readline`, `readlines`, `write`, `flush`, `close`, `tell`, `seek`, `readable`, `writable`
+    and `seekable`) can be read as values (`f = w.read`) or called through the class (`io.TextIOWrapper.read(w)`).
+    The others (`peek`, `read1`, `detach`, `truncate`, `writelines`, `isatty` and `fileno`) work only as direct
+    calls such as `w.peek()`; reading one raises `AttributeError`.
+    `BufferedRWPair` has no such methods, so every one of its methods is call-only.
 - **Missing:** `TextIOWrapper.reconfigure()`.
 
 ## `IncrementalNewlineDecoder`

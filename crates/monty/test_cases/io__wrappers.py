@@ -563,6 +563,21 @@ w.flush()
 assert b.getvalue() == 'layered ☃\n'.encode()
 assert TextIOWrapper(BufferedReader(BytesIO(b'one\ntwo\n'))).readlines() == ['one\n', 'two\n']
 
+# === methods as values and through the class ===
+w = TextIOWrapper(BytesIO(b'a\nb\n'), encoding='utf-8')
+readline = w.readline
+assert readline() == 'a\n'
+assert TextIOWrapper.readline(w) == 'b\n'
+r = BufferedReader(BytesIO(b'xyz'))
+read = r.read
+assert read(1) == b'x'
+assert BufferedReader.read(r, 1) == b'y'
+check(
+    TypeError,
+    "descriptor 'read' for '_io.TextIOWrapper' objects doesn't apply to a '_io.StringIO' object",
+    lambda: TextIOWrapper.read(io.StringIO('x')),
+)
+
 # === wrappers as file arguments ===
 b = BytesIO()
 w = TextIOWrapper(b, encoding='utf-8', newline='\n')

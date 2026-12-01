@@ -191,6 +191,9 @@ pub(crate) fn call_method<'h>(
         && receiver.py_type(vm) != owner
     {
         adapt(receiver, attr, call, args, vm)
+    } else if matches!(receiver, PyValue::TextWrapper(_) | PyValue::Buffered(_)) {
+        // `io` wrappers share the `open()` file types, whose table expects a file payload.
+        receiver.py_call_attr(vm, attr, args)
     } else {
         call(receiver, args, vm)
     }
