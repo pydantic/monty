@@ -7,7 +7,7 @@ Python.
 ## Implemented builtin functions
 
 `abs`, `all`, `any`, `ascii`, `bin`, `chr`, `delattr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
-`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `iter`, `len`,
+`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `issubclass`, `iter`, `len`,
 `locals`, `map`, `max`, `min`, `next`, `oct`, `open`, `ord`, `pow`, `print`, `repr`,
 `reversed`, `round`, `setattr`, `sorted`, `sum`, `type`, `zip`.
 `eval`, `exec` and `locals` are described in [eval_exec.md](eval_exec.md).
@@ -29,8 +29,6 @@ These raise `NameError`:
 - **Construction / coercion**: `bytearray`, `memoryview`.
 - **Inheritance**: `super`; call the base explicitly (`Base.__init__(self, ...)`).
 - **Other**: `callable`, `aiter`, `anext`.
-
-For restrictions on `issubclass()`, see [class inheritance](classes.md#inheritance).
 
 ## Behavioural divergences
 
