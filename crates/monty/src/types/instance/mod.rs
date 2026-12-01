@@ -1,7 +1,10 @@
+//! Instance allocation, attribute access, and Python protocol dispatch.
+
 use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
+use self::native_storage::NativeStorage;
 use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
@@ -26,12 +29,12 @@ use crate::{
     value::Value,
 };
 
+mod native_storage;
+
 /// An instance of a user-defined class.
 ///
-/// Holds a reference to its [`Class`](super::Class) (whose `HeapId` is the type
-/// identity used by `type()`/`isinstance`) and an `attrs` [`Dict`] — the instance
-/// `__dict__`. Attribute reads fall through to the class namespace for methods and
-/// class variables; attribute writes only ever touch `attrs`.
+/// The class determines Python type identity and method resolution. Instance
+/// attributes live in `__dict__`, and the native base determines the payload layout.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Instance {
     /// The class this is an instance of (a `HeapData::Class`).
@@ -44,40 +47,9 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
+    /// Storage allocated by the native base. Older dumps omit this field.
     #[serde(rename = "N", default, skip_serializing_if = "NativeStorage::is_object")]
     native: NativeStorage,
-}
-
-/// Payload contributed by the native base of a Python class.
-#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
-enum NativeStorage {
-    #[default]
-    Object,
-}
-
-impl NativeStorage {
-    fn is_object(&self) -> bool {
-        matches!(self, Self::Object)
-    }
-
-    fn native_type(&self) -> Type {
-        match self {
-            Self::Object => Type::Object,
-        }
-    }
-
-    fn visit_children(&self, _visit: impl FnMut(HeapId)) {
-        match self {
-            Self::Object => {}
-        }
-    }
-
-    fn clone_with_heap(&self, heap: &Heap) -> Self {
-        self.visit_children(|id| heap.inc_ref(id));
-        match self {
-            Self::Object => Self::Object,
-        }
-    }
 }
 
 impl Instance {
@@ -92,6 +64,7 @@ impl Instance {
         }
     }
 
+    /// Visits native payload references. The heap traces the class and attributes separately.
     pub(crate) fn visit_native_children(&self, visit: impl FnMut(HeapId)) {
         self.native.visit_children(visit);
     }
@@ -151,11 +124,8 @@ impl<'h> HeapObjectRead<'h, Instance> {
 }
 
 impl<'h> HeapRead<'h, Instance> {
-    /// Allocates an instance of the same class as this one, with no attributes
-    /// and without calling `__init__` — taking a counted reference to the class.
-    ///
-    /// What `copy` builds before filling a copy's `__dict__`; CPython's reducer
-    /// path skips `__init__` the same way.
+    /// Allocates an instance of the same class and copies its native payload.
+    /// The empty `__dict__` lets deepcopy memoize the instance before visiting its attributes.
     pub(crate) fn allocate_empty_like(&self, vm: &mut VM<'h>) -> HeapId {
         let original = self.get(vm.heap);
         let class_id = original.class();
@@ -207,7 +177,7 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// Transfers the class reference after checking that both classes use the same native storage.
+    /// Reassigns `__class__` when the new class uses the instance’s existing native layout.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
             Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {

@@ -1137,40 +1137,25 @@ impl<'h> VM<'h> {
         Ok(CallResult::FramePushed)
     }
 
-    /// Constructs an instance of a user-defined class — the `Foo(...)` path.
-    ///
-    /// Allocates the instance with an empty `__dict__`, then:
-    /// - **No `__init__`:** rejects any arguments (like `object()`), returns the
-    ///   instance directly.
-    /// - **`__init__` is a plain sync function** (the normal case): pushes the
-    ///   instance onto the operand stack as the pending result, runs
-    ///   `__init__(self, *args)` as a real (suspendable) frame, and marks that
-    ///   frame `is_initializer`. When the initializer frame returns, the
-    ///   [`ReturnValue`](crate::bytecode::Opcode::ReturnValue) handler enforces the
-    ///   `None` return and leaves the already-pushed instance as the result — so
-    ///   `Foo(a)` evaluates to the new instance, not `__init__`'s return.
-    /// - **Any other `__init__`** (builtin, class, `async def`, non-callable, ...):
-    ///   runs it to completion synchronously via
-    ///   [`evaluate_function`](Self::evaluate_function) and enforces CPython's
-    ///   contract that it returns `None`. This path cannot suspend, and must NOT
-    ///   go through the frame-marking path: a class-valued `__init__` recurses
-    ///   into `instantiate_class`, which pushes its own pending instance —
-    ///   blindly marking the resulting frame would corrupt the operand stack.
-    ///
-    /// Because a plain-function `__init__` runs as a normal frame, it may suspend
-    /// on external/OS calls; the `is_initializer` flag is threaded through frame
-    /// serialization so a suspended initializer resumes correctly.
+    /// Constructs an instance using `__new__` from the class or its native base.
+    /// Plain classes without `__new__` allocate an empty instance directly.
+    /// The initializer runs only when construction returns an instance of the class or a subclass.
     pub(crate) fn instantiate_class(&mut self, class_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
         if let Some(new_func) = class_lookup(class_id, "__new__", self.heap, self.interns) {
+            // Release the class namespace borrow before calling Python.
             let new_func = new_func.clone_with_heap(self.heap);
             return self.instantiate_with_new(class_id, new_func, args);
         }
         let base = TypeRef::Class(class_id).native_base(self.heap);
         if base != Type::Object {
+            // The native allocator creates the payload before Python code can use the instance.
+            // Native bases that opt in to subclassing provide this constructor.
             let attr = PyStr::Interned(self.interns.intern_static(StaticStrings::DunderNew));
             let new = base.class_constant(&attr, self).expect("native subclass constructor");
             return self.instantiate_with_new(class_id, new, args);
         }
+        // With object as the native base, allocation needs only an empty instance.
+        // The initializer path handles any constructor arguments.
         let instance_id = self
             .heap
             .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))));
@@ -1192,6 +1177,7 @@ impl<'h> VM<'h> {
             args.drop_with(this);
             return Err(error.into());
         }
+        // __new__ consumes its arguments. Save the original call for __init__.
         let init_args = args.clone_with_heap(this.heap);
         let mut init_args = DropGuard::new(init_args, this);
         let this = init_args.ctx();
@@ -1207,20 +1193,23 @@ impl<'h> VM<'h> {
                 return Ok(CallResult::Value(instance));
             }
         };
+        // Use the returned object's class so a subclass can supply its own __init__.
         // `initialize_instance` takes over the reference `__new__` returned.
         let instance_id = instance.into_ref_id().expect("class instances are heap values");
         this.initialize_instance(instance_class, instance_id, init_args)
     }
 
-    /// Runs `__init__` on a freshly built instance of `class_id`, taking its
-    /// reference: the instance is the result, or is released on error.
+    /// Owns the new instance while running `__init__`. The instance becomes the
+    /// result on success and is released on error.
+    /// A suspendable initializer keeps the instance on the stack and marks its
+    /// frame so the return handler can check for `None` and return the instance.
     fn initialize_instance(&mut self, class_id: HeapId, instance_id: HeapId, args: ArgValues) -> RunResult<CallResult> {
         // Look up `__init__` through the MRO (cloned out to release the borrow).
         let init = class_lookup(class_id, "__init__", self.heap, self.interns).map(|v| v.clone_with_heap(self));
 
         match init {
             None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(Value::Ref(instance_id))),
-            // `object.__init__` ignores extra arguments when `__new__` is overridden.
+            // `object.__init__` leaves argument handling to a Python or native `__new__`.
             None if class_defines(class_id, "__new__", self)
                 || TypeRef::Class(class_id).native_base(self.heap) != Type::Object =>
             {

@@ -137,6 +137,8 @@ impl TypeDef {
         self
     }
 
+    /// Enables this native base in Python class declarations.
+    /// A base other than `object` must expose a `__new__` that initializes its payload.
     const fn supports_subclassing(mut self) -> Self {
         assert!(self.basetype, "supports_subclassing requires basetype");
         self.supports_subclassing = true;
