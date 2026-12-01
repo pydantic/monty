@@ -108,7 +108,7 @@ assert type(Dynamic()) is Dynamic
 
 #[test]
 fn unsupported_bases_remain_rejected() {
-    run(r"
+    run(r#"
 class Parent:
     pass
 
@@ -121,12 +121,19 @@ for base in [42, int, Parent()]:
         assert False, 'only sandbox-defined classes can be parents'
 
 try:
+    type('Child', (bool,), {})
+except TypeError as exc:
+    assert str(exc) == "type 'bool' is not an acceptable base type"
+else:
+    assert False, 'bool must be rejected as a base'
+
+try:
     type('Child', (Parent, Parent), {})
 except TypeError as exc:
     assert 'duplicate base class' in str(exc)
 else:
     assert False, 'duplicate base class must be rejected'
-");
+"#);
 }
 
 #[test]

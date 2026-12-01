@@ -61,8 +61,8 @@ pub(crate) struct TypeDef {
     pub mro: Option<&'static [Type]>,
     /// Whether CPython allows subclassing (`Py_TPFLAGS_BASETYPE`).
     pub basetype: bool,
-    /// Whether Monty can use this type as a base for a Python class.
-    pub supports_subclassing: bool,
+    /// Layout inherited by Python subclasses. `None` disables subclassing in Monty.
+    pub subclass_layout: Option<SubclassLayout>,
     /// Whether subscripting the type builds a `types.GenericAlias` (`list[int]`).
     pub class_getitem: bool,
     /// Whether multiplication can fall back to sequence repetition.
@@ -77,6 +77,12 @@ pub(crate) struct TypeDef {
     pub subtype_call: Option<SubtypeCall>,
     /// The boundary exception type, for exception classes.
     pub exc: Option<ExcType>,
+}
+
+/// Storage inherited from a native base by a Python subclass.
+pub(crate) enum SubclassLayout {
+    /// A Python instance with no native payload.
+    Object,
 }
 
 /// How calling a native type builds its instance.
@@ -101,7 +107,7 @@ impl TypeDef {
             bases,
             mro: None,
             basetype: false,
-            supports_subclassing: false,
+            subclass_layout: None,
             class_getitem: false,
             sequence_repeat: false,
             iterator: false,
@@ -136,9 +142,9 @@ impl TypeDef {
         self
     }
 
-    const fn supports_subclassing(mut self) -> Self {
+    const fn supports_subclassing(mut self, layout: SubclassLayout) -> Self {
         assert!(self.basetype, "supports_subclassing requires basetype");
-        self.supports_subclassing = true;
+        self.subclass_layout = Some(layout);
         self
     }
 
@@ -867,7 +873,7 @@ native_types! {
         .root()
         .builtin()
         .basetype()
-        .supports_subclassing()
+        .supports_subclassing(SubclassLayout::Object)
         .ctor(Constructor::Value(builtin_object)),
     Time("datetime.time")
         .attrs(<super::time::PyTimeImpl as PyAttrs<'static>>::TABLE)
