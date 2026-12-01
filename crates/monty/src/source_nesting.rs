@@ -14,10 +14,11 @@
 
 use std::{cell::RefCell, mem};
 
+use monty_types::{ResourceError, ResourceTracker};
 use ruff_python_ast::{
     AtomicNodeIndex, Expr, ExprEllipsisLiteral, Mod, Pattern, PatternMatchStar, Stmt, StmtPass, StringFlags,
     StringLiteral,
-    token::TokenKind,
+    token::{Token, TokenKind},
     visitor::{
         Visitor,
         transformer::{self, Transformer},
@@ -226,12 +227,56 @@ impl Transformer for Dismantler {
 /// for operator-precedence climbing. String literals are scanned in turn,
 /// since the type checker parses a forward-reference annotation's contents.
 pub(crate) fn nesting_bound_exceeded(source: &str, mode: Mode, limit: u16) -> Option<TextRange> {
-    nesting_bound_exceeded_within(source, mode, u32::from(limit), Some(0))
+    nesting_bound_exceeded_within(source, mode, u32::from(limit), 0)
 }
 
-/// Bounds expression parsing when string contents are ordinary data.
-pub(crate) fn expression_nesting_bound_exceeded(source: &str, limit: u16) -> Option<TextRange> {
-    nesting_bound_exceeded_within(source, Mode::Expression, u32::from(limit), None)
+/// Checks parser nesting and estimates temporary memory for a runtime literal.
+pub(crate) fn scan_literal_expression(
+    source: &str,
+    limit: u16,
+    tracker: &ResourceTracker,
+) -> Result<Option<TextRange>, ResourceError> {
+    // Allow room for AST nodes, tokens, diagnostics, and buffer growth.
+    const BYTES_PER_TOKEN: usize = 4 * (size_of::<Expr>() + size_of::<Token>());
+
+    let memory_limited = tracker.max_memory().is_some();
+    if !memory_limited && source.len() <= usize::from(limit) {
+        return Ok(None);
+    }
+
+    let mut lexer = lex(source, Mode::Expression);
+    let mut scanner = Scanner::new(u32::from(limit));
+    let mut parser_bytes = 0usize;
+    let mut index = 0;
+    loop {
+        let kind = lexer.next_token();
+        if kind == TokenKind::EndOfFile {
+            tracker.check_pending_allocation(parser_bytes)?;
+            return Ok(None);
+        }
+
+        let range = lexer.current_range();
+        if memory_limited {
+            // Reserve for copied or decoded token text without charging skipped whitespace.
+            let text_bytes = if kind == TokenKind::Comment {
+                0
+            } else {
+                range.len().to_usize()
+            };
+            parser_bytes = parser_bytes
+                .saturating_add(BYTES_PER_TOKEN)
+                .saturating_add(text_bytes.saturating_mul(4));
+            if index % ResourceTracker::LOOP_CHECK_INTERVAL == ResourceTracker::LOOP_CHECK_INTERVAL - 1 {
+                tracker.check_pending_allocation(parser_bytes)?;
+            }
+        }
+        tracker.check_time_every(index)?;
+        index += 1;
+
+        if scanner.observe(kind) {
+            return Ok(Some(range));
+        }
+    }
 }
 
 /// How many string literals deep the scan follows before rejecting outright;
@@ -239,15 +284,15 @@ pub(crate) fn expression_nesting_bound_exceeded(source: &str, limit: u16) -> Opt
 const MAX_STRING_LITERAL_DEPTH: u8 = 8;
 
 /// [`nesting_bound_exceeded`] for the contents of a string literal
-/// `string_depth` literals deep, or without looking inside strings when it is `None`.
-fn nesting_bound_exceeded_within(source: &str, mode: Mode, limit: u32, string_depth: Option<u8>) -> Option<TextRange> {
+/// `string_depth` literals deep.
+fn nesting_bound_exceeded_within(source: &str, mode: Mode, limit: u32, string_depth: u8) -> Option<TextRange> {
     // Every frame [`Scanner`] charges costs at least one byte of source, so a
     // source no longer than the limit cannot exceed it; that spares nearly
     // every string literal a second lexer.
     if source.len() <= limit as usize {
         return None;
     }
-    if string_depth.is_some_and(|depth| depth > MAX_STRING_LITERAL_DEPTH) {
+    if string_depth > MAX_STRING_LITERAL_DEPTH {
         return Some(TextRange::up_to(source.text_len()));
     }
     let mut lexer = lex(source, mode);
@@ -261,9 +306,8 @@ fn nesting_bound_exceeded_within(source: &str, mode: Mode, limit: u32, string_de
         // ruff parses an annotation from the raw source between the quotes, so
         // that slice gets the same estimate as the code around it.
         if kind == TokenKind::String
-            && let Some(depth) = string_depth
             && let Some((contents, mode)) = string_literal_contents(&source[range])
-            && nesting_bound_exceeded_within(contents, mode, limit, Some(depth + 1)).is_some()
+            && nesting_bound_exceeded_within(contents, mode, limit, string_depth + 1).is_some()
         {
             return Some(range);
         }

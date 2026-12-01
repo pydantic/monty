@@ -24,7 +24,7 @@ use crate::{
     modules::ModuleFunctions,
     parse::{MAX_NESTING_DEPTH, check_decimal_literal_digits, parse_int_literal, trailing_indent},
     resource_checks::try_vec_with_capacity,
-    source_nesting::{expression_nesting_bound_exceeded, parse_shallow},
+    source_nesting::{parse_shallow, scan_literal_expression},
     types::{
         Complex, Dict, List, LongInt, Module, Set,
         bytes::allocate_bytes,
@@ -78,9 +78,10 @@ fn literal_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (expr, normalized) = parse_literal_source(source, &vm.heap.tracker)?;
     vm.heap.tracker.check_memory_time()?;
 
-    let literal = LiteralSource {
+    let mut literal = LiteralSource {
         input: node_or_string,
         normalized: normalized.as_deref(),
+        visited: 0,
     };
     literal.eval(&expr, 0, vm)
 }
@@ -110,7 +111,7 @@ fn parse_literal_source(source: &str, tracker: &ResourceTracker) -> RunResult<(B
     let normalized = normalize_newlines(source, tracker)?;
     let source = normalized.as_deref().unwrap_or(source);
 
-    if let Some(range) = expression_nesting_bound_exceeded(source, MAX_NESTING_DEPTH) {
+    if let Some(range) = scan_literal_expression(source, MAX_NESTING_DEPTH, tracker)? {
         return Err(syntax_error(
             "Source is too deeply nested",
             line_at(source, range.start()),
@@ -184,11 +185,16 @@ fn normalize_newlines(source: &str, tracker: &ResourceTracker) -> RunResult<Opti
 struct LiteralSource<'a> {
     input: &'a Value,
     normalized: Option<&'a str>,
+    visited: usize,
 }
 
 impl LiteralSource<'_> {
-    /// Bounds native stack use while evaluating nested containers.
-    fn eval(&self, expr: &Expr, depth: u16, vm: &mut VM<'_>) -> RunResult<Value> {
+    /// Bounds native stack use and checks the budget across nested containers.
+    fn eval(&mut self, expr: &Expr, depth: u16, vm: &mut VM<'_>) -> RunResult<Value> {
+        let index = self.visited;
+        self.visited += 1;
+        vm.heap.tracker.check_memory_time_every(index)?;
+
         if depth == MAX_NESTING_DEPTH {
             return Err(syntax_error(
                 "Source is too deeply nested",
@@ -263,8 +269,7 @@ impl LiteralSource<'_> {
                 let mut guard = DropGuard::new(Set::new(), vm);
                 let (result, vm) = guard.as_parts_mut();
 
-                for (i, item) in set.elts.iter().enumerate() {
-                    vm.heap.tracker.check_memory_time_every(i)?;
+                for item in &set.elts {
                     let value = self.eval(item, depth + 1, vm)?;
                     result.add(value, vm)?;
                 }
@@ -287,28 +292,25 @@ impl LiteralSource<'_> {
 
     /// Keeps each converted element in the guard until the entire sequence
     /// succeeds, so an error releases the elements already built.
-    fn sequence(&self, items: &[Expr], depth: u16, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
+    fn sequence(&mut self, items: &[Expr], depth: u16, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
         vm.heap
             .tracker
             .check_pending_allocation(items.len().saturating_mul(VALUE_SIZE))?;
 
         let mut guard = DropGuard::new(try_vec_with_capacity(items.len())?, vm);
         let (values, vm) = guard.as_parts_mut();
-        for (i, item) in items.iter().enumerate() {
-            vm.heap.tracker.check_memory_time_every(i)?;
+        for item in items {
             values.push(self.eval(item, depth + 1, vm)?);
         }
 
         Ok(guard.into_inner())
     }
 
-    fn dict(&self, items: &[DictItem], depth: u16, vm: &mut VM<'_>) -> RunResult<Value> {
+    fn dict(&mut self, items: &[DictItem], depth: u16, vm: &mut VM<'_>) -> RunResult<Value> {
         let mut guard = DropGuard::new(Dict::new(), vm);
         let (dict, vm) = guard.as_parts_mut();
 
-        for (i, item) in items.iter().enumerate() {
-            vm.heap.tracker.check_memory_time_every(i)?;
-
+        for item in items {
             let key = item
                 .key
                 .as_ref()
@@ -393,4 +395,51 @@ fn line_at(source: &str, offset: TextSize) -> usize {
     let source = source.as_bytes();
     let prefix = &source[..offset.to_usize().min(source.len())];
     1 + memchr_iter(b'\n', prefix).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{hint::spin_loop, time::Duration};
+
+    use monty_types::{PrintWriter, ResourceLimits};
+
+    use super::*;
+    use crate::{
+        heap::{Heap, HeapReader},
+        run::{Program, SessionTables},
+    };
+
+    #[test]
+    fn conversion_checks_time_across_small_containers() {
+        let mut source = "0".to_owned();
+        for _ in 0..6 {
+            source = format!("[{source}, {source}]");
+        }
+        let (expr, _) = parse_literal_source(&source, &ResourceTracker::default()).unwrap();
+
+        // Start with an expired budget so the test doesn't depend on conversion speed.
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::ZERO));
+        tracker.on_execution_start();
+        while tracker.check_time().is_ok() {
+            spin_loop();
+        }
+        tracker.on_execution_stop();
+
+        let mut heap = Heap::new(16, tracker);
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
+            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+            let mut literal = LiteralSource {
+                input: &Value::None,
+                normalized: Some(&source),
+                visited: 0,
+            };
+            let error = literal
+                .eval(&expr, 0, vm)
+                .expect_err("conversion must check the budget");
+            assert!(matches!(error, RunError::UncatchableExc(e) if e.exc.exc_type() == ExcType::TimeoutError));
+            assert_eq!(literal.visited, ResourceTracker::LOOP_CHECK_INTERVAL);
+        });
+    }
 }
