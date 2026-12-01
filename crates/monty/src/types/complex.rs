@@ -22,11 +22,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
-        str::{StringRepr, allocate_string},
-        r#type::strip_underscores,
-    },
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, str::StringRepr, r#type::strip_underscores},
     value::{EitherStr, Value, eq_f64},
 };
 
@@ -584,10 +580,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
         Type::Complex.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Equal to another complex part-wise, and to a real number when the
     /// imaginary part is zero and the real part matches it exactly.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -631,7 +623,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
             imag: c.imag,
         }
         .to_string();
-        Ok(allocate_string(text, vm.heap))
+        Ok(Value::from_str(text, vm.heap))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

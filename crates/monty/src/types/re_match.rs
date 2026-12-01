@@ -24,7 +24,6 @@ use crate::{
     types::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
         re_text::{ReInput, ReText},
-        str::allocate_string,
     },
     value::{EitherStr, Value},
 };
@@ -226,7 +225,7 @@ impl<'h> HeapRead<'h, ReMatch> {
                 Some(Some(s)) => s.to_value(vm.heap)?,
                 _ => default.clone_with_heap(vm),
             };
-            let key = allocate_string(name.as_str(), vm.heap);
+            let key = Value::from_str(name.as_str(), vm.heap);
             pairs.push((key, value));
         }
         let (pairs, vm) = pairs_guard.into_parts();
@@ -318,10 +317,6 @@ impl ReMatch {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::ReMatch.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {

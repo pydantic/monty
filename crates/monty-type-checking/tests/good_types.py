@@ -14,6 +14,7 @@ import random
 import re
 import statistics
 import sys
+import this
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -121,6 +122,27 @@ def get_bytes() -> bytes:
 
 obj = object()
 t = type(42)
+
+
+# === Descriptors ===
+
+
+class DescriptorExample:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    @classmethod
+    def from_string(cls, value: str) -> 'DescriptorExample':
+        return cls(int(value))
+
+    @staticmethod
+    def encode(value: str) -> bytes:
+        return value.encode()
+
+
+assert_type(DescriptorExample.from_string('42'), DescriptorExample)
+assert_type(DescriptorExample.encode('hello'), bytes)
+delattr(DescriptorExample(42), 'value')
 
 
 # === Primitive Types ===
@@ -838,6 +860,11 @@ assert_type(get_type_hints(annotated, format=annotationlib.Format.FORWARDREF), d
 # === typing.cast ===
 assert_type(cast(int, 'x'), int)
 assert_type(cast('list[int]', get_type_hints(annotated)), list[int])
+
+# === this ===
+
+assert_type(this.s, str)
+assert_type(this.d, dict[str, str])
 
 # === statistics ===
 

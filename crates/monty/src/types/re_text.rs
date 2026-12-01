@@ -9,7 +9,7 @@ use crate::{
     heap::Heap,
     types::{
         bytes::{allocate_bytes, bytes_repr_fmt},
-        str::{allocate_string, string_repr_fmt},
+        str::string_repr_fmt,
     },
     value::Value,
 };
@@ -38,7 +38,7 @@ impl ReText {
     pub(crate) fn to_value(&self, heap: &Heap) -> RunResult<Value> {
         heap.tracker.check_allocation(self.as_input().len())?;
         Ok(match self {
-            Self::Str(s) => allocate_string(s.as_str(), heap),
+            Self::Str(s) => Value::from_str(s.as_str(), heap),
             Self::Bytes(b) => allocate_bytes(b.clone(), heap),
         })
     }
