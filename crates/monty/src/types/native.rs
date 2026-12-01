@@ -20,7 +20,11 @@ use strum::VariantNames;
 use crate::{
     args::ArgValues,
     builtins::{
-        filter::builtin_filter, iter::builtin_iter, map::builtin_map, object::PyObjectImpl, type_::builtin_type,
+        filter::builtin_filter,
+        iter::builtin_iter,
+        map::builtin_map,
+        object::{Object, builtin_object},
+        type_::builtin_type,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
@@ -848,14 +852,13 @@ native_types! {
     ItertoolsStarMap("itertools.starmap")
         .iterator()
         .ctor(Constructor::Typed(itertools::construct)),
-    /// `object`, the root of every class. Its members (`__init__`, `__new__`,
-    /// `__init_subclass__`, `__setattr__`) are inherited by every class, but
-    /// `object()` itself cannot be built (see `limitations/classes.md`).
+    /// `object`, the root of every class.
     Object("object")
-        .attrs(<PyObjectImpl as PyAttrs<'static>>::TABLE)
+        .attrs(<Object as PyAttrs<'static>>::TABLE)
         .root()
         .builtin()
-        .basetype(),
+        .basetype()
+        .ctor(Constructor::Value(builtin_object)),
     Time("datetime.time")
         .attrs(<super::time::PyTimeImpl as PyAttrs<'static>>::TABLE)
         .basetype()
