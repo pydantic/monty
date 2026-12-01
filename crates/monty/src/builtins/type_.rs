@@ -315,7 +315,7 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
                     ty.name()
                 )));
             }
-            TypeRef::Native(ty) if ty.def().subclass_layout.is_some() => {}
+            TypeRef::Native(ty) if ty.def().supports_subclassing => {}
             TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {}
             _ => {
                 return Err(ExcType::type_error(format!(
