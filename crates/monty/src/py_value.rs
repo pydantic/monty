@@ -353,7 +353,7 @@ impl<'h> PyValue<'h> {
                     }
                     Some(StaticStrings::AsIntegerRatio) => {
                         args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                        Ok(CallResult::Value(Value::from_tuple(
+                        Ok(CallResult::Value(Value::tuple(
                             smallvec![Value::Int(i64::from(*value)), Value::Int(1)],
                             vm.heap,
                         )))

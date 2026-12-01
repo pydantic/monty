@@ -505,7 +505,7 @@ fn allocate_tuple_list(flat: &[&str], groups: usize, heap: &Heap) -> RunResult<V
         .chunks_exact(groups)
         .map(|row| {
             let elements: TupleVec = row.iter().map(|s| Value::from_str(*s, heap)).collect();
-            Value::from_tuple(elements, heap)
+            Value::tuple(elements, heap)
         })
         .collect();
     Ok(Value::allocate(List::new(results), heap))

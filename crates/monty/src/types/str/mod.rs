@@ -1271,7 +1271,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(Value::from_tuple(smallvec![before_val, sep_val, after_val], vm.heap))
+        Ok(Value::tuple(smallvec![before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.rpartition(sep)` method.
@@ -1298,7 +1298,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(Value::from_tuple(smallvec![before_val, sep_val, after_val], vm.heap))
+        Ok(Value::tuple(smallvec![before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.replace(old, new, count?)` method.

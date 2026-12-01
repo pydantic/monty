@@ -14,7 +14,6 @@
 
 use std::{
     f64::consts::{E, PI, TAU},
-    iter::once,
     mem,
 };
 
@@ -24,7 +23,7 @@ use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::Signed;
 use serde::{Deserialize, Serialize};
-use smallvec::SmallVec;
+use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -312,21 +311,16 @@ fn version_number(version: &Value) -> i64 {
 /// `getstate()`: `(3, (624 words..., index), gauss_next)`.
 fn getstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     args.check_zero_args("Random.getstate", vm.heap)?;
-    let (words, index, gauss_next) = target.with_generator(vm, |random, _| {
+    let (items, gauss_next) = target.with_generator(vm, |random, _| {
         let (words, index) = random.rng().state();
-        (words.to_vec(), index, random.gauss_next())
+        let mut items = TupleVec::with_capacity(words.len() + 1);
+        items.extend(words.iter().map(|&word| Value::Int(i64::from(word))));
+        items.push(Value::Int(i64::try_from(index).expect("index fits i64")));
+        (items, random.gauss_next())
     });
-    let internal: TupleVec = words
-        .into_iter()
-        .map(|word| Value::Int(i64::from(word)))
-        .chain(once(Value::Int(i64::try_from(index).expect("index fits i64"))))
-        .collect();
-    let internal = Value::from_tuple(internal, vm.heap);
+    let internal = Value::tuple(items, vm.heap);
     let gauss_next = gauss_next.map_or(Value::None, Value::Float);
-    Ok(Value::from_tuple(
-        SmallVec::from_vec(vec![Value::Int(3), internal, gauss_next]),
-        vm.heap,
-    ))
+    Ok(Value::tuple(smallvec![Value::Int(3), internal, gauss_next], vm.heap))
 }
 
 /// `setstate(state)` — a Python `def` wrapping the C `setstate`.

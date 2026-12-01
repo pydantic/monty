@@ -134,7 +134,7 @@ impl Tuple {
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
             Some(v) => {
                 let items = collect_owned_iterable(v, vm)?;
-                Ok(Value::from_tuple(items, vm.heap))
+                Ok(Value::tuple(items, vm.heap))
             }
         }
     }
@@ -154,7 +154,7 @@ impl From<Tuple> for TupleVec {
 
 impl Value {
     /// Takes ownership of the items, reusing the empty tuple singleton when the input is empty.
-    pub(crate) fn from_tuple(items: TupleVec, heap: &Heap) -> Self {
+    pub(crate) fn tuple(items: TupleVec, heap: &Heap) -> Self {
         if items.is_empty() {
             heap.get_empty_tuple()
         } else {
@@ -342,7 +342,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         if let Some(slice_obj) = key.get_as::<Slice>(vm.heap) {
             let items =
                 slice_collect_iterator(vm, slice_obj, self.get(vm.heap).items.iter(), |v| v.clone_with_heap(vm))?;
-            return Ok(Value::from_tuple(items, vm.heap));
+            return Ok(Value::tuple(items, vm.heap));
         }
 
         // Extract integer index, accepting Int, Bool (True=1, False=0), and LongInt
@@ -448,7 +448,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let (left, vm) = items.as_parts_mut();
         left.extend(other.clone_all_items(vm)?);
         let (items, vm) = items.into_parts();
-        Ok(Some(Value::from_tuple(items, vm.heap)))
+        Ok(Some(Value::tuple(items, vm.heap)))
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -476,7 +476,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             vm.heap.tracker.check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
-        Ok(Some(Value::from_tuple(items, vm.heap)))
+        Ok(Some(Value::tuple(items, vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -642,9 +642,13 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
     /// a tuple of immutables copies to itself, as in CPython.
     #[inline(never)]
     fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let items = deep_copy_slots(self.get(vm.heap).as_slice().len(), memo, vm, |index, vm| {
-            self.clone_item(index, vm)
-        })?;
+        let items = deep_copy_slots(
+            self.get(vm.heap).as_slice().len(),
+            memo,
+            vm,
+            TupleVec::with_capacity,
+            |index, vm| self.clone_item(index, vm),
+        )?;
         // The items are guarded from here on: the memo read below can fail, and
         // two of the three outcomes discard them.
         let mut guard = DropGuard::new(items, vm);
@@ -664,7 +668,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
             None if unchanged => Ok(source.clone_with_heap(vm.heap)),
             None => {
                 let (items, vm) = guard.into_parts();
-                Ok(Value::from_tuple(items.into_iter().collect(), vm.heap))
+                Ok(Value::tuple(items, vm.heap))
             }
         }
     }

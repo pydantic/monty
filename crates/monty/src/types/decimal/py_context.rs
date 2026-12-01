@@ -664,7 +664,7 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                 match part {
                     SignalDictPart::Keys => key,
                     SignalDictPart::Values => flag,
-                    SignalDictPart::Items => Value::from_tuple(smallvec![key, flag], vm.heap),
+                    SignalDictPart::Items => Value::tuple(smallvec![key, flag], vm.heap),
                 }
             })
             .collect();

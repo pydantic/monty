@@ -245,7 +245,7 @@ impl ReMatch {
                 None => elements.push(Value::None),
             }
         }
-        Value::from_tuple(elements, heap)
+        Value::tuple(elements, heap)
     }
 
     /// Returns the start character position for a given group.
@@ -295,10 +295,7 @@ impl ReMatch {
         match n.cmp(&0) {
             Ordering::Equal => {
                 let (start, end) = self.char_span(vm);
-                Ok(Value::from_tuple(
-                    smallvec![Value::Int(start), Value::Int(end)],
-                    vm.heap,
-                ))
+                Ok(Value::tuple(smallvec![Value::Int(start), Value::Int(end)], vm.heap))
             }
             Ordering::Less => Err(ExcType::re_match_group_index_error()),
             Ordering::Greater => {
@@ -310,7 +307,7 @@ impl ReMatch {
                     Some((s, e)) => (self.char_offset(*s, vm), self.char_offset(*e, vm)),
                     None => (-1, -1),
                 };
-                Ok(Value::from_tuple(smallvec![Value::Int(s), Value::Int(e)], vm.heap))
+                Ok(Value::tuple(smallvec![Value::Int(s), Value::Int(e)], vm.heap))
             }
         }
     }
@@ -474,7 +471,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
                     elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);
                 }
                 let (elements, vm) = elements_guard.into_parts();
-                Ok(Value::from_tuple(elements, vm.heap))
+                Ok(Value::tuple(elements, vm.heap))
             }
         }
     }

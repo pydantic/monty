@@ -113,5 +113,5 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         .enumerate()
         .map(|(k, &i)| product.pools[k % width][i].clone_with_heap(vm.heap))
         .collect();
-    Some(Value::from_tuple(items, vm.heap))
+    Some(Value::tuple(items, vm.heap))
 }

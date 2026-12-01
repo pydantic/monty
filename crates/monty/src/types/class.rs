@@ -433,13 +433,13 @@ fn bases_tuple(class: &Class, heap: &Heap) -> Value {
     } else {
         class.bases.iter().map(|base| base.borrow().to_value(heap)).collect()
     };
-    Value::from_tuple(items, heap)
+    Value::tuple(items, heap)
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
 pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
     let items = TypeRef::Class(class_id).mro(heap).map(|ty| ty.to_value(heap)).collect();
-    Value::from_tuple(items, heap)
+    Value::tuple(items, heap)
 }
 
 impl HeapItem for Class {

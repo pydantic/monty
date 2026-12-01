@@ -309,7 +309,7 @@ fn builtin_module_names(vm: &VM<'_>) -> Value {
     names.sort_unstable();
 
     let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
-    Value::from_tuple(values, vm.heap)
+    Value::tuple(values, vm.heap)
 }
 
 /// Dispatches a `sys` module function call.

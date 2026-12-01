@@ -4,8 +4,10 @@
 //! Hooks belong to the descriptor's type, so changing that type can alter precedence without
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
+use smallvec::smallvec;
+
 use super::{
-    Dict, Type, bind_method,
+    Dict, TupleVec, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
 };
@@ -348,7 +350,7 @@ pub(crate) fn call_attr(object: Value, attr: &EitherStr, args: ArgValues, vm: &m
 /// Keep call arguments alive in Python containers while a getter suspends.
 fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    let pos = Value::from_tuple(pos.collect(), vm.heap);
+    let pos = Value::tuple(pos.collect(), vm.heap);
     defer_drop!(pos, vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
@@ -438,8 +440,8 @@ pub(crate) fn bind_and_call(
 }
 
 /// Execute a mutation hook as an ordinary frame and ignore its result.
-pub(crate) fn discard_call(function: Value, args: Vec<Value>, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let args = Value::from_tuple(args.into(), vm.heap);
+pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let args = Value::tuple(args, vm.heap);
     vm.call_frozen_exact(FrozenFunction::DescriptorDiscard, [function, args])
 }
 
@@ -516,12 +518,12 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
         .map(|(name, member)| {
-            Value::from_tuple(
-                vec![member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)].into(),
+            Value::tuple(
+                smallvec![member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
                 vm.heap,
             )
         })
-        .collect::<Vec<_>>();
+        .collect::<TupleVec>();
     if members.is_empty() {
         run_init_subclass(*id, kwargs, vm)?;
         return Ok(CallResult::Value(class.clone_with_heap(vm.heap)));
@@ -529,7 +531,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
     let mut members = DropGuard::new(members, vm);
     let kwargs = pack_kwargs(kwargs, members.as_parts_mut().1)?;
     let (members, vm) = members.into_parts();
-    let members = Value::from_tuple(members.into(), vm.heap);
+    let members = Value::tuple(members, vm.heap);
     vm.call_frozen_exact(
         FrozenFunction::DescriptorNames,
         [

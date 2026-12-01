@@ -717,7 +717,7 @@ impl<'h> VM<'h> {
         let done_value = Value::allocate(done_set, self.heap);
         let pending_value = Value::allocate(pending_set, self.heap);
 
-        Ok(Value::from_tuple(smallvec![done_value, pending_value], self.heap))
+        Ok(Value::tuple(smallvec![done_value, pending_value], self.heap))
     }
 
     /// Cancels and releases an owned wait timer.

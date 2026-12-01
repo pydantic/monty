@@ -402,7 +402,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     _ if path_flavor => Value::allocate(Path::new(spelled), vm.heap),
                     _ => Value::from_str(spelled, vm.heap),
                 };
-                return Ok(Some(Value::from_tuple(smallvec![dirpath, dirs, files], vm.heap)));
+                return Ok(Some(Value::tuple(smallvec![dirpath, dirs, files], vm.heap)));
             }
         }
     }

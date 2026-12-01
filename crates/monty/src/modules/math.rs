@@ -1264,7 +1264,7 @@ fn math_modf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let f = value_to_float(value, vm)?;
     let (fractional, integer) = libm::modf(f);
-    let tuple = Value::from_tuple(smallvec![Value::Float(fractional), Value::Float(integer)], vm.heap);
+    let tuple = Value::tuple(smallvec![Value::Float(fractional), Value::Float(integer)], vm.heap);
     Ok(tuple)
 }
 
@@ -1278,7 +1278,7 @@ fn math_frexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let f = value_to_float(value, vm)?;
     let (m, exp) = libm::frexp(f);
-    let tuple = Value::from_tuple(smallvec![Value::Float(m), Value::Int(i64::from(exp))], vm.heap);
+    let tuple = Value::tuple(smallvec![Value::Float(m), Value::Int(i64::from(exp))], vm.heap);
     Ok(tuple)
 }
 
