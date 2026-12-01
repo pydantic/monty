@@ -15,7 +15,7 @@ Python.
 ## Implemented type constructors (also builtins)
 
 `bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
-`set`, `slice`, `staticmethod`, `str`, `tuple`. Exception classes (`ValueError`,
+`set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
 See [classes](classes.md#object) for limitations on `object`.
 
@@ -27,7 +27,6 @@ These raise `NameError`:
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
 - **Construction / coercion**: `bytearray`, `memoryview`.
-- **Inheritance**: `super`; call the base explicitly (`Base.__init__(self, ...)`).
 - **Other**: `callable`, `aiter`, `anext`.
 
 ## Behavioural divergences

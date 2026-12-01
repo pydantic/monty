@@ -10,9 +10,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
-    types::{
-        Class, Dict, List, OwnedTypeRef, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, type_ref::c3_merge,
-    },
+    types::{Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, type_ref::c3_merge},
     value::Value,
 };
 
@@ -166,16 +164,7 @@ fn create_class(
     let namespace_dict = Dict::from_pairs(pairs, vm)?;
 
     let class_name = name.clone_either_str(vm.heap).expect("class name was validated");
-    let owned_bases = bases
-        .iter()
-        .map(|base| match *base {
-            TypeRef::Native(ty) => OwnedTypeRef::Native(ty),
-            TypeRef::Class(id) => {
-                vm.heap.inc_ref(id);
-                OwnedTypeRef::Class(id)
-            }
-        })
-        .collect();
+    let owned_bases = bases.iter().map(|base| base.to_owned_ref(vm.heap)).collect();
     let class = Class::with_bases(class_name, namespace_dict, owned_bases, mro.into(), vm.heap);
     let class_value = Value::allocate(class, vm.heap);
 

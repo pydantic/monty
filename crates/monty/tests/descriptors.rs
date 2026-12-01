@@ -34,6 +34,69 @@ fn restore_idle(repl: MontyRepl) -> MontyRepl {
     *repl
 }
 
+/// A class-bound super call retains its arguments while the descriptor getter suspends.
+#[test]
+fn super_descriptor_call_survives_restore() {
+    let code = r"
+class Descriptor:
+    def __get__(self, instance, owner):
+        assert instance is None
+        return build(owner.__name__)
+
+class Base:
+    add = Descriptor()
+
+class Child(Base):
+    pass
+
+super(Child, Child).add(2, offset=3)
+";
+    let heap_code = r"
+class Descriptor:
+    def __get__(self, instance, owner):
+        assert instance is None
+        return build(owner.__name__)
+
+attribute = ''.join(['dynamic_super', '_method_name'])
+base_name = ''.join(['DynamicSuper', 'BaseClass'])
+child_name = ''.join(['DynamicSuper', 'ChildClass'])
+Base = type(base_name, (), {attribute: Descriptor()})
+Child = type(child_name, (Base,), {})
+result = getattr(super(Child, Child), attribute)(2, offset=3)
+assert Child.__name__ is child_name
+assert Base.__name__ is base_name
+result
+";
+    for (code, child_name) in [(code, "Child"), (heap_code, "DynamicSuperChildClass")] {
+        let progress = repl()
+            .feed_start(
+                code,
+                vec![("build".to_owned(), MontyObject::function("build", None))],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        let call = restore(progress).into_function_call().unwrap();
+        assert_eq!(call.function_name, "build");
+        assert_eq!(call.args.args().next().unwrap().as_str(), Some(child_name));
+        let progress = call
+            .resume(
+                ExtFunctionResult::Return(MontyObject::function("add", None)),
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        let call = restore(progress).into_function_call().unwrap();
+        assert_eq!(call.function_name, "add");
+        assert_eq!(call.args.args().next().unwrap().as_int(), Some(2));
+        let (key, value) = call.args.kwargs().next().unwrap();
+        assert_eq!(key.as_str(), Some("offset"));
+        assert_eq!(value.as_int(), Some(3));
+        let complete = call
+            .resume(ExtFunctionResult::Return(MontyObject::int(5)), PrintWriter::Disabled)
+            .unwrap();
+        assert_eq!(complete.into_complete().unwrap().1, MontyObject::int(5));
+    }
+}
+
 #[test]
 fn saved_native_methods_survive_restore() {
     let mut repl = repl();
