@@ -346,6 +346,7 @@ def merge(*iterables, key=None, reverse=False):
     '''
 
     h = []
+    h_append = h.append
 
     if reverse:
         _heapify = heapify_max
@@ -361,7 +362,7 @@ def merge(*iterables, key=None, reverse=False):
     if key is None:
         for order, it in enumerate(map(iter, iterables)):
             try:
-                h.append([next(it), order * direction, it])
+                h_append([next(it), order * direction, it])
             except StopIteration:
                 pass
         _heapify(h)
@@ -384,7 +385,7 @@ def merge(*iterables, key=None, reverse=False):
     for order, it in enumerate(map(iter, iterables)):
         try:
             value = next(it)
-            h.append([key(value), order * direction, value, it])
+            h_append([key(value), order * direction, value, it])
         except StopIteration:
             pass
     _heapify(h)

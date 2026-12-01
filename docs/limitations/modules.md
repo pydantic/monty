@@ -159,7 +159,7 @@ pure-Python functions accept.
     from `heappush` (CPython: `TypeError: heappush() argument 1 must be list, not tuple`), and any mutable sequence works.
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
-`heapq` is also patched because Monty cannot read a builtin method without calling it (see [builtins.md](builtins.md)):
+`heapq` is also patched because Monty's native iterators have no `__next__` attribute:
 `merge` keeps each input's iterator in its heap entry and calls `next()` on it where CPython binds `it.__next__`.
 The only visible difference is that `merge` ignores a `__next__` assigned on an iterator instance, which CPython calls.
 

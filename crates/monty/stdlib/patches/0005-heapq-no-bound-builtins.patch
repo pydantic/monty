@@ -1,22 +1,14 @@
-Monty cannot read a builtin method without calling it, so `merge` keeps each iterator in its heap entry and calls `next(it)` where CPython binds `h.append` and `it.__next__` (and reaches the iterator back through `__self__`).
+Monty iterators have no `__next__` attribute, so `merge` keeps each iterator in its heap entry and calls `next(it)` where CPython binds `it.__next__` (and reaches the iterator back through `__self__`).
 
 --- a/heapq.py
 +++ b/heapq.py
-@@ -346,7 +346,6 @@
-     '''
- 
-     h = []
--    h_append = h.append
- 
-     if reverse:
-         _heapify = heapify_max
-@@ -362,50 +361,48 @@
+@@ -362,50 +362,48 @@
      if key is None:
          for order, it in enumerate(map(iter, iterables)):
              try:
 -                next = it.__next__
 -                h_append([next(), order * direction, next])
-+                h.append([next(it), order * direction, it])
++                h_append([next(it), order * direction, it])
              except StopIteration:
                  pass
          _heapify(h)
@@ -46,7 +38,7 @@ Monty cannot read a builtin method without calling it, so `merge` keeps each ite
 -            value = next()
 -            h_append([key(value), order * direction, value, next])
 +            value = next(it)
-+            h.append([key(value), order * direction, value, it])
++            h_append([key(value), order * direction, value, it])
          except StopIteration:
              pass
      _heapify(h)
