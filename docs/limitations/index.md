@@ -107,6 +107,7 @@ The following modules are present:
 | `posixpath`     | [os.md](os.md)                                    |
 | `random`        | [random.md](random.md)                            |
 | `re`            | [re.md](re.md)                                    |
+| `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `stat`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)                    |
 | `sys`           | [sys.md](sys.md)                                  |
@@ -120,7 +121,7 @@ The following modules are present:
 | `urllib.parse`  | [urllib-parse.md](urllib-parse.md)                |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `io`, `keyword`, `stat`, `textwrap`, `this`, `urllib` and `urllib.parse` run vendored CPython source.
+`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this`, `urllib` and `urllib.parse` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as

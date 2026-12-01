@@ -4,9 +4,8 @@ mod fast_offsets;
 mod heap_str;
 mod inline_str;
 mod iterator;
-mod translate;
 
-use std::{fmt::Write, iter, str};
+use std::{fmt::Write, iter, mem, str};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
@@ -16,12 +15,9 @@ use monty_types::{ResourceError, ResourceTracker};
 pub use monty_types::{StringRepr, string_repr_fmt};
 use smallvec::smallvec;
 
-use self::{
-    fast_offsets::Anchor,
-    translate::{str_maketrans, str_translate},
-};
+use self::fast_offsets::Anchor;
 use super::{
-    Bytes, CmpOrder, PyTrait,
+    Bytes, CmpOrder, Dict, PyTrait,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -30,13 +26,14 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead},
     identity::Identity,
     intern::{Interns, StaticStrings, StringId},
     percent_format::percent_format,
     py_attrs::PyAttrs,
+    py_value::PyValue,
     resource_checks::{check_estimated_size, check_replace_size, collect_checked, push_checked, repeated_len},
     str_format::str_format,
     string_builder::StringBuilder,
@@ -571,96 +568,267 @@ pub(crate) fn copy_format_template(template: &str, tracker: &ResourceTracker) ->
     copy.finish_raw()
 }
 
+/// Appends the translation of one character: nothing for `None`, a code point for an int, the text for a str.
+fn push_mapped(builder: &mut StringBuilder<'_>, mapped: &Value, vm: &VM<'_>) -> RunResult<()> {
+    match mapped.py_value(vm) {
+        PyValue::None => {}
+        PyValue::Str(text) => builder.push_str(text.as_str(vm))?,
+        PyValue::Bool(flag) => builder.push(char::from(u8::from(flag)))?,
+        PyValue::Int(int) => {
+            // Surrogates are not `char`s, so they are rejected like out-of-range values.
+            let code = int
+                .to_i64(vm)
+                .and_then(|n| u32::try_from(n).ok())
+                .and_then(char::from_u32);
+            builder.push(code.ok_or_else(ExcType::value_error_translate_range)?)?;
+        }
+        _ => return Err(ExcType::type_error_translate_value()),
+    }
+    Ok(())
+}
+
+/// Argument shape for `str.maketrans(x, y=None, z=None, /)`.
+///
+/// CPython parses it with `PyArg_UnpackTuple` (the arity wording) after clinic-converting `y` and `z` to `str`
+/// (the `bad_arg` wording). It is a static method, so `kwarg_error_name` reports `str.maketrans()`.
+#[derive(FromArgs)]
+#[from_args(name = "maketrans", style = unpack, bad_arg, kwarg_error_name = "str.maketrans")]
+struct MaketransArgs {
+    #[from_args(pos_only)]
+    x: Value,
+    #[from_args(pos_only, default)]
+    y: Option<StrArg>,
+    #[from_args(pos_only, default)]
+    z: Option<StrArg>,
+}
+
+/// Pairs `from[i]` with `to[i]` as code points, then maps every character of `deleted` to `None`.
+fn code_point_pairs(from: &str, to: &str, deleted: &str) -> RunResult<Vec<(Value, Value)>> {
+    if from.chars().count() != to.chars().count() {
+        return Err(ExcType::value_error_maketrans_lengths());
+    }
+    let code = |c: char| Value::Int(i64::from(u32::from(c)));
+    Ok(from
+        .chars()
+        .zip(to.chars())
+        .map(|(f, t)| (code(f), code(t)))
+        .chain(deleted.chars().map(|c| (code(c), Value::None)))
+        .collect())
+}
+
+/// Copies the pairs of a one-argument `maketrans` dict, turning single-character str keys into code points.
+fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
+    let Some(dict) = x.read_as::<Dict>(vm.heap) else {
+        return Err(ExcType::type_error_maketrans_dict());
+    };
+    let pairs = dict.clone_all_pairs(vm)?;
+    let mut guard = DropGuard::new(pairs, vm);
+    let (pairs, vm) = guard.as_parts_mut();
+    for (key, _) in pairs.iter_mut() {
+        let code = match key.as_str(vm) {
+            Some(text) => {
+                let mut chars = text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => Some(Value::Int(i64::from(u32::from(c)))),
+                    _ => return Err(ExcType::value_error_maketrans_key_length()),
+                }
+            }
+            None if matches!(key.py_value(vm), PyValue::Int(_) | PyValue::Bool(_)) => None,
+            None => return Err(ExcType::type_error_maketrans_key_type()),
+        };
+        if let Some(code) = code {
+            mem::replace(key, code).drop_with(vm);
+        }
+    }
+    Ok(guard.into_inner())
+}
+
 #[pyattrs]
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
 
+    /// Copies the receiver before lookups can run Python code that re-enters the heap.
     #[pymethod(Translate)]
     fn translate(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        str_translate(s, args, vm)
+        // A `METH_O` function in CPython: keywords are rejected before the argument count is checked.
+        if args.has_kwargs() {
+            args.drop_with(vm);
+            return Err(ExcType::type_error_no_kwargs("str.translate"));
+        }
+        let table = args.get_one_arg("str.translate", vm.heap)?;
+        defer_drop!(table, vm);
+        let text = copy_format_template(s.as_str(vm), &vm.heap.tracker)?;
+        // The builder borrows the tracker, which the lookups need `vm` for, so it only lives within one append.
+        let mut out = StringBuilder::with_capacity(text.len(), &vm.heap.tracker)?.finish_raw()?;
+        for (i, c) in text.chars().enumerate() {
+            vm.heap.tracker.check_time_every(i)?;
+            let key = Value::Int(i64::from(u32::from(c)));
+            // `None` is a lookup miss, which keeps the character.
+            let mapped = match table.py_getitem(&key, vm) {
+                Ok(mapped) => Some(mapped),
+                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => None,
+                Err(error) => return Err(error),
+            };
+            defer_drop!(mapped, vm);
+            let mut builder = StringBuilder::from_existing(out, &vm.heap.tracker);
+            match mapped {
+                Some(mapped) => push_mapped(&mut builder, mapped, vm)?,
+                None => builder.push(c)?,
+            }
+            out = builder.finish_raw()?;
+        }
+        Ok(Value::from_str(out, vm.heap))
     }
 
     #[pyclassmethod(Maketrans)]
     fn maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        str_maketrans(args, vm).map(CallResult::Value)
+        let MaketransArgs { x, y, z } = MaketransArgs::from_args(args, vm)?;
+        defer_drop!(x, vm);
+        defer_drop!(y, vm);
+        defer_drop!(z, vm);
+        let pairs = match y {
+            Some(y) => {
+                let from = x.as_str(vm).ok_or_else(ExcType::type_error_maketrans_first_str)?;
+                let to = y.as_str(vm);
+                let deleted = z.as_ref().map_or("", |z| z.as_str(vm));
+                code_point_pairs(from, to, deleted)?
+            }
+            None => dict_pairs(x, vm)?,
+        };
+        let dict = Dict::from_pairs(pairs, vm)?;
+        Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
     }
 
     #[pymethod(Lower)]
     fn lower(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.lower", vm.heap)?;
-        str_lower(s.as_str(vm), vm)
+        let result = lowercase(s.as_str(vm), &vm.heap.tracker)?;
+        Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Upper)]
     fn upper(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.upper", vm.heap)?;
-        str_upper(s.as_str(vm), vm)
+        let result = uppercase(s.as_str(vm), &vm.heap.tracker)?;
+        Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Capitalize)]
     fn capitalize(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.capitalize", vm.heap)?;
-        str_capitalize(s.as_str(vm), vm)
+        let s = s.as_str(vm);
+        let result = map_case(s, &vm.heap.tracker, |out, i, c| {
+            if i == 0 {
+                type_record(c).push_title(out, c);
+            } else {
+                type_record(c).push_lower(out, s, i, c);
+            }
+        })?;
+        Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Title)]
     fn title(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.title", vm.heap)?;
-        str_title(s.as_str(vm), vm)
+        let s = s.as_str(vm);
+        let mut prev_is_cased = false;
+        let result = map_case(s, &vm.heap.tracker, |out, i, c| {
+            let record = type_record(c);
+            if prev_is_cased {
+                record.push_lower(out, s, i, c);
+            } else {
+                record.push_title(out, c);
+            }
+            prev_is_cased = record.is_cased();
+        })?;
+        Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Swapcase)]
     fn swapcase(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.swapcase", vm.heap)?;
-        str_swapcase(s.as_str(vm), vm)
+        let s = s.as_str(vm);
+        let result = map_case(s, &vm.heap.tracker, |out, i, c| {
+            let record = type_record(c);
+            if record.is_upper() {
+                record.push_lower(out, s, i, c);
+            } else if record.is_lower() {
+                record.push_upper(out, c);
+            } else {
+                out.push(c);
+            }
+        })?;
+        Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Casefold)]
     fn casefold(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.casefold", vm.heap)?;
-        str_casefold(s.as_str(vm), vm)
+        let result = casefold(s.as_str(vm), &vm.heap.tracker)?;
+        Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Isalpha)]
     fn isalpha(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isalpha", vm.heap)?;
-        Ok(Value::Bool(str_isalpha(s.as_str(vm))))
+        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_alpha)))
     }
 
     #[pymethod(Isdigit)]
     fn isdigit(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isdigit", vm.heap)?;
-        Ok(Value::Bool(str_isdigit(s.as_str(vm))))
+        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_digit)))
     }
 
     #[pymethod(Isalnum)]
     fn isalnum(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isalnum", vm.heap)?;
-        Ok(Value::Bool(str_isalnum(s.as_str(vm))))
+        let result = all_chars(s.as_str(vm), |record| {
+            record.is_alpha() || record.is_decimal() || record.is_digit() || record.is_numeric()
+        });
+        Ok(Value::Bool(result))
     }
 
     #[pymethod(Isnumeric)]
     fn isnumeric(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isnumeric", vm.heap)?;
-        Ok(Value::Bool(str_isnumeric(s.as_str(vm))))
+        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_numeric)))
     }
 
     #[pymethod(Isspace)]
     fn isspace(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isspace", vm.heap)?;
-        Ok(Value::Bool(str_isspace(s.as_str(vm))))
+        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_space)))
     }
 
     #[pymethod(Islower)]
     fn islower(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.islower", vm.heap)?;
-        Ok(Value::Bool(str_islower(s.as_str(vm))))
+        let s = s.as_str(vm);
+        let mut has_cased = false;
+        for c in s.chars() {
+            let record = type_record(c);
+            if record.is_upper() || record.is_title() {
+                return Ok(Value::Bool(false));
+            }
+            has_cased |= record.is_lower();
+        }
+        Ok(Value::Bool(has_cased))
     }
 
     #[pymethod(Isupper)]
     fn isupper(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isupper", vm.heap)?;
-        Ok(Value::Bool(str_isupper(s.as_str(vm))))
+        let s = s.as_str(vm);
+        let mut has_cased = false;
+        for c in s.chars() {
+            let record = type_record(c);
+            if record.is_lower() || record.is_title() {
+                return Ok(Value::Bool(false));
+            }
+            has_cased |= record.is_upper();
+        }
+        Ok(Value::Bool(has_cased))
     }
 
     #[pymethod(Isascii)]
@@ -672,7 +840,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Isdecimal)]
     fn isdecimal(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isdecimal", vm.heap)?;
-        Ok(Value::Bool(str_isdecimal(s.as_str(vm))))
+        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_decimal)))
     }
 
     /// Implements Python's `str.find(sub, start?, end?)` method.
@@ -1387,13 +1555,43 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Istitle)]
     fn istitle(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.istitle", vm.heap)?;
-        Ok(Value::Bool(str_istitle(s.as_str(vm))))
+        let s = s.as_str(vm);
+        if s.is_empty() {
+            return Ok(Value::Bool(false));
+        }
+
+        let mut prev_cased = false;
+        let mut has_cased = false;
+
+        for c in s.chars() {
+            let record = type_record(c);
+            if record.is_upper() || record.is_title() {
+                // Uppercase or titlecase must follow uncased
+                if prev_cased {
+                    return Ok(Value::Bool(false));
+                }
+                prev_cased = true;
+                has_cased = true;
+            } else if record.is_lower() {
+                // Lowercase must follow cased
+                if !prev_cased {
+                    return Ok(Value::Bool(false));
+                }
+                prev_cased = true;
+                has_cased = true;
+            } else {
+                // Uncased character
+                prev_cased = false;
+            }
+        }
+
+        Ok(Value::Bool(has_cased))
     }
 
     #[pymethod(Isprintable)]
     fn isprintable(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isprintable", vm.heap)?;
-        Ok(Value::Bool(str_isprintable(s.as_str(vm))))
+        Ok(Value::Bool(s.as_str(vm).chars().all(|c| type_record(c).is_printable())))
     }
 
     #[pymethod(Join)]
@@ -1448,168 +1646,13 @@ fn str_join<'h>(separator: &PyStr<'h>, iterable: Value, vm: &mut VM<'h>) -> RunR
 }
 
 // =============================================================================
-// Simple transformations (no arguments)
-// =============================================================================
-
-/// Implements Python's `str.lower()` method.
-fn str_lower(s: &str, vm: &VM<'_>) -> RunResult<Value> {
-    Ok(Value::from_str(lowercase(s, &vm.heap.tracker)?, vm.heap))
-}
-
-/// Implements Python's `str.upper()` method.
-fn str_upper(s: &str, vm: &VM<'_>) -> RunResult<Value> {
-    Ok(Value::from_str(uppercase(s, &vm.heap.tracker)?, vm.heap))
-}
-
-/// Implements Python's `str.capitalize()` method.
-///
-/// Returns a copy of the string with its first character titlecased and the rest lowercased.
-fn str_capitalize(s: &str, vm: &VM<'_>) -> RunResult<Value> {
-    let result = map_case(s, &vm.heap.tracker, |out, i, c| {
-        if i == 0 {
-            type_record(c).push_title(out, c);
-        } else {
-            type_record(c).push_lower(out, s, i, c);
-        }
-    })?;
-    Ok(Value::from_str(result, vm.heap))
-}
-
-/// Implements Python's `str.title()` method.
-///
-/// Titlecases the first character after each uncased one and lowercases the rest.
-fn str_title(s: &str, vm: &VM<'_>) -> RunResult<Value> {
-    let mut prev_is_cased = false;
-    let result = map_case(s, &vm.heap.tracker, |out, i, c| {
-        let record = type_record(c);
-        if prev_is_cased {
-            record.push_lower(out, s, i, c);
-        } else {
-            record.push_title(out, c);
-        }
-        prev_is_cased = record.is_cased();
-    })?;
-    Ok(Value::from_str(result, vm.heap))
-}
-
-/// Implements Python's `str.swapcase()` method.
-///
-/// Returns a copy of the string with uppercase characters converted to lowercase and vice versa.
-fn str_swapcase(s: &str, vm: &VM<'_>) -> RunResult<Value> {
-    let result = map_case(s, &vm.heap.tracker, |out, i, c| {
-        let record = type_record(c);
-        if record.is_upper() {
-            record.push_lower(out, s, i, c);
-        } else if record.is_lower() {
-            record.push_upper(out, c);
-        } else {
-            out.push(c);
-        }
-    })?;
-    Ok(Value::from_str(result, vm.heap))
-}
-
-/// Implements Python's `str.casefold()` method.
-///
-/// Uses full default Unicode folding without normalization or locale tailoring.
-fn str_casefold(s: &str, vm: &VM<'_>) -> RunResult<Value> {
-    Ok(Value::from_str(casefold(s, &vm.heap.tracker)?, vm.heap))
-}
-
-// =============================================================================
 // Predicate methods (no arguments, return bool)
 // =============================================================================
-
-/// Implements Python's `str.isalpha()` method.
-///
-/// Returns True if all characters in the string are alphabetic and there is at least one character.
-fn str_isalpha(s: &str) -> bool {
-    all_chars(s, TypeRecord::is_alpha)
-}
 
 /// Whether `s` is non-empty and every character's record satisfies `pred`, the shape shared by
 /// the `is*` predicates.
 fn all_chars(s: &str, pred: fn(&TypeRecord) -> bool) -> bool {
     !s.is_empty() && s.chars().all(|c| pred(type_record(c)))
-}
-
-/// Implements Python's `str.isdigit()` method.
-///
-/// Returns True if all characters in the string are digits and there is at least one character.
-/// In Python, digits include decimal digits (Nd) plus characters with Numeric_Type=Digit
-/// (superscripts, subscripts, circled digits, etc.).
-fn str_isdigit(s: &str) -> bool {
-    all_chars(s, TypeRecord::is_digit)
-}
-
-/// Implements Python's `str.isalnum()` method.
-///
-/// Returns True if all characters in the string are alphanumeric and there is at least one character.
-fn str_isalnum(s: &str) -> bool {
-    all_chars(s, |record| {
-        record.is_alpha() || record.is_decimal() || record.is_digit() || record.is_numeric()
-    })
-}
-
-/// Implements Python's `str.isnumeric()` method.
-///
-/// Returns True if all characters in the string are numeric and there is at least one character.
-/// Numeric characters carry any `Numeric_Type`, including CJK ideographs such as `一`.
-fn str_isnumeric(s: &str) -> bool {
-    all_chars(s, TypeRecord::is_numeric)
-}
-
-/// Implements Python's `str.isspace()` method.
-///
-/// Returns True if all characters in the string are whitespace and there is at least one character.
-fn str_isspace(s: &str) -> bool {
-    all_chars(s, TypeRecord::is_space)
-}
-
-/// Implements Python's `str.isprintable()` method.
-///
-/// Returns True if all characters are printable or the string is empty.
-fn str_isprintable(s: &str) -> bool {
-    s.chars().all(|c| type_record(c).is_printable())
-}
-
-/// Implements Python's `str.islower()` method.
-///
-/// Returns True if all cased characters in the string are lowercase and there is at least one cased character.
-fn str_islower(s: &str) -> bool {
-    let mut has_cased = false;
-    for c in s.chars() {
-        let record = type_record(c);
-        if record.is_upper() || record.is_title() {
-            return false;
-        }
-        has_cased |= record.is_lower();
-    }
-    has_cased
-}
-
-/// Implements Python's `str.isupper()` method.
-///
-/// Returns True if all cased characters in the string are uppercase and there is at least one cased character.
-fn str_isupper(s: &str) -> bool {
-    let mut has_cased = false;
-    for c in s.chars() {
-        let record = type_record(c);
-        if record.is_lower() || record.is_title() {
-            return false;
-        }
-        has_cased |= record.is_upper();
-    }
-    has_cased
-}
-
-/// Implements Python's `str.isdecimal()` method.
-///
-/// Returns True if all characters in the string are decimal characters and there is at least one character.
-/// Decimal characters are those in Unicode category Nd (Decimal_Number) - digits that can be used
-/// to form numbers in base 10.
-fn str_isdecimal(s: &str) -> bool {
-    all_chars(s, TypeRecord::is_decimal)
 }
 
 // =============================================================================
@@ -2017,44 +2060,6 @@ struct EncodeArgs {
 pub(crate) fn str_isidentifier(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|first| type_record(first).is_id_start()) && chars.all(|c| type_record(c).is_id_continue())
-}
-
-/// Implements Python's `str.istitle()` predicate.
-///
-/// Returns True if the string is titlecased: uppercase characters follow
-/// uncased characters and lowercase characters follow cased characters.
-/// Empty strings return False.
-fn str_istitle(s: &str) -> bool {
-    if s.is_empty() {
-        return false;
-    }
-
-    let mut prev_cased = false;
-    let mut has_cased = false;
-
-    for c in s.chars() {
-        let record = type_record(c);
-        if record.is_upper() || record.is_title() {
-            // Uppercase or titlecase must follow uncased
-            if prev_cased {
-                return false;
-            }
-            prev_cased = true;
-            has_cased = true;
-        } else if record.is_lower() {
-            // Lowercase must follow cased
-            if !prev_cased {
-                return false;
-            }
-            prev_cased = true;
-            has_cased = true;
-        } else {
-            // Uncased character
-            prev_cased = false;
-        }
-    }
-
-    has_cased
 }
 
 /// Helper for substring containment check in strings.
