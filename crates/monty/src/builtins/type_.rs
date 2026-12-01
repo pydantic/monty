@@ -79,9 +79,10 @@ pub(crate) fn type_of_ref(vm: &mut VM<'_>, value: &Value) -> Value {
 /// where CPython merely warns. The namespace dict is *copied* into the class,
 /// minus the `__classcell__` a body referencing `__class__` passes, which is filled
 /// with the new class instead. A `__doc__ = None` entry is synthesized when
-/// the dict omits it, and `__hash__ = None` when it defines `__eq__` without
-/// `__hash__`, as CPython's `type_new` does. Keyword arguments go to the
-/// parent's `__init_subclass__`.
+/// the dict omits it, `__module__` from the caller's `__name__` global
+/// (defaulting to `'__main__'`), and `__hash__ = None` when it defines `__eq__`
+/// without `__hash__`, as CPython's `type_new` does. Keyword arguments go to
+/// the parent's `__init_subclass__`.
 fn create_class(
     vm: &mut VM<'_>,
     name: Value,
@@ -127,6 +128,14 @@ fn create_class(
         }
         None => None,
     };
+    if let Some(qualname) = source.get_by_str("__qualname__", vm.heap, vm.interns)
+        && !qualname.is_str(vm.heap)
+    {
+        let bad_type = qualname.py_type_name_heap(vm.heap, vm.interns);
+        return Err(ExcType::type_error(format!(
+            "type __qualname__ must be a str, not {bad_type}"
+        )));
+    }
 
     // Copy the namespace (CPython semantics: the class owns an independent
     // dict). `clone_with_heap` takes `&Heap`, so the pairs can be cloned
@@ -143,6 +152,12 @@ fn create_class(
         pairs.push((
             Value::InternString(vm.interns.intern_static(StaticStrings::DunderDoc)),
             Value::None,
+        ));
+    }
+    if source.get_by_str("__module__", vm.heap, vm.interns).is_none() {
+        pairs.push((
+            Value::InternString(vm.interns.intern_static(StaticStrings::DunderModule)),
+            vm.caller_module_name(),
         ));
     }
     if source.get_by_str("__eq__", vm.heap, vm.interns).is_some()

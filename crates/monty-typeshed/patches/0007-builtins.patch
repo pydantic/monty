@@ -355,11 +355,9 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class list(MutableSequence[_T]):
-@@ -1384,78 +1114,19 @@
- def abs(x: SupportsAbs[_T], /) -> _T: ...
- def all(iterable: Iterable[object], /) -> bool: ...
+@@ -1386,76 +1116,18 @@
  def any(iterable: Iterable[object], /) -> bool: ...
--def ascii(obj: object, /) -> str: ...
+ def ascii(obj: object, /) -> str: ...
  def bin(number: SupportsIndex, /) -> str: ...
 -def breakpoint(*args: Any, **kws: Any) -> None: ...
 -def callable(obj: object, /) -> TypeIs[Callable[..., object]]: ...
@@ -435,7 +433,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  @overload
  def divmod(x: SupportsDivMod[_T_contra, _T_co], y: _T_contra, /) -> _T_co: ...
  @overload
-@@ -1540,7 +1211,6 @@
+@@ -1540,7 +1212,6 @@
  def getattr(o: object, name: str, default: dict[Any, Any], /) -> Any | dict[Any, Any]: ...
  @overload
  def getattr(o: object, name: str, default: _T, /) -> Any | _T: ...
@@ -443,7 +441,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  def hasattr(obj: object, name: str, /) -> bool: ...
  def hash(obj: object, /) -> int: ...
  
-@@ -1548,7 +1218,6 @@
+@@ -1548,7 +1219,6 @@
  
  def hex(number: SupportsIndex, /) -> str: ...
  def id(obj: object, /) -> int: ...
@@ -451,7 +449,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  @type_check_only
  class _GetItemIterable(Protocol[_T_co]):
      def __getitem__(self, i: int, /) -> _T_co: ...
-@@ -1574,6 +1243,7 @@
+@@ -1574,6 +1244,7 @@
  license: _sitebuiltins._Printer
  
  def locals() -> dict[str, Any]: ...
@@ -459,7 +457,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  @disjoint_base
  class map(Generic[_S]):
      # 3.14 adds `strict` argument.
-@@ -1910,8 +1580,6 @@
+@@ -1910,8 +1581,6 @@
  @overload
  def round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T: ...
  
@@ -468,7 +466,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  def setattr(obj: object, name: str, value: Any, /) -> None: ...
  @overload
  def sorted(
-@@ -1939,12 +1607,6 @@
+@@ -1939,12 +1608,6 @@
  @overload
  def sum(iterable: Iterable[_AddableT1], /, start: _AddableT2) -> _AddableT1 | _AddableT2: ...
  
@@ -481,7 +479,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  @disjoint_base
  class zip(Generic[_T_co]):
      if sys.version_info >= (3, 10):
-@@ -2027,17 +1689,6 @@
+@@ -2027,17 +1690,6 @@
      def __iter__(self) -> Self: ...
      def __next__(self) -> _T_co: ...
  
@@ -499,7 +497,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  if sys.version_info >= (3, 10):
      from types import EllipsisType, NotImplementedType
  
-@@ -2048,11 +1699,6 @@
+@@ -2048,11 +1700,6 @@
      Ellipsis: EllipsisType
      NotImplemented: NotImplementedType
  else:
@@ -511,7 +509,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
      Ellipsis: ellipsis
  
-@@ -2082,7 +1728,6 @@
+@@ -2082,7 +1729,6 @@
          __notes__: list[str]
          def add_note(self, note: str, /) -> None: ...
  
@@ -519,7 +517,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class KeyboardInterrupt(BaseException): ...
  
  @disjoint_base
-@@ -2123,17 +1768,9 @@
+@@ -2123,17 +1769,9 @@
  else:
      class AttributeError(Exception): ...
  
@@ -538,7 +536,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  class LookupError(Exception): ...
  class MemoryError(Exception): ...
-@@ -2147,9 +1784,7 @@
+@@ -2147,9 +1785,7 @@
  else:
      class NameError(Exception): ...
  
@@ -548,7 +546,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class SyntaxError(Exception):
-@@ -2181,10 +1816,8 @@
+@@ -2181,10 +1817,8 @@
      # If you provide more than two arguments, it still creates the SyntaxError, but
      # the arguments from the info tuple are not parsed. This form is omitted.
  
@@ -559,7 +557,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class OverflowError(ArithmeticError): ...
  class ZeroDivisionError(ArithmeticError): ...
  class ModuleNotFoundError(ImportError): ...
-@@ -2195,136 +1828,25 @@
+@@ -2195,136 +1829,25 @@
  class BlockingIOError(OSError):
      characters_written: int
  

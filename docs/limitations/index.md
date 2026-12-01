@@ -22,6 +22,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 **Supported:**
 
 - `def`, `async def`, nested functions, closures, `lambda`
+- Generator functions and expressions, `yield`, `yield from` and `send()`; see [generators.md](generators.md)
 - Decorators on functions and classes
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
     `__contains__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`, `__floor__`/`__ceil__`/`__trunc__`,
@@ -52,8 +53,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 **Rejected at parse time**, with `NotImplementedError` before any code runs:
 
 - Metaclasses (`class Foo(metaclass=M):`)
-- `yield` / `yield from` — there are no generator functions.
-    Generator *expressions* parse, but currently materialise to a `list`
+- Async generator functions and expressions
 - `del x`, `del d[k]`, and multiple deletion targets; single attribute deletion is supported
 - `try*` / `except*` exception groups
 - PEP 695 `type` aliases
@@ -110,14 +110,16 @@ The following modules are present:
 | `statistics`    | [statistics.md](statistics.md)                    |
 | `sys`           | [sys.md](sys.md)                                  |
 | `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
+| `this`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                                |
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
-Each covers only part of its CPython surface — often a small part. `colorsys`, `keyword`, `stat` and `textwrap` run CPython's own source, and `io` a patched copy of it.
-`itertools`, `hashlib`, `tomllib` and `fnmatch` are the other exceptions: `itertools` implements every name it exports, `hashlib` every
-guaranteed algorithm, and `tomllib` and `fnmatch` their whole three- and four-name surfaces.
+Many of these modules implement a subset of their CPython API.
+`colorsys`, `io`, `keyword`, `stat`, `textwrap` and `this` run vendored CPython source.
+`itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
+`tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
 raising `AttributeError` at runtime.
 

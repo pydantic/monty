@@ -57,6 +57,7 @@ access raises `AttributeError`.
     counted by `len()`. They describe the GIL and thread-context machinery
     Monty does not have, so they raise `AttributeError`; the 18-element
     sequence itself matches CPython's.
+- `sys.stdin` / `sys.__stdin__` are both `None` because the sandbox has no standard input.
 - `sys.stdout` / `sys.stderr` — opaque marker objects with no methods. They
     cannot be written to via `.write()`, and `sys.stdout.flush()` and the rest
     raise `AttributeError`. They are useful only as `print(..., file=...)`,
@@ -67,7 +68,7 @@ access raises `AttributeError`.
 
 `path`, `modules`, `exit`, `exc_info`, `getrecursionlimit`,
 `getsizeof`, `getrefcount`, `intern`, `displayhook`, `excepthook`,
-`settrace`, `setprofile`, `stdin`, `__stdout__`, `_getframe`, `audit`.
+`settrace`, `setprofile`, `__stdout__`, `_getframe`, `audit`.
 
 `hash_info`, `int_info` and `thread_info` describe CPython's own C
 implementation — its string and integer hashing, its bignum digit layout, its

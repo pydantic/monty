@@ -41,6 +41,13 @@ assert v.minor == v[1]
 assert isinstance(sys.platform, str)
 assert len(sys.platform) > 0
 
+# === sys.stdin and sys.__stdin__ ===
+stdin = sys.stdin
+original_stdin = sys.__stdin__
+if sys.platform == 'monty' or original_stdin is None:
+    assert stdin is None
+    assert original_stdin is None
+
 # === sys.stdout and sys.stderr ===
 # These should exist - we test by accessing them (will fail if not present)
 stdout = sys.stdout

@@ -1,9 +1,8 @@
 //! F-string and value formatting helpers for the VM.
 
-use std::fmt::Write as _;
-
 use super::VM;
 use crate::{
+    builtins::ascii::escape_non_ascii,
     bytecode::op::{FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, SimpleException},
@@ -196,26 +195,11 @@ impl VM<'_> {
             2 => Ok(str_value_into_string(value.py_repr(self)?, self)),
             3 => {
                 let value = str_value_into_string(value.py_repr(self)?, self);
-                let mut escaped = StringBuilder::with_capacity(value.len(), &self.heap.tracker)?;
-                for (index, character) in value.chars().enumerate() {
-                    self.heap.tracker.check_time_every(index)?;
-                    if character.is_ascii() {
-                        escaped.push(character)?;
-                    } else {
-                        let code = u32::from(character);
-                        let result = if code <= 0xff {
-                            write!(escaped, "\\x{code:02x}")
-                        } else if code <= 0xffff {
-                            write!(escaped, "\\u{code:04x}")
-                        } else {
-                            write!(escaped, "\\U{code:08x}")
-                        };
-                        if result.is_err() {
-                            return escaped.finish_raw();
-                        }
-                    }
+                if value.is_ascii() {
+                    Ok(value)
+                } else {
+                    escape_non_ascii(&value, &self.heap.tracker)
                 }
-                escaped.finish_raw()
             }
             // No conversion and `!s` both use `str()`.
             _ => Ok(str_value_into_string(value.py_str(self)?, self)),
