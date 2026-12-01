@@ -23,7 +23,7 @@ use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 use smallvec::smallvec;
 
 use crate::{
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
     heap::{Heap, HeapData, HeapObjectRead, HeapRead},
@@ -414,14 +414,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
         Type::Int
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_zero())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_zero())))
     }
 
     /// A `LongInt` *is* an int, so it indexes as itself — the caller narrows it
     /// (or reports the overflow its own way).
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(Some(self.clone_value(vm.heap)))
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(Some(CallResult::Value(self.clone_value(vm.heap))))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {

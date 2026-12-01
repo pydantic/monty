@@ -225,9 +225,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
         Ok(CallResult::Value(RangeIterator::allocate(*self.get(vm.heap), vm)))
     }
 
-    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         i64::try_from(self.get(vm.heap).len_i128())
-            .map(Some)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
@@ -311,8 +311,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {

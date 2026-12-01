@@ -15,7 +15,7 @@ use crate::{
 pub fn builtin_bin(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("bin", vm.heap)?;
     defer_drop!(value, vm);
-    let index = value.py_index(vm)?;
+    let index = value.py_index_sync(vm)?;
     defer_drop!(index, vm);
 
     match index {

@@ -765,10 +765,17 @@ impl Type {
 
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).
     ///
-    /// Iterator acquisition may suspend in user code; other constructors complete natively.
+    /// Iterator acquisition and truth testing may suspend in user code.
     pub(crate) fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         if self == Self::Iterator {
             builtin_iter(vm, args)
+        } else if self == Self::Bool {
+            if let Some(value) = args.get_zero_one_arg("bool", vm.heap)? {
+                defer_drop!(value, vm);
+                value.py_bool(vm)
+            } else {
+                Ok(CallResult::Value(Value::Bool(false)))
+            }
         } else {
             self.call_native(vm, args).map(CallResult::Value)
         }
@@ -852,13 +859,6 @@ impl Type {
                         _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
                     }
                 }
-            }
-            Self::Bool => {
-                let Some(v) = args.get_zero_one_arg("bool", vm.heap)? else {
-                    return Ok(Value::Bool(false));
-                };
-                defer_drop!(v, vm);
-                Ok(Value::Bool(v.py_bool(vm)?))
             }
 
             // CPython words this one differently from the other uncallable types.
@@ -987,7 +987,7 @@ fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     if let Some(value) = x.py_int_impl(vm)? {
         Ok(value)
-    } else if let Some(value) = x.py_index_impl(vm)? {
+    } else if let Some(value) = x.py_index_impl_sync(vm)? {
         Ok(value)
     } else {
         let interns = vm.interns;

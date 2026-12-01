@@ -357,7 +357,7 @@ impl<'h> HeapRead<'h, SetStorage> {
             Some(HeapReadOutput::FrozenSet(other)) => self.compare_storage(&other.storage(), op, vm),
             Some(view @ (HeapReadOutput::DictKeysView(_) | HeapReadOutput::DictItemsView(_))) => {
                 let lhs_len = self.get(vm.heap).len();
-                let rhs_len = usize::try_from(view.py_len_impl(vm)?.expect("dict views have a length"))
+                let rhs_len = usize::try_from(view.py_len_impl_sync(vm)?.expect("dict views have a length"))
                     .expect("dict view length fits usize");
                 let possible = match op {
                     CmpOperator::Lt => lhs_len < rhs_len,
@@ -1148,9 +1148,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Set> {
         )))
     }
 
-    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         i64::try_from(self.get(vm.heap).len())
-            .map(Some)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
@@ -1169,8 +1169,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Set> {
         }
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -1467,9 +1467,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         )))
     }
 
-    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         i64::try_from(self.get(vm.heap).len())
-            .map(Some)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
@@ -1509,8 +1509,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         Ok(Some(hash))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

@@ -473,7 +473,7 @@ struct CommonprefixArgs {
 fn commonprefix(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CommonprefixArgs { m } = CommonprefixArgs::from_args(args, vm)?;
     defer_drop!(m, vm);
-    if !m.py_bool(vm)? {
+    if !m.py_bool_sync(vm)? {
         return Ok(allocate_string("", vm.heap));
     }
     let first = m.py_getitem(&Value::Int(0), vm)?;

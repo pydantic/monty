@@ -351,17 +351,19 @@ fn external_function_in_next_raises_not_implemented() {
     "#);
 }
 
-/// Length and truthiness hooks reject host calls at the synchronous boundary;
+/// Native length and truthiness consumers impose a synchronous boundary;
 /// handlers inside the hook and around its caller can both catch the error.
 #[test]
-fn truthiness_hooks_cannot_suspend() {
+fn native_truthiness_consumers_cannot_suspend() {
     for (slot, invocation, fallback) in [
-        ("__len__", "len(obj)", "0"),
-        ("__len__", "bool(obj)", "0"),
-        ("__bool__", "bool(obj)", "False"),
+        ("__len__", "random.Random(0).choices(obj, k=0)", "0"),
+        ("__len__", "any([obj])", "0"),
+        ("__bool__", "all([obj])", "False"),
     ] {
         let code = format!(
             "\
+import random
+
 class Subject:
     def {slot}(self):
         if self.catch_inside:

@@ -513,10 +513,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
     }
 
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let func_id = self.get(vm.heap).func_id;
         Ok(vm.interns.get_function(func_id).py_repr_fmt(f, vm.interns, 0)?)
@@ -548,10 +544,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
-    }
-
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
@@ -744,7 +736,7 @@ impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
         heap_read_output_py_trait_forward!(self, |value| value.py_contains_impl(item, vm), else Ok(None))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         heap_read_output_py_trait_forward!(
             self,
             |value| value.py_bool(vm),
@@ -755,7 +747,7 @@ impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
                     | Self::Module(_)
                     | Self::Coroutine(_)
                     | Self::GatherFuture(_)
-                    | Self::ExternalFuture(_) => Ok(true),
+                    | Self::ExternalFuture(_) => Ok(CallResult::Value(Value::Bool(true))),
                     _ => unreachable!("py-trait variants handled by heap_read_output_py_trait_forward"),
                 }
             }
@@ -947,7 +939,7 @@ impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
         )
     }
 
-    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         heap_read_output_py_trait_forward!(self, |value| value.py_len_impl(vm), else Ok(None))
     }
 
@@ -1040,7 +1032,7 @@ impl<'h> PyTrait<'h> for HeapReadOutput<'h> {
         heap_read_output_py_trait_forward!(self, |value| value.py_mod_impl(other, vm), else Ok(None))
     }
 
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         heap_read_output_py_trait_forward!(self, |value| value.py_index_impl(vm), else Ok(None))
     }
 

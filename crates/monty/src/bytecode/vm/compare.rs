@@ -1,10 +1,12 @@
 //! Comparison operation helpers for the VM.
 
-use super::VM;
+use super::{CallResult, VM};
 use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
+    heap::HeapReadOutput,
+    truthiness::call_not,
     types::{CmpOrder, PyTrait},
     value::Value,
 };
@@ -12,14 +14,13 @@ use crate::{
 impl VM<'_> {
     /// Evaluates a comparison as a boolean without consuming its operands.
     ///
-    /// Shared by fused asserts and comparison helpers that need truth rather
-    /// than the arbitrary value a direct `==` expression may produce.
+    /// Used by native comparison consumers that cannot suspend during truth testing.
     #[inline]
     pub(crate) fn cmp_values(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunResult<bool> {
         match op {
             CmpOperator::Eq | CmpOperator::NotEq => {
                 let result = lhs.py_rich_eq(rhs, self)?;
-                let is_equal = result.py_bool(self);
+                let is_equal = result.py_bool_sync(self);
                 result.drop_with(self);
                 let is_equal = is_equal?;
                 Ok(if op == CmpOperator::NotEq { !is_equal } else { is_equal })
@@ -47,7 +48,7 @@ impl VM<'_> {
     }
 
     /// Executes direct `!=`; user `__ne__` dispatch is not yet supported.
-    pub(super) fn compare_ne(&mut self) -> Result<(), RunError> {
+    pub(super) fn compare_ne(&mut self) -> RunResult<CallResult> {
         let this = self;
         let rhs = this.pop();
         defer_drop!(rhs, this);
@@ -55,20 +56,39 @@ impl VM<'_> {
         defer_drop!(lhs, this);
 
         let result = lhs.py_rich_eq(rhs, this)?;
-        defer_drop!(result, this);
-        let is_not_equal = !result.py_bool(this)?;
-        this.push(Value::Bool(is_not_equal));
-        Ok(())
+        call_not(result, this)
+    }
+
+    /// Direct membership preserves a user containment result until its truth test completes.
+    pub(super) fn compare_membership(&mut self, invert: bool) -> RunResult<CallResult> {
+        let this = self;
+        let container = this.pop();
+        defer_drop!(container, this);
+        let item = this.pop();
+        defer_drop!(item, this);
+        let raw = if let Some(HeapReadOutput::Instance(instance)) = container.read_heap(this) {
+            instance.contains_result(item, this)?
+        } else {
+            None
+        };
+        let result = match raw {
+            Some(result) => result,
+            None => Value::Bool(container.py_contains(item, this)?),
+        };
+        if invert {
+            call_not(result, this)
+        } else {
+            defer_drop!(result, this);
+            result.py_bool(this)
+        }
     }
 
     /// Evaluates an ordering comparison, preserving CPython's behavior for
     /// unordered values such as `NaN` and incomparable operand types.
     #[inline]
     fn cmp_ordering(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunResult<bool> {
-        // A type whose ordering no `CmpOrder` describes (a `Counter` compares as
-        // a multiset) answers the operator itself. Hooked in here rather than at
-        // the opcode so the fused-assert path, which calls `cmp_values` directly,
-        // gets the same semantics.
+        // Partial orders such as Counter containment answer the operator itself.
+        // Native callers and bytecode comparisons share this dispatch.
         if let Some(result) = lhs.py_cmp_op(rhs, op, self)? {
             return Ok(result);
         }
@@ -143,6 +163,4 @@ compare_opcodes! {
     compare_ge => GtE,
     compare_is => Is,
     compare_is_not => IsNot,
-    compare_in => In,
-    compare_not_in => NotIn,
 }

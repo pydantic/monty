@@ -210,7 +210,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         assert_len_bytes(&alt, 2)?;
         translate(&mut data, &alt, b"+/");
     }
-    let strict = validate.py_bool(vm)?;
+    let strict = validate.py_bool_sync(vm)?;
     let decoded = b64_decode(&data, strict)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
@@ -278,7 +278,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         assert_len_bytes(&map, 1)?;
         translate(&mut data, b"01", &[b'O', map[0]]);
     }
-    let decoded = b32_decode(&data, B32_ALPHABET, casefold.py_bool(vm)?)?;
+    let decoded = b32_decode(&data, B32_ALPHABET, casefold.py_bool_sync(vm)?)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
 
@@ -301,7 +301,7 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if !data.len().is_multiple_of(8) {
         return Err(incorrect_padding());
     }
-    let decoded = b32_decode(&data, B32HEX_ALPHABET, casefold.py_bool(vm)?)?;
+    let decoded = b32_decode(&data, B32HEX_ALPHABET, casefold.py_bool_sync(vm)?)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
 
@@ -321,7 +321,7 @@ fn call_b16decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(casefold, vm);
 
     let data = decode_input(s, vm)?.into_owned();
-    let decoded = b16_decode(&data, casefold.py_bool(vm)?)?;
+    let decoded = b16_decode(&data, casefold.py_bool_sync(vm)?)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
 
@@ -366,7 +366,7 @@ fn call_b85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(b, vm);
     defer_drop!(pad, vm);
 
-    let pad = pad.py_bool(vm)?;
+    let pad = pad.py_bool_sync(vm)?;
     let encoded = b85_encode(memoryview_input(b, vm)?.as_ref(), B85_ALPHABET, pad, &vm.heap.tracker)?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
@@ -423,9 +423,9 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // holds once it lands. Owned as `tobytes()` is: a dispatched `__bool__`
     // re-enters the interpreter and could mutate a `bytearray`.
     let data = memoryview_input(b, vm)?.into_owned();
-    let fold = foldspaces.py_bool(vm)?;
-    let keep_padding = data.len() % 4 != 0 && pad.py_bool(vm)?;
-    let adobe = adobe.py_bool(vm)?;
+    let fold = foldspaces.py_bool_sync(vm)?;
+    let keep_padding = data.len() % 4 != 0 && pad.py_bool_sync(vm)?;
+    let adobe = adobe.py_bool_sync(vm)?;
     let framing = if adobe {
         A85_ADOBE_START.len() + A85_ADOBE_END.len()
     } else {
@@ -438,7 +438,7 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     // CPython only consults the width when it is truthy, and wraps the framed
     // result — so the opening marker counts towards the first line.
-    if wrapcol.py_bool(vm)? {
+    if wrapcol.py_bool_sync(vm)? {
         let width = a85_wrapcol(wrapcol, if adobe { 2 } else { 1 }, vm)?;
         encoded = a85_wrap(&encoded, width, adobe, &vm.heap.tracker)?;
     }
@@ -468,8 +468,8 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Owned so the decode loop can re-enter the interpreter for a caller-given
     // `ignorechars`, which the borrowed input would rule out.
     let data = decode_input(b, vm)?.into_owned();
-    let framed = a85_strip_adobe(&data, adobe.py_bool(vm)?)?;
-    let fold = foldspaces.py_bool(vm)?;
+    let framed = a85_strip_adobe(&data, adobe.py_bool_sync(vm)?)?;
+    let fold = foldspaces.py_bool_sync(vm)?;
     let ignore = match ignorechars.as_ref() {
         Some(value) => IgnoreChars::Given(value),
         None => IgnoreChars::Default,
@@ -1301,7 +1301,7 @@ fn value_as_bytes<'a>(value: &'a Value, vm: &'a VM<'_>) -> Option<Cow<'a, [u8]>>
 
 /// Reproduces `assert len(value) == expected, repr(value)` on a raw argument.
 fn assert_len(value: &Value, expected: i64, vm: &mut VM<'_>) -> RunResult<()> {
-    if value.py_len(vm)? == expected {
+    if value.py_len_sync(vm)? == expected {
         Ok(())
     } else {
         Err(assertion_error(value, vm)?)

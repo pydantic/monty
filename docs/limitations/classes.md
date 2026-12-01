@@ -100,18 +100,19 @@ order and error wording, but with these divergences:
     runs to completion synchronously, so it cannot yield to the host, and an
     external-function `__init__` raises `NotImplementedError` rather than
     suspending.
-- **`__eq__`/`__hash__`/`__index__` cannot suspend**: like `__repr__`/`__str__`
-    they run to completion synchronously, so one that calls an external/OS
-    function raises rather than yielding to the host. An exception raised by
-    `__eq__` terminates the run instead of being catchable by a `try` around the
-    comparison.
+- **`__eq__`/`__hash__` cannot suspend**: like `__repr__`/`__str__`, they run synchronously.
+    An external or OS call raises rather than yielding to the host.
+    Native index consumers (such as subscripting and `range()`) also require a synchronous `__index__`.
+    Length-result coercion is an exception: its `__index__` can suspend wherever the length hook can.
 - **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
     `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
     `__trunc__`, binary numeric dunders (including reflected forms), `__getitem__` and `__setitem__` run synchronously.
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
-- **`__bool__`/`__len__` cannot suspend.** An external or OS call raises `NotImplementedError`
-    at the call site inside the hook, including inside an `__index__` used to convert a length.
+- **Native consumers require synchronous length and truth hooks.**
+    Inside native algorithms such as `any()`, `all()`, `filter()`, container comparisons and `random` sequence operations,
+    an external or OS call from `__bool__`, `__len__` or its `__index__` conversion raises `NotImplementedError` at that call site.
+    Direct `len()` and `bool()` calls, conditions, boolean operators, assertions, comparison-result truth tests and context-manager suppression can suspend.
 - **Length limits are fixed at signed 64 bits**, including on 32-bit WebAssembly.
     CPython uses its platform's `Py_ssize_t` width.
 - **Bound methods compare and hash by identity**: each `obj.method` access

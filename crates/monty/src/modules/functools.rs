@@ -162,7 +162,7 @@ fn call_lru_cache_factory(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let LruCacheArgs { maxsize, typed } = LruCacheArgs::from_args(args, vm)?;
     defer_drop!(maxsize, vm);
     defer_drop!(typed, vm);
-    let typed_flag = typed.py_bool(vm)?;
+    let typed_flag = typed.py_bool_sync(vm)?;
     match maxsize {
         Value::Int(size) => {
             let size = u64::try_from(*size).unwrap_or(0);

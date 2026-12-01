@@ -56,10 +56,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ExtFunction> {
         Ok(Some(identity_hash(self.id())))
     }
 
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         Ok(write!(f, "<function '{}' external>", self.get(vm.heap).as_str())?)
     }

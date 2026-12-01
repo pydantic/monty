@@ -468,11 +468,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
         Ok(Some(self.get(vm.heap) == other.get(vm.heap)))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Pattern objects are always truthy (matching CPython).
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let this = self.get(vm.heap);
         write!(f, "re.compile(")?;

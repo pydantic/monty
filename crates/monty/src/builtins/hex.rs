@@ -14,7 +14,7 @@ use crate::{
 pub fn builtin_hex(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("hex", vm.heap)?;
     defer_drop!(value, vm);
-    let index = value.py_index(vm)?;
+    let index = value.py_index_sync(vm)?;
     defer_drop!(index, vm);
 
     let s = match index {

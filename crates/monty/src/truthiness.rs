@@ -1,0 +1,164 @@
+//! Suspendable length and truth testing, with native validation after user calls return.
+
+use crate::{
+    args::ArgValues,
+    bytecode::{CallResult, VM},
+    defer_drop,
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
+    heap::{HeapObjectRead, HeapReadOutput},
+    modules::ModuleFunctions,
+    types::{
+        PyTrait,
+        instance::{Instance, class_defines, class_dunder, validate_int_result},
+    },
+    value::Value,
+};
+
+/// Keeps length coercion and validation live across either user protocol call.
+pub(crate) const LEN_SOURCE: &str = r"
+def __monty_len(obj, get_len, index, validate):
+    return validate(index(get_len(obj)))
+";
+
+/// Validates a boolean hook or truth-tests an already validated length.
+pub(crate) const BOOL_SOURCE: &str = r"
+def __monty_bool(obj, get_value, validate):
+    return validate(get_value(obj))
+";
+
+/// Checks an index hook's return type after any suspension in its body.
+pub(crate) const INDEX_SOURCE: &str = r"
+def __monty_index(obj, get_index, validate):
+    return validate(get_index(obj))
+";
+
+/// Negates an arbitrary comparison result only after its truth test completes.
+pub(crate) const NOT_SOURCE: &str = r"
+def __monty_not(value, truth):
+    return not truth(value)
+";
+
+impl<'h> HeapObjectRead<'h, Instance> {
+    /// Calls and validates `__index__` without narrowing its magnitude.
+    pub(crate) fn call_index(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        vm.call_frozen_exact(
+            FrozenFunction::Index,
+            [
+                self.clone_value(vm.heap),
+                helper(FrozenFunctions::GetIndex),
+                helper(FrozenFunctions::ValidateIndex),
+            ],
+        )
+    }
+
+    /// Calls and validates `__len__` using a resumable internal frame.
+    pub(crate) fn call_len(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        vm.call_frozen_exact(
+            FrozenFunction::Len,
+            [
+                self.clone_value(vm.heap),
+                helper(FrozenFunctions::GetLen),
+                helper(FrozenFunctions::Index),
+                helper(FrozenFunctions::ValidateLength),
+            ],
+        )
+    }
+
+    /// Selects `__bool__`, then `__len__`, then default truth without testing a hook twice.
+    pub(crate) fn call_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let class = self.get(vm.heap).class();
+        let hooks = if class_defines(class, "__bool__", vm) {
+            Some((FrozenFunctions::GetBool, FrozenFunctions::ValidateBool))
+        } else if class_defines(class, "__len__", vm) {
+            Some((FrozenFunctions::Len, FrozenFunctions::LengthBool))
+        } else {
+            None
+        };
+        if let Some((get, validate)) = hooks {
+            vm.call_frozen_exact(
+                FrozenFunction::Bool,
+                [self.clone_value(vm.heap), helper(get), helper(validate)],
+            )
+        } else {
+            Ok(CallResult::Value(Value::Bool(true)))
+        }
+    }
+}
+
+/// Consumes a comparison result and negates its possibly suspendable truth test.
+pub(crate) fn call_not(value: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    if let Value::Bool(value) = value {
+        Ok(CallResult::Value(Value::Bool(!value)))
+    } else {
+        vm.call_frozen_exact(FrozenFunction::Not, [value, helper(FrozenFunctions::Bool)])
+    }
+}
+
+/// Dispatches the private protocol and validation helpers captured by frozen frames.
+pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let value = args.get_one_arg("truth protocol", vm.heap)?;
+    defer_drop!(value, vm);
+    match function {
+        FrozenFunctions::Bool => value.py_bool(vm),
+        FrozenFunctions::Len => value.py_len(vm),
+        FrozenFunctions::Index => value.py_index(vm),
+        FrozenFunctions::GetBool | FrozenFunctions::GetLen | FrozenFunctions::GetIndex => {
+            let Some(HeapReadOutput::Instance(instance)) = value.read_heap(vm) else {
+                unreachable!("only user instances need protocol wrappers")
+            };
+            let dunder = match function {
+                FrozenFunctions::GetBool => {
+                    if matches!(
+                        class_dunder(instance.get(vm.heap).class(), "__bool__", vm),
+                        Some(Value::None)
+                    ) {
+                        return Err(ExcType::type_error_not_boolean(&value.py_type_name(vm)));
+                    }
+                    "__bool__"
+                }
+                FrozenFunctions::GetLen => "__len__",
+                _ => "__index__",
+            };
+            instance.call_dunder(dunder, vm)?.ok_or_else(|| {
+                if function == FrozenFunctions::GetLen {
+                    ExcType::type_error_no_len(&value.py_type_name(vm))
+                } else {
+                    ExcType::type_error_not_integer(&value.py_type_name(vm))
+                }
+            })
+        }
+        FrozenFunctions::ValidateBool => {
+            if let Value::Bool(value) = value {
+                Ok(CallResult::Value(Value::Bool(*value)))
+            } else {
+                Err(ExcType::type_error_non_bool_return(&value.py_type_name(vm)))
+            }
+        }
+        FrozenFunctions::ValidateIndex => {
+            validate_int_result(value.clone_with_heap(vm.heap), "__index__", vm).map(CallResult::Value)
+        }
+        FrozenFunctions::ValidateLength => {
+            // Negative lengths raise ValueError even when their magnitude exceeds i64.
+            if matches!(value, Value::Int(n) if *n < 0) || value.long_int_is_negative(vm) {
+                Err(ExcType::value_error_negative_len())
+            } else {
+                value
+                    .as_int_with_overflow(vm, || ExcType::overflow_index_sized_int().into())
+                    .map(|n| CallResult::Value(Value::Int(n)))
+            }
+        }
+        FrozenFunctions::LengthBool => {
+            let Value::Int(length) = value else {
+                unreachable!("length was validated before truth testing")
+            };
+            Ok(CallResult::Value(Value::Bool(*length != 0)))
+        }
+        _ => unreachable!("not a truth protocol helper"),
+    }
+}
+
+/// Private helpers are passed as values so user globals cannot replace them.
+fn helper(function: FrozenFunctions) -> Value {
+    Value::ModuleFunction(ModuleFunctions::Frozen(function))
+}

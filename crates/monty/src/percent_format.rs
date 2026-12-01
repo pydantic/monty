@@ -772,7 +772,7 @@ fn integer_operand(value: &Value, conversion: u8, vm: &mut VM<'_>) -> RunResult<
         Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)) => Ok(value.clone_with_heap(vm.heap)),
         _ => {
             let requirement = if decimal { "a real number" } else { "an integer" };
-            value.py_index_impl(vm)?.ok_or_else(|| {
+            value.py_index_impl_sync(vm)?.ok_or_else(|| {
                 ExcType::type_error(format!(
                     "%{} format: {requirement} is required, not {}",
                     char::from(conversion),
@@ -902,7 +902,7 @@ fn float_operand<T: Target>(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
             _ => Err(T::float_overflow_error()),
         },
         _ => {
-            if let Some(index) = value.py_index_impl(vm)? {
+            if let Some(index) = value.py_index_impl_sync(vm)? {
                 defer_drop!(index, vm);
                 float_operand::<T>(index, vm)
             } else {
@@ -930,7 +930,7 @@ fn char_text(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
                 ))),
             }
         }
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 char_text(index, vm)
@@ -968,7 +968,7 @@ fn byte_char(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
         Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)) => Err(byte_range_error()),
         Value::InternBytes(id) => single_byte(vm.interns.get_bytes(*id)),
         Value::Ref(id) if let HeapData::Bytes(bytes) = vm.heap.get(*id) => single_byte(bytes.as_slice()),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 byte_char(index, vm)

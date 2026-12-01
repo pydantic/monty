@@ -171,6 +171,16 @@ impl CodeBuilder {
         )
     }
 
+    /// Truth-tests before branching, retaining the original operand for short-circuit expressions.
+    /// The conversion may suspend; the following jump consumes only its validated boolean.
+    pub fn emit_truth_jump(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        if matches!(op, Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop) {
+            self.emit(Opcode::Dup)?;
+        }
+        self.emit(Opcode::ToBool)?;
+        self.emit_jump(op)
+    }
+
     /// Emits a forward jump instruction, returning a label to patch later.
     ///
     /// After `Jump` the tracker transitions to dead (it's unconditional).

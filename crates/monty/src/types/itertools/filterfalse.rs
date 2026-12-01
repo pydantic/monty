@@ -66,7 +66,7 @@ pub(super) fn next<'h>(iter: &HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> R
 
         let Some((item, truthy)) = next_tested(predicate, source, vm, |predicate, item, vm| {
             if matches!(predicate, Value::None) {
-                item.py_bool(vm)
+                item.py_bool_sync(vm)
             } else {
                 call_predicate(predicate, item, vm)
             }

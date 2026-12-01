@@ -1101,7 +1101,7 @@ fn is_sequence(ty: Type) -> bool {
 
 /// Python length narrowed to the indexing width used by the sampling algorithms.
 fn len_of(value: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
-    usize::try_from(value.py_len(vm)?).map_err(|_| ExcType::overflow_c_ssize_t())
+    usize::try_from(value.py_len_sync(vm)?).map_err(|_| ExcType::overflow_c_ssize_t())
 }
 
 /// A `randbelow` result, which always fits the `i64` length it was drawn below.

@@ -70,7 +70,7 @@ impl VM<'_> {
         let matched = shape_ok && {
             let subject = subject.clone_with_heap(this.heap);
             defer_drop!(subject, this);
-            let actual = subject.py_len(this)?;
+            let actual = subject.py_len_sync(this)?;
             if flags & MATCH_SHAPE_MIN_LEN != 0 {
                 actual >= i64::from(length)
             } else {

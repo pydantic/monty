@@ -306,9 +306,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
         Ok(CallResult::Value(BytesIterator::from_heap(self.id(), vm)))
     }
 
-    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         i64::try_from(self.get(vm.heap).0.len())
-            .map(Some)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
@@ -354,8 +354,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
         Ok(CmpOrder::Ordered(self.get(vm.heap).0.cmp(&other.get(vm.heap).0)))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).0.is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).0.is_empty())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -1642,7 +1642,7 @@ fn parse_bytes_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bo
     let result = match keepends {
         None => false,
         Some(v) => {
-            let result = v.py_bool(vm);
+            let result = v.py_bool_sync(vm);
             v.drop_with(vm.heap);
             result?
         }
@@ -1652,7 +1652,7 @@ fn parse_bytes_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bo
 
 /// Argument shape for `bytes.splitlines(keepends=False)`. CPython evaluates
 /// `keepends` for truthiness rather than strict-typing, so the field stays as
-/// a raw `Value` for `py_bool` to inspect.
+/// a raw `Value` for `py_bool_sync` to inspect.
 #[derive(FromArgs)]
 #[from_args(name = "splitlines")]
 struct BytesSplitlinesArgs {

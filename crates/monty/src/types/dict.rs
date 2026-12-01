@@ -1276,9 +1276,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         )))
     }
 
-    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         i64::try_from(self.get(vm.heap).len())
-            .map(Some)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
@@ -1297,8 +1297,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         }
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
     }
 
     /// Two Counters compare as multisets; every other pairing defers to `py_cmp`,

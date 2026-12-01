@@ -271,10 +271,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Str> {
         )))
     }
 
-    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         // Count Unicode characters, not bytes, to match Python semantics.
         i64::try_from(self.get(vm.heap).0.chars().count())
-            .map(Some)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
@@ -313,8 +313,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Str> {
         Ok(Some(hash))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).0.is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).0.is_empty())))
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {

@@ -181,7 +181,7 @@ fn saturating_slice_index(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<i6
         // Also catches an `__index__` that returns a `LongInt`, which the
         // recursion below funnels back through here.
         _ if let Some(index) = value.long_int_to_i64_saturating(vm) => Ok(Some(index)),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             // Recurses exactly once: `py_index_impl` validates an int result, so
             // the arms above take it on the way back in.
             Some(index) => {
@@ -219,11 +219,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
         let mut hasher = DefaultHasher::new();
         self.get(vm.heap).hash(&mut hasher);
         Ok(Some(HashValue::new(hasher.finish())))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Slice always truthy
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {

@@ -47,7 +47,7 @@ pub fn builtin_filter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let (item, vm) = item_guard.as_parts_mut();
         let should_include = if let Value::None = function {
             // No predicate - use truthiness of element
-            item.py_bool(vm)?
+            item.py_bool_sync(vm)?
         } else {
             call_predicate(function, item, vm)?
         };

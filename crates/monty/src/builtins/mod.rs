@@ -155,7 +155,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Hex => hex::builtin_hex(vm, args),
             Self::Id => id::builtin_id(vm, args),
             Self::Isinstance => isinstance::builtin_isinstance(vm, args),
-            Self::Len => len::builtin_len(vm, args),
+            Self::Len => return len::builtin_len(vm, args),
             Self::Map => map::builtin_map(vm, args),
             Self::Max => min_max::builtin_max(vm, args),
             Self::Min => min_max::builtin_min(vm, args),

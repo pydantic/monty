@@ -28,7 +28,7 @@ pub const FORMAT_VALUE_HAS_SPEC: u8 = 0x04;
 /// emitted before the value.
 pub const FORMAT_VALUE_STATIC_SPEC: u8 = 0x08;
 
-/// `Assert`/`AssertFailed` flag: the assert is a fused comparison. When set,
+/// `Assert`/`AssertFailed` flag: retain comparison operands for failure detail. When set,
 /// the low nibble of the flags operand holds [`CmpOperator::as_operand`] and
 /// the opcode pops two comparison operands instead of one test value.
 pub const ASSERT_CMP_FLAG: u8 = 0x10;
@@ -49,7 +49,7 @@ pub const MATCH_KEYS_VALUES: u8 = 0;
 /// entries the keys did not consume, for a `**rest` capture.
 pub const MATCH_KEYS_REST: u8 = 1;
 
-/// Encodes an optional fused comparison into the `Assert`/`AssertFailed`
+/// Encodes an optional comparison operator into the `Assert`/`AssertFailed`
 /// flags operand: `ASSERT_CMP_FLAG | as_operand` when present, `0` when not.
 pub fn assert_flags(cmp_op: Option<CmpOperator>) -> u8 {
     cmp_op.map_or(0, |op| ASSERT_CMP_FLAG | op.as_operand())
@@ -59,7 +59,7 @@ pub fn assert_flags(cmp_op: Option<CmpOperator>) -> u8 {
 /// or hand-built bytecode — callers treat that as an internal error).
 #[expect(
     clippy::option_option,
-    reason = "outer = valid encoding, inner = fused comparison present"
+    reason = "outer = valid encoding, inner = comparison detail present"
 )]
 pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
     if flags == 0 {
@@ -380,13 +380,13 @@ pub enum Opcode {
     // === Control Flow ===
     /// Unconditional relative jump. Operand: i16 offset.
     Jump = 88,
-    /// Jump if TOS truthy, always pop. Operand: i16 offset.
+    /// Pop a validated bool and jump if true. Operand: i16 offset.
     JumpIfTrue = 89,
-    /// Jump if TOS falsy, always pop. Operand: i16 offset.
+    /// Pop a validated bool and jump if false. Operand: i16 offset.
     JumpIfFalse = 90,
-    /// Jump if TOS truthy (keep), else pop. Operand: i16 offset.
+    /// Pop a validated bool; if true jump keeping the operand below it, else pop that too.
     JumpIfTrueOrPop = 91,
-    /// Jump if TOS falsy (keep), else pop. Operand: i16 offset.
+    /// Pop a validated bool; if false jump keeping the operand below it, else pop that too.
     JumpIfFalseOrPop = 92,
 
     // === Iteration ===
@@ -546,12 +546,12 @@ pub enum Opcode {
     /// available — we synthesise the equivalent by peeking the receiver.
     MethodDictMerge = 117,
 
-    // Both assert opcodes use `assert_flags`; `ASSERT_CMP_FLAG` selects the
-    // fused-comparison form and the low nibble stores the comparison operator.
-    /// Fused bare `assert`: stack [..., test] -> [...], or with
-    /// `ASSERT_CMP_FLAG` [..., lhs, rhs] -> [...]. Falls through on success;
-    /// failures raise `AssertionError` with the operand repr(s), except
-    /// literal `False` which has no detail. Comparison errors match `Compare*`.
+    // Both assert opcodes use `assert_flags`; `ASSERT_CMP_FLAG` selects
+    // comparison detail and the low nibble stores the comparison operator.
+    /// Bare `assert`: stack [..., test, bool] -> [...], or with
+    /// `ASSERT_CMP_FLAG` [..., lhs, rhs, bool] -> [...]. Consumes the validated
+    /// test result; failures raise with the retained operand repr(s), except
+    /// literal `False` which has no detail.
     Assert = 118,
     /// Raise for failed `assert test, msg`: stack [..., test, msg] -> raises,
     /// or with `ASSERT_CMP_FLAG` [..., lhs, rhs, msg] -> raises. The message
@@ -598,6 +598,8 @@ pub enum Opcode {
     /// becomes `[v, a, b, c]`. Operand: u8 n. The inverse of `LiftToTop`; the
     /// pattern compiler uses it to park a capture under the pattern's temporaries.
     SinkTop = 129,
+    /// Replace TOS with its validated truth value, suspending in user hooks if needed.
+    ToBool = 130,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -672,6 +674,7 @@ impl Opcode {
             | Self::CompareIsNot
             | Self::CompareIn
             | Self::CompareNotIn
+            | Self::ToBool
             | Self::UnaryNot
             | Self::UnaryNeg
             | Self::UnaryPos
@@ -877,13 +880,12 @@ impl Opcode {
                 if flags & FORMAT_VALUE_HAS_SPEC != 0 { -1 } else { 0 }
             }
             (UnpackSequence, Operand::U8(n)) => i32::from(n) - 1,
-            // Fused forms pop two test operands; `AssertFailed` also pops the
-            // explicit message before entering dead code.
+            // Assertions consume retained detail plus either a bool or an explicit message.
             (Assert, Operand::U8(flags)) => {
                 if flags & ASSERT_CMP_FLAG != 0 {
-                    -2
+                    -3
                 } else {
-                    -1
+                    -2
                 }
             }
             (AssertFailed, Operand::U8(flags)) => {
@@ -949,7 +951,7 @@ impl Opcode {
                 | CompareIn | CompareNotIn,
                 Operand::None,
             ) => -1,
-            (UnaryNot | UnaryNeg | UnaryPos | UnaryInvert, Operand::None) => 0,
+            (ToBool | UnaryNot | UnaryNeg | UnaryPos | UnaryInvert, Operand::None) => 0,
             (
                 InplaceAdd | InplaceSub | InplaceMul | InplaceDiv | InplaceFloorDiv | InplaceMod | InplacePow
                 | InplaceAnd | InplaceOr | InplaceXor | InplaceLShift | InplaceRShift,
@@ -1038,7 +1040,8 @@ impl Opcode {
             // the moment before that transition.
             (Jump, Operand::Offset(_)) => 0,
             // Conditional jumps pop the condition on either path, so the tracker absorbs the pop immediately.
-            (JumpIfTrue | JumpIfFalse | JumpIfTrueOrPop | JumpIfFalseOrPop, Operand::Offset(_)) => -1,
+            (JumpIfTrue | JumpIfFalse, Operand::Offset(_)) => -1,
+            (JumpIfTrueOrPop | JumpIfFalseOrPop, Operand::Offset(_)) => -2,
             // `ForIter` adds the value yielded by the iterator to the stack.
             (ForIter, Operand::Offset(_)) => 1,
 
@@ -1065,8 +1068,8 @@ impl Opcode {
             Self::Jump => 0,
             // Pop condition on either path.
             Self::JumpIfTrue | Self::JumpIfFalse => -1,
-            // Pop condition on fall-through, keep it on jump-taken.
-            Self::JumpIfTrueOrPop | Self::JumpIfFalseOrPop => 0,
+            // Pop the bool, retaining the original operand on jump-taken.
+            Self::JumpIfTrueOrPop | Self::JumpIfFalseOrPop => -1,
             // Pop iterator on jump-taken (no value pushed).
             Self::ForIter => -1,
             _ => panic!("Opcode::jump_taken_delta: {self:?} is not a jump opcode"),

@@ -289,14 +289,14 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_len_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<i64>> {
+    fn py_len_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<CallResult>> {
         match self {
             // Count Unicode characters, not bytes, to match Python semantics.
             Self::InternString(string_id) => i64::try_from(vm.interns.get_str(*string_id).chars().count())
-                .map(Some)
+                .map(|length| Some(CallResult::Value(Self::Int(length))))
                 .map_err(|_| ExcType::overflow_c_ssize_t()),
             Self::InternBytes(bytes_id) => i64::try_from(vm.interns.get_bytes(*bytes_id).len())
-                .map(Some)
+                .map(|length| Some(CallResult::Value(Self::Int(length))))
                 .map_err(|_| ExcType::overflow_c_ssize_t()),
             Self::Ref(id) => vm.heap.read(*id).py_len_impl(vm),
             _ => Ok(None),
@@ -477,29 +477,32 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_bool(&self, vm: &mut VM<'_>) -> RunResult<bool> {
-        match self {
-            Self::NotImplemented => Err(SimpleException::new_msg(
-                ExcType::TypeError,
-                "NotImplemented should not be used in a boolean context",
-            )
-            .into()),
-            Self::Ref(id) => vm.heap.read(*id).py_bool(vm),
-            Self::Undefined | Self::None => Ok(false),
-            Self::Ellipsis => Ok(true),
-            Self::Bool(b) => Ok(*b),
-            Self::Int(v) => Ok(*v != 0),
-            Self::Float(f) => Ok(*f != 0.0),
+    fn py_bool(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let truth = match self {
+            Self::NotImplemented => {
+                return Err(SimpleException::new_msg(
+                    ExcType::TypeError,
+                    "NotImplemented should not be used in a boolean context",
+                )
+                .into());
+            }
+            Self::Ref(id) => return vm.heap.read(*id).py_bool(vm),
+            Self::Undefined | Self::None => false,
+            Self::Ellipsis => true,
+            Self::Bool(b) => *b,
+            Self::Int(v) => *v != 0,
+            Self::Float(f) => *f != 0.0,
             // InternLongInt is always truthy (if it were zero, it would fit in i64).
-            Self::InternLongInt(_) => Ok(true),
-            Self::Builtin(_) | Self::ModuleFunction(_) => Ok(true),
-            Self::DefFunction(_) => Ok(true),
-            Self::Marker(_) | Self::Property(_) => Ok(true),
-            Self::InternString(string_id) => Ok(!vm.interns.get_str(*string_id).is_empty()),
-            Self::InternBytes(bytes_id) => Ok(!vm.interns.get_bytes(*bytes_id).is_empty()),
+            Self::InternLongInt(_) => true,
+            Self::Builtin(_) | Self::ModuleFunction(_) => true,
+            Self::DefFunction(_) => true,
+            Self::Marker(_) | Self::Property(_) => true,
+            Self::InternString(string_id) => !vm.interns.get_str(*string_id).is_empty(),
+            Self::InternBytes(bytes_id) => !vm.interns.get_bytes(*bytes_id).is_empty(),
             #[cfg(feature = "memory-model-checks")]
             Self::Dereferenced => panic!("Cannot access Dereferenced object"),
-        }
+        };
+        Ok(CallResult::Value(Self::Bool(truth)))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'_>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -657,12 +660,12 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_index_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
+    fn py_index_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<CallResult>> {
         match self {
             // `bool` is an `int` subclass in CPython, so it satisfies the
             // protocol directly rather than through a dunder.
-            Self::Int(_) | Self::InternLongInt(_) => Ok(Some(self.clone_with_heap(vm.heap))),
-            Self::Bool(b) => Ok(Some(Self::Int(i64::from(*b)))),
+            Self::Int(_) | Self::InternLongInt(_) => Ok(Some(CallResult::Value(self.clone_with_heap(vm.heap)))),
+            Self::Bool(b) => Ok(Some(CallResult::Value(Self::Int(i64::from(*b))))),
             Self::Ref(id) => vm.heap.read(*id).py_index_impl(vm),
             _ => Ok(None),
         }
@@ -1675,7 +1678,7 @@ impl Value {
     pub fn py_eq_operator(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
         let result = self.py_rich_eq(other, vm)?;
         defer_drop!(result, vm);
-        result.py_bool(vm)
+        result.py_bool_sync(vm)
     }
 
     /// Direct Python `==`, preserving any arbitrary value returned by `__eq__`.
@@ -1928,21 +1931,32 @@ impl Value {
         self.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)
     }
 
-    /// Python `len()`, raising for unsized objects rather than falling back to truthiness.
-    pub(crate) fn py_len(&self, vm: &mut VM<'_>) -> RunResult<i64> {
+    /// Python length, allowing suspension and raising for unsized objects.
+    pub(crate) fn py_len(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
         self.py_len_impl(vm)?
             .ok_or_else(|| ExcType::type_error_no_len(&self.py_type_name(vm)))
     }
 
-    /// Returns an owned integer through `__index__` without narrowing its magnitude.
-    pub(crate) fn py_index(&self, vm: &mut VM<'_>) -> RunResult<Self> {
+    /// Synchronous length for native consumers, raising for unsized objects.
+    pub(crate) fn py_len_sync(&self, vm: &mut VM<'_>) -> RunResult<i64> {
+        self.py_len_impl_sync(vm)?
+            .ok_or_else(|| ExcType::type_error_no_len(&self.py_type_name(vm)))
+    }
+
+    /// Resolves `__index__` without narrowing its magnitude, allowing suspension.
+    pub(crate) fn py_index(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
         self.py_index_impl(vm)?
             .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
     }
 
+    /// Synchronous index conversion for native consumers, without narrowing its magnitude.
+    pub(crate) fn py_index_sync(&self, vm: &mut VM<'_>) -> RunResult<Self> {
+        self.py_index(vm)?.require_synchronous(vm)
+    }
+
     /// Converts an index to `i64`, saturating rather than raising on overflow.
     pub(crate) fn saturating_index(&self, vm: &mut VM<'_>) -> RunResult<i64> {
-        let index = self.py_index(vm)?;
+        let index = self.py_index_sync(vm)?;
         defer_drop!(index, vm);
         Ok(match index {
             Self::Int(n) => *n,
@@ -1960,7 +1974,7 @@ impl Value {
     pub(crate) fn py_float(&self, vm: &mut VM<'_>) -> RunResult<Option<f64>> {
         if let Some(value) = self.py_float_impl(vm)? {
             Ok(Some(value))
-        } else if let Some(index) = self.py_index_impl(vm)? {
+        } else if let Some(index) = self.py_index_impl_sync(vm)? {
             defer_drop!(index, vm);
             index.py_float_impl(vm)
         } else {
@@ -1985,7 +1999,7 @@ impl Value {
             // included, since both are ints — or a type error, and the protocol
             // answers which without this arm inspecting the heap.
             _ => {
-                if let Some(index) = self.py_index_impl(vm)? {
+                if let Some(index) = self.py_index_impl_sync(vm)? {
                     Self::narrow_index_to_i64(index, vm, on_overflow)
                 } else {
                     let msg = format!("'{}' object cannot be interpreted as an integer", self.py_type_name(vm));
@@ -2012,7 +2026,7 @@ impl Value {
         match self {
             Self::Int(i) => Ok(*i),
             // Shaped like [`Self::as_int`]'s fallback, differing only in messages.
-            _ => match self.py_index_impl(vm)? {
+            _ => match self.py_index_impl_sync(vm)? {
                 Some(index) => {
                     // Resolved before narrowing because the closure cannot hold
                     // `vm` while `narrow_index_to_i64` borrows it mutably. CPython

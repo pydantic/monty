@@ -17,6 +17,7 @@ use crate::{
     name_map::NameMap,
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
+    truthiness,
     types::{iter, lru_cache},
 };
 
@@ -36,6 +37,18 @@ pub(crate) enum FrozenFunction {
     /// Return a default when a suspendable user `__next__` method is exhausted.
     #[serde(rename = "builtins.next_default")]
     NextDefault,
+    /// Validate a user length after both length and index hooks return.
+    #[serde(rename = "builtins.len")]
+    Len,
+    /// Validate a boolean hook or a length fallback.
+    #[serde(rename = "builtins.bool")]
+    Bool,
+    /// Validate a suspendable index conversion.
+    #[serde(rename = "builtins.index")]
+    Index,
+    /// Negate a suspendable truth test.
+    #[serde(rename = "builtins.not")]
+    Not,
 }
 
 impl FrozenFunction {
@@ -73,6 +86,10 @@ impl FrozenFunction {
             Self::Iter => iter::ITER_SOURCE,
             Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
+            Self::Len => truthiness::LEN_SOURCE,
+            Self::Bool => truthiness::BOOL_SOURCE,
+            Self::Index => truthiness::INDEX_SOURCE,
+            Self::Not => truthiness::NOT_SOURCE,
         }
     }
 }
@@ -88,6 +105,26 @@ pub(crate) enum FrozenFunctions {
     Store,
     /// Check the result returned by a user `__iter__` method.
     ValidateIterator,
+    /// Complete a length protocol, including index coercion and validation.
+    Len,
+    /// Complete truth testing, including validation or a length fallback.
+    Bool,
+    /// Complete and validate an index conversion without narrowing its magnitude.
+    Index,
+    /// Call a class-only `__len__` without validating its result yet.
+    GetLen,
+    /// Call a class-only `__bool__` without validating its result yet.
+    GetBool,
+    /// Call a class-only `__index__` without validating its result yet.
+    GetIndex,
+    /// Check a coerced length's sign and range.
+    ValidateLength,
+    /// Require a boolean result from `__bool__`.
+    ValidateBool,
+    /// Require an integer result from `__index__`.
+    ValidateIndex,
+    /// Truth-test an already validated length.
+    LengthBool,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -96,5 +133,6 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         FrozenFunctions::GetIter => iter::call_get_iter(args, vm),
         FrozenFunctions::Store => lru_cache::call_store(args, vm).map(CallResult::Value),
         FrozenFunctions::ValidateIterator => iter::call_validate_iterator(args, vm).map(CallResult::Value),
+        function => truthiness::call_helper(function, args, vm),
     }
 }

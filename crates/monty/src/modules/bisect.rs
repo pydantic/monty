@@ -45,7 +45,7 @@ fn convert_hi(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
     if matches!(value, Value::None) {
         return Ok(-1);
     }
-    let Some(index) = value.py_index_impl(vm)? else {
+    let Some(index) = value.py_index_impl_sync(vm)? else {
         return Err(ExcType::type_error(format!(
             "argument should be integer or None, not '{}'",
             value.py_type_name(vm)
@@ -152,7 +152,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
         return Err(ExcType::value_error("lo must be non-negative"));
     }
     if hi == -1 {
-        hi = a.py_len(vm)?;
+        hi = a.py_len_sync(vm)?;
     }
     // _bisect obtains sq_item even when the search interval is empty.
     match a.py_type(vm) {
@@ -214,8 +214,8 @@ fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
     let vm = &mut *guard;
     let mut i = 0;
     loop {
-        let a_len = a.py_len(vm)?;
-        let b_len = b.py_len(vm)?;
+        let a_len = a.py_len_sync(vm)?;
+        let b_len = b.py_len_sync(vm)?;
         if i >= a_len.min(b_len) {
             return Ok(a_len < b_len);
         }
