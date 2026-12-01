@@ -163,12 +163,16 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             let name = ty.dunder_name();
             return Err(ExcType::type_error_unsafe_object_new(name, name));
         }
-        Some(TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) => id,
+        Some(ty @ TypeRef::Class(id))
+            if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_subclass_of(Type::Type.into(), vm.heap) =>
+        {
+            id
+        }
         Some(ty @ TypeRef::Class(id)) => {
             let name = ty.dunder_name(vm.heap, vm.interns);
             let base = match vm.heap.get(id) {
-                // Opaque host classes name their own constructor.
-                HeapData::HostClassType(_) => name.as_ref(),
+                // Metaclasses and opaque host classes name their own constructor.
+                HeapData::Class(_) | HeapData::HostClassType(_) => name.as_ref(),
                 // For named tuples, the native base owns the instance layout.
                 _ => ty
                     .mro(vm.heap)

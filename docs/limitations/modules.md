@@ -135,7 +135,7 @@ pure-Python functions accept.
 
 `io` runs over a native `_io`, split on CPython's boundary, but is patched down to `_io`'s re-exports and the
 `SEEK_*` constants.
-Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the
+Monty does not implement `abc.ABCMeta`, so the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the
 `Reader` and `Writer` protocols are dropped, along with the `_io` names Monty lacks (see [io.md](io.md)).
 
 `textwrap` is patched because Monty does not parse `del` yet: the class-body `del` that CPython uses to remove the

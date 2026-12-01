@@ -42,7 +42,7 @@ use scheduler::Scheduler;
 use crate::{
     args::ArgValues,
     asyncio::{CallId, TaskId},
-    builtins::Builtins,
+    builtins::{Builtins, type_},
     bytecode::{
         code::{Code, LocationEntry},
         op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
@@ -1467,6 +1467,19 @@ impl<'h> VM<'h> {
                     let len = self.stack.len();
                     let src_idx = len - 1 - n as usize;
                     self.stack[src_idx..].rotate_left(1);
+                }
+                Opcode::SelectMetaclass => {
+                    let keywords = usize::from(self.current_frame.fetch_u8());
+                    let bases = self.stack.len() - keywords - 2;
+                    match type_::prepare_metaclass(self.peek(), &self.stack[bases], self) {
+                        Ok(winner) => {
+                            let candidate = self.pop();
+                            candidate.drop_with(self);
+                            self.push(winner);
+                            self.stack[bases - 1..].rotate_right(1);
+                        }
+                        Err(error) => catch!(self, error),
+                    }
                 }
                 Opcode::SinkTop => {
                     let n = usize::from(self.current_frame.fetch_u8());
