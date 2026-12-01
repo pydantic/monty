@@ -21,6 +21,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
+    py_attrs::{AttrDef, read_member},
     types::{Union, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -146,19 +147,25 @@ impl Class {
         &self.bases
     }
 
-    /// Looks `name` up in this class's namespace, then in each ancestor class's
-    /// in MRO order. Native ancestors carry no namespace, so they are skipped.
+    /// Finds a Python member in MRO order. A native int slot shadows later mixins.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.namespace.get_by_str(name, heap, interns).or_else(|| {
-            self.mro.iter().find_map(|ancestor| match ancestor {
-                TypeRef::Class(id) => match heap.get(*id) {
-                    HeapData::Class(class) => class.namespace.get_by_str(name, heap, interns),
-                    _ => None,
-                },
-                TypeRef::Native(_) => None,
-            })
-        })
+        if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
+            return Some(value);
+        }
+        for ancestor in &self.mro {
+            match ancestor {
+                TypeRef::Class(id)
+                    if let HeapData::Class(class) = heap.get(*id)
+                        && let Some(value) = class.namespace.get_by_str(name, heap, interns) =>
+                {
+                    return Some(value);
+                }
+                TypeRef::Native(Type::Int) if super::long_int::defines_member(name) => break,
+                _ => {}
+            }
+        }
+        None
     }
 
     /// The ancestors after this class in method resolution order, ending at `object`.
@@ -411,6 +418,10 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
                 } else {
                     member
                 }
+            } else if let Some((Type::Int, AttrDef::Method(_))) = Type::Int.lookup_attr(attr, vm.interns)
+                && TypeRef::Class(class_id).is_subclass_of(Type::Int.into(), vm.heap)
+            {
+                read_member(Type::Int, attr, None, vm).expect("found int method")
             } else if attr_str == "mro" {
                 vm.heap.inc_ref(class_id);
                 BoundMethod::allocate(

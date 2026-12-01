@@ -184,6 +184,10 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             )));
         }
     };
+    if TypeRef::Class(class_id).is_subclass_of(Type::Int.into(), vm.heap) {
+        let name = TypeRef::Class(class_id).dunder_name(vm.heap, vm.interns);
+        return Err(ExcType::type_error_unsafe_object_new(&name, "int"));
+    }
     if excess {
         if class_defines(class_id, "__new__", vm) {
             return Err(ExcType::type_error(
@@ -232,7 +236,9 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
         TypeRef::Class(class_id) if matches!(vm.heap.get(class_id), HeapData::Class(_)) => {
             if class_defines(class_id, "__init__", vm) {
                 Err(init_takes_one_argument("object"))
-            } else if class_defines(class_id, "__new__", vm) {
+            } else if class_defines(class_id, "__new__", vm)
+                || TypeRef::Class(class_id).is_subclass_of(Type::Int.into(), vm.heap)
+            {
                 Ok(Value::None)
             } else {
                 let name = TypeRef::Class(class_id).name(vm.heap, vm.interns);

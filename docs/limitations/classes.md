@@ -45,7 +45,7 @@ class and method decorators (including `property`, `classmethod`, and `staticmet
 `type()` constructor. The `__enter__`/`__exit__` divergences are in
 [with.md](with.md).
 
-Classes can inherit from other classes and from `object`, singly or with
+Classes can inherit from other classes, `int` and `object`, singly or with
 multiple bases. The MRO is CPython's C3 linearisation (`__mro__`, `mro()`,
 `__bases__`), and inherited methods, class variables and dunders resolve through
 it. `isinstance`, `issubclass`,
@@ -55,10 +55,10 @@ subclass-first rule for reflected operators and `==` all follow CPython.
 
 ## Inheritance
 
-- **Only classes and `object` can be bases.** Subclassing a native type CPython
-    allows (`int`, `list`, `dict`, `Exception`, `ValueError`, `datetime.date`, a
-    `namedtuple` class, a host class, ...) raises
-    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python and object`.
+- **Most native classes cannot be bases.** The supported native bases are `int` and `object`.
+    Integer operators work on subclasses. Explicit native method calls such as `super().__add__(other)` raise
+    `AttributeError` when Monty does not expose the corresponding method on `int`.
+    Subclassing `list`, `dict`, `Exception`, `datetime.date`, a named tuple or a host class raises `TypeError`.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
     `type 'bool' is not an acceptable base type`. In particular there are no
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
@@ -109,7 +109,7 @@ order and error wording, but with these divergences:
 - **Python-defined bound methods report `function`, not `method`.** `type(obj.method)` is
     `<class 'function'>` where CPython says `<class 'method'>`; Monty has no
     dedicated `method` type.
-- **Ordering comparisons on instances raise, but a user `__lt__`/`__gt__`/… is
+- **Ordering comparisons on plain instances raise, but a user `__lt__`/`__gt__`/… is
     not dispatched.** `a < b` on instances of a class with no comparison dunders
     raises `TypeError: '<' not supported between instances of 'Foo' and 'Foo'`
     (matching CPython). A class that *defines* `__lt__` etc. still raises: those
@@ -562,7 +562,7 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
     `__doc__` and `__name__` cannot be reassigned on the property object.
 - `classmethod` and `staticmethod` expose `__func__`, `__wrapped__`, and `__name__`, but do not copy
     other function metadata (including `__doc__`) or expose a writable wrapper `__dict__`.
-- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes and `object`.
+- Descriptor types cannot be subclassed, see [Inheritance](#inheritance).
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.
     Data-descriptor setters in the synthesized dataclass initializer also cannot suspend; see [dataclasses.md](dataclasses.md).

@@ -23,7 +23,7 @@
 //!
 //! `pi`, `e`, `tau`, `inf`, `nan`
 
-use std::f64::consts;
+use std::{borrow::Cow, f64::consts};
 
 use monty_types::ResourceTracker;
 use num_bigint::BigInt;
@@ -39,7 +39,10 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     resource_checks::{check_mult_size, check_product_size},
-    types::{LongInt, Module, PyTrait, allocate_tuple, decimal, long_int::bigint_to_f64_checked},
+    types::{
+        Instance, LongInt, Module, PyTrait, allocate_tuple, decimal,
+        long_int::{bigint_to_f64_checked, integer_value},
+    },
     value::Value,
 };
 
@@ -581,20 +584,19 @@ fn math_log(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.log(10**400)` works where `float(10**400)` overflows. Non-positive inputs
 /// raise `ValueError`; only the float message names the offending value.
 #[expect(clippy::cast_precision_loss, reason = "the exponent is a bit count, far below 2**53")]
-fn log_arg(value: &Value, log: fn(f64) -> f64, vm: &VM<'_>) -> RunResult<f64> {
+fn log_arg(value: &Value, log: fn(f64) -> f64, vm: &mut VM<'_>) -> RunResult<f64> {
     let positive_input_error = || SimpleException::new_msg(ExcType::ValueError, "expected a positive input").into();
     match value {
         Value::Int(n) if *n <= 0 => Err(positive_input_error()),
         Value::Int(n) => Ok(log(*n as f64)),
         Value::Bool(true) => Ok(log(1.0)),
         Value::Bool(false) => Err(positive_input_error()),
-        _ => match value.as_long_int(vm) {
-            // A long int is never zero.
-            Some(n) if n.is_negative() => Err(positive_input_error()),
+        _ => match integer_value(value, vm) {
+            Some(n) if n.is_zero() || n.is_negative() => Err(positive_input_error()),
             Some(n) => Ok(if let Some(x) = n.to_f64().filter(|x| x.is_finite()) {
                 log(x)
             } else {
-                let (mantissa, exponent) = bigint_frexp(n);
+                let (mantissa, exponent) = bigint_frexp(&n);
                 log(mantissa) + log(2.0) * exponent as f64
             }),
             None => {
@@ -1394,13 +1396,16 @@ fn math_erfc(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     clippy::cast_precision_loss,
     reason = "i64-to-f64 can lose precision for large integers (beyond 2^53), but this matches CPython's conversion semantics"
 )]
-fn value_to_float(value: &Value, vm: &VM<'_>) -> RunResult<f64> {
+fn value_to_float(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
     match value {
         Value::Float(f) => Ok(*f),
         Value::Int(n) => Ok(*n as f64),
         Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         _ => match value.as_long_int(vm) {
             Some(n) => bigint_to_f64_checked(n),
+            None if value.get_as::<Instance>(vm.heap).is_some_and(Instance::has_int_storage) => value
+                .py_float(vm)?
+                .ok_or_else(|| ExcType::type_error_not_real_number(&value.py_type_name(vm))),
             // `Decimal.__float__`, as `PyFloat_AsDouble` calls it.
             None => match value.get_as::<decimal::Decimal>(vm.heap) {
                 Some(d) => d.to_f64(),
@@ -1414,14 +1419,9 @@ fn value_to_float(value: &Value, vm: &VM<'_>) -> RunResult<f64> {
 ///
 /// Accepts `Int`, `Bool` and long ints; the message matches CPython's `__index__` failure.
 fn value_to_bigint(value: &Value, vm: &VM<'_>) -> RunResult<BigInt> {
-    match value {
-        Value::Int(n) => Ok(BigInt::from(*n)),
-        Value::Bool(b) => Ok(BigInt::from(*b)),
-        _ => value
-            .as_long_int(vm)
-            .cloned()
-            .ok_or_else(|| not_an_integer_error(value, vm)),
-    }
+    integer_value(value, vm)
+        .map(Cow::into_owned)
+        .ok_or_else(|| not_an_integer_error(value, vm))
 }
 
 /// The `TypeError` CPython raises when `__index__` is missing on a `math` argument.

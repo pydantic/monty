@@ -84,6 +84,7 @@ pub(crate) struct TypeDef {
 pub(crate) enum SubclassLayout {
     /// A Python instance with no native payload.
     Object,
+    Int,
 }
 
 /// How calling a native type builds its instance.
@@ -624,6 +625,9 @@ native_types! {
     Int("int")
         .builtin()
         .basetype()
+        .supports_subclassing(SubclassLayout::Int)
+        .attrs(super::long_int::PyIntImpl::TABLE)
+        .subtype_call(super::long_int::call_int_descriptor)
         .ctor(Constructor::Value(int_init)),
     Float("float")
         .builtin()

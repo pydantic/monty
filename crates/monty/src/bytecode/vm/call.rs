@@ -15,7 +15,7 @@ use super::{
 use crate::{
     args::{ArgValues, KwargsValues},
     asyncio::Coroutine,
-    builtins::{BuiltinsFunctions, BuiltinsFunctionsExt, object::takes_no_arguments},
+    builtins::{Builtins, BuiltinsFunctions, BuiltinsFunctionsExt, object::takes_no_arguments},
     bytecode::FrameExit,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -1165,6 +1165,10 @@ impl<'h> VM<'h> {
             let new_func = new_func.clone_with_heap(self.heap);
             return self.instantiate_with_new(class_id, new_func, args);
         }
+        if TypeRef::Class(class_id).is_subclass_of(Type::Int.into(), self.heap) {
+            let new = Value::Builtin(Builtins::Function(BuiltinsFunctions::IntNew));
+            return self.instantiate_with_new(class_id, new, args);
+        }
         let instance_id = self
             .heap
             .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))));
@@ -1215,7 +1219,9 @@ impl<'h> VM<'h> {
         match init {
             None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(Value::Ref(instance_id))),
             // `object.__init__` ignores extra arguments when `__new__` is overridden.
-            None if class_defines(class_id, "__new__", self) => {
+            None if class_defines(class_id, "__new__", self)
+                || TypeRef::Class(class_id).is_subclass_of(Type::Int.into(), self.heap) =>
+            {
                 args.drop_with(self);
                 Ok(CallResult::Value(Value::Ref(instance_id)))
             }

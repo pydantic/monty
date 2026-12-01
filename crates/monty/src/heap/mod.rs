@@ -2054,7 +2054,9 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             }
         }
         HeapData::Instance(instance) => {
-            // An instance references its class plus its attribute dict's entries.
+            if let Some(id) = instance.native_child() {
+                on_child(id);
+            }
             on_child(instance.class());
             for (k, v) in instance.attrs() {
                 if let Value::Ref(id) = k {

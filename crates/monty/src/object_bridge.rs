@@ -423,6 +423,9 @@ impl GraphExporter {
             // plus worker-generated uuids (stored on the heap objects, so
             // stable across crossings and dump/restore).
             HeapReadOutput::Instance(inst) => {
+                if let Some(n) = inst.get(vm.heap).as_int(vm.heap) {
+                    return n.with_value(vm, MontyNode::Int, |big| MontyNode::BigInt(big.clone()));
+                }
                 let class_id = inst.get(vm.heap).class();
                 let instance_id = vm.heap.boundary_uuid(id);
                 let class_type = self.sandbox_class_node(class_id, vm);
