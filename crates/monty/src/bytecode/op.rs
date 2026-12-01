@@ -629,7 +629,9 @@ pub enum Opcode {
     /// Suspends the running generator. Operand: u8 mode, `YIELD_VALUE` or
     /// `YIELD_FROM`; see `VM::yield_from` for how delegation re-executes it.
     Yield = 132,
-    /// [name, bases, keyword values..., candidate] -> [metaclass, name, bases, keyword values...].
+    /// Resolves metaclass conflicts before the class body can run.
+    ///
+    /// Stack: `[name, bases, keyword values..., initial metaclass]` -> `[metaclass, name, bases, keyword values...]`.
     /// The operand counts keyword values other than the explicit metaclass.
     SelectMetaclass = 133,
 }
