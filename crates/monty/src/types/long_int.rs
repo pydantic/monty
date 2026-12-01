@@ -283,10 +283,6 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         Type::Int.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         match self {
             Self::Small(value) => Value::Int(*value).py_eq_impl(other, vm),
@@ -834,10 +830,6 @@ fn int_max_str_digits_threshold() -> &'static BigInt {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Int.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {

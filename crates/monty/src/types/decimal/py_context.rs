@@ -505,10 +505,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
         Type::DecimalContext.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Contexts compare by identity, as in CPython.
     fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(Some(matches!(other, Value::Ref(id) if *id == self.id())))
@@ -790,10 +786,6 @@ impl HeapItem for ContextManager {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ContextManager> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::DecimalContextManager.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {

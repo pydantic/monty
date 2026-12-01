@@ -513,10 +513,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
         Type::ForwardRef.into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Equal to another reference with the same text, module, class flag and
     /// owner, composed against the same globals (so a reference an evaluation
     /// made never equals a constructed one); `is_argument` is not compared, as in CPython.

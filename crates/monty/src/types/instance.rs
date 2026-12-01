@@ -404,10 +404,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         TypeRef::Class(self.get(vm.heap).class)
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(vm.interns), vm) {
             defer_drop!(member, vm);
@@ -608,10 +604,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         // Monty has no dedicated `method` type; bound methods report `function`.
         Type::Function.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {

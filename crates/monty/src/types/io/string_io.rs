@@ -289,10 +289,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIo> {
         Type::StringIo.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
