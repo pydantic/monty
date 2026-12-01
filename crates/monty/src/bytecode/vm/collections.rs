@@ -8,8 +8,8 @@ use crate::{
     intern::StringId,
     resource_checks::check_estimated_size,
     types::{
-        Dict, List, PyTrait, Set, Slice, TupleVec, collect_iterable, collect_iterable_bounded,
-        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
+        Dict, List, PyTrait, Set, Slice, collect_iterable, collect_iterable_bounded, instance::instance_defines_iter,
+        sequence::SequenceItems, slice::value_to_option_i64,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -161,8 +161,7 @@ impl VM<'_> {
         let Some(list) = list_ref.get_as::<List>(this.heap) else {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
-        let items: TupleVec = list.items().cloned(this.heap).collect();
-        let value = Value::tuple(items, this.heap);
+        let value = Value::tuple(list.items().cloned(this.heap), this.heap);
         this.push(value);
         Ok(())
     }

@@ -5,7 +5,6 @@ use std::{
     fmt::Write,
     hash::{Hash, Hasher},
     mem,
-    vec::Drain,
 };
 
 use monty_macros::pyattrs;
@@ -233,8 +232,11 @@ impl From<Tuple> for TupleVec {
     }
 }
 
+/// Dispatch marker for a Rust iterator with a known length.
+pub(crate) enum TupleIteratorInput {}
+
 /// Owned items that can become a Python tuple.
-pub(crate) trait IntoTuple {
+pub(crate) trait IntoTuple<Source = ()> {
     fn into_tuple(self, heap: &Heap) -> Value;
 }
 
@@ -250,7 +252,7 @@ impl<const N: usize> IntoTuple for [Value; N] {
     }
 }
 
-impl IntoTuple for Drain<'_, Value> {
+impl<I: ExactSizeIterator<Item = Value>> IntoTuple<TupleIteratorInput> for I {
     fn into_tuple(self, heap: &Heap) -> Value {
         Value::tuple_from_items(TupleItems::from_exact_iter(self), heap)
     }
@@ -258,7 +260,7 @@ impl IntoTuple for Drain<'_, Value> {
 
 impl Value {
     /// Takes ownership of the items and reuses the empty tuple singleton when needed.
-    pub(crate) fn tuple(items: impl IntoTuple, heap: &Heap) -> Self {
+    pub(crate) fn tuple<Source>(items: impl IntoTuple<Source>, heap: &Heap) -> Self {
         items.into_tuple(heap)
     }
 
