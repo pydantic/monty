@@ -8,13 +8,18 @@
 //! Literal punctuation is emitted as `\x{..}`, so nothing in the output can be read as an extension.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fmt::{self, Write},
 };
 
+use fancy_regex::Regex;
+use monty_types::ResourceTracker;
+
 use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
+    string_builder::BytesBuilder,
     types::{
         bytes::bytes_repr,
         re_text::ReInput,
@@ -53,6 +58,154 @@ pub(crate) fn translate(pattern: ReInput<'_>, flags: u16) -> RunResult<String> {
     let mut translator = Translator::new(pattern, flags)?;
     translator.parse_sub(flags & VERBOSE != 0, 0)?;
     translator.finish()
+}
+
+/// A replacement's cooked literals and the capture references interleaved between them.
+pub(super) struct Replacement<'a> {
+    pub(super) literals: Cow<'a, [u8]>,
+    /// `(literal byte offset, capture index)` in template order.
+    pub(super) groups: Vec<(usize, usize)>,
+}
+
+impl<'a> Replacement<'a> {
+    /// Parses and validates a replacement even if there are no matches to expand.
+    pub(super) fn parse(input: ReInput<'a>, pattern: &Regex, tracker: &ResourceTracker) -> RunResult<Self> {
+        let bytes = input.as_bytes();
+        if !bytes.contains(&b'\\') {
+            return Ok(Self {
+                literals: Cow::Borrowed(bytes),
+                groups: Vec::new(),
+            });
+        }
+
+        tracker.check_allocation(bytes.len().saturating_mul(size_of::<char>()))?;
+        let mut source = Tokenizer::new(input)?;
+        let mut literals = BytesBuilder::from_existing(Vec::new(), tracker);
+        let mut groups = Vec::new();
+        let mut names = None;
+        let mut i = 0;
+        while let Some(token) = source.get()? {
+            tracker.check_time_every(i)?;
+            i += 1;
+            match replacement_item(token, &mut source, pattern, &mut names)? {
+                ReplacementItem::Group(group) => {
+                    tracker.check_growth(groups.len(), groups.capacity(), size_of::<(usize, usize)>())?;
+                    groups.push((literals.len(), group));
+                }
+                ReplacementItem::Literal(token) => {
+                    if matches!(token, Token::Escape(_)) {
+                        literals.push_slice(b"\\")?;
+                    }
+                    let c = token.char();
+                    if input.is_bytes() {
+                        literals.push_slice(&[u8::try_from(c).expect("byte template")])?;
+                    } else {
+                        literals.push_slice(c.encode_utf8(&mut [0; 4]).as_bytes())?;
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            literals: Cow::Owned(literals.finish()),
+            groups,
+        })
+    }
+}
+
+/// A template literal or a capture reference. An escaped literal retains its backslash.
+enum ReplacementItem {
+    Literal(Token),
+    Group(usize),
+}
+
+/// Reads a replacement item and resolves capture names and numbers eagerly.
+fn replacement_item<'p>(
+    token: Token,
+    source: &mut Tokenizer,
+    pattern: &'p Regex,
+    names: &mut Option<HashMap<&'p str, usize>>,
+) -> RunResult<ReplacementItem> {
+    match token {
+        Token::Char(_) => Ok(ReplacementItem::Literal(token)),
+        Token::Escape('g') => {
+            if !source.matches('<')? {
+                return Err(source.error("missing <", 0));
+            }
+            let name = source.get_until('>', "group name")?;
+            if name.bytes().all(|c| c.is_ascii_digit()) {
+                return replacement_group(source, &name, name.len() + 1, pattern.captures_len())
+                    .map(ReplacementItem::Group);
+            }
+            source.check_group_name(&name, 1)?;
+            let names = names.get_or_insert_with(|| {
+                pattern
+                    .capture_names()
+                    .enumerate()
+                    .filter_map(|(i, name)| name.map(|name| (name, i)))
+                    .collect()
+            });
+            names
+                .get(name.as_str())
+                .copied()
+                .map(ReplacementItem::Group)
+                .ok_or_else(|| ExcType::index_error(format!("unknown group name {}", StringRepr(&name))))
+        }
+        Token::Escape(c @ '0'..='9') => replacement_number(c, source, pattern.captures_len()),
+        Token::Escape(c) => Ok(ReplacementItem::Literal(match c {
+            'a' => Token::Char('\x07'),
+            'b' => Token::Char('\x08'),
+            'f' => Token::Char('\x0c'),
+            'n' => Token::Char('\n'),
+            'r' => Token::Char('\r'),
+            't' => Token::Char('\t'),
+            'v' => Token::Char('\x0b'),
+            '\\' => Token::Char('\\'),
+            c if c.is_ascii_alphabetic() => return Err(source.error(format!("bad escape \\{c}"), 2)),
+            _ => token,
+        })),
+    }
+}
+
+/// A leading zero or three octal digits give an octal escape; otherwise read up to two decimal digits.
+fn replacement_number(first: char, source: &mut Tokenizer, captures: usize) -> RunResult<ReplacementItem> {
+    let mut digits = first.to_string();
+    let octal = if first == '0' {
+        digits.push_str(&source.get_while(2, is_octal_digit)?);
+        true
+    } else {
+        digits.push_str(&source.get_while(1, |c| c.is_ascii_digit())?);
+        digits.len() == 2 && digits.chars().all(is_octal_digit) && source.next_char().is_some_and(is_octal_digit)
+    };
+    if octal {
+        if first != '0' {
+            digits.push(source.next_char().expect("checked above"));
+            source.advance()?;
+        }
+        let code = u8::from_str_radix(&digits, 8).map_err(|_| {
+            source.error(
+                format!("octal escape value \\{digits} outside of range 0-0o377"),
+                digits.len() + 1,
+            )
+        })?;
+        Ok(ReplacementItem::Literal(Token::Char(char::from(code))))
+    } else {
+        replacement_group(source, &digits, digits.len(), captures).map(ReplacementItem::Group)
+    }
+}
+
+/// A numbered replacement reference must address an existing capture, including group 0.
+fn replacement_group(source: &Tokenizer, digits: &str, offset: usize, captures: usize) -> RunResult<usize> {
+    match digits.parse::<usize>() {
+        Ok(group) if group < captures => Ok(group),
+        _ => Err(source.error(
+            format!("invalid group reference {}", digits.trim_start_matches('0')),
+            offset,
+        )),
+    }
+}
+
+fn is_octal_digit(c: char) -> bool {
+    matches!(c, '0'..='7')
 }
 
 /// One token of the pattern: a character, or a backslash and the character after it.

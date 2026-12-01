@@ -1709,7 +1709,24 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("s = 'é' * (8 * 1024 * 1024)\ns.upper()", 24 * 1024 * 1024),
         ("s = 'ΐ' * (4 * 1024 * 1024)\ns.upper()", 24 * 1024 * 1024),
         ("import re\nre.escape(' ' * (10 * 1024 * 1024))", 24 * 1024 * 1024),
+        ("import re\nre.escape(b'#' * (9 * 1024 * 1024))", 24 * 1024 * 1024),
+        (
+            "import re\nre.sub(b'(.*)', rb'\\1' * 8, b'x' * (6 * 1024 * 1024))",
+            24 * 1024 * 1024,
+        ),
         // Overlapping groups copy the same input bytes once per capture.
+        (
+            "import re\nre.findall(b'((.*))', b'x' * (10 * 1024 * 1024))",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nre.split(b'((.*))', b'x' * (10 * 1024 * 1024))",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nre.finditer(b'((.*))', b'x' * (8 * 1024 * 1024))",
+            24 * 1024 * 1024,
+        ),
         (
             "import re\nre.fullmatch(b'((((.*))))', b'x' * (8 * 1024 * 1024))",
             24 * 1024 * 1024,
@@ -2766,9 +2783,7 @@ fn full_bounded_deque_growth_stays_graceful() {
 /// `re.split` must preflight the pieces it collects, not only the list it
 /// builds from them.
 ///
-/// The pieces are 16 bytes each, bounded only by the subject, and the whole
-/// `Vec` was collected before the first check ran — splitting a 1.5 MB subject
-/// on a comma killed the worker.
+/// The number of piece offsets is bounded only by the subject.
 #[test]
 fn oversized_split_stays_graceful() {
     let mut child = ChildProc::spawn();
@@ -2781,11 +2796,8 @@ fn oversized_split_stays_graceful() {
 
 /// A refused `findall` must leave nothing of its partial result behind.
 ///
-/// Its scan collects borrowed slices rather than heap values, so a refusal has
-/// nothing to strand — which matters because it could not release them anyway:
-/// that needs `&mut Heap`, and the compiled pattern is borrowed out of the heap
-/// while the match iterator lives. The allocation afterwards fits only if the
-/// session got its memory back.
+/// The scan collects spans, then preflights the whole output before building it.
+/// The allocation afterwards fits only if the session got its memory back.
 #[test]
 fn refused_findall_leaves_no_partial_result() {
     for pattern in ["'ab'", "'(a)(b)'"] {

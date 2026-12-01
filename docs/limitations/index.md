@@ -145,7 +145,7 @@ Each links to the page that owns it, which is where the full account lives:
     `map` and `filter` are lazy, but synchronous consumers such as `list()` cannot suspend in their callbacks
     ([iter.md](iter.md)).
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
-    `bytes` patterns are supported for compilation and single matches only ([re.md](re.md)).
+    The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise
     `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
     (`@=` is rejected at compile time).

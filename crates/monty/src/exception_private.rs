@@ -2349,6 +2349,14 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Creates a TypeError when a bytes join encounters an incompatible item.
+    #[must_use]
+    fn type_error_bytes_join_item(index: usize, item_type: &str) -> RunError {
+        Self::type_error(format!(
+            "sequence item {index}: expected a bytes-like object, {item_type} found"
+        ))
+    }
+
     /// Creates a TypeError for `str.translate()` when a mapping returns something other than an int, `None` or str.
     ///
     /// Matches CPython's format: `TypeError: character mapping must return integer, None or str`

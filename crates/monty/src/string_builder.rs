@@ -221,6 +221,16 @@ impl<'t> BytesBuilder<'t> {
         Ok(())
     }
 
+    /// Returns the number of bytes written.
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Whether no bytes have been written.
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
     /// Consumes the builder and returns the bytes.
     pub fn finish(self) -> Vec<u8> {
         self.inner

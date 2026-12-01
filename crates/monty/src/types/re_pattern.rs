@@ -12,10 +12,11 @@
 //! Custom serde serializes only the pattern source and flags, recompiling the regex
 //! on deserialization. This supports Monty's snapshot/restore feature.
 
-use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write, iter, mem, str};
+use std::{cell::OnceCell, cmp::Ordering, fmt::Write, iter};
 
-use fancy_regex::{BytesMode, CompileError, Error as RegexError, Regex, RegexBuilder};
+use fancy_regex::{BytesMode, Captures, CompileError, Error as RegexError, Input, Regex, RegexBuilder, RegexInput};
 use monty_macros::pyattrs;
+use monty_types::ResourceTracker;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use smallvec::SmallVec;
 
@@ -28,14 +29,19 @@ use crate::{
     intern::StaticStrings,
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
     py_attrs::PyAttrs,
-    resource_checks::check_estimated_size,
+    string_builder::BytesBuilder,
     types::{
-        LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, allocate_tuple, re_syntax,
+        LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, allocate_tuple,
+        re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
+        str::InlineStr,
         tuple::TupleVec,
     },
     value::{EitherStr, VALUE_SIZE, Value},
 };
+
+type Span = (usize, usize);
+type ReCaptures<'a> = Captures<'a, ReInput<'a>>;
 
 /// A compiled regular expression pattern.
 ///
@@ -147,7 +153,7 @@ impl RePattern {
         flags: u16,
         delegate_size_limit: Option<usize>,
     ) -> Result<Self, RegexError> {
-        let compiled = compile_regex_limited(source, flags, delegate_size_limit, pattern.is_bytes())?;
+        let compiled = regex_builder(source, flags, delegate_size_limit, pattern.is_bytes()).build()?;
         Ok(Self {
             pattern,
             flags,
@@ -186,12 +192,13 @@ impl RePattern {
     /// Compiles an anchored variant with the same mode and limits as the original regex.
     fn compile_anchored(&self, suffix: &str) -> RunResult<Regex> {
         let source = re_syntax::translate(self.pattern.as_input(), self.flags)?;
-        compile_regex_limited(
+        regex_builder(
             &anchored_source(&source, suffix),
             self.flags,
             self.delegate_size_limit,
             self.pattern.is_bytes(),
         )
+        .build()
         .map_err(ExcType::re_pattern_error)
     }
 
@@ -202,66 +209,32 @@ impl RePattern {
         vm: &'a VM<'_>,
         invalid_type: impl FnOnce() -> RunError,
     ) -> RunResult<ReInput<'a>> {
-        if let Some(text) = value.as_str(vm) {
-            if self.pattern.is_bytes() {
-                Err(ExcType::re_subject_mismatch(true))
-            } else {
-                Ok(ReInput::Str(text))
-            }
-        } else if let Some(bytes) = value.as_bytes(vm) {
-            if self.pattern.is_bytes() {
-                Ok(ReInput::Bytes(bytes))
-            } else {
-                Err(ExcType::re_subject_mismatch(false))
-            }
+        let input = ReInput::from_value(value, vm).ok_or_else(invalid_type)?;
+        if input.is_bytes() == self.pattern.is_bytes() {
+            Ok(input)
         } else {
-            Err(invalid_type())
+            Err(ExcType::re_subject_mismatch(self.pattern.is_bytes()))
         }
     }
 
     /// Borrows a method subject, retaining Monty's wording for other input types.
     fn method_subject<'a>(&self, subject: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
-        self.subject_input(subject, vm, || {
-            ExcType::type_error(format!("expected string, not {}", subject.py_type_name(vm)))
-        })
-    }
-
-    /// Rejects bytes patterns for operations that still require text.
-    pub(crate) fn require_text_pattern(&self, operation: &str) -> RunResult<()> {
-        if self.pattern.is_bytes() {
-            Err(ExcType::not_implemented(format!("bytes patterns are not supported by re.{operation}()")).into())
-        } else {
-            Ok(())
-        }
+        self.subject_input(subject, vm, || method_subject_error(subject, vm))
     }
 
     /// Finds a single match, keeping up to seven capture spans on the stack.
     fn find_match(&self, regex: &Regex, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
-        type SmallSpans = SmallVec<[Option<(usize, usize)>; 8]>;
-        let spans: Option<SmallSpans> = match text {
-            ReInput::Str(s) => regex
-                .captures(s)
-                .map_err(ExcType::re_pattern_error)?
-                .map(|caps| caps.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect()),
-            ReInput::Bytes(b) => regex
-                .captures(b)
-                .map_err(ExcType::re_pattern_error)?
-                .map(|caps| caps.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect()),
-        };
-        let Some(spans) = spans else {
+        let Some(captures) = regex.captures(&text).map_err(ExcType::re_pattern_error)? else {
             return Ok(Value::None);
         };
-        let byte_offsets = match text {
-            ReInput::Str(s) => s.is_ascii(),
-            ReInput::Bytes(_) => true,
-        };
+        let spans: SmallVec<[Option<Span>; 8]> = captures.iter().collect();
         // Overlapping captures can copy the same bytes more than once.
         let captured_len = spans
             .iter()
             .flatten()
             .fold(0usize, |total, (start, end)| total.saturating_add(end - start));
         heap.tracker.check_allocation(captured_len)?;
-        Ok(self.build_match(text, &spans, subject, byte_offsets, heap))
+        Ok(self.build_match(text, &spans, subject, text.byte_offsets(), heap))
     }
 
     /// Builds a match from spans and keeps its original subject alive by refcount.
@@ -307,139 +280,110 @@ impl RePattern {
         self.find_match(self.fullmatch_regex()?, subject, text, heap)
     }
 
-    /// `pattern.findall(string)` — return all non-overlapping matches.
-    ///
-    /// Follows CPython's semantics:
-    /// - No capture groups: returns a list of matched strings
-    /// - One capture group: returns a list of the group's matched strings
-    /// - Multiple capture groups: returns a list of tuples of matched strings
-    ///
-    /// The scan collects borrowed `&str` slices and a second pass allocates them,
-    /// so only the scan can fail: a scan abandoned half way through a list of heap
-    /// values could not release them, since `dec_ref` needs `&mut Heap` while the
-    /// match iterator borrows the compiled pattern out of it.
-    pub fn findall(&self, text: &str, heap: &Heap) -> RunResult<Value> {
-        let cap_count = self.compiled.captures_len();
-
-        match cap_count {
-            // No capture groups — return list of full match strings
-            0 | 1 => {
-                let mut matches = Vec::new();
-                for m in self.compiled.find_iter(text) {
-                    check_slice_growth(&matches, heap)?;
-                    matches.push(m.map_err(ExcType::re_pattern_error)?.as_str());
-                }
-                allocate_str_list(&matches, heap)
+    /// Returns matches, one capture per match, or tuples of captures, depending on the group count.
+    pub fn findall(&self, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
+        let groups = self.compiled.captures_len() - 1;
+        let mut spans = Vec::new();
+        if groups == 0 {
+            for span in self.matches(&text) {
+                check_slice_growth(&spans, heap)?;
+                spans.push(Some(span?));
             }
-            // One capture group — return list of the group's strings
-            2 => {
-                let mut matches = Vec::new();
-                for caps in self.compiled.captures_iter(text) {
-                    check_slice_growth(&matches, heap)?;
-                    let caps = caps.map_err(ExcType::re_pattern_error)?;
-                    matches.push(caps.get(1).map_or("", |m| m.as_str()));
+        } else {
+            for captures in self.captures(&text) {
+                for capture in captures?.iter().skip(1) {
+                    check_slice_growth(&spans, heap)?;
+                    spans.push(Some(capture.unwrap_or((0, 0))));
                 }
-                allocate_str_list(&matches, heap)
-            }
-            // Multiple capture groups — return list of tuples, collected flat
-            // and cut back into rows of `groups` once the scan has succeeded.
-            _ => {
-                let groups = cap_count - 1;
-                let mut flat = Vec::new();
-                for caps in self.compiled.captures_iter(text) {
-                    let caps = caps.map_err(ExcType::re_pattern_error)?;
-                    for cap in caps.iter().skip(1) {
-                        check_slice_growth(&flat, heap)?;
-                        flat.push(cap.map_or("", |m| m.as_str()));
-                    }
-                }
-                allocate_tuple_list(&flat, groups, heap)
             }
         }
+        allocate_slices(text, &spans, groups, heap)
     }
 
-    /// `pattern.sub(repl, string, count=0)` — substitute matches with a replacement.
-    ///
-    /// When `count` is 0, all matches are replaced. Otherwise, at most `count`
-    /// replacements are made. The replacement string supports `$1`, `$2`, etc.
-    /// for backreferences to captured groups.
-    ///
-    /// Builds the result string in a single pass by iterating matches and appending
-    /// replacements directly. Checks the running output size against resource limits
-    /// after each match, bailing out immediately if the budget is exceeded. This
-    /// avoids both false rejections from conservative pre-estimates and untracked
-    /// Rust heap allocations from delegating to `fancy_regex::replace_all()`.
-    pub fn sub(&self, repl: &str, text: &str, count: usize, heap: &Heap) -> RunResult<Value> {
-        // Translate Python-style backreferences (\1, \2) to regex crate style ($1, $2)
-        let rust_repl = translate_replacement(repl)?;
-        let effective_count = if count == 0 { usize::MAX } else { count };
-
-        let mut result = String::new();
-        let mut last_end = 0;
-
-        for caps in self.compiled.captures_iter(text).take(effective_count) {
-            let caps = caps.map_err(ExcType::re_pattern_error)?;
-            let m = caps.get(0).expect("capture group 0 always exists");
-            result.push_str(&text[last_end..m.start()]);
-            caps.expand(rust_repl.as_ref(), &mut result);
-            last_end = m.end();
-            // Check running size: current result + remaining unprocessed text.
-            check_estimated_size(result.len() + (text.len() - last_end), &heap.tracker)?;
-        }
-
-        result.push_str(&text[last_end..]);
-        Ok(Value::from_str(result, heap))
-    }
-
-    /// `pattern.split(string, maxsplit=0)` — split string by pattern occurrences.
-    ///
-    /// Returns a list of strings, with each capture group's text (or `None`) after
-    /// the piece before its match. If `maxsplit` is positive, at most `maxsplit`
-    /// splits occur and the remainder of the string is returned as the final
-    /// element; if it is negative, no splits occur at all (CPython's split loop
-    /// runs zero times), returning the whole subject as a single element.
-    pub fn split(&self, text: &str, maxsplit: i64, heap: &Heap) -> RunResult<Value> {
-        if self.compiled.captures_len() > 1 {
-            return self.split_with_groups(text, maxsplit, heap);
-        }
-        let pieces = match maxsplit.cmp(&0) {
-            Ordering::Less => vec![text],
-            Ordering::Equal => collect_slices(self.compiled.split(text), heap)?,
-            Ordering::Greater => {
-                // `maxsplit + 1` pieces = at most `maxsplit` splits; saturate
-                // for absurdly large limits (splitn caps at the piece count).
-                let limit = usize::try_from(maxsplit).unwrap_or(usize::MAX).saturating_add(1);
-                collect_slices(self.compiled.splitn(text, limit), heap)?
+    /// Validates the template before the subject, even for a negative count.
+    pub(crate) fn sub(
+        &self,
+        repl: &Value,
+        subject: &Value,
+        count: Option<usize>,
+        vm: &VM<'_>,
+        invalid_subject: impl FnOnce() -> RunError,
+    ) -> RunResult<Value> {
+        let repl = ReInput::from_value(repl, vm).ok_or_else(|| {
+            if repl.is_callable(vm) {
+                ExcType::type_error("callable replacement is not yet supported in re.sub()")
+            } else {
+                ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm))
             }
+        })?;
+        let heap: &Heap = vm.heap;
+        let replacement = Replacement::parse(repl, &self.compiled, &heap.tracker)?;
+        let text = self.subject_input(subject, vm, invalid_subject)?;
+        let Some(count) = count else {
+            return Ok(subject.clone_with_heap(heap));
         };
-
-        allocate_str_list(&pieces, heap)
+        let limit = if count == 0 { usize::MAX } else { count };
+        let bytes = text.as_bytes();
+        let mixed = repl.is_bytes() != text.is_bytes();
+        let mut output = BytesBuilder::from_existing(Vec::new(), &heap.tracker);
+        let mut last_end = 0;
+        let mut mixed_at = None;
+        for (i, caps) in self.captures(&text).take(limit).enumerate() {
+            heap.tracker.check_time_every(i)?;
+            let caps = caps?;
+            let (start, end) = full_span(&caps);
+            if mixed {
+                check_mixed_expansion(&replacement, &caps, repl.is_bytes(), &heap.tracker)?;
+                mixed_at.get_or_insert(usize::from(start != 0));
+            } else {
+                output.push_slice(&bytes[last_end..start])?;
+                append_replacement(&replacement, &caps, bytes, &mut output, &heap.tracker)?;
+            }
+            last_end = end;
+        }
+        if let Some(index) = mixed_at {
+            Err(sub_join_error(text.is_bytes(), index))
+        } else if last_end == 0 && output.is_empty() {
+            Ok(subject.clone_with_heap(heap))
+        } else {
+            output.push_slice(&bytes[last_end..])?;
+            Ok(text.output_value(output.finish(), heap))
+        }
     }
 
-    /// [`RePattern::split`] for a pattern with capture groups, whose text CPython puts after
-    /// the piece before each match: one entry per group, `None` for a group that didn't take part.
-    fn split_with_groups(&self, text: &str, maxsplit: i64, heap: &Heap) -> RunResult<Value> {
+    /// Splits at most `maxsplit` times, retaining capture groups (`None` for unmatched groups).
+    pub fn split(&self, text: ReInput<'_>, maxsplit: i64, heap: &Heap) -> RunResult<Value> {
         let limit = match maxsplit.cmp(&0) {
             Ordering::Less => 0,
             Ordering::Equal => usize::MAX,
             Ordering::Greater => usize::try_from(maxsplit).unwrap_or(usize::MAX),
         };
-        let mut pieces: Vec<Option<&str>> = Vec::new();
-        let mut last_end = 0;
-        for caps in self.compiled.captures_iter(text).take(limit) {
-            let caps = caps.map_err(ExcType::re_pattern_error)?;
-            let m = caps.get(0).expect("capture group 0 always exists");
+        let mut pieces = Vec::new();
+        let mut push_piece = |span| -> RunResult<()> {
             check_slice_growth(&pieces, heap)?;
-            pieces.push(Some(&text[last_end..m.start()]));
-            for group in caps.iter().skip(1) {
-                check_slice_growth(&pieces, heap)?;
-                pieces.push(group.map(|g| g.as_str()));
+            pieces.push(span);
+            Ok(())
+        };
+        let mut last_end = 0;
+        if self.compiled.captures_len() == 1 {
+            for span in self.matches(&text).take(limit) {
+                let (start, end) = span?;
+                push_piece(Some((last_end, start)))?;
+                last_end = end;
             }
-            last_end = m.end();
+        } else {
+            for caps in self.captures(&text).take(limit) {
+                let caps = caps?;
+                let (start, end) = full_span(&caps);
+                push_piece(Some((last_end, start)))?;
+                for group in caps.iter().skip(1) {
+                    push_piece(group)?;
+                }
+                last_end = end;
+            }
         }
-        check_slice_growth(&pieces, heap)?;
-        pieces.push(Some(&text[last_end..]));
-        allocate_optional_str_list(&pieces, heap)
+        push_piece(Some((last_end, text.len())))?;
+        allocate_slices(text, &pieces, 0, heap)
     }
 
     /// `pattern.finditer(string)` — return all matches as a list.
@@ -452,26 +396,22 @@ impl RePattern {
     /// see the whole cost, and a scan error leaves no half-built match objects behind.
     /// The build pass that follows is preflighted as a whole, since it cannot stop
     /// part way without leaking the matches it has built.
-    pub fn finditer(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
+    pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
         let stride = self.compiled.captures_len();
-        let mut spans: Vec<Option<(usize, usize)>> = Vec::new();
+        let mut spans = Vec::new();
         let mut text_len = 0usize;
-        for (count, caps) in self.compiled.captures_iter(text).enumerate() {
-            let caps = caps.map_err(ExcType::re_pattern_error)?;
-            // `check_slice_growth` for a push of `stride` spans at once.
+        for (count, caps) in self.captures(&text).enumerate() {
+            let caps = caps?;
             heap.tracker.check_time_every(count)?;
-            heap.tracker.check_growth(
-                spans.len() + stride - 1,
-                spans.capacity(),
-                mem::size_of::<Option<(usize, usize)>>(),
-            )?;
+            heap.tracker
+                .check_growth(spans.len() + stride - 1, spans.capacity(), size_of::<Option<Span>>())?;
             spans.reserve(stride);
-            push_spans(&caps, &mut spans);
-            // Saturating: on 32-bit targets overlapping captures can sum past `usize::MAX`.
-            text_len = caps
-                .iter()
-                .flatten()
-                .fold(text_len, |total, m| total.saturating_add(m.end() - m.start()));
+            for span in caps.iter() {
+                if let Some((start, end)) = span {
+                    text_len = text_len.saturating_add(end - start);
+                }
+                spans.push(span);
+            }
         }
 
         let count = spans.len() / stride;
@@ -484,81 +424,177 @@ impl RePattern {
         heap.tracker
             .check_allocation(count.saturating_mul(per_match).saturating_add(text_len))?;
         // Every match shares one refcounted subject reference, not a copy each.
-        let all_ascii = text.is_ascii();
+        let byte_offsets = text.byte_offsets();
         let results = spans
             .chunks_exact(stride)
-            .map(|spans| self.build_match(ReInput::Str(text), spans, subject, all_ascii, heap))
+            .map(|spans| self.build_match(text, spans, subject, byte_offsets, heap))
             .collect();
         Ok(Value::allocate(List::new(results), heap))
     }
+
+    /// Visits matches without collecting captures.
+    fn matches<'a>(&'a self, text: &'a ReInput<'a>) -> impl Iterator<Item = RunResult<Span>> + 'a {
+        self.scan(text, |regex, input| regex.find_input(input), |span| *span)
+    }
+
+    /// Visits captures with Python's empty-match progression.
+    fn captures<'a>(&'a self, text: &'a ReInput<'a>) -> impl Iterator<Item = RunResult<ReCaptures<'a>>> + 'a {
+        self.scan(text, Regex::captures_input, full_span)
+    }
+
+    /// After an empty match, retry a non-empty match at the same position before advancing.
+    fn scan<'a, T: 'a>(
+        &'a self,
+        text: &'a ReInput<'a>,
+        search: impl Fn(&Regex, RegexInput<'a, ReInput<'a>>) -> Result<Option<T>, RegexError> + 'a,
+        span: impl Fn(&T) -> Span + 'a,
+    ) -> impl Iterator<Item = RunResult<T>> + 'a {
+        let mut pos = 0;
+        let mut after_empty = false;
+        let mut nonempty = None;
+        iter::from_fn(move || {
+            let mut next = || -> RunResult<Option<T>> {
+                while pos <= text.len() {
+                    let input = RegexInput::new(text).from_pos(pos);
+                    let found = if after_empty {
+                        if pos == text.len() {
+                            return Ok(None);
+                        }
+                        after_empty = false;
+                        if nonempty.is_none() {
+                            nonempty = Some(self.compile_nonempty()?);
+                        }
+                        if let Some(Some(regex)) = &nonempty
+                            && let Some(found) =
+                                search(regex, input.anchored(true)).map_err(ExcType::re_pattern_error)?
+                        {
+                            Some(found)
+                        } else {
+                            pos = text.advance_position(pos);
+                            continue;
+                        }
+                    } else {
+                        search(&self.compiled, input).map_err(ExcType::re_pattern_error)?
+                    };
+                    return Ok(found.inspect(|found| {
+                        let (start, end) = span(found);
+                        pos = end;
+                        after_empty = start == end;
+                    }));
+                }
+                Ok(None)
+            };
+            next().transpose()
+        })
+    }
+
+    /// The retry variant is local to one scan and only compiled on the first empty match.
+    fn compile_nonempty(&self) -> RunResult<Option<Regex>> {
+        let source = re_syntax::translate(self.pattern.as_input(), self.flags)?;
+        let compiled = regex_builder(&source, self.flags, None, self.pattern.is_bytes())
+            .find_not_empty(true)
+            .build();
+        match compiled {
+            Ok(regex) => Ok(Some(regex)),
+            Err(RegexError::CompileError(err)) if matches!(*err, CompileError::PatternCanNeverMatch) => Ok(None),
+            Err(err) => Err(ExcType::re_pattern_error(err)),
+        }
+    }
 }
 
-/// Appends one match's byte spans to `spans`: the full match, then each group.
-fn push_spans(caps: &fancy_regex::Captures<'_, str>, spans: &mut Vec<Option<(usize, usize)>>) {
-    spans.extend(caps.iter().map(|m| m.map(|m| (m.start(), m.end()))));
+/// The full match of a successful capture search.
+fn full_span(caps: &ReCaptures<'_>) -> Span {
+    caps.get(0).expect("capture group 0 always exists")
 }
 
-/// Preflights the growth one more scan result would cause, for a buffer of borrowed
-/// match slices (`&str`, or `Option<&str>` where a split's group may be missing).
-///
-/// A scan buffer grows as long as the subject allows with no instruction checkpoint
-/// in between, so without this its doubling can clear the allocator's hard-limit
-/// headroom and kill the worker. Also polls the time limit, amortized with `check_time_every`.
-fn check_slice_growth<T>(slices: &Vec<T>, heap: &Heap) -> RunResult<()> {
-    heap.tracker.check_time_every(slices.len())?;
+fn method_subject_error(subject: &Value, vm: &VM<'_>) -> RunError {
+    ExcType::type_error(format!("expected string, not {}", subject.py_type_name(vm)))
+}
+
+/// Preflights the span buffer's growth while scanning, before the output list exists.
+fn check_slice_growth(spans: &Vec<Option<Span>>, heap: &Heap) -> RunResult<()> {
+    heap.tracker.check_time_every(spans.len())?;
     Ok(heap
         .tracker
-        .check_growth(slices.len(), slices.capacity(), mem::size_of::<T>())?)
+        .check_growth(spans.len(), spans.capacity(), size_of::<Option<Span>>())?)
 }
 
-/// Collects the pieces an iterator yields, preflighting the buffer as it grows.
-///
-/// A split's piece buffer is bounded only by the subject and is filled before the
-/// result list exists, so the check on that list comes too late.
-fn collect_slices<'t>(
-    pieces: impl Iterator<Item = Result<&'t str, RegexError>>,
-    heap: &Heap,
-) -> RunResult<Vec<&'t str>> {
-    let mut collected = Vec::new();
-    for piece in pieces {
-        check_slice_growth(&collected, heap)?;
-        collected.push(piece.map_err(ExcType::re_pattern_error)?);
+/// Preflights the list, any tuple rows, and the copied payloads before allocating Python values.
+fn allocate_slices(text: ReInput<'_>, spans: &[Option<Span>], groups: usize, heap: &Heap) -> RunResult<Value> {
+    let mut size = spans.len().saturating_mul(VALUE_SIZE);
+    if groups > 1 {
+        size = size.saturating_add((spans.len() / groups).saturating_mul(HEAP_ENTRY_SIZE + VALUE_SIZE));
     }
-    Ok(collected)
-}
-
-/// Allocates one heap string per slice and returns them as a list.
-///
-/// Fallible only before the first allocation, so no half-built list of heap
-/// values can be stranded by a refused one.
-fn allocate_str_list(slices: &[&str], heap: &Heap) -> RunResult<Value> {
-    heap.tracker.check_allocation(slices.len().saturating_mul(VALUE_SIZE))?;
-    let results = slices.iter().map(|s| Value::from_str(*s, heap)).collect();
+    for &(start, end) in spans.iter().flatten() {
+        let len = end - start;
+        if text.is_bytes() || len > InlineStr::CAPACITY {
+            size = size.saturating_add(HEAP_ENTRY_SIZE).saturating_add(len);
+        }
+    }
+    heap.tracker.check_allocation(size)?;
+    let copy = |span: &Option<Span>| span.map_or(Value::None, |(start, end)| text.slice(start, end).copy_value(heap));
+    let results = if groups > 1 {
+        spans
+            .chunks_exact(groups)
+            .map(|row| {
+                let values: TupleVec = row.iter().map(copy).collect();
+                allocate_tuple(values, heap)
+            })
+            .collect()
+    } else {
+        spans.iter().map(copy).collect()
+    };
     Ok(Value::allocate(List::new(results), heap))
 }
 
-/// [`allocate_str_list`] for a split with capture groups, where a missing group becomes `None`.
-fn allocate_optional_str_list(pieces: &[Option<&str>], heap: &Heap) -> RunResult<Value> {
-    heap.tracker.check_allocation(pieces.len().saturating_mul(VALUE_SIZE))?;
-    let results = pieces
-        .iter()
-        .map(|piece| piece.map_or(Value::None, |s| Value::from_str(s, heap)))
-        .collect();
-    Ok(Value::allocate(List::new(results), heap))
+/// Writes cooked literals and matched groups in template order.
+fn append_replacement(
+    replacement: &Replacement<'_>,
+    caps: &ReCaptures<'_>,
+    subject: &[u8],
+    output: &mut BytesBuilder<'_>,
+    tracker: &ResourceTracker,
+) -> RunResult<()> {
+    let mut start = 0;
+    for (i, &(end, group)) in replacement.groups.iter().enumerate() {
+        tracker.check_time_every(i)?;
+        output.push_slice(&replacement.literals[start..end])?;
+        if let Some((start, end)) = caps.get(group) {
+            output.push_slice(&subject[start..end])?;
+        }
+        start = end;
+    }
+    Ok(output.push_slice(&replacement.literals[start..])?)
 }
 
-/// [`allocate_str_list`] for rows of `groups` slices, one tuple per row.
-fn allocate_tuple_list(flat: &[&str], groups: usize, heap: &Heap) -> RunResult<Value> {
-    let rows = flat.len() / groups;
-    heap.tracker.check_allocation(rows.saturating_mul(VALUE_SIZE))?;
-    let results = flat
-        .chunks_exact(groups)
-        .map(|row| {
-            let elements: TupleVec = row.iter().map(|s| Value::from_str(*s, heap)).collect();
-            allocate_tuple(elements, heap)
-        })
-        .collect();
-    Ok(Value::allocate(List::new(results), heap))
+/// A mixed template fails its inner join at the first participating capture, before the final join.
+fn check_mixed_expansion(
+    replacement: &Replacement<'_>,
+    caps: &ReCaptures<'_>,
+    bytes: bool,
+    tracker: &ResourceTracker,
+) -> RunResult<()> {
+    let mut index = 1;
+    let mut last = None;
+    for (i, &(offset, group)) in replacement.groups.iter().enumerate() {
+        tracker.check_time_every(i)?;
+        if last.is_some_and(|start| start != offset) {
+            index += 1;
+        }
+        if caps.get(group).is_some() {
+            return Err(sub_join_error(bytes, index));
+        }
+        last = Some(offset);
+    }
+    Ok(())
+}
+
+fn sub_join_error(bytes: bool, index: usize) -> RunError {
+    if bytes {
+        ExcType::type_error_bytes_join_item(index, "str")
+    } else {
+        ExcType::type_error_join_item(index, "bytes")
+    }
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
@@ -708,28 +744,8 @@ fn anchored_source(pattern: &str, suffix: &str) -> String {
     format!("\\A(?:{pattern}(?x)\n){suffix}")
 }
 
-/// Compiles a pattern already translated by [`re_syntax::translate`], with flags, into a Rust `Regex`.
-///
-/// Translates Python flag constants into inline regex flag prefixes:
-/// - `re.IGNORECASE` (2) → `(?i)` prefix
-/// - `re.MULTILINE` (8) → `(?m)` prefix
-/// - `re.DOTALL` (16) → `(?s)` prefix
-///
-/// `delegate_size_limit` optionally caps the compiled size of the delegated
-/// regex (`RegexBuilder::delegate_size_limit`) — used to bound cached patterns;
-/// `None` uses the engine's default limit.
-///
-/// # Errors
-///
-/// Returns the raw `fancy_regex` error so callers can distinguish a size-limit
-/// overflow from an invalid pattern (see [`is_size_limit_error`]) before
-/// converting to `re.PatternError`.
-fn compile_regex_limited(
-    pattern: &str,
-    flags: u16,
-    delegate_size_limit: Option<usize>,
-    is_bytes: bool,
-) -> Result<Regex, RegexError> {
+/// Configures the engine for an already-translated pattern and its external flags.
+fn regex_builder(pattern: &str, flags: u16, delegate_size_limit: Option<usize>, is_bytes: bool) -> RegexBuilder {
     let mut prefix = String::new();
     if flags & IGNORECASE != 0 {
         prefix.push('i');
@@ -756,7 +772,7 @@ fn compile_regex_limited(
     if let Some(limit) = delegate_size_limit {
         builder.delegate_size_limit(limit);
     }
-    builder.build()
+    builder
 }
 
 /// Cap on the backtracking VM's instructions; translated patterns grow it only linearly with their length.
@@ -772,140 +788,6 @@ fn is_size_limit_error(err: &RegexError) -> bool {
         },
         _ => false,
     }
-}
-
-/// Translates Python-style replacement backreferences to `fancy_regex` syntax.
-///
-/// Python uses `\1`, `\2`, `\g<1>`, `\g<name>` for backreferences in replacement strings.
-/// `fancy_regex` uses `$1`, `$2`, `${1}`, `${name}`. This function converts between them.
-///
-/// # Supported translations
-///
-/// - `\1`–`\9` → `$1`–`$9` (single-digit backreferences)
-/// - `\g<N>` → `${N}` (numeric backreference with explicit syntax)
-/// - `\g<name>` → `${name}` (named group backreference)
-/// - `\\` → literal backslash
-/// - `$` → `$$` (escape literal `$` so `fancy_regex` doesn't misinterpret it)
-///
-/// Returns a `Cow` to avoid allocation when no translation is needed.
-///
-/// # Limitations
-///
-/// TODO: Multi-digit backreferences like `\10` are not fully supported. CPython
-/// greedily reads all digits after `\` and interprets them as a group number if
-/// that group exists, otherwise falls back to octal escapes. Currently `\10` is
-/// translated as `$1` followed by literal `0`, which is wrong when 10+ groups
-/// exist. Fixing this requires passing the pattern's capture group count into
-/// this function to disambiguate.
-pub(crate) fn translate_replacement(repl: &str) -> RunResult<Cow<'_, str>> {
-    // Fast path: no backslashes and no literal `$` means nothing to translate or escape.
-    if !repl.contains('\\') && !repl.contains('$') {
-        return Ok(Cow::Borrowed(repl));
-    }
-
-    let mut result = String::with_capacity(repl.len());
-    let mut chars = repl.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.peek() {
-                Some(&d) if d.is_ascii_digit() => {
-                    // A leading zero or three octal digits makes this an octal escape.
-                    let octal_len = chars
-                        .clone()
-                        .take_while(|digit| matches!(digit, '0'..='7'))
-                        .take(3)
-                        .count();
-                    if d == '0' || octal_len == 3 {
-                        let mut octal = 0;
-                        for _ in 0..octal_len {
-                            let digit = chars.next().expect("octal digits were checked");
-                            octal = octal * 8 + digit.to_digit(8).expect("octal digit");
-                        }
-                        if octal > 0o377 {
-                            // The iterator has consumed the backslash and octal digits.
-                            let position = repl.chars().count() - chars.clone().count() - 1 - octal_len;
-                            return Err(ExcType::re_pattern_error(format!(
-                                "octal escape value \\{octal:03o} outside of range 0-0o377 at position {position}"
-                            )));
-                        }
-                        let decoded = char::from_u32(octal).expect("validated octal escape is a valid character");
-                        if decoded == '$' {
-                            // Keep an octal-escaped dollar literal in the regex replacement syntax.
-                            result.push_str("$$");
-                        } else {
-                            result.push(decoded);
-                        }
-                    } else {
-                        // TODO: This only handles single-digit backrefs (\1–\9).
-                        // Multi-digit like \10 should be ${10} when group 10 exists,
-                        // but that requires knowing the group count. See docstring.
-                        result.push('$');
-                        result.push(d);
-                        chars.next();
-                    }
-                }
-                Some(&'g') => {
-                    chars.next(); // consume 'g'
-                    translate_g_backref(&mut chars, &mut result);
-                }
-                Some(&'\\') => {
-                    result.push('\\');
-                    chars.next();
-                }
-                _ => {
-                    result.push('\\');
-                }
-            }
-        } else if c == '$' {
-            // Escape literal `$` as `$$` so `fancy_regex` doesn't interpret `$1` etc.
-            // as backreferences.
-            result.push('$');
-            result.push('$');
-        } else {
-            result.push(c);
-        }
-    }
-
-    Ok(Cow::Owned(result))
-}
-
-/// Translates a `\g<...>` backreference to `fancy_regex` `${...}` syntax.
-///
-/// Called after `\g` has been consumed. Reads `<name_or_number>` from the iterator
-/// and writes `${name_or_number}` to the result. If the syntax is malformed
-/// (missing `<` or `>`), the literal characters are written through unchanged.
-fn translate_g_backref(chars: &mut iter::Peekable<str::Chars<'_>>, result: &mut String) {
-    if chars.peek() != Some(&'<') {
-        // Not \g<...>, just literal \g
-        result.push('\\');
-        result.push('g');
-        return;
-    }
-    chars.next(); // consume '<'
-
-    // Collect everything until '>'
-    let mut name = String::new();
-    loop {
-        match chars.next() {
-            Some('>') => break,
-            Some(ch) => name.push(ch),
-            None => {
-                // Unterminated \g<... — emit literally
-                result.push('\\');
-                result.push('g');
-                result.push('<');
-                result.push_str(&name);
-                return;
-            }
-        }
-    }
-
-    // Write as ${name_or_number} for fancy_regex
-    result.push('$');
-    result.push('{');
-    result.push_str(&name);
-    result.push('}');
 }
 
 impl Serialize for RePattern {
@@ -957,8 +839,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         let arg = args.get_one_arg("Pattern.findall", vm.heap)?;
         defer_drop!(arg, vm);
         let pattern = value.get(vm.heap);
-        pattern.require_text_pattern("findall")?;
-        pattern.findall(arg.try_as_str(vm)?, vm.heap)
+        pattern.findall(pattern.method_subject(arg, vm)?, vm.heap)
     }
 
     /// Handles `pattern.sub(repl, string, count=0)` argument extraction and dispatch.
@@ -975,30 +856,9 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         defer_drop!(string_val, vm);
 
         let count = extract_count(count_val, vm)?;
-        pattern.get(vm.heap).require_text_pattern("sub")?;
-
-        // Check that repl is a string — callable replacement is not supported.
-        // CPython processes the replacement template *before* its match loop, so
-        // this check must precede the negative-count early return below: a bad
-        // repl raises even when zero substitutions will run.
-        let Ok(repl) = repl_val.try_as_str(vm) else {
-            return Err(ExcType::type_error(
-                "callable replacement is not yet supported in re.sub()",
-            ));
-        };
-        let Some(count) = count else {
-            // Validate octal escapes even when the negative count skips matching.
-            translate_replacement(repl)?;
-            // Negative count — Pattern.sub returns the input string unchanged.
-            // The subject is still type-checked (`to_str` raises this method's
-            // `expected string, not {t}` wording) before the refcount bump; no
-            // need to re-allocate.
-            let _ = string_val.try_as_str(vm)?;
-            return Ok(string_val.clone_with_heap(vm.heap));
-        };
-
-        let text = string_val.try_as_str(vm)?;
-        pattern.get(vm.heap).sub(repl, text, count, vm.heap)
+        pattern
+            .get(vm.heap)
+            .sub(repl_val, string_val, count, vm, || method_subject_error(string_val, vm))
     }
 
     /// Handles `pattern.split(string, maxsplit=0)` argument extraction and dispatch.
@@ -1014,8 +874,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
         let maxsplit = extract_maxsplit(maxsplit_val, vm)?;
         let pattern = pattern.get(vm.heap);
-        pattern.require_text_pattern("split")?;
-        pattern.split(string_val.try_as_str(vm)?, maxsplit, vm.heap)
+        pattern.split(pattern.method_subject(string_val, vm)?, maxsplit, vm.heap)
     }
 
     #[pymethod(Finditer)]
@@ -1023,7 +882,6 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         let arg = args.get_one_arg("Pattern.finditer", vm.heap)?;
         defer_drop!(arg, vm);
         let pattern = value.get(vm.heap);
-        pattern.require_text_pattern("finditer")?;
-        pattern.finditer(arg, arg.try_as_str(vm)?, vm.heap)
+        pattern.finditer(arg, pattern.method_subject(arg, vm)?, vm.heap)
     }
 }

@@ -2,9 +2,11 @@
 
 use std::fmt::{self, Write};
 
+use fancy_regex::Input;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Visitor};
 
 use crate::{
+    bytecode::VM,
     exception_private::RunResult,
     heap::Heap,
     types::{
@@ -36,18 +38,11 @@ impl ReText {
 
     /// Copies this text into a Python value, preflighting any heap buffer.
     pub(crate) fn to_value(&self, heap: &Heap) -> RunResult<Value> {
-        Ok(match self {
-            Self::Str(s) => {
-                if s.len() > InlineStr::CAPACITY {
-                    heap.tracker.check_allocation(s.len())?;
-                }
-                Value::from_str(s.as_str(), heap)
-            }
-            Self::Bytes(b) => {
-                heap.tracker.check_allocation(b.len())?;
-                allocate_bytes(b.clone(), heap)
-            }
-        })
+        let input = self.as_input();
+        if input.is_bytes() || input.len() > InlineStr::CAPACITY {
+            heap.tracker.check_allocation(input.len())?;
+        }
+        Ok(input.copy_value(heap))
     }
 
     pub(crate) fn repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
@@ -58,19 +53,111 @@ impl ReText {
     }
 }
 
-impl ReInput<'_> {
-    pub(crate) fn len(&self) -> usize {
+impl<'a> ReInput<'a> {
+    pub(crate) fn from_value(value: &'a Value, vm: &'a VM<'_>) -> Option<Self> {
+        value
+            .as_str(vm)
+            .map(Self::Str)
+            .or_else(|| value.as_bytes(vm).map(Self::Bytes))
+    }
+
+    pub(crate) fn as_bytes(self) -> &'a [u8] {
         match self {
-            Self::Str(s) => s.len(),
-            Self::Bytes(b) => b.len(),
+            Self::Str(s) => s.as_bytes(),
+            Self::Bytes(b) => b,
         }
     }
 
-    /// Copies a capture using the engine's byte offsets into the subject.
-    pub(crate) fn capture(&self, start: usize, end: usize) -> ReText {
+    pub(crate) fn len(self) -> usize {
+        self.as_bytes().len()
+    }
+
+    pub(crate) fn is_bytes(self) -> bool {
+        matches!(self, Self::Bytes(_))
+    }
+
+    /// Whether byte offsets are also Python positions in this subject.
+    pub(crate) fn byte_offsets(self) -> bool {
         match self {
-            Self::Str(s) => ReText::Str(s[start..end].to_owned()),
-            Self::Bytes(b) => ReText::Bytes(b[start..end].to_vec()),
+            Self::Str(s) => s.is_ascii(),
+            Self::Bytes(_) => true,
+        }
+    }
+
+    /// Borrows a slice using the engine's byte offsets into the subject.
+    pub(crate) fn slice(self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Str(s) => Self::Str(&s[start..end]),
+            Self::Bytes(b) => Self::Bytes(&b[start..end]),
+        }
+    }
+
+    pub(crate) fn capture(self, start: usize, end: usize) -> ReText {
+        match self.slice(start, end) {
+            Self::Str(s) => ReText::Str(s.to_owned()),
+            Self::Bytes(b) => ReText::Bytes(b.to_vec()),
+        }
+    }
+
+    /// Copies a slice into a Python value after the caller has preflighted the result.
+    pub(crate) fn copy_value(self, heap: &Heap) -> Value {
+        match self {
+            Self::Str(s) => Value::from_str(s, heap),
+            Self::Bytes(b) => allocate_bytes(b.to_vec(), heap),
+        }
+    }
+
+    /// Gives an output buffer the input's Python type. Text output must be valid UTF-8.
+    pub(crate) fn output_value(self, output: Vec<u8>, heap: &Heap) -> Value {
+        if self.is_bytes() {
+            allocate_bytes(output, heap)
+        } else {
+            Value::from_str(String::from_utf8(output).expect("text regex output is UTF-8"), heap)
+        }
+    }
+}
+
+/// Asks the engine for spans regardless of the subject's Python type.
+impl Input for ReInput<'_> {
+    type Match<'t>
+        = (usize, usize)
+    where
+        Self: 't;
+
+    fn len(&self) -> usize {
+        (*self).len()
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        (*self).as_bytes()
+    }
+
+    fn is_char_boundary(&self, ix: usize) -> bool {
+        match self {
+            Self::Str(s) => s.is_char_boundary(ix),
+            Self::Bytes(b) => Input::is_char_boundary(*b, ix),
+        }
+    }
+
+    fn is_ascii(&self) -> bool {
+        self.as_bytes().is_ascii()
+    }
+
+    fn prev_codepoint_ix(&self, i: usize) -> usize {
+        match self {
+            Self::Str(s) => Input::prev_codepoint_ix(*s, i),
+            Self::Bytes(b) => Input::prev_codepoint_ix(*b, i),
+        }
+    }
+
+    fn make_match(&self, start: usize, end: usize) -> (usize, usize) {
+        (start, end)
+    }
+
+    fn advance_position(&self, i: usize) -> usize {
+        match self {
+            Self::Str(s) => Input::advance_position(*s, i),
+            Self::Bytes(b) => Input::advance_position(*b, i),
         }
     }
 }

@@ -26,20 +26,7 @@ with `re.compile(p) is p` and the `cannot process flags argument with a compiled
 signature/type error messages
 match CPython's, with these divergences:
 
-- `bytes` patterns and subjects are supported by `compile`, `search`, `match`, and `fullmatch`.
-    `findall`, `finditer`, `split`, and `sub` raise `NotImplementedError` for a bytes pattern.
-    `escape` only accepts `str`.
-- A non-str `repl` for `re.sub` raises `callable replacement is not yet supported in re.sub()`; CPython raises
-    `decoding to str: need a bytes-like object, int found`-style errors for non-callable non-strings.
-    Like CPython, the check runs even when a negative `count` means zero
-    substitutions.
-- `re.sub` replacement templates are not generally validated: CPython parses
-    the template eagerly (even with zero matches or a negative `count`) and
-    raises `PatternError` for an invalid group reference (`\2` with one
-    group: `invalid group reference 2 at position 1`) or an unknown escape
-    (`\q`: `bad escape \q at position 0`). Monty rejects three-digit octal
-    escapes above `0o377`, expands references to missing groups as the empty
-    string and passes unknown escapes through literally.
+- `re.sub` and `Pattern.sub` accept `str` and `bytes` replacement templates, but not callable replacements.
 - A negative or `> 0xFFFF` integer `flags` value raises
     `TypeError: flags must be a non-negative integer`; CPython accepts larger
     int-sized values and handles negative values according to the resulting flag
@@ -73,7 +60,7 @@ mapping), `scanner`. The `pos` / `endpos` arguments accepted by
 
 Pattern methods report `expected string, not {type}` for unsupported subject types, rather than CPython's
 `expected string or bytes-like object, got '{type}'`.
-For `search`, `match`, and `fullmatch`, mixed `str`/`bytes` inputs raise CPython's mixed-type errors.
+Mixed `str`/`bytes` patterns and subjects raise CPython's mixed-type errors.
 The module-level functions use CPython's wording for unsupported subject types.
 
 Missing arguments to `Pattern.search`, `match`, `fullmatch`, `findall`, and `finditer` use Monty's native arity wording, e.g.

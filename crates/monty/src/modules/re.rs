@@ -10,15 +10,15 @@
 //! - `re.match(pattern, string, flags=0)` → `re.Match` or `None`
 //! - `re.fullmatch(pattern, string, flags=0)` → `re.Match` or `None`
 //! - `re.findall(pattern, string, flags=0)` → `list`
-//! - `re.sub(pattern, repl, string, count=0, flags=0)` → `str`
+//! - `re.sub(pattern, repl, string, count=0, flags=0)` → `str` or `bytes`
 //! - `re.split(pattern, string, maxsplit=0, flags=0)` → `list`
 //! - `re.finditer(pattern, string, flags=0)` → `list` of `re.Match` (CPython: an iterator)
-//! - `re.escape(pattern)` → `str`
+//! - `re.escape(pattern)` → `str` or `bytes`
 //!
 //! Like CPython's pure-Python `re` functions, all arguments are accepted
-//! positionally or by keyword. `pattern` may be a `str`, `bytes` (for
-//! compilation and single-match searches), or an already-compiled `re.Pattern` (in which case non-zero `flags` raise
-//! `ValueError`). Signature errors use `#[from_args(style = def)]` so their
+//! positionally or by keyword. `pattern` may be a `str`, `bytes`, or (except for
+//! `escape`) an already-compiled `re.Pattern`, for which non-zero `flags` raise `ValueError`.
+//! Signature errors use `#[from_args(style = def)]` so their
 //! wording matches CPython's `def` binding exactly.
 //!
 //! # Module attributes
@@ -44,10 +44,10 @@ use crate::{
     heap::{ContainsHeap, DropWithContext, Heap},
     intern::StaticStrings,
     modules::ModuleFunctions,
-    resource_checks::check_estimated_size,
+    string_builder::BytesBuilder,
     types::{
         BoundedCompileError, Module, RePattern, Type,
-        re_pattern::{extract_count, extract_maxsplit, translate_replacement},
+        re_pattern::{extract_count, extract_maxsplit},
         re_text::{ReInput, ReText},
     },
     value::Value,
@@ -258,8 +258,7 @@ fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.require_text_pattern("findall")?;
-    pattern.findall(subject_str(string, vm)?, vm.heap)
+    pattern.findall(subject_input(pattern, string, vm)?, vm.heap)
 }
 
 /// `re.sub(pattern, repl, string, count=0, flags=0)` — replace matches; `count=0`
@@ -285,30 +284,9 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(resolved, vm);
 
     let count = extract_count(count.take(), vm)?;
-    let pattern = resolved.get(vm.heap);
-    pattern.require_text_pattern("sub")?;
-
-    // CPython parses the replacement template before its match loop, so a bad
-    // replacement raises even when a negative count skips matching.
-    let Some(repl) = repl.as_str(vm) else {
-        return Err(ExcType::type_error(
-            "callable replacement is not yet supported in re.sub()",
-        ));
-    };
-
-    let Some(count) = count else {
-        // Reject out-of-range octal escapes even when the negative count skips matching.
-        translate_replacement(repl)?;
-        // Negative count — re.sub returns the input string unchanged.
-        // CPython still type-checks the subject before its (empty) match
-        // loop, so validate first, then just bump the refcount; no need to
-        // re-allocate (the guard drops the extraction's reference, the
-        // clone is the caller's).
-        let _ = subject_str(string, vm)?;
-        return Ok(string.clone_with_heap(vm.heap));
-    };
-
-    pattern.sub(repl, subject_str(string, vm)?, count, vm.heap)
+    resolved
+        .get(vm.heap)
+        .sub(repl, string, count, vm, || subject_type_error(string, vm))
 }
 
 /// `re.split(pattern, string, maxsplit=0, flags=0)` — split on pattern occurrences.
@@ -329,8 +307,7 @@ fn call_split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let maxsplit = extract_maxsplit(maxsplit.take(), vm)?;
     let pattern = resolved.get(vm.heap);
-    pattern.require_text_pattern("split")?;
-    pattern.split(subject_str(string, vm)?, maxsplit, vm.heap)
+    pattern.split(subject_input(pattern, string, vm)?, maxsplit, vm.heap)
 }
 
 /// Argument shape for `re.sub(pattern, repl, string, count=0, flags=0)`.
@@ -455,21 +432,6 @@ struct ReFinditerArgs {
     string: Value,
     #[from_args(default = Value::Int(0))]
     flags: Value,
-}
-
-/// Validates the `string` subject and borrows its text from the heap, zero-copy.
-///
-/// Runs *after* binding and pattern/flags resolution — CPython's `def` binds without
-/// type checks until the pattern is known. This helper is for operations that
-/// only support text patterns.
-fn subject_str<'a>(value: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
-    if let Some(text) = value.as_str(vm) {
-        Ok(text)
-    } else if value.py_type_heap(vm.heap) == Type::Bytes {
-        Err(ExcType::re_subject_mismatch(false))
-    } else {
-        Err(subject_type_error(value, vm))
-    }
 }
 
 /// Borrows a subject once compilation has succeeded and the pattern's kind is known.
@@ -745,8 +707,7 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.require_text_pattern("finditer")?;
-    pattern.finditer(string, subject_str(string, vm)?, vm.heap)
+    pattern.finditer(string, subject_input(pattern, string, vm)?, vm.heap)
 }
 
 /// `re.escape(pattern)` — backslash-escape regex metacharacters and whitespace,
@@ -754,59 +715,26 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_escape(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReEscapeArgs { pattern } = ReEscapeArgs::from_args(args, vm)?;
     defer_drop!(pattern, vm);
-    let Some(text) = pattern.as_str(vm) else {
-        // CPython's escape() falls back to `str(pattern, 'latin1')` for
-        // non-str input, so this is the (incidental) message it raises.
-        let t = pattern.py_type_name(vm);
-        return Err(ExcType::type_error(format!(
-            "decoding to str: need a bytes-like object, {t} found"
-        )));
-    };
-
-    // At most one backslash per char, so the reservation is the result's upper bound.
-    let capacity = text.len().saturating_mul(2);
-    check_estimated_size(capacity, &vm.heap.tracker)?;
-    let mut result = String::with_capacity(capacity);
-    for c in text.chars() {
-        if should_escape(c) {
-            result.push('\\');
-        }
-        result.push(c);
+    let input = ReInput::from_value(pattern, vm)
+        .ok_or_else(|| ExcType::type_error_decoding_need_bytes(pattern.py_type_name(vm)))?;
+    let bytes = input.as_bytes();
+    let escapes = bytes.iter().filter(|&&b| should_escape(b)).count();
+    if escapes == 0 {
+        return Ok(pattern.clone_with_heap(vm.heap));
     }
-
-    Ok(Value::from_str(result, vm.heap))
+    let mut result = BytesBuilder::with_capacity(bytes.len().saturating_add(escapes), &vm.heap.tracker)?;
+    for &b in bytes {
+        if should_escape(b) {
+            result.push_slice(b"\\")?;
+        }
+        result.push_slice(&[b])?;
+    }
+    Ok(input.output_value(result.finish(), vm.heap))
 }
 
-/// Returns whether a character should be escaped by `re.escape()`.
-///
-/// Matches CPython's `_special_chars_map` — only regex metacharacters and whitespace.
-fn should_escape(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n'
-            | '\x0b'
-            | '\x0c'
-            | '\r'
-            | ' '
-            | '#'
-            | '$'
-            | '&'
-            | '('
-            | ')'
-            | '*'
-            | '+'
-            | '-'
-            | '.'
-            | '?'
-            | '['
-            | '\\'
-            | ']'
-            | '^'
-            | '{'
-            | '|'
-            | '}'
-            | '~'
-    )
+/// CPython's `_special_chars_map`; all escaped characters are ASCII.
+fn should_escape(b: u8) -> bool {
+    b"\t\n\x0b\x0c\r #$&()*+-.?[\\]^{|}~".contains(&b)
 }
 
 #[cfg(test)]
