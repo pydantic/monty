@@ -11,7 +11,7 @@ use crate::{
     annotations,
     args::ArgValues,
     boundary_uuid::create_uuid,
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::{Builtins, BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
@@ -33,9 +33,7 @@ use crate::{
 /// class's own [`HeapId`] is its type identity — `type(x) is Foo` and `isinstance`
 /// work via reference identity, so there is no separate type-id counter.
 ///
-/// Calling a class (`Foo(...)`) constructs an [`Instance`](super::Instance); see
-/// `instantiate_class` in the VM's call module. Attribute lookup follows the
-/// stored C3 method resolution order.
+/// Attribute lookup follows the stored C3 method resolution order.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Class {
     /// Owned name identity for `repr` and `__name__`: interned for compiled
@@ -43,6 +41,9 @@ pub(crate) struct Class {
     name: EitherStr,
     /// Members: method name / class-variable name -> value.
     namespace: Dict,
+    /// An owned reference to the Python metaclass. None denotes native type, including in older dumps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metaclass: Option<HeapId>,
     /// Direct bases in declaration order (`__bases__`), owning their class
     /// references. Empty for a class written before inheritance, read as `(object,)`.
     #[serde(default)]
@@ -69,7 +70,7 @@ impl Class {
     /// Creates a new class object with no explicit bases, so `object` is its only ancestor.
     #[must_use]
     pub fn new(name: EitherStr, namespace: Dict, heap: &Heap) -> Self {
-        Self::with_bases(name, namespace, Box::default(), Box::default(), heap)
+        Self::with_bases(name, namespace, None, Box::default(), Box::default(), heap)
     }
 
     /// Creates a class with `bases` (whose class references it takes) and the
@@ -78,6 +79,7 @@ impl Class {
     pub(crate) fn with_bases(
         name: EitherStr,
         namespace: Dict,
+        metaclass: Option<HeapId>,
         bases: Box<[OwnedTypeRef]>,
         mro: Box<[TypeRef]>,
         heap: &Heap,
@@ -95,6 +97,7 @@ impl Class {
         Self {
             name,
             namespace,
+            metaclass,
             bases,
             mro,
             uuid: None,
@@ -136,6 +139,10 @@ impl Class {
     #[must_use]
     pub fn namespace(&self) -> &Dict {
         &self.namespace
+    }
+
+    pub(crate) fn metaclass(&self) -> TypeRef {
+        self.metaclass.map_or(TypeRef::Native(Type::Type), TypeRef::Class)
     }
 
     /// The direct bases (`__bases__`); empty means `(object,)`.
@@ -243,12 +250,21 @@ impl<'h> HeapReadMut<'h, Class> {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
     /// Constructing an instance, which runs `__init__` as an ordinary frame.
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let class = self.get(vm.heap);
+        if let TypeRef::Class(meta) = class.metaclass()
+            && let Err(error) = type_::reject_metaclass_hooks(meta, &["__call__"], vm)
+        {
+            args.drop_with(vm);
+            return Err(error);
+        }
+        if class.ancestors().contains(&TypeRef::Native(Type::Type)) {
+            return type_::call_type(TypeRef::Class(self.id()), vm, args);
+        }
         vm.instantiate_class(self.id(), args)
     }
 
-    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
-        // The type of a class object is `type` (matching `type(Foo) is type`).
-        Type::Type.into()
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).metaclass()
     }
 
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -362,6 +378,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     let attr_str = attr.as_str(vm);
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
+        "__class__" => class.metaclass().to_value(vm.heap),
         "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
         "__qualname__" => class
             .namespace
@@ -418,8 +435,6 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                     Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
                     vm.heap,
                 )
-            } else if attr.as_str(vm) == "__class__" {
-                Value::Builtin(Builtins::Type(Type::Type))
             } else {
                 return Ok(None);
             }
@@ -452,6 +467,7 @@ impl StoredNames for Class {
 impl HeapItem for Class {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         self.name.py_dec_ref_ids(stack);
+        stack.extend(self.metaclass.take());
         stack.extend(self.bases.iter().filter_map(|base| base.class_id()));
         self.namespace.py_dec_ref_ids(stack);
     }

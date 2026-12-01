@@ -1373,7 +1373,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// `pass` and `...` are ignored; a leading docstring becomes a `__doc__`
     /// member, and annotated names the class's `__annotate__` function. Class
     /// decorators and base classes are supported (enclosing scope, applied bottom-up);
-    /// metaclasses and anything else in the body are rejected as not-implemented.
+    /// unsupported class-body statements are rejected during parsing.
     fn parse_class_def(&mut self, class: ast::StmtClassDef) -> Result<ParseNode, ParseError> {
         let position = self.class_keyword_range(&class);
         let decorators = self.parse_decorators(class.decorator_list)?;
@@ -1390,12 +1390,6 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.convert_range(keyword.range),
                     ));
                 };
-                if arg.as_str() == "metaclass" {
-                    return Err(ParseError::not_implemented(
-                        "metaclasses",
-                        self.convert_range(keyword.range),
-                    ));
-                }
                 let key = self.identifier(&arg.id, arg.range);
                 let value = self.parse_expression(keyword.value.clone())?;
                 keywords.push(Kwarg { key, value });

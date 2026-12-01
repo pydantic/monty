@@ -100,7 +100,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0x5fff_92ca_96ee_82ce)]
+#[monty_macros::explicit_discriminants(checksum = 0xc37a_62fb_e815_6ab8)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -631,6 +631,9 @@ pub enum Opcode {
     DeleteSubscr = 133,
     /// Delete a local slot numbered above 255 or in class scope. Operands: u16 slot, u8 class-scope flag.
     DeleteLocalW = 134,
+    /// [name, bases, keyword values..., candidate] -> [metaclass, name, bases, keyword values...].
+    /// The operand counts keyword values other than the explicit metaclass.
+    SelectMetaclass = 135,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -761,6 +764,7 @@ impl Opcode {
             | Self::MatchClass
             | Self::MatchAttr
             | Self::SinkTop
+            | Self::SelectMetaclass
             | Self::ImportStar
             | Self::Yield => OperandShape::U8,
             Self::LoadSmallInt => OperandShape::I8,
@@ -1024,7 +1028,7 @@ impl Opcode {
             // `DictUpdate`/`SetExtend` also take a u8 stack-depth operand.
             (DictUpdate | SetExtend, Operand::U8(_)) => -1,
             // `LiftToTop(n)` / `SinkTop(n)` reorder the stack — net effect 0.
-            (LiftToTop | SinkTop, Operand::U8(_)) => 0,
+            (LiftToTop | SinkTop | SelectMetaclass, Operand::U8(_)) => 0,
             // `MatchKeys` either pushes `[values_or_None, bool]` above the subject
             // and keys, or replaces both with the `**rest` dict.
             (MatchKeys, Operand::U8(mode)) => {
