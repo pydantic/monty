@@ -1606,6 +1606,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import _io\n_io.TextIOWrapper(_io.BytesIO()).write('x' * 300_000)",
             1_546_444,
         ),
+        // A buffered `read(n)` accumulates raw chunks; the result's growth is preflighted.
+        (
+            "import _io\nclass R:\n    def readable(self): return True\n    closed = False\n    def read(self, n): return b'x' * 50_000\n_io.BufferedReader(R()).read(2_000_000)",
+            1_709_252,
+        ),
         // The constructor copies its `encoding` and `errors` strings.
         (
             "import _io\n_io.TextIOWrapper(_io.BytesIO(), errors='x' * 600_000)",

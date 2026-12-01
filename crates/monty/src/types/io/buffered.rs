@@ -582,7 +582,13 @@ impl<'h> HeapObjectRead<'h, Buffered> {
         self.preflight_split(size, vm)?;
         let mut out = mem::take(&mut self.get_mut(vm.heap).ahead);
         match size {
-            None => out.extend(self.read_raw(None, vm)?),
+            None => {
+                let chunk = self.read_raw(None, vm)?;
+                vm.heap
+                    .tracker
+                    .check_allocation(buffer_growth(out.len() + chunk.len(), out.capacity()))?;
+                out.extend(chunk);
+            }
             Some(size) => {
                 if out.len() > size {
                     self.get_mut(vm.heap).ahead = out.split_off(size);
@@ -596,6 +602,9 @@ impl<'h> HeapObjectRead<'h, Buffered> {
                     if chunk.is_empty() {
                         break;
                     }
+                    vm.heap
+                        .tracker
+                        .check_allocation(buffer_growth(out.len() + chunk.len(), out.capacity()))?;
                     out.extend(chunk);
                 }
             }
