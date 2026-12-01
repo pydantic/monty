@@ -1,5 +1,9 @@
+import base64
+import binascii
+import hashlib
 import json
 import math
+from collections import Counter
 from copy import copy, deepcopy
 
 
@@ -80,6 +84,15 @@ assert repr(offset) == 'offset' and format(offset, '') == 'offset'
 answer = 4 + offset
 assert answer[0] == 4 and answer[1] is offset
 assert Label(4) + offset == (4, offset)
+assert list(Counter(a=offset).elements()) == ['a', 'a']
+assert Counter(a=4, b=3, c=2).most_common(offset) == [('a', 4), ('b', 3)]
+assert binascii.crc32(b'abc', offset) == binascii.crc32(b'abc', 2)
+assert hashlib.blake2b(b'abc', digest_size=offset, node_offset=Label(2**63)).digest() == hashlib.blake2b(
+    b'abc', digest_size=2, node_offset=2**63
+).digest()
+assert base64.a85encode(b'abc', wrapcol=Label(2**90)) == base64.a85encode(b'abc')
+assert math.ldexp(0.5, offset) == 2.0
+assert math.ldexp(1.0, Label(-(10**100))) == 0.0
 
 
 class Declines(int):
@@ -96,6 +109,7 @@ class Declines(int):
 assert 3 + Declines(4) == 7
 assert 4 == Declines(4) and Declines(4) == 4
 assert math.sin(Declines(0)) == math.sin(2.5)
+assert math.log(Declines(1)) == 0.0
 
 for constructor, arguments in ((object.__new__, (Label,)), (int.__new__, (object,)), (int.__new__, (bool,))):
     try:
@@ -154,3 +168,13 @@ class MixinFirst(Mixin, int):
 assert IntFirst(3) + 1 == 4 and IntFirst(3).bit_length() == 2
 assert MixinFirst(3) + 1 == 99 and MixinFirst(3).bit_length() == 100
 assert IntFirst(3).tag() == 'tag'
+
+
+class Shadow(Label):
+    real = 'shadowed'
+
+
+shadow = Shadow(7)
+shadow.real = 42
+shadow.__class__ = Label
+assert shadow.real == 7

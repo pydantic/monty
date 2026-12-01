@@ -1320,30 +1320,11 @@ impl Value {
     /// Returns `AttributeError` for other types or unknown attributes.
     pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'_>) -> RunResult<CallResult> {
         match self {
-            Self::Int(i) => match attr.static_string(vm.interns) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::Int(*i)));
+            Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) => {
+                if let Some(result) = self.py_value(vm).py_getattr(attr, vm)? {
+                    return Ok(result);
                 }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::InternLongInt(id) => match attr.static_string(vm.interns) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::InternLongInt(*id)));
-                }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::Bool(b) => match attr.static_string(vm.interns) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::Int(i64::from(*b))));
-                }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
+            }
             Self::Float(f) => match attr.static_string(vm.interns) {
                 Some(StaticStrings::Real) => return Ok(CallResult::Value(Self::Float(*f))),
                 Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Float(0.0))),
@@ -1564,17 +1545,23 @@ impl Value {
         }
     }
 
-    /// Saturating `i64` view of a `LongInt`-valued int (interned or
-    /// heap-allocated), for the consumers that clamp rather than raise on
-    /// overflow — slice bounds, where CPython clamps to the sequence so
-    /// `[1, 2, 3][10**30:]` is `[]` rather than an error.
-    ///
-    /// Returns `None` for every other value, `Int`/`Bool` included, so callers
-    /// keep their own fast paths for those. Do NOT use it for arguments that
-    /// must reject out-of-range ints — [`Self::as_int`] and [`Self::as_index`]
-    /// raise there instead.
-    pub(crate) fn long_int_to_i64_saturating(&self, vm: &VM<'_>) -> Option<i64> {
-        self.as_long_int(vm).map(saturating_i64)
+    /// Reads the stored integer for int and its subclasses without running Python.
+    pub(crate) fn as_py_int<'h>(&self, vm: &VM<'h>) -> Option<PyInt<'h>> {
+        match self.py_value(vm) {
+            PyValue::Int(integer) => Some(integer),
+            other => other.int_subclass(vm),
+        }
+    }
+
+    pub(crate) fn require_int<'h>(&self, vm: &VM<'h>) -> RunResult<PyInt<'h>> {
+        self.as_py_int(vm)
+            .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
+    }
+
+    /// Clamps an integer to the i64 range without calling conversion hooks.
+    pub(crate) fn saturating_int(&self, vm: &VM<'_>) -> Option<i64> {
+        self.as_py_int(vm)
+            .map(|integer| integer.with_value(vm, |n| n, saturating_i64))
     }
 
     /// Borrows the arbitrary-precision value of a `LongInt`-valued int (interned
@@ -2361,7 +2348,7 @@ impl Marker {
 }
 
 /// Clamps a `BigInt` to `i64`, pinning out-of-range values to the bound they
-/// overflowed past. Backs [`Value::long_int_to_i64_saturating`].
+/// overflowed past.
 fn saturating_i64(value: &BigInt) -> i64 {
     value.to_i64().unwrap_or({
         if value.sign() == Sign::Minus {

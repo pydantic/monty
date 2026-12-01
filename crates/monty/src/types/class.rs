@@ -21,7 +21,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    py_attrs::{AttrDef, read_member},
+    py_attrs::read_member,
     types::{Union, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -409,19 +409,13 @@ pub(crate) fn class_getattr(class_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>)
                 } else {
                     member
                 }
-            } else if let Some(native) = class.ancestors().iter().find_map(|ancestor| ancestor.native())
-                && let Some(member) = native.class_constant(attr, vm)
-            {
+            } else if let Some(member) = read_member(TypeRef::Class(class_id).native_base(vm.heap), attr, None, vm) {
                 if attr_str == "__init_subclass__" {
                     vm.heap.inc_ref(class_id);
                     bind_init_subclass(Value::Ref(class_id), member, vm.heap)
                 } else {
                     member
                 }
-            } else if let Some((Type::Int, AttrDef::Method(_))) = Type::Int.lookup_attr(attr, vm.interns)
-                && TypeRef::Class(class_id).is_subclass_of(Type::Int.into(), vm.heap)
-            {
-                read_member(Type::Int, attr, None, vm).expect("found int method")
             } else if attr_str == "mro" {
                 vm.heap.inc_ref(class_id);
                 BoundMethod::allocate(

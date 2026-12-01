@@ -170,10 +170,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
                 // Opaque host classes name their own constructor.
                 HeapData::HostClassType(_) => name.as_ref(),
                 // For named tuples, the native base owns the instance layout.
-                _ => ty
-                    .mro(vm.heap)
-                    .find_map(TypeRef::native)
-                    .map_or("object", Type::dunder_name),
+                _ => ty.native_base(vm.heap).dunder_name(),
             };
             return Err(ExcType::type_error_unsafe_object_new(&name, base));
         }
@@ -184,9 +181,10 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             )));
         }
     };
-    if TypeRef::Class(class_id).is_subclass_of(Type::Int.into(), vm.heap) {
+    let base = TypeRef::Class(class_id).native_base(vm.heap);
+    if base != Type::Object {
         let name = TypeRef::Class(class_id).dunder_name(vm.heap, vm.interns);
-        return Err(ExcType::type_error_unsafe_object_new(&name, "int"));
+        return Err(ExcType::type_error_unsafe_object_new(&name, base.dunder_name()));
     }
     if excess {
         if class_defines(class_id, "__new__", vm) {
@@ -237,7 +235,7 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
             if class_defines(class_id, "__init__", vm) {
                 Err(init_takes_one_argument("object"))
             } else if class_defines(class_id, "__new__", vm)
-                || TypeRef::Class(class_id).is_subclass_of(Type::Int.into(), vm.heap)
+                || TypeRef::Class(class_id).native_base(vm.heap) != Type::Object
             {
                 Ok(Value::None)
             } else {

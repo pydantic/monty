@@ -2,7 +2,10 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, long_int::PyInt};
+use super::{
+    Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor,
+    long_int::{self, PyInt, StoredInt},
+};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
@@ -16,7 +19,7 @@ use crate::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader, heap_read_ref_as_field_mut,
     },
-    intern::{Interns, LongIntId},
+    intern::Interns,
     modules::{
         ModuleFunctions,
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
@@ -43,37 +46,37 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
-    #[serde(rename = "N", default, skip_serializing_if = "NativeStorage::is_none")]
+    #[serde(rename = "N", default, skip_serializing_if = "NativeStorage::is_object")]
     native: NativeStorage,
 }
-
-/// Byte alignment lets the tag share the padding after the instance UUID on 64-bit targets.
-#[repr(C, packed)]
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-struct Unaligned<T: Copy>(T);
 
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 enum NativeStorage {
     #[default]
-    None,
-    Int(Unaligned<i64>),
-    InternLongInt(Unaligned<LongIntId>),
-    LongInt(Unaligned<HeapId>),
+    Object,
+    // StoredInt carries the existing integer tags in snapshots.
+    #[serde(untagged)]
+    Int(StoredInt),
 }
 
 const _: () = assert!(size_of::<NativeStorage>() == 9);
 
 impl NativeStorage {
-    fn is_none(&self) -> bool {
-        matches!(self, Self::None)
+    fn is_object(&self) -> bool {
+        matches!(self, Self::Object)
     }
 
-    fn from_int(value: Value) -> Self {
-        match value {
-            Value::Int(n) => Self::Int(Unaligned(n)),
-            Value::InternLongInt(id) => Self::InternLongInt(Unaligned(id)),
-            Value::Ref(_) => Self::LongInt(Unaligned(value.into_ref_id().expect("heap integer"))),
-            _ => unreachable!("int constructor returns an integer"),
+    fn native_type(&self) -> Type {
+        match self {
+            Self::Object => Type::Object,
+            Self::Int(_) => Type::Int,
+        }
+    }
+
+    fn as_int(&self) -> Option<&StoredInt> {
+        match self {
+            Self::Object => None,
+            Self::Int(value) => Some(value),
         }
     }
 }
@@ -86,52 +89,42 @@ impl Instance {
             class,
             attrs,
             uuid: None,
-            native: NativeStorage::None,
+            native: NativeStorage::Object,
         }
     }
 
     pub(crate) fn new_int(class: HeapId, value: Value) -> Self {
         Self {
-            native: NativeStorage::from_int(value),
+            native: NativeStorage::Int(StoredInt::from_value(value)),
             ..Self::new(class, Dict::new())
         }
     }
 
     pub(crate) fn as_int<'h>(&self, heap: &HeapReader<'h>) -> Option<PyInt<'h>> {
-        Some(match self.native {
-            NativeStorage::None => return None,
-            NativeStorage::Int(n) => PyInt::Small(n.0),
-            NativeStorage::InternLongInt(id) => PyInt::Interned(id.0),
-            NativeStorage::LongInt(id) => PyInt::Heap(heap.read_as(id.0).expect("integer payload")),
-        })
+        Some(self.native.as_int()?.view(heap))
     }
 
     pub(crate) fn has_int_storage(&self) -> bool {
-        !self.native.is_none()
+        matches!(self.native, NativeStorage::Int(_))
+    }
+
+    pub(super) fn inherits_native_property(&self, name: &str, vm: &VM<'_>) -> bool {
+        self.has_int_storage() && name.parse().is_ok_and(long_int::is_property) && !class_defines(self.class, name, vm)
+    }
+
+    pub(super) fn inherited_native_attr(&self, receiver: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
+        self.as_int(vm.heap)?.inherited_attr(receiver, name, vm)
     }
 
     pub(crate) fn native_child(&self) -> Option<HeapId> {
-        match self.native {
-            NativeStorage::LongInt(id) => Some(id.0),
-            _ => None,
+        match &self.native {
+            NativeStorage::Object => None,
+            NativeStorage::Int(value) => value.heap_id(),
         }
     }
 
     pub(crate) fn int_value(&self, heap: &HeapReader<'_>) -> Option<Value> {
         self.as_int(heap).map(|integer| integer.to_value(heap))
-    }
-
-    /// The integer in a form that borrows large digits directly from the VM.
-    pub(crate) fn bigint<'a>(&self, vm: &'a VM<'_>) -> Option<Cow<'a, num_bigint::BigInt>> {
-        Some(match self.native {
-            NativeStorage::None => return None,
-            NativeStorage::Int(n) => Cow::Owned(n.0.into()),
-            NativeStorage::InternLongInt(id) => Cow::Borrowed(vm.interns.get_long_int(id.0)),
-            NativeStorage::LongInt(id) => match vm.heap.get(id.0) {
-                HeapData::LongInt(n) => Cow::Borrowed(n.inner()),
-                _ => unreachable!("integer payload"),
-            },
-        })
     }
 
     /// Boundary identity of the instance, generated and stored on first use
@@ -238,27 +231,22 @@ impl<'h> HeapReadMut<'h, Instance> {
     /// Whatever `set_attr` grows must stay above this line (see
     /// `limitations/classes.md`).
     pub fn set_attr_unchecked(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        if self.get(vm.heap).has_int_storage()
-            && let Some(attr) = name.as_either_str(vm.heap)
-            && attr.static_string(vm.interns).is_some_and(descriptor::is_int_property)
-            && !class_defines(self.get(vm.heap).class, attr.as_str(vm.interns), vm)
-        {
-            let error = ExcType::attribute_error_not_writable(
-                attr.as_str(vm.interns),
-                &class_name(self.get(vm.heap).class, vm.heap, vm.interns),
-            );
-            [name, value].drop_with(vm);
-            return Err(error);
+        if let Some(attr) = name.as_either_str(vm.heap) {
+            let attr = attr.as_str(vm.interns);
+            if self.get(vm.heap).inherits_native_property(attr, vm) {
+                let error = ExcType::attribute_error_not_writable(
+                    attr,
+                    &class_name(self.get(vm.heap).class, vm.heap, vm.interns),
+                );
+                [name, value].drop_with(vm);
+                return Err(error);
+            }
+            if attr == "__class__" {
+                name.drop_with(vm);
+                return self.assign_class(value, vm).map(|()| None);
+            }
         }
-        if name
-            .as_either_str(vm.heap)
-            .is_some_and(|name| name.as_str(vm.interns) == "__class__")
-        {
-            name.drop_with(vm);
-            self.assign_class(value, vm).map(|()| None)
-        } else {
-            self.attrs_mut().set(name, value, vm)
-        }
+        self.attrs_mut().set(name, value, vm)
     }
 
     /// Transfers the class reference after checking that both classes use the same native storage.
@@ -266,9 +254,7 @@ impl<'h> HeapReadMut<'h, Instance> {
         match value {
             Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
                 let old = self.get(vm.heap).class;
-                if TypeRef::Class(id).is_subclass_of(Type::Int.into(), vm.heap)
-                    != TypeRef::Class(old).is_subclass_of(Type::Int.into(), vm.heap)
-                {
+                if TypeRef::Class(id).native_base(vm.heap) != self.get(vm.heap).native.native_type() {
                     let msg = format!(
                         "__class__ assignment: '{}' object layout differs from '{}'",
                         class_name(id, vm.heap, vm.interns),
@@ -368,9 +354,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
     fn py_round_impl(&self, ndigits: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         if !class_defines(self.get(vm.heap).class, "__round__", vm)
-            && let Some(n) = self.get(vm.heap).int_value(vm.heap)
+            && let Some(n) = self.get(vm.heap).as_int(vm.heap)
         {
-            defer_drop!(n, vm);
             return n.py_round_impl(ndigits, vm);
         }
         let arg = ndigits.map(|value| value.clone_with_heap(vm.heap));
@@ -530,8 +515,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        if let Some(n) = self.get(vm.heap).int_value(vm.heap) {
-            defer_drop!(n, vm);
+        if let Some(n) = self.get(vm.heap).as_int(vm.heap) {
             if let Some(result) = instance_call_dunder_sync(self.id(), "__bool__", None, vm)? {
                 defer_drop!(result, vm);
                 return match result {
@@ -872,23 +856,14 @@ pub(crate) fn instance_call_dunder_sync(
 
 /// Validates integer conversion results, normalizing the permitted bool subclass.
 fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    match instance_call_dunder_sync(self_id, dunder, None, vm)? {
-        None => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(Value::Int(i64::from(b)))),
-        Some(result) => {
-            if let Some(n) = int_subclass_value(&result, vm.heap) {
-                result.drop_with(vm);
-                Ok(Some(n))
-            } else if matches!(result, Value::Int(_) | Value::InternLongInt(_))
-                || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
-            {
-                Ok(Some(result))
-            } else {
-                defer_drop!(result, vm);
-                Err(ExcType::type_error_non_int_return(dunder, &result.py_type_name(vm)))
-            }
-        }
-    }
+    let Some(result) = instance_call_dunder_sync(self_id, dunder, None, vm)? else {
+        return Ok(None);
+    };
+    defer_drop!(result, vm);
+    result
+        .as_py_int(vm)
+        .map(|integer| Some(integer.to_value(vm.heap)))
+        .ok_or_else(|| ExcType::type_error_non_int_return(dunder, &result.py_type_name(vm)))
 }
 
 /// Calls a synchronous special method, consuming its arguments even when absent.
@@ -1261,7 +1236,7 @@ mod tests {
         .unwrap();
         let restored: Instance = minicbor_serde::from_slice(&bytes).unwrap();
         assert_eq!(restored.class(), class);
-        assert!(restored.native.is_none());
+        assert_eq!(restored.native.native_type(), Type::Object);
         assert_eq!(
             minicbor_serde::to_vec(Instance::new(class, Dict::new())).unwrap(),
             bytes

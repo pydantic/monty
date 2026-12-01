@@ -5,14 +5,14 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, Type, bind_method,
+    Dict, Type, TypeRef, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     tuple::allocate_tuple,
 };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::{Builtins, BuiltinsFunctions, object::object_method, type_::run_init_subclass},
+    builtins::{Builtins, object::object_method, type_::run_init_subclass},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -20,7 +20,6 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
-    py_attrs::{AttrDef, native_method_value},
     value::{EitherStr, Value},
 };
 
@@ -136,15 +135,10 @@ pub(crate) enum AttributeResolution<'a> {
     Value(&'a Value),
     /// A native function that binds the instance when read or called.
     Method(&'a Value, HeapId),
-    ObjectMethod(BuiltinsFunctions, Option<HeapId>),
-    IntMethod(StaticStrings, HeapId),
-    IntProperty(StaticStrings, HeapId),
+    /// An inherited native member or a synthesized attribute such as `__class__`.
+    Resolved(Value),
     /// A descriptor whose getter may suspend.
     Getter(&'a Value),
-    /// The synthesized instance __class__ attribute.
-    Class(HeapId),
-    /// The `'__main__'` fallback for `__module__` on classes loaded from older dumps.
-    DefaultModule,
     /// Neither storage nor the class provides this name.
     Missing,
 }
@@ -155,52 +149,10 @@ impl AttributeResolution<'_> {
         match self {
             Self::Value(value) => Some(value.clone_with_heap(vm.heap)),
             Self::Method(value, receiver) => Some(bind_method(value, receiver, vm)),
-            Self::IntMethod(key, id) => {
-                vm.heap.inc_ref(id);
-                Some(native_method_value(Type::Int, key, Some(Value::Ref(id)), vm))
-            }
-            Self::IntProperty(key, id) => match key {
-                StaticStrings::Imag => Some(Value::Int(0)),
-                StaticStrings::Denominator => Some(Value::Int(1)),
-                _ => match vm.heap.get(id) {
-                    HeapData::Instance(instance) => instance.int_value(vm.heap),
-                    _ => unreachable!("int property requires an instance"),
-                },
-            },
-            Self::ObjectMethod(f, receiver) => {
-                let method = Value::Builtin(Builtins::Function(f));
-                Some(match receiver {
-                    Some(id) => bind_method(&method, id, vm),
-                    None => method,
-                })
-            }
-            Self::Class(class) => {
-                vm.heap.inc_ref(class);
-                Some(Value::Ref(class))
-            }
-            Self::DefaultModule => Some(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))),
+            Self::Resolved(value) => Some(value),
             Self::Getter(_) | Self::Missing => None,
         }
     }
-}
-
-pub(crate) fn is_int_property(name: StaticStrings) -> bool {
-    matches!(
-        name,
-        StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator
-    )
-}
-
-fn int_member(id: HeapId, name: &str) -> Option<AttributeResolution<'static>> {
-    let key = name.parse::<StaticStrings>().ok()?;
-    Some(match key {
-        StaticStrings::DunderNew => AttributeResolution::ObjectMethod(BuiltinsFunctions::IntNew, None),
-        key if is_int_property(key) => AttributeResolution::IntProperty(key, id),
-        key if matches!(Type::Int.lookup_static_attr(key), Some((Type::Int, AttrDef::Method(_)))) => {
-            AttributeResolution::IntMethod(key, id)
-        }
-        _ => return None,
-    })
 }
 
 /// Apply read precedence once: data getter, instance storage, then the class member.
@@ -212,7 +164,10 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
+    let stored = instance
+        .attrs()
+        .get_by_str(name, vm.heap, vm.interns)
+        .filter(|_| !instance.inherits_native_property(name, vm));
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
@@ -243,15 +198,19 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
                 None => AttributeResolution::Value(member),
             },
             Some(member) => AttributeResolution::Value(member),
-            None if name == "__class__" => AttributeResolution::Class(class_id),
-            None if name == "__module__" => AttributeResolution::DefaultModule,
-            None if instance.has_int_storage()
-                && let Some(member) = int_member(id, name) =>
-            {
-                member
+            None if name == "__class__" => AttributeResolution::Resolved(TypeRef::Class(class_id).to_value(vm.heap)),
+            None if name == "__module__" => {
+                AttributeResolution::Resolved(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)))
+            }
+            None if let Some(value) = instance.inherited_native_attr(id, name, vm) => {
+                AttributeResolution::Resolved(value)
             }
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
-                AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
+                let function = Value::Builtin(Builtins::Function(f));
+                AttributeResolution::Resolved(match implicit_receiver(name, id, class_id) {
+                    Some(receiver) => bind_method(&function, receiver, vm),
+                    None => function,
+                })
             }),
         }
     }
