@@ -1,10 +1,8 @@
-import abc
 import sys
 from _typeshed import FileDescriptorOrPath, Unused
-from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Generator, Iterator
 from types import TracebackType
-from typing import Any, Generic, Protocol, TypeVar, overload, runtime_checkable, type_check_only
+from typing import Any, Generic, Protocol, TypeVar, overload, type_check_only
 from typing_extensions import ParamSpec, Self, TypeAlias
 
 __all__ = [
@@ -35,28 +33,29 @@ _SendT_contra = TypeVar("_SendT_contra", contravariant=True, default=None)
 _ReturnT_co = TypeVar("_ReturnT_co", covariant=True, default=None)
 
 _ExitFunc: TypeAlias = Callable[[type[BaseException] | None, BaseException | None, TracebackType | None], bool | None]
-_CM_EF = TypeVar("_CM_EF", bound=AbstractContextManager[Any, Any] | _ExitFunc)
 
-# mypy and pyright object to this being both ABC and Protocol.
-# At runtime it inherits from ABC and is not a Protocol, but it is on the
-# allowlist for use as a Protocol.
-@runtime_checkable
-class AbstractContextManager(ABC, Protocol[_T_co, _ExitT_co]):  # type: ignore[misc]  # pyright: ignore[reportGeneralTypeIssues]
-    __slots__ = ()
-    def __enter__(self) -> _T_co: ...
-    @abstractmethod
+@type_check_only
+class _SupportsExit(Protocol[_ExitT_co]):
     def __exit__(
         self, exc_type: type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None, /
     ) -> _ExitT_co: ...
 
-# mypy and pyright object to this being both ABC and Protocol.
-# At runtime it inherits from ABC and is not a Protocol, but it is on the
-# allowlist for use as a Protocol.
-@runtime_checkable
-class AbstractAsyncContextManager(ABC, Protocol[_T_co, _ExitT_co]):  # type: ignore[misc]  # pyright: ignore[reportGeneralTypeIssues]
+@type_check_only
+class _SupportsContextManager(_SupportsExit[_ExitT_co], Protocol[_T_co, _ExitT_co]):
+    def __enter__(self) -> _T_co: ...
+
+_CM_EF = TypeVar("_CM_EF", bound=_SupportsExit[Any] | _ExitFunc)
+
+class AbstractContextManager(Generic[_T_co, _ExitT_co]):
+    __slots__ = ()
+    def __enter__(self) -> _T_co: ...
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None, /
+    ) -> _ExitT_co: ...
+
+class AbstractAsyncContextManager(Generic[_T_co, _ExitT_co]):
     __slots__ = ()
     async def __aenter__(self) -> _T_co: ...
-    @abstractmethod
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None, /
     ) -> _ExitT_co: ...
@@ -115,14 +114,12 @@ class suppress(AbstractContextManager[None, bool | None]):
     ) -> bool | None: ...
 
 class _BaseExitStack(Generic[_ExitT_co]):
-    def enter_context(self, cm: AbstractContextManager[_T, _ExitT_co]) -> _T: ...
+    def enter_context(self, cm: _SupportsContextManager[_T, _ExitT_co]) -> _T: ...
     def push(self, exit: _CM_EF) -> _CM_EF: ...
     def callback(self, callback: Callable[_P, _T], /, *args: _P.args, **kwds: _P.kwargs) -> Callable[_P, _T]: ...
     def pop_all(self) -> Self: ...
 
-# In reality this is a subclass of `AbstractContextManager`;
-# see #7961 for why we don't do that in the stub
-class ExitStack(_BaseExitStack[_ExitT_co], metaclass=abc.ABCMeta):
+class ExitStack(_BaseExitStack[_ExitT_co], AbstractContextManager["ExitStack[_ExitT_co]", _ExitT_co]):
     def close(self) -> None: ...
     def __enter__(self) -> Self: ...
     def __exit__(

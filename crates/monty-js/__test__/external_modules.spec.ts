@@ -362,6 +362,7 @@ test('an invalid module name is refused when a call reaches it', async () => {
     ['json', 'TypeError: externalModules.json is provided by the sandbox and cannot be replaced'],
     ['_io', 'TypeError: externalModules._io is provided by the sandbox and cannot be replaced'],
     ['_stat', 'TypeError: externalModules._stat is provided by the sandbox and cannot be replaced'],
+    ['contextlib', 'TypeError: externalModules.contextlib is provided by the sandbox and cannot be replaced'],
     ['errno', 'TypeError: externalModules.errno is provided by the sandbox and cannot be replaced'],
   ]
   for (const [name, message] of cases) {

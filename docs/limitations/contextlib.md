@@ -1,8 +1,5 @@
 # `contextlib`
 
-Monty includes `contextmanager`, `closing`, `nullcontext`, `suppress`, `chdir`, `ExitStack`, `ContextDecorator`,
-`AbstractContextManager`, `AbstractAsyncContextManager` and `aclosing`.
-
 ## Missing APIs
 
 - `asynccontextmanager` is absent because Monty does not support [async generators](generators.md).
@@ -20,7 +17,7 @@ Monty includes `contextmanager`, `closing`, `nullcontext`, `suppress`, `chdir`, 
 - `ExitStack.enter_context()` and `ExitStack.push()` cannot discover the exit methods of native types,
     such as files and in-memory streams.
     To close a file or stream when the stack exits, use `stack.enter_context(closing(file))` instead.
-- `ExitStack` passes `None` for the traceback argument of exit callbacks and does not reconstruct the exception
-    context chain when a callback raises or suppresses an exception.
+- `ExitStack` passes `None` for the traceback argument of exit callbacks.
+    It does not reconstruct the exception context chain when a callback raises.
 - `suppress` can suppress individual exceptions, but Monty has no exception groups to split.
 - `chdir` changes the [sandbox's virtual working directory](os.md), not the host process's directory.

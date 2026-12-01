@@ -1,7 +1,5 @@
 # Generators
 
-Monty supports generator functions and expressions, `yield`, `yield from` and `StopIteration.value`.
-The generator methods `send()`, `throw()` and `close()` are supported.
 See [comprehensions.md](comprehensions.md) for restrictions on generator expression targets and clauses.
 
 ## Missing methods and attributes

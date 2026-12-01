@@ -22,7 +22,8 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 **Supported:**
 
 - `def`, `async def`, nested functions, closures, `lambda`
-- Generator functions and expressions, `yield`, `yield from`, `send()`, `throw()` and `close()`; see [generators.md](generators.md)
+- Generator functions and expressions, `yield`, `yield from`, `send()`, `throw()`, `close()` and `StopIteration.value`;
+    see [generators.md](generators.md)
 - `object()` and `object.__new__(object)` for creating sentinels
 - Decorators on functions and classes
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
