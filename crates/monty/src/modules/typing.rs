@@ -652,7 +652,7 @@ impl ForwardRefScopes {
             }));
         }
         items.push(Value::Bool(self.globals_first));
-        Value::from_tuple(items, vm.heap)
+        Value::tuple(items, vm.heap)
     }
 }
 

@@ -146,7 +146,7 @@ impl SeenNewlines {
         match kinds.as_slice() {
             [] => Value::None,
             [one] => Value::from_str(*one, heap),
-            many => Value::from_tuple(many.iter().map(|text| Value::from_str(*text, heap)).collect(), heap),
+            many => Value::tuple(many.iter().map(|text| Value::from_str(*text, heap)).collect(), heap),
         }
     }
 }

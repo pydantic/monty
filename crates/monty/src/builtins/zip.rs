@@ -76,7 +76,7 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
         // Create tuple from collected items
         let (tuple_items, vm) = items_guard.into_parts();
-        let tuple_val = Value::from_tuple(tuple_items, vm.heap);
+        let tuple_val = Value::tuple(tuple_items, vm.heap);
         result.push(tuple_val);
     }
 

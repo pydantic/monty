@@ -475,7 +475,7 @@ impl MontyRepl {
                         let (args, kwargs) = args.into_parts();
                         debug_assert!(kwargs.is_empty(), "host function calls only have positional arguments");
                         kwargs.drop_with(vm);
-                        let args_tuple = Value::from_tuple(args.collect(), vm.heap);
+                        let args_tuple = Value::tuple(args.collect(), vm.heap);
                         let old = mem::replace(&mut vm.globals[args_slot], args_tuple);
                         old.drop_with(vm);
 

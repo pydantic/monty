@@ -548,7 +548,7 @@ impl Path {
                 for part in parts {
                     items.push(Value::from_str(part, heap));
                 }
-                Value::from_tuple(items, heap)
+                Value::tuple(items, heap)
             }
             StaticStrings::Anchor => Value::from_str(self.anchor(), heap),
             StaticStrings::Drive => Value::from_str(self.drive(), heap),

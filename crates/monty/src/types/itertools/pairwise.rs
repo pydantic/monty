@@ -1,6 +1,7 @@
 //! `itertools.pairwise(iterable)` — successive overlapping pairs.
 
 use serde::{Deserialize, Serialize};
+use smallvec::smallvec;
 
 use crate::{
     bytecode::VM,
@@ -124,7 +125,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     // a re-entrant call may have moved it on since `first` was cloned.
     let displaced = pairwise.previous.replace(retained);
     displaced.drop_with(vm);
-    Ok(Some(Value::from_tuple([first, second].into_iter().collect(), vm.heap)))
+    Ok(Some(Value::tuple(smallvec![first, second], vm.heap)))
 }
 
 /// Advances the source, releasing it and `previous` once it stops.

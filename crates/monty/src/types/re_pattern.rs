@@ -529,7 +529,7 @@ fn allocate_slices(
             .map(|row| {
                 let mut values = TupleVec::with_capacity(row.len());
                 values.extend(row.iter().map(copy));
-                Value::from_tuple(values, heap)
+                Value::tuple(values, heap)
             })
             .collect()
     } else {

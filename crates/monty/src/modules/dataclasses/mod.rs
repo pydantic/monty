@@ -432,7 +432,7 @@ fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &
         .into_iter()
         .map(|(name, _)| Value::InternString(name))
         .collect();
-    let match_args = Value::from_tuple(names, vm.heap);
+    let match_args = Value::tuple(names, vm.heap);
     let replaced = class.set_attr(Value::InternString(name_id), match_args, vm)?;
     replaced.drop_with(vm);
     Ok(())

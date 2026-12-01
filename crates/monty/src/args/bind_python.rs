@@ -358,7 +358,7 @@ impl Signature {
             // `f(*t)` on a big tuple clears the hard-limit headroom in one allocation.
             let slots = pos_iter.len().checked_next_power_of_two().unwrap_or(usize::MAX);
             check_estimated_size(slots.saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
-            namespace[namespace_base + total_positional_params] = Value::from_tuple(pos_iter.collect(), vm.heap);
+            namespace[namespace_base + total_positional_params] = Value::tuple(pos_iter.collect(), vm.heap);
         }
 
         // 3. Bind keyword args
@@ -598,7 +598,7 @@ impl Signature {
             Value::None
         } else {
             let items = defaults[..count].iter().map(|v| v.clone_with_heap(heap)).collect();
-            Value::from_tuple(items, heap)
+            Value::tuple(items, heap)
         }
     }
 

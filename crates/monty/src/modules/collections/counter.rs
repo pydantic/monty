@@ -513,7 +513,7 @@ pub(crate) fn counter_most_common<'h>(
         .iter()
         .map(|&i| {
             let (key, count) = &pairs[i];
-            Value::from_tuple(
+            Value::tuple(
                 smallvec![key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)],
                 vm.heap,
             )
