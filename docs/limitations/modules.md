@@ -53,6 +53,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `statistics`    | [statistics.md](statistics.md)        |
 | `sys`           | [sys.md](sys.md)                      |
 | `textwrap`      | [vendored](#vendored-cpython-modules) |
+| `this`          | [vendored](#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                    |
 | `tomllib`       | [tomllib.md](tomllib.md)              |
 | `typing`        | [typing.md](typing.md)                |
@@ -100,8 +101,8 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `stat` and `textwrap` run CPython 3.14's own `Lib/*.py`, copied from the release pinned in
-`crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
+`colorsys`, `io`, `keyword`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied from the release
+pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -136,10 +137,6 @@ pure-Python functions accept.
 `SEEK_*` constants.
 Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the
 `Reader` and `Writer` protocols are dropped, along with the `_io` names Monty lacks (see [io.md](io.md)).
-
-`textwrap.dedent()` names a non-`str` argument's type by `__name__` in its `TypeError`, because Monty types
-have no `__qualname__` (see [classes.md](classes.md)): a class defined inside a function shows as `'Adder'` where
-CPython shows `'make.<locals>.Adder'`.
 
 ## Star imports
 

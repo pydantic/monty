@@ -1431,16 +1431,50 @@ else:
 }
 
 #[test]
+fn object_identity_and_hash_survive_dump_restore() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+sentinel = object()
+alias = sentinel
+saved_id = id(sentinel)
+saved_hash = hash(sentinel)
+keys = {sentinel: 42}
+",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session");
+    };
+    let result = restored
+        .feed_run(
+            r"
+assert type(sentinel) is object
+assert sentinel is alias
+assert saved_id == id(sentinel)
+assert saved_hash == hash(sentinel)
+assert object.__new__(object) is not sentinel
+keys[alias]
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert_eq!(result, MontyObject::int(42));
+
+    let repr = restored
+        .feed_run("repr(sentinel)", vec![], PrintWriter::Stdout)
+        .unwrap();
+    let output = restored.feed_run("sentinel", vec![], PrintWriter::Stdout).unwrap();
+    assert_eq!(output, MontyObject::repr(repr.as_ref().as_str().unwrap()));
+}
+
+#[test]
 fn object_new_safety_and_excess_args() {
     run(r"
-# object.__new__(object)
-try:
-    object.__new__(object)
-except TypeError as e:
-    assert 'cannot create \'object\' instances' in str(e)
-else:
-    assert False, 'expected TypeError'
-
 # Builtin exception rejection
 try:
     object.__new__(ValueError)

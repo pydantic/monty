@@ -17,7 +17,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::CellValue,
-    intern::{CompileInterns, FunctionId, StringId},
+    intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     prepare::SnippetNames,
     types::{Dict, ForwardRef},
     value::Value,
@@ -602,6 +602,24 @@ impl<'h> VM<'h> {
                     .is_none_or(|id| !self.interns.is_internal_function(id))
             })
             .expect("frozen code has a Python caller")
+    }
+
+    /// The caller frame's module name (`__name__`), for synthesizing a new
+    /// class's `__module__`: the `"__name__"` entry of an explicit globals dict
+    /// when bound, otherwise `'__main__'`.
+    pub(crate) fn caller_module_name(&self) -> Value {
+        if let Some(globals) = self
+            .namespace_frame()
+            .namespace
+            .as_deref()
+            .and_then(FrameNamespace::dict_globals)
+            && let HeapData::Dict(dict) = self.heap.get(globals)
+            && let Some(name) = dict.get_by_str("__name__", self.heap, self.interns)
+        {
+            name.clone_with_heap(self.heap)
+        } else {
+            Value::InternString(self.interns.intern_static(StaticStrings::DunderMain))
+        }
     }
 
     /// Stores one `locals()` entry, skipping unbound slots.

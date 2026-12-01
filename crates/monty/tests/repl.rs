@@ -2513,13 +2513,14 @@ fn repl_host_class_type_attrs_refresh_on_resend() {
     let renamed = host_point_class_type("Renamed", []);
     assert_eq!(
         repl.feed_run(
-            "(r is Point, type(a).__name__, Point.SIDES)",
+            "(r is Point, type(a).__name__, type(a).__qualname__, Point.SIDES)",
             vec![("r".to_owned(), renamed)],
             PrintWriter::Stdout
         )
         .unwrap(),
         MontyObject::tuple([
             MontyObject::bool(true),
+            MontyObject::string("Renamed".to_owned()),
             MontyObject::string("Renamed".to_owned()),
             MontyObject::int(5),
         ])

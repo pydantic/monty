@@ -115,6 +115,9 @@ d = deque([1, 2, 3])
 d.clear()
 assert list(d) == [], 'clear'
 assert len(d) == 0, 'clear resets len'
+empty_iter = iter(d)
+assert d.clear() is None
+assert next(empty_iter, None) is None, 'clearing an empty deque preserves its iterator'
 original = deque([1, 2], maxlen=5)
 copied = original.copy()
 assert list(copied) == [1, 2], 'copy has the same items'
