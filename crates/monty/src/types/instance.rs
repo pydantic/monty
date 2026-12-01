@@ -19,7 +19,7 @@ use crate::{
     intern::Interns,
     modules::{
         ModuleFunctions,
-        copy::{Memo, PyDeepCopy, deep_copy, deep_copy_attrs},
+        copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
     value::{EitherStr, Value},
@@ -86,26 +86,6 @@ impl Instance {
     #[must_use]
     pub fn attrs(&self) -> &Dict {
         &self.attrs
-    }
-}
-
-/// A method bound to an instance, produced by `obj.method` (without calling it).
-///
-/// Calling a `BoundMethod` prepends `instance` to the argument list and invokes
-/// `func`. The common `obj.method()` path skips this allocation by binding and
-/// calling directly in [`Instance::py_call_attr`].
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BoundMethod {
-    /// The bound `self` (a `Value::Ref` to the instance).
-    pub instance: Value,
-    /// The underlying function (`DefFunction`/`Closure`/...).
-    pub func: Value,
-}
-
-impl BoundMethod {
-    /// Allocates `func` bound to `instance`, taking both references.
-    pub(crate) fn allocate(instance: Value, func: Value, heap: &Heap) -> Value {
-        Value::allocate(Self { instance, func }, heap)
     }
 }
 
@@ -349,6 +329,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         }
     }
 
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        if let Some(result) = instance_call_dunder_sync(self.id(), "__delitem__", Some(key), vm)? {
+            result.drop_with(vm);
+            Ok(())
+        } else if class_defines(self.get(vm.heap).class(), "__setitem__", vm) {
+            Err(ExcType::attribute_error_descriptor_hook("__delitem__"))
+        } else {
+            Err(ExcType::type_error_not_sub_deletion(&self.py_type_name(vm), true))
+        }
+    }
+
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         // A callable instance can itself be the class's __call__; bound native
         // dispatch must be guarded even when no Python frame is pushed.
@@ -574,97 +565,6 @@ impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
-    }
-}
-
-impl<'h> HeapRead<'h, BoundMethod> {
-    /// Allocates a method binding this one's function to `instance`, whose
-    /// reference it takes ownership of.
-    ///
-    /// How `copy` rebuilds a method: a fresh binding over the same `__func__`,
-    /// never a copy of the function, which is shared as all functions are.
-    pub(crate) fn allocate_like(&self, instance: Value, vm: &mut VM<'h>) -> Value {
-        let func = self.get(vm.heap).func.clone_with_heap(vm.heap);
-        Value::allocate(BoundMethod { instance, func }, vm.heap)
-    }
-}
-
-impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
-    /// Re-dispatches to the underlying function with the captured receiver
-    /// pushed in front of the call's own arguments.
-    fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        // Nested classmethod bindings forward without pushing a Python frame.
-        if let Err(error) = vm.enter_run_reentry() {
-            args.drop_with(vm);
-            return Err(error.into());
-        }
-        let mut guard = RunReentryGuard::new(vm);
-        let vm = &mut *guard;
-
-        let bound = self.get(vm.heap);
-        let instance = bound.instance.clone_with_heap(vm);
-        let func = bound.func.clone_with_heap(vm);
-        defer_drop!(func, vm);
-        vm.call_function(func, args.prepend(instance))
-    }
-
-    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
-        // Monty has no dedicated `method` type; bound methods report `function`.
-        Type::Function.into()
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
-    fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        // Bound methods hash by identity, consistent with their identity-only
-        // equality (CPython hashes by `(instance, func)` — see limitations/classes.md).
-        Ok(Some(identity_hash(self.id())))
-    }
-
-    fn py_repr_fmt(&self, f: &mut impl Write, _vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        Ok(write!(f, "<bound method>")?)
-    }
-
-    /// Bound receivers and functions are inspectable; function metadata forwards to `__func__`.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let bound = self.get(vm.heap);
-        match attr.as_str(vm.interns) {
-            "__func__" => return Ok(Some(CallResult::Value(bound.func.clone_with_heap(vm.heap)))),
-            "__self__" => return Ok(Some(CallResult::Value(bound.instance.clone_with_heap(vm.heap)))),
-            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" => {}
-            _ => return Ok(None),
-        }
-        let func = self.get(vm.heap).func.clone_with_heap(vm);
-        defer_drop!(func, vm);
-        func.py_getattr(attr, vm).map(Some)
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let bound = self.get(vm.heap);
-        let callable = match attr.as_str(vm.interns) {
-            "__func__" => bound.func.clone_with_heap(vm.heap),
-            "__self__" => bound.instance.clone_with_heap(vm.heap),
-            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" => {
-                let function = bound.func.clone_with_heap(vm.heap);
-                defer_drop!(function, vm);
-                return function.py_value(vm).py_call_attr(vm, attr, args);
-            }
-            _ => {
-                args.drop_with(vm);
-                return Err(ExcType::attribute_error("function", attr.as_str(vm.interns)));
-            }
-        };
-        defer_drop!(callable, vm);
-        vm.call_function(callable, args)
-    }
-}
-
-impl HeapItem for BoundMethod {
-    fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        self.instance.py_dec_ref_ids(stack);
-        self.func.py_dec_ref_ids(stack);
     }
 }
 
@@ -1143,31 +1043,6 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Instance> {
     }
 }
 
-impl<'h> PyDeepCopy<'h> for HeapRead<'h, BoundMethod> {
-    /// Copies a bound method by rebinding its function to a deep copy of its
-    /// receiver — CPython's `_deepcopy_method`.
-    ///
-    /// The receiver goes through the memo, so copying an object and one of its
-    /// methods together binds the copy to the copied object, and an instance
-    /// holding its own method terminates on the shell.
-    #[inline(never)]
-    fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let instance = self.get(vm.heap).instance.clone_with_heap(vm.heap);
-        let copied = deep_copy(&instance, memo, vm);
-        instance.drop_with(vm);
-        Ok(self.allocate_like(copied?, vm))
-    }
-}
-
-/// Binds a callable to an owned reference to its receiver.
-pub(crate) fn bind_method(func: &Value, receiver: HeapId, vm: &VM<'_>) -> Value {
-    vm.heap.inc_ref(receiver);
-    Value::Ref(vm.heap.allocate(HeapData::BoundMethod(BoundMethod {
-        instance: Value::Ref(receiver),
-        func: func.clone_with_heap(vm.heap),
-    })))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fmt;
@@ -1214,14 +1089,17 @@ mod tests {
     }
 
     #[test]
-    fn user_repr_propagates_writer_errors() {
-        let mut executor = Executor::new(
-            "class Example:\n    def __repr__(self):\n        return 'result'\nExample()".to_owned(),
-            "test.py",
-            Vec::new(),
-            CompileOptions::default(),
-        )
-        .unwrap();
+    fn repr_propagates_writer_errors() {
+        for source in [
+            "class Example:\n    def __repr__(self):\n        return 'result'\nExample()",
+            "[].append",
+        ] {
+            assert_repr_write_fails(source);
+        }
+    }
+
+    fn assert_repr_write_fails(source: &str) {
+        let mut executor = Executor::new(source.to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
         let mut heap = Heap::new(16, ResourceTracker::default());
         let globals = executor.empty_globals();
 
@@ -1234,7 +1112,7 @@ mod tests {
                 PrintWriter::Disabled,
             );
             let FrameExit::Return(value) = vm.run_external().unwrap() else {
-                unreachable!("the program returns its instance")
+                unreachable!("the program returns a value")
             };
             defer_drop!(value, vm);
             assert!(
