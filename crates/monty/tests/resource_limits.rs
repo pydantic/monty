@@ -2678,3 +2678,27 @@ fn to_bytes_respects_max_memory() {
     let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
     assert_eq!(err.exc_type(), ExcType::MemoryError);
 }
+
+/// Large `int.to_bytes` and `bool.from_bytes` passes poll execution time budgets in chunks.
+#[test]
+fn timeout_in_to_bytes_and_bool_from_bytes() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "big_neg = -(1 << 64)\nzero_buf = b'\\x00' * 200_000",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .expect("setup should succeed");
+
+    for expr in [
+        "big_neg.to_bytes(200_000, 'big', signed=True)",
+        "(-1).to_bytes(200_000, 'big', signed=True)",
+        "bool.from_bytes(zero_buf)",
+    ] {
+        repl.tracker_mut().set_max_feed_duration(Duration::from_nanos(1));
+        let exc = repl
+            .feed_run(expr, vec![], PrintWriter::Stdout)
+            .expect_err("byte conversion loop must poll the time limit");
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}");
+    }
+}

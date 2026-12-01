@@ -79,6 +79,11 @@ assert bool.from_bytes(b'') is False
 assert bool.from_bytes(b'\x00\x00') is False
 assert bool.from_bytes(b'\x00\x01') is True
 assert bool.from_bytes(b'\xff', signed=True) is True
+assert bool.from_bytes(b'\x00' * 130_000) is False
+assert bool.from_bytes(b'\x00' * 130_000 + b'\x01') is True
+assert (-(1 << 64)).to_bytes(130_005, 'big', signed=True) == b'\xff' * (130_005 - 9) + b'\xff' + b'\x00' * 8
+assert (-(1 << 64)).to_bytes(130_005, 'little', signed=True) == b'\x00' * 8 + b'\xff' + b'\xff' * (130_005 - 9)
+assert (1 << 64).to_bytes(130_005, 'big') == b'\x00' * (130_005 - 9) + b'\x01' + b'\x00' * 8
 assert True.from_bytes(b'\x00') is False
 assert (0).from_bytes(b'\x01\x02') == 258
 

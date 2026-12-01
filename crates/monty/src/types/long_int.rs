@@ -311,21 +311,22 @@ impl<'h> PyInt<'h> {
         let mut buf = try_vec_with_capacity(length)?;
 
         if length > 0 {
+            let tracker = &vm.heap.tracker;
             match self {
                 Self::Small(v) => {
                     let fill = if *v < 0 { 0xff_u8 } else { 0x00_u8 };
-                    buf.resize(length, fill);
+                    fill_buf_checked(&mut buf, length, fill, tracker)?;
                     copy_small_to_buf(*v, order, length, &mut buf);
                 }
                 Self::Interned(id) => {
-                    buf.resize(length, 0x00_u8);
+                    fill_buf_checked(&mut buf, length, 0x00_u8, tracker)?;
                     let big = vm.interns.get_long_int(*id);
-                    copy_bigint_to_buf(big, is_neg, order, &mut buf);
+                    copy_bigint_to_buf(big, is_neg, order, &mut buf, tracker)?;
                 }
                 Self::Heap(value) => {
-                    buf.resize(length, 0x00_u8);
+                    fill_buf_checked(&mut buf, length, 0x00_u8, tracker)?;
                     let big = value.get(vm.heap).inner();
-                    copy_bigint_to_buf(big, is_neg, order, &mut buf);
+                    copy_bigint_to_buf(big, is_neg, order, &mut buf, tracker)?;
                 }
             }
         }
@@ -633,6 +634,22 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     }
 }
 
+/// Bytes processed per execution-budget poll in integer byte conversions.
+const BYTE_CONV_CHUNK: usize = 64 * 1024;
+
+fn fill_buf_checked(buf: &mut Vec<u8>, length: usize, fill: u8, tracker: &ResourceTracker) -> RunResult<()> {
+    let mut filled = 0;
+    while filled < length {
+        if length >= BYTE_CONV_CHUNK {
+            tracker.check_time()?;
+        }
+        let next = filled.saturating_add(BYTE_CONV_CHUNK).min(length);
+        buf.resize(next, fill);
+        filled = next;
+    }
+    Ok(())
+}
+
 fn copy_small_to_buf(v: i64, order: ByteOrder, length: usize, buf: &mut [u8]) {
     let le = v.to_le_bytes();
     let copy_len = length.min(8);
@@ -646,30 +663,58 @@ fn copy_small_to_buf(v: i64, order: ByteOrder, length: usize, buf: &mut [u8]) {
     }
 }
 
-fn copy_bigint_to_buf(big: &BigInt, is_neg: bool, order: ByteOrder, buf: &mut [u8]) {
+fn copy_bigint_to_buf(
+    big: &BigInt,
+    is_neg: bool,
+    order: ByteOrder,
+    buf: &mut [u8],
+    tracker: &ResourceTracker,
+) -> RunResult<()> {
+    let len = buf.len();
     let mut offset = 0;
-    for digit in big.magnitude().iter_u64_digits() {
+    for (i, digit) in big.magnitude().iter_u64_digits().enumerate() {
+        tracker.check_time_every(i)?;
         let le = digit.to_le_bytes();
-        let copy_len = (buf.len() - offset).min(8);
+        let copy_len = (len - offset).min(8);
         buf[offset..offset + copy_len].copy_from_slice(&le[..copy_len]);
         offset += copy_len;
-        if offset >= buf.len() {
+        if offset >= len {
             break;
         }
     }
     if is_neg {
         let mut carry = true;
-        for d in buf.iter_mut() {
-            *d = !*d;
-            if carry {
-                *d = d.wrapping_add(1);
-                carry = *d == 0;
+        for chunk in buf.chunks_mut(BYTE_CONV_CHUNK) {
+            if len >= BYTE_CONV_CHUNK {
+                tracker.check_time()?;
+            }
+            for d in chunk {
+                *d = !*d;
+                if carry {
+                    *d = d.wrapping_add(1);
+                    carry = *d == 0;
+                }
             }
         }
     }
     if order == ByteOrder::Big {
-        buf.reverse();
+        let half = len / 2;
+        let mut i = 0;
+        while i < half {
+            if len >= BYTE_CONV_CHUNK {
+                tracker.check_time()?;
+            }
+            let step = (half - i).min(BYTE_CONV_CHUNK);
+            let (left, right) = buf.split_at_mut(len - i - step);
+            let left_chunk = &mut left[i..i + step];
+            let right_chunk = &mut right[..step];
+            left_chunk.reverse();
+            right_chunk.reverse();
+            left_chunk.swap_with_slice(right_chunk);
+            i += step;
+        }
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -776,8 +821,15 @@ pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) ->
     };
 
     if as_bool {
-        let non_zero = slice.iter().any(|&b| b != 0);
-        return Ok(Value::Bool(non_zero));
+        for chunk in slice.chunks(BYTE_CONV_CHUNK) {
+            if slice.len() >= BYTE_CONV_CHUNK {
+                vm.heap.tracker.check_time()?;
+            }
+            if chunk.iter().any(|&b| b != 0) {
+                return Ok(Value::Bool(true));
+            }
+        }
+        return Ok(Value::Bool(false));
     }
 
     if slice.is_empty() {
