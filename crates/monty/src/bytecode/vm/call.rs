@@ -1175,8 +1175,8 @@ impl<'h> VM<'h> {
 
     /// `cls(*args)` for a class whose MRO defines `__new__`, as CPython's
     /// `type.__call__`: `__new__` (an implicit staticmethod, so passed `cls`)
-    /// runs to completion, then `__init__` runs on its result only if that is
-    /// an instance of `cls`; anything else is returned as is.
+    /// runs to completion. The instance initializer requires ordinary instance storage
+    /// and a result whose class is a subtype of `cls`.
     fn instantiate_with_new(&mut self, class_id: HeapId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
         let this = self;
         defer_drop!(new_func, this);
@@ -1193,7 +1193,10 @@ impl<'h> VM<'h> {
         let instance = this.evaluate_function(new_func, args.prepend(Value::Ref(class_id)))?;
         let (init_args, this) = init_args.into_parts();
         let instance_class = match instance.py_type(this) {
-            TypeRef::Class(actual) if TypeRef::Class(actual).is_subclass_of(TypeRef::Class(class_id), this.heap) => {
+            TypeRef::Class(actual)
+                if instance.is_instance(this.heap)
+                    && TypeRef::Class(actual).is_subclass_of(TypeRef::Class(class_id), this.heap) =>
+            {
                 actual
             }
             _ => {

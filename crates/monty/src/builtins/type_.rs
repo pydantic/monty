@@ -124,8 +124,9 @@ fn create_class(
     // A class statement selects its metaclass before the body runs. A direct call like
     // `M(name, bases, namespace)` starts with M, and a base can supply a more-derived metaclass.
     let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
-    if let TypeRef::Class(id) = metaclass {
-        reject_metaclass_hooks(id, &["__new__", "__init__", "mro"], vm)?;
+    if let TypeRef::Class(metaclass_id) = metaclass {
+        // The selected metaclass defines how the new class is allocated and initialized.
+        reject_metaclass_hooks(metaclass_id, &["__new__", "__init__", "mro"], vm)?;
     }
     let bases = class_bases(bases, vm)?;
     let mro = linearize(&bases, vm)?;
@@ -225,8 +226,8 @@ fn create_class(
 /// Selects a metaclass by nominal subtyping. Duplicate bases and C3 conflicts belong to allocation, after the body.
 ///
 /// [Python's metaclass selection rules](https://docs.python.org/3.14/reference/datamodel.html#determining-the-appropriate-metaclass)
-fn select_metaclass(mut metaclass: TypeRef, tuple: &Tuple, vm: &VM<'_>) -> RunResult<TypeRef> {
-    for (index, base) in tuple.as_slice().iter().enumerate() {
+fn select_metaclass(mut metaclass: TypeRef, bases: &Tuple, vm: &VM<'_>) -> RunResult<TypeRef> {
+    for (index, base) in bases.as_slice().iter().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
         let base_metaclass = base.py_class(vm);
         if metaclass.is_subclass_of(base_metaclass, vm.heap) {
@@ -253,24 +254,25 @@ pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &V
     else {
         return Err(ExcType::not_implemented("Monty requires a metaclass derived from type").into());
     };
-    let tuple = bases
+    let bases = bases
         .get_as::<Tuple>(vm.heap)
         .expect("compiler builds class bases as a tuple");
-    let winner = select_metaclass(initial_metaclass, tuple, vm)?;
-    if let TypeRef::Class(id) = winner {
-        reject_metaclass_hooks(id, &["__prepare__"], vm)?;
-        if let HeapData::Class(meta) = vm.heap.get(id)
-            && let TypeRef::Class(parent) = meta.metaclass()
+    let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
+    if let TypeRef::Class(metaclass_id) = metaclass {
+        // Ordinary attribute lookup for M.__prepare__ can find the hook on M or type(M).
+        reject_metaclass_hooks(metaclass_id, &["__prepare__"], vm)?;
+        if let HeapData::Class(metaclass) = vm.heap.get(metaclass_id)
+            && let TypeRef::Class(metaclass_type_id) = metaclass.metaclass()
         {
-            reject_metaclass_hooks(parent, &["__prepare__"], vm)?;
+            reject_metaclass_hooks(metaclass_type_id, &["__prepare__"], vm)?;
         }
     }
-    Ok(winner.to_value(vm.heap))
+    Ok(metaclass.to_value(vm.heap))
 }
 
-/// Reject Python hooks at the point where CPython would invoke them.
-pub(crate) fn reject_metaclass_hooks(id: HeapId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
-    let HeapData::Class(class) = vm.heap.get(id) else {
+/// Rejects unsupported overrides in the given metaclass's Python MRO.
+pub(crate) fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
+    let HeapData::Class(class) = vm.heap.get(metaclass_id) else {
         unreachable!("a Python metaclass has class storage")
     };
     for name in names {
@@ -285,9 +287,9 @@ pub(crate) fn reject_metaclass_hooks(id: HeapId, names: &[&str], vm: &VM<'_>) ->
 ///
 /// Monty classes can derive from Python classes, native `object` and `type`. Other native
 /// types CPython lets a class subclass are rejected (see `limitations/classes.md`).
-fn class_bases(tuple: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
-    let mut out: Vec<TypeRef> = Vec::with_capacity(tuple.as_slice().len());
-    for (index, base) in tuple.as_slice().iter().enumerate() {
+fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
+    let mut out: Vec<TypeRef> = Vec::with_capacity(bases.as_slice().len());
+    for (index, base) in bases.as_slice().iter().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
         let Some(base) = TypeRef::from_value(base, vm.heap) else {
             return Err(metaclass_conflict());
