@@ -619,6 +619,7 @@ native_types! {
         .ctor(Constructor::Value(Range::init)),
     Slice("slice")
         .builtin()
+        .class_getitem()
         .ctor(Constructor::Value(Slice::init)),
     /// The four `datetime` classes are qualified like `collections.deque`:
     /// this is the `tp_name` CPython gives these C types, so it is the

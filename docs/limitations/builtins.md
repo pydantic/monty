@@ -25,7 +25,7 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `bytearray`, `memoryview`, `object`.
+- **Construction / coercion**: `bytearray`, `frozendict`, `memoryview`, `object`, `sentinel`.
 - **Inheritance**: `super`; call the base explicitly (`Base.__init__(self, ...)`).
 - **Other**: `callable`, `aiter`, `anext`.
 
@@ -34,6 +34,8 @@ works on classes; see [classes.md](classes.md#inheritance).
 
 ## Behavioural divergences
 
+- **Oversized sequence repetition counts** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
+    CPython 3.15 sometimes reports `Python int too large to convert to C ssize_t` instead.
 - **No `__class__` on builtin values** — `[].__class__`, `list.__class__` and
     `list[int].__class__` raise `AttributeError`; only instances of Monty classes
     carry it (see [classes.md](classes.md)). Use `type(x)`.

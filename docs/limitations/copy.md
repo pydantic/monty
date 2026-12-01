@@ -107,8 +107,7 @@ receive CPython's private `_keep_alive` entry (the list CPython stores under
 entry than CPython's would, and re-using one memo dict across separate
 `deepcopy` calls is unsupported — within a single call, sources are pinned.
 
-`deepcopy`'s third parameter, CPython's private `_nil` sentinel, is accepted
-for signature compatibility and ignored.
+`deepcopy` no longer accepts CPython's old private `_nil` parameter, which was removed in Python 3.15.
 
 Passing a `memo` that is neither a dict nor `None` raises
 `TypeError: deepcopy() memo must be a dict or None, not <type>`, where CPython

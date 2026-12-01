@@ -4,8 +4,8 @@ Import gc, pickle and weakref in the methods that use them.
 Monty does not parse `del` (#1032), generators, or method decorators, and its builtin methods are call-only, so: `del x` becomes `x = None` and `del obj.attr` `delattr(obj, attr)`; the error generator in test_writelines_error is an equivalent iterator class; `@support.x` becomes `m = support.x(m)` after the method; the static `buftype` and the pickle tests `ioclass` are plain methods; and `assertRaises(E, stream.method, *args)` becomes `with self.assertRaises(E): stream.method(*args)`.
 On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes it.
 
---- a/test/test_memoryio.py
-+++ b/test/test_memoryio.py
+--- a/test/test_io/test_memoryio.py
++++ b/test/test_io/test_memoryio.py
 @@ -4,14 +4,20 @@
  """
  
@@ -445,15 +445,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
      def test_write_mutating_buffer(self):
          # Test that buffer is exported only once during write().
-@@ -651,7 +714,6 @@
-         self.assertEqual(memio.getvalue(), b"01AAA56789")
-         self.assertEqual(memio.tell(), 5)
- 
--    @support.nomemtest
-     def test_memory_error(self):
-         # gh-157242: io.BytesIO() must not close the file on MemoryError
- 
-@@ -673,6 +735,7 @@
+@@ -672,6 +735,7 @@
              with support.inject_memory_error_cm():
                  stream.truncate(5)
          self.assertEqual(stream.getvalue(), data)
@@ -461,7 +453,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
  
  class TextIOTestMixin:
-@@ -699,12 +762,18 @@
+@@ -698,12 +762,18 @@
      def test_relative_seek(self):
          memio = self.ioclass()
  
@@ -486,7 +478,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
      def test_textio_properties(self):
          memio = self.ioclass()
-@@ -849,11 +918,9 @@
+@@ -848,11 +918,9 @@
      UnsupportedOperation = pyio.UnsupportedOperation
      EOF = ""
  
@@ -501,7 +493,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
  
  class CBytesIOTest(PyBytesIOTest):
-@@ -861,6 +928,9 @@
+@@ -860,6 +928,9 @@
      UnsupportedOperation = io.UnsupportedOperation
  
      def test_truncate_size_changes_stream(self):
@@ -511,7 +503,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
          class Size:
              def __init__(self, action):
                  self.action = action
-@@ -897,7 +967,8 @@
+@@ -896,7 +967,8 @@
          if state[2] is not None:
              self.assertIsInstance(state[2], dict)
          memio.close()
@@ -521,7 +513,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
      def test_setstate(self):
          # This checks whether __setstate__ does proper input validation.
-@@ -905,19 +976,26 @@
+@@ -904,19 +976,26 @@
          memio.__setstate__((b"no error", 0, None))
          memio.__setstate__((bytearray(b"no error"), 0, None))
          memio.__setstate__((b"no error", 0, {'spam': 3}))
@@ -558,7 +550,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
      def test_sizeof(self):
          if support.Py_GIL_DISABLED:
              basesize = support.calcobjsize('P2n2Pni')
-@@ -928,6 +1006,7 @@
+@@ -927,6 +1006,7 @@
          check(io.BytesIO(), basesize )
          n = 1000  # use a variable to prevent constant folding
          check(io.BytesIO(b'a' * n), basesize + sys.getsizeof(b'a' * n))
@@ -566,7 +558,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
      # Various tests of copy-on-write behaviour for BytesIO.
  
-@@ -940,22 +1019,21 @@
+@@ -939,22 +1019,21 @@
          mutation(memio)
          self.assertEqual(sys.getrefcount(imm), old_rc)
  
@@ -593,7 +585,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
      def test_cow_setstate(self):
          # __setstate__ should cause buffer to be released.
          memio = self.ioclass(b'foooooo')
-@@ -963,8 +1041,8 @@
+@@ -962,8 +1041,8 @@
          def mutation(memio):
              memio.__setstate__(state)
          self._test_cow_mutation(mutation)
@@ -604,7 +596,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
      def test_cow_mutable(self):
          # BytesIO should accept only Bytes for copy-on-write sharing, since
          # arbitrary buffer-exporting objects like bytearray() aren't guaranteed
-@@ -973,12 +1051,14 @@
+@@ -972,12 +1051,14 @@
          old_rc = sys.getrefcount(ba)
          memio = self.ioclass(ba)
          self.assertEqual(sys.getrefcount(ba), old_rc)
@@ -620,7 +612,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
              self.assertEqual(memio.tell(), 2)
              self.assertEqual(memio.getvalue(), b"abcd")
              self.assertEqual(bytes(view), b"abcd")
-@@ -1014,24 +1094,35 @@
+@@ -1013,24 +1094,35 @@
          if state[3] is not None:
              self.assertIsInstance(state[3], dict)
          memio.close()
@@ -668,7 +660,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
      def test_write_str_subclass(self):
          # Writing a str subclass should use the subclass's unicode data
-@@ -1056,11 +1147,9 @@
+@@ -1055,11 +1147,9 @@
  class CStringIOPickleTest(PyStringIOPickleTest):
      UnsupportedOperation = io.UnsupportedOperation
  

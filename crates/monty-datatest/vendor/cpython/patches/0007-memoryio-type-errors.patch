@@ -2,8 +2,8 @@ Type-check test_memoryio against the stdlib stubs.
 Under TYPE_CHECKING, base the mixins on TestCase with the fixture attributes their subclasses set.
 Suppress missing API diagnostics in methods excluded from Monty runtime execution (bytearray, memoryview, BufferError, pickle, gc, weakref, array, sys.getrefcount, test.support helpers and the CPython-only setstate APIs).
 
---- a/test/test_memoryio.py
-+++ b/test/test_memoryio.py
+--- a/test/test_io/test_memoryio.py
++++ b/test/test_io/test_memoryio.py
 @@ -19,6 +19,17 @@
      from test import support
      import _pyio as pyio

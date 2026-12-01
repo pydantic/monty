@@ -21,6 +21,7 @@ any code runs.
 - **`try*` / `except*` exception groups** — PEP 654 syntax rejected.
 - **`type` aliases** (PEP 695 `type Foo = int`).
 - **`async for` loops** and **async comprehensions**.
+- **Lazy imports** — `lazy import x` and `lazy from x import y` are rejected rather than run eagerly.
 
 ## Expressions rejected at parse time
 
@@ -44,7 +45,7 @@ it reports the generic form.
 Unpacking a named tuple into too few targets reports its total length, for example
 `ValueError: too many values to unpack (expected 1, got 2)`. CPython omits `got 2` for named tuples.
 
-See [comprehensions.md](comprehensions.md) for the comprehension target restriction.
+See [comprehensions.md](comprehensions.md) for restrictions on comprehension targets and result expressions.
 
 ## Source nesting depth
 

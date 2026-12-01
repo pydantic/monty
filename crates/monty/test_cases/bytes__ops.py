@@ -1,3 +1,10 @@
+import sys
+
+# CPython's specialized repetition slots may report a C ssize_t overflow.
+repetition_overflow = ("cannot fit 'int' into an index-sized integer",)
+if sys.platform != 'monty':
+    repetition_overflow += ('Python int too large to convert to C ssize_t',)
+
 # === Interned and computed operands ===
 for left in [b'\x00\x80\xff', b''.join([b'\x00', b'\x80\xff'])]:
     for right in [b'ab', b''.join([b'a', b'b'])]:
@@ -47,12 +54,12 @@ for left in [b'\x00\x80\xff', b''.join([b'\x00', b'\x80\xff'])]:
         left * 2**63
         assert False, 'expected left * 2**63 to raise'
     except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
+        assert str(exc) in repetition_overflow
     try:
         left * -(2**70)
         assert False, 'expected left * -(2**70) to raise'
     except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
+        assert str(exc) in repetition_overflow
     try:
         'a' in left
         assert False, 'expected a string probe to raise'
@@ -67,12 +74,12 @@ for left in [b'\x00\x80\xff', b''.join([b'\x00', b'\x80\xff'])]:
         left * 2**100
         assert False, 'expected an oversized repetition count to raise'
     except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
+        assert str(exc) in repetition_overflow
     try:
         2**100 * left
         assert False, 'expected an oversized reflected repetition count to raise'
     except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
+        assert str(exc) in repetition_overflow
     try:
         left[3]
         assert False, 'expected bytes index out of range'

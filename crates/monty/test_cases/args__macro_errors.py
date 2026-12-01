@@ -369,7 +369,7 @@ try:
     copy.deepcopy([], {}, None, 1)
     assert False, 'deepcopy() with 4 positionals should raise'
 except TypeError as e:
-    assert str(e) == 'deepcopy() takes from 1 to 3 positional arguments but 4 were given'
+    assert str(e) == 'deepcopy() takes from 1 to 2 positional arguments but 4 were given'
 
 try:
     copy.copy(bogus=1)
@@ -400,7 +400,7 @@ try:
     datetime.date(2024, 1, foo=1)
     assert False, 'date unknown kwarg under at_most_total should raise'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'day' (pos 3)", f'c-unknown-kw: {e}'
+    assert str(e) == "date() missing required argument 'day' (pos 3)", f'c-unknown-kw: {e}'
 
 # === C: unknown kwarg with all required filled (unknown wins after missing check passes) ===
 try:
@@ -408,7 +408,7 @@ try:
     assert False, 'date with extra unknown should raise'
 except TypeError as e:
     # 1 pos + 3 kwargs = 4 total > 3 max → at_most_total fires first.
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'c-atmost-total-precheck: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'c-atmost-total-precheck: {e}'
 
 try:
     datetime.date(2024, day=3, month=2)
@@ -421,27 +421,27 @@ try:
     datetime.datetime(2024, 1, 1, year=2025)
     assert False, 'datetime year pos+kw should raise'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('year') and position (1)", f'c-pos-kw: {e}'
+    assert str(e) == "argument for datetime() given by name ('year') and position (1)", f'c-pos-kw: {e}'
 
 # === C: missing required positional ===
 try:
     datetime.date(2024)
     assert False, 'date with 1 positional should raise missing'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'month' (pos 2)", f'c-missing: {e}'
+    assert str(e) == "date() missing required argument 'month' (pos 2)", f'c-missing: {e}'
 
 # === C: too-many total (at_most_total — date) ===
 try:
     datetime.date(2024, 1, 1, 1)
     assert False, 'date 4 positional should raise'
 except TypeError as e:
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'c-atmost-total-pos: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'c-atmost-total-pos: {e}'
 
 try:
     datetime.date(2024, 1, 1, year=2025)
     assert False, 'date 3pos + dup-kwarg should pre-count to too-many'
 except TypeError as e:
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'c-atmost-total-kwconflict: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'c-atmost-total-kwconflict: {e}'
 
 # === C: too-many positional (kw_only-derived pivot — datetime) ===
 # CPython's `datetime` constructor has 8 positional-or-keyword slots plus
@@ -455,7 +455,7 @@ try:
     datetime.datetime(1, 2, 3, 4, 5, 6, 7, 8, 9)
     assert False, 'datetime 9 positional should raise'
 except TypeError as e:
-    assert str(e) == 'function takes at most 8 positional arguments (9 given)', f'c-atmost-positional: {e}'
+    assert str(e) == 'datetime() takes at most 8 positional arguments (9 given)', f'c-atmost-positional: {e}'
 
 # Regression: the per-arg tail used to report `__pos_count + 1`, missing
 # both the remaining unconsumed positionals *and* any supplied kwargs.
@@ -465,7 +465,7 @@ try:
     datetime.datetime(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     assert False, 'datetime 11 positional should raise'
 except TypeError as e:
-    assert str(e) == 'function takes at most 9 arguments (11 given)', f'c-atmost-positional-many: {e}'
+    assert str(e) == 'datetime() takes at most 9 arguments (11 given)', f'c-atmost-positional-many: {e}'
 
 # Same pivot reached via a kwarg counting toward the total: 9 positionals
 # + 1 kwarg = 10 args > max_total (= 9), so "9 arguments (10 given)".
@@ -473,7 +473,7 @@ try:
     datetime.datetime(1, 2, 3, 4, 5, 6, 7, 8, 9, fold=0)
     assert False, 'datetime 9 positional + fold kwarg should raise'
 except TypeError as e:
-    assert str(e) == 'function takes at most 9 arguments (10 given)', f'c-atmost-positional-kw: {e}'
+    assert str(e) == 'datetime() takes at most 9 arguments (10 given)', f'c-atmost-positional-kw: {e}'
 
 # === Python: too-many positional with >1 extra (count must include remaining iter) ===
 try:
@@ -617,23 +617,25 @@ try:
 except TypeError as e:
     assert str(e) == 'decode() takes at most 2 arguments (3 given)', f'clinic-atmost-total-decode: {e}'
 
-# === C: conversion error beats a same-param conflict ===
+# === date: missing arguments beat conversions and conflicts ===
 try:
     datetime.date('x', year=1)
-    assert False, 'date bad type + conflict should raise the conversion error'
+    assert False, 'date bad type + conflict should report the missing month'
 except TypeError as e:
-    assert str(e) == "'str' object cannot be interpreted as an integer", f'c-convert-vs-conflict: {e}'
+    assert str(e) == "date() missing required argument 'month' (pos 2)", f'c-convert-vs-conflict: {e}'
 
-# === C: conversion error at an earlier param beats a later-param conflict ===
+# === datetime: a later positional/keyword conflict beats conversion ===
 try:
     datetime.datetime('x', 1, 1, 4, hour=5)
-    assert False, 'datetime bad year + hour conflict should raise the conversion error'
+    assert False, 'datetime bad year + hour conflict should report the conflict'
 except TypeError as e:
-    assert str(e) == "'str' object cannot be interpreted as an integer", f'c-convert-vs-later-conflict: {e}'
+    assert str(e) == "argument for datetime() given by name ('hour') and position (4)", (
+        f'c-convert-vs-later-conflict: {e}'
+    )
 
 # === C: kwarg values convert at their parameter position ===
 try:
-    datetime.date(2024, month='x')
+    datetime.date(2024, month='x', day=1)
     assert False, 'date bad-type month kwarg should raise at param 2'
 except TypeError as e:
     assert str(e) == "'str' object cannot be interpreted as an integer", f'c-kwarg-convert: {e}'
@@ -643,21 +645,21 @@ try:
     datetime.date(month='x')
     assert False, 'date missing year should beat month conversion'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'year' (pos 1)", f'c-missing-vs-kwarg-convert: {e}'
+    assert str(e) == "date() missing required argument 'year' (pos 1)", f'c-missing-vs-kwarg-convert: {e}'
 
 # === C: leftover conflict beats leftover unknown kwarg (either order) ===
 try:
     datetime.datetime(2024, 1, 1, bogus=6, year=5)
     assert False, 'datetime conflict + unknown should raise the conflict'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('year') and position (1)", f'c-conflict-vs-unknown: {e}'
+    assert str(e) == "argument for datetime() given by name ('year') and position (1)", f'c-conflict-vs-unknown: {e}'
 
 # === C: among several conflicts the earliest parameter is reported ===
 try:
     datetime.datetime(2024, 1, 1, day=1, month=2)
     assert False, 'datetime double conflict should report month'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('month') and position (2)", f'c-earliest-conflict: {e}'
+    assert str(e) == "argument for datetime() given by name ('month') and position (2)", f'c-earliest-conflict: {e}'
 
 # =====================================================================
 # === Unpack style (`style = unpack` — positional-only, no keywords) ===
@@ -982,19 +984,19 @@ try:
     binascii.unhexlify()
     assert False, 'unhexlify() with no args should raise'
 except TypeError as e:
-    assert str(e) == 'binascii.unhexlify() takes exactly one argument (0 given)'
+    assert str(e) == 'unhexlify() takes exactly 1 positional argument (0 given)'
 
 try:
     binascii.unhexlify(b'ab', 1)
     assert False, 'unhexlify() with 2 positionals should raise'
 except TypeError as e:
-    assert str(e) == 'binascii.unhexlify() takes exactly one argument (2 given)'
+    assert str(e) == 'unhexlify() takes exactly 1 positional argument (2 given)'
 
 try:
     binascii.unhexlify(data=b'ab')
     assert False, 'unhexlify() with a keyword should raise'
 except TypeError as e:
-    assert str(e) == 'binascii.unhexlify() takes no keyword arguments'
+    assert str(e) == 'unhexlify() takes exactly 1 positional argument (0 given)'
 
 # === unpack: crc32's `{name} expected …` arity, kwargs rejected wholesale ===
 try:

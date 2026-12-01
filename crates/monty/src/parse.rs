@@ -1021,6 +1021,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                 };
                 Ok(Node::Assert { test, msg })
             }
+            Stmt::Import(ast::StmtImport {
+                is_lazy: true, range, ..
+            })
+            | Stmt::ImportFrom(ast::StmtImportFrom {
+                is_lazy: true, range, ..
+            }) => Err(ParseError::not_implemented("lazy imports", self.convert_range(range))),
             Stmt::Import(ast::StmtImport { names, range, .. }) => {
                 let position = self.convert_range(range);
                 let import_names = names
@@ -1241,9 +1247,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         ))
     }
 
-    /// Takes a `def`'s parameter and return annotations out of the signature, in
-    /// the order CPython stores them: regular parameters before positional-only
-    /// ones, then `*args`, keyword-only, `**kwargs` and `return`.
+    /// Takes a `def`'s parameter and return annotations out of the signature in source order.
     fn take_function_annotations(
         &mut self,
         params: &mut ast::Parameters,
@@ -1257,9 +1261,9 @@ impl<'a, 'i> Parser<'a, 'i> {
             kwarg,
             ..
         } = params;
-        let mut annotations: Vec<(StringId, Box<AstExpr>)> = args
+        let mut annotations: Vec<(StringId, Box<AstExpr>)> = posonlyargs
             .iter_mut()
-            .chain(posonlyargs.iter_mut())
+            .chain(args.iter_mut())
             .map(|p| &mut p.parameter)
             .chain(vararg.as_deref_mut())
             .chain(kwonlyargs.iter_mut().map(|p| &mut p.parameter))
@@ -2005,6 +2009,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::ListComp(ast::ExprListComp {
                 elt, generators, range, ..
             }) => {
+                self.reject_starred_comprehension(&elt)?;
                 let scope = YieldScope::Comprehension("list comprehension");
                 let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
                 let generators = self.parse_comprehension_generators(generators, scope)?;
@@ -2020,6 +2025,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::SetComp(ast::ExprSetComp {
                 elt, generators, range, ..
             }) => {
+                self.reject_starred_comprehension(&elt)?;
                 let scope = YieldScope::Comprehension("set comprehension");
                 let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
                 let generators = self.parse_comprehension_generators(generators, scope)?;
@@ -2039,16 +2045,8 @@ impl<'a, 'i> Parser<'a, 'i> {
                 range,
                 ..
             }) => {
-                // Ruff models the key as `Option<Box<Expr>>` to represent the
-                // invalid `{**v for ...}` form during error recovery. Real Python
-                // forbids dict unpacking in a comprehension, so ruff also emits a
-                // syntax error for that case; treat `None` here as the same syntax
-                // error to keep behavior consistent if it ever leaks through.
                 let key = key.ok_or_else(|| {
-                    ParseError::syntax(
-                        "dict unpacking is not allowed in dict comprehension".to_string(),
-                        self.convert_range(range),
-                    )
+                    ParseError::not_implemented("unpacking in comprehensions", self.convert_range(range))
                 })?;
                 let scope = YieldScope::Comprehension("dict comprehension");
                 let (key, value) = self.in_yield_scope(scope, |parser| {
@@ -2071,6 +2069,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }) => {
                 let name_id = self.interner.intern("<genexpr>");
                 self.interner.intern(".0");
+                self.reject_starred_comprehension(&elt)?;
                 let scope = YieldScope::GeneratorExpression;
                 let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
                 let generators = self.parse_comprehension_generators(generators, scope)?;
@@ -2609,8 +2608,18 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// Parses comprehension generators (the `for ... in ... if ...` clauses).
     ///
     /// Each generator represents one `for` clause with zero or more `if` filters.
-    /// Multiple generators create nested iteration. Supports both single identifiers
-    /// (`for x in ...`) and tuple unpacking (`for x, y in ...`).
+    /// Rejects the iterable-unpacking form of a comprehension or generator expression.
+    fn reject_starred_comprehension(&self, elt: &AstExpr) -> Result<(), ParseError> {
+        if let AstExpr::Starred(starred) = elt {
+            Err(ParseError::not_implemented(
+                "unpacking in comprehensions",
+                self.convert_range(starred.range),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Parses a comprehension's `for` clauses; all but the first iterable are in `scope`.
     fn parse_comprehension_generators(
         &mut self,

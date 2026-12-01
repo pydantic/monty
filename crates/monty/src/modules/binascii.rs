@@ -113,8 +113,8 @@ pub(super) fn call(vm: &mut VM<'_>, function: BinasciiFunctions, args: ArgValues
     match function {
         BinasciiFunctions::Hexlify => call_hexlify(vm, args, "hexlify"),
         BinasciiFunctions::B2aHex => call_hexlify(vm, args, "b2a_hex"),
-        BinasciiFunctions::Unhexlify => call_unhexlify(vm, args, "binascii.unhexlify"),
-        BinasciiFunctions::A2bHex => call_unhexlify(vm, args, "binascii.a2b_hex"),
+        BinasciiFunctions::Unhexlify => call_unhexlify(vm, args, "unhexlify"),
+        BinasciiFunctions::A2bHex => call_unhexlify(vm, args, "a2b_hex"),
         BinasciiFunctions::B2aBase64 => call_b2a_base64(vm, args),
         BinasciiFunctions::A2bBase64 => call_a2b_base64(vm, args),
         BinasciiFunctions::Crc32 => call_crc32(vm, args),
@@ -152,16 +152,14 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
-/// `binascii.unhexlify(hexstr)` and its `a2b_hex` alias — `METH_O`, so
-/// keywords are rejected wholesale before the arity is even counted, both
-/// under the module-qualified `name`.
+/// Decodes hex digits for `unhexlify` and its `a2b_hex` alias.
 fn call_unhexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value> {
-    let mut positional = args.into_pos_only(name, vm.heap)?;
-    let count = positional.len();
-    let Some(hexstr) = positional.next().filter(|_| count == 1) else {
-        positional.drop_with(vm.heap);
-        return Err(ExcType::type_error_arg_count(name, 1, count));
-    };
+    let count = args.count();
+    if count != 1 {
+        args.drop_with(vm);
+        return Err(ExcType::type_error_named_positional(name, 1, count, true));
+    }
+    let hexstr = args.get_one_arg(name, vm.heap)?;
     defer_drop!(hexstr, vm);
 
     let decoded = hex_decode(decode_input_described(hexstr, vm, "bytes, buffer or ASCII string")?)?;
@@ -453,18 +451,19 @@ fn hex_encode(data: &[u8], sep: Option<u8>, bytes_per_sep: i32, tracker: &Resour
 /// Written as a loop rather than a `collect`: collecting into a `Result`
 /// erases the iterator's lower size hint, so the output would grow by
 /// doubling instead of being reserved once.
-fn hex_decode(data: &[u8]) -> RunResult<Vec<u8>> {
-    if data.len().is_multiple_of(2) {
-        let mut out = Vec::with_capacity(data.len() / 2);
-        for pair in data.as_chunks::<2>().0 {
-            match (hex_digit(pair[0]), hex_digit(pair[1])) {
-                (Some(hi), Some(lo)) => out.push((hi << 4) | lo),
-                _ => return Err(binascii_error("Non-hexadecimal digit found")),
-            }
+pub(super) fn hex_decode(data: &[u8]) -> RunResult<Vec<u8>> {
+    let (pairs, remainder) = data.as_chunks::<2>();
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[high, low] in pairs {
+        match (hex_digit(high), hex_digit(low)) {
+            (Some(high), Some(low)) => out.push((high << 4) | low),
+            _ => return Err(binascii_error("Non-hexadecimal digit found")),
         }
-        Ok(out)
-    } else {
-        Err(binascii_error("Odd-length string"))
+    }
+    match remainder {
+        [last] if hex_digit(*last).is_none() => Err(binascii_error("Non-hexadecimal digit found")),
+        [_] => Err(binascii_error("Odd number of hexadecimal digits")),
+        _ => Ok(out),
     }
 }
 

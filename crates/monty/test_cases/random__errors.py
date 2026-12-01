@@ -448,7 +448,7 @@ try:
     random.setstate((2, ('a',) * 624 + (0,), None))
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'not all arguments converted during string formatting'
+    assert str(exc) == 'not all arguments converted during string formatting (required 0, got 1)'
 try:
     random.setstate((2, (None,) * 624 + (0,), None))
     assert False, 'expected TypeError'

@@ -75,7 +75,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
  
  class _Outcome(object):
-@@ -50,37 +42,8 @@
+@@ -50,37 +45,8 @@
          self.success = True
          self.expectedFailure = None
  
@@ -114,7 +114,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
  
  def _addSkip(result, test_case, reason):
-@@ -168,7 +131,7 @@
+@@ -166,7 +132,7 @@
          test_item.__unittest_skip__ = True
          test_item.__unittest_skip_why__ = reason
          return test_item
@@ -123,7 +123,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
          test_item = reason
          reason = ''
          return decorator(test_item)
-@@ -227,6 +190,8 @@
+@@ -225,6 +191,8 @@
          If args is not empty, call a callable passing positional and keyword
          arguments.
          """
@@ -132,7 +132,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
          try:
              if not _is_subtype(self.expected, self._base_type):
                  raise TypeError('%s() arg 1 must be %s' %
-@@ -270,12 +235,12 @@
+@@ -268,13 +236,13 @@
                                                                  self.obj_name))
              else:
                  self._raiseFailure("{} not raised".format(exc_name))
@@ -148,7 +148,8 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
 +        self.exception = exc_value
          if self.expected_regex is None:
              return True
-@@ -286,13 +251,11 @@
+
+@@ -284,13 +252,11 @@
                       expected_regex.pattern, str(exc_value)))
          return True
  
@@ -163,7 +164,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
      _base_type_str = 'a warning type or tuple of warning types'
  
      def __enter__(self):
-@@ -358,14 +321,14 @@
+@@ -380,14 +346,14 @@
                  self._raiseFailure(f"{exc_name} triggered")
  
  
@@ -186,7 +187,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
  
  class TestCase(object):
-@@ -411,12 +374,6 @@
+@@ -433,12 +399,6 @@
      # of difflib.  See #11763.
      _diffThreshold = 2**16
  
@@ -199,7 +200,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
      def __init__(self, methodName='runTest'):
          """Create an instance of the class that will use the named test
             method when executed. Raises a ValueError if the instance does
-@@ -434,6 +391,6 @@
+@@ -456,7 +416,7 @@
                  raise ValueError("no such test method in %s: %s" %
                        (self.__class__, methodName))
          else:
@@ -207,7 +208,8 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
 +            self._testMethodDoc = getattr(testMethod, '__doc__', None)
          self._cleanups = []
          self._subtest = None
-@@ -480,17 +437,6 @@
+
+@@ -502,17 +462,6 @@
          """
          return _enter_context(cm, self.addCleanup)
  
@@ -225,7 +227,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
      def setUp(self):
          "Hook method for setting up the test fixture before exercising it."
          pass
-@@ -499,19 +445,11 @@
+@@ -521,19 +470,11 @@
          "Hook method for deconstructing the test fixture after testing it."
          pass
  
@@ -246,7 +248,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
      def shortDescription(self):
          """Returns a one-line description of the test, or None if no
-@@ -543,36 +481,9 @@
+@@ -565,36 +506,9 @@
          return "<%s testMethod=%s>" % \
                 (strclass(self.__class__), self._testMethodName)
  
@@ -285,7 +287,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
      def _addExpectedFailure(self, result, exc_info):
          try:
-@@ -593,8 +504,8 @@
+@@ -615,8 +529,8 @@
              # We need to pass an actual exception and traceback to addFailure,
              # otherwise the legacy result can choke.
              try:
@@ -296,7 +298,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  result.addFailure(self, sys.exc_info())
          else:
              addUnexpectedSuccess(self)
-@@ -709,18 +620,6 @@
+@@ -731,18 +645,6 @@
          # even though we no longer use it internally
          return outcome.success
  
@@ -315,16 +317,16 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
      def __call__(self, *args, **kwds):
          return self.run(*args, **kwds)
  
-@@ -872,7 +771,7 @@
+@@ -896,7 +798,7 @@
                                           'ERROR:foo.bar:second message'])
          """
          # Lazy import to avoid importing logging if it is not needed.
 -        from ._log import _AssertLogsContext
 +        from unittest._log import _AssertLogsContext
-         return _AssertLogsContext(self, logger, level, no_logs=False)
+         return _AssertLogsContext(self, logger, level, no_logs=False, formatter=formatter)
  
      def assertNoLogs(self, logger=None, level=None):
-@@ -881,7 +780,7 @@
+@@ -905,7 +807,7 @@
  
          This method must be used as a context manager.
          """
@@ -333,7 +335,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
          return _AssertLogsContext(self, logger, level, no_logs=True)
  
      def _getAssertEqualityFunc(self, first, second):
-@@ -1104,11 +1003,11 @@
+@@ -1128,11 +1030,11 @@
                      differing += ('Unable to index element %d '
                                    'of second %s\n' % (len1, seq_type_name))
          standardMsg = differing
@@ -350,7 +352,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
          msg = self._formatMessage(msg, standardMsg)
          self.fail(msg)
  
-@@ -1217,10 +1116,11 @@
+@@ -1241,10 +1143,11 @@
  
          if d1 != d2:
              standardMsg = '%s != %s' % _common_shorten_repr(d1, d2)
@@ -366,7 +368,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
              self.fail(self._formatMessage(msg, standardMsg))
  
      def assertCountEqual(self, first, second, msg=None):
-@@ -1261,8 +1161,8 @@
+@@ -1285,8 +1188,8 @@
          self.assertIsInstance(second, str, "Second argument is not a string")
  
          if first != second:
@@ -377,7 +379,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  len(second) > self._diffThreshold):
                  self._baseAssertEqual(first, second, msg)
  
-@@ -1379,7 +1279,7 @@
+@@ -1403,7 +1306,7 @@
  
      def assertHasAttr(self, obj, name, msg=None):
          if not hasattr(obj, name):
@@ -386,7 +388,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  standardMsg = f'module {obj.__name__!r} has no attribute {name!r}'
              elif isinstance(obj, type):
                  standardMsg = f'type object {obj.__name__!r} has no attribute {name!r}'
-@@ -1389,7 +1289,7 @@
+@@ -1413,7 +1316,7 @@
  
      def assertNotHasAttr(self, obj, name, msg=None):
          if hasattr(obj, name):
@@ -397,7 +399,7 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  standardMsg = f'type object {obj.__name__!r} has unexpected attribute {name!r}'
 --- a/unittest/util.py
 +++ b/unittest/util.py
-@@ -123,7 +123,7 @@
+@@ -140,7 +140,7 @@
      # elements need not be hashable
      s, t = list(actual), list(expected)
      m, n = len(s), len(t)

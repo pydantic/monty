@@ -192,15 +192,6 @@ impl Path {
         self.root()
     }
 
-    /// Checks if the path is reserved (Windows DOS device names).
-    ///
-    /// For POSIX paths, this always returns `false`.
-    #[must_use]
-    #[expect(clippy::unused_self, reason = "mirrors Path method signature")]
-    pub fn is_reserved(&self) -> bool {
-        false
-    }
-
     /// Returns `true` if this path matches the given glob pattern.
     ///
     /// # Errors
@@ -747,12 +738,6 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         };
         let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
         Ok(Value::Bool(matched))
-    }
-
-    #[pymethod(IsReserved)]
-    fn is_reserved<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("is_reserved", vm.heap)?;
-        Ok(Value::Bool(this.get(vm.heap).is_reserved()))
     }
 
     #[pymethod(Joinpath)]

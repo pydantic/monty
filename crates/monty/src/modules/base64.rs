@@ -13,22 +13,22 @@
 //! Encoders take bytes only; decoders also take ASCII `str` (CPython's
 //! `_bytes_from_decode_data`).
 
-use std::{cmp::Ordering, ops::Range};
+use std::ops::Range;
 
 use monty_types::ResourceTracker;
+use num_traits::{Signed, ToPrimitive};
 
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::HeapData,
     intern::StaticStrings,
-    modules::ModuleFunctions,
+    modules::{ModuleFunctions, binascii::hex_decode},
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        CmpOrder, Module, PyTrait,
+        Module, PyTrait,
         bytes::{PyBytes, allocate_bytes, bytes_repr},
         str::PyStr,
     },
@@ -188,12 +188,18 @@ fn call_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(s, vm);
     defer_drop!(altchars, vm);
 
+    let alt = if matches!(altchars, Value::None) {
+        None
+    } else {
+        check_altchars_len(altchars, vm)?;
+        Some(
+            altchars
+                .as_bytes(vm)
+                .ok_or_else(|| ExcType::type_error(format!("can't concat {} to bytes", altchars.py_type_name(vm))))?,
+        )
+    };
     let mut encoded = b64_encode(s.try_as_bytes(vm)?, &vm.heap.tracker)?;
-    if !matches!(altchars, Value::None) {
-        // CPython asserts on the raw object's length before `bytes.maketrans`
-        // type-checks it, so a 1-byte `str` is an AssertionError, not a TypeError.
-        assert_len(altchars, 2, vm)?;
-        let alt = altchars.try_as_bytes(vm)?;
+    if let Some(alt) = alt {
         translate(&mut encoded, b"+/", alt);
     }
     Ok(allocate_bytes(encoded, vm.heap))
@@ -213,7 +219,12 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let alt = if matches!(altchars, Value::None) {
         None
     } else {
-        Some(decode_chars::<2>(altchars, vm)?)
+        let bytes = decode_input(altchars, vm)?;
+        Some(
+            bytes
+                .try_into()
+                .map_err(|_| ExcType::value_error(format!("invalid altchars: {}", bytes_repr(bytes))))?,
+        )
     };
     let strict = validate.py_bool(vm)?;
     let decoded = b64_decode(input.as_slice(vm), strict, alt)?;
@@ -239,18 +250,27 @@ fn call_standard_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 /// `base64.urlsafe_b64encode(s)` — standard base64 with `-` and `_` in place
 /// of `+` and `/`.
 fn call_urlsafe_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let UrlsafeB64EncodeArgs { s } = UrlsafeB64EncodeArgs::from_args(args, vm)?;
+    let UrlsafeB64EncodeArgs { s, padded } = UrlsafeB64EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
+    defer_drop!(padded, vm);
+    let len = s.try_as_bytes(vm)?.len();
+    let padded = padded.py_bool(vm)?;
     let mut encoded = b64_encode(s.try_as_bytes(vm)?, &vm.heap.tracker)?;
+    if !padded && len % 3 != 0 {
+        encoded.truncate(encoded.len() - (3 - len % 3));
+    }
     translate(&mut encoded, b"+/", b"-_");
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
 /// `base64.urlsafe_b64decode(s)` — the inverse of [`call_urlsafe_b64encode`].
 fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let UrlsafeB64DecodeArgs { s } = UrlsafeB64DecodeArgs::from_args(args, vm)?;
+    let UrlsafeB64DecodeArgs { s, padded } = UrlsafeB64DecodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let decoded = b64_decode(decode_input(s, vm)?, false, Some(*b"-_"))?;
+    defer_drop!(padded, vm);
+    let input = DecoderInput::new(s, vm)?;
+    let padded = padded.py_bool(vm)?;
+    let decoded = b64_decode_with_padding(input.as_slice(vm), false, Some(*b"-_"), padded)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
 
@@ -273,13 +293,13 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(map01, vm);
 
     let input = DecoderInput::new(s, vm)?;
-    if !input.as_slice(vm).len().is_multiple_of(8) {
-        return Err(incorrect_padding());
-    }
     let map01 = if matches!(map01, Value::None) {
         None
     } else {
-        Some(decode_chars::<1>(map01, vm)?[0])
+        let [digit] = decode_input(map01, vm)? else {
+            return Err(ExcType::value_error("maketrans arguments must have same length"));
+        };
+        Some(*digit)
     };
     let fold = casefold.py_bool(vm)?;
     let decoded = b32_decode(input.as_slice(vm), B32_ALPHABET, fold, map01)?;
@@ -302,9 +322,6 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(casefold, vm);
 
     let input = DecoderInput::new(s, vm)?;
-    if !input.as_slice(vm).len().is_multiple_of(8) {
-        return Err(incorrect_padding());
-    }
     let fold = casefold.py_bool(vm)?;
     let decoded = b32_decode(input.as_slice(vm), B32HEX_ALPHABET, fold, None)?;
     Ok(allocate_bytes(decoded, vm.heap))
@@ -382,7 +399,10 @@ fn call_b85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B85DecodeArgs { b } = B85DecodeArgs::from_args(args, vm)?;
     defer_drop!(b, vm);
 
-    let decoded = b85_decode(decode_input(b, vm)?, B85_ALPHABET, "base85")?;
+    let decoded = b85_decode(
+        decode_input_described(b, vm, "bytes, buffer or ASCII string")?,
+        B85_ALPHABET,
+    )?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
 
@@ -400,7 +420,10 @@ fn call_z85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Z85DecodeArgs { s } = Z85DecodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
 
-    let decoded = b85_decode(decode_input(s, vm)?, Z85_ALPHABET, "z85")?;
+    let decoded = b85_decode(
+        decode_input_described(s, vm, "bytes, buffer or ASCII string")?,
+        Z85_ALPHABET,
+    )?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
 
@@ -438,11 +461,9 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if adobe {
         encoded.splice(0..0, *A85_ADOBE_START);
     }
-    // CPython only consults the width when it is truthy, and wraps the framed
-    // result — so the opening marker counts towards the first line.
-    if wrapcol.py_bool(vm)? {
-        let width = a85_wrapcol(wrapcol, if adobe { 2 } else { 1 }, vm)?;
-        encoded = a85_wrap(&encoded, width, adobe, &vm.heap.tracker)?;
+    let width = a85_width(wrapcol, vm)?;
+    if width != 0 {
+        encoded = a85_wrap(&encoded, width.max(if adobe { 2 } else { 1 }), adobe, &vm.heap.tracker)?;
     }
     if adobe {
         encoded.extend_from_slice(A85_ADOBE_END);
@@ -467,27 +488,16 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(adobe, vm);
     defer_drop!(ignorechars, vm);
 
-    let input = DecoderInput::new(b, vm)?;
     let adobe = adobe.py_bool(vm)?;
-    let body = a85_body_range(input.as_slice(vm), adobe)?;
     let fold = foldspaces.py_bool(vm)?;
-    let data = &input.as_slice(vm)[body];
+    let data = decode_input_described(b, vm, "bytes, buffer or ASCII string")?;
+    let ignorechars = ignorechars
+        .as_ref()
+        .map_or(Ok(&b" \t\n\r\x0b"[..]), |value| value.try_as_bytes(vm))?;
+    let data = &data[a85_body_range(data, adobe)?];
     let capacity = a85_decoded_size(data, fold);
-    let input_copy_size = if ignorechars.is_some() { data.len() } else { 0 };
-    check_estimated_size(capacity.saturating_add(input_copy_size), &vm.heap.tracker)?;
-    let decoded = if let Some(ignore) = ignorechars.as_ref() {
-        // Python membership may re-enter the VM while the decoder scans its input.
-        let owned = data.to_vec();
-        a85_decode(&owned, fold, capacity, |i, byte| {
-            vm.heap.tracker.check_time_every(i)?;
-            ignore.py_contains(&Value::Int(i64::from(byte)), vm)
-        })?
-    } else {
-        a85_decode(data, fold, capacity, |i, byte| {
-            vm.heap.tracker.check_time_every(i)?;
-            Ok(matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b))
-        })?
-    };
+    check_estimated_size(capacity, &vm.heap.tracker)?;
+    let decoded = a85_decode(data, fold, ignorechars, capacity)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
 
@@ -584,9 +594,6 @@ struct A85EncodeArgs {
 /// Argument shape for
 /// `a85decode(b, *, foldspaces=False, adobe=False, ignorechars=b' \t\n\r\v')`.
 ///
-/// `ignorechars` is absent rather than defaulted: CPython tests membership in
-/// whatever object was passed, so an explicit argument takes a different path
-/// from the built-in set.
 #[derive(FromArgs)]
 #[from_args(name = "a85decode", style = def)]
 struct A85DecodeArgs {
@@ -616,8 +623,21 @@ macro_rules! single_arg_struct {
 
 single_arg_struct!(StandardB64EncodeArgs, "standard_b64encode");
 single_arg_struct!(StandardB64DecodeArgs, "standard_b64decode");
-single_arg_struct!(UrlsafeB64EncodeArgs, "urlsafe_b64encode");
-single_arg_struct!(UrlsafeB64DecodeArgs, "urlsafe_b64decode");
+#[derive(FromArgs)]
+#[from_args(name = "urlsafe_b64encode", style = def)]
+struct UrlsafeB64EncodeArgs {
+    s: Value,
+    #[from_args(kw_only, default = Value::Bool(true))]
+    padded: Value,
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "urlsafe_b64decode", style = def)]
+struct UrlsafeB64DecodeArgs {
+    s: Value,
+    #[from_args(kw_only, default = Value::Bool(false))]
+    padded: Value,
+}
 single_arg_struct!(B32EncodeArgs, "b32encode");
 single_arg_struct!(B32HexEncodeArgs, "b32hexencode");
 single_arg_struct!(B16EncodeArgs, "b16encode");
@@ -664,6 +684,11 @@ pub(super) fn b64_encode_reserving(data: &[u8], extra: usize, tracker: &Resource
 /// transcribes CPython's, since which error an input produces depends on
 /// exactly where CPython gives up.
 pub(super) fn b64_decode(data: &[u8], strict: bool, alt: Option<[u8; 2]>) -> RunResult<Vec<u8>> {
+    b64_decode_with_padding(data, strict, alt, true)
+}
+
+/// Decodes complete or unpadded final Base64 groups, according to `padded`.
+fn b64_decode_with_padding(data: &[u8], strict: bool, alt: Option<[u8; 2]>, padded: bool) -> RunResult<Vec<u8>> {
     let mut out: Vec<u8> = Vec::with_capacity(data.len().div_ceil(4) * 3);
     let mut quad_pos = 0u8;
     let mut leftchar = 0u8;
@@ -749,8 +774,10 @@ pub(super) fn b64_decode(data: &[u8], strict: bool, alt: Option<[u8; 2]>) -> Run
         Ok(out)
     } else if quad_pos == 1 {
         Err(invalid_data_characters(out.len()))
-    } else {
+    } else if padded {
         Err(incorrect_padding())
+    } else {
+        Ok(out)
     }
 }
 
@@ -807,55 +834,67 @@ fn b32_encode(data: &[u8], alphabet: &[u8; 32], tracker: &ResourceTracker) -> Ru
     Ok(out)
 }
 
-/// Decodes base32 over `alphabet`.
-///
-/// Assumes the caller has already checked that the length is a multiple of
-/// eight. Translation applies before padding removal and case folding.
+/// Decodes padded RFC 4648 base32, checking characters before final padding.
 fn b32_decode(data: &[u8], alphabet: &[u8; 32], casefold: bool, map01: Option<u8>) -> RunResult<Vec<u8>> {
-    let translate_digit = |byte| match (byte, map01) {
-        (b'0', Some(_)) => b'O',
-        (b'1', Some(one)) => one,
-        _ => byte,
-    };
-    let stripped = {
-        let mut end = data.len();
-        while end > 0 && translate_digit(data[end - 1]) == b'=' {
-            end -= 1;
-        }
-        &data[..end]
-    };
-    let pad_chars = data.len() - stripped.len();
-
-    let mut out = Vec::with_capacity(stripped.len() / 8 * 5 + 5);
-    let mut last_acc: u64 = 0;
-    for group in stripped.chunks(8) {
-        let mut acc: u64 = 0;
-        for &raw in group {
-            let byte = translate_digit(raw);
+    let mut out = Vec::with_capacity(data.len().div_ceil(8) * 5);
+    let mut values = [u8::MAX; 256];
+    for (index, &digit) in alphabet.iter().enumerate() {
+        values[usize::from(digit)] = u8::try_from(index).expect("base32 digit fits u8");
+    }
+    let mut pads = 0_usize;
+    let mut digits = 0_usize;
+    let mut bits = 0;
+    let mut acc: u16 = 0;
+    for &byte in data {
+        let byte = match (byte, map01) {
+            (b'0', Some(_)) => b'O',
+            (b'1', Some(one)) => one,
+            _ => byte,
+        };
+        if byte == b'=' {
+            let partial = digits % 8;
+            if matches!(partial, 1 | 3 | 6) {
+                break;
+            }
+            if partial == 0 || partial + pads == 8 {
+                return Err(binascii_error(if digits == 0 {
+                    "Leading padding not allowed"
+                } else {
+                    "Excess padding not allowed"
+                }));
+            }
+            pads += 1;
+        } else {
             let digit = if casefold { byte.to_ascii_uppercase() } else { byte };
-            let Some(value) = alphabet.iter().position(|&c| c == digit) else {
-                return Err(binascii_error("Non-base32 digit found"));
-            };
-            acc = (acc << 5) | u64::try_from(value).expect("alphabet index fits u64");
+            let value = values[usize::from(digit)];
+            if value == u8::MAX {
+                return Err(binascii_error("Only base32 data is allowed"));
+            }
+            if pads != 0 {
+                return Err(binascii_error(if digits % 8 + pads == 8 {
+                    "Excess data after padding"
+                } else {
+                    "Discontinuous padding not allowed"
+                }));
+            }
+            digits += 1;
+            bits += 5;
+            acc = (acc << 5) | u16::from(value);
+            if bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits).to_le_bytes()[0]);
+            }
         }
-        last_acc = acc;
-        // A short final group is still written as five bytes here and trimmed
-        // below, exactly as CPython's `decoded[-5:] = last[:leftover]` does.
-        out.extend_from_slice(&acc.to_be_bytes()[3..]);
     }
-
-    // 0, 1, 3, 4 and 6 are the pad counts a base32 encoder can emit.
-    if !matches!(pad_chars, 0 | 1 | 3 | 4 | 6) {
-        return Err(incorrect_padding());
+    if matches!(digits % 8, 1 | 3 | 6) {
+        Err(binascii_error(format!(
+            "Invalid base32-encoded string: number of data characters ({digits}) cannot be 1, 3, or 6 more than a multiple of 8"
+        )))
+    } else if !(digits + pads).is_multiple_of(8) {
+        Err(incorrect_padding())
+    } else {
+        Ok(out)
     }
-    if pad_chars > 0 && !out.is_empty() {
-        let shifted = last_acc << (5 * pad_chars);
-        let leftover = (43 - 5 * pad_chars) / 8;
-        let tail = shifted.to_be_bytes();
-        out.truncate(out.len() - 5);
-        out.extend_from_slice(&tail[3..3 + leftover]);
-    }
-    Ok(out)
 }
 
 /// Encodes bytes as uppercase hex (`b16encode`).
@@ -871,27 +910,12 @@ fn b16_encode(data: &[u8], tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
     Ok(out)
 }
 
-/// Decodes hex digits, accepting lowercase when case folding is enabled.
-///
-/// CPython screens the whole input for non-`[0-9A-F]` bytes before
-/// `binascii.unhexlify` sees it, so a bad digit outranks an odd length.
+/// Strict Base16 rejects lowercase hex before passing the data to `unhexlify`.
 fn b16_decode(data: &[u8], casefold: bool) -> RunResult<Vec<u8>> {
-    let digit = |byte| match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'A'..=b'F' => Ok(byte - b'A' + 10),
-        b'a'..=b'f' if casefold => Ok(byte - b'a' + 10),
-        _ => Err(binascii_error("Non-base16 digit found")),
-    };
-    let (pairs, trailing) = data.as_chunks::<2>();
-    let mut out = Vec::with_capacity(pairs.len());
-    for &[high, low] in pairs {
-        out.push((digit(high)? << 4) | digit(low)?);
+    if !casefold && data.iter().any(|byte| matches!(byte, b'a'..=b'f')) {
+        return Err(binascii_error("Non-base16 digit found"));
     }
-    if let [last] = trailing {
-        digit(*last)?;
-        return Err(binascii_error("Odd-length string"));
-    }
-    Ok(out)
+    hex_decode(data)
 }
 
 /// Encodes bytes as base85 over `alphabet`, five characters per four bytes.
@@ -925,12 +949,8 @@ fn b85_encode(data: &[u8], alphabet: &[u8; 85], pad: bool, tracker: &ResourceTra
     Ok(out)
 }
 
-/// Decodes base85 over `alphabet`, with `codec` naming the scheme in errors.
-///
-/// A trailing partial group is completed with the alphabet's highest character
-/// and the extra bytes trimmed off, so any input length decodes. Unlike the
-/// other decoders here, failures are plain `ValueError`s, as CPython's are.
-fn b85_decode(data: &[u8], alphabet: &[u8; 85], codec: &str) -> RunResult<Vec<u8>> {
+/// Decodes base85 over `alphabet` and rejects a one-character final group.
+fn b85_decode(data: &[u8], alphabet: &[u8; 85]) -> RunResult<Vec<u8>> {
     let table = base85_table(alphabet);
     let padding = (5 - data.len() % 5) % 5;
     let mut out = Vec::with_capacity(data.len().div_ceil(5) * 4);
@@ -941,15 +961,17 @@ fn b85_decode(data: &[u8], alphabet: &[u8; 85], codec: &str) -> RunResult<Vec<u8
         for offset in 0..5 {
             // Positions past the end are the virtual padding: the top digit.
             let value = match chunk.get(offset) {
-                Some(byte) => table[usize::from(*byte)].ok_or_else(|| {
-                    codec_value_error(format!("bad {codec} character at position {}", start + offset))
-                })?,
+                Some(byte) => table[usize::from(*byte)]
+                    .ok_or_else(|| binascii_error(format!("bad Base85 character at position {}", start + offset)))?,
                 None => 84,
             };
             acc = acc * 85 + u64::from(value);
         }
         let word = u32::try_from(acc)
-            .map_err(|_| codec_value_error(format!("{codec} overflow in hunk starting at byte {start}")))?;
+            .map_err(|_| binascii_error(format!("Base85 overflow in hunk starting at byte {start}")))?;
+        if chunk.len() == 1 {
+            return Err(binascii_error("Incomplete Base85 group"));
+        }
         out.extend_from_slice(&word.to_be_bytes());
     }
 
@@ -1041,95 +1063,66 @@ fn a85_wrap(result: &[u8], width: usize, adobe: bool, tracker: &ResourceTracker)
     Ok(out)
 }
 
-/// Resolves `max(2 if adobe else 1, wrapcol)` and the index `range` then needs.
-///
-/// Both of CPython's failure modes live here: a `wrapcol` that cannot be
-/// ordered against an `int` fails in `max`, and one that wins the comparison
-/// but is no index — a `float` of one or more — fails in `range`.
-fn a85_wrapcol(wrapcol: &Value, floor: u8, vm: &mut VM<'_>) -> RunResult<usize> {
-    let wider = match wrapcol.py_cmp(&Value::Int(i64::from(floor)), vm)? {
-        CmpOrder::Ordered(Ordering::Greater) => true,
-        // `NaN` is neither larger nor smaller, so the floor stands, as in `max`.
-        CmpOrder::Ordered(_) | CmpOrder::Unordered => false,
-        CmpOrder::Incomparable => {
-            return Err(ExcType::type_error_ordering(">", &wrapcol.py_type_name(vm), "int"));
-        }
-    };
-    if wider {
-        a85_width(wrapcol, vm)
-    } else {
-        Ok(usize::from(floor))
-    }
-}
-
-/// Converts a `wrapcol` that won the `max` into a line length.
-///
-/// CPython feeds it to `range`, which takes an arbitrary `int`, so a width
-/// past the address space is not an error — everything lands on one line.
-/// Having beaten a floor of 1, such a width can only be large and positive.
+/// Converts `wrapcol` to a nonnegative line length.
 fn a85_width(wrapcol: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
-    let long = match wrapcol {
-        Value::InternLongInt(_) => true,
-        Value::Ref(heap_id) => matches!(vm.heap.get(*heap_id), HeapData::LongInt(_)),
-        _ => false,
-    };
-    if long {
-        Ok(usize::MAX)
-    } else {
-        Ok(usize::try_from(wrapcol.as_int(vm)?).unwrap_or(usize::MAX))
+    let width = wrapcol.py_index(vm)?;
+    defer_drop!(width, vm);
+    match width {
+        Value::Bool(width) => Ok(usize::from(*width)),
+        Value::Int(width) if *width < 0 => Err(ExcType::value_error_negative_int()),
+        Value::Int(width) => usize::try_from(*width).map_err(|_| ExcType::overflow_c_size_t()),
+        _ => {
+            let width = width.as_long_int(vm).expect("py_index returned an integer");
+            if width.is_negative() {
+                Err(ExcType::value_error_negative_int())
+            } else {
+                width.to_usize().ok_or_else(ExcType::overflow_c_size_t)
+            }
+        }
     }
 }
 
 /// Strips the `<~` / `~>` framing when `adobe` is set, leaving the digits.
 ///
-/// Only the terminator is required — PDF streams carry it without the opening
-/// marker — and the two overlap in `b'<~>'`, where Python's slicing yields an
-/// empty body rather than failing.
+/// Only the terminator is required; PDF streams may omit the opening marker.
 fn a85_body_range(data: &[u8], adobe: bool) -> RunResult<Range<usize>> {
     if !adobe {
         Ok(0..data.len())
     } else if data.ends_with(A85_ADOBE_END) {
         let end = data.len() - A85_ADOBE_END.len();
-        let start = if data.starts_with(A85_ADOBE_START) {
+        let start = if data[..end].starts_with(A85_ADOBE_START) {
             A85_ADOBE_START.len()
         } else {
             0
         };
-        Ok(start.min(end)..end)
+        Ok(start..end)
     } else {
-        Err(codec_value_error("Ascii85 encoded byte sequences must end with b'~>'"))
+        Err(binascii_error("Ascii85 encoded byte sequences must end with b'~>'"))
     }
 }
 
 /// Decodes Ascii85, transcribing CPython's byte-at-a-time loop.
 ///
-/// The four `u`s appended to the input flush a trailing partial group, exactly
-/// as CPython's `b + b'u' * 4` does; the bytes they contributed are trimmed
-/// off again at the end, so a group left one digit short decodes to nothing.
+/// A partial group is extended with `u` and trimmed to the bytes it carries.
 ///
 /// Alone among the decoders this can outgrow its input, so its buffer is sized
 /// by [`a85_decoded_size`] rather than from the input's length.
-fn a85_decode(
-    data: &[u8],
-    foldspaces: bool,
-    capacity: usize,
-    mut skips: impl FnMut(usize, u8) -> RunResult<bool>,
-) -> RunResult<Vec<u8>> {
+fn a85_decode(data: &[u8], foldspaces: bool, ignorechars: &[u8], capacity: usize) -> RunResult<Vec<u8>> {
     let mut out: Vec<u8> = Vec::with_capacity(capacity);
     let mut acc: u64 = 0;
     let mut digits = 0u8;
-    // Counts only the bytes reaching `skips`, the one arm whose cost grows with
-    // a caller's `ignorechars`. Indexing by position instead would let input
-    // that lands those bytes off the poll's stride skip the clock entirely.
-    let mut ignored = 0usize;
+    let mut ignored = [false; 256];
+    for &byte in ignorechars {
+        ignored[usize::from(byte)] = true;
+    }
 
-    for byte in data.iter().copied().chain([A85_LAST_DIGIT; 4]) {
+    for &byte in data {
         if (A85_FIRST_DIGIT..=A85_LAST_DIGIT).contains(&byte) {
             acc = acc * 85 + u64::from(byte - A85_FIRST_DIGIT);
             digits += 1;
             if digits == 5 {
                 // Five digits reach 85**5 - 1, half again as much as a word holds.
-                let word = u32::try_from(acc).map_err(|_| codec_value_error("Ascii85 overflow"))?;
+                let word = u32::try_from(acc).map_err(|_| binascii_error("Ascii85 overflow"))?;
                 out.extend_from_slice(&word.to_be_bytes());
                 acc = 0;
                 digits = 0;
@@ -1138,33 +1131,33 @@ fn a85_decode(
             // The short forms stand for a whole word, so they cannot appear
             // part-way through one.
             if digits != 0 {
-                return Err(codec_value_error("z inside Ascii85 5-tuple"));
+                return Err(binascii_error("'z' inside Ascii85 5-tuple"));
             }
             out.extend_from_slice(&[0; 4]);
         } else if foldspaces && byte == b'y' {
             if digits != 0 {
-                return Err(codec_value_error("y inside Ascii85 5-tuple"));
+                return Err(binascii_error("'y' inside Ascii85 5-tuple"));
             }
             out.extend_from_slice(b"    ");
-        } else {
-            let skip = skips(ignored, byte)?;
-            ignored += 1;
-            if !skip {
-                return Err(codec_value_error(format!(
-                    "Non-Ascii85 digit found: {}",
-                    char::from(byte)
-                )));
-            }
+        } else if !ignored[usize::from(byte)] {
+            return Err(binascii_error(format!("Non-Ascii85 digit found: {}", char::from(byte))));
         }
     }
 
-    // Each digit still held stood for a byte the input never carried. The flush
-    // guarantees a whole word was written, so there is always that much to trim.
-    out.truncate(out.len() - usize::from(4 - digits));
+    if digits == 1 {
+        return Err(binascii_error("Incomplete Ascii85 group"));
+    }
+    if digits > 1 {
+        for _ in digits..5 {
+            acc = acc * 85 + 84;
+        }
+        let word = u32::try_from(acc).map_err(|_| binascii_error("Ascii85 overflow"))?;
+        out.extend_from_slice(&word.to_be_bytes()[..usize::from(digits - 1)]);
+    }
     Ok(out)
 }
 
-/// How many bytes [`a85_decode`] writes before its trailing trim.
+/// Upper bound on the bytes written by [`a85_decode`].
 ///
 /// The input's length is no guide: five ordinary digits decode to four bytes,
 /// but `z` (and `y` when folding) stands for a whole four-byte word, so a
@@ -1183,12 +1176,6 @@ fn a85_decoded_size(data: &[u8], foldspaces: bool) -> usize {
     // The decode appends four digits of its own, so a partial group is flushed
     // as a whole one. Saturating so a 32-bit target reports a rejectable size.
     digits.div_ceil(5).saturating_add(words).saturating_mul(4)
-}
-
-/// Builds the plain `ValueError` the ascii85 and base85 codecs raise — not
-/// `binascii.Error`, since none of them reaches `binascii`.
-fn codec_value_error(message: impl Into<String>) -> RunError {
-    SimpleException::new_msg(ExcType::ValueError, message.into()).into()
 }
 
 /// Rewrites `data` in place, mapping each byte of `from` to the byte at the
@@ -1282,39 +1269,22 @@ fn input_type_check<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
         .ok_or_else(|| ExcType::type_error(format!("expected bytes-like object, not {}", value.py_type_name(vm))))
 }
 
-/// Reproduces `assert len(value) == expected, repr(value)` on a raw argument.
-fn assert_len(value: &Value, expected: usize, vm: &mut VM<'_>) -> RunResult<()> {
+/// Checks the length of the encoder's alternate alphabet before it checks the type.
+fn check_altchars_len(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     let Some(len) = value.py_len(vm) else {
         return Err(ExcType::type_error(format!(
             "object of type '{}' has no len()",
             value.py_type_name(vm)
         )));
     };
-    if len == expected {
+    if len == 2 {
         Ok(())
     } else {
-        Err(assertion_error(value, vm)?)
+        let repr = value.py_repr(vm)?;
+        defer_drop!(repr, vm);
+        let repr = repr.as_str(vm).expect("py_repr returns str");
+        Err(ExcType::value_error(format!("invalid altchars: {repr}")))
     }
-}
-
-/// The same assertion, but against already-coerced bytes.
-///
-/// The decoders coerce before asserting, so both the length and the `repr` in
-/// the message come from the bytes — `b64decode(s, altchars='-')` reports
-/// `b'-'`, not the `str` the caller passed.
-fn decode_chars<const N: usize>(value: &Value, vm: &VM<'_>) -> RunResult<[u8; N]> {
-    let bytes = decode_input(value, vm)?;
-    bytes
-        .try_into()
-        .map_err(|_| SimpleException::new_msg(ExcType::AssertionError, bytes_repr(bytes)).into())
-}
-
-/// Builds the `AssertionError` whose message is `repr(value)`.
-fn assertion_error(value: &Value, vm: &mut VM<'_>) -> RunResult<RunError> {
-    let repr = value.py_repr(vm)?;
-    defer_drop!(repr, vm);
-    let message = repr.as_str(vm).expect("py_repr returns str").to_owned();
-    Ok(SimpleException::new_msg(ExcType::AssertionError, message).into())
 }
 
 /// `binascii.Error("Incorrect padding")` — shared by the base64 and base32

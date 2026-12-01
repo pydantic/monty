@@ -29,13 +29,13 @@ try:
     list(**1)
     assert False, 'list with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('list() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     ValueError(**1)
     assert False, 'ValueError with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('ValueError() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     list(a=1, **{'a': 2})
@@ -49,79 +49,79 @@ try:
     bool(**1)
     assert False, 'bool with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('bool() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     int(**1)
     assert False, 'int with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('int() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     float(**1)
     assert False, 'float with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('float() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     str(**1)
     assert False, 'str with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('str() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     bytes(**1)
     assert False, 'bytes with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('bytes() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     tuple(**1)
     assert False, 'tuple with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('tuple() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     dict(**1)
     assert False, 'dict with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('dict() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     set(**1)
     assert False, 'set with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('set() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     frozenset(**1)
     assert False, 'frozenset with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('frozenset() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     range(**1)
     assert False, 'range with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('range() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     slice(**1)
     assert False, 'slice with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('slice() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     type(**1)
     assert False, 'type with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('type() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     property(**1)
     assert False, 'property with non-mapping **arg should raise TypeError'
 except TypeError as e:
-    assert e.args == ('property() argument after ** must be a mapping, not int',)
+    assert e.args == ('Value after ** must be a mapping, not int',)
 
 try:
     ValueError(a=1, **{'a': 2})

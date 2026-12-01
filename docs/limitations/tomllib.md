@@ -1,9 +1,9 @@
 # `tomllib` module
 
-Monty's `tomllib` provides `loads`, `load` and the `TOMLDecodeError` exception.
+Monty's `tomllib` parses TOML 1.1 and provides `loads`, `load` and the `TOMLDecodeError` exception.
 The parser is a port of CPython's pure-Python implementation: the accepted grammar, the table and
 namespace rules (dotted keys, redefinition, frozen inline containers) and the error messages, with
-their `(at line N, column M)` / `(at end of document)` suffix, match CPython 3.14.
+their `(at line N, column M)` / `(at end of document)` suffix, match CPython 3.15.
 
 ## `tomllib.loads(s, /)`
 

@@ -67,8 +67,8 @@ except ValueError as e:
     assert str(e) == 'Unknown timespec value'
 
 for _args, _kwargs, _msg in [
-    ((5,), {}, 'isoformat() argument 1 must be str, not int'),
-    ((None,), {}, 'isoformat() argument 1 must be str, not None'),
+    ((5,), {}, "isoformat() argument 'timespec' must be str, not int"),
+    ((None,), {}, "isoformat() argument 'timespec' must be str, not None"),
     (('auto', 'x'), {}, 'isoformat() takes at most 1 argument (2 given)'),
     ((), {'spec': 'minutes'}, "isoformat() got an unexpected keyword argument 'spec'"),
 ]:
@@ -185,25 +185,25 @@ try:
     time(1, 2, 3, 4, None, 5)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'function takes at most 5 positional arguments (6 given)'
+    assert str(e) == 'time() takes at most 5 positional arguments (6 given)'
 
 try:
     time(1, 2, 3, 4, None, 5, 6)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'function takes at most 6 arguments (7 given)'
+    assert str(e) == 'time() takes at most 6 arguments (7 given)'
 
 try:
     time(1, hour=2)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('hour') and position (1)"
+    assert str(e) == "argument for time() given by name ('hour') and position (1)"
 
 try:
     time(0, foo=1)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == "this function got an unexpected keyword argument 'foo'"
+    assert str(e) == "time() got an unexpected keyword argument 'foo'"
 
 try:
     time(1.5)
@@ -289,7 +289,7 @@ try:
     time(1).strftime(5)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'strftime() argument 1 must be str, not int'
+    assert str(e) == "strftime() argument 'format' must be str, not int"
 
 # f-string format specs go through strftime, as they do for date and datetime
 assert f'{time(12, 30):%H-%M}' == '12-30'
@@ -323,7 +323,7 @@ try:
     time.fromisoformat(5)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'fromisoformat: argument must be str'
+    assert str(e) == 'fromisoformat() argument must be str, not int'
 
 try:
     time.fromisoformat()

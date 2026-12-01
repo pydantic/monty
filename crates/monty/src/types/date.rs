@@ -180,23 +180,20 @@ pub(crate) fn to_ymd(date: Date) -> (i32, u32, u32) {
 /// Constructor for `date(year, month, day)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?;
-    let date = from_ymd(year, month, day)?;
+    let fields = [year, month, day];
+    defer_drop!(fields, vm);
+    let [year, month, day] = fields;
+    let date = from_ymd(c_int(year, vm)?, c_int(month, vm)?, c_int(day, vm)?)?;
     Ok(Value::allocate(date, vm.heap))
 }
 
-/// Argument shape for `date(year, month, day)`.
-///
-/// CPython's `date()` is C-implemented (`PyArg_ParseTupleAndKeywords`), hence
-/// `style = c` — "function takes at most N arguments", "function missing
-/// required argument 'X' (pos N)", etc. Unlike `datetime()` it has no
-/// keyword-only fields, so the derive keeps the plain (non-"positional")
-/// at-most wording automatically.
+/// Arguments to `date(year, month, day)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c, at_most_total)]
+#[from_args(name = "date", style = c_named, at_most_total)]
 struct DateInitArgs {
-    year: i32,
-    month: i32,
-    day: i32,
+    year: Value,
+    month: Value,
+    day: Value,
 }
 
 /// Reads `date.today()` from the session's clock in the session zone. A `CallHost`
@@ -219,10 +216,8 @@ pub(crate) fn class_fromtimestamp(vm: &mut VM<'_>, args: ArgValues) -> RunResult
         .reject_kwargs("date.fromtimestamp", vm.heap)?
         .get_one_arg("date.fromtimestamp", vm.heap)?;
     defer_drop!(value, vm);
-    // `date` floors to whole seconds and uses `__index__`-style wording, where
-    // `datetime` rounds to microseconds and names both numeric types.
     let (seconds, micros) = datetime::timestamp_parts(value, datetime::TimestampRounding::Floor, vm)?
-        .ok_or_else(|| ExcType::type_error_not_integer(&value.py_type_name(vm)))?;
+        .ok_or_else(|| ExcType::type_error_not_real_number(&value.py_type_name(vm)))?;
     let offset = datetime::timestamp_zone(seconds, micros, &vm.env.os_policy.timezone).offset_seconds;
     let local = datetime::timestamp_wall_clock(seconds, micros, offset)?;
     Ok(Value::allocate(Date(local.date()), vm.heap))
@@ -245,7 +240,7 @@ pub(crate) fn date_from_ordinal(ordinal: i32) -> RunResult<Date> {
 
 /// Classmethod `date.fromordinal(ordinal)`: construct a `date` from a proleptic Gregorian ordinal.
 pub(crate) fn class_fromordinal(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let FromOrdinalArgs { ordinal } = FromOrdinalArgs::from_args(args, vm)?;
+    let ordinal = ordinal(args, "date.fromordinal", vm)?;
     let date = date_from_ordinal(ordinal)?;
     Ok(Value::allocate(date, vm.heap))
 }
@@ -287,10 +282,10 @@ pub(crate) fn allocate_ymd(year: i32, month: i32, day: i32, heap: &Heap) -> Valu
 
 /// Extracts a string from a `Value` for use by classmethods.
 pub(crate) fn extract_str_arg(value: &Value, method_name: &str, heap: &Heap, interns: &Interns) -> RunResult<String> {
-    value
-        .as_str_heap(heap, interns)
-        .map(str::to_owned)
-        .ok_or_else(|| ExcType::type_error(format!("{method_name}: argument must be str")))
+    value.as_str_heap(heap, interns).map(str::to_owned).ok_or_else(|| {
+        let got = value.py_type_heap(heap).cpython_arg_name(heap, interns);
+        ExcType::type_error(format!("{method_name}() argument must be str, not {got}"))
+    })
 }
 
 impl HeapItem for Date {
@@ -550,12 +545,8 @@ pub(crate) fn invalid_strftime_error() -> RunError {
 /// `strftime() missing required argument 'format' (pos 1)` and
 /// `strftime() takes at most 1 argument (2 given)`.
 ///
-/// `bad_arg` opts the wrong-type wording into CPython's `_PyArg_BadArgument`
-/// form (`strftime() argument 1 must be str, not <type>`), including the
-/// `None`-vs-`NoneType` special case — so the type-check logic lives in
-/// the derive rather than a hand-written extract helper.
 #[derive(FromArgs)]
-#[from_args(name = "strftime", style = c_named, at_most_total, bad_arg)]
+#[from_args(name = "strftime", style = c_named, at_most_total, bad_arg_named)]
 pub(crate) struct StrftimeArgs {
     pub(crate) format: StrArg,
 }
@@ -740,10 +731,15 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
     }
 }
 
-/// Argument shape for `date.fromordinal(ordinal)` and `datetime.fromordinal(ordinal)`.
-#[derive(FromArgs)]
-#[from_args(name = "fromordinal", style = parse_tuple)]
-pub(crate) struct FromOrdinalArgs {
-    #[from_args(pos_only)]
-    pub(crate) ordinal: i32,
+/// Reads the single positional ordinal accepted by `date` and `datetime`.
+pub(crate) fn ordinal(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<i32> {
+    let value = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?;
+    defer_drop!(value, vm);
+    c_int(value, vm)
+}
+
+/// Reads a C `int` using `PyLong_AsInt`'s overflow wording.
+pub(crate) fn c_int(value: &Value, vm: &mut VM<'_>) -> RunResult<i32> {
+    let number = value.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
+    i32::try_from(number).map_err(|_| ExcType::overflow_c_int())
 }

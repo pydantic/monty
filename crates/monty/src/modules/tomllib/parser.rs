@@ -477,8 +477,7 @@ fn parse_array(src: &str, pos: usize, depth: usize, tracker: &ResourceTracker) -
     }
 }
 
-/// `{k = v, ...}`: single-line, with its own namespace flags since dotted keys
-/// inside it may not reopen an inline container.
+/// `{k = v, ...}` has its own namespace flags so dotted keys cannot reopen an inline container.
 fn parse_inline_table(
     src: &str,
     pos: usize,
@@ -488,7 +487,7 @@ fn parse_inline_table(
     let bytes = src.as_bytes();
     let mut table = TomlTable::default();
     let mut flags = Flags::default();
-    let mut pos = skip_chars(bytes, pos + 1, is_ws);
+    let mut pos = skip_comments_and_array_ws(bytes, pos + 1)?;
     if bytes.get(pos) == Some(&b'}') {
         return Ok((pos + 1, TomlValue::Table(table)));
     }
@@ -511,16 +510,19 @@ fn parse_inline_table(
         }
         let is_container = value.is_container();
         nest.insert(key_stem.clone(), value, tracker)?;
-        pos = skip_chars(bytes, pos, is_ws);
+        pos = skip_comments_and_array_ws(bytes, pos)?;
         match bytes.get(pos) {
             Some(b'}') => return Ok((pos + 1, TomlValue::Table(table))),
             Some(b',') => {}
             _ => return decode_error("Unclosed inline table", pos),
         }
+        pos = skip_comments_and_array_ws(bytes, pos + 1)?;
+        if bytes.get(pos) == Some(&b'}') {
+            return Ok((pos + 1, TomlValue::Table(table)));
+        }
         if is_container {
             flags.set(&key, FROZEN, true, tracker)?;
         }
-        pos = skip_chars(bytes, pos + 1, is_ws);
     }
 }
 
@@ -625,9 +627,11 @@ fn parse_basic_str_escape(src: &str, pos: usize, multiline: bool) -> ParseResult
         return Ok((skip_chars(bytes, pos, is_ws_or_newline), None));
     }
     let replacement = match escape {
+        b"\\x" => return parse_hex_char(src, pos, 2),
         b"\\u" => return parse_hex_char(src, pos, 4),
         b"\\U" => return parse_hex_char(src, pos, 8),
         b"\\b" => '\u{8}',
+        b"\\e" => '\u{1b}',
         b"\\t" => '\t',
         b"\\n" => '\n',
         b"\\f" => '\u{c}',
@@ -639,7 +643,7 @@ fn parse_basic_str_escape(src: &str, pos: usize, multiline: bool) -> ParseResult
     Ok((pos, Some(replacement)))
 }
 
-/// The `hex_len` digits of a `\u` / `\U` escape, which must name a scalar value.
+/// The digits of a `\x`, `\u` or `\U` escape, which must name a scalar value.
 fn parse_hex_char(src: &str, pos: usize, hex_len: usize) -> ParseResult<(usize, Option<char>)> {
     let bytes = src.as_bytes();
     let hex = bytes
@@ -757,21 +761,21 @@ fn match_datetime(bytes: &[u8], pos: usize) -> Option<DateTimeMatch> {
     Some((end, date, Some((time, offset_seconds))))
 }
 
-/// `RE_LOCALTIME` at `pos`: `HH:MM:SS` with an optional fraction, of which the
-/// first six digits are kept.
+/// `RE_LOCALTIME` at `pos`: `HH:MM`, optionally with seconds and fractional seconds.
 fn match_time(bytes: &[u8], pos: usize) -> Option<(usize, TomlTime)> {
     let hour = match_digit_pair(bytes, pos, is_hour_pair)?;
     if bytes.get(pos + 2) != Some(&b':') {
         return None;
     }
     let minute = match_digit_pair(bytes, pos + 3, |tens, _| tens <= 5)?;
-    if bytes.get(pos + 5) != Some(&b':') {
-        return None;
-    }
-    let second = match_digit_pair(bytes, pos + 6, |tens, _| tens <= 5)?;
-    let mut end = pos + 8;
+    let seconds = if bytes.get(pos + 5) == Some(&b':') {
+        match_digit_pair(bytes, pos + 6, |tens, _| tens <= 5)
+    } else {
+        None
+    };
+    let mut end = pos + if seconds.is_some() { 8 } else { 5 };
     let mut microsecond = 0;
-    if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+    if seconds.is_some() && bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
         let digits_start = end + 1;
         end = skip_chars(bytes, digits_start, |byte| byte.is_ascii_digit());
         let kept = &bytes[digits_start..(digits_start + 6).min(end)];
@@ -783,7 +787,7 @@ fn match_time(bytes: &[u8], pos: usize) -> Option<(usize, TomlTime)> {
         TomlTime {
             hour,
             minute,
-            second,
+            second: seconds.unwrap_or(0),
             microsecond,
         },
     ))

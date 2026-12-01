@@ -229,17 +229,8 @@ assert Path('/').anchor == '/'
 assert Path('').anchor == ''
 assert Path('.').anchor == ''
 
-# === is_reserved method ===
-assert Path('/usr/bin').is_reserved() is False
-assert Path('usr/bin').is_reserved() is False
-assert Path('').is_reserved() is False
-assert Path('NUL').is_reserved() is False
-assert Path('CON').is_reserved() is False
-try:
-    Path('a').is_reserved(1)
-    assert False, 'expected TypeError'
-except TypeError:
-    pass
+# Path.is_reserved() was removed in Python 3.15.
+assert not hasattr(Path('a'), 'is_reserved'), 'is_reserved was removed'
 
 # === match method ===
 assert Path('/a/b/c.py').match('*.py') is True

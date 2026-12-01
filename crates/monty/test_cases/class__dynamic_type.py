@@ -123,7 +123,7 @@ try:
     type('A', (), [])
     assert False, 'expected bad dict error'
 except TypeError as exc:
-    assert str(exc) == 'type.__new__() argument 3 must be dict, not list'
+    assert str(exc) == 'type.__new__() argument 3 must be dict or frozendict, not list'
 
 try:
     type('A', [], {}, x=1)
@@ -141,4 +141,4 @@ try:
     type('A', (), 1)
     assert False, 'expected bad dict error'
 except TypeError as exc:
-    assert str(exc) == 'type.__new__() argument 3 must be dict, not int'
+    assert str(exc) == 'type.__new__() argument 3 must be dict or frozendict, not int'

@@ -67,23 +67,19 @@ fn call_copy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     shallow_copy(x, vm)
 }
 
-/// CPython's signature. `_nil` is its private "missing from `memo`" sentinel,
-/// accepted for arity parity and never read.
+/// Arguments to `copy.deepcopy(x, memo=None)`.
 #[derive(FromArgs)]
 #[from_args(name = "deepcopy", style = def)]
 struct DeepcopyArgs {
     x: Value,
     #[from_args(default = Value::None, static_string = "Memo")]
     memo: Value,
-    #[from_args(default = Value::None, static_string = "NilSentinel")]
-    _nil: Value,
 }
 
 /// `copy.deepcopy(x, memo=None)`: rebuilds `x` and everything it holds.
 fn call_deepcopy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DeepcopyArgs { x, memo, _nil: nil } = DeepcopyArgs::from_args(args, vm)?;
+    let DeepcopyArgs { x, memo } = DeepcopyArgs::from_args(args, vm)?;
     defer_drop!(x, vm);
-    defer_drop!(nil, vm);
     let memo = Memo::new(memo, vm)?;
     let mut guard = DropGuard::new(memo, vm);
     let (memo, vm) = guard.as_parts_mut();

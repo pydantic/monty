@@ -28,7 +28,7 @@ is **not** implemented: the sandbox has no home directory.
 ## Pure (no I/O) methods and attributes
 
 Implemented: `name`, `parent`, `stem`, `suffix`, `suffixes`, `parts`,
-`anchor`, `drive`, `root`, `is_absolute()`, `is_reserved()`, `joinpath(*other)`,
+`anchor`, `drive`, `root`, `is_absolute()`, `joinpath(*other)`,
 `with_name(name)`, `with_stem(stem)`, `with_suffix(suffix)`,
 `match(path_pattern, *, case_sensitive=None)`, `as_posix()`, `__fspath__()`.
 
@@ -74,7 +74,7 @@ Not implemented: `touch`, `chmod`, `lchmod`, `owner`,
 
 Each reads the whole subtree it needs from the host in one call when it is called, then globs or walks that snapshot
 inside the sandbox (`os.walk` and `os.scandir` work the same way, see [os.md](os.md)).
-Pattern semantics follow CPython 3.14's: hidden files match `*`, `**` descends only real directories unless
+Hidden files match `*`, and `**` descends only real directories unless
 `recurse_symlinks=True`, other wildcards descend symlinked ones, a trailing `/` selects directories, and an explicit
 `case_sensitive` matches literal parts by listing.
 

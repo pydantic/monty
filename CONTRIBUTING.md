@@ -1,6 +1,6 @@
 # Contributing to Monty
 
-Monty targets CPython 3.14, with known divergences documented in [`limitations/`](limitations/).
+Monty targets CPython 3.15, with known divergences documented in [`limitations/`](limitations/).
 
 Monty is developed with AI assistance, however we also expect contributors to have good oversight of their agents and sufficient understanding to justify any changes proposed.
 

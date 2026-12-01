@@ -38,6 +38,12 @@ pub(crate) fn parse(input: &str, format: &str, policy: &OsPolicy, tracker: &Reso
     });
     let matched = match_fields(input, &expanded, names.as_ref(), tracker)?.ok_or_else(mismatch)?;
     if !matched.remaining.is_empty() {
+        if matched.colon_offset && !matched.remaining.starts_with(':') {
+            return Err(ExcType::value_error(format_args!(
+                "Missing colon in %:z before '{}', got '{}'",
+                matched.remaining, input
+            )));
+        }
         return Err(ExcType::value_error(format_args!(
             "unconverted data remains: {}",
             matched.remaining
@@ -79,6 +85,7 @@ struct MatchedFields<'a> {
     /// `%f`, matched here because Jiff's fraction accepts nine digits to CPython's six.
     nanosecond: Option<i32>,
     offset_seconds: Option<i32>,
+    colon_offset: bool,
     inconsistent_offset: Option<&'a str>,
 }
 
@@ -152,8 +159,11 @@ fn retry_field<'f>(
     while let Some(mut field) = fields.pop() {
         if let Some(shorter) = field.shorter.take() {
             field.len = shorter;
-            // Only `%f` has more than one shorter length.
-            field.shorter = (field.field == 'f' && shorter > 1).then(|| shorter - 1);
+            field.shorter = match field.field {
+                'f' if shorter > 1 => Some(shorter - 1),
+                'z' | 'q' if shorter > 0 => Some(0),
+                _ => None,
+            };
             let next = (field.field_start + shorter, field.after);
             fields.push(field);
             return Some(next);
@@ -188,9 +198,11 @@ fn field_lengths(input: &str, field: char, zones: Option<&[String; 2]>) -> Optio
             return (digits > 0).then(|| (digits, (digits > 1).then(|| digits - 1)));
         }
         'Z' => zone_length(input, zones)?,
-        'z' => {
-            let token = offset_at(input)?;
-            return Some((token.len, token.without_seconds));
+        'z' | 'q' => {
+            let Some(token) = offset_at(input, field == 'q') else {
+                return Some((0, None));
+            };
+            return Some((token.len, token.without_seconds.or(Some(0))));
         }
         _ => unreachable!("split_field only returns supported clock and zone fields"),
     };
@@ -228,11 +240,13 @@ fn collect_fields<'a>(
                 matched.nanosecond = Some(digits * scale);
             }
             'Z' => {}
-            'z' => {
-                let offset = offset_at(token)?;
-                matched.offset_seconds = Some(offset.offset_seconds);
-                if !offset.colons_agree {
-                    matched.inconsistent_offset = Some(token);
+            'z' | 'q' => {
+                if let Some(offset) = offset_at(token, field.field == 'q') {
+                    matched.colon_offset = field.field == 'q';
+                    matched.offset_seconds = Some(offset.offset_seconds);
+                    if !offset.colons_agree {
+                        matched.inconsistent_offset = Some(token);
+                    }
                 }
             }
             _ => unreachable!("split_field only returns supported clock and zone fields"),
@@ -252,7 +266,7 @@ fn split_field(format: &str) -> Option<(&str, char, &str)> {
     while let Some((at, c)) = chars.next() {
         if c == '%' {
             let (_, field) = chars.next()?;
-            if matches!(field, 'H' | 'I' | 'S' | 'f' | 'p' | 'z' | 'Z') {
+            if matches!(field, 'H' | 'I' | 'S' | 'f' | 'p' | 'z' | 'q' | 'Z') {
                 return Some((&format[..at], field, &format[at + 2..]));
             }
         }
@@ -305,19 +319,24 @@ fn zone_length(input: &str, zones: Option<&[String; 2]>) -> Option<usize> {
 }
 
 /// Expands clock aliases so their seconds and meridiem also use Python semantics.
-/// Rejects directives outside CPython's `_strptime` table, which Jiff would otherwise parse,
-/// and drops flags and widths, which CPython ignores (`%-f` is `%f`).
+/// Rejects directives outside CPython's `_strptime` table before passing them to Jiff.
 fn expand_format(format: &str) -> RunResult<String> {
     let mut out = String::with_capacity(format.len());
     let mut rest = format;
+    let mut has_year = false;
+    let mut has_day = false;
     while let Some(at) = rest.find('%') {
         let (literal, directive) = rest.split_at(at);
         out.push_str(literal);
         let (end, key) = strptime_directive(directive);
+        has_year |= matches!(key, "Y" | "y" | "G");
+        has_day |= key == "d";
         match key {
             "" => return Err(ExcType::strptime_stray_percent(format)),
             "c" => out.push_str("%a %b %e %H:%M:%S %Y"),
-            "x" => out.push_str("%m/%d/%y"),
+            "D" | "x" => out.push_str("%m/%d/%y"),
+            "F" => out.push_str("%Y-%m-%d"),
+            ":z" => out.push_str("%q"),
             "X" | "T" => out.push_str("%H:%M:%S"),
             "r" => out.push_str("%I:%M:%S %p"),
             "R" => out.push_str("%H:%M"),
@@ -328,6 +347,13 @@ fn expand_format(format: &str) -> RunResult<String> {
             _ => return Err(ExcType::strptime_bad_directive(key, format)),
         }
         rest = &directive[end..];
+    }
+    if has_day && !has_year {
+        return Err(ExcType::value_error(
+            "Day of month directive '%d' may not be used without a year directive. Parsing dates involving a day of \
+             month without a year is ambiguous and fails to parse leap day. Add a year to the input and format. See \
+             https://github.com/python/cpython/issues/70647.",
+        ));
     }
     out.push_str(rest);
     Ok(out)
@@ -340,16 +366,20 @@ fn strptime_directive(directive: &str) -> (usize, &str) {
         .find(|c: char| !matches!(c, '-' | '_' | '0' | '^' | '#') && !c.is_ascii_digit())
         .map_or(directive.len(), |at| 1 + at);
     let key = &directive[flags..];
+    if key.starts_with(":z") {
+        return (flags + 2, &directive[1..flags + 2]);
+    }
     let modifier = usize::from(key.starts_with(['O', 'E']));
     let conversion = key[modifier..]
         .chars()
         .next()
         .filter(|c| !c.is_whitespace())
         .map_or(0, char::len_utf8);
-    (flags + modifier + conversion, &key[..modifier + conversion])
+    let end = flags + modifier + conversion;
+    (end, &directive[1..end])
 }
 
-/// Whether CPython 3.14's `_strptime` table has `key`, including its `O` locale forms.
+/// Whether CPython's `_strptime` table has `key`, including its `O` locale forms.
 fn is_strptime_directive(key: &str) -> bool {
     let mut chars = key.chars();
     match (chars.next(), chars.next(), chars.next()) {
@@ -403,7 +433,7 @@ struct ZoneToken {
 }
 
 /// Matches whole-second offsets; fractional offsets remain unsupported.
-fn offset_at(input: &str) -> Option<ZoneToken> {
+fn offset_at(input: &str, require_colons: bool) -> Option<ZoneToken> {
     let bytes = input.as_bytes();
     if bytes.first() == Some(&b'Z') {
         return Some(ZoneToken {
@@ -420,13 +450,18 @@ fn offset_at(input: &str) -> Option<ZoneToken> {
     };
     let (hours, at) = two_digits(bytes, 1)?;
     let minute_colon = bytes.get(at) == Some(&b':');
+    if require_colons && !minute_colon {
+        return None;
+    }
     let (minutes, minute_end) = colon_pair(bytes, at)?;
     if minutes > 59 {
         return None;
     }
     let second_colon = bytes.get(minute_end) == Some(&b':');
     let (seconds, len, colons_agree) = match colon_pair(bytes, minute_end) {
-        Some((seconds, next)) if seconds <= 59 => (seconds, next, second_colon == minute_colon),
+        Some((seconds, next)) if seconds <= 59 && (!require_colons || second_colon) => {
+            (seconds, next, second_colon == minute_colon)
+        }
         _ => (0, minute_end, true),
     };
     Some(ZoneToken {

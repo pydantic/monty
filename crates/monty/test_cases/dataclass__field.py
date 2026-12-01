@@ -1,3 +1,4 @@
+import sys
 from dataclasses import MISSING, dataclass, field
 
 # === default_factory builds a fresh value per instance ===
@@ -99,20 +100,26 @@ except ValueError as e:
 
 # === MISSING is a singleton compared by identity ===
 assert MISSING is MISSING
-# It is a plain object of its own private type, as CPython's `_MISSING_TYPE()` is.
-assert repr(type(MISSING)) == "<class 'dataclasses._MISSING_TYPE'>"
-assert type(MISSING).__name__ == '_MISSING_TYPE'
 assert isinstance(MISSING, type(MISSING))
 missing_repr = repr(MISSING)
-assert missing_repr.startswith('<dataclasses._MISSING_TYPE object at 0x')
+if sys.platform == 'monty':
+    assert repr(type(MISSING)) == "<class 'dataclasses._MISSING_TYPE'>"
+    assert type(MISSING).__name__ == '_MISSING_TYPE'
+    assert missing_repr.startswith('<dataclasses._MISSING_TYPE object at 0x')
+    metadata_repr = 'mappingproxy({})'
+else:
+    assert repr(type(MISSING)) == "<class 'sentinel'>"
+    assert type(MISSING).__name__ == 'sentinel'
+    assert missing_repr == 'MISSING'
+    metadata_repr = 'frozendict()'
 assert str(MISSING) == missing_repr
 assert bool(MISSING) is True
 assert MISSING != None
 assert hash(MISSING) == hash(MISSING)
-# An unadopted `field()` has no annotation, so its whole repr matches CPython.
+# An unadopted `field()` has no annotation.
 assert repr(field()) == (
     f'Field(name=None,type=None,default={missing_repr},default_factory={missing_repr},'
-    f'init=True,repr=True,hash=None,compare=True,metadata=mappingproxy({{}}),'
+    f'init=True,repr=True,hash=None,compare=True,metadata={metadata_repr},'
     f'kw_only={missing_repr},doc=None,_field_type=None)'
 )
 # It is what an unset default or factory reads as, on both kinds of field.

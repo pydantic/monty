@@ -101,13 +101,14 @@ try:
     binascii.unhexlify(b'abc')
     assert False, 'expected binascii.Error'
 except binascii.Error as exc:
-    assert str(exc) == 'Odd-length string'
+    assert str(exc) == 'Odd number of hexadecimal digits'
 
-try:
-    binascii.unhexlify(b'zz')
-    assert False, 'expected binascii.Error'
-except binascii.Error as exc:
-    assert str(exc) == 'Non-hexadecimal digit found'
+for data in (b'zz', b'abz'):
+    try:
+        binascii.unhexlify(data)
+        assert False, 'expected binascii.Error'
+    except binascii.Error as exc:
+        assert str(exc) == 'Non-hexadecimal digit found'
 
 try:
     binascii.unhexlify('caf\xe9')

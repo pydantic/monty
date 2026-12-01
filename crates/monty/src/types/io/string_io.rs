@@ -632,13 +632,19 @@ impl<'h> HeapObjectRead<'h, StringIo> {
 
     /// `truncate(size=None, /)`: `None` truncates at the position.
     fn truncate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let size = args.reject_kwargs("StringIO.truncate", vm.heap)?;
-        let size = optional_size(size.get_zero_one_arg("truncate", vm.heap)?, vm)?;
+        let size = args
+            .reject_kwargs("StringIO.truncate", vm.heap)?
+            .get_zero_one_arg("truncate", vm.heap)?;
+        defer_drop!(size, vm);
+        let size = match size {
+            None | Some(Value::None) => None,
+            Some(size) => Some(size.as_int_with_overflow(vm, ExcType::overflow_c_long)?),
+        };
         let stream = self.get_mut(vm.heap);
         ensure_open(stream)?;
         let size = match size {
             None => stream.pos,
-            Some(size) if size < 0 => return Err(ExcType::value_error(format!("Negative size value {size}"))),
+            Some(size) if size < 0 => return Err(ExcType::value_error(format!("negative pos value {size}"))),
             Some(size) => stream_position(size)?,
         };
         stream.truncate(size);

@@ -18,7 +18,7 @@ Project goals:
 - **Simplicity**: Clean, understandable implementation focused on a Python subset
 - **Snapshotting and iteration**: Plan is to allow code to be iteratively executed and snapshotted at each function call
 - **Cross-platform**: Runs on Linux, macOS, and Windows (and any other OS that can run Rust)
-- Targets the latest stable version of Python, currently Python 3.14
+- Targets the latest stable version of Python, currently Python 3.15
 
 ## `monty-types` — shared boundary types
 
@@ -1141,7 +1141,7 @@ where they are. Change one and you must change all of them:
 ### Reviewer Notes
 
 Monty implements a limited subset of CPython.
-Its behaviour should match CPython 3.14 except where documented in `limitations`.
+Its behaviour should match CPython 3.15 except where documented in `limitations`.
 
 The list of stdlib modules in `docs/limitations/index.md` must be updated if a new standard library module is implemented.
 

@@ -1,8 +1,5 @@
 import base64
 import binascii
-import sys
-
-memoryview_prefix = '' if sys.platform == 'monty' else 'memoryview: '
 
 # === b64encode / b64decode ===
 assert base64.b64encode(b'') == b''
@@ -46,6 +43,13 @@ assert base64.standard_b64decode(b'++8=') == b'\xfb\xef'
 assert base64.urlsafe_b64encode(b'\xfb\xef') == b'--8='
 assert base64.urlsafe_b64decode(b'--8=') == b'\xfb\xef'
 assert base64.urlsafe_b64decode('--8=') == b'\xfb\xef'
+assert base64.urlsafe_b64encode(b'\xfb\xef', padded=False) == b'--8'
+assert base64.urlsafe_b64decode('--8') == b'\xfb\xef'
+try:
+    base64.urlsafe_b64decode('--8', padded=True)
+    assert False, 'expected binascii.Error'
+except binascii.Error as exc:
+    assert str(exc) == 'Incorrect padding'
 # urlsafe decoding leaves the standard alphabet working too
 assert base64.urlsafe_b64decode(b'++8=') == b'\xfb\xef'
 
@@ -173,7 +177,7 @@ try:
     base64.b64encode(b'abc', altchars='-_')
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "a bytes-like object is required, not 'str'"
+    assert str(exc) == "can't concat str to bytes"
 
 # altchars is length-checked before its type, so a non-sized value fails in `len()`
 try:
@@ -182,18 +186,17 @@ try:
 except TypeError as exc:
     assert str(exc) == "object of type 'int' has no len()"
 
-# altchars of the wrong length trips base64.py's own assert
 try:
     base64.b64encode(b'abc', altchars=b'-')
-    assert False, 'expected AssertionError'
-except AssertionError as exc:
-    assert str(exc) == "b'-'"
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == "invalid altchars: b'-'"
 
 try:
     base64.b64decode(b'YWJj', altchars=b'-')
-    assert False, 'expected AssertionError'
-except AssertionError as exc:
-    assert str(exc) == "b'-'"
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == "invalid altchars: b'-'"
 
 # === module constants ===
 assert base64.MAXBINSIZE == 57
@@ -224,13 +227,13 @@ try:
     base64.b32decode(b'mfrggzdf')
     assert False, 'expected binascii.Error'
 except binascii.Error as exc:
-    assert str(exc) == 'Non-base32 digit found'
+    assert str(exc) == 'Only base32 data is allowed'
 
 try:
     base64.b32decode(b'MFRGG!!!')
     assert False, 'expected binascii.Error'
 except binascii.Error as exc:
-    assert str(exc) == 'Non-base32 digit found'
+    assert str(exc) == 'Only base32 data is allowed'
 
 try:
     base64.b32decode(b'MFRGGZD')
@@ -242,7 +245,9 @@ try:
     base64.b32decode(b'MFRGGZ==')
     assert False, 'expected binascii.Error'
 except binascii.Error as exc:
-    assert str(exc) == 'Incorrect padding'
+    assert str(exc) == (
+        'Invalid base32-encoded string: number of data characters (6) cannot be 1, 3, or 6 more than a multiple of 8'
+    )
 
 try:
     base64.b32decode(b'MFRGG', map01=b'L')
@@ -252,9 +257,9 @@ except binascii.Error as exc:
 
 try:
     base64.b32decode(b'MFRGGZDF', map01=b'LL')
-    assert False, 'expected AssertionError'
-except AssertionError as exc:
-    assert str(exc) == "b'LL'"
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'maketrans arguments must have same length'
 
 # === b32hex ===
 assert base64.b32hexencode(b'abc') == b'C5H66==='
@@ -266,7 +271,7 @@ try:
     base64.b32hexdecode(b'c5h66===')
     assert False, 'expected binascii.Error'
 except binascii.Error as exc:
-    assert str(exc) == 'Non-base32 digit found'
+    assert str(exc) == 'Only base32 data is allowed'
 
 try:
     base64.b32hexdecode(b'C5H66')
@@ -274,18 +279,17 @@ try:
 except binascii.Error as exc:
     assert str(exc) == 'Incorrect padding'
 
-# CPython prefixes the error for encoders that go through memoryview.
 try:
     base64.b32encode('abc')
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == memoryview_prefix + "a bytes-like object is required, not 'str'"
+    assert str(exc) == "a bytes-like object is required, not 'str'"
 
 try:
     base64.b32hexencode(5)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == memoryview_prefix + "a bytes-like object is required, not 'int'"
+    assert str(exc) == "a bytes-like object is required, not 'int'"
 
 # Both interpreters use the same wording for b16encode.
 try:
@@ -313,15 +317,19 @@ try:
     base64.b16decode(b'ABC')
     assert False, 'expected binascii.Error'
 except binascii.Error as exc:
-    assert str(exc) == 'Odd-length string'
+    assert str(exc) == 'Odd number of hexadecimal digits'
 
 # An invalid digit takes precedence over odd length, even in the trailing nibble.
-for data, casefold in [(b'ABf', False), (b'Abg', True), (b'!AB', True)]:
+for data, casefold, message in [
+    (b'ABf', False, 'Non-base16 digit found'),
+    (b'Abg', True, 'Non-hexadecimal digit found'),
+    (b'!AB', True, 'Non-hexadecimal digit found'),
+]:
     try:
         base64.b16decode(data, casefold=casefold)
         assert False, 'expected binascii.Error'
     except binascii.Error as exc:
-        assert str(exc) == 'Non-base16 digit found'
+        assert str(exc) == message
 
 # === b85encode / b85decode ===
 assert base64.b85encode(b'') == b''
@@ -337,35 +345,37 @@ assert base64.b85decode(b'VPa!s') == b'abcd'
 assert base64.b85decode('VPaz') == b'abc'
 assert base64.b85decode(b'') == b''
 assert base64.b85decode(base64.b85encode(every_byte)) == every_byte
-# a trailing partial group decodes to however many bytes it carries, and a
-# single leftover character carries none
+# Partial groups need at least two characters.
 assert base64.b85decode(b'VPa') == b'ab'
-assert base64.b85decode(b'v') == b''
+try:
+    base64.b85decode(b'v')
+    assert False, 'expected binascii.Error'
+except binascii.Error as exc:
+    assert str(exc) == 'Incomplete Base85 group'
 
-# base85 failures are plain ValueErrors, not binascii.Error
 try:
     base64.b85decode(b'|-.CM')
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'bad base85 character at position 2'
+    assert str(exc) == 'bad Base85 character at position 2'
 
 try:
     base64.b85decode(b'|NsC1')
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'base85 overflow in hunk starting at byte 0'
+    assert str(exc) == 'Base85 overflow in hunk starting at byte 0'
 
 try:
     base64.b85encode('abc')
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == memoryview_prefix + "a bytes-like object is required, not 'str'"
+    assert str(exc) == "a bytes-like object is required, not 'str'"
 
 try:
     base64.b85decode(5)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument should be a bytes-like object or ASCII string, not 'int'"
+    assert str(exc) == "argument should be bytes, buffer or ASCII string, not 'int'"
 
 # === z85encode / z85decode ===
 assert base64.z85encode(b'abcd') == b'vpA.S'
@@ -379,19 +389,19 @@ try:
     base64.z85decode(b'vpA.~')
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'bad z85 character at position 4'
+    assert str(exc) == 'bad Base85 character at position 4'
 
 try:
     base64.z85decode(b'#####')
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'z85 overflow in hunk starting at byte 0'
+    assert str(exc) == 'Base85 overflow in hunk starting at byte 0'
 
 try:
     base64.z85encode('abc')
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == memoryview_prefix + "a bytes-like object is required, not 'str'"
+    assert str(exc) == "a bytes-like object is required, not 'str'"
 
 # === a85encode / a85decode ===
 assert base64.a85encode(b'') == b''
@@ -425,7 +435,11 @@ assert base64.a85decode(b'BOu!r D]j7B\nEbo7') == b'hello world'
 # ignorechars is only consulted for bytes no digit rule matched, so `*` — a
 # digit itself — is decoded rather than skipped, while `~` is skipped
 assert base64.a85decode(b'BOu!r~D]j7B~Ebo7', ignorechars=b'~') == b'hello world'
-assert base64.a85decode(b'BOu!r*D]j7B') == b'hell\x1dOZO'
+try:
+    base64.a85decode(b'BOu!r*D]j7B')
+    assert False, 'expected binascii.Error'
+except binascii.Error as exc:
+    assert str(exc) == 'Incomplete Ascii85 group'
 
 # === a85 Adobe framing ===
 assert base64.a85encode(b'hello world', adobe=True) == b'<~BOu!rD]j7BEbo7~>'
@@ -434,12 +448,26 @@ assert base64.a85decode(b'<~BOu!rD]j7BEbo7~>', adobe=True) == b'hello world'
 # only the terminator is required, so a PDF stream without `<~` still decodes
 assert base64.a85decode(b'BOu!rD]j7BEbo7~>', adobe=True) == b'hello world'
 assert base64.a85decode(b'<~~>', adobe=True) == b''
-assert base64.a85decode(b'<~>', adobe=True) == b''
+try:
+    base64.a85decode(b'<~>', adobe=True)
+    assert False, 'expected binascii.Error'
+except binascii.Error as exc:
+    assert str(exc) == 'Incomplete Ascii85 group'
 
 # === a85 line wrapping ===
 assert base64.a85encode(b'hello world foo bar', wrapcol=5) == b'BOu!r\nD]j7B\nEbo8/\nAoDT1\n@UX9'
-# a width below one (or below two with the framing) is raised to that floor
-assert base64.a85encode(b'hello', wrapcol=-5) == b'B\nO\nu\n!\nr\nD\nZ'
+for width in (-5, -(2**64)):
+    try:
+        base64.a85encode(b'hello', wrapcol=width)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == 'Cannot convert negative int'
+
+try:
+    base64.a85encode(b'hello', wrapcol=2**64)
+    assert False, 'expected OverflowError'
+except OverflowError as exc:
+    assert str(exc) == 'Python int too large for C size_t'
 # `~>` must fit on the last line, so a full line gets an empty one after it
 assert base64.a85encode(b'hi', wrapcol=1, adobe=True) == b'<~\nBP\n@\n~>'
 assert base64.a85encode(b'hello world foo bar', wrapcol=6, adobe=True) == b'<~BOu!\nrD]j7B\nEbo8/A\noDT1@U\nX9~>'
@@ -450,13 +478,13 @@ try:
     base64.a85encode('abc')
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == memoryview_prefix + "a bytes-like object is required, not 'str'"
+    assert str(exc) == "a bytes-like object is required, not 'str'"
 
 try:
     base64.a85decode(5)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument should be a bytes-like object or ASCII string, not 'int'"
+    assert str(exc) == "argument should be bytes, buffer or ASCII string, not 'int'"
 
 try:
     base64.a85encode(b'hello', wrapcol=3.0)
@@ -464,14 +492,17 @@ try:
 except TypeError as exc:
     assert str(exc) == "'float' object cannot be interpreted as an integer"
 
-# a width that loses the `max` is never converted, so a float below the floor is fine
-assert base64.a85encode(b'hello', wrapcol=0.5) == b'B\nO\nu\n!\nr\nD\nZ'
+try:
+    base64.a85encode(b'hello', wrapcol=0.5)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "'float' object cannot be interpreted as an integer"
 
 try:
     base64.a85encode(b'hello', wrapcol='x')
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "'>' not supported between instances of 'str' and 'int'"
+    assert str(exc) == "'str' object cannot be interpreted as an integer"
 
 try:
     base64.a85decode(b'!!!!~')
@@ -490,13 +521,13 @@ try:
     base64.a85decode(b'!z')
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'z inside Ascii85 5-tuple'
+    assert str(exc) == "'z' inside Ascii85 5-tuple"
 
 try:
     base64.a85decode(b'!y', foldspaces=True)
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'y inside Ascii85 5-tuple'
+    assert str(exc) == "'y' inside Ascii85 5-tuple"
 
 # five digits reach 85**5 - 1, half again as much as the four bytes they fill
 try:
@@ -511,18 +542,18 @@ try:
 except ValueError as exc:
     assert str(exc) == "Ascii85 encoded byte sequences must end with b'~>'"
 
-# an explicit ignorechars is tested with `in`, so a str rejects the byte probe
+# ignorechars must be bytes-like.
 try:
     base64.a85decode(b'BOu!r D]j7B', ignorechars=' ')
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "'in <string>' requires string as left operand, not int"
+    assert str(exc) == "a bytes-like object is required, not 'str'"
 
 try:
     base64.a85decode(b'BOu!r D]j7B', ignorechars=None)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument of type 'NoneType' is not a container or iterable"
+    assert str(exc) == "a bytes-like object is required, not 'NoneType'"
 
 try:
     base64.a85encode(b'x', True)

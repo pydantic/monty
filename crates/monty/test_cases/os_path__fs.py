@@ -73,7 +73,12 @@ if os.path.islink(dangling):
 
 # === getsize / getmtime / getatime / getctime ===
 assert os.path.getsize(hello) == 12
-assert os.path.getsize(filename=root / 'empty.txt') == 0
+assert os.path.getsize(root / 'empty.txt') == 0
+try:
+    os.path.getsize(filename=hello)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "getsize() got some positional-only arguments passed as keyword arguments: 'filename'"
 assert os.path.getsize(str(root / 'subdir' / 'nested.txt')) == 14
 assert isinstance(os.path.getmtime(hello), float)
 assert isinstance(os.path.getatime(hello), float)
@@ -96,7 +101,7 @@ assert os.path.samestat(os.stat(hello), os.stat(hello)) == True
 # samefile falls back to comparing normalized paths when there are no inodes
 assert os.path.samefile(hello, hello) == True
 assert os.path.samefile(hello, root / 'subdir' / '..' / 'hello.txt') == True
-assert os.path.samefile(f1=str(hello), f2=hello) == True
+assert os.path.samefile(str(hello), hello) == True
 assert os.path.samefile(hello, root / 'empty.txt') == False
 assert os.path.samefile(root, root / 'subdir') == False
 try:
@@ -150,7 +155,11 @@ except ValueError as e:
 # resolves like Path.resolve() on both engines (the temp dir may sit behind a symlink on macOS)
 assert os.path.realpath(hello) == str(hello.resolve())
 assert os.path.realpath(root / 'subdir' / '..' / 'hello.txt') == str(hello.resolve())
-assert os.path.realpath(filename=root / 'nope') == str((root / 'nope').resolve())
+try:
+    os.path.realpath(filename=root / 'nope')
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "realpath() got some positional-only arguments passed as keyword arguments: 'filename'"
 assert isinstance(os.path.realpath(root), str)
 assert os.path.realpath(hello, strict=True) == str(hello.resolve())
 assert os.path.realpath(root / 'subdir' / '..' / 'hello.txt', strict=1) == str(hello.resolve())

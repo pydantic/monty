@@ -42,11 +42,8 @@ use crate::{
 
 /// The Unicode version reported by `unicodedata.unidata_version`.
 ///
-/// Hard-coded to match CPython 3.14 rather than derived from the backing
-/// crates: those crates' data tables may lag or lead this version (e.g.
-/// `unicode-normalization` currently ships Unicode 17.0 tables), so reporting
-/// their versions would diverge from CPython. See `limitations/unicodedata.md`.
-const UNIDATA_VERSION: &str = "16.0.0";
+/// The backing crates use independent tables; see `limitations/unicodedata.md`.
+const UNIDATA_VERSION: &str = "17.0.0";
 
 /// `unicodedata` module functions — each variant corresponds to a Python-visible function.
 #[monty_macros::explicit_discriminants(checksum = 0xd863_1aaf_1194_df41)]

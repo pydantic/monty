@@ -247,7 +247,7 @@ fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     defer_drop!(size, vm);
     let size = size.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     if size < 0 {
-        return Err(ExcType::value_error("negative argument not allowed"));
+        return Err(ExcType::value_error("size cannot be negative"));
     }
     // `ssize_t` is the platform's word, so a 32-bit target rejects here as CPython does.
     let len = usize::try_from(size).map_err(|_| ExcType::overflow_c_ssize_t())?;
