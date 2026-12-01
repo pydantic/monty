@@ -356,7 +356,7 @@ impl<'h> PyValue<'h> {
                 }
             }
             Self::DefFunction(func_id) => {
-                match annotations::function_call_attr(*func_id, None, attr.as_str(vm.interns), args, vm) {
+                match annotations::function_call_attr(*func_id, None, &[], attr.as_str(vm.interns), args, vm) {
                     Some(result) => result,
                     None => Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm.interns))),
                 }
