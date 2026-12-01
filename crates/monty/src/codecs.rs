@@ -285,7 +285,7 @@ fn encode_single_byte(
         return Ok(s.as_bytes().to_vec());
     }
     let mut handler = LazyHandler::new(errors);
-    let mut out = BytesBuilder::with_capacity(s.len(), tracker)?;
+    let mut out = BytesBuilder::with_capacity(s.chars().count(), tracker)?;
     let mut escape = String::new();
     let mut chars = s.chars().enumerate().peekable();
     while let Some((idx, c)) = chars.next() {

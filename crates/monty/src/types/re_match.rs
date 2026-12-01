@@ -16,7 +16,7 @@ use smallvec::smallvec;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop_mut,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
@@ -181,7 +181,7 @@ impl ReMatch {
     /// Raises `IndexError` for invalid group numbers.
     fn get_group(&self, n: i64, heap: &Heap) -> RunResult<Value> {
         match n.cmp(&0) {
-            Ordering::Equal => Ok(self.full_match.to_value(heap)),
+            Ordering::Equal => self.full_match.to_value(heap),
             Ordering::Less => Err(ExcType::re_match_group_index_error()),
             Ordering::Greater => {
                 let idx = group_index(n);
@@ -189,7 +189,7 @@ impl ReMatch {
                     return Err(ExcType::re_match_group_index_error());
                 }
                 match &self.groups[idx] {
-                    Some(s) => Ok(s.to_value(heap)),
+                    Some(s) => s.to_value(heap),
                     None => Ok(Value::None),
                 }
             }
@@ -217,41 +217,39 @@ impl<'h> HeapRead<'h, ReMatch> {
     /// Groups that didn't participate in the match have the `default` value
     /// (typically `None`).
     fn get_groupdict(&self, default: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        let mut pairs_guard = DropGuard::new(Vec::with_capacity(self.get(vm.heap).named_groups.len()), vm);
+        let (pairs, vm) = pairs_guard.as_parts_mut();
         let this = self.get(vm.heap);
-        let mut pairs = Vec::with_capacity(this.named_groups.len());
         for (name, idx) in &this.named_groups {
-            let key = allocate_string(name.as_str(), vm.heap);
-            // idx is 1-based, groups vec is 0-based (index 0 = group 1)
-            let value = if *idx > 0 && (*idx - 1) < this.groups.len() {
-                match &this.groups[*idx - 1] {
-                    Some(s) => s.to_value(vm.heap),
-                    None => default.clone_with_heap(vm),
-                }
-            } else {
-                default.clone_with_heap(vm)
+            let group = idx.checked_sub(1).and_then(|index| this.groups.get(index));
+            let value = match group {
+                Some(Some(s)) => s.to_value(vm.heap)?,
+                _ => default.clone_with_heap(vm),
             };
+            let key = allocate_string(name.as_str(), vm.heap);
             pairs.push((key, value));
         }
+        let (pairs, vm) = pairs_guard.into_parts();
         let dict = Dict::from_pairs(pairs, vm)?;
         Ok(Value::allocate(dict, vm.heap))
+    }
+
+    /// Returns all captures, with `None` for unmatched groups.
+    fn get_groups(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        let mut elements_guard = DropGuard::new(smallvec![], vm);
+        let (elements, vm) = elements_guard.as_parts_mut();
+        for group in &self.get(vm.heap).groups {
+            elements.push(match group {
+                Some(s) => s.to_value(vm.heap)?,
+                None => Value::None,
+            });
+        }
+        let (elements, vm) = elements_guard.into_parts();
+        Ok(allocate_tuple(elements, vm.heap))
     }
 }
 
 impl ReMatch {
-    /// Returns a tuple of all capture group strings.
-    ///
-    /// Unmatched optional groups appear as `None`.
-    fn get_groups(&self, heap: &Heap) -> Value {
-        let mut elements = smallvec![];
-        for group in &self.groups {
-            match group {
-                Some(s) => elements.push(s.to_value(heap)),
-                None => elements.push(Value::None),
-            }
-        }
-        allocate_tuple(elements, heap)
-    }
-
     /// Returns the start character position for a given group.
     ///
     /// Group 0 is the full match. Returns -1 for unmatched optional groups
@@ -487,16 +485,15 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
     #[pymethod(Groups)]
     fn groups<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("re.Match.groups", vm.heap)?;
-        Ok(m.get(vm.heap).get_groups(vm.heap))
+        m.get_groups(vm)
     }
 
     #[pymethod(Groupdict)]
     fn groupdict<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let GroupdictArgs { default } = GroupdictArgs::from_args(args, vm)?;
         let default = default.unwrap_or(Value::None);
-        let result = m.get_groupdict(&default, vm)?;
-        default.drop_with(vm);
-        Ok(result)
+        defer_drop!(default, vm);
+        m.get_groupdict(default, vm)
     }
 
     #[pymethod(Start)]

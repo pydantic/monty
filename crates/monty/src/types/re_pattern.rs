@@ -612,7 +612,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match attr.static_string(vm.interns) {
             Some(StaticStrings::PatternAttr) => {
-                let v = self.get(vm.heap).pattern.to_value(vm.heap);
+                let v = self.get(vm.heap).pattern.to_value(vm.heap)?;
                 Ok(Some(CallResult::Value(v)))
             }
             Some(StaticStrings::Flags) => Ok(Some(CallResult::Value(Value::Int(i64::from(self.get(vm.heap).flags))))),

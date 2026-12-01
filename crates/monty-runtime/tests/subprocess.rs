@@ -1714,6 +1714,23 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import re\nre.fullmatch(b'((((.*))))', b'x' * (8 * 1024 * 1024))",
             24 * 1024 * 1024,
         ),
+        // The subject and captures fit, but making another copy does not.
+        (
+            "import re\nm = re.fullmatch(b'.*', b'x' * (11 * 1024 * 1024))\nm.group()",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nm = re.fullmatch('.*', 'x' * (11 * 1024 * 1024))\nm[0]",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nm = re.fullmatch(b'(x{16})(.*)', b'x' * (15 * 512 * 1024))\nm.groups()",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nm = re.fullmatch(b'(?P<small>x{16})(?P<large>.*)', b'x' * (15 * 512 * 1024))\nm.groupdict()",
+            24 * 1024 * 1024,
+        ),
         (
             "('Ā' * (2 * 1024 * 1024)).encode('latin-1', 'namereplace')",
             24 * 1024 * 1024,
@@ -1874,6 +1891,18 @@ asyncio.run(main())";
     assert_eq!(
         child.feed_complete("import re\nlen(re.finditer('(?P<x>)', 'a' * 60_000))"),
         MontyObject::int(60_001),
+    );
+    child.shutdown();
+}
+
+/// The input plus the Latin-1 output fits; reserving the input's UTF-8 size would fail.
+#[test]
+fn latin1_encoding_reserves_one_byte_per_character() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete("len(('é' * (7 * 1024 * 1024)).encode('latin-1'))"),
+        MontyObject::int(7 * 1024 * 1024),
     );
     child.shutdown();
 }

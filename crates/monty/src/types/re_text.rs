@@ -5,6 +5,7 @@ use std::fmt::{self, Write};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Visitor};
 
 use crate::{
+    exception_private::RunResult,
     heap::Heap,
     types::{
         bytes::{allocate_bytes, bytes_repr_fmt},
@@ -33,11 +34,13 @@ impl ReText {
         matches!(self, Self::Bytes(_))
     }
 
-    pub(crate) fn to_value(&self, heap: &Heap) -> Value {
-        match self {
+    /// Copies this text into a Python value after checking the copy against the memory budget.
+    pub(crate) fn to_value(&self, heap: &Heap) -> RunResult<Value> {
+        heap.tracker.check_allocation(self.as_input().len())?;
+        Ok(match self {
             Self::Str(s) => allocate_string(s.as_str(), heap),
             Self::Bytes(b) => allocate_bytes(b.clone(), heap),
-        }
+        })
     }
 
     pub(crate) fn repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
