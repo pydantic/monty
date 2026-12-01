@@ -27,7 +27,7 @@ use crate::{
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
+        CmpOrder, LazyHeapSet, List, PyTrait, Type, TypeRef,
         dir_scan::{glob_call, walk_call},
         str::{PyStr, StringRepr},
     },
@@ -548,7 +548,7 @@ impl Path {
                 for part in parts {
                     items.push(Value::from_str(part, heap));
                 }
-                allocate_tuple(items, heap)
+                Value::from_tuple(items, heap)
             }
             StaticStrings::Anchor => Value::from_str(self.anchor(), heap),
             StaticStrings::Drive => Value::from_str(self.drive(), heap),

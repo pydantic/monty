@@ -22,7 +22,7 @@ use crate::{
     intern::StaticStrings,
     types::{
         LazyHeapSet, PyTrait, Tuple, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
-        str::PyStr, tuple::allocate_tuple,
+        str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -143,7 +143,7 @@ impl Union {
         if flat.len() == 1 {
             Ok(flat.remove(0))
         } else {
-            let args = allocate_tuple(SmallVec::from_vec(flat), vm.heap);
+            let args = Value::from_tuple(SmallVec::from_vec(flat), vm.heap);
             Ok(Value::allocate(Self { args }, vm.heap))
         }
     }

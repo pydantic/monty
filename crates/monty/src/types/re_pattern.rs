@@ -33,7 +33,7 @@ use crate::{
     py_attrs::PyAttrs,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef,
         re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
         str::{InlineStr, PyStr},
@@ -529,7 +529,7 @@ fn allocate_slices(
             .map(|row| {
                 let mut values = TupleVec::with_capacity(row.len());
                 values.extend(row.iter().map(copy));
-                allocate_tuple(values, heap)
+                Value::from_tuple(values, heap)
             })
             .collect()
     } else {

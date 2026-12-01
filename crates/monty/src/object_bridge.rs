@@ -26,7 +26,6 @@ use crate::{
     modules::dataclasses,
     types::{
         Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Type,
-        allocate_tuple,
         bytes::Bytes,
         date as date_type, datetime as datetime_type, decimal as decimal_type,
         decimal::py as py_decimal,
@@ -946,7 +945,7 @@ fn import_node(
         }
         MontyNode::Tuple(ids) => {
             let values = clone_children(&ids, built, vm);
-            Ok(allocate_tuple(values.into(), vm.heap))
+            Ok(Value::from_tuple(values.into(), vm.heap))
         }
         MontyNode::NamedTuple {
             type_name,

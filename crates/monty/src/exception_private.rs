@@ -19,7 +19,7 @@ use crate::{
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, PyTrait, Type, TypeRef,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr, string_repr_fmt},
     },
@@ -3370,7 +3370,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderContext) => chained_value(exc.context(), vm),
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => match &exc.value {
-                Some(value) => allocate_tuple(smallvec![value.clone_with_heap(vm.heap)], vm.heap),
+                Some(value) => Value::from_tuple(smallvec![value.clone_with_heap(vm.heap)], vm.heap),
                 None => args_tuple(exc.arg.as_deref(), vm),
             },
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
@@ -3417,7 +3417,7 @@ fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
         Some(arg) => smallvec![Value::from_str(arg, vm.heap)],
         None => smallvec![],
     };
-    allocate_tuple(elements, vm.heap)
+    Value::from_tuple(elements, vm.heap)
 }
 
 /// A new reference to a chained exception, or `None`.

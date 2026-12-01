@@ -9,8 +9,7 @@ use super::{
     builtin_descriptor::{self, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     str::PyStr,
-    tuple::allocate_tuple,
-};
+    };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::{Builtins, BuiltinsFunctions, object::object_method, type_::run_init_subclass},
@@ -355,7 +354,7 @@ pub(crate) fn call_attr<'h>(
 /// Keep call arguments alive in Python containers while a getter suspends.
 fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    let pos = allocate_tuple(pos.collect(), vm.heap);
+    let pos = Value::from_tuple(pos.collect(), vm.heap);
     defer_drop!(pos, vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
@@ -446,7 +445,7 @@ pub(crate) fn bind_and_call(
 
 /// Execute a mutation hook as an ordinary frame and ignore its result.
 pub(crate) fn discard_call(function: Value, args: Vec<Value>, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let args = allocate_tuple(args.into(), vm.heap);
+    let args = Value::from_tuple(args.into(), vm.heap);
     vm.call_frozen_exact(FrozenFunction::DescriptorDiscard, [function, args])
 }
 
@@ -523,7 +522,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
         .map(|(name, member)| {
-            allocate_tuple(
+            Value::from_tuple(
                 vec![member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)].into(),
                 vm.heap,
             )
@@ -536,7 +535,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
     let mut members = DropGuard::new(members, vm);
     let kwargs = pack_kwargs(kwargs, members.as_parts_mut().1)?;
     let (members, vm) = members.into_parts();
-    let members = allocate_tuple(members.into(), vm.heap);
+    let members = Value::from_tuple(members.into(), vm.heap);
     vm.call_frozen_exact(
         FrozenFunction::DescriptorNames,
         [

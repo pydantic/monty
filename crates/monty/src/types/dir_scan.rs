@@ -33,7 +33,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
-        LazyHeapSet, List, Path, PyTrait, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, List, Path, PyTrait, Type, TypeRef,
         list::ListIterator,
         str::{PyStr, string_repr_fmt},
     },
@@ -402,7 +402,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     _ if path_flavor => Value::allocate(Path::new(spelled), vm.heap),
                     _ => Value::from_str(spelled, vm.heap),
                 };
-                return Ok(Some(allocate_tuple(smallvec![dirpath, dirs, files], vm.heap)));
+                return Ok(Some(Value::from_tuple(smallvec![dirpath, dirs, files], vm.heap)));
             }
         }
     }

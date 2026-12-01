@@ -36,8 +36,7 @@ use crate::{
     py_value::PyValue,
     types::{
         CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Type, TypeRef, sequence::SequenceItems,
-        str::PyStr, tuple::allocate_tuple,
-    },
+        str::PyStr,     },
     value::{EitherStr, Value},
 };
 
@@ -683,7 +682,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             }
         })?;
         let pair = smallvec![decimal_value(q, vm), decimal_value(r, vm)];
-        Ok(Some(allocate_tuple(pair, vm.heap)))
+        Ok(Some(Value::from_tuple(pair, vm.heap)))
     }
 
     /// `self ** other [% modulus]`, or reflected `other ** self [% modulus]`.
@@ -784,7 +783,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                     LongInt::new(n).into_value(vm.heap),
                     LongInt::new(den).into_value(vm.heap)
                 ];
-                allocate_tuple(pair, vm.heap)
+                Value::from_tuple(pair, vm.heap)
             }
             DecimalMethod::AsTuple => as_tuple(d, vm),
             DecimalMethod::Canonical | DecimalMethod::Conjugate | DecimalMethod::DunderCopy => {
@@ -803,8 +802,8 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::Radix => decimal_value(Decimal::from_i64(10), vm),
             DecimalMethod::DunderReduce => {
                 let text = Value::from_str(d.to_sci_string(false, true), vm.heap);
-                let args = allocate_tuple(smallvec![text], vm.heap);
-                allocate_tuple(smallvec![Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
+                let args = Value::from_tuple(smallvec![text], vm.heap);
+                Value::from_tuple(smallvec![Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
             }
             DecimalMethod::DunderComplex => {
                 let real = d.to_f64()?;
@@ -936,7 +935,7 @@ fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
         .bytes()
         .map(|b| Value::Int(i64::from(b - b'0')))
         .collect();
-    let digits = allocate_tuple(digits.into_iter().collect(), vm.heap);
+    let digits = Value::from_tuple(digits.into_iter().collect(), vm.heap);
     let exponent = match d.special() {
         Special::Finite => Value::Int(d.exponent()),
         Special::Infinite => Value::from_str("F", vm.heap),
@@ -1020,7 +1019,7 @@ impl OpResult {
             Self::Decimal(d) => decimal_value(d, vm),
             Self::Bool(b) => Value::Bool(b),
             Self::Str(s) => Value::from_str(s, vm.heap),
-            Self::Pair(a, b) => allocate_tuple(smallvec![decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
+            Self::Pair(a, b) => Value::from_tuple(smallvec![decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
         }
     }
 }

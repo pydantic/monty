@@ -25,7 +25,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef, date, datetime, long_int, str::PyStr, tuple::allocate_tuple,
+        CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef, date, datetime, long_int, str::PyStr,
     },
     value::Value,
 };
@@ -549,7 +549,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         let (quotient, remainder) = floor_div_rem(total_microseconds(self.get(vm.heap)), rhs);
         let quotient = int_from_microseconds(quotient, vm.heap);
         let remainder = allocate_micros(remainder, vm.heap);
-        Ok(Some(allocate_tuple(smallvec![quotient, remainder], vm.heap)))
+        Ok(Some(Value::from_tuple(smallvec![quotient, remainder], vm.heap)))
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
