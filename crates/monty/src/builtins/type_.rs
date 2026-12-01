@@ -7,7 +7,7 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     types::{
@@ -28,9 +28,14 @@ use crate::{
 /// expressible by any of the binder families — CPython special-cases `type`'s
 /// argument parsing in `type_new`/`type_init` for the same reason.
 pub fn builtin_type(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    call_type(Type::Type.into(), vm, args)
+}
+
+/// The inherited type constructor. Only exact type supports the one-argument query.
+pub(crate) fn call_type(metaclass: TypeRef, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (mut pos, kwargs) = args.into_parts();
     match pos.len() {
-        1 => {
+        1 if metaclass == Type::Type => {
             let value = pos.next().expect("length checked");
             if kwargs.is_empty() {
                 Ok(CallResult::Value(type_of(vm, value)))
@@ -44,12 +49,18 @@ pub fn builtin_type(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             let name = pos.next().expect("length checked");
             let bases = pos.next().expect("length checked");
             let namespace = pos.next().expect("length checked");
-            create_class(vm, name, bases, namespace, kwargs)
+            create_class(metaclass, vm, name, bases, namespace, kwargs)
         }
-        _ => {
+        count => {
             pos.drop_with(vm);
             kwargs.drop_with(vm);
-            Err(ExcType::type_error("type() takes 1 or 3 arguments"))
+            if metaclass == Type::Type {
+                Err(ExcType::type_error("type() takes 1 or 3 arguments"))
+            } else {
+                Err(ExcType::type_error(format!(
+                    "type.__new__() takes exactly 3 arguments ({count} given)"
+                )))
+            }
         }
     }
 }
@@ -84,6 +95,7 @@ pub(crate) fn type_of_ref(vm: &mut VM<'_>, value: &Value) -> Value {
 /// without `__hash__`, as CPython's `type_new` does. Keyword arguments go to
 /// the parent's `__init_subclass__`.
 fn create_class(
+    initial_metaclass: TypeRef,
     vm: &mut VM<'_>,
     name: Value,
     bases: Value,
@@ -99,13 +111,23 @@ fn create_class(
         let got = name.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 1, "str", got));
     };
-    let bases = class_bases(bases, vm)?;
-    let mro = linearize(&bases, vm)?;
-
+    let Some(bases) = bases.get_as::<Tuple>(vm.heap) else {
+        let got = bases.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
+        return Err(ExcType::type_error_bad_arg_pos("type.__new__", 2, "tuple", got));
+    };
     let Some(source) = namespace.get_as::<Dict>(vm.heap) else {
         let got = namespace.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 3, "dict", got));
     };
+    // A class statement selects its metaclass before the body runs. A direct call like
+    // `M(name, bases, namespace)` starts with M, and a base can supply a more-derived metaclass.
+    let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
+    if let TypeRef::Class(metaclass_id) = metaclass {
+        // The selected metaclass defines how the new class is allocated and initialized.
+        reject_metaclass_hooks(metaclass_id, &["__new__", "__init__", "mro"], vm)?;
+    }
+    let bases = class_bases(bases, vm)?;
+    let mro = linearize(&bases, vm)?;
 
     // Monty divergence: CPython only emits a `RuntimeWarning` for non-string
     // namespace keys; Monty has no warnings machinery, so silently accepting
@@ -180,7 +202,22 @@ fn create_class(
             }
         })
         .collect();
-    let class = Class::with_bases(class_name, namespace_dict, owned_bases, mro.into(), vm.heap);
+    let metaclass_id = match metaclass {
+        TypeRef::Class(id) => {
+            vm.heap.inc_ref(id);
+            Some(id)
+        }
+        // Native `type` is the default and needs no heap reference.
+        TypeRef::Native(_) => None,
+    };
+    let class = Class::with_bases(
+        class_name,
+        namespace_dict,
+        metaclass_id,
+        owned_bases,
+        mro.into(),
+        vm.heap,
+    );
     let class_value = Value::allocate(class, vm.heap);
 
     if let Some(cell_id) = class_cell {
@@ -196,27 +233,80 @@ fn create_class(
     descriptor::finish_class(class_value, kwargs, vm)
 }
 
+/// Selects a metaclass by nominal subtyping. Duplicate bases and C3 conflicts belong to allocation, after the body.
+///
+/// [Python's metaclass selection rules](https://docs.python.org/3.14/reference/datamodel.html#determining-the-appropriate-metaclass)
+fn select_metaclass(mut metaclass: TypeRef, bases: &Tuple, vm: &VM<'_>) -> RunResult<TypeRef> {
+    for (index, base) in bases.as_slice().iter().enumerate() {
+        vm.heap.tracker.check_time_every(index)?;
+        let base_metaclass = base.py_class(vm);
+        if metaclass.is_subclass_of(base_metaclass, vm.heap) {
+            continue;
+        }
+        if base_metaclass.is_subclass_of(metaclass, vm.heap) {
+            metaclass = base_metaclass;
+        } else {
+            return Err(metaclass_conflict());
+        }
+    }
+    Ok(metaclass)
+}
+
+fn metaclass_conflict() -> RunError {
+    ExcType::type_error(
+        "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases",
+    )
+}
+
+/// Select before the class body can run Python or suspend.
+pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<Value> {
+    let Some(initial_metaclass) = TypeRef::from_value(initial_metaclass, vm.heap).filter(|ty| ty.is_metaclass(vm.heap))
+    else {
+        return Err(ExcType::not_implemented("Monty requires a metaclass derived from type").into());
+    };
+    let bases = bases
+        .get_as::<Tuple>(vm.heap)
+        .expect("compiler builds class bases as a tuple");
+    let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
+    if let TypeRef::Class(metaclass_id) = metaclass {
+        // Ordinary attribute lookup for M.__prepare__ can find the hook on M or type(M).
+        reject_metaclass_hooks(metaclass_id, &["__prepare__"], vm)?;
+        if let HeapData::Class(metaclass) = vm.heap.get(metaclass_id)
+            && let TypeRef::Class(metaclass_type_id) = metaclass.metaclass()
+        {
+            reject_metaclass_hooks(metaclass_type_id, &["__prepare__"], vm)?;
+        }
+    }
+    Ok(metaclass.to_value(vm.heap))
+}
+
+/// Rejects unsupported overrides in the given metaclass's Python MRO.
+pub(crate) fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
+    let HeapData::Class(class) = vm.heap.get(metaclass_id) else {
+        unreachable!("a Python metaclass has class storage")
+    };
+    for name in names {
+        if class.lookup(name, vm.heap, vm.interns).is_some() {
+            return Err(ExcType::not_implemented(format!("custom metaclass {name} is not supported")).into());
+        }
+    }
+    Ok(())
+}
+
 /// Validates the `bases` tuple of a new class, returning the bases it names.
 ///
-/// Monty classes derive only from other classes and `object`: the native
+/// Monty classes can derive from Python classes, native `object` and `type`. Other native
 /// types CPython lets a class subclass are rejected (see `limitations/classes.md`).
-fn class_bases(bases: &Value, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
-    let Some(tuple) = bases.get_as::<Tuple>(vm.heap) else {
-        let got = bases.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
-        return Err(ExcType::type_error_bad_arg_pos("type.__new__", 2, "tuple", got));
-    };
-    let mut out: Vec<TypeRef> = Vec::with_capacity(tuple.as_slice().len());
-    for (index, base) in tuple.as_slice().iter().enumerate() {
+fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
+    let mut out: Vec<TypeRef> = Vec::with_capacity(bases.as_slice().len());
+    for (index, base) in bases.as_slice().iter().enumerate() {
         vm.heap.tracker.check_time_every(index)?;
         let Some(base) = TypeRef::from_value(base, vm.heap) else {
-            return Err(ExcType::type_error(
-                "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the \
-                 metaclasses of all its bases",
-            ));
+            return Err(metaclass_conflict());
         };
         let name = base.dunder_name(vm.heap, vm.interns);
         match base {
-            TypeRef::Native(Type::Object) => {}
+            TypeRef::Native(Type::Object | Type::Type) => {}
             TypeRef::Native(ty) if !ty.def().basetype => {
                 return Err(ExcType::type_error(format!(
                     "type '{}' is not an acceptable base type",
@@ -227,7 +317,7 @@ fn class_bases(bases: &Value, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
             _ => {
                 return Err(ExcType::type_error(format!(
                     "Monty does not support subclassing '{name}': classes can only inherit from classes \
-                     defined in Python and object"
+                     defined in Python, object and type"
                 )));
             }
         }

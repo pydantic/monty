@@ -86,10 +86,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
         Type::Object.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Uses the persisted heap ID so dict and set keys keep their hash after restore.
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
@@ -163,12 +159,15 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             let name = ty.dunder_name();
             return Err(ExcType::type_error_unsafe_object_new(name, name));
         }
-        Some(TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) => id,
+        Some(ty @ TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_metaclass(vm.heap) => {
+            id
+        }
         Some(ty @ TypeRef::Class(id)) => {
+            // Metaclasses, named tuple classes and host classes require their own allocators.
             let name = ty.dunder_name(vm.heap, vm.interns);
             let base = match vm.heap.get(id) {
-                // Opaque host classes name their own constructor.
-                HeapData::HostClassType(_) => name.as_ref(),
+                // Metaclasses and opaque host classes name their own constructor.
+                HeapData::Class(_) | HeapData::HostClassType(_) => name.as_ref(),
                 // For named tuples, the native base owns the instance layout.
                 _ => ty
                     .mro(vm.heap)

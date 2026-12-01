@@ -54,18 +54,25 @@ subclass-first rule for reflected operators and `==` all follow CPython.
 
 ## Inheritance
 
-- **Only classes and `object` can be bases.** Subclassing a native type CPython
+- **Native bases are limited to `object` and `type`.** Subclassing a native type CPython
     allows (`int`, `list`, `dict`, `Exception`, `ValueError`, `datetime.date`, a
     `namedtuple` class, a host class, ...) raises
-    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python and object`.
+    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python, object and type`.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
     `type 'bool' is not an acceptable base type`. In particular there are no
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
 - **No `super()`**: the name is undefined, so `super().__init__()` raises
     `NameError: name 'super' is not defined`. Call the base class explicitly
     (`Base.__init__(self, ...)`, `object.__init_subclass__(**kwargs)`).
-- **No metaclasses**: `class Foo(metaclass=M)` and `**kwargs` unpacking in a
-    class statement are rejected at parse time.
+- **Custom metaclass hooks raise `NotImplementedError`.**
+    A custom `__prepare__` raises before the class body runs.
+    Class allocation rejects metaclasses that override `__new__`, `__init__` or `mro`.
+    Calling a class rejects an override of `__call__` on its metaclass.
+    Other metaclass attributes and operator overrides are unavailable on the resulting class.
+    When an ordinary class's `__new__` returns a class object, Monty returns it directly.
+    CPython may run its metaclass's `__init__` when the result is an instance of the class being called.
+- **Callable factories used as metaclasses raise `NotImplementedError`** before the class body runs.
+- **`**kwargs` unpacking in a class header raises `NotImplementedError`** at parse time.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
     `Foo.__class__ = ...` raise `TypeError: type controls __class__ and __bases__`.
     CPython allows a compatible `__bases__` assignment.
@@ -85,8 +92,7 @@ The 3-arg `type()` form creates classes at runtime with CPython's validation
 order and error wording, but with these divergences:
 
 - **`bases` follows the class-statement rules** in "Inheritance" above. A base
-    that is not a type raises CPython's metaclass-conflict message, since Monty
-    has no metaclass to consult.
+    that is not a type raises a metaclass-conflict error.
 - Only `__doc__`, `__module__` (and `__hash__ = None` beside an `__eq__`) are synthesized into
     the namespace when absent, matching CPython. `Foo.__qualname__` resolves to `Foo.__name__` unless bound in the
     namespace. CPython also exposes `__dict__`, `__weakref__`, etc.; those attributes raise `AttributeError`
@@ -438,8 +444,7 @@ every construction request. Divergences:
 ## What does NOT exist for user code
 
 - Subclassing native types and exceptions (see "Inheritance" above).
-- Metaclasses and any other metaclass-driven namespace
-    customization.
+- Custom class namespace preparation (see "Inheritance" above).
 - `__slots__`.
 - Abstract base classes (`abc.ABC`, `@abstractmethod`).
 - **Classes are barely introspectable**: `__dict__` and `dir()` are
@@ -560,7 +565,7 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
     `__doc__` and `__name__` cannot be reassigned on the property object.
 - `classmethod` and `staticmethod` expose `__func__`, `__wrapped__`, and `__name__`, but do not copy
     other function metadata (including `__doc__`) or expose a writable wrapper `__dict__`.
-- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes and `object`.
+- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes, `object` and `type`.
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.
     Data-descriptor setters in the synthesized dataclass initializer also cannot suspend; see [dataclasses.md](dataclasses.md).

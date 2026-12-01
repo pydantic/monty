@@ -100,7 +100,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0xffe6_83b8_aa5d_8585)]
+#[monty_macros::explicit_discriminants(checksum = 0x7e6f_77b4_9ee5_a975)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -629,6 +629,11 @@ pub enum Opcode {
     /// Suspends the running generator. Operand: u8 mode, `YIELD_VALUE` or
     /// `YIELD_FROM`; see `VM::yield_from` for how delegation re-executes it.
     Yield = 132,
+    /// Resolves metaclass conflicts before the class body can run.
+    ///
+    /// Stack: `[name, bases, keyword values..., initial metaclass]` -> `[metaclass, name, bases, keyword values...]`.
+    /// The operand counts keyword values other than the explicit metaclass.
+    SelectMetaclass = 133,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -756,6 +761,7 @@ impl Opcode {
             | Self::MatchClass
             | Self::MatchAttr
             | Self::SinkTop
+            | Self::SelectMetaclass
             | Self::ImportStar
             | Self::Yield => OperandShape::U8,
             Self::LoadSmallInt => OperandShape::I8,
@@ -1015,8 +1021,9 @@ impl Opcode {
             (DictSetItem, Operand::U8(_)) => -2,
             // `DictUpdate`/`SetExtend` also take a u8 stack-depth operand.
             (DictUpdate | SetExtend, Operand::U8(_)) => -1,
-            // `LiftToTop(n)` / `SinkTop(n)` reorder the stack — net effect 0.
-            (LiftToTop | SinkTop, Operand::U8(_)) => 0,
+            // These opcodes reorder the stack without changing its depth.
+            // `SelectMetaclass` also replaces the initial metaclass with the selected one.
+            (LiftToTop | SinkTop | SelectMetaclass, Operand::U8(_)) => 0,
             // `MatchKeys` either pushes `[values_or_None, bool]` above the subject
             // and keys, or replaces both with the `**rest` dict.
             (MatchKeys, Operand::U8(mode)) => {

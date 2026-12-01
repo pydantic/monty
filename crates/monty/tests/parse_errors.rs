@@ -146,16 +146,6 @@ fn simple_classes_compile_successfully() {
 }
 
 #[test]
-fn class_metaclass_returns_not_implemented_error() {
-    let err = get_parse_err("class Foo(metaclass=Meta): pass");
-    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-    assert_snapshot!(
-        err.message().unwrap(),
-        @"The monty syntax parser does not yet support metaclasses"
-    );
-}
-
-#[test]
 fn class_inheritance_compiles_successfully() {
     let result = MontyRun::new(
         "class Foo(Bar): pass".to_owned(),
