@@ -1,7 +1,6 @@
 use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once};
 
 use monty_types::MontyUuid;
-use smallvec::smallvec;
 
 use super::{
     BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
@@ -596,12 +595,11 @@ fn class_type_hook(class_id: HeapId, hook: StaticStrings, vm: &mut VM<'_>) -> Ru
 
 /// `cls.__bases__`: the declared bases, or `(object,)` for a class with none.
 fn bases_tuple(class: &Class, heap: &Heap) -> Value {
-    let items = if class.bases.is_empty() {
-        smallvec![Value::from(Type::Object)]
+    if class.bases.is_empty() {
+        Tuple::one(Value::from(Type::Object), heap)
     } else {
-        class.bases.iter().map(|base| base.borrow().to_value(heap)).collect()
-    };
-    Tuple::allocate(items, heap)
+        Tuple::allocate_from_iter(class.bases.iter().map(|base| base.borrow().to_value(heap)), heap)
+    }
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
