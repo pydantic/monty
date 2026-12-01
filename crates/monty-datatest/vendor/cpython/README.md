@@ -15,7 +15,9 @@ cargo run -p monty-datatest --features cpython-tests -- test_keyword.py --nocapt
 
 CPython discovers and runs the suite with its own `unittest` and resolves `test.support` and fixtures from the prepared tree.
 Monty uses that discovery to select methods, then imports the suite and the patched [`unittest` package](patches/0003-unittest-package.patch) from a read-only mount of `work/generated/Lib`.
-The package is not bundled with the runtime.
+The patched [`test.support` package](patches/0012-test-support.patch) loads portable helpers such as `NEVER_EQ` on
+both interpreters, but does not initialize CPython-only helpers on Monty.
+Neither package is bundled with the runtime.
 It creates a new instance per method, runs `setUp` and `tearDown`, and drains the cleanup stack in LIFO order even after an error.
 The Monty runner stops on the first failing method or subtest.
 It does not implement class or module fixtures, runtime skips, or expected failures.

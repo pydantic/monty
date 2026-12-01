@@ -1,5 +1,6 @@
 Let test_memoryio load and run on Monty with the same calls and assertions.
-On Monty (`sys.platform == "monty"`), which cannot load test.support or _pyio, define the support decorators as no-ops and test the native io in place of _pyio; skips.toml excludes the tests that need either.
+Use placeholders for the CPython-only test.support helpers on Monty, and use native io in place of _pyio.
+The affected tests are excluded in skips.toml.
 Import gc, pickle and weakref in the methods that use them.
 Monty does not parse `del x` or generators: release local references with `x = None` and use an equivalent iterator class in test_writelines_error.
 Use factory methods for the pickle tests because Monty cannot subclass native IO types.
@@ -22,7 +23,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  import sys
 -import weakref
 +if sys.platform == 'monty':
-+    # Monty cannot load test.support or _pyio; the methods that need them are excluded there.
++    # The methods that need CPython internals or _pyio are excluded on Monty.
 +    class support:
 +        @staticmethod
 +        def cpython_only(test):

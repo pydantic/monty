@@ -135,28 +135,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
              i = self.module.bisect([60, 70, 80, 90], score)
 --- a/test/test_contains.py
 +++ b/test/test_contains.py
-@@ -1,6 +1,19 @@
- from collections import deque
-+import sys
- import unittest
--from test.support import NEVER_EQ
-+
-+if sys.platform == 'monty':
-+    class _NEVER_EQ:
-+        def __eq__(self, other):
-+            return False
-+        def __ne__(self, other):
-+            return True
-+        def __hash__(self):
-+            return 1
-+
-+    NEVER_EQ = _NEVER_EQ()
-+else:
-+    from test.support import NEVER_EQ
- 
- 
- class base_set:
-@@ -19,11 +32,8 @@
+@@ -19,11 +19,8 @@
      def test_common_tests(self):
          a = base_set(1)
          b = myset(1)
@@ -168,7 +147,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          msg = "argument of type 'base_set' is not a container or iterable"
          with self.assertRaisesRegex(TypeError, msg):
              1 in a
-@@ -38,6 +48,11 @@
+@@ -38,6 +35,11 @@
          self.assertIn('', 'abc')
  
          self.assertRaises(TypeError, lambda: None in 'abc')
@@ -180,7 +159,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
  
      def test_builtin_sequence_types(self):
          # a collection of tests on builtin sequence types
-@@ -69,18 +84,23 @@
+@@ -69,18 +71,23 @@
  
          self.assertNotIn(Deviant1(), Deviant1.aList)
  
@@ -248,7 +227,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          self.assertEqual(f(1, 2), 3)
 --- a/test/test_dictviews.py
 +++ b/test/test_dictviews.py
-@@ -1,10 +1,17 @@
+@@ -1,10 +1,18 @@
 -import collections.abc
  import copy
 -import pickle
@@ -257,6 +236,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
 -from test.support import (skip_emscripten_stack_overflow,
 -                          skip_wasi_stack_overflow, run_with_limited_c_stack,
 -                          exceeds_recursion_limit)
++from test.support import exceeds_recursion_limit
 +
 +if sys.platform != 'monty':
 +    from test.support import (skip_emscripten_stack_overflow,
@@ -271,7 +251,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
  
  class DictSetTest(unittest.TestCase):
  
-@@ -36,7 +43,7 @@
+@@ -36,7 +44,7 @@
          self.assertEqual(d.keys(), d.keys())
          e = {1: 11, "a": "def"}
          self.assertEqual(d.keys(), e.keys())
@@ -280,7 +260,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          self.assertNotEqual(d.keys(), e.keys())
  
      def test_dict_items(self):
-@@ -96,10 +103,6 @@
+@@ -96,10 +104,6 @@
          d3 = {'d': 4, 'e': 5}
          d4 = {'d': 4}
  
@@ -291,7 +271,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          self.assertEqual(d1.keys() & d1.keys(), {'a', 'b'})
          self.assertEqual(d1.keys() & d2.keys(), {'b'})
          self.assertEqual(d1.keys() & d3.keys(), set())
-@@ -110,9 +113,6 @@
+@@ -110,9 +114,6 @@
          self.assertEqual(d3.keys() & d4.keys(), {'d'})
          self.assertEqual(d4.keys() & d3.keys(), {'d'})
          self.assertEqual(d4.keys() & set(d3.keys()), {'d'})
@@ -301,7 +281,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          self.assertIs(type(d1.keys() & []), set)
          self.assertIs(type([] & d1.keys()), set)
  
-@@ -160,6 +160,22 @@
+@@ -160,6 +161,22 @@
          self.assertTrue(de.keys().isdisjoint(de.keys()))
          self.assertTrue(de.keys().isdisjoint([1]))
  
@@ -324,7 +304,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
      def test_items_set_operations(self):
          d1 = {'a': 1, 'b': 2}
          d2 = {'a': 2, 'b': 2}
-@@ -279,10 +295,10 @@
+@@ -279,10 +296,8 @@
          # Again.
          self.assertIsInstance(r, str)
  
@@ -333,12 +313,10 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
 -    @skip_emscripten_stack_overflow()
 +    @limit_repr_stack
      def test_deeply_nested_repr(self):
-+        from test.support import exceeds_recursion_limit
-+
          d = {}
          for i in range(exceeds_recursion_limit()):
              d = {42: d.values()}
-@@ -321,6 +337,8 @@
+@@ -321,6 +336,8 @@
              v2 in d.values()
  
      def test_pickle(self):
@@ -347,7 +325,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          d = {1: 10, "a": "ABC"}
          for proto in range(pickle.HIGHEST_PROTOCOL + 1):
              self.assertRaises((TypeError, pickle.PicklingError),
-@@ -331,6 +349,8 @@
+@@ -331,6 +348,8 @@
                  pickle.dumps, d.items(), proto)
  
      def test_abc_registry(self):
@@ -358,15 +336,16 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          self.assertIsInstance(d.keys(), collections.abc.KeysView)
 --- a/test/test_json/__init__.py
 +++ b/test/test_json/__init__.py
-@@ -1,17 +1,22 @@
+@@ -1,17 +1,24 @@
  import os
  import json
 -import doctest
 +import sys
  import unittest
  
--from test import support
+ from test import support
 -from test.support import import_helper
++
 +if sys.platform == 'monty':
 +    cjson = pyjson = json
  
@@ -389,7 +368,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
  
  # create two base classes that will be used by the other tests
  class PyTest(unittest.TestCase):
-@@ -20,13 +25,12 @@
+@@ -20,13 +27,12 @@
      dumps = staticmethod(pyjson.dumps)
      JSONDecodeError = staticmethod(pyjson.JSONDecodeError)
  
@@ -408,12 +387,11 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
  
  # test PyTest and CTest checking if the functions come from the right module
  class TestPyTest(PyTest):
-@@ -48,6 +52,9 @@
+@@ -48,6 +54,8 @@
  
  
  def load_tests(loader, _, pattern):
 +    import doctest
-+    from test import support
 +
      suite = unittest.TestSuite()
      for mod in (json, json.encoder, json.decoder):
@@ -475,37 +453,16 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
               {'nifty': 87}, {'field': 'yes', 'morefield': False} ]
 --- a/test/test_positional_only_arg.py
 +++ b/test/test_positional_only_arg.py
-@@ -1,11 +1,6 @@
+@@ -1,8 +1,5 @@
  """Unit tests for the positional only argument syntax specified in PEP 570."""
  
 -import dis
 -import pickle
 -import types
  import unittest
--
--from test.support import check_syntax_error
  
- 
- def global_pos_only_f(a, b, /):
-@@ -24,6 +19,8 @@
-             compile(codestr + "\n", "<test>", "single")
- 
-     def test_invalid_syntax_errors(self):
-+        from test.support import check_syntax_error
-+
-         check_syntax_error(self, "def f(a, b = 5, /, c): pass", "parameter without a default follows parameter with a default")
-         check_syntax_error(self, "def f(a = 5, b, /, c): pass", "parameter without a default follows parameter with a default")
-         check_syntax_error(self, "def f(a = 5, b=1, /, c, *, d=2): pass", "parameter without a default follows parameter with a default")
-@@ -46,6 +43,8 @@
-         check_syntax_error(self, "def f(a, *, c, /, d, e): pass")
- 
-     def test_invalid_syntax_errors_async(self):
-+        from test.support import check_syntax_error
-+
-         check_syntax_error(self, "async def f(a, b = 5, /, c): pass", "parameter without a default follows parameter with a default")
-         check_syntax_error(self, "async def f(a = 5, b, /, c): pass", "parameter without a default follows parameter with a default")
-         check_syntax_error(self, "async def f(a = 5, b=1, /, c, d=2): pass", "parameter without a default follows parameter with a default")
-@@ -133,6 +132,7 @@
+ from test.support import check_syntax_error
+@@ -133,6 +130,7 @@
          with self.assertRaisesRegex(TypeError, expected):
              f(a=1, b=2)
  
@@ -513,16 +470,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          def f(a, b, /):
              pass
          expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'a, b'"
-@@ -234,6 +234,8 @@
-         self.assertEqual(x(1, 2), 3)
- 
-     def test_invalid_syntax_lambda(self):
-+        from test.support import check_syntax_error
-+
-         check_syntax_error(self, "lambda a, b = 5, /, c: None", "parameter without a default follows parameter with a default")
-         check_syntax_error(self, "lambda a = 5, b, /, c: None", "parameter without a default follows parameter with a default")
-         check_syntax_error(self, "lambda a = 5, b=1, /, c, *, d=2: None", "parameter without a default follows parameter with a default")
-@@ -356,6 +358,8 @@
+@@ -356,6 +354,8 @@
          compile(fundef, "<test>", "single")
  
      def test_serialization(self):
@@ -531,7 +479,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
          pickled_posonly = pickle.dumps(global_pos_only_f)
          pickled_optional = pickle.dumps(global_pos_only_and_normal)
          pickled_defaults = pickle.dumps(global_pos_only_defaults)
-@@ -435,6 +439,9 @@
+@@ -435,6 +435,9 @@
          self.assertEqual(C().method(), sentinel)
  
      def test_annotations_constant_fold(self):
