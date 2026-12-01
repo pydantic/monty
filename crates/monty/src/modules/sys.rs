@@ -150,6 +150,9 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     module.set_attr(StaticStrings::PycachePrefix, Value::None, vm);
     module.set_attr(StaticStrings::Flags, flags(vm), vm);
 
+    module.set_attr(StaticStrings::Stdin, Value::None, vm);
+    module.set_attr(StaticStrings::DunderStdin, Value::None, vm);
+
     // sys.stdout / sys.stderr - markers for standard output/error
     module.set_attr(StaticStrings::Stdout, Value::Marker(Marker(StaticStrings::Stdout)), vm);
     module.set_attr(StaticStrings::Stderr, Value::Marker(Marker(StaticStrings::Stderr)), vm);
