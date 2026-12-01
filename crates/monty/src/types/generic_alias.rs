@@ -144,6 +144,29 @@ impl GenericAlias {
         self.origin
     }
 
+    /// The origin that supplies a forwarded method, including a lazy host method.
+    pub(crate) fn call_origin(&self, attr: &EitherStr, vm: &VM<'_>) -> Option<Value> {
+        if matches!(
+            attr.static_string(vm.interns),
+            Some(
+                StaticStrings::DunderOrigin
+                    | StaticStrings::DunderArgs
+                    | StaticStrings::DunderParameters
+                    | StaticStrings::DunderMetadata
+            )
+        ) {
+            return None;
+        }
+        match self.origin {
+            AliasOrigin::Builtin(origin) => Some(Value::Builtin(Builtins::Type(origin))),
+            AliasOrigin::Special(_) if !is_dunder(attr.as_str(vm.interns)) => {
+                let origin = self.origin_value(vm.heap);
+                (!matches!(origin, Value::Marker(_))).then_some(origin)
+            }
+            AliasOrigin::Special(_) => None,
+        }
+    }
+
     /// The value `__origin__` reports and a call dispatches to, as an owned value.
     ///
     /// A builtin origin reports itself, so `type[int].__origin__ is type` holds.
@@ -437,39 +460,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
     /// dispatch to the origin's classmethods, and `list[int].__name__()` to
     /// the origin's own attributes.
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let own_attribute = matches!(
-            attr.static_string(vm.interns),
-            Some(
-                StaticStrings::DunderOrigin
-                    | StaticStrings::DunderArgs
-                    | StaticStrings::DunderParameters
-                    | StaticStrings::DunderMetadata
-            )
-        );
-        let origin = self.get(vm.heap).origin_value(vm.heap);
-        defer_drop!(origin, vm);
-        match self.get(vm.heap).origin {
-            AliasOrigin::Builtin(origin) if !own_attribute => origin.call_on_class(attr, args, vm),
-            // A `typing` form's origin answers the call itself: a host class's
-            // lookup may suspend for the host, which only a call-attr carries. A
-            // form's own markers take the lookup path below, for its errors.
-            AliasOrigin::Special(_)
-                if !own_attribute && !is_dunder(attr.as_str(vm.interns)) && !matches!(origin, Value::Marker(_)) =>
-            {
-                origin.py_value(vm).py_call_attr(vm, attr, args)
+        if let Some(origin) = self.get(vm.heap).call_origin(attr, vm) {
+            if let AliasOrigin::Builtin(ty) = self.get(vm.heap).origin {
+                return ty.call_on_class(attr, args, vm);
             }
-            _ => {
-                // The guard releases `args` when the attribute lookup fails.
-                let mut args_guard = DropGuard::new(args, vm);
-                let (_, vm) = args_guard.as_parts_mut();
-                let Some(CallResult::Value(value)) = self.py_getattr(attr, vm)? else {
-                    unreachable!("the alias's own attributes and a dunder's error are plain values")
-                };
-                let (args, vm) = args_guard.into_parts();
-                defer_drop!(value, vm);
-                vm.call_function(value, args)
-            }
+            defer_drop!(origin, vm);
+            return origin.py_value(vm).py_call_attr(vm, attr, args);
         }
+        let mut args_guard = DropGuard::new(args, vm);
+        let (_, vm) = args_guard.as_parts_mut();
+        let Some(CallResult::Value(value)) = self.py_getattr(attr, vm)? else {
+            unreachable!("the alias's own attributes and a dunder's error are plain values")
+        };
+        let (args, vm) = args_guard.into_parts();
+        defer_drop!(value, vm);
+        vm.call_function(value, args)
     }
 
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

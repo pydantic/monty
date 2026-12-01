@@ -28,8 +28,9 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
+    intern::StaticStrings,
     modules::{collections, csv, hashlib, itertools},
-    py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
+    py_attrs::{AttrDef, AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
         builtin_descriptor, complex, date, datetime, decimal,
@@ -228,6 +229,42 @@ macro_rules! native_types {
 }
 
 impl Type {
+    /// Returns true when this exact native type registers `name` as a method or class method.
+    /// The bitmap is built at compile time from each type's own attribute table. Each row represents
+    /// one type, and each set bit identifies a registered method by its `StaticStrings` name.
+    ///
+    /// For `items.append(f())` on a list, call preparation tests the bit for `(List, Append)`.
+    /// The native table is immutable, so the VM can save the list, evaluate `f()`, then dispatch
+    /// `append` by name. This avoids creating a bound method or searching the method tables twice.
+    /// The caller must first rule out receiver-specific attributes that could shadow the method.
+    ///
+    /// A clear bit only rules out a method entry on this type. A base class may supply the method,
+    /// or the receiver may implement it through direct dispatch, as integers do for `bit_length`.
+    pub(crate) fn declares_method(self, name: StaticStrings) -> bool {
+        const WORDS: usize = <StaticStrings as strum::EnumCount>::COUNT.div_ceil(64);
+        static METHODS: [[u64; WORDS]; Type::ALL.len()] = {
+            let mut methods = [[0; WORDS]; Type::ALL.len()];
+            let mut ty = 0;
+            while ty < Type::ALL.len() {
+                if let Some(attrs) = TYPE_DEFS_CONST[ty].attrs {
+                    let mut i = 0;
+                    while i < attrs.entries.len() {
+                        let (name, definition) = attrs.entries[i];
+                        if matches!(definition, AttrDef::Method(_) | AttrDef::ClassMethod(_)) {
+                            let name = name as usize;
+                            methods[ty][name / 64] |= 1 << (name % 64);
+                        }
+                        i += 1;
+                    }
+                }
+                ty += 1;
+            }
+            methods
+        };
+        let name = name as usize;
+        METHODS[self as usize][name / 64] & (1 << (name % 64)) != 0
+    }
+
     /// The facts about this type.
     #[inline]
     pub(crate) fn def(self) -> &'static TypeDef {

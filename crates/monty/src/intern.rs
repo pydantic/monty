@@ -144,7 +144,7 @@ pub(crate) static RESERVED_STRS: [&str; 129] = const {
 /// or loaded from a dump) a compile-time perfect-hash lookup. strum's default is
 /// a `match` that LLVM turns into a chain of comparisons per text length.
 #[repr(u16)]
-#[derive(Debug, Clone, Copy, EnumString, FromRepr, IntoStaticStr, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, strum::EnumCount, EnumString, FromRepr, IntoStaticStr, PartialEq, Eq, Hash)]
 #[strum(serialize_all = "snake_case", use_phf)]
 pub enum StaticStrings {
     /// ASCII character 0x00.

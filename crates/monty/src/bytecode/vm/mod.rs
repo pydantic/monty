@@ -1682,6 +1682,17 @@ impl<'h> VM<'h> {
                     obj.drop_with(self);
                     try_catch!(self, result);
                 }
+                Opcode::PrepareCallAttr => {
+                    let name = StringId::from_index(self.current_frame.fetch_u16());
+                    // Direct dispatch requires a native method whose lookup has no side effects
+                    // and whose binding cannot change while the arguments run. `Undefined` tells
+                    // the call instruction to dispatch by name on the saved receiver.
+                    if self.has_direct_method(name) {
+                        self.push(Value::Undefined);
+                    } else {
+                        handle_call_result!(self, self.prepare_dynamic_call_attr(name));
+                    }
+                }
                 Opcode::LoadAttr => {
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
@@ -1828,14 +1839,17 @@ impl<'h> VM<'h> {
 
                     handle_call_result!(self, self.exec_call_attr(name_id, arg_count));
                 }
-                Opcode::CallAttrKw => {
+                Opcode::CallAttrKw | Opcode::CallPreparedAttr => {
                     // CallAttrKw: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices
                     // Stack: [obj, pos_args..., kw_values...] -> [result]
                     let (name_idx, pos_count, kw_count) = self.current_frame.fetch_u16_u8_u8();
                     let name_id = StringId::from_index(name_idx);
                     let (pos_count, kw_count) = (pos_count as usize, kw_count as usize);
 
-                    handle_call_result!(self, self.exec_call_attr_kw(name_id, pos_count, kw_count));
+                    handle_call_result!(
+                        self,
+                        self.exec_call_attr_kw(name_id, pos_count, kw_count, opcode == Opcode::CallPreparedAttr)
+                    );
                 }
                 Opcode::CallFunctionExtended => {
                     let flags = self.current_frame.fetch_u8();
@@ -1843,12 +1857,15 @@ impl<'h> VM<'h> {
 
                     handle_call_result!(self, self.exec_call_function_extended(has_kwargs));
                 }
-                Opcode::CallAttrExtended => {
+                Opcode::CallAttrExtended | Opcode::CallPreparedAttrExtended => {
                     let (name_idx, flags) = self.current_frame.fetch_u16_u8();
                     let name_id = StringId::from_index(name_idx);
                     let has_kwargs = (flags & 0x01) != 0;
 
-                    handle_call_result!(self, self.exec_call_attr_extended(name_id, has_kwargs));
+                    handle_call_result!(
+                        self,
+                        self.exec_call_attr_extended(name_id, has_kwargs, opcode == Opcode::CallPreparedAttrExtended)
+                    );
                 }
                 // Function Definition
                 Opcode::MakeFunction => {
