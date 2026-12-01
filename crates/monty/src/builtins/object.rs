@@ -163,17 +163,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             let name = ty.dunder_name();
             return Err(ExcType::type_error_unsafe_object_new(name, name));
         }
-        Some(TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) => id,
-        Some(ty @ TypeRef::Class(id)) => {
-            let name = ty.dunder_name(vm.heap, vm.interns);
-            let base = match vm.heap.get(id) {
-                // Opaque host classes name their own constructor.
-                HeapData::HostClassType(_) => name.as_ref(),
-                // For named tuples, the native base owns the instance layout.
-                _ => ty.native_base(vm.heap).dunder_name(),
-            };
-            return Err(ExcType::type_error_unsafe_object_new(&name, base));
-        }
+        Some(TypeRef::Class(id)) => id,
         None => {
             return Err(ExcType::type_error(format!(
                 "object.__new__(X): X is not a type object ({})",
@@ -181,10 +171,18 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             )));
         }
     };
-    let base = TypeRef::Class(class_id).native_base(vm.heap);
-    if base != Type::Object {
-        let name = TypeRef::Class(class_id).dunder_name(vm.heap, vm.interns);
-        return Err(ExcType::type_error_unsafe_object_new(&name, base.dunder_name()));
+    let class = TypeRef::Class(class_id);
+    let base = class.native_base(vm.heap);
+    let data = vm.heap.get(class_id);
+    if base != Type::Object || !matches!(data, HeapData::Class(_)) {
+        let name = class.dunder_name(vm.heap, vm.interns);
+        let allocator = if matches!(data, HeapData::HostClassType(_)) {
+            // Opaque host classes name their own constructor.
+            name.as_ref()
+        } else {
+            base.dunder_name()
+        };
+        return Err(ExcType::type_error_unsafe_object_new(&name, allocator));
     }
     if excess {
         if class_defines(class_id, "__new__", vm) {
