@@ -1483,7 +1483,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("from typing import Tuple\nTuple[(None,) * 40_000]", 1_325_337),
         (
             "class C:\n    x: int\nfor i in range(16_000):\n    setattr(C, str(i), i)\nC.__annotations__",
-            1_146_894,
+            1_179_753,
         ),
         // `Literal` copies its values to deduplicate them, `Callable` its
         // parameter list; both copies are preflighted.
