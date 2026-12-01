@@ -5,10 +5,10 @@
 
 use std::{thread, time::Duration};
 
-use monty::{Dump, MontyRun, OsCall, ResolveFutures, RunProgress, Session, SessionRef, dump};
+use monty::{Dump, MontyRepl, MontyRun, OsCall, ResolveFutures, RunProgress, Session, SessionRef, dump};
 use monty_types::{
     CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, NameLookupResult, PrintWriter,
-    ResourceTracker,
+    ResourceLimits, ResourceTracker,
 };
 
 /// Starts a snippet and resolves external names without answering its first call.
@@ -79,6 +79,28 @@ fn allow_eager_await_keeps_existing_resume_semantics() {
         )
         .unwrap();
     assert_eq!(done.into_complete().unwrap(), MontyObject::int(42));
+}
+
+#[test]
+fn task_get_name_rejects_a_copy_over_the_memory_budget() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "import asyncio\nasync def child():\n    pass\ntask = asyncio.create_task(child(), name='a' * 131072)\nawait task",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    repl.tracker_mut()
+        .tighten_limits(&ResourceLimits::default().max_memory(65_536));
+
+    let error = repl
+        .feed_run("task.get_name()", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::MemoryError);
+    assert_eq!(
+        error.message(),
+        Some("memory limit exceeded: 131072 bytes > 65536 bytes")
+    );
 }
 
 /// A discarded Task handle must stay alive until its completion is delivered.

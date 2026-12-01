@@ -511,11 +511,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
             BuiltinDescriptor::ClassMethod(function) | BuiltinDescriptor::StaticMethod(function) => match name {
                 "__func__" | "__wrapped__" => Some(CallResult::Value(function.clone_with_heap(vm.heap))),
                 // CPython copies these from the wrapped function when the descriptor is made.
-                "__name__" | "__qualname__" | "__doc__" | "__module__" => {
-                    def_function(function, vm)
-                        .and_then(|(func_id, globals)| function::metadata_attr(func_id, globals, name, vm))
-                        .map(CallResult::Value)
-                }
+                "__name__" | "__qualname__" | "__doc__" | "__module__" => def_function(function, vm)
+                    .and_then(|(func_id, globals)| function::metadata_attr(func_id, globals, name, vm))
+                    .map(CallResult::Value),
                 _ => None,
             },
         })
