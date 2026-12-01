@@ -344,7 +344,11 @@ r = BufferedReader(BytesIO(b'abc'))
 r.peek(1)
 # a relative seek is moved back over the bytes `peek()` holds, which must not overflow
 check(OverflowError, 'new position too large', lambda: r.seek(-(2**63), 1))
-check(ValueError, 'invalid whence (3, should be 0, 1 or 2)', lambda: BufferedReader(BytesIO(b'abc')).seek(0, 3))
+check(ValueError, 'whence value 5 unsupported', lambda: BufferedReader(BytesIO(b'abc')).seek(0, 5))
+check(ValueError, 'whence value -1 unsupported', lambda: BufferedRandom(BytesIO(b'abc')).seek(0, -1))
+# `SEEK_DATA` (3) reaches the raw stream, except on Windows, which has no such constant.
+if sys.platform != 'win32':
+    check(ValueError, 'invalid whence (3, should be 0, 1 or 2)', lambda: BufferedReader(BytesIO(b'abc')).seek(0, 3))
 check(io.UnsupportedOperation, 'fileno', lambda: BufferedReader(BytesIO()).fileno())
 check(AttributeError, "'_io.BytesIO' object has no attribute 'name'", lambda: BufferedReader(BytesIO()).name)
 check(TypeError, "BufferedReader() missing required argument 'raw' (pos 1)", lambda: BufferedReader())

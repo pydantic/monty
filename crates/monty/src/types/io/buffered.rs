@@ -427,8 +427,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
                 }
                 let (pos, whence) = seek_args(args, &format!("{class}.seek"), vm)?;
                 self.ensure_attached(vm)?;
-                if !(0..=2).contains(&whence) {
-                    return Err(ExcType::value_error_invalid_whence(whence, false));
+                // 3 and 4 are `SEEK_DATA` / `SEEK_HOLE`, left for the raw stream to accept or refuse.
+                if !(0..=4).contains(&whence) {
+                    return Err(ExcType::value_error_whence_unsupported(whence));
                 }
                 self.ensure_open(vm, "seek of closed file")?;
                 // The raw stream is ahead of this one by the bytes held for `peek()`.

@@ -2961,6 +2961,13 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// `ValueError: whence value 5 unsupported`, a buffered stream's `seek()` refusal
+    /// of a `whence` outside 0 to 4 (CPython's `SEEK_SET` to `SEEK_HOLE`).
+    #[must_use]
+    fn value_error_whence_unsupported(whence: i64) -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, format!("whence value {whence} unsupported")).into()
+    }
+
     /// `RuntimeError: reentrant call inside _io.BufferedReader.__repr__`, for an
     /// `io` wrapper whose `name` leads back to itself.
     #[must_use]

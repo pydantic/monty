@@ -1499,9 +1499,7 @@ fn resolve_seek_target(offset: i64, whence: i64, position: i64, buffer_len: i64)
             // `TextIOWrapper.seek` produces a different `"invalid whence
             // (99, should be 0, 1 or 2)"` string, but `BufferedReader` is the
             // form most generic code paths exercise.)
-            return Err(
-                SimpleException::new_msg(ExcType::ValueError, format!("whence value {whence} unsupported")).into(),
-            );
+            return Err(ExcType::value_error_whence_unsupported(whence));
         }
     };
     if target < 0 {
