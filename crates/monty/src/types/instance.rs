@@ -45,12 +45,16 @@ pub(crate) struct Instance {
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
     #[serde(rename = "N", default, skip_serializing_if = "Option::is_none")]
-    native: Option<NativeStorage>,
+    native: NativeStorage,
 }
+
+/// One word per instance, regardless of the native base's payload size.
+type NativeStorage = Option<Box<NativePayload>>;
+const _: () = assert!(size_of::<NativeStorage>() == size_of::<usize>());
 
 /// Storage contributed by a native base. An ordinary Python class has none.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-enum NativeStorage {}
+enum NativePayload {}
 
 impl Instance {
     /// Creates a new instance of `class` with the given initial attributes.
