@@ -1625,14 +1625,6 @@ impl<C: ContainsHeap> DropWithContext<C> for DictEntry {
     }
 }
 
-/// Implements Python's `dict.clear()` method.
-///
-/// Removes all items from the dict.
-fn dict_clear<'h>(dict: &HeapReadMut<'h, Dict>, vm: &mut VM<'h>) {
-    dict.get_mut(vm.heap).table.take_entries().drop_with(vm.heap);
-    // Note: contains_refs stays true even if all refs removed, per conservative GC strategy
-}
-
 /// Copies entries into the requested kind; callers choose whether to preserve the subtype.
 fn dict_copy<'h>(dict: &HeapRead<'h, Dict>, kind: DictKind, vm: &mut VM<'h>) -> RunResult<Value> {
     let copy = dict.copy_as(kind, vm)?;
@@ -1834,53 +1826,6 @@ fn dict_merge_from_kwargs(dict: &mut Dict, kwargs: KwargsValues, vm: &mut VM<'_>
     Ok(())
 }
 
-/// Implements Python's `dict.setdefault(key[, default])` method.
-///
-/// If key is in the dict, return its value.
-/// If not, insert key with a value of default (or None) and return default.
-fn dict_setdefault<'h>(dict: &HeapReadMut<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let (key, default) = args.get_one_two_args("setdefault", vm.heap)?;
-    // Hashing/equality can raise before either argument is stored.
-    let mut pending = DropGuard::new((key, default), vm);
-    let ((key, _), vm) = pending.as_parts();
-    let (found, hash) = dict.find_index_hash(key, vm)?;
-    if let Some(slot) = found {
-        Ok(dict.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
-    } else {
-        // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
-        dict.get(vm.heap).table.check_growth(&vm.heap.tracker)?;
-        let ((key, default), vm) = pending.into_parts();
-        let default = default.unwrap_or(Value::None);
-        let result = default.clone_with_heap(vm.heap);
-        let dict = dict.get_mut(vm.heap);
-        dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
-        dict.table.push(DictEntry {
-            key,
-            value: default,
-            hash,
-        });
-        Ok(result)
-    }
-}
-
-/// Implements Python's `dict.popitem()` method.
-///
-/// Removes and returns the last inserted key-value pair as a tuple.
-/// Raises KeyError if the dict is empty.
-fn dict_popitem<'h>(dict: &HeapReadMut<'h, Dict>, vm: &mut VM<'h>) -> RunResult<Value> {
-    let this = dict.get_mut(vm.heap);
-    if this.is_empty() {
-        return Err(ExcType::key_error_popitem_empty_dict());
-    }
-
-    // Remove the last entry (LIFO order). Nothing shifts, so only its bucket
-    // goes — no O(n) reindex.
-    let entry = this.table.pop_last().expect("dict is not empty");
-
-    // Create tuple (key, value)
-    Ok(allocate_tuple(smallvec![entry.key, entry.value], vm.heap))
-}
-
 // Custom serde implementation for Dict.
 // Serializes entries, contains_refs, and kind; rebuilds the indices hash table on deserialize.
 impl serde::Serialize for Dict {
@@ -1911,44 +1856,6 @@ impl<'de> serde::Deserialize<'de> for Dict {
             kind: fields.kind,
         })
     }
-}
-
-/// Implements Python's `dict.fromkeys(iterable[, value])` classmethod.
-///
-/// Creates a new dictionary with keys from `iterable` and all values set to `value`
-/// (default: None).
-///
-/// This is a classmethod that can be called directly on the dict type:
-/// ```python
-/// dict.fromkeys(['a', 'b', 'c'])  # {'a': None, 'b': None, 'c': None}
-/// dict.fromkeys(['a', 'b'], 0)    # {'a': 0, 'b': 0}
-/// ```
-pub fn dict_fromkeys(args: ArgValues, kind: DictKind, vm: &mut VM<'_>) -> RunResult<Value> {
-    // CPython names the bare method (`fromkeys expected …`), not `dict.fromkeys`,
-    // for both `dict` and the inherited `defaultdict.fromkeys`.
-    let (iterable, default) = args.get_one_two_args("fromkeys", vm.heap)?;
-    let default = default.unwrap_or(Value::None);
-    defer_drop!(default, vm);
-
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
-    let mut iter = iter.read(vm);
-
-    let dict = Dict::new();
-    let mut dict_guard = DropGuard::new(dict, vm);
-
-    {
-        let (dict, vm) = dict_guard.as_parts_mut();
-
-        while let Some(key) = iter.py_next(vm)? {
-            let old_value = dict.set(key, default.clone_with_heap(vm), vm)?;
-            old_value.drop_with(vm);
-        }
-    }
-
-    let mut dict = dict_guard.into_inner();
-    dict.set_kind(kind);
-    Ok(Value::allocate(dict, vm.heap))
 }
 
 /// Shared dictionary iterator position and mutation sentinel.
@@ -2262,7 +2169,8 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     #[pymethod(Clear)]
     fn clear<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("dict.clear", vm.heap)?;
-        dict_clear(this, vm);
+        // Keep contains_refs set for conservative GC.
+        this.get_mut(vm.heap).table.take_entries().drop_with(vm.heap);
         Ok(Value::None)
     }
 
@@ -2279,13 +2187,44 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Setdefault)]
     fn setdefault<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        dict_setdefault(this, args, vm)
+        let (key, default) = args.get_one_two_args("setdefault", vm.heap)?;
+        // Hashing/equality can raise before either argument is stored.
+        let mut pending = DropGuard::new((key, default), vm);
+        let ((key, _), vm) = pending.as_parts();
+        let (found, hash) = this.find_index_hash(key, vm)?;
+        if let Some(slot) = found {
+            Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
+        } else {
+            // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
+            this.get(vm.heap).table.check_growth(&vm.heap.tracker)?;
+            let ((key, default), vm) = pending.into_parts();
+            let default = default.unwrap_or(Value::None);
+            let result = default.clone_with_heap(vm.heap);
+            let dict = this.get_mut(vm.heap);
+            dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
+            dict.table.push(DictEntry {
+                key,
+                value: default,
+                hash,
+            });
+            Ok(result)
+        }
     }
 
     #[pymethod(Popitem)]
     fn popitem<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("dict.popitem", vm.heap)?;
-        dict_popitem(this, vm)
+        let this = this.get_mut(vm.heap);
+        if this.is_empty() {
+            return Err(ExcType::key_error_popitem_empty_dict());
+        }
+
+        // Remove the last entry (LIFO order). Nothing shifts, so only its bucket
+        // goes — no O(n) reindex.
+        let entry = this.table.pop_last().expect("dict is not empty");
+
+        // Create tuple (key, value)
+        Ok(allocate_tuple(smallvec![entry.key, entry.value], vm.heap))
     }
 
     #[pyclassmethod(Fromkeys)]
@@ -2295,7 +2234,31 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         } else {
             DictKind::plain()
         };
-        dict_fromkeys(args, kind, vm).map(CallResult::Value)
+        // CPython names the bare method (`fromkeys expected …`), not `dict.fromkeys`,
+        // for both `dict` and the inherited `defaultdict.fromkeys`.
+        let (iterable, default) = args.get_one_two_args("fromkeys", vm.heap)?;
+        let default = default.unwrap_or(Value::None);
+        defer_drop!(default, vm);
+
+        let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
+        defer_drop!(iter, vm);
+        let mut iter = iter.read(vm);
+
+        let dict = Dict::new();
+        let mut dict_guard = DropGuard::new(dict, vm);
+
+        {
+            let (dict, vm) = dict_guard.as_parts_mut();
+
+            while let Some(key) = iter.py_next(vm)? {
+                let old_value = dict.set(key, default.clone_with_heap(vm), vm)?;
+                old_value.drop_with(vm);
+            }
+        }
+
+        let mut dict = dict_guard.into_inner();
+        dict.set_kind(kind);
+        Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
     }
 }
 

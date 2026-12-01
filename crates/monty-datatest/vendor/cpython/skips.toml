@@ -6,7 +6,6 @@
 
 [suites."test_bisect.py".exclude]
 "test.test_bisect.TestBisectC.test_large_pyrange" = "Monty's bisect does not accept user-defined sequences."
-"test.test_bisect.TestBisectC.test_lookups_with_casefold_key" = "Monty does not expose the unbound str.casefold method."
 "test.test_bisect.TestBisectC.test_lt_returns_non_bool" = "Monty does not dispatch user-defined ordering methods."
 "test.test_bisect.TestBisectC.test_lt_returns_notimplemented" = "Monty does not dispatch user-defined ordering methods."
 "test.test_bisect.TestBisectC.test_precomputed_userlist" = "Monty does not provide collections.UserList."
@@ -43,7 +42,6 @@
 
 [suites."test_contains.py".exclude]
 "test.test_contains.TestContains.test_getitem_fallback" = "Monty does not fall back to a user-defined __getitem__ for membership."
-"test.test_contains.TestContains.test_nonreflexive_dict" = "Monty does not expose dict.fromkeys as a first-class callable."
 
 [suites."test_decorators.py".exclude]
 "test.test_decorators.TestDecorators.test_argforms" = "Monty functions do not allow setting arbitrary attributes."
@@ -96,7 +94,7 @@
 "test.test_json.test_separators.TestPySeparators.test_separators" = "Duplicates the C case on Monty."
 
 [suites."test_keywordonlyarg.py".exclude]
-"test.test_keywordonlyarg.KeywordOnlyArgTestCase.testKwDefaults" = "Monty functions do not expose __code__ or __kwdefaults__."
+"test.test_keywordonlyarg.KeywordOnlyArgTestCase.testKwDefaults" = "Monty functions do not expose __code__, and __kwdefaults__ is read-only."
 "test.test_keywordonlyarg.KeywordOnlyArgTestCase.testSyntaxErrorForFunctionCall" = "Monty does not implement compile()."
 "test.test_keywordonlyarg.KeywordOnlyArgTestCase.testSyntaxErrorForFunctionDefinition" = "Monty does not implement compile()."
 "test.test_keywordonlyarg.KeywordOnlyArgTestCase.testSyntaxForManyArguments" = "Monty does not implement compile()."
@@ -114,7 +112,7 @@
 "test.test_memoryio.CBytesIOTest.test_getstate" = "Monty has no __getstate__/__setstate__ on the streams (see limitations/io.md)."
 "test.test_memoryio.CBytesIOTest.test_instance_dict_leak" = "Monty's streams have no instance __dict__ (see limitations/io.md)."
 "test.test_memoryio.CBytesIOTest.test_issue141311" = "Monty has no bytearray or memoryview."
-"test.test_memoryio.CBytesIOTest.test_iterator" = "Builtin methods are call-only in Monty, so hasattr(stream, '__iter__') is False (see limitations/builtins.md)."
+"test.test_memoryio.CBytesIOTest.test_iterator" = "BytesIO supports iteration but does not expose __iter__ as an attribute."
 "test.test_memoryio.CBytesIOTest.test_memory_error" = "It needs CPython internals (test.support or reference counts)."
 "test.test_memoryio.CBytesIOTest.test_pickling" = "Monty has no pickle."
 "test.test_memoryio.CBytesIOTest.test_readinto" = "Monty has no bytearray or memoryview."
@@ -142,7 +140,7 @@
 "test.test_memoryio.CStringIOPickleTest.test_textio_properties" = "Monty has no pickle."
 "test.test_memoryio.CStringIOTest.test_getstate" = "Monty has no __getstate__/__setstate__ on the streams (see limitations/io.md)."
 "test.test_memoryio.CStringIOTest.test_instance_dict_leak" = "Monty's streams have no instance __dict__ (see limitations/io.md)."
-"test.test_memoryio.CStringIOTest.test_iterator" = "Builtin methods are call-only in Monty, so hasattr(stream, '__iter__') is False (see limitations/builtins.md)."
+"test.test_memoryio.CStringIOTest.test_iterator" = "StringIO supports iteration but does not expose __iter__ as an attribute."
 "test.test_memoryio.CStringIOTest.test_pickling" = "Monty has no pickle."
 "test.test_memoryio.CStringIOTest.test_setstate" = "Monty has no __getstate__/__setstate__ on the streams (see limitations/io.md)."
 "test.test_memoryio.CStringIOTest.test_subclassing" = "Monty cannot subclass StringIO or BytesIO (see limitations/io.md)."
@@ -238,15 +236,34 @@
 [suites."test_positional_only_arg.py".exclude]
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_annotations_constant_fold" = "Monty does not expose function code objects or provide dis."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_async" = "Monty coroutines do not expose send()."
-"test.test_positional_only_arg.PositionalOnlyTestCase.test_change_default_pos_only" = "Monty functions do not expose __defaults__."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_change_default_pos_only" = "Monty functions expose __defaults__ as read-only."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_invalid_syntax_errors" = "The CPython syntax-error helper requires compile(), which Monty does not implement."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_invalid_syntax_errors_async" = "The CPython syntax-error helper requires compile(), which Monty does not implement."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_invalid_syntax_lambda" = "The CPython syntax-error helper requires compile(), which Monty does not implement."
-"test.test_positional_only_arg.PositionalOnlyTestCase.test_pos_only_definition" = "Monty functions do not expose __code__ or __defaults__."
+"test.test_positional_only_arg.PositionalOnlyTestCase.test_pos_only_definition" = "Monty functions do not expose __code__."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_serialization" = "Monty does not provide pickle."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_super" = "Monty does not implement super()."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_syntax_for_many_positional_only" = "Monty does not implement compile()."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_too_many_arguments" = "Monty does not implement compile()."
+
+[suites."test_shlex.py".exclude]
+"test.test_shlex.ShlexTest.testDebugEOFInEscape" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugEOFInQuote" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugPunctuationInWordState" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugRawToken" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugStateTrace" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugWhitespaceInWhitespaceState" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testDebugWhitespaceInWordState" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testGetTokenPopsPushbackDebug" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testPopSourceDebug" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testPushSourceNewfile" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testPushSourceStreamDebug" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testPushTokenDebug" = "Monty does not provide unittest.mock."
+"test.test_shlex.ShlexTest.testQuote" = "Monty does not provide the string module."
+"test.test_shlex.ShlexTest.testSourcehookAbsolutePath" = "Monty does not provide the tempfile module."
+"test.test_shlex.ShlexTest.testSourcehookRelativePath" = "Monty does not provide the tempfile module."
+"test.test_shlex.ShlexTest.testSourcehookStripsQuotes" = "Monty does not provide the tempfile module."
+"test.test_shlex.ShlexTest.test_lazy_imports" = "Tests CPython lazy-import internals via test.support.import_helper."
 
 [suites."test_strftime.py".exclude]
 "test.test_strftime.StrftimeTest.test_strftime" = "The locale fixture and calendar module are unavailable in Monty."
