@@ -520,10 +520,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
         Type::RePattern.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let Some(other) = other.read_as::<RePattern>(vm.heap) else {
             return Ok(None);

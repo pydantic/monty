@@ -117,7 +117,9 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// For interns, returns the number of Unicode codepoints (characters), matching Python.
     /// Returns `None` if the type doesn't support `len()`.
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize>;
+    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
+        None
+    }
 
     /// Computes the hash for this Python value, used for dict and set keys.
     ///
