@@ -585,6 +585,11 @@ struct BytesDecodeArgs {
 /// Bytes scanned between `check_time()` polls.
 const SCAN_CHUNK: usize = 64 * 1024;
 
+/// UTF-8 strings and bytes have identical substring boundaries for a valid UTF-8 needle in a UTF-8 haystack.
+pub(super) fn contains_subsequence(haystack: &[u8], needle: &[u8], heap: &Heap) -> Result<bool, ResourceError> {
+    Ok(needle.is_empty() || find_subsequence(haystack, needle, heap)?.is_some())
+}
+
 /// Finds the first occurrence of `needle` in `haystack`.
 ///
 /// Callers must handle the empty needle: it would spin [`count_non_overlapping`].
@@ -2329,8 +2334,7 @@ pub(crate) fn bytes_contains(container: &[u8], item: &Value, vm: &VM<'_>) -> Run
         // A bytes-like probe is a substring test.
         Value::InternBytes(_) | Value::Ref(_) => {
             let needle = extract_bytes_only(item, vm)?;
-            // An empty needle is in everything, and `find_subsequence` rejects it.
-            return Ok(needle.is_empty() || find_subsequence(container, needle, vm.heap)?.is_some());
+            return Ok(contains_subsequence(container, needle, vm.heap)?);
         }
         other => {
             return Err(ExcType::type_error(format!(

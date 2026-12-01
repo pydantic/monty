@@ -60,3 +60,31 @@ try:
 except TypeError as exc:
     assert str(exc) == 'wrapper __iadd__() takes no keyword arguments'
 assert items == []
+
+try:
+    list.__new__()
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'list.__new__(): not enough arguments'
+
+try:
+    list.__new__(42, [])
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'list.__new__(X): X is not a type object (int)'
+
+items.append(1)
+assert list.__init__(items) is None
+assert items == []
+
+try:
+    items.__getitem__()
+    assert False
+except TypeError as exc:
+    assert str(exc) == 'list.__getitem__() takes exactly one argument (0 given)'
+
+try:
+    list.__lt__([1], ['a'])
+    assert False
+except TypeError:
+    pass

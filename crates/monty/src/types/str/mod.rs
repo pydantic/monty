@@ -2167,7 +2167,11 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 /// A non-str probe reports its own type, as CPython does.
 pub(crate) fn str_contains(container_str: &str, item: &Value, heap: &Heap, interns: &Interns) -> RunResult<bool> {
     if let Some(text) = item.as_str_heap(heap, interns) {
-        Ok(container_str.contains(text))
+        Ok(super::bytes::contains_subsequence(
+            container_str.as_bytes(),
+            text.as_bytes(),
+            heap,
+        )?)
     } else {
         Err(ExcType::type_error(format!(
             "'in <string>' requires string as left operand, not {}",
@@ -2327,21 +2331,30 @@ mod tests {
     }
 
     #[test]
-    fn len_descriptor_checks_the_deadline_on_uncached_heap_strings() {
+    fn string_scan_descriptors_propagate_the_execution_deadline() {
         let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
         let mut heap = Heap::new(16, ResourceTracker::new(limits));
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        let Some(py_attrs::AttrDef::Method(call)) = (PyStr::TABLE.lookup)(StaticStrings::DunderLen) else {
-            panic!("missing str.__len__")
-        };
         heap.tracker.on_execution_start();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
             defer_drop!(value, vm);
-            let result = call(&mut value.py_value(vm), ArgValues::Empty, vm);
-            assert!(matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError));
+            for (method, args) in [
+                (StaticStrings::DunderLen, ArgValues::Empty),
+                (
+                    StaticStrings::DunderContains,
+                    ArgValues::One(Value::from_str("x", vm.heap)),
+                ),
+            ] {
+                let Some(py_attrs::AttrDef::Method(call)) = (PyStr::TABLE.lookup)(method) else {
+                    panic!("missing str descriptor {method:?}");
+                };
+                let result = call(&mut value.py_value(vm), args, vm);
+                assert!(
+                    matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError)
+                );
+            }
         });
     }
 
@@ -2352,8 +2365,7 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap);
             defer_drop!(value, vm);
             let args = ArgValues::One(value.clone_with_heap(vm.heap));
