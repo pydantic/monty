@@ -1000,6 +1000,32 @@ fn os_call_error_resume_carries_exception() {
 // Resource limits
 // =============================================================================
 
+/// The `io` wrappers loop over raw reads in native code; each loop polls the
+/// deadline, since a callback's own bytecode never runs long enough to reach it.
+#[test]
+fn io_wrapper_read_loops_enforce_time_limit() {
+    let reader = "import io\nclass Junk:\n    closed = False\n    def readable(self): return True\n    def writable(self): return False\n    def seekable(self): return False\n    def read(self, size=-1): return b'\\xff'\n";
+    for call in [
+        "io.TextIOWrapper(Junk(), errors='ignore').read(1)",
+        "io.BufferedReader(Junk()).read(10**9)",
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(pb::Configure {
+            script_name: "main.py".to_owned(),
+            limits: Some(pb::ResourceLimits {
+                max_feed_duration_micros: Some(100_000),
+                ..Default::default()
+            }),
+            monty_version: env!("CARGO_PKG_VERSION").to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            ..Default::default()
+        });
+        let (_, event) = child.feed(&format!("{reader}{call}"));
+        assert_eq!(expect_error(event).exc_type, "TimeoutError", "{call}");
+        child.shutdown();
+    }
+}
+
 #[test]
 fn worker_enforces_time_limit() {
     let mut child = ChildProc::spawn();
@@ -1578,7 +1604,12 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import _io\n_io.TextIOWrapper(_io.BytesIO()).write('x' * 300_000)",
-            1_246_444,
+            1_546_444,
+        ),
+        // `newline='\r\n'` doubles a run of newlines before it is encoded.
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO(), newline='\\r\\n').write('\\n' * 200_000)",
+            1_446_829,
         ),
         (
             "import _io\nd = _io.IncrementalNewlineDecoder(None, True)\nd.decode('x' * 300_000)",
@@ -2822,6 +2853,11 @@ fn closed_bytes_io_write_reports_closure_before_memory() {
     let mut child = ChildProc::spawn();
     child.create_repl_with(configure_with_max_memory(1024 * 1024));
     let (_, event) = child.feed("import io\nb = io.BytesIO()\nb.close()\nb.write(b'x' * 600_000)");
+    let error = expect_error(event);
+    assert_eq!(error.exc_type, "ValueError");
+    assert_eq!(error.message.as_deref(), Some("I/O operation on closed file."));
+    // `TextIOWrapper.write` likewise checks the stream before preflighting its copies.
+    let (_, event) = child.feed("w = io.TextIOWrapper(io.BytesIO())\nw.close()\nw.write('x' * 300_000)");
     let error = expect_error(event);
     assert_eq!(error.exc_type, "ValueError");
     assert_eq!(error.message.as_deref(), Some("I/O operation on closed file."));

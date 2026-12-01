@@ -354,6 +354,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
                     let chunk = self.read_raw(Some(self.get(vm.heap).buffer_size), vm)?;
                     self.get_mut(vm.heap).ahead = chunk;
                 }
+                vm.heap.tracker.check_allocation(self.get(vm.heap).ahead.len())?;
                 allocate_bytes(self.get(vm.heap).ahead.clone(), vm.heap)
             }
             Some(StaticStrings::Readline) => {
@@ -583,9 +584,14 @@ impl<'h> HeapObjectRead<'h, Buffered> {
             None => out.extend(self.read_raw(None, vm)?),
             Some(size) => {
                 if out.len() > size {
+                    vm.heap.tracker.check_allocation(out.len() - size)?;
                     self.get_mut(vm.heap).ahead = out.split_off(size);
                 }
+                // Each raw read runs no bytecode of this loop's own, so poll the limits here.
+                let mut reads = 0;
                 while out.len() < size {
+                    vm.heap.tracker.check_memory_time_every(reads)?;
+                    reads += 1;
                     let chunk = self.read_raw(Some(size - out.len()), vm)?;
                     if chunk.is_empty() {
                         break;
@@ -611,7 +617,8 @@ impl<'h> HeapObjectRead<'h, Buffered> {
         if let Some(size) = size
             && out.len() > size
         {
-            stream.ahead = out.split_off(size);
+            vm.heap.tracker.check_allocation(out.len() - size)?;
+            self.get_mut(vm.heap).ahead = out.split_off(size);
         }
         Ok(out)
     }

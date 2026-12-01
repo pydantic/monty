@@ -510,7 +510,11 @@ impl<'h> HeapObjectRead<'h, TextWrapper> {
             return Ok(String::new());
         }
         let mut out = String::new();
+        // A buffer whose reads decode to nothing never ends this loop by itself.
+        let mut loads = 0;
         loop {
+            vm.heap.tracker.check_memory_time_every(loads)?;
+            loads += 1;
             if self.get(vm.heap).remaining().is_empty() && !self.load(limit.is_none() && !line, vm)? {
                 return Ok(out);
             }
@@ -599,22 +603,24 @@ impl<'h> HeapObjectRead<'h, TextWrapper> {
 
     /// Writes one `str`: `\n` becomes the `newline` terminator, the text is
     /// encoded and passed to `buffer.write()`, and the read-ahead is dropped.
-    fn write_value(&self, text: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        let Some(text) = PyStr::from_value(text, vm) else {
+    fn write_value(&self, value: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        if PyStr::from_value(value, vm).is_none() {
             return Err(ExcType::type_error(format!(
                 "write() argument must be str, not {}",
-                text.py_type_name(vm)
+                value.py_type_name(vm)
             )));
-        };
-        // The copy, its newline translation and the encoded bytes are live together.
-        let len = text.as_str(vm).len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(3))?;
-        let text = text.as_str(vm).to_owned();
+        }
         self.ensure_open(vm)?;
-        let wrapper = self.get(vm.heap);
-        if !wrapper.can.writable {
+        if !self.get(vm.heap).can.writable {
             return Err(ExcType::unsupported_operation("not writable"));
         }
+        let text = PyStr::from_value(value, vm).expect("checked above");
+        let text = text.as_str(vm);
+        // `newline='\r\n'` can double the text, so the copy and its translation peak at
+        // 3x, then the translation and its encoding at 4x.
+        vm.heap.tracker.check_allocation(text.len().saturating_mul(4))?;
+        let text = text.to_owned();
+        let wrapper = self.get(vm.heap);
         let length = position_value(text.chars().count());
         let flush = wrapper.line_buffering && text.contains(['\n', '\r']);
         let (text, _) = wrapper.newline.translate_write(text);
