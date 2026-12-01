@@ -20,19 +20,24 @@ use strum::VariantNames;
 use crate::{
     args::ArgValues,
     builtins::{
-        base_exception::PyBaseExceptionImpl, filter::builtin_filter, iter::builtin_iter, map::builtin_map,
-        object::PyObjectImpl, type_::builtin_type,
+        base_exception::PyBaseExceptionImpl,
+        filter::builtin_filter,
+        iter::builtin_iter,
+        map::builtin_map,
+        object::{Object, builtin_object},
+        type_::builtin_type,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
     modules::{collections, csv, hashlib, itertools},
-    py_attrs::{AttrTable, PyAttrs, SubtypeCall},
+    py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
         builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
         numeric,
         str::PyStr,
+        super_::super_new,
         time, timedelta,
         r#type::{bool_init, float_init, int_init, union_init},
     },
@@ -442,6 +447,8 @@ impl Type {
             Self::BlockingIOError => 169,
             Self::ClassMethod => 170,
             Self::StaticMethod => 171,
+            Self::MethodDescriptor => 172,
+            Self::Super => 173,
         }
     }
 
@@ -615,6 +622,7 @@ native_types! {
         .basetype()
         .ctor(Constructor::Value(complex::init)),
     Range("range")
+        .attrs(<super::range::PyRangeImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .ctor(Constructor::Value(Range::init)),
     Slice("slice")
@@ -848,14 +856,13 @@ native_types! {
     ItertoolsStarMap("itertools.starmap")
         .iterator()
         .ctor(Constructor::Typed(itertools::construct)),
-    /// `object`, the root of every class. Its members (`__init__`, `__new__`,
-    /// `__init_subclass__`, `__setattr__`) are inherited by every class, but
-    /// `object()` itself cannot be built (see `limitations/classes.md`).
+    /// `object`, the root of every class.
     Object("object")
-        .attrs(<PyObjectImpl as PyAttrs<'static>>::TABLE)
+        .attrs(<Object as PyAttrs<'static>>::TABLE)
         .root()
         .builtin()
-        .basetype(),
+        .basetype()
+        .ctor(Constructor::Value(builtin_object)),
     Time("datetime.time")
         .attrs(<super::time::PyTimeImpl as PyAttrs<'static>>::TABLE)
         .basetype()
@@ -1219,6 +1226,8 @@ native_types! {
         .exc(ExcType::InvalidStateError),
     ClassMethod("classmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
     StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
+    MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
+    Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
 }
 
 #[cfg(test)]

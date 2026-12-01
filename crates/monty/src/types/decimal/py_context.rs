@@ -26,9 +26,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
-    types::{
-        Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_string, iter::collect_iterable, tuple::allocate_tuple,
-    },
+    types::{Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, iter::collect_iterable, tuple::allocate_tuple},
     value::{EitherStr, Value},
 };
 
@@ -365,7 +363,7 @@ impl ContextField {
     fn get(self, settings: &DecContext, vm: &VM<'_>) -> Value {
         match self {
             Self::Prec => Value::Int(settings.prec),
-            Self::Rounding => allocate_string(settings.rounding.name(), vm.heap),
+            Self::Rounding => Value::from_str(settings.rounding.name(), vm.heap),
             Self::Emin => Value::Int(settings.emin),
             Self::Emax => Value::Int(settings.emax),
             Self::Capitals => Value::Int(i64::from(settings.capitals)),
@@ -503,10 +501,6 @@ impl HeapItem for DecContext {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::DecimalContext.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     /// Contexts compare by identity, as in CPython.
@@ -744,6 +738,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
         Ok(Value::Bool(self.get(vm.heap).read(vm).has_signal(signal)))
     }
 
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        key.drop_with(vm);
+        Err(ExcType::value_error("signal keys cannot be deleted"))
+    }
+
     fn py_setitem(&mut self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         defer_drop!(key, vm);
         defer_drop!(value, vm);
@@ -794,10 +793,6 @@ impl HeapItem for ContextManager {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ContextManager> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::DecimalContextManager.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1304,9 +1299,10 @@ impl<'heap> PyAttrs<'heap> for PySignalDictImpl {
     }
 
     #[pymethod(DunderDelitem)]
-    fn __delitem__<'h>(_: &HeapObjectRead<'h, SignalDict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.drop_with(vm);
-        Err(ExcType::value_error("signal keys cannot be deleted"))
+    fn __delitem__<'h>(this: &HeapObjectRead<'h, SignalDict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let key = args.get_one_arg("__delitem__", vm.heap)?;
+        this.py_delitem(key, vm)?;
+        Ok(Value::None)
     }
 
     #[pymethod(Pop)]

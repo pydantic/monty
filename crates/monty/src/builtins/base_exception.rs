@@ -12,7 +12,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     py_attrs::PyAttrs,
-    types::{OwnedTypeRef, Type, TypeRef, allocate_string},
+    types::{OwnedTypeRef, Type, TypeRef},
     value::Value,
 };
 
@@ -175,7 +175,7 @@ pub(crate) fn init_exception_instance(
         let code = match &new_args {
             ExceptionArgs::Empty => None,
             ExceptionArgs::OneValue(v) => Some(v.clone_with_heap(vm.heap)),
-            ExceptionArgs::OneStr(s) => Some(allocate_string(s.as_str(), vm.heap)),
+            ExceptionArgs::OneStr(s) => Some(Value::from_str(s.as_str(), vm.heap)),
             ExceptionArgs::Tuple(id) => {
                 vm.heap.inc_ref(*id);
                 Some(Value::Ref(*id))
@@ -200,7 +200,7 @@ pub(crate) fn init_exception_instance(
 
     while !attrs_to_set.is_empty() {
         let (attr_name, val) = attrs_to_set.remove(0);
-        let key = allocate_string(attr_name, vm.heap);
+        let key = Value::from_str(attr_name, vm.heap);
         let mut dict = match vm.heap.read(heap_id) {
             HeapReadOutput::Exception(exc) => exc.get_mut(vm.heap).attrs.take().unwrap_or_default(),
             _ => unreachable!(),
@@ -268,7 +268,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
         .unwrap_or(ExcType::BaseException);
 
     let exc_args = ExceptionArgs::from_values(args, vm);
-    let exc = PyException::from_parts(type_ref.to_owned(vm.heap), exc_type, exc_args);
+    let exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
     let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
     Ok(Value::Ref(heap_id))
 }

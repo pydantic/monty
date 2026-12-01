@@ -26,7 +26,7 @@ use crate::{
         hash_table::{PyHashTable, TableCursor, TableSource},
         iter::collect_owned_iterable,
         long_int::INT_MAX_STR_DIGITS,
-        str::{StringRepr, allocate_string, string_repr_fmt},
+        str::{StringRepr, string_repr_fmt},
     },
     value::{EitherStr, VALUE_SIZE, Value},
 };
@@ -264,6 +264,11 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, format!("'{type_}' object can't be awaited")).into()
     }
 
+    /// Creates the `RuntimeError` for a zero-argument `super()` with no usable frame context.
+    fn runtime_error_super(message: impl Display) -> RunError {
+        SimpleException::new_msg(ExcType::RuntimeError, format!("super(): {message}")).into()
+    }
+
     /// Creates the canonical `RuntimeError: cannot reuse already awaited coroutine`,
     /// raised on direct re-await and on cross-gather coroutine reuse.
     #[must_use]
@@ -320,6 +325,13 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("'{type_}' object does not support item assignment"),
         )
         .into()
+    }
+
+    /// Creates the TypeError for `del obj[key]` on an unsupported type.
+    #[must_use]
+    fn type_error_not_sub_deletion(type_: &str, contracted: bool) -> RunError {
+        let negative = if contracted { "doesn't" } else { "does not" };
+        Self::type_error(format!("'{type_}' object {negative} support item deletion"))
     }
 
     /// Creates a TypeError for unhashable types when calling `hash()`.
@@ -1159,6 +1171,12 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Reports which constructor to use when `object.__new__` rejects a type.
+    #[must_use]
+    fn type_error_unsafe_object_new(name: &str, base: &str) -> RunError {
+        Self::type_error(format_args!("object.__new__({name}) is not safe, use {base}.__new__()"))
+    }
+
     /// Creates a TypeError for `__init__` returning a value other than `None`.
     ///
     /// Matches CPython's format: `TypeError: __init__() should return None, not '{type}'`
@@ -1855,6 +1873,7 @@ pub(crate) trait ExcTypeExt: Sized {
         let message = match container {
             Type::Str => format!("string indices must be integers, not '{index_type}'"),
             Type::Bytes => format!("byte indices must be integers or slices, not {index_type}"),
+            Type::Deque => return Self::type_error_sequence_index(index_type),
             _ => format!("{container} indices must be integers or slices, not {index_type}"),
         };
         SimpleException::new_msg(ExcType::TypeError, message).into()
@@ -2378,14 +2397,10 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::ValueError, "pow() 3rd argument cannot be 0").into()
     }
 
-    /// Creates a ValueError for a negative exponent passed to modular `pow`.
+    /// Creates a ValueError when modular `pow` needs an inverse that does not exist.
     #[must_use]
-    fn value_error_pow_negative_exponent() -> RunError {
-        SimpleException::new_msg(
-            ExcType::ValueError,
-            "pow() 2nd argument cannot be negative when 3rd argument specified",
-        )
-        .into()
+    fn value_error_pow_not_invertible() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "base is not invertible for the given modulus").into()
     }
 
     /// Creates a TypeError for str.join() when an item is not a string.
@@ -2526,6 +2541,18 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn value_error_not_in_tuple() -> RunError {
         SimpleException::new_msg(ExcType::ValueError, "tuple.index(x): x not in tuple").into()
+    }
+
+    /// Creates a ValueError for range.index() when an integer is not found.
+    #[must_use]
+    fn value_error_not_in_range() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "range.index(x): x not in range").into()
+    }
+
+    /// Creates a ValueError for sequence.index() when generic equality finds no match.
+    #[must_use]
+    fn value_error_not_in_sequence() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "sequence.index(x): x not in sequence").into()
     }
 
     /// Creates a ValueError for list.remove() when item is not found.
@@ -3614,7 +3641,7 @@ impl PyException {
         }
         match &self.args {
             ExceptionArgs::OneValue(v) => v.clone_with_heap(vm.heap),
-            ExceptionArgs::OneStr(s) => allocate_string(s.as_str(), vm.heap),
+            ExceptionArgs::OneStr(s) => Value::from_str(s.as_str(), vm.heap),
             ExceptionArgs::Tuple(id) => match vm.heap.get(*id) {
                 HeapData::Tuple(t) => t.as_slice().first().map_or(Value::None, |v| v.clone_with_heap(vm.heap)),
                 _ => Value::None,
@@ -3632,7 +3659,7 @@ impl PyException {
             (ExceptionArgs::Empty, None)
         } else {
             let mut dict = Dict::new();
-            let key = allocate_string("value", vm.heap);
+            let key = Value::from_str("value", vm.heap);
             let _ = dict.set(key, value.clone_with_heap(vm.heap), vm);
             (ExceptionArgs::OneValue(value), Some(dict))
         };
@@ -3888,7 +3915,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 if name_str == "code" && Type::from(exc_type).is_subclass_of(Type::SystemExit) {
                     let code = match &exc.args {
                         ExceptionArgs::OneValue(v) => v.clone_with_heap(vm.heap),
-                        ExceptionArgs::OneStr(s) => allocate_string(s.as_str(), vm.heap),
+                        ExceptionArgs::OneStr(s) => Value::from_str(s.as_str(), vm.heap),
                         ExceptionArgs::Tuple(id) => match vm.heap.get(*id) {
                             HeapData::Tuple(t) => match t.as_slice() {
                                 [] => Value::None,
@@ -3941,7 +3968,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 t
             }
             ExceptionArgs::OneStr(s) => {
-                let str_val = allocate_string(s, vm.heap);
+                let str_val = Value::from_str(s, vm.heap);
                 let t = allocate_tuple(smallvec![str_val], vm.heap);
                 if let Value::Ref(id) = t {
                     let exc = self.get_mut(vm.heap);

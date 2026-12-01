@@ -149,10 +149,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
         Ok(Some(identity_hash(self.id())))
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }

@@ -57,19 +57,6 @@ impl TypeRef {
         }
     }
 
-    /// Converts this into an [`OwnedTypeRef`], incrementing the refcount if it is a class.
-    #[inline]
-    #[must_use]
-    pub(crate) fn to_owned(self, heap: &Heap) -> OwnedTypeRef {
-        match self {
-            Self::Native(ty) => OwnedTypeRef::Native(ty),
-            Self::Class(id) => {
-                heap.inc_ref(id);
-                OwnedTypeRef::Class(id)
-            }
-        }
-    }
-
     /// The type a value denotes, if it is a type object: a native type or a class.
     #[must_use]
     pub(crate) fn from_value(value: &Value, heap: &Heap) -> Option<Self> {
@@ -88,6 +75,18 @@ impl TypeRef {
             Self::Class(id) => {
                 heap.inc_ref(id);
                 Value::Ref(id)
+            }
+        }
+    }
+
+    /// Takes an owned reference for storage in a heap object.
+    #[must_use]
+    pub(crate) fn to_owned_ref(self, heap: &Heap) -> OwnedTypeRef {
+        match self {
+            Self::Native(ty) => OwnedTypeRef::Native(ty),
+            Self::Class(id) => {
+                heap.inc_ref(id);
+                OwnedTypeRef::Class(id)
             }
         }
     }
@@ -187,8 +186,7 @@ impl FusedIterator for TypeMro<'_> {}
 
 /// A type reference that owns its class reference, for storing in heap objects.
 ///
-/// `Class.bases` holds these; the owner pushes the id from `py_dec_ref_ids`
-/// and the cycle collector reaches it through `for_each_child_id`.
+/// The owner releases the class id in `py_dec_ref_ids` and exposes it to the cycle collector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum OwnedTypeRef {
     /// A Rust-defined type, which needs no reference.
@@ -322,16 +320,16 @@ mod tests {
     };
 
     #[test]
-    fn test_type_ref_to_owned() {
+    fn test_type_ref_to_owned_ref() {
         let mut heap = Heap::new(16, ResourceTracker::default());
         let native = TypeRef::Native(Type::Int);
-        let owned_native = native.to_owned(&heap);
+        let owned_native = native.to_owned_ref(&heap);
         assert_eq!(owned_native, OwnedTypeRef::Native(Type::Int));
 
         let class = Class::new(EitherStr::Heap("Foo".to_string()), Dict::new(), &heap);
         let class_id = heap.allocate(HeapData::Class(Box::new(class)));
         let class_ref = TypeRef::Class(class_id);
-        let owned_class = class_ref.to_owned(&heap);
+        let owned_class = class_ref.to_owned_ref(&heap);
         assert_eq!(owned_class, OwnedTypeRef::Class(class_id));
         heap.dec_ref(class_id);
         heap.dec_ref(class_id);

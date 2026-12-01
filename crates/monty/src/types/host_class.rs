@@ -10,7 +10,7 @@ use monty_types::{
     unstable::{ClassEq, ClassHash, ClassTypeNode},
 };
 
-use super::{Dict, LazyHeapSet, PyTrait, list::repr_should_truncate, str::allocate_string};
+use super::{Dict, LazyHeapSet, PyTrait, list::repr_should_truncate};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -143,11 +143,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
         host_class_type(vm.heap, self.get(vm.heap).class_id())
             .name_either()
             .to_cow(vm.interns)
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        // Host class instances don't have a length
-        None
     }
 
     fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
@@ -494,10 +489,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         Type::Type.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Union::heap_or(self, other, vm)
     }
@@ -539,16 +530,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         Ok(write!(f, "<class '{}'>", self.get(vm.heap).name(vm.interns))?)
     }
 
-    /// Resolves `Type.attr`: `__name__`, then eager class attrs, then a lazy
-    /// host lookup for public names.
+    /// Resolves `Type.attr`: `__name__`, then eager class attrs (with
+    /// `__qualname__` falling back to the class name), then a lazy host lookup
+    /// for public names.
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let attr_name = attr.as_str(vm.interns);
         if attr_name == "__name__" {
             let name = self.get(vm.heap).name(vm.interns).to_owned();
-            return Ok(Some(CallResult::Value(allocate_string(name, vm.heap))));
+            return Ok(Some(CallResult::Value(Value::from_str(name, vm.heap))));
         }
         match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.interns) {
             Some(value) => Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap)))),
+            None if attr_name == "__qualname__" => {
+                let name = self.get(vm.heap).name(vm.interns).to_owned();
+                Ok(Some(CallResult::Value(Value::from_str(name, vm.heap))))
+            }
             None if !attr_name.starts_with('_') => Ok(Some(CallResult::AttrLookup {
                 name: attr.clone(),
                 class_name: self.get(vm.heap).name(vm.interns).to_owned(),
