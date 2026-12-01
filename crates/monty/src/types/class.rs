@@ -254,8 +254,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
     /// Constructing an instance, which runs `__init__` as an ordinary frame.
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class = self.get(vm.heap);
-        if let TypeRef::Class(meta) = class.metaclass()
-            && let Err(error) = type_::reject_metaclass_hooks(meta, &["__call__"], vm)
+        // For C(), special-method lookup for __call__ starts on type(C).
+        if let TypeRef::Class(metaclass_id) = class.metaclass()
+            && let Err(error) = type_::reject_metaclass_hooks(metaclass_id, &["__call__"], vm)
         {
             args.drop_with(vm);
             return Err(error);

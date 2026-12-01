@@ -86,10 +86,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
         Type::Object.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Uses the persisted heap ID so dict and set keys keep their hash after restore.
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))

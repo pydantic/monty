@@ -64,13 +64,15 @@ subclass-first rule for reflected operators and `==` all follow CPython.
 - **No `super()`**: the name is undefined, so `super().__init__()` raises
     `NameError: name 'super' is not defined`. Call the base class explicitly
     (`Base.__init__(self, ...)`, `object.__init_subclass__(**kwargs)`).
-- Python subclasses of `type` can use its default construction behavior.
-    A class statement selects its metaclass before executing its body.
-    A custom `__prepare__` raises `NotImplementedError` before the class body runs.
-    The default allocator rejects metaclasses that override `__new__`, `__init__` or `mro`.
-    Calling a class whose metaclass overrides `__call__` also raises `NotImplementedError`.
+- **Custom metaclass hooks raise `NotImplementedError`.**
+    A custom `__prepare__` raises before the class body runs.
+    Class allocation rejects metaclasses that override `__new__`, `__init__` or `mro`.
+    Calling a class rejects an override of `__call__` on its metaclass.
     Other metaclass attributes and operator overrides are unavailable on the resulting class.
-    Callable factories used as metaclasses and `**kwargs` unpacking in a class header are unsupported.
+    When an ordinary class's `__new__` returns a class object, Monty returns it directly.
+    CPython may run its metaclass's `__init__` when the result is an instance of the class being called.
+- **Callable factories used as metaclasses raise `NotImplementedError`** before the class body runs.
+- **`**kwargs` unpacking in a class header raises `NotImplementedError`** at parse time.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
     `Foo.__class__ = ...` raise `TypeError: type controls __class__ and __bases__`.
     CPython allows a compatible `__bases__` assignment.

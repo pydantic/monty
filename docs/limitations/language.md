@@ -11,9 +11,9 @@ any code runs.
     `__init__`/`__repr__`/`__str__`, class variables of arbitrary expressions).
     Rejected at parse time: `**kwargs`
     in a class statement, and class-body statements other than `def`, a simple
-    `name [: T] = <expr>` assignment, `pass`, or a docstring. Classes can inherit
-    from other Python classes, `object` and `type`, and there is no
-    general dunder protocol. See [classes.md](classes.md).
+    `name [: T] = <expr>` assignment, `pass`, or a docstring.
+    The only supported native bases are `object` and `type`.
+    See [classes.md](classes.md) for the supported dunder methods.
 - **`async with` statements** — not yet supported.
 - **Async generator functions and expressions** — rejected with `NotImplementedError`.
     See [generators.md](generators.md).
