@@ -81,7 +81,9 @@ field after a defaulted one
     not `<class 'dataclasses.Field'>` (`Field.__name__` matches either way, so
     attribute errors read the same).
 - **`MISSING` differs in type and representation.** It is a `dataclasses._MISSING_TYPE` object in Monty and a `sentinel` with the representation `MISSING` in CPython 3.15.
-    Compare it by identity on either interpreter.
+    Attribute errors such as `MISSING.foo` name those respective types.
+    `type(MISSING)()` raises `TypeError: cannot create 'dataclasses._MISSING_TYPE' instances` in Monty; CPython raises `TypeError: sentinel() takes exactly 1 positional argument (0 given)`.
+    CPython accepts `MISSING | int` as a union, but Monty raises `TypeError`.
 - **`repr(field())` shows empty metadata as `mappingproxy({})`**, where CPython 3.15 shows `frozendict()`.
 - **Descriptor defaults are read from the class namespace directly.** Decoration does not call
     `descriptor.__get__(None, cls)` to determine the default value.

@@ -374,6 +374,12 @@ except ValueError as exc:
     assert str(exc) == f"time data '{_long}' does not match format '%Y-%m-%d %z'"
 assert datetime.datetime.strptime('2024-06-15 +01:00', '%F %:z').utcoffset() == datetime.timedelta(hours=1)
 assert datetime.datetime.strptime('06/15/24', '%D') == datetime.datetime(2024, 6, 15)
+for _text, _format in [('+01:00 +0200x', '%:z %z'), ('+0200 +01:00x', '%z %:z')]:
+    try:
+        datetime.datetime.strptime(_text, _format)
+        assert False, 'expected trailing data after the offsets to raise ValueError'
+    except ValueError as exc:
+        assert str(exc) == f"Missing colon in %:z before 'x', got '{_text}'"
 
 # === strptime rejects directives outside CPython's table ===
 for _format, _bad in [

@@ -31,8 +31,7 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     A class whose `__next__` is a host function, or a file that has not been read yet, raises
     `NotImplementedError: yield from: this iterator cannot suspend to the host` inside the delegating generator.
     A `__next__` written in Python may call host functions.
-- **Sending a non-`None` value into `yield from` over a list** raises `AttributeError` naming `list_iterator` in Monty and `list` in CPython 3.15.
-    Both report `list_iterator` when the delegate is explicitly `iter(the_list)`.
+- **Sending a non-`None` value into `yield from` directly over a list** raises `AttributeError` naming `list_iterator` in Monty and `list` in CPython 3.15.
 - **The `RuntimeError` for a `StopIteration` escaping a generator (PEP 479) loses its exception chain** when a consumer
     that advances in Rust drove the generator, as for any exception rebuilt after a nested synchronous call (see
     [exceptions.md](exceptions.md)).

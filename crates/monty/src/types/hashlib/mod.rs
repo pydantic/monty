@@ -598,7 +598,9 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, HashObject>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let algorithm = this.get(vm.heap).algorithm;
-        if matches!(algorithm, HashAlgorithm::Blake2b | HashAlgorithm::Blake2s) && args.count() != 0 {
+        if matches!(algorithm, HashAlgorithm::Blake2b | HashAlgorithm::Blake2s)
+            && (args.count() != 0 || args.has_kwargs())
+        {
             args.drop_with(vm);
             return Err(ExcType::type_error_takes_no_arguments("copy"));
         }

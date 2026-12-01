@@ -23,8 +23,7 @@ assert result == 4
 result = min(*[5, 3], *[7, 1])
 assert result == 1
 
-# Builtin type and exception constructors should keep their public names in
-# **kwargs merge errors, not fall back to '<unknown>'.
+# Non-mapping ** operands use the same diagnostic for builtin types and exceptions.
 try:
     list(**1)
     assert False, 'list with non-mapping **arg should raise TypeError'

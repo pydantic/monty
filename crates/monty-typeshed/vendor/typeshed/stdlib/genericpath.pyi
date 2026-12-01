@@ -3,7 +3,7 @@ import sys
 from _typeshed import BytesPath, FileDescriptorOrPath, StrOrBytesPath, StrPath, SupportsRichComparisonT
 from collections.abc import Sequence
 from typing import Literal, NewType, overload
-from typing_extensions import LiteralString
+from typing_extensions import LiteralString, deprecated
 
 __all__ = [
     "commonprefix",
@@ -28,14 +28,19 @@ if sys.version_info >= (3, 13):
 # Iterable[T], so that list[T] | Literal[""] could be used as a return
 # type. But because this only works when T is str, we need Sequence[T] instead.
 @overload
+@deprecated("Use os.path.commonpath() for longest path prefix.")
 def commonprefix(m: Sequence[LiteralString], /) -> LiteralString: ...
 @overload
+@deprecated("Use os.path.commonpath() for longest path prefix.")
 def commonprefix(m: Sequence[StrPath], /) -> str: ...
 @overload
+@deprecated("Use os.path.commonpath() for longest path prefix.")
 def commonprefix(m: Sequence[BytesPath], /) -> bytes | Literal[""]: ...
 @overload
+@deprecated("Use os.path.commonpath() for longest path prefix.")
 def commonprefix(m: Sequence[list[SupportsRichComparisonT]], /) -> Sequence[SupportsRichComparisonT]: ...
 @overload
+@deprecated("Use os.path.commonpath() for longest path prefix.")
 def commonprefix(m: Sequence[tuple[SupportsRichComparisonT, ...]], /) -> Sequence[SupportsRichComparisonT]: ...
 def exists(path: FileDescriptorOrPath) -> bool: ...
 def getsize(filename: FileDescriptorOrPath, /) -> int: ...

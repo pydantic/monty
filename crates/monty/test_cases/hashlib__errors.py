@@ -97,6 +97,8 @@ raises(TypeError, lambda: hashlib.blake2b().digest(1), 'blake2b.digest() takes n
 raises(TypeError, lambda: hashlib.blake2b(b'a').digest(x=1), 'blake2b.digest() takes no keyword arguments')
 raises(TypeError, lambda: hashlib.blake2b().hexdigest(1), 'blake2b.hexdigest() takes no arguments (1 given)')
 raises(TypeError, lambda: hashlib.blake2s().copy(1), 'copy() takes no arguments')
+raises(TypeError, lambda: hashlib.blake2s().copy(x=1), 'copy() takes no arguments')
+raises(TypeError, lambda: hashlib.blake2b().copy(x=1), 'copy() takes no arguments')
 
 # === shake digest lengths ===
 raises(TypeError, lambda: hashlib.shake_128().digest(), "digest() missing required argument 'length' (pos 1)")

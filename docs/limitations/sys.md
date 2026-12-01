@@ -44,14 +44,11 @@ access raises `AttributeError`.
     never writes bytecode to disk.
 - `sys.pycache_prefix` — always `None`.
 - `sys.flags` — the same 18 fields CPython 3.15 reports, in the same order.
-    Monty is started with no command line, so every switch reads `0` / `False`,
-    including `utf8_mode` and `safe_path` even though the sandbox has no other
-    encoding and no `sys.path`. Two fields describe Monty rather than an unset
-    switch: `dont_write_bytecode` is `1`, agreeing with
-    `sys.dont_write_bytecode`, and `hash_randomization` is `0` because Monty
-    seeds no hashes — CPython reports `1` by default. `int_max_str_digits` is
-    `4300`, the limit Monty enforces, but there is no
-    `sys.set_int_max_str_digits` to change it. CPython 3.15 carries three
+    `utf8_mode` and `dont_write_bytecode` are always `1`; Monty has no other encoding and never writes bytecode.
+    `hash_randomization` is `0` because Monty seeds no hashes; CPython reports `1` by default.
+    `int_max_str_digits` is `4300`, the limit Monty enforces, but there is no `sys.set_int_max_str_digits` to change it.
+    The remaining switches read `0` / `False`, including `safe_path` even though the sandbox has no `sys.path`.
+    CPython 3.15 carries three
     further fields *outside* the sequence — `gil`, `thread_inherit_context` and
     `context_aware_warnings`, reachable by name but not by index and not
     counted by `len()`. They describe the GIL and thread-context machinery

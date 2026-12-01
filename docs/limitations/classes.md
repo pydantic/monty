@@ -91,6 +91,7 @@ order and error wording, but with these divergences:
     the namespace when absent, matching CPython. `Foo.__qualname__` resolves to `Foo.__name__` unless bound in the
     namespace. CPython also exposes `__dict__`, `__weakref__`, etc.; those attributes raise `AttributeError`
     in Monty, as for compiled classes.
+- The namespace must be a `dict`; CPython 3.15 also accepts a `frozendict`, which Monty does not implement.
 - **Non-string namespace keys raise `TypeError`**
     (`non-string key (int) in the namespace of class 'A'`). CPython accepts
     them with only a `RuntimeWarning`; Monty has no warnings machinery, so it

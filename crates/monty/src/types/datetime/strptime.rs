@@ -242,7 +242,7 @@ fn collect_fields<'a>(
             'Z' => {}
             'z' | 'q' => {
                 if let Some(offset) = offset_at(token, field.field == 'q') {
-                    matched.colon_offset = field.field == 'q';
+                    matched.colon_offset |= field.field == 'q';
                     matched.offset_seconds = Some(offset.offset_seconds);
                     if !offset.colons_agree {
                         matched.inconsistent_offset = Some(token);

@@ -1,17 +1,12 @@
 //! Implementation of Python's `binascii` module.
 //!
-//! Every name CPython's `binascii` exposes: the `Error` and `Incomplete`
-//! classes, the hex pair (`hexlify`/`unhexlify` and their `b2a_hex`/`a2b_hex`
-//! aliases), the base64 pair (`b2a_base64`/`a2b_base64`), the uuencode pair
-//! (`b2a_uu`/`a2b_uu`), the quoted-printable pair (`b2a_qp`/`a2b_qp`) and the
-//! two checksums `crc32` and `crc_hqx`.
+//! Exposes `Error`, `Incomplete`, the hex, Base64, uuencode and quoted-printable
+//! codecs, and the `crc32` and `crc_hqx` checksums.
 //!
-//! These are C functions in CPython, not the pure Python of [`super::base64`],
-//! so each argument struct names the parser family CPython's own definition
-//! uses: `hexlify` is `PyArg_ParseTupleAndKeywords`, the base64 and uuencode
-//! pairs are Argument Clinic with keyword-only flags, `crc32` and `crc_hqx`
-//! are `PyArg_UnpackTuple`, and `unhexlify` and `a2b_uu` are `METH_O`, which
-//! [`ArgValues::get_one_arg`] already words correctly.
+//! The argument structs match CPython's parser families. `hexlify` uses
+//! `PyArg_ParseTupleAndKeywords`; the hex decoders, Base64 codecs and `b2a_uu`
+//! use Argument Clinic with keyword-only options. `crc32` and `crc_hqx` use
+//! `PyArg_UnpackTuple`, and `a2b_uu` is `METH_O`.
 //!
 //! The byte-level codecs live in [`super::base64`], where they were written
 //! first; `binascii` re-exposes them under the names CPython puts them at.
@@ -154,14 +149,18 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value
 
 /// Decodes hex digits for `unhexlify` and its `a2b_hex` alias.
 fn call_unhexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value> {
-    let count = args.count();
-    if count != 1 {
-        args.drop_with(vm);
-        return Err(ExcType::type_error_named_positional(name, 1, count, true));
-    }
-    let hexstr = args.get_one_arg(name, vm.heap)?;
+    let (hexstr, ignorechars) = if name == "unhexlify" {
+        let UnhexlifyArgs { hexstr, ignorechars } = UnhexlifyArgs::from_args(args, vm)?;
+        (hexstr, ignorechars)
+    } else {
+        let A2bHexArgs { hexstr, ignorechars } = A2bHexArgs::from_args(args, vm)?;
+        (hexstr, ignorechars)
+    };
     defer_drop!(hexstr, vm);
-
+    defer_drop!(ignorechars, vm);
+    if ignorechars.is_some() {
+        return Err(ExcType::type_error_unexpected_keyword(name, "ignorechars"));
+    }
     let decoded = hex_decode(decode_input_described(hexstr, vm, "bytes, buffer or ASCII string")?)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
@@ -318,6 +317,27 @@ struct B2aHexArgs {
     sep: Option<Value>,
     #[from_args(default = 1)]
     bytes_per_sep: i32,
+}
+
+/// CPython's `unhexlify` signature, including the unsupported `ignorechars` slot
+/// so Argument Clinic's total arity and keyword diagnostics agree.
+#[derive(FromArgs)]
+#[from_args(name = "unhexlify", style = c_named, at_most_total)]
+struct UnhexlifyArgs {
+    #[from_args(pos_only)]
+    hexstr: Value,
+    #[from_args(kw_only, default)]
+    ignorechars: Option<Value>,
+}
+
+/// The same argument shape for the `a2b_hex` alias.
+#[derive(FromArgs)]
+#[from_args(name = "a2b_hex", style = c_named, at_most_total)]
+struct A2bHexArgs {
+    #[from_args(pos_only)]
+    hexstr: Value,
+    #[from_args(kw_only, default)]
+    ignorechars: Option<Value>,
 }
 
 /// Argument shape for `b2a_base64(data, *, newline=True)`.

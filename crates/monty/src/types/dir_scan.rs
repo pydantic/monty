@@ -440,7 +440,7 @@ fn descend_into_dirnames<'h>(
                     "+",
                     Type::Str.into(),
                     "str",
-                    item.py_type_heap(vm.heap).name(vm.heap, vm.interns),
+                    item.py_type_name_heap(vm.heap, vm.interns),
                 ));
             };
             Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())

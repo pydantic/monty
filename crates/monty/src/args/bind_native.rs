@@ -36,7 +36,7 @@ use std::{mem, ptr};
 use crate::{
     args::{ArgPosIter, ArgValues, KwargsValues, KwargsValuesIter},
     bytecode::VM,
-    defer_drop_mut,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropWithContext},
     intern::{Interns, StaticStrings},
@@ -173,14 +173,19 @@ fn bind_slow<const N: usize>(
         bound.varargs.extend(state.pos.by_ref());
     }
 
+    let report_positional_keywords = matches!(spec.family, ErrorFamily::Def) && !spec.varkwargs;
     for (key, value) in state.kwargs.by_ref() {
         let Some(key_str) = key.as_either_str(vm.heap) else {
             (key, value).drop_with(vm);
             return Err(ExcType::type_error_kwargs_nonstring_key());
         };
         match find_param(spec, &key_str, vm.interns) {
-            Some((_, param)) if matches!(param.kind, ParamKind::PosOnly) => {
+            Some((idx, param)) if matches!(param.kind, ParamKind::PosOnly) => {
                 (key, value).drop_with(vm);
+                if report_positional_keywords {
+                    return Err(def_positional_keywords(spec, Some(idx), &mut state.kwargs, vm)
+                        .expect("the first positional-only argument is known"));
+                }
                 return Err(ExcType::type_error_positional_only(spec.func_name, param.name));
             }
             Some((idx, param)) => {
@@ -230,6 +235,11 @@ fn bind_slow<const N: usize>(
                 value.drop_with(vm);
                 let name = key_str.into_string(vm.interns);
                 key.drop_with(vm);
+                if report_positional_keywords
+                    && let Some(err) = def_positional_keywords(spec, None, &mut state.kwargs, vm)
+                {
+                    return Err(err);
+                }
                 let err_name = spec.kwarg_error_name.unwrap_or(spec.func_name);
                 return Err(ExcType::type_error_unexpected_keyword(err_name, &name));
             }
@@ -272,6 +282,45 @@ fn bind_slow<const N: usize>(
 
     // Both iterators are exhausted; the guard has nothing left to drain.
     Ok(())
+}
+
+/// Once a `def` call hits an unbindable keyword, positional-only names take
+/// precedence over unknown names and are reported together in signature order.
+#[cold]
+fn def_positional_keywords(
+    spec: &ParamSpec,
+    first: Option<usize>,
+    kwargs: &mut KwargsValuesIter,
+    vm: &mut VM<'_>,
+) -> Option<RunError> {
+    if !spec
+        .params
+        .first()
+        .is_some_and(|param| matches!(param.kind, ParamKind::PosOnly))
+    {
+        return None;
+    }
+    let mut indices: Vec<_> = first.into_iter().collect();
+    for pair in kwargs {
+        defer_drop!(pair, vm);
+        if let Some(key) = pair.0.as_either_str(vm.heap)
+            && let Some((idx, param)) = find_param(spec, &key, vm.interns)
+            && matches!(param.kind, ParamKind::PosOnly)
+        {
+            indices.push(idx);
+        }
+    }
+    if indices.is_empty() {
+        None
+    } else {
+        indices.sort_unstable();
+        let names = indices
+            .iter()
+            .map(|idx| spec.params[*idx].name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(ExcType::type_error_positional_only(spec.func_name, &names))
+    }
 }
 
 /// Compile-time description of one `FromArgs` signature, generated as a

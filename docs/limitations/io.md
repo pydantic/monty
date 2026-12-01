@@ -48,9 +48,7 @@ A stream's `write()` returns the length written, so the visible result is the sa
 
 ## `text_encoding()` and `open_code()`
 
-- `io.text_encoding(None)` returns `'utf-8'`, as CPython does by default.
-    `open()` accepts `encoding='locale'` and reads it as UTF-8, the sandbox's only encoding
-    (see [open.md](open.md)).
+- `io.text_encoding(None)` always returns `'utf-8'`; CPython returns `'locale'` when UTF-8 mode is disabled.
 - `io.open_code(path)` is `open(path, 'rb')`; there is no `PyFile_SetOpenCodeHook` to change it.
 
 ## `BlockingIOError`

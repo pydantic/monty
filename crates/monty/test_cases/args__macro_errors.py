@@ -979,7 +979,7 @@ try:
 except TypeError as e:
     assert str(e) == 'a2b_base64() takes exactly 1 positional argument (2 given)'
 
-# === METH_O: unhexlify rejects keywords before counting positionals ===
+# === Clinic: keyword-only calls have zero positional arguments ===
 try:
     binascii.unhexlify()
     assert False, 'unhexlify() with no args should raise'
@@ -997,6 +997,18 @@ try:
     assert False, 'unhexlify() with a keyword should raise'
 except TypeError as e:
     assert str(e) == 'unhexlify() takes exactly 1 positional argument (0 given)'
+
+try:
+    binascii.unhexlify(b'ab', data=b'cd')
+    assert False, 'unhexlify() with one positional and an unknown keyword should raise'
+except TypeError as e:
+    assert str(e) == "unhexlify() got an unexpected keyword argument 'data'"
+
+try:
+    binascii.a2b_hex(b'ab', b'cd', data=b'ef')
+    assert False, 'a2b_hex() should report total arity before considering the keyword'
+except TypeError as e:
+    assert str(e) == 'a2b_hex() takes at most 2 arguments (3 given)'
 
 # === unpack: crc32's `{name} expected …` arity, kwargs rejected wholesale ===
 try:

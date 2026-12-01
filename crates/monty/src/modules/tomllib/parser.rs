@@ -908,7 +908,7 @@ fn skip_comment(bytes: &[u8], pos: usize) -> ParseResult<usize> {
     }
 }
 
-/// Skips the whitespace, newlines and comments allowed between array elements.
+/// Skips whitespace, newlines and comments inside arrays and inline tables.
 fn skip_comments_and_array_ws(bytes: &[u8], mut pos: usize) -> ParseResult<usize> {
     loop {
         let before = pos;

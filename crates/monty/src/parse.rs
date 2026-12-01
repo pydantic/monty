@@ -2605,9 +2605,6 @@ impl<'a, 'i> Parser<'a, 'i> {
             .collect()
     }
 
-    /// Parses comprehension generators (the `for ... in ... if ...` clauses).
-    ///
-    /// Each generator represents one `for` clause with zero or more `if` filters.
     /// Rejects the iterable-unpacking form of a comprehension or generator expression.
     fn reject_starred_comprehension(&self, elt: &AstExpr) -> Result<(), ParseError> {
         if let AstExpr::Starred(starred) = elt {
@@ -2620,7 +2617,8 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
     }
 
-    /// Parses a comprehension's `for` clauses; all but the first iterable are in `scope`.
+    /// Parses the `for` clauses of a comprehension, including their `if` filters.
+    /// Multiple clauses create nested iteration; only the first iterable is outside `scope`.
     fn parse_comprehension_generators(
         &mut self,
         generators: impl IntoIterator<Item = ast::Comprehension>,

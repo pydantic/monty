@@ -660,8 +660,7 @@ fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Argument Clinic with both parameters keyword-capable, so `c_named` (see
 /// [`AccumulateArgs`]), and `at_most_total` because a stray keyword reports
 /// `takes at most 2 arguments (3 given)`. `r` stays a raw `Value`: its
-/// `Py_ssize_t` conversion runs in the body, ahead of the pool being collected
-/// and before the sign check, as the clinic converter and body order them.
+/// `Py_ssize_t` conversion and sign check both run before collecting the pool.
 macro_rules! iterable_and_r_args {
     ($struct_name:ident, $py_name:literal) => {
         #[derive(FromArgs)]

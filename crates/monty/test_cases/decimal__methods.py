@@ -331,6 +331,16 @@ assert str(D(3).max(D('nan'))) == '3'
 assert str(D(-3).max_mag(D(2))) == '-3'
 assert str(D(1).min(D('1.0'))) == '1.0'
 assert str(D(-3).min_mag(D(2))) == '2'
+
+# Decimal methods with a second operand also accept it by keyword.
+assert str(D(1).compare_total(other=D('1.0'))) == '1'
+assert str(D(1).compare_signal(other=2)) == '-1'
+assert str(D(3).max(other=2)) == '3'
+assert str(D(1).min(other=2)) == '1'
+assert str(D(1).copy_sign(other=-2)) == '-1'
+assert str(D(1).scaleb(other=2)) == '1E+2'
+assert str(D(1).quantize(exp=D('1.0'))) == '1.0'
+
 try:
     D(1).compare_signal(D('nan'))
     assert False, 'expected InvalidOperation'

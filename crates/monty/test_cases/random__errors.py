@@ -1,4 +1,4 @@
-# Error paths of `random`, with CPython 3.14's messages.
+# Error paths of `random`, with CPython's messages.
 import random
 
 random.seed(1)

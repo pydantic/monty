@@ -130,7 +130,11 @@ assert os.path.split('a/') == ('a', '')
 assert os.path.split('a/b') == ('a', 'b')
 assert os.path.split('//a//b//') == ('//a//b', '')
 assert os.path.split('/a//') == ('/a', '')
-assert os.path.split('a/b') == ('a', 'b')
+try:
+    os.path.split(p='a/b')
+    assert False, 'expected split to reject keyword arguments'
+except TypeError as e:
+    assert str(e) == "split() got some positional-only arguments passed as keyword arguments: 'p'"
 assert os.path.split(Path('a/b')) == ('a', 'b')
 assert os.path.split(b'a/b') == (b'a', b'b')
 assert os.path.basename('') == ''
@@ -444,6 +448,11 @@ except TypeError as e:
     assert str(e) == "'int' object is not iterable"
 
 # === commonprefix ===
+try:
+    os.path.commonprefix(m=[])
+    assert False, 'expected commonprefix to reject keyword arguments'
+except TypeError as e:
+    assert str(e) == "commonprefix() got some positional-only arguments passed as keyword arguments: 'm'"
 assert os.path.commonprefix([]) == ''
 assert os.path.commonprefix(['abc', 'abd']) == 'ab'
 assert os.path.commonprefix(['a', 'a']) == 'a'
@@ -545,6 +554,12 @@ try:
     assert False, 'expected TypeError'
 except TypeError as e:
     assert str(e) == "samestat() missing 2 required positional arguments: 's1' and 's2'"
+for bad_kwargs in ({'s1': None, 's2': None}, {'unknown': [], 's2': [], 's1': []}):
+    try:
+        os.path.samestat(**bad_kwargs)
+        assert False, 'expected samestat to reject keyword arguments'
+    except TypeError as e:
+        assert str(e) == "samestat() got some positional-only arguments passed as keyword arguments: 's1, s2'"
 
 
 # any object with the two attributes will do

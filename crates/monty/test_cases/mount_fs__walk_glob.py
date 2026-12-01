@@ -139,12 +139,14 @@ for dirpath, dirnames, filenames in os.walk(root):
         dirnames.remove('deep')
 assert seen == ['', '/subdir']
 # Names added to `dirnames` must be strings.
-try:
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames.append(Path('subdir'))
-    assert False, 'expected TypeError'
-except TypeError as e:
-    assert str(e) == 'can only concatenate str (not "PosixPath") to str'
+WalkEntry = namedtuple('WalkEntry', 'name')
+for entry, type_name in [(Path('subdir'), 'PosixPath'), (WalkEntry('subdir'), 'WalkEntry')]:
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.append(entry)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == f'can only concatenate str (not "{type_name}") to str'
 
 # names added to `dirnames` are looked up normalized, and yielded as spelled
 seen = []

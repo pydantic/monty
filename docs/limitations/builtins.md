@@ -32,8 +32,8 @@ These raise `NameError`:
 
 ## Behavioural divergences
 
-- **Oversized sequence repetition counts** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
-    CPython 3.15 sometimes reports `Python int too large to convert to C ssize_t` instead.
+- **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
+    CPython 3.15's specialized `str` and `bytes` repetition sometimes reports `Python int too large to convert to C ssize_t` instead.
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
     when reading `__class__`. Use `type(x)`.
 - **Builtin methods are call-only** — reading one without calling it raises

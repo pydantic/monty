@@ -24,6 +24,20 @@ assert time(microsecond=123) == time(0, 0, 0, 123)
 # `bool` is an `int` subclass, so it is accepted as a component
 assert time(True) == time(1, 0)
 
+
+class Hour:
+    def __index__(self):
+        return 12
+
+
+assert time(hour=Hour()) == time(12)
+for wide_hour in (2**40, 2**100):
+    try:
+        time(hour=wide_hour)
+        assert False, 'hour outside C int should raise OverflowError'
+    except OverflowError as exc:
+        assert str(exc) == 'Python int too large to convert to C int'
+
 # === repr ===
 assert repr(time(0, 0)) == 'datetime.time(0, 0)'
 assert repr(time(12, 30)) == 'datetime.time(12, 30)'

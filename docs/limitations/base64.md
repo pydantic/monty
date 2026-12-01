@@ -6,7 +6,6 @@ The base64, base32, base16, base85 and ascii85 codecs plus the MIME helpers
 `urlsafe_b64decode`, `b32encode`, `b32decode`, `b32hexencode`, `b32hexdecode`,
 `b16encode`, `b16decode`, `b85encode`, `b85decode`, `z85encode`, `z85decode`,
 `a85encode`, `a85decode`, `encodebytes`, `decodebytes`.
-In particular, `urlsafe_b64decode` accepts unpadded input by default and `urlsafe_b64encode` can omit padding with `padded=False`.
 
 ## Not implemented
 

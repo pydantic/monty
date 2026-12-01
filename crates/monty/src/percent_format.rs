@@ -1157,9 +1157,7 @@ fn pad<T: Target>(
     }
 }
 
-/// CPython's `unsupported format character` error: `shown` is the quoted
-/// character (the target decides when that is `?`), `conversion` the one
-/// Diagnostic for a conversion other than an ASCII letter.
+/// Reports a stray `%` or unexpected non-letter conversion in a format specifier.
 fn unexpected_conversion(start: usize, index: usize, description: &str) -> RunError {
     ExcType::value_error(format!(
         "stray % at position {start} or unexpected format character {description} at position {index}"

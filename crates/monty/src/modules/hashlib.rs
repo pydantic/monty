@@ -320,7 +320,7 @@ impl Blake2Kind {
         }
     }
 
-    /// The capitalized name the `digest_size` message uses.
+    /// The lowercase algorithm name used in `digest_size` errors.
     fn display_name(self) -> &'static str {
         match self {
             Self::Blake2b => "blake2b",

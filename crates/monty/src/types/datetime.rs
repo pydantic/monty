@@ -104,28 +104,24 @@ pub(crate) fn from_components(
     tzinfo_ref: Option<HeapId>,
     heap: &mut Heap,
 ) -> RunResult<DateTime> {
-    if !(0..=23).contains(&hour) {
-        return Err(SimpleException::new_msg(ExcType::ValueError, format!("hour must be in 0..23, not {hour}")).into());
-    }
-    if !(0..=59).contains(&minute) {
-        return Err(
-            SimpleException::new_msg(ExcType::ValueError, format!("minute must be in 0..59, not {minute}")).into(),
-        );
-    }
-    if !(0..=59).contains(&second) {
-        return Err(ExcType::second_out_of_range(second));
-    }
-    if !(0..=999_999).contains(&microsecond) {
-        return Err(SimpleException::new_msg(
-            ExcType::ValueError,
-            format!("microsecond must be in 0..999999, not {microsecond}"),
-        )
-        .into());
-    }
+    let naive = civil_datetime(year, month, day, hour, minute, second, microsecond, 0)?;
+    datetime_with_zone(naive, tzinfo, tzinfo_ref, heap)
+}
 
-    // Delegate all date-component validation to `date::from_ymd` so date and datetime
-    // constructors stay in lockstep on CPython-compatible error behavior.
+/// Validates the constructor's date and time fields in CPython's order.
+#[expect(clippy::too_many_arguments)]
+fn civil_datetime(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+    microsecond: i32,
+    fold: i32,
+) -> RunResult<CivilDateTime> {
     let date_value = date::from_ymd(year, month, day)?;
+    time::check_time_args(hour, minute, second, microsecond, fold)?;
     let time = CivilTime::new(
         i8::try_from(hour).expect("validated hour"),
         i8::try_from(minute).expect("validated minute"),
@@ -133,7 +129,16 @@ pub(crate) fn from_components(
         microsecond * 1_000,
     )
     .expect("validated time components");
+    Ok(date_value.0.to_datetime(time))
+}
 
+/// Attaches the optional fixed-offset zone to a validated civil datetime.
+fn datetime_with_zone(
+    naive: CivilDateTime,
+    tzinfo: Option<TimeZone>,
+    tzinfo_ref: Option<HeapId>,
+    heap: &mut Heap,
+) -> RunResult<DateTime> {
     let (offset_seconds, timezone_name) = match tzinfo {
         Some(tz) => (Some(tz.offset_seconds), tz.name),
         None => (None, None),
@@ -145,7 +150,7 @@ pub(crate) fn from_components(
     }
 
     let mut datetime = DateTime {
-        naive: date_value.0.to_datetime(time),
+        naive,
         offset_seconds,
         timezone_name,
         tzinfo_ref: None,
@@ -257,10 +262,11 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let minute = date::c_int(minute, vm)?;
     let second = date::c_int(second, vm)?;
     let microsecond = date::c_int(microsecond, vm)?;
-    date::c_int(fold, vm)?;
+    let fold = date::c_int(fold, vm)?;
 
+    let naive = civil_datetime(year, month, day, hour, minute, second, microsecond, fold)?;
     let (tz, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
-    let dt = from_components(year, month, day, hour, minute, second, microsecond, tz, tz_ref, vm.heap)?;
+    let dt = datetime_with_zone(naive, tz, tz_ref, vm.heap)?;
     Ok(Value::allocate(dt, vm.heap))
 }
 

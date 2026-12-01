@@ -250,37 +250,33 @@ try:
 except TypeError as e:
     assert str(e) == 'timezone() takes at most 2 arguments (3 given)', f'timezone 3-arg error: {e}'
 
-# === constructor arguments too wide for the C parameter type ===
-# CPython's `i` format converts to C long first ("too large to convert"), then
-# range-checks C int with sign-aware wording; timedelta components report C int.
-# On Windows C long is 32 bits, so ±2**40 already fails CPython's *long*
-# conversion with a different message — skip the sign-aware cases there.
-# Monty's ints are i64 on every host (sys.platform == 'monty', so these always
-# run under Monty) — divergence documented in limitations/datetime.md.
-if sys.platform != 'win32':
+# === constructor fields outside the C int range ===
+for constructor in (datetime.date, datetime.datetime):
+    for year in (2**40, -(2**40), 2**100):
+        try:
+            constructor(year, 1, 1)
+            assert False, 'year outside C int should raise OverflowError'
+        except OverflowError as e:
+            assert str(e) == 'Python int too large to convert to C int'
+
+# === fold range and validation order ===
+for invalid_fold in (-1, 2):
     try:
-        datetime.date(2**40, 1, 1)
-        assert False, 'date year above C int range should raise OverflowError'
-    except OverflowError as e:
-        assert str(e) == 'Python int too large to convert to C int', f'date year overflow: {e}'
+        datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc, fold=invalid_fold)
+        assert False, 'fold outside 0..1 should raise ValueError'
+    except ValueError as e:
+        assert str(e) == f'fold must be either 0 or 1, not {invalid_fold}'
 
+for month, hour, tzinfo, message in [
+    (13, 24, None, 'month must be in 1..12, not 13'),
+    (1, 24, None, 'hour must be in 0..23, not 24'),
+    (1, 0, 1, 'fold must be either 0 or 1, not 2'),
+]:
     try:
-        datetime.date(-(2**40), 1, 1)
-        assert False, 'date year below C int range should raise OverflowError'
-    except OverflowError as e:
-        assert str(e) == 'Python int too large to convert to C int', f'date year underflow: {e}'
-
-try:
-    datetime.date(2**100, 1, 1)
-    assert False, 'date year beyond C long should raise OverflowError'
-except OverflowError as e:
-    assert str(e) == 'Python int too large to convert to C int', f'date year big-int: {e}'
-
-try:
-    datetime.datetime(2**100, 1, 1)
-    assert False, 'datetime year beyond C long should raise OverflowError'
-except OverflowError as e:
-    assert str(e) == 'Python int too large to convert to C int', f'datetime year big-int: {e}'
+        datetime.datetime(2020, month, 1, hour=hour, tzinfo=tzinfo, fold=2)
+        assert False, 'expected invalid constructor arguments to raise ValueError'
+    except ValueError as e:
+        assert str(e) == message
 
 try:
     datetime.timedelta(days=2**70)

@@ -10,7 +10,7 @@
 //! `newline=None` stores `\r\n` and `\r` as `\n`, `'\r'` / `'\r\n'` store
 //! `\n` as that terminator.
 
-use std::{fmt::Write, iter, ops::Range};
+use std::{ffi::c_long, fmt::Write, iter, ops::Range};
 
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
@@ -629,9 +629,16 @@ impl<'h> HeapObjectRead<'h, StringIo> {
             .reject_kwargs("StringIO.truncate", vm.heap)?
             .get_zero_one_arg("truncate", vm.heap)?;
         defer_drop!(size, vm);
+        ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => None,
-            Some(size) => Some(size.as_int_with_overflow(vm, ExcType::overflow_c_long)?),
+            Some(size) => {
+                let size = size.as_int_with_overflow(vm, ExcType::overflow_c_long)?;
+                if !(i128::from(c_long::MIN)..=i128::from(c_long::MAX)).contains(&i128::from(size)) {
+                    return Err(ExcType::overflow_c_long());
+                }
+                Some(size)
+            }
         };
         let stream = self.get_mut(vm.heap);
         ensure_open(stream)?;

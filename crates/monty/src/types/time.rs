@@ -277,10 +277,20 @@ struct TimeInitArgs {
 }
 
 /// Validates the civil components and builds a naive `Time`.
-///
-/// Field order matches CPython's `check_time_args`, so the first out-of-range
-/// component is the one reported.
 fn from_components(hour: i32, minute: i32, second: i32, microsecond: i32, fold: i32) -> RunResult<Time> {
+    check_time_args(hour, minute, second, microsecond, fold)?;
+    Ok(Time {
+        hour: u8::try_from(hour).expect("hour validated to 0..=23"),
+        minute: u8::try_from(minute).expect("minute validated to 0..=59"),
+        second: u8::try_from(second).expect("second validated to 0..=59"),
+        microsecond: u32::try_from(microsecond).expect("microsecond validated to 0..=999_999"),
+        fold: u8::try_from(fold).expect("fold validated to 0..=1"),
+        tzinfo: None,
+    })
+}
+
+/// Checks the ranges of the civil time fields in CPython's order.
+pub(super) fn check_time_args(hour: i32, minute: i32, second: i32, microsecond: i32, fold: i32) -> RunResult<()> {
     if !(0..=23).contains(&hour) {
         return Err(SimpleException::new_msg(ExcType::ValueError, format!("hour must be in 0..23, not {hour}")).into());
     }
@@ -305,14 +315,7 @@ fn from_components(hour: i32, minute: i32, second: i32, microsecond: i32, fold: 
         );
     }
 
-    Ok(Time {
-        hour: u8::try_from(hour).expect("hour validated to 0..=23"),
-        minute: u8::try_from(minute).expect("minute validated to 0..=59"),
-        second: u8::try_from(second).expect("second validated to 0..=59"),
-        microsecond: u32::try_from(microsecond).expect("microsecond validated to 0..=999_999"),
-        fold: u8::try_from(fold).expect("fold validated to 0..=1"),
-        tzinfo: None,
-    })
+    Ok(())
 }
 
 /// Builds a `Time` from host-supplied components, allocating its `tzinfo`.

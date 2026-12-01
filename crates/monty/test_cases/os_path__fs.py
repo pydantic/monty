@@ -102,6 +102,11 @@ assert os.path.samestat(os.stat(hello), os.stat(hello)) == True
 assert os.path.samefile(hello, hello) == True
 assert os.path.samefile(hello, root / 'subdir' / '..' / 'hello.txt') == True
 assert os.path.samefile(str(hello), hello) == True
+try:
+    os.path.samefile(f1=hello, f2=hello)
+    assert False, 'expected samefile to reject keyword arguments'
+except TypeError as exc:
+    assert str(exc) == "samefile() got some positional-only arguments passed as keyword arguments: 'f1, f2'"
 assert os.path.samefile(hello, root / 'empty.txt') == False
 assert os.path.samefile(root, root / 'subdir') == False
 try:
