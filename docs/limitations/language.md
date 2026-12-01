@@ -15,10 +15,8 @@ any code runs.
     from other classes and `object` but not from native types, and there is no
     general dunder protocol. See [classes.md](classes.md).
 - **`async with` statements** — not yet supported.
-- **`yield` / `yield from` expressions** — no generator functions. Generator
-    *expressions* (`(x for x in ...)`) parse but currently materialize to a
-    `list` rather than a lazy iterator, a known temporary divergence; see
-    `iter__generator_expr_type.py`.
+- **Async generator functions and expressions** — rejected with `NotImplementedError`.
+    See [generators.md](generators.md).
 - **Unsupported `del` forms** — `del x`, `del d[k]`, and multiple targets.
 - **`try*` / `except*` exception groups** — PEP 654 syntax rejected.
 - **`type` aliases** (PEP 695 `type Foo = int`).
@@ -194,7 +192,10 @@ nor safe to surface in the sandbox.
 
 ## Function objects
 
-A function exposes only `__annotations__` and `__annotate__` (see [typing.md](typing.md#annotations)):
+A function exposes only `__annotations__`, `__annotate__` (see [typing.md](typing.md#annotations)), `__defaults__` and
+`__kwdefaults__`.
+Both `__defaults__` and `__kwdefaults__` are read-only and built on each access (`f.__defaults__ is f.__defaults__` is
+`False` when non-`None`); CPython caches them on the function object and permits assignment.
 `__name__`, `__doc__`, `__qualname__` and `__module__` all raise
 `AttributeError: 'function' object has no attribute '<name>'`, and attributes cannot be set —
 `fn.tag = True` raises
@@ -272,8 +273,9 @@ another order (`Counter(a=x, b=x, c=x).most_common(2)` is
 ## What *does* work
 
 - Functions (`def`, `async def`), nested functions, closures, and decorators on functions and methods.
-- List / dict / set comprehensions; generator comprehensions degrade to
-    lists (see above).
+- List, dict and set comprehensions and generator expressions.
+- Generator functions with `yield`, `yield from` and `send()`; see
+    [generators.md](generators.md).
 - `try` / `except` / `else` / `finally`, `raise ... from ...`.
 - `for` / `while` / `if` / `elif` / `else`, `break`, `continue`, `pass`,
     `assert`, `global`, `nonlocal`, `return`.

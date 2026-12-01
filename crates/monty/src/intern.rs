@@ -1012,6 +1012,8 @@ pub enum StaticStrings {
     Delete,
     /// `delimiter` dialect attribute and `csv` format parameter.
     Delimiter,
+    /// `int.denominator` attribute.
+    Denominator,
     /// `depth` parameter of `hashlib.blake2b()`.
     Depth,
     /// The `collections.deque` type.
@@ -1212,6 +1214,9 @@ pub enum StaticStrings {
     /// `object.__new__` instance construction hook.
     #[strum(serialize = "__new__")]
     DunderNew,
+    /// `generator.__next__`.
+    #[strum(serialize = "__next__")]
+    DunderNext,
     /// `__origin__` of a `types.GenericAlias`.
     #[strum(serialize = "__origin__")]
     DunderOrigin,
@@ -1239,6 +1244,9 @@ pub enum StaticStrings {
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__setattr__")]
     DunderSetattr,
+    /// `sys.__stdin__` attribute.
+    #[strum(serialize = "__stdin__")]
+    DunderStdin,
     /// `__suppress_context__` of an exception, set by `raise ... from`.
     #[strum(serialize = "__suppress_context__")]
     DunderSuppressContext,
@@ -2415,6 +2423,8 @@ pub enum StaticStrings {
     Number,
     /// `Decimal.number_class()` / `Context.number_class()`.
     NumberClass,
+    /// `int.numerator` attribute.
+    Numerator,
     /// Kwarg name `obj` — `json.dumps(obj=...)`.
     Obj,
     /// Kwarg name `object` — `str(object=...)`, `itertools.repeat(object=...)`.
@@ -2800,6 +2810,8 @@ pub enum StaticStrings {
     /// `typing.Self` marker.
     #[strum(serialize = "Self")]
     SelfType,
+    /// `generator.send`.
+    Send,
     /// Kwarg name `sep` — `str.split(sep=...)`, `print(sep=...)`, etc.
     Sep,
     /// `json.dumps(separators=...)` keyword.
@@ -2949,6 +2961,8 @@ pub enum StaticStrings {
     Stderr,
     /// `statistics.stdev()` function.
     Stdev,
+    /// `sys.stdin` attribute.
+    Stdin,
     /// `sys.stdout` attribute and the marker it holds.
     Stdout,
     /// `Path.stem` property.
@@ -3243,7 +3257,7 @@ pub enum StaticStrings {
     /// `validate` parameter of `base64.b64decode()`.
     #[strum(serialize = "validate")]
     Validate,
-    /// Kwarg name `value` — `decimal.Decimal()`.
+    /// Kwarg name `value` — `decimal.Decimal()`; also `StopIteration.value`.
     Value,
     /// `annotationlib.Format.VALUE` member.
     #[strum(serialize = "VALUE")]
