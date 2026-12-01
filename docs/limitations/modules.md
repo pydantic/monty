@@ -54,6 +54,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `statistics`    | [statistics.md](statistics.md)        |
 | `sys`           | [sys.md](sys.md)                      |
 | `textwrap`      | [vendored](#vendored-cpython-modules) |
+| `this`          | [vendored](#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                    |
 | `tomllib`       | [tomllib.md](tomllib.md)              |
 | `typing`        | [typing.md](typing.md)                |
@@ -101,8 +102,8 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `shlex`, `stat` and `textwrap` run CPython 3.14's own `Lib/*.py`, copied from the release pinned in
-`crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
+`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied from the
+release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -142,12 +143,9 @@ Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase
 regex building blocks is dropped, so `TextWrapper.word_punct`, `TextWrapper.letter`, `TextWrapper.nowhitespace`
 and `TextWrapper.whitespace` exist as class attributes (CPython deletes them), and the statements `del chunks[-1]` and
 `del cur_line[-1]` are `.pop()` calls with the same effect.
-`dedent()` is also patched to name a non-`str` argument's type by `__name__` in its `TypeError`, because Monty types
-have no `__qualname__` (see [classes.md](classes.md)): a class defined inside a function shows as `'Adder'` where
-CPython shows `'make.<locals>.Adder'`.
 
-`shlex` is unpatched, but `shlex.shlex()` with `instream=None` (the default) raises `AttributeError` because Monty has
-no `sys.stdin` (see [sys.md](sys.md)).
+`shlex.shlex()` with `instream=None` (the default) raises `AttributeError` on the first token read because Monty's
+`sys.stdin` is `None` (see [sys.md](sys.md)).
 `shlex.split(f)` and `list(lex)` on an unread file from `open()` raise `NotImplementedError` because `list()` cannot
 suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
 Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`

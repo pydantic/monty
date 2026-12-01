@@ -172,11 +172,13 @@ with open(main_path) as f:
     assert [tok for tok in lex_fs] == ['before', 'inc_one', 'inc_two', 'after']
 
 if is_monty:
+    lex_stdin = shlex.shlex()
+    assert lex_stdin.instream is None
     try:
-        shlex.shlex()
+        lex_stdin.get_token()
         assert False, 'expected AttributeError'
     except AttributeError as exc:
-        assert str(exc) == "module 'sys' has no attribute 'stdin'"
+        assert str(exc) == "'NoneType' object has no attribute 'read'"
 
     with open(inc_path) as f:
         try:

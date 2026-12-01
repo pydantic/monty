@@ -212,7 +212,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("a")
          s.debug = 3
-@@ -603,16 +603,16 @@
+@@ -603,14 +603,14 @@
  
      @cpython_only
      def test_lazy_imports(self):
@@ -227,8 +227,5 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
 -    for methname in dir(ShlexTest):
 +    for methname in dir(ShlexTest):  # ty: ignore[unresolved-reference]
          if methname.startswith("test") and methname != "testCompat":
--            delattr(ShlexTest, methname)
-+            delattr(ShlexTest, methname)  # ty: ignore[unresolved-reference]
+             delattr(ShlexTest, methname)
  
- if __name__ == "__main__":
-     unittest.main()

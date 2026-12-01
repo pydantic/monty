@@ -36,7 +36,7 @@ use crate::{
             PyInt, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64,
         },
         namedtuple::cmp_item_seqs,
-        str::{InlineStr, PyStr, allocate_string},
+        str::{InlineStr, PyStr},
         tuple::allocate_tuple,
     },
 };
@@ -430,7 +430,7 @@ impl<'h> PyTrait<'h> for Value {
     /// values whose repr is cheap to produce:
     /// - singletons (`None`/`True`/`False`/`Ellipsis`) resolve to a pre-interned
     ///   `StringId`, so `repr`/`str`/`print`/f-strings allocate nothing at all;
-    /// - `int` formats via `itoa` straight into a right-sized `allocate_string`,
+    /// - `int` formats via `itoa` straight into a right-sized `Value::from_str`,
     ///   skipping the grow-then-shrink intermediate `String`.
     ///
     /// Every other variant takes the generic `py_repr_fmt` buffered path. `str`
@@ -447,12 +447,12 @@ impl<'h> PyTrait<'h> for Value {
             Self::NotImplemented => Ok(Self::InternString(
                 vm.interns.intern_static(StaticStrings::NotImplementedRepr),
             )),
-            Self::Int(i) => Ok(allocate_string(itoa::Buffer::new().format(*i), vm.heap)),
+            Self::Int(i) => Ok(Self::from_str(itoa::Buffer::new().format(*i), vm.heap)),
             _ => {
                 let mut s = String::new();
                 let mut heap_ids = LazyHeapSet::default();
                 self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-                Ok(allocate_string(s, vm.heap))
+                Ok(Self::from_str(s, vm.heap))
             }
         }
     }
@@ -1288,6 +1288,35 @@ impl Value {
     /// Returns `AttributeError` for other types or unknown attributes.
     pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'_>) -> RunResult<CallResult> {
         match self {
+            Self::Int(i) => match attr.static_string(vm.interns) {
+                Some(StaticStrings::Real | StaticStrings::Numerator) => {
+                    return Ok(CallResult::Value(Self::Int(*i)));
+                }
+                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
+                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
+                _ => {}
+            },
+            Self::InternLongInt(id) => match attr.static_string(vm.interns) {
+                Some(StaticStrings::Real | StaticStrings::Numerator) => {
+                    return Ok(CallResult::Value(Self::InternLongInt(*id)));
+                }
+                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
+                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
+                _ => {}
+            },
+            Self::Bool(b) => match attr.static_string(vm.interns) {
+                Some(StaticStrings::Real | StaticStrings::Numerator) => {
+                    return Ok(CallResult::Value(Self::Int(i64::from(*b))));
+                }
+                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
+                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
+                _ => {}
+            },
+            Self::Float(f) => match attr.static_string(vm.interns) {
+                Some(StaticStrings::Real) => return Ok(CallResult::Value(Self::Float(*f))),
+                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Float(0.0))),
+                _ => {}
+            },
             // Instances resolve attributes (instance dict → class methods/vars,
             // binding methods) in a dedicated path that has the heap id needed to
             // build bound methods.
@@ -1315,9 +1344,9 @@ impl Value {
                     None => Err(t.attribute_error(attr, vm)),
                 };
             }
-            // A plain `def` has its PEP 649 attributes and nothing else.
+            // A plain `def` has its PEP 649 and defaults attributes and nothing else.
             Self::DefFunction(func_id) => {
-                if let Some(result) = annotations::function_getattr(*func_id, None, attr.as_str(vm.interns), vm) {
+                if let Some(result) = annotations::function_getattr(*func_id, None, &[], attr.as_str(vm.interns), vm) {
                     return result;
                 }
             }
@@ -1333,8 +1362,32 @@ impl Value {
             PyValue::from_heap(*heap_id, vm.heap).py_set_attr(name, value, vm)
         } else {
             value.drop_with(vm);
-            let type_name = self.py_type_name(vm);
-            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm.interns)))
+            let is_readonly = match self {
+                Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) => matches!(
+                    name.static_string(vm.interns),
+                    Some(
+                        StaticStrings::Real
+                            | StaticStrings::Imag
+                            | StaticStrings::Numerator
+                            | StaticStrings::Denominator
+                    )
+                ),
+                Self::Float(_) => matches!(
+                    name.static_string(vm.interns),
+                    Some(StaticStrings::Real | StaticStrings::Imag)
+                ),
+                _ => false,
+            };
+            if is_readonly {
+                let owner_type = if matches!(self, Self::Float(_)) { "float" } else { "int" };
+                Err(ExcType::attribute_error_not_writable(
+                    name.as_str(vm.interns),
+                    owner_type,
+                ))
+            } else {
+                let type_name = self.py_type_name(vm);
+                Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm.interns)))
+            }
         }
     }
 
@@ -2075,7 +2128,7 @@ impl EitherStr {
         match self {
             Self::Interned(id) => Value::InternString(*id),
             Self::Inline(text) => Value::InlineString(*text),
-            Self::Heap(text) => allocate_string(text.as_str(), heap),
+            Self::Heap(text) => Value::from_str(text.as_str(), heap),
         }
     }
 
@@ -2384,10 +2437,7 @@ mod tests {
     use super::*;
     use crate::{
         run::{Program, SessionTables},
-        types::{
-            LongInt,
-            str::{allocate_string_no_interning, allocate_string_on_heap},
-        },
+        types::{LongInt, str::allocate_string_on_heap},
     };
 
     #[test]
@@ -2399,23 +2449,15 @@ mod tests {
     fn inline_string_capacity_is_fifteen_utf8_bytes() {
         let mut heap = Heap::new(16, ResourceTracker::default());
         for text in ["123456789012345", "ééééééabc"] {
-            for value in [
-                allocate_string(text.to_owned(), &heap),
-                allocate_string_no_interning(text.to_owned(), &heap),
-            ] {
-                assert!(matches!(value, Value::InlineString(_)));
-                assert_eq!(value.inline_str(), Some(text));
-                value.drop_with(&mut heap);
-            }
+            let value = Value::from_str(text.to_owned(), &heap);
+            assert!(matches!(value, Value::InlineString(_)));
+            assert_eq!(value.inline_str(), Some(text));
+            value.drop_with(&mut heap);
         }
         for text in ["1234567890123456", "ééééééabcd"] {
-            for value in [
-                allocate_string(text.to_owned(), &heap),
-                allocate_string_no_interning(text.to_owned(), &heap),
-            ] {
-                assert!(matches!(value, Value::Ref(_)));
-                value.drop_with(&mut heap);
-            }
+            let value = Value::from_str(text.to_owned(), &heap);
+            assert!(matches!(value, Value::Ref(_)));
+            value.drop_with(&mut heap);
         }
     }
 
@@ -2445,7 +2487,7 @@ mod tests {
     #[test]
     fn as_either_str_keeps_inline_text_inline() {
         let heap = Heap::new(16, ResourceTracker::default());
-        let value = allocate_string("abcdefghijklmno".to_owned(), &heap);
+        let value = Value::from_str("abcdefghijklmno".to_owned(), &heap);
 
         let name = value.as_either_str(&heap).unwrap();
         assert!(matches!(name, EitherStr::Inline(_)));
@@ -2457,7 +2499,7 @@ mod tests {
         let mut heap = Heap::new(16, ResourceTracker::default());
         let interns = Interns::default();
         let start = interns.intern_static(StaticStrings::Start);
-        let value = allocate_string("start".to_owned(), &heap);
+        let value = Value::from_str("start".to_owned(), &heap);
         let name = value.as_either_str(&heap).unwrap();
         assert!(name.matches(start, &interns));
         assert_eq!(name.string_id(), None);
@@ -2466,7 +2508,7 @@ mod tests {
         assert!(matches!(name.resolve_interned(&interns), EitherStr::Interned(id) if id == start));
         value.drop_with(&mut heap);
 
-        let value = allocate_string("zzq".to_owned(), &heap);
+        let value = Value::from_str("zzq".to_owned(), &heap);
         let name = value.as_either_str(&heap).unwrap().resolve_interned(&interns);
         assert!(matches!(name, EitherStr::Inline(_)));
         assert!(!name.matches(start, &interns));

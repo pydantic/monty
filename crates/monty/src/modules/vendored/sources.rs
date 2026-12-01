@@ -34,4 +34,9 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         file: "textwrap.py",
         source: include_str!("../../../stdlib/Lib/textwrap.py"),
     },
+    VendoredSource {
+        name: "this",
+        file: "this.py",
+        source: include_str!("../../../stdlib/Lib/this.py"),
+    },
 ];

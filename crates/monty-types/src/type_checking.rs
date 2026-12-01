@@ -232,6 +232,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "statistics",
     "sys",
     "textwrap",
+    "this",
     "time",
     "tomllib",
     "typing",
