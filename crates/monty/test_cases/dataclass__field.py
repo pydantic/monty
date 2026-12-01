@@ -107,11 +107,24 @@ if sys.platform == 'monty':
     assert type(MISSING).__name__ == '_MISSING_TYPE'
     assert missing_repr.startswith('<dataclasses._MISSING_TYPE object at 0x')
     metadata_repr = 'mappingproxy({})'
+    constructor_error = "cannot create 'dataclasses._MISSING_TYPE' instances"
+    try:
+        MISSING | int
+        assert False, 'expected TypeError for MISSING | int'
+    except TypeError as e:
+        assert str(e) == "unsupported operand type(s) for |: 'dataclasses._MISSING_TYPE' and 'type'"
 else:
     assert repr(type(MISSING)) == "<class 'sentinel'>"
     assert type(MISSING).__name__ == 'sentinel'
     assert missing_repr == 'MISSING'
     metadata_repr = 'frozendict()'
+    constructor_error = 'sentinel() takes exactly 1 positional argument (0 given)'
+    assert (MISSING | int).__args__ == (MISSING, int)
+try:
+    type(MISSING)()
+    assert False, 'expected TypeError for type(MISSING)()'
+except TypeError as e:
+    assert str(e) == constructor_error
 assert str(MISSING) == missing_repr
 assert bool(MISSING) is True
 assert MISSING != None

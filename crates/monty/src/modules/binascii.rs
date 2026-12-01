@@ -159,7 +159,7 @@ fn call_unhexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Val
     defer_drop!(hexstr, vm);
     defer_drop!(ignorechars, vm);
     if ignorechars.is_some() {
-        return Err(ExcType::type_error_unexpected_keyword(name, "ignorechars"));
+        return Err(ExcType::kwargs_not_implemented(name));
     }
     let decoded = hex_decode(decode_input_described(hexstr, vm, "bytes, buffer or ASCII string")?)?;
     Ok(allocate_bytes(decoded, vm.heap))

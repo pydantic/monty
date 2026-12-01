@@ -35,6 +35,7 @@ raise `AttributeError`. They are not documented API.
 
 The Base32, Ascii85 and Base85 functions added to `binascii` in CPython 3.15 are not exposed directly.
 The supported `binascii` functions do not accept the new `alphabet`, `padded`, `wrapcol`, `ignorechars` or `canonical` options.
+Passing `ignorechars=` to `unhexlify()` or `a2b_hex()` raises `NotImplementedError`.
 
 `repr()` of a `binascii.Error` or `binascii.Incomplete` uses the qualified name:
 `binascii.Error('Non-hexadecimal digit found')` where CPython gives

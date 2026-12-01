@@ -20,6 +20,7 @@ import math
 import re
 import sys
 import unicodedata
+from decimal import Decimal
 
 is_monty = sys.platform == 'monty'
 
@@ -928,6 +929,27 @@ except TypeError as e:
     assert str(e) == (
         'a85encode() takes 1 positional argument but 2 positional arguments (and 1 keyword-only argument) were given'
     )
+
+# === Decimal: shared signatures report the actual method name ===
+d = Decimal(1)
+for call, expected in [
+    (lambda: d.compare_total(extra=1), "compare_total() missing required argument 'other' (pos 1)"),
+    (lambda: d.max(1, other=2), "argument for max() given by name ('other') and position (1)"),
+    (lambda: d.min(1, None, extra=1), 'min() takes at most 2 arguments (3 given)'),
+    (lambda: d.sqrt(extra=1), "sqrt() got an unexpected keyword argument 'extra'"),
+    (lambda: d.exp(context=None, extra=1), 'exp() takes at most 1 keyword argument (2 given)'),
+    (
+        lambda: d.to_integral(None, rounding=None),
+        "argument for to_integral() given by name ('rounding') and position (1)",
+    ),
+    (lambda: d.to_integral_exact(extra=1), "to_integral_exact() got an unexpected keyword argument 'extra'"),
+    (lambda: d.to_integral_value(None, None, None), 'to_integral_value() takes at most 2 arguments (3 given)'),
+]:
+    try:
+        call()
+        assert False, 'expected a Decimal argument-binding error'
+    except TypeError as e:
+        assert str(e) == expected
 
 # =====================================================================
 # === binascii: the C parser families base64's pure Python delegates to ===

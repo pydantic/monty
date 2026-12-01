@@ -2,7 +2,7 @@
 //!
 //! Parses a struct definition with `#[from_args(...)]` attributes into a
 //! validated [`Signature`], then renders a thin `from_args` method: a
-//! `static` `ParamSpec` describing the signature, one call to the runtime
+//! `ParamSpec` describing the signature, one call to the runtime
 //! binder (`crate::args::bind`, which owns all dispatch, arity, kwarg and
 //! refcount-cleanup logic), and per-field `FromValue` conversions in
 //! declaration order. Everything that *can* live at runtime does — the macro
@@ -32,8 +32,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 /// Parsed, validated signature for a single struct deriving `FromArgs`.
 struct Signature {
     struct_ident: Ident,
-    /// Function name embedded in error messages (the `{name}()` prefix).
-    func_name: String,
+    /// Function name embedded in error messages, or `None` for a caller-supplied name.
+    func_name: Option<String>,
     /// CPython parser family from `style = ...` (default [`Style::Clinic`]).
     style: Style,
     /// Fields in declaration order — also the positional dispatch order.
@@ -469,6 +469,7 @@ impl Signature {
         };
 
         let spec = self.render_spec(&named);
+        let name_arg = self.func_name.is_none().then(|| quote! { __func_name: &'static str, });
         let conversions = named.iter().map(|f| self.render_conversion(f));
         let build_fields = self.fields.iter().map(render_build_field);
 
@@ -477,13 +478,13 @@ impl Signature {
             /// arguments plus each converted field. Its `DropWithContext` impl
             /// releases both, so a `DropGuard` around it keeps refcounts
             /// balanced on every conversion error path.
-            struct #slots_struct_ident {
-                raw: crate::args::Bound<#n_slots>,
+            struct #slots_struct_ident<'spec> {
+                raw: crate::args::Bound<'spec, #n_slots>,
                 #(#slot_idents: ::std::option::Option<#slot_tys>,)*
             }
 
             #[automatically_derived]
-            impl<__C: crate::heap::ContainsHeap> crate::heap::DropWithContext<__C> for #slots_struct_ident {
+            impl<__C: crate::heap::ContainsHeap> crate::heap::DropWithContext<__C> for #slots_struct_ident<'_> {
                 fn drop_with(self, heap: &mut __C) {
                     crate::heap::DropWithContext::drop_with(self.raw, heap);
                     #(
@@ -504,6 +505,7 @@ impl Signature {
                 pub(crate) fn from_args(
                     args: crate::args::ArgValues,
                     vm: &mut crate::bytecode::VM<'_>,
+                    #name_arg
                 ) -> crate::exception_private::RunResult<Self> {
                     #fast_empty
                     #fast_one
@@ -517,13 +519,13 @@ impl Signature {
                     // so the guard's drop at scope exit is a cheap no-op.
                     let mut __guard = crate::heap::DropGuard::new(
                         #slots_struct_ident {
-                            raw: crate::args::Bound::new(&__SPEC),
+                            raw: crate::args::Bound::new(__spec),
                             #(#slot_idents: ::std::option::Option::None,)*
                         },
                         vm,
                     );
                     let (__slots, vm) = __guard.as_parts_mut();
-                    crate::args::bind::<#n_slots>(&__SPEC, &mut __slots.raw, args, vm)?;
+                    crate::args::bind::<#n_slots>(__spec, &mut __slots.raw, args, vm)?;
 
                     #(#conversions)*
                     __slots.raw.finish()?;
@@ -567,9 +569,9 @@ impl Signature {
         inits
     }
 
-    /// The `static __SPEC: ParamSpec` literal interpreted by the runtime binder.
+    /// The `ParamSpec` interpreted by the runtime binder.
     fn render_spec(&self, named: &[&Field]) -> TokenStream {
-        let func_name = self.func_name.as_str();
+        let func_name = self.render_func_name();
         // Under `kwargs_not_supported_yet` no kwarg is ever dispatched (they
         // are all rejected up front), so no field needs a matchable id — this
         // also spares the `StaticStrings` variants those names would require.
@@ -597,8 +599,8 @@ impl Signature {
         } else {
             quote! { ::std::option::Option::None }
         };
-        quote! {
-            static __SPEC: crate::args::ParamSpec = crate::args::ParamSpec {
+        let spec = quote! {
+            crate::args::ParamSpec {
                 func_name: #func_name,
                 family: #family,
                 params: &[#(#params),*],
@@ -611,7 +613,15 @@ impl Signature {
                 vectorcall: #vectorcall,
                 kwargs_not_supported_yet: #kwargs_not_supported_yet,
                 kwarg_error_name: #kwarg_error_name,
-            };
+            }
+        };
+        if self.func_name.is_some() {
+            quote! {
+                static __SPEC: crate::args::ParamSpec = #spec;
+                let __spec = &__SPEC;
+            }
+        } else {
+            quote! { let __spec = &#spec; }
         }
     }
 
@@ -658,7 +668,7 @@ impl Signature {
     /// The `ArgErrCtx` literal selecting `_PyArg_BadArgument` wording for
     /// wrong-type conversion failures (see `bad_arg` on [`Signature`]).
     fn render_err_ctx(&self, field: &Field) -> TokenStream {
-        let func_name = self.func_name.as_str();
+        let func_name = self.render_func_name();
         match self.bad_arg {
             None => quote! { crate::args::ArgErrCtx::Plain },
             Some(BadArgStyle::Positional) => {
@@ -671,6 +681,15 @@ impl Signature {
                 let arg_name = field.ident.to_string();
                 quote! { crate::args::ArgErrCtx::BadArgNamed { func_name: #func_name, arg_name: #arg_name } }
             }
+        }
+    }
+
+    /// The name used by the binder and type converters in diagnostics.
+    fn render_func_name(&self) -> TokenStream {
+        if let Some(name) = &self.func_name {
+            quote! { #name }
+        } else {
+            quote! { __func_name }
         }
     }
 
@@ -881,7 +900,7 @@ fn is_vec_of_value(ty: &Type) -> bool {
 
 /// Parsed `#[from_args(...)]` set on the struct itself.
 struct StructAttrs {
-    name: String,
+    name: Option<String>,
     style: Style,
     at_most_total: bool,
     vectorcall: bool,
@@ -892,7 +911,7 @@ struct StructAttrs {
 
 /// Parse the `#[from_args(...)]` attributes attached to the struct itself.
 fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
-    let mut name: Option<String> = None;
+    let mut name = None;
     let mut style: Option<Style> = None;
     let mut at_most_total = false;
     let mut vectorcall = false;
@@ -905,8 +924,19 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
         }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
-                let value: LitStr = meta.value()?.parse()?;
-                name = Some(value.value());
+                if name.is_some() {
+                    return Err(meta.error("duplicate `name` attribute"));
+                }
+                let value = meta.value()?;
+                name = Some(if value.peek(LitStr) {
+                    Some(value.parse::<LitStr>()?.value())
+                } else {
+                    let ident: Ident = value.parse()?;
+                    if ident != "dynamic" {
+                        return Err(syn::Error::new(ident.span(), "expected a string literal or `dynamic`"));
+                    }
+                    None
+                });
                 Ok(())
             } else if meta.path.is_ident("style") {
                 if style.is_some() {
@@ -957,7 +987,7 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
                 Ok(())
             } else {
                 Err(meta.error(
-                    "unknown struct attribute; expected `name = \"...\"`, `style = def|clinic|c|c_named|unpack|parse_tuple`, \
+                    "unknown struct attribute; expected `name = \"...\"|dynamic`, `style = def|clinic|c|c_named|unpack|parse_tuple`, \
                      `at_most_total`, `vectorcall`, `kwarg_error_name = \"...\"`, `bad_arg`, `bad_arg_named`, \
                      or `kwargs_not_supported_yet`",
                 ))

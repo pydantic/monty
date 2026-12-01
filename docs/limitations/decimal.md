@@ -39,7 +39,6 @@ operation raises and its `[<class 'decimal.DivisionByZero'>]` message all follow
 - `Decimal.from_float` and `Decimal.from_number` can only be called in place (`Decimal.from_float(0.1)`);
     reading them as attributes (`getattr(Decimal, 'from_float')`, `f = Decimal.from_float`) raises
     `AttributeError`, as for Monty's other builtin class methods.
-- Argument-binding errors for methods such as `compare_total()` and `max()` say `function` instead of naming the method.
 - `Decimal.as_tuple()` returns a plain tuple subclass whose type is not `decimal.DecimalTuple`
     (`isinstance(d.as_tuple(), DecimalTuple)` is `False`); the `sign`, `digits` and `exponent` fields work.
 

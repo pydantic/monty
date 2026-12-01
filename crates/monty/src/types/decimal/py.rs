@@ -743,14 +743,14 @@ impl<'h> HeapObjectRead<'h, Decimal> {
     /// Calls a `Decimal` method.
     fn call_method(&self, method: DecimalMethod, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let id = self.id();
-        let qualname = |method: DecimalMethod| format!("Decimal.{}", <&'static str>::from(method));
+        let name = <&'static str>::from(method);
         match method.shape() {
             MethodShape::NoArgs => {
-                args.check_zero_args(&qualname(method), vm.heap)?;
+                args.check_zero_args(&format!("Decimal.{name}"), vm.heap)?;
                 self.no_arg_method(method, vm)
             }
             MethodShape::Context => {
-                let ContextOnlyArgs { context } = ContextOnlyArgs::from_args(args, vm)?;
+                let ContextOnlyArgs { context } = ContextOnlyArgs::from_args(args, vm, name)?;
                 defer_drop!(context, vm);
                 let ctx_id = context_arg(context, vm)?;
                 let unary = method.unary().expect("context-only methods are unary ops");
@@ -758,13 +758,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 Ok(result.into_value(vm))
             }
             MethodShape::Other => {
-                let (other, context) = if matches!(method, DecimalMethod::Compare) {
-                    let CompareArgs { other, context } = CompareArgs::from_args(args, vm)?;
-                    (other, context)
-                } else {
-                    let OtherArgs { other, context } = OtherArgs::from_args(args, vm)?;
-                    (other, context)
-                };
+                let OtherArgs { other, context } = OtherArgs::from_args(args, vm, name)?;
                 defer_drop!(other, vm);
                 defer_drop!(context, vm);
                 let ctx_id = context_arg(context, vm)?;
@@ -855,7 +849,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 Ok(decimal_value(result, vm))
             }
             DecimalMethod::ToIntegral | DecimalMethod::ToIntegralExact | DecimalMethod::ToIntegralValue => {
-                let RoundingArgs { rounding, context } = RoundingArgs::from_args(args, vm)?;
+                let RoundingArgs { rounding, context } = RoundingArgs::from_args(args, vm, method.into())?;
                 let fields = [rounding, context];
                 defer_drop!(fields, vm);
                 let [rounding, context] = fields;
@@ -961,24 +955,15 @@ fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
 
 /// Arguments of the methods taking only `context=None`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct ContextOnlyArgs {
     #[from_args(default = Value::None)]
     context: Value,
 }
 
-/// Arguments of `compare(other, context=None)`.
+/// Arguments of the binary methods, `(other, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "compare", style = c_named)]
-struct CompareArgs {
-    other: Value,
-    #[from_args(default = Value::None)]
-    context: Value,
-}
-
-/// Shared argument shape of the other binary methods.
-#[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct OtherArgs {
     other: Value,
     #[from_args(default = Value::None)]
@@ -1008,7 +993,7 @@ struct FmaArgs {
 
 /// Arguments of the `to_integral*` methods, `(rounding=None, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct RoundingArgs {
     #[from_args(default = Value::None)]
     rounding: Value,

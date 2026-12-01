@@ -1,4 +1,5 @@
 import binascii
+import sys
 
 # === hexlify / b2a_hex ===
 assert binascii.hexlify(b'') == b''
@@ -96,6 +97,16 @@ assert binascii.unhexlify(b'dead') == b'\xde\xad'
 assert binascii.unhexlify(b'DeAd') == b'\xde\xad'
 assert binascii.unhexlify('dead') == b'\xde\xad'
 assert binascii.a2b_hex(b'dead') == b'\xde\xad'
+
+for decode, name in [(binascii.unhexlify, 'unhexlify'), (binascii.a2b_hex, 'a2b_hex')]:
+    if sys.platform == 'monty':
+        try:
+            decode(b'61-62', ignorechars=b'-')
+            assert False, 'expected NotImplementedError for ignorechars='
+        except NotImplementedError as exc:
+            assert str(exc) == f'{name}() does not yet support keyword arguments'
+    else:
+        assert decode(b'61-62', ignorechars=b'-') == b'ab'
 
 try:
     binascii.unhexlify(b'abc')
