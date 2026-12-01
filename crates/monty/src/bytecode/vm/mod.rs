@@ -1684,6 +1684,9 @@ impl<'h> VM<'h> {
                 }
                 Opcode::PrepareCallAttr => {
                     let name = StringId::from_index(self.current_frame.fetch_u16());
+                    // Direct dispatch requires a native method whose lookup has no side effects
+                    // and whose binding cannot change while the arguments run. `Undefined` tells
+                    // the call instruction to dispatch by name on the saved receiver.
                     if self.has_direct_method(name) {
                         self.push(Value::Undefined);
                     } else {

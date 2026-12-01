@@ -229,7 +229,17 @@ macro_rules! native_types {
 }
 
 impl Type {
-    /// Tests methods declared by this type without a second dispatch-table lookup during call preparation.
+    /// Returns true when this exact native type registers `name` as a method or class method.
+    /// The bitmap is built at compile time from each type's own attribute table. Each row represents
+    /// one type, and each set bit identifies a registered method by its `StaticStrings` name.
+    ///
+    /// For `items.append(f())` on a list, call preparation tests the bit for `(List, Append)`.
+    /// The native table is immutable, so the VM can save the list, evaluate `f()`, then dispatch
+    /// `append` by name. This avoids creating a bound method or searching the method tables twice.
+    /// The caller must first rule out receiver-specific attributes that could shadow the method.
+    ///
+    /// A clear bit only rules out a method entry on this type. A base class may supply the method,
+    /// or the receiver may implement it through direct dispatch, as integers do for `bit_length`.
     pub(crate) fn declares_method(self, name: StaticStrings) -> bool {
         const WORDS: usize = <StaticStrings as strum::EnumCount>::COUNT.div_ceil(64);
         static METHODS: [[u64; WORDS]; Type::ALL.len()] = {
