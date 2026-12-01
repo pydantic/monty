@@ -21,15 +21,11 @@ impl VM<'_> {
         self.push(List::allocate(items, self.heap));
     }
 
-    /// Builds a tuple from the top n stack values.
-    ///
-    /// Uses the empty tuple singleton when count is 0, and SmallVec
-    /// optimization for small tuples (≤2 elements).
+    /// Moves the top n stack values into their final tuple storage.
     pub(super) fn build_tuple(&mut self, count: usize) {
         let start = self.stack.len() - count;
-        let mut items = TupleVec::with_capacity(count);
-        items.extend(self.stack.drain(start..));
-        self.push(Tuple::allocate(items, self.heap));
+        let value = Tuple::allocate_from_iter(self.stack.drain(start..), self.heap);
+        self.push(value);
     }
 
     /// Builds a dict from the top 2n stack values (key/value pairs).
