@@ -60,7 +60,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                         b'0123456789!@#0^&*();:<>,. []{}')
          outfp = BytesIO()
 -        base64.encode(infp, outfp)
-+        base64.encode(infp, outfp)  # ty: ignore[unresolved-attribute]
++        base64.encode(infp, outfp)  # ty: ignore[missing-attribute]
          eq(outfp.getvalue(),
             b'YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNE'
             b'RUZHSElKS0xNTk9QUVJTVFVWV1hZWjAxMjM0\nNT'
@@ -69,24 +69,24 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -        self.assertRaises(TypeError, base64.encode, StringIO('abc'), BytesIO())
 -        self.assertRaises(TypeError, base64.encode, BytesIO(b'abc'), StringIO())
 -        self.assertRaises(TypeError, base64.encode, StringIO('abc'), StringIO())
-+        self.assertRaises(TypeError, base64.encode, StringIO('abc'), BytesIO())  # ty: ignore[unresolved-attribute]
-+        self.assertRaises(TypeError, base64.encode, BytesIO(b'abc'), StringIO())  # ty: ignore[unresolved-attribute]
-+        self.assertRaises(TypeError, base64.encode, StringIO('abc'), StringIO())  # ty: ignore[unresolved-attribute]
++        self.assertRaises(TypeError, base64.encode, StringIO('abc'), BytesIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, BytesIO(b'abc'), StringIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, StringIO('abc'), StringIO())  # ty: ignore[missing-attribute]
  
      def test_decode(self):
          from io import BytesIO, StringIO
          infp = BytesIO(b'd3d3LnB5dGhvbi5vcmc=')
          outfp = BytesIO()
 -        base64.decode(infp, outfp)
-+        base64.decode(infp, outfp)  # ty: ignore[unresolved-attribute]
++        base64.decode(infp, outfp)  # ty: ignore[missing-attribute]
          self.assertEqual(outfp.getvalue(), b'www.python.org')
          # Non-binary files
 -        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), BytesIO())
 -        self.assertRaises(TypeError, base64.encode, BytesIO(b'YWJj\n'), StringIO())
 -        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), StringIO())
-+        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), BytesIO())  # ty: ignore[unresolved-attribute]
-+        self.assertRaises(TypeError, base64.encode, BytesIO(b'YWJj\n'), StringIO())  # ty: ignore[unresolved-attribute]
-+        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), StringIO())  # ty: ignore[unresolved-attribute]
++        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), BytesIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, BytesIO(b'YWJj\n'), StringIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), StringIO())  # ty: ignore[missing-attribute]
  
  
  class BaseXYTestCase(unittest.TestCase):
@@ -365,7 +365,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_invert_warnings(self):
 -        with self.assertWarns(DeprecationWarning):
-+        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
              # We need to put the bool in a variable, because the constant
              # ~False is evaluated at compile time due to constant folding;
              # consequently the DeprecationWarning would be issued during
@@ -373,16 +373,16 @@ The type checker sees CPython-only methods even when Monty excludes them.
              false = False
              self.assertEqual(~false, -1)
 -        with self.assertWarns(DeprecationWarning):
-+        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
              # also check that the warning is issued in case of constant
              # folding at compile time
              self.assertEqual(eval("~False"), -1)
 -        with self.assertWarns(DeprecationWarning):
-+        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
              true = True
              self.assertEqual(~true, -2)
 -        with self.assertWarns(DeprecationWarning):
-+        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
              self.assertEqual(eval("~True"), -2)
  
      def test_convert(self):
@@ -459,7 +459,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  import sys
  import unittest
 -from test import support
-+from test import support  # ty: ignore[import-not-found]
++from test import support  # ty: ignore[missing-module-member]
  
  if sys.platform != 'monty':
      import abc
@@ -469,8 +469,8 @@ The type checker sees CPython-only methods even when Monty excludes them.
      def test_exceptions(self):
 -        self.assertIs(copy.Error, copy.error)
 -        self.assertIsSubclass(copy.Error, Exception)
-+        self.assertIs(copy.Error, copy.error)  # ty: ignore[unresolved-attribute]
-+        self.assertIsSubclass(copy.Error, Exception)  # ty: ignore[unresolved-attribute]
++        self.assertIs(copy.Error, copy.error)  # ty: ignore[missing-attribute]
++        self.assertIsSubclass(copy.Error, Exception)  # ty: ignore[missing-attribute]
  
      # The copy() method
  
@@ -479,7 +479,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              def __new__(cls, foo):
                  obj = object.__new__(cls)
 -                obj.foo = foo
-+                obj.foo = foo  # ty: ignore[unresolved-attribute]
++                obj.foo = foo  # ty: ignore[missing-attribute]
                  return obj
          def pickle_C(obj):
              return (C, (obj.foo,))
@@ -488,7 +488,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertIsNot(x, y)
          self.assertEqual(type(y), C)
 -        self.assertEqual(y.foo, x.foo)
-+        self.assertEqual(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
  
      def test_copy_reduce_ex(self):
          class C(object):
@@ -497,7 +497,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  return object.__getattribute__(self, name)
          x = C()
 -        self.assertRaises(copy.Error, copy.copy, x)
-+        self.assertRaises(copy.Error, copy.copy, x)  # ty: ignore[unresolved-attribute]
++        self.assertRaises(copy.Error, copy.copy, x)  # ty: ignore[missing-attribute]
  
      # Type-specific _copy_xxx() methods
  
@@ -523,44 +523,44 @@ The type checker sees CPython-only methods even when Monty excludes them.
              def __new__(cls, foo):
                  self = int.__new__(cls)
 -                self.foo = foo
-+                self.foo = foo  # ty: ignore[unresolved-attribute]
++                self.foo = foo  # ty: ignore[missing-attribute]
                  return self
              def __getnewargs__(self):
 -                return self.foo,
 -            def __eq__(self, other):
 -                return self.foo == other.foo
-+                return self.foo,  # ty: ignore[unresolved-attribute]
++                return self.foo,  # ty: ignore[missing-attribute]
 +            def __eq__(self, other):
-+                return self.foo == other.foo  # ty: ignore[unresolved-attribute]
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
          x = C(42)
          y = copy.copy(x)
          self.assertIsInstance(y, C)
          self.assertEqual(y, x)
          self.assertIsNot(y, x)
 -        self.assertEqual(y.foo, x.foo)
-+        self.assertEqual(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
  
      def test_copy_inst_getnewargs_ex(self):
          class C(int):
              def __new__(cls, *, foo):
                  self = int.__new__(cls)
 -                self.foo = foo
-+                self.foo = foo  # ty: ignore[unresolved-attribute]
++                self.foo = foo  # ty: ignore[missing-attribute]
                  return self
              def __getnewargs_ex__(self):
 -                return (), {'foo': self.foo}
 -            def __eq__(self, other):
 -                return self.foo == other.foo
-+                return (), {'foo': self.foo}  # ty: ignore[unresolved-attribute]
++                return (), {'foo': self.foo}  # ty: ignore[missing-attribute]
 +            def __eq__(self, other):
-+                return self.foo == other.foo  # ty: ignore[unresolved-attribute]
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
          x = C(foo=42)
          y = copy.copy(x)
          self.assertIsInstance(y, C)
          self.assertEqual(y, x)
          self.assertIsNot(y, x)
 -        self.assertEqual(y.foo, x.foo)
-+        self.assertEqual(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
  
      def test_copy_inst_getstate(self):
          class C:
@@ -569,7 +569,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              def __new__(cls, foo):
                  obj = object.__new__(cls)
 -                obj.foo = foo
-+                obj.foo = foo  # ty: ignore[unresolved-attribute]
++                obj.foo = foo  # ty: ignore[missing-attribute]
                  return obj
          def pickle_C(obj):
              return (C, (obj.foo,))
@@ -578,7 +578,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertIsNot(x, y)
          self.assertEqual(type(y), C)
 -        self.assertEqual(y.foo, x.foo)
-+        self.assertEqual(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
  
      def test_deepcopy_reduce_ex(self):
          class C(object):
@@ -587,7 +587,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  return object.__getattribute__(self, name)
          x = C()
 -        self.assertRaises(copy.Error, copy.deepcopy, x)
-+        self.assertRaises(copy.Error, copy.deepcopy, x)  # ty: ignore[unresolved-attribute]
++        self.assertRaises(copy.Error, copy.deepcopy, x)  # ty: ignore[missing-attribute]
  
      # Type-specific _deepcopy_xxx() methods
  
@@ -596,15 +596,15 @@ The type checker sees CPython-only methods even when Monty excludes them.
              def __new__(cls, foo):
                  self = int.__new__(cls)
 -                self.foo = foo
-+                self.foo = foo  # ty: ignore[unresolved-attribute]
++                self.foo = foo  # ty: ignore[missing-attribute]
                  return self
              def __getnewargs__(self):
 -                return self.foo,
 -            def __eq__(self, other):
 -                return self.foo == other.foo
-+                return self.foo,  # ty: ignore[unresolved-attribute]
++                return self.foo,  # ty: ignore[missing-attribute]
 +            def __eq__(self, other):
-+                return self.foo == other.foo  # ty: ignore[unresolved-attribute]
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
          x = C([42])
          y = copy.deepcopy(x)
          self.assertIsInstance(y, C)
@@ -612,23 +612,23 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertIsNot(y, x)
 -        self.assertEqual(y.foo, x.foo)
 -        self.assertIsNot(y.foo, x.foo)
-+        self.assertEqual(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
-+        self.assertIsNot(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
  
      def test_deepcopy_inst_getnewargs_ex(self):
          class C(int):
              def __new__(cls, *, foo):
                  self = int.__new__(cls)
 -                self.foo = foo
-+                self.foo = foo  # ty: ignore[unresolved-attribute]
++                self.foo = foo  # ty: ignore[missing-attribute]
                  return self
              def __getnewargs_ex__(self):
 -                return (), {'foo': self.foo}
 -            def __eq__(self, other):
 -                return self.foo == other.foo
-+                return (), {'foo': self.foo}  # ty: ignore[unresolved-attribute]
++                return (), {'foo': self.foo}  # ty: ignore[missing-attribute]
 +            def __eq__(self, other):
-+                return self.foo == other.foo  # ty: ignore[unresolved-attribute]
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
          x = C(foo=[42])
          y = copy.deepcopy(x)
          self.assertIsInstance(y, C)
@@ -636,8 +636,8 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertIsNot(y, x)
 -        self.assertEqual(y.foo, x.foo)
 -        self.assertIsNot(y.foo, x.foo)
-+        self.assertEqual(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
-+        self.assertIsNot(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
  
      def test_deepcopy_inst_getstate(self):
          class C:
@@ -649,10 +649,10 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -        y = copy.deepcopy(x)
 -        self.assertIsNot(y, x)
 -        self.assertIs(y.foo, y)
-+        x.foo = x  # ty: ignore[unresolved-attribute]
++        x.foo = x  # ty: ignore[missing-attribute]
 +        y = copy.deepcopy(x)
 +        self.assertIsNot(y, x)
-+        self.assertIs(y.foo, y)  # ty: ignore[unresolved-attribute]
++        self.assertIs(y.foo, y)  # ty: ignore[missing-attribute]
  
      # _reconstruct()
  
@@ -661,7 +661,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  return (C, ())
          x = C()
 -        x.foo = 42
-+        x.foo = 42  # ty: ignore[unresolved-attribute]
++        x.foo = 42  # ty: ignore[missing-attribute]
          y = copy.copy(x)
          self.assertIs(y.__class__, x.__class__)
          y = copy.deepcopy(x)
@@ -675,12 +675,12 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -        y = copy.deepcopy(x)
 -        self.assertEqual(y, x)
 -        self.assertIsNot(y.foo, x.foo)
-+        x.foo = [42]  # ty: ignore[unresolved-attribute]
++        x.foo = [42]  # ty: ignore[missing-attribute]
 +        y = copy.copy(x)
 +        self.assertEqual(y, x)
 +        y = copy.deepcopy(x)
 +        self.assertEqual(y, x)
-+        self.assertIsNot(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
  
      def test_reconstruct_state_setstate(self):
          class C(object):
@@ -694,12 +694,12 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -        y = copy.deepcopy(x)
 -        self.assertEqual(y, x)
 -        self.assertIsNot(y.foo, x.foo)
-+        x.foo = [42]  # ty: ignore[unresolved-attribute]
++        x.foo = [42]  # ty: ignore[missing-attribute]
 +        y = copy.copy(x)
 +        self.assertEqual(y, x)
 +        y = copy.deepcopy(x)
 +        self.assertEqual(y, x)
-+        self.assertIsNot(y.foo, x.foo)  # ty: ignore[unresolved-attribute]
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
  
      @support.skip_if_huge_c_stack()
      def test_reconstruct_reflexive(self):
@@ -710,10 +710,10 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -        y = copy.deepcopy(x)
 -        self.assertIsNot(y, x)
 -        self.assertIs(y.foo, y)
-+        x.foo = x  # ty: ignore[unresolved-attribute]
++        x.foo = x  # ty: ignore[missing-attribute]
 +        y = copy.deepcopy(x)
 +        self.assertIsNot(y, x)
-+        self.assertIs(y.foo, y)  # ty: ignore[unresolved-attribute]
++        self.assertIs(y.foo, y)  # ty: ignore[missing-attribute]
  
      # Additions for Python 2.3 and pickle protocol 2
  
@@ -722,28 +722,28 @@ The type checker sees CPython-only methods even when Monty excludes them.
              pass
          x = C([[1, 2], 3])
 -        x.foo = [4, 5]
-+        x.foo = [4, 5]  # ty: ignore[unresolved-attribute]
++        x.foo = [4, 5]  # ty: ignore[missing-attribute]
          y = copy.copy(x)
          self.assertEqual(list(x), list(y))
 -        self.assertEqual(x.foo, y.foo)
-+        self.assertEqual(x.foo, y.foo)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(x.foo, y.foo)  # ty: ignore[missing-attribute]
          self.assertIs(x[0], y[0])
 -        self.assertIs(x.foo, y.foo)
-+        self.assertIs(x.foo, y.foo)  # ty: ignore[unresolved-attribute]
++        self.assertIs(x.foo, y.foo)  # ty: ignore[missing-attribute]
  
      def test_deepcopy_list_subclass(self):
          class C(list):
              pass
          x = C([[1, 2], 3])
 -        x.foo = [4, 5]
-+        x.foo = [4, 5]  # ty: ignore[unresolved-attribute]
++        x.foo = [4, 5]  # ty: ignore[missing-attribute]
          y = copy.deepcopy(x)
          self.assertEqual(list(x), list(y))
 -        self.assertEqual(x.foo, y.foo)
-+        self.assertEqual(x.foo, y.foo)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(x.foo, y.foo)  # ty: ignore[missing-attribute]
          self.assertIsNot(x[0], y[0])
 -        self.assertIsNot(x.foo, y.foo)
-+        self.assertIsNot(x.foo, y.foo)  # ty: ignore[unresolved-attribute]
++        self.assertIsNot(x.foo, y.foo)  # ty: ignore[missing-attribute]
  
      def test_copy_tuple_subclass(self):
          class C(tuple):
@@ -752,14 +752,14 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  pass
          f = Foo()
 -        f.b = f.m
-+        f.b = f.m  # ty: ignore[unresolved-attribute]
++        f.b = f.m  # ty: ignore[missing-attribute]
          g = copy.deepcopy(f)
 -        self.assertEqual(g.m, g.b)
 -        self.assertIs(g.b.__self__, g)
 -        g.b()
-+        self.assertEqual(g.m, g.b)  # ty: ignore[unresolved-attribute]
-+        self.assertIs(g.b.__self__, g)  # ty: ignore[unresolved-attribute]
-+        g.b()  # ty: ignore[unresolved-attribute]
++        self.assertEqual(g.m, g.b)  # ty: ignore[missing-attribute]
++        self.assertIs(g.b.__self__, g)  # ty: ignore[missing-attribute]
++        g.b()  # ty: ignore[missing-attribute]
  
  
  class TestReplace(unittest.TestCase):
@@ -768,17 +768,17 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -        self.assertRaises(TypeError, copy.replace, 1)
 -        self.assertRaises(TypeError, copy.replace, [])
 -        self.assertRaises(TypeError, copy.replace, {})
-+        self.assertRaises(TypeError, copy.replace, 1)  # ty: ignore[unresolved-attribute]
-+        self.assertRaises(TypeError, copy.replace, [])  # ty: ignore[unresolved-attribute]
-+        self.assertRaises(TypeError, copy.replace, {})  # ty: ignore[unresolved-attribute]
++        self.assertRaises(TypeError, copy.replace, 1)  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, [])  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, {})  # ty: ignore[missing-attribute]
          def f(): pass
 -        self.assertRaises(TypeError, copy.replace, f)
-+        self.assertRaises(TypeError, copy.replace, f)  # ty: ignore[unresolved-attribute]
++        self.assertRaises(TypeError, copy.replace, f)  # ty: ignore[missing-attribute]
          class A: pass
 -        self.assertRaises(TypeError, copy.replace, A)
 -        self.assertRaises(TypeError, copy.replace, A())
-+        self.assertRaises(TypeError, copy.replace, A)  # ty: ignore[unresolved-attribute]
-+        self.assertRaises(TypeError, copy.replace, A())  # ty: ignore[unresolved-attribute]
++        self.assertRaises(TypeError, copy.replace, A)  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, A())  # ty: ignore[missing-attribute]
  
      def test_replace_method(self):
          class A:
@@ -786,19 +786,19 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  self = object.__new__(cls)
 -                self.x = x
 -                self.y = y
-+                self.x = x  # ty: ignore[unresolved-attribute]
-+                self.y = y  # ty: ignore[unresolved-attribute]
++                self.x = x  # ty: ignore[missing-attribute]
++                self.y = y  # ty: ignore[missing-attribute]
                  return self
  
              def __init__(self, *args, **kwargs):
 -                self.z = self.x + self.y
-+                self.z = self.x + self.y  # ty: ignore[unresolved-attribute]
++                self.z = self.x + self.y  # ty: ignore[missing-attribute]
  
              def __replace__(self, **changes):
 -                x = changes.get('x', self.x)
 -                y = changes.get('y', self.y)
-+                x = changes.get('x', self.x)  # ty: ignore[unresolved-attribute]
-+                y = changes.get('y', self.y)  # ty: ignore[unresolved-attribute]
++                x = changes.get('x', self.x)  # ty: ignore[missing-attribute]
++                y = changes.get('y', self.y)  # ty: ignore[missing-attribute]
                  return type(self)(x, y)
  
          attrs = attrgetter('x', 'y', 'z')
@@ -807,10 +807,10 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -        self.assertEqual(attrs(copy.replace(a, x=1)), (1, 22, 23))
 -        self.assertEqual(attrs(copy.replace(a, y=2)), (11, 2, 13))
 -        self.assertEqual(attrs(copy.replace(a, x=1, y=2)), (1, 2, 3))
-+        self.assertEqual(attrs(copy.replace(a)), (11, 22, 33))  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(attrs(copy.replace(a, x=1)), (1, 22, 23))  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(attrs(copy.replace(a, y=2)), (11, 2, 13))  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(attrs(copy.replace(a, x=1, y=2)), (1, 2, 3))  # ty: ignore[unresolved-attribute]
++        self.assertEqual(attrs(copy.replace(a)), (11, 22, 33))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, x=1)), (1, 22, 23))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, y=2)), (11, 2, 13))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, x=1, y=2)), (1, 2, 3))  # ty: ignore[missing-attribute]
  
      def test_namedtuple(self):
          from collections import namedtuple
@@ -829,14 +829,14 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -                self.assertEqual(copy.replace(p, x=1), (1, 22))
 -                self.assertEqual(copy.replace(p, y=2), (11, 2))
 -                self.assertEqual(copy.replace(p, x=1, y=2), (1, 2))
-+                self.assertEqual(copy.replace(p), (11, 22))  # ty: ignore[unresolved-attribute]
-+                self.assertIsInstance(copy.replace(p), Point)  # ty: ignore[unresolved-attribute]
-+                self.assertEqual(copy.replace(p, x=1), (1, 22))  # ty: ignore[unresolved-attribute]
-+                self.assertEqual(copy.replace(p, y=2), (11, 2))  # ty: ignore[unresolved-attribute]
-+                self.assertEqual(copy.replace(p, x=1, y=2), (1, 2))  # ty: ignore[unresolved-attribute]
++                self.assertEqual(copy.replace(p), (11, 22))  # ty: ignore[missing-attribute]
++                self.assertIsInstance(copy.replace(p), Point)  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, x=1), (1, 22))  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, y=2), (11, 2))  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, x=1, y=2), (1, 2))  # ty: ignore[missing-attribute]
                  with self.assertRaisesRegex(TypeError, 'unexpected field name'):
 -                    copy.replace(p, x=1, error=2)
-+                    copy.replace(p, x=1, error=2)  # ty: ignore[unresolved-attribute]
++                    copy.replace(p, x=1, error=2)  # ty: ignore[missing-attribute]
  
      def test_dataclass(self):
          from dataclasses import dataclass
@@ -848,13 +848,13 @@ The type checker sees CPython-only methods even when Monty excludes them.
 -        self.assertEqual(attrs(copy.replace(c, x=1)), (1, 22))
 -        self.assertEqual(attrs(copy.replace(c, y=2)), (11, 2))
 -        self.assertEqual(attrs(copy.replace(c, x=1, y=2)), (1, 2))
-+        self.assertEqual(attrs(copy.replace(c)), (11, 22))  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(attrs(copy.replace(c, x=1)), (1, 22))  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(attrs(copy.replace(c, y=2)), (11, 2))  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(attrs(copy.replace(c, x=1, y=2)), (1, 2))  # ty: ignore[unresolved-attribute]
++        self.assertEqual(attrs(copy.replace(c)), (11, 22))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, x=1)), (1, 22))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, y=2)), (11, 2))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, x=1, y=2)), (1, 2))  # ty: ignore[missing-attribute]
          with self.assertRaisesRegex(TypeError, 'unexpected keyword argument'):
 -            copy.replace(c, x=1, error=2)
-+            copy.replace(c, x=1, error=2)  # ty: ignore[unresolved-attribute]
++            copy.replace(c, x=1, error=2)  # ty: ignore[missing-attribute]
  
  
  class MiscTestCase(unittest.TestCase):
@@ -905,7 +905,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          ds_i = dict(s) | i
 -        self.assertIs(ds_i.default_factory, int)
-+        self.assertIs(ds_i.default_factory, int)  # ty: ignore[unresolved-attribute]
++        self.assertIs(ds_i.default_factory, int)  # ty: ignore[missing-attribute]
          self.assertDictEqual(ds_i, {0: "zero", 1: 1, 2: 2})
          self.assertEqual(list(ds_i), [0, 1, 2])
  
@@ -929,7 +929,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  from typing import TYPE_CHECKING
  from test.test_json import PyTest, CTest
 -from test import support
-+from test import support  # ty: ignore[import-not-found]
++from test import support  # ty: ignore[missing-module-member]
  
  
  if TYPE_CHECKING:
@@ -938,7 +938,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_object_pairs_hook(self):
 -        from collections import OrderedDict
-+        from collections import OrderedDict  # ty: ignore[import-not-found]
++        from collections import OrderedDict  # ty: ignore[missing-module-member]
  
          s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
          p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
@@ -947,7 +947,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          decoder = self.json.decoder.JSONDecoder()
          self.check_keys_reuse(s, decoder.decode)
 -        self.assertFalse(decoder.memo)
-+        self.assertFalse(decoder.memo)  # ty: ignore[unresolved-attribute]
++        self.assertFalse(decoder.memo)  # ty: ignore[missing-attribute]
  
      def test_extra_data(self):
          s = '[1, 2, 3]5'
@@ -995,7 +995,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_object_pairs_hook_with_unicode(self):
 -        from collections import OrderedDict
-+        from collections import OrderedDict  # ty: ignore[import-not-found]
++        from collections import OrderedDict  # ty: ignore[missing-module-member]
  
          s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
          p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
@@ -1164,7 +1164,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              with self.subTest(proto=proto):
                  it = iter(range(2**32 + 2))
 -                it.__setstate__(2**32 + 1)  # undocumented way to advance an iterator
-+                it.__setstate__(2**32 + 1)  # undocumented way to advance an iterator  # ty: ignore[unresolved-attribute]
++                it.__setstate__(2**32 + 1)  # undocumented way to advance an iterator  # ty: ignore[missing-attribute]
                  d = pickle.dumps(it, proto)
                  it = pickle.loads(d)
                  self.assertEqual(next(it), 2**32 + 1)
@@ -1198,19 +1198,19 @@ The type checker sees CPython-only methods even when Monty excludes them.
      def test_iterator_setstate(self):
          it = iter(range(10, 20, 2))
 -        it.__setstate__(2)
-+        it.__setstate__(2)  # ty: ignore[unresolved-attribute]
++        it.__setstate__(2)  # ty: ignore[missing-attribute]
          self.assertEqual(list(it), [14, 16, 18])
          it = reversed(range(10, 20, 2))
 -        it.__setstate__(3)
-+        it.__setstate__(3)  # ty: ignore[unresolved-attribute]
++        it.__setstate__(3)  # ty: ignore[missing-attribute]
          self.assertEqual(list(it), [12, 10])
          it = iter(range(-2**65, 20, 2))
 -        it.__setstate__(2**64 + 7)
-+        it.__setstate__(2**64 + 7)  # ty: ignore[unresolved-attribute]
++        it.__setstate__(2**64 + 7)  # ty: ignore[missing-attribute]
          self.assertEqual(list(it), [14, 16, 18])
          it = reversed(range(10, 2**65, 2))
 -        it.__setstate__(2**64 - 7)
-+        it.__setstate__(2**64 - 7)  # ty: ignore[unresolved-attribute]
++        it.__setstate__(2**64 - 7)  # ty: ignore[missing-attribute]
          self.assertEqual(list(it), [12, 10])
  
      def test_iterator_invalid_setstate(self):
@@ -1219,7 +1219,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                      it = iter(rng)
                      with self.assertRaises(TypeError):
 -                        it.__setstate__(invalid_value)
-+                        it.__setstate__(invalid_value)  # ty: ignore[unresolved-attribute]
++                        it.__setstate__(invalid_value)  # ty: ignore[missing-attribute]
  
      def test_odd_bug(self):
          # This used to raise a "SystemError: NULL result without error"
