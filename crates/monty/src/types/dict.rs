@@ -503,37 +503,6 @@ impl<'h> HeapRead<'h, Dict> {
         Ok(true)
     }
 
-    /// Multiset equality between two Counters.
-    ///
-    /// CPython compares over the union of both key sets with a missing key
-    /// reading as `0`, so a zero count is indistinguishable from an absent one
-    /// (`Counter(a=1, b=0) == Counter(a=1)`).
-    ///
-    /// Applies ONLY between two Counters: against anything else
-    /// `Counter.__eq__` returns `NotImplemented` and the comparison falls back
-    /// to [`eq_dict`](Self::eq_dict), where a zero count *is* a real entry — so
-    /// `Counter(a=1, b=0) == {'a': 1}` stays `False`.
-    pub(crate) fn eq_counter(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<bool> {
-        // Nested counts can multiply work without reaching any iterator's polling threshold.
-        vm.heap.tracker.check_time()?;
-        // Counter's Python implementation uses direct ==, including duplicate
-        // keys across the two passes; unlike dict equality it has no identity shortcut.
-        for keys in [self, other] {
-            let iter = keys.iter(vm)?;
-            defer_drop_mut!(iter, vm);
-            while let Some((key, _)) = iter.next(vm)? {
-                let left = self.dict_get(key, vm)?.unwrap_or(Value::Int(0));
-                defer_drop!(left, vm);
-                let right = other.dict_get(key, vm)?.unwrap_or(Value::Int(0));
-                defer_drop!(right, vm);
-                if !left.py_eq_operator(right, vm)? {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
     /// Gets a value from the dict by key.
     ///
     /// Returns Ok(Some(value)) if key exists, Ok(None) if key doesn't exist.
@@ -1359,7 +1328,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         // Two Counters compare as multisets (zero counts ignored); any
         // other pairing is plain dict equality.
         if self.get(vm.heap).is_counter() && other.get(vm.heap).is_counter() {
-            Ok(Some(self.eq_counter(&other, vm)?))
+            Ok(Some(counter_compare(self, &other, RichCompareOp::Eq, vm)?))
         } else {
             Ok(Some(self.eq_dict(&other, vm)?))
         }

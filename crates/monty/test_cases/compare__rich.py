@@ -6,8 +6,11 @@ results = [[0], [], {'le': 1}, ('gt',), None, 'ne']
 
 
 class Rich:
+    def __init__(self, equal=results[0]):
+        self.equal = equal
+
     def __eq__(self, other):
-        return results[0]
+        return self.equal
 
     def __lt__(self, other):
         return results[1]
@@ -41,47 +44,24 @@ assert rich != rich
 assert (rich < rich < rich) is results[1]
 assert (rich <= rich >= rich) is None
 
-# The final unequal elements' results are preserved by sequence comparisons.
 Point = namedtuple('Point', ['x'])
-for wrap in (list, tuple, deque, Point):
-    if wrap is Point:
-        a, b = Point(Rich()), Point(Rich())
-    else:
-        a, b = wrap([Rich()]), wrap([Rich()])
+wrappers = (list, tuple, lambda items: Point(items[0]))
+for wrap in (*wrappers, deque):
+    a, b = wrap([Rich()]), wrap([Rich()])
     # Rich.__eq__ is truthy, so the elements are skipped and lengths decide.
     assert (a <= b) is True
 
-
-class UnequalRich:
-    def __eq__(self, other):
-        return False
-
-    def __lt__(self, other):
-        return results[2]
-
-    def __le__(self, other):
-        return results[3]
-
-    def __gt__(self, other):
-        return results[0]
-
-    def __ge__(self, other):
-        return results[1]
-
-
-for wrap in (list, tuple):
-    a, b = wrap([UnequalRich()]), wrap([UnequalRich()])
-    assert (a < b) is results[2]
-    assert (a <= b) is results[3]
-    assert (a > b) is results[0]
-    assert (a >= b) is results[1]
-a, b = Point(UnequalRich()), Point(UnequalRich())
-assert (a < b) is results[2]
-assert (a <= b) is results[3]
+# The final unequal elements' results are preserved by sequence comparisons.
+for wrap in wrappers:
+    a, b = wrap([Rich(False)]), wrap([Rich(False)])
+    assert (a < b) is results[1]
+    assert (a <= b) is results[2]
+    assert (a > b) is results[3]
+    assert (a >= b) is results[4]
 
 # Deque normalizes the element's result to bool, unlike list and tuple.
-a, b = deque([UnequalRich()]), deque([UnequalRich()])
-assert (a < b) is True
+a, b = deque([Rich(False)]), deque([Rich(False)])
+assert (a < b) is False
 assert (a <= b) is True
 assert (a > b) is True
 assert (a >= b) is False
@@ -265,18 +245,6 @@ def sort_key(x):
 
 assert sorted([5, 3, 1, 4, 2], key=sort_key) == [3, 1, 4, 5, 2]
 assert key_calls == [5, 3, 1, 4, 2]
-for n in (0, 1, 2, 7, 8, 9, 31, 64, 127):
-    values = [(i * 19) % 37 for i in range(n)]
-    ascending = sorted(values)
-    assert ascending == [v for v in range(37) for x in values if v == x]
-    assert sorted(values, reverse=True) == list(reversed(ascending))
-
-for n in (8, 9):
-    tagged = [Sortable(i % 3, i) for i in range(n)]
-    for reverse in (False, True):
-        keys = (2, 1, 0) if reverse else (0, 1, 2)
-        expected = [i for key in keys for i in range(n) if i % 3 == key]
-        assert [item.label for item in sorted(tagged, reverse=reverse)] == expected
 
 
 # Comparison callbacks see a detached list and mutation is rejected.

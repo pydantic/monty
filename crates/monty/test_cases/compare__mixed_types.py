@@ -1,3 +1,5 @@
+import math
+
 # === Bool == Int equality ===
 assert True == 1
 assert False == 0
@@ -229,6 +231,15 @@ except TypeError as exc:
 
 assert (nan <= nan) is False
 assert (nan >= nan) is False
+
+
+class EqualToNaN:
+    def __eq__(self, other):
+        return math.isnan(other)
+
+
+assert [nan, 0] < [EqualToNaN(), 1]
+assert [EqualToNaN(), 0] < [nan, 1]
 
 # === sorted / min / max with NaN do not raise ===
 # NaN compares as neither less nor greater, so it never triggers a swap; CPython

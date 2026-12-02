@@ -163,6 +163,9 @@ These raise `NameError`:
     `(34, 'Numerical result out of range')` (glibc's `strerror(ERANGE)`; CPython
     on macOS and Windows says `(34, 'Result too large')`), and `exc.args` is that
     text as one string rather than CPython's `(34, '...')` tuple.
+- **Mutation during `list.sort()`** can go undetected if a comparison or key callback leaves the live list empty
+    again, for example by appending and then popping an item.
+    CPython raises `ValueError: list modified during sort` for such mutations.
 - **`sorted()`, `list.sort()`, `min()` and `max()`** retain the
     [NaN sequence-ordering limitation](language.md#nans-in-sequence-ordering) when comparing containers.
 - **`round(n, ndigits)` for an int `n`** — `ndigits` values outside the i64 range are clamped by sign.

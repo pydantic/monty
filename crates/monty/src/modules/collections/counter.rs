@@ -767,13 +767,9 @@ fn counter_binary_extreme<'h>(
     Ok(())
 }
 
-/// Evaluates a multiset comparison between two Counters.
-///
-/// CPython walks the union of both key sets with a missing key reading as `0`
-/// (`all(self[e] <= other[e] for c in (self, other) for e in c)`), so a key
-/// present in only one operand still constrains the result. The strict forms
-/// are defined in terms of the loose ones: `<` is `<= and !=`, `>` is
-/// `>= and !=`.
+/// Compares Counter counts directly, with missing keys reading as zero.
+/// Both key sets are visited, including duplicates, without identity shortcuts.
+/// Strict ordering is the loose comparison followed by inequality.
 pub(crate) fn counter_compare<'h>(
     lhs: &HeapObjectRead<'h, Dict>,
     rhs: &HeapObjectRead<'h, Dict>,
@@ -783,11 +779,10 @@ pub(crate) fn counter_compare<'h>(
     // Nested counts can multiply work without reaching any iterator's polling threshold.
     vm.heap.tracker.check_time()?;
     let (op, strict) = match cmp {
-        RichCompareOp::Le => (RichCompareOp::Le, false),
+        RichCompareOp::Eq | RichCompareOp::Le | RichCompareOp::Ge => (cmp, false),
         RichCompareOp::Lt => (RichCompareOp::Le, true),
-        RichCompareOp::Ge => (RichCompareOp::Ge, false),
         RichCompareOp::Gt => (RichCompareOp::Ge, true),
-        _ => unreachable!("Counter ordering requires an ordering operator"),
+        RichCompareOp::Ne => unreachable!("Counter inequality negates equality"),
     };
     for keys in [lhs, rhs] {
         let iter = keys.iter(vm)?;
@@ -802,7 +797,7 @@ pub(crate) fn counter_compare<'h>(
             }
         }
     }
-    Ok(!strict || !lhs.eq_counter(rhs, vm)?)
+    Ok(!strict || !counter_compare(lhs, rhs, RichCompareOp::Eq, vm)?)
 }
 
 /// Applies a `Counter` algebra operator **in place**, mutating `counter`.
