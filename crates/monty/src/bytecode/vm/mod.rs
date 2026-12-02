@@ -1780,13 +1780,15 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, value.into_py_iter(self));
                 }
                 Opcode::ForIter => {
+                    // Fast path: if the next instruction is UnpackSequence 2, supported
+                    // native iterators can yield two values directly. Other consumers get
+                    // the usual item, such as a tuple when the loop binds the pair whole.
                     let offset = self.current_frame.fetch_i16();
                     let Value::Ref(heap_id) = *self.peek() else {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
                     let stack_base = self.stack.len();
                     let mut iterator = PyValue::from_heap(heap_id, self.heap);
-                    // An immediate two-target unpack consumes the pair before Python can observe a tuple.
                     let pair = match &iterator {
                         PyValue::DictItemIterator(dict) if self.can_unpack_next_pair(countdown) => {
                             Some(dict.next_pair(self))
@@ -1796,18 +1798,24 @@ impl<'h> VM<'h> {
                     };
                     let result = match pair {
                         Some(Ok(Some([left, right]))) => {
-                            // Match UnpackSequence: the first target takes the top slot.
+                            // Leave the iterator beneath the values for the next iteration.
+                            // Push right first so the first target takes the top slot.
                             self.push(right);
                             self.push(left);
-                            // Skip the opcode and its operand, charging one instruction.
+                            // Skip the opcode and operand. Charge the skipped instruction
+                            // to preserve the dispatch checkpoint cadence.
                             self.current_frame.ip += 2;
                             countdown -= 1;
                             continue;
                         }
+                        // Exhaustion and errors use ordinary ForIter handling. Keep the
+                        // frame IP at UnpackSequence as the base for the loop exit offset.
                         Some(Ok(None)) => Ok(None),
                         Some(Err(error)) => Err(error),
+                        // A declined fast path leaves the iterator untouched.
                         None => iterator.py_next(self),
                     };
+                    // Release the read guard before the exhaustion path drops the iterator.
                     drop(iterator);
                     match result {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
@@ -2566,7 +2574,9 @@ impl<'h> VM<'h> {
     }
 
     /// Checks whether `ForIter` can consume the following `UnpackSequence 2`.
-    /// Ordinary dispatch runs a due checkpoint or preflights stack growth.
+    ///
+    /// A zero countdown defers to the next dispatch to run its checkpoint.
+    /// Ordinary unpacking checks the allocation budget when the stack needs to grow.
     fn can_unpack_next_pair(&self, countdown: u8) -> bool {
         let ip = self.current_frame.ip;
         countdown > 0
