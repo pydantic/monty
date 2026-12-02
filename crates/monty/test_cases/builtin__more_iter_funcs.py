@@ -299,6 +299,56 @@ assert list(reversed('abc')) == ['c', 'b', 'a']
 # reversed range
 assert list(reversed(range(1, 4))) == [3, 2, 1]
 
+items = [1, 2, 3]
+backwards = reversed(items)
+assert type(backwards).__name__ == 'list_reverseiterator'
+assert iter(backwards) is backwards
+items[2] = 9
+items.append(99)
+assert next(backwards) == 9
+assert list(backwards) == [2, 1]
+assert next(backwards, None) is None
+assert list(reversed('aé𝄞')) == ['𝄞', 'é', 'a']
+
+mapping = {'a': 1, 'b': 2, 'c': 3}
+del mapping['b']
+backwards = reversed(mapping.items())
+assert type(backwards).__name__ == 'dict_reverseitemiterator'
+mapping['c'] = 4
+assert next(backwards) == ('c', 4)
+assert next(backwards) == ('a', 1)
+
+
+class ReverseHook:
+    def __reversed__(self):
+        return iter([3, 2, 1])
+
+
+class ReverseByIndex:
+    def __len__(self):
+        return 3
+
+    def __getitem__(self, index):
+        if index == 1:
+            raise IndexError('end')
+        return index
+
+
+assert list(reversed(ReverseHook())) == [3, 2, 1]
+assert list(reversed(ReverseByIndex())) == [2]
+
+
+class ReverseWithoutLength:
+    def __getitem__(self, index):
+        return index
+
+
+try:
+    reversed(ReverseWithoutLength())
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "object of type 'ReverseWithoutLength' has no len()"
+
 # === enumerate() ===
 # Basic enumerate operations
 assert list(enumerate(['a', 'b', 'c'])) == [(0, 'a'), (1, 'b'), (2, 'c')]
@@ -330,11 +380,79 @@ assert list(enumerate('ab')) == [(0, 'a'), (1, 'b')]
 # enumerate range
 assert list(enumerate(range(3))) == [(0, 0), (1, 1), (2, 2)]
 
+from itertools import count
+
+numbered = enumerate(count(5), 2**63 - 1)
+assert type(numbered) is enumerate
+assert iter(numbered) is numbered
+assert next(numbered) == (2**63 - 1, 5)
+assert next(numbered) == (2**63, 6)
+assert next(numbered) == (2**63 + 1, 7)
+
+
+class Index:
+    def __index__(self):
+        return 10**30
+
+
+assert next(enumerate('a', Index())) == (10**30, 'a')
+
 # === zip() ===
 # Basic zip operations
 assert list(zip([1, 2], ['a', 'b'])) == [(1, 'a'), (2, 'b')]
 assert list(zip([1], ['a'])) == [(1, 'a')]
 assert list(zip([], [])) == []
+
+source = iter([1, 2, 3])
+pairs = zip(source, ['a'])
+assert type(pairs) is zip
+assert iter(pairs) is pairs
+assert next(source) == 1
+assert next(pairs) == (2, 'a')
+assert next(pairs, None) is None
+assert next(source, None) is None
+
+pairs = zip(count(), count(10))
+assert next(pairs) == (0, 10)
+assert next(pairs) == (1, 11)
+assert next(zip(), None) is None
+
+pairs = zip([1, 2], [3], strict=True)
+assert next(pairs) == (1, 3)
+try:
+    next(pairs)
+    assert False, 'strict length is checked on advancement'
+except ValueError as e:
+    assert str(e) == 'zip() argument 2 is shorter than argument 1'
+
+
+class StopsWithMessage:
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise StopIteration('source message')
+
+
+for iter_builtin in (zip, lambda *sources, strict: map(pow, *sources, strict=strict)):
+    try:
+        next(iter_builtin(StopsWithMessage(), [], strict=True))
+        assert False, 'expected StopIteration'
+    except StopIteration as e:
+        assert e.args == ()
+        assert e.__context__ is None
+
+    try:
+        next(iter_builtin(StopsWithMessage(), [1], strict=True))
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert e.__context__ is None
+
+try:
+    zip([], strict=True, bogus=1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'zip() takes at most 1 keyword argument (2 given)'
 
 # zip truncates to shortest
 assert list(zip([1, 2, 3], ['a', 'b'])) == [(1, 'a'), (2, 'b')]
@@ -408,3 +526,23 @@ try:
     assert False, 'zip unexpected kwarg should raise TypeError'
 except TypeError as e:
     assert str(e) == "zip() got an unexpected keyword argument 'foo'"
+
+
+class InvalidLength:
+    def __init__(self, value):
+        self.value = value
+
+    def __len__(self):
+        return self.value
+
+
+for length, error, message in (
+    (-(2**100), ValueError, '__len__() should return >= 0'),
+    (2**100, OverflowError, "cannot fit 'int' into an index-sized integer"),
+    (3.5, TypeError, "'float' object cannot be interpreted as an integer"),
+):
+    try:
+        all([InvalidLength(length)])
+        assert False
+    except error as exc:
+        assert str(exc) == message

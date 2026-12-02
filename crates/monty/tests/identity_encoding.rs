@@ -125,6 +125,9 @@ fn inline_identities_keep_legacy_numbers() {
             // Old bytecode can still name the builtin function rather than the constructor type.
             "map" => "legacy_map",
             "filter" => "legacy_filter",
+            "enumerate" => "legacy_enumerate",
+            "reversed" => "legacy_reversed",
+            "zip" => "legacy_zip",
             "FrozenInstanceError" => "dataclasses.FrozenInstanceError",
             "asyncio.exceptions.InvalidStateError" => "asyncio.InvalidStateError",
             "io.UnsupportedOperation" => "unsupported_operation",
@@ -146,6 +149,9 @@ fn inline_identities_keep_legacy_numbers() {
             "serialization_error".to_owned(),
             "legacy_map".to_owned(),
             "legacy_filter".to_owned(),
+            "legacy_enumerate".to_owned(),
+            "legacy_reversed".to_owned(),
+            "legacy_zip".to_owned(),
         ],
         CompileOptions::default(),
     )
@@ -155,6 +161,9 @@ fn inline_identities_keep_legacy_numbers() {
         MontyObject::type_object(MontyType::Exception(ExcType::PydanticSerializationError)),
         MontyObject::builtin_function(BuiltinsFunctions::Map),
         MontyObject::builtin_function(BuiltinsFunctions::Filter),
+        MontyObject::builtin_function(BuiltinsFunctions::Enumerate),
+        MontyObject::builtin_function(BuiltinsFunctions::Reversed),
+        MontyObject::builtin_function(BuiltinsFunctions::Zip),
     ])
     .unwrap();
     assert_snapshot!(result.to_string());

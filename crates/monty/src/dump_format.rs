@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize, de::Error as _};
 use crate::{
     dump_upgrade,
     heap::Heap,
-    intern::Interns,
+    intern::{Interns, LegacyIteratorMode},
     repl::{MontyRepl, ReplProgress},
     run_progress::RunProgress,
 };
@@ -66,11 +66,13 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
 /// below [`MIN_SUPPORTED_DUMP_VERSION`].
-pub const DUMP_VERSION: u16 = 18;
+pub const DUMP_VERSION: u16 = 19;
 
 /// The oldest dump version this build loads. `Dump::load` runs `dump_upgrade`
 /// over an older dump, rebuilding what the newer versions changed.
 pub const MIN_SUPPORTED_DUMP_VERSION: u16 = 13;
+
+const LEGACY_ITERATOR_BUILTINS_VERSION: u16 = 18;
 
 // The supported range must be non-empty, and must exclude zero
 const _: () = assert!(MIN_SUPPORTED_DUMP_VERSION >= 1);
@@ -189,6 +191,16 @@ impl Dump {
                     && let Some((heap, interns)) = value.state.heap_and_interns()
                 {
                     dump_upgrade::upgrade(version, heap, interns);
+                    if version <= LEGACY_ITERATOR_BUILTINS_VERSION {
+                        let mode = if version == LEGACY_ITERATOR_BUILTINS_VERSION {
+                            LegacyIteratorMode::SuspendableCollections
+                        } else if version == 17 {
+                            LegacyIteratorMode::LazyMapFilter
+                        } else {
+                            LegacyIteratorMode::Eager
+                        };
+                        interns.legacy_iterator_mode = Some(mode);
+                    }
                 }
                 Ok(value)
             } else {
@@ -396,7 +408,7 @@ mod tests {
             .collect();
         assert_eq!(
             variant_name_fingerprint(&type_names),
-            0x0602_39d4_9194_0b87,
+            0x5410_7fb7_0146_a049,
             "Type variants changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(variant_name_fingerprint(&type_names))
         );

@@ -12,7 +12,7 @@ use crate::{
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::VM,
     exception_private::ExcType,
-    intern::StaticStrings,
+    intern::{LegacyIteratorMode, StaticStrings},
     types::{Module, Type},
     value::Value,
 };
@@ -23,7 +23,7 @@ use crate::{
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Builtins, vm.interns);
     for name in builtin_names() {
-        if let Some(value) = builtin_value(name) {
+        if let Some(value) = builtin_value(name, vm.interns.legacy_iterator_mode) {
             module.set_attr_runtime(name, value, vm);
         }
     }
@@ -44,12 +44,12 @@ fn builtin_names() -> impl Iterator<Item = &'static str> {
 ///
 /// Dotted names are refused: some internal callables and module exceptions parse
 /// under names like `object.__setattr__` or `json.JSONDecodeError`, which no bare name can spell.
-fn builtin_value(name: &str) -> Option<Value> {
+fn builtin_value(name: &str, mode: Option<LegacyIteratorMode>) -> Option<Value> {
     match name {
         "True" | "__debug__" => Some(Value::Bool(true)),
         "False" => Some(Value::Bool(false)),
         "None" => Some(Value::None),
         _ if name.contains('.') => None,
-        _ => Builtins::value_from_name(name),
+        _ => Builtins::value_from_name(name, mode),
     }
 }

@@ -10,6 +10,9 @@ Every name CPython's `itertools` exports, including the private
 objects except `tee`, which is a plain function — so `isinstance(x, count)`,
 `type(x) is chain` and `chain[int]` all work.
 
+Iterators can suspend in their sources and in the explicit callbacks of `takewhile()`, `dropwhile()`, `filterfalse()`,
+`starmap()`, `accumulate()`, and `groupby()`.
+
 ## Behavioural divergences
 
 - **`repeat.__length_hint__()` raises `AttributeError`.** CPython exposes the
@@ -24,16 +27,6 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     reaches back to the `repeat` holding it, Monty prints `repeat([...])` where
     CPython prints `repeat([repeat([...])])`. This is Monty's general cycle
     detection in `repr()`, not specific to `itertools`.
-- **A callable that suspends is rejected, not paused.** `takewhile`, `dropwhile`, `filterfalse`, `starmap`,
-    `accumulate` and `groupby` cannot suspend in their callbacks.
-    An external function, OS operation, or host method call raises `NotImplementedError`, for example
-    `external function 'f' cannot suspend in this synchronous context`.
-    The traceback identifies the consuming expression and any Python callback frames.
-    CPython would simply call it.
-    See [classes.md](classes.md) and [iter.md](iter.md) for related special-method restrictions.
-- **`zip_longest` names the rejected keyword.** A bad keyword raises
-    `zip_longest() got an unexpected keyword argument 'bogus'`, where CPython
-    raises `zip_longest() got an unexpected keyword argument` with no name.
 - **A re-entrant `zip_longest` stops instead of padding forever.** If a source exhausts the same `zip_longest` from
     inside its own `__next__`, Monty stops after yielding the current row. CPython keeps yielding all-`fillvalue`
     tuples.
@@ -82,30 +75,11 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     iterators on 64-bit workers; CPython raises `MemoryError`.
     On 32-bit WebAssembly, `r` or `repeat` at or above `2**31` raises
     `OverflowError: Python int too large to convert to C ssize_t`.
-- **`product` names a rejected keyword instead of counting keywords.** Two
-    keywords where one is unknown (`product([1], repeat=2, bogus=1)`) raise
-    `product() got an unexpected keyword argument 'bogus'`, where CPython
-    raises `product() takes at most 1 keyword argument (2 given)`. A single
-    unknown keyword reads the same on both.
 - **A `groupby` key comparison that re-enters its own `groupby` keeps going.**
     A user `__eq__` that steps the same `groupby` and consumes the pair being
     compared leaves CPython reading through freed state, where it segfaults.
     Monty reads the next pair instead, which is what CPython's own loop
     condition intends, so the call ends in an ordinary `StopIteration`.
-
-## Infinite iterators and the eager builtins
-
-`enumerate()` is eager in Monty: it drains its source into a list rather than returning a lazy iterator.
-Applied to an infinite `itertools` iterator it therefore never returns until a resource limit trips:
-
-```python test="skip"
-import itertools
-
-enumerate(itertools.count())
-```
-
-`zip()` is also eager, but stops at the shortest input, so `zip(itertools.count(), 'ab')` stays bounded.
-See [builtins.md](builtins.md) for the other consequences of eager iteration.
 
 ## Resource limits
 
@@ -139,11 +113,5 @@ over a very long source raises `MemoryError` at the limit rather than at the
 point the source is exhausted. CPython buffers the same items with no such
 ceiling.
 
-Nesting the source-driving adaptors — everything except `count` and `repeat` —
-is bounded by `max_recursion_depth`: an adaptor charges one recursion level
-while delegating `next()` to its wrapped iterator, so a nest deeper than the
-limit raises `RecursionError` when consumed. An adaptor answering from its own
-state charges nothing, since it touches no source: a spent `batched`, a latched
-`takewhile`, an `accumulate` yielding its `initial`. CPython imposes no
-comparable per-adaptor bound; deep nesting there is limited only by the C
-stack.
+Adaptors that delegate synchronously charge one recursion level while calling `next()` on their source.
+Suspendable adaptors use the interpreter’s internal frame limit.

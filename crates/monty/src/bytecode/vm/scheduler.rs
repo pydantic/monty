@@ -172,6 +172,15 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
+    pub(super) fn saved_argument_is_active(&self, id: FunctionId, slot: usize, object: HeapId) -> bool {
+        self.tasks.values().any(|task| {
+            task.frames.iter().any(|frame| {
+                frame.function_id == Some(id)
+                    && matches!(task.stack.get(frame.stack_base + slot), Some(Value::Ref(owner)) if *owner == object)
+            })
+        })
+    }
+
     /// Creates the main task as current; it needs no queue entry to start executing.
     pub fn new() -> Self {
         let main_task_id = TaskId::default();

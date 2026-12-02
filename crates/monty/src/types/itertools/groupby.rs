@@ -10,14 +10,20 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    args::ArgValues,
-    bytecode::VM,
+    args::{ArgValues, FromArgs},
+    builtins::BuiltinsFunctions,
+    bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::RunResult,
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
     types::{
-        Tuple,
-        itertools::{ItertoolsIter, step::next_item},
+        Tuple, Type,
+        itertools::{
+            ItertoolsIter,
+            step::next_item,
+            suspended::{builtin, helper, type_value},
+        },
     },
     value::Value,
 };
@@ -113,6 +119,124 @@ impl Grouper {
     }
 }
 
+pub(crate) const SOURCE: &str = r"
+def __monty_groupby(iterator, parent, source, keyfunc, next_, check, store, stop):
+    entering = True
+    while True:
+        ready = check(iterator, parent, entering)
+        if ready is not None:
+            return ready[0]
+        entering = False
+        try:
+            item = next_(source)
+        except stop:
+            raise stop
+        key = item if keyfunc is None else keyfunc(item)
+        store(parent, item, key)
+";
+
+pub(super) fn next_call<'h>(
+    iter: &mut HeapObjectRead<'h, ItertoolsIter>,
+    vm: &mut VM<'h>,
+) -> RunResult<Option<CallResult>> {
+    let owner = match iter.get(vm.heap) {
+        ItertoolsIter::GroupBy(_) => iter.clone_value(vm.heap),
+        ItertoolsIter::Grouper(group) => group.parent.clone_with_heap(vm.heap),
+        _ => unreachable!("only groupby iterators share the read-ahead item"),
+    };
+    let (source, keyfunc) = {
+        let read = owner
+            .read_as::<ItertoolsIter>(vm.heap)
+            .expect("grouper parent is a groupby");
+        let parent = groupby_ref(&read, vm);
+        (
+            parent.source.clone_with_heap(vm.heap),
+            parent.keyfunc.clone_with_heap(vm.heap),
+        )
+    };
+    let driver = iter.clone_value(vm.heap);
+    vm.call_frozen_exact(
+        FrozenFunction::ItertoolsGroupBy,
+        [
+            driver,
+            owner,
+            source,
+            keyfunc,
+            builtin(BuiltinsFunctions::Next),
+            helper(FrozenFunctions::ItertoolsGroupByCheck),
+            helper(FrozenFunctions::ItertoolsGroupByStore),
+            type_value(Type::StopIteration),
+        ],
+    )
+    .map(Some)
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "groupby_check")]
+struct CheckArgs {
+    #[from_args(pos_only)]
+    iterator: Value,
+    #[from_args(pos_only)]
+    owner: Value,
+    #[from_args(pos_only)]
+    entering: bool,
+}
+
+pub(crate) fn check(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let CheckArgs {
+        iterator,
+        owner,
+        entering,
+    } = CheckArgs::from_args(args, vm)?;
+    defer_drop!(iterator, vm);
+    defer_drop!(owner, vm);
+    let read = iterator
+        .read_as::<ItertoolsIter>(vm.heap)
+        .expect("groupby step has a driver");
+    let parent = owner
+        .read_as::<ItertoolsIter>(vm.heap)
+        .expect("groupby step has a parent");
+    let item = if let ItertoolsIter::Grouper(group) = read.get(vm.heap) {
+        let groupby = groupby_ref(&parent, vm);
+        if entering && groupby.current_grouper != Some(read.id()) {
+            return Err(ExcType::stop_iteration());
+        }
+        if groupby.current_value.is_none() {
+            return Ok(Value::None);
+        }
+        let target = group.target_key.clone_with_heap(vm.heap);
+        defer_drop!(target, vm);
+        Some(take_group_item(&parent, target, vm)?.ok_or_else(ExcType::stop_iteration)?)
+    } else {
+        if entering {
+            groupby_mut(&parent, vm).current_grouper = None;
+        }
+        ready_to_open(&parent, vm)?.then(|| open_group(&parent, vm))
+    };
+    Ok(item.map_or(Value::None, |item| Tuple::one(item, vm.heap)))
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "groupby_store")]
+struct StoreArgs {
+    #[from_args(pos_only)]
+    owner: Value,
+    #[from_args(pos_only)]
+    item: Value,
+    #[from_args(pos_only)]
+    key: Value,
+}
+
+pub(crate) fn store(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let StoreArgs { owner, item, key } = StoreArgs::from_args(args, vm)?;
+    defer_drop!(owner, vm);
+    let parent = owner
+        .read_as::<ItertoolsIter>(vm.heap)
+        .expect("groupby step has a parent");
+    store_pair(&parent, item, key, vm);
+    Ok(Value::None)
+}
+
 /// Skips whatever is left of the current group, then opens the next one.
 ///
 /// Takes the object read rather than the bare handle because the new grouper
@@ -128,25 +252,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
         // on a source whose key never changes (see `chain::next`).
         vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
-        let groupby = groupby_ref(iter, vm);
-        let current = groupby.current_key.as_ref().map(|key| key.clone_with_heap(vm.heap));
-        let target = groupby.target_key.as_ref().map(|key| key.clone_with_heap(vm.heap));
-        defer_drop!(current, vm);
-        defer_drop!(target, vm);
-        let same_group = match (current, target) {
-            // Nothing read ahead: take the first item of whatever comes next.
-            (None, _) => true,
-            // Read ahead, and no group opened yet: it starts one.
-            (Some(_), None) => false,
-            // Read ahead: still the open group's, or the start of the next. The
-            // target is the LEFT operand, as CPython's comparison makes it.
-            (Some(current), Some(target)) => target.py_eq(current, vm)?,
-        };
-        // A user `__eq__` can step this same `groupby` and consume the pair
-        // that was just compared, so the answer is only usable while a key is
-        // still there. CPython re-tests `currkey` at the top of its loop for
-        // the same reason; without this the read below has nothing to take.
-        if !same_group && groupby_ref(iter, vm).current_key.is_some() {
+        if ready_to_open(iter, vm)? {
             break;
         }
         if !step(iter, vm)? {
@@ -154,6 +260,32 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
         }
     }
 
+    Ok(Some(open_group(iter, vm)))
+}
+
+fn ready_to_open<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<bool> {
+    let groupby = groupby_ref(iter, vm);
+    let current = groupby.current_key.as_ref().map(|key| key.clone_with_heap(vm.heap));
+    let target = groupby.target_key.as_ref().map(|key| key.clone_with_heap(vm.heap));
+    defer_drop!(current, vm);
+    defer_drop!(target, vm);
+    let same_group = match (current, target) {
+        // Nothing read ahead: take the first item of whatever comes next.
+        (None, _) => true,
+        // Read ahead, and no group opened yet: it starts one.
+        (Some(_), None) => false,
+        // Read ahead: still the open group's, or the start of the next. The
+        // target is the LEFT operand, as CPython's comparison makes it.
+        (Some(current), Some(target)) => target.py_eq(current, vm)?,
+    };
+    // A user `__eq__` can step this same `groupby` and consume the pair
+    // that was just compared, so the answer is only usable while a key is
+    // still there. CPython re-tests `currkey` at the top of its loop for
+    // the same reason; without this the read below has nothing to take.
+    Ok(!same_group && groupby_ref(iter, vm).current_key.is_some())
+}
+
+fn open_group<'h>(iter: &HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Value {
     // The read-ahead key is the new group's: yielded, kept as the target, and
     // given to the grouper — three references, all taken before the `&mut`.
     let groupby = groupby_ref(iter, vm);
@@ -175,7 +307,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     groupby.current_grouper = Some(grouper_id);
     let previous_target = groupby.target_key.replace(target);
     previous_target.drop_with(vm);
-    Ok(Some(Tuple::two([yielded, Value::Ref(grouper_id)], vm.heap)))
+    Tuple::two([yielded, Value::Ref(grouper_id)], vm.heap)
 }
 
 /// Hands out the read-ahead item if it belongs to this group, reading one in
@@ -207,10 +339,18 @@ pub(super) fn grouper_next<'h>(
     if groupby.current_value.is_none() && !step(&parent, vm)? {
         return Ok(None);
     }
-    let current = groupby_ref(&parent, vm)
+    take_group_item(&parent, target, vm)
+}
+
+fn take_group_item<'h>(
+    parent: &HeapReadMut<'h, ItertoolsIter>,
+    target: &Value,
+    vm: &mut VM<'h>,
+) -> RunResult<Option<Value>> {
+    let current = groupby_ref(parent, vm)
         .current_key
         .as_ref()
-        .expect("step stores a key with every value")
+        .expect("there is a key with every value")
         .clone_with_heap(vm.heap);
     defer_drop!(current, vm);
     if !target.py_eq(current, vm)? {
@@ -218,7 +358,7 @@ pub(super) fn grouper_next<'h>(
     }
     // The item leaves with the grouper; its key is cleared so the parent reads
     // the next pair in rather than comparing a key whose item is gone.
-    let groupby = groupby_mut(&parent, vm);
+    let groupby = groupby_mut(parent, vm);
     let value = groupby.current_value.take();
     let key = groupby.current_key.take();
     key.drop_with(vm);
@@ -247,12 +387,16 @@ fn step<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult
         vm.evaluate_function(keyfunc, ArgValues::One(arg))?
     };
     let (item, vm) = item_guard.into_parts();
+    store_pair(iter, item, key, vm);
+    Ok(true)
+}
+
+fn store_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, item: Value, key: Value, vm: &mut VM<'h>) {
     let groupby = groupby_mut(iter, vm);
     let previous_key = groupby.current_key.replace(key);
     let previous_value = groupby.current_value.replace(item);
     previous_key.drop_with(vm);
     previous_value.drop_with(vm);
-    Ok(true)
 }
 
 /// The `GroupBy` behind an iterator already dispatched as one.

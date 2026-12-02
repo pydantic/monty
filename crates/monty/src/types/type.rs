@@ -227,6 +227,7 @@ impl Type {
             Constructor::Value(new) => new(vm, args).map(CallResult::Value),
             Constructor::Call(new) => new(vm, args),
             Constructor::Typed(new) => new(self, vm, args).map(CallResult::Value),
+            Constructor::TypedCall(new) => new(self, vm, args),
             Constructor::None => {
                 args.drop_with(vm.heap);
                 Err(ExcType::type_error_not_callable(self.name()))

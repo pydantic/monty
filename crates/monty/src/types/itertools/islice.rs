@@ -74,7 +74,8 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         // no source left to pull from at all.
         let reached_stop = islice.stop.is_some_and(|stop| islice.consumed >= stop);
         let skipping = islice.consumed < islice.next_index;
-        let source = if reached_stop {
+        let legacy = vm.interns.legacy_iterator_mode.is_some();
+        let source = if reached_stop && (legacy || !skipping) {
             None
         } else {
             islice.source.as_ref().map(|source| source.clone_with_heap(vm.heap))
@@ -86,9 +87,14 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         };
         defer_drop!(source, vm);
 
-        let Some(item) = next_source(source, vm)? else {
-            finish(iter, vm);
-            return Ok(None);
+        let item = match next_source(source, vm) {
+            Ok(Some(item)) => item,
+            result => {
+                if !legacy || result.is_ok() {
+                    finish(iter, vm);
+                }
+                return result;
+            }
         };
 
         let ItertoolsIter::Islice(islice) = iter.get_mut(vm.heap) else {
@@ -102,7 +108,12 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         }
         // `step` can push `next_index` past `stop`; the bound check above
         // handles that on the following call, so saturating is enough here.
-        islice.next_index = islice.next_index.saturating_add(islice.step);
+        let target = islice.next_index.saturating_add(islice.step);
+        islice.next_index = if legacy {
+            target
+        } else {
+            target.min(islice.stop.unwrap_or(usize::MAX))
+        };
         return Ok(Some(item));
     }
 }

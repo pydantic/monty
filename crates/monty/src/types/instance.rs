@@ -82,6 +82,12 @@ impl Instance {
 }
 
 impl<'h> HeapObjectRead<'h, Instance> {
+    pub(crate) fn call_truth_slot(&self, name: &str, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let method = class_member(self.get(vm.heap).class(), name, vm).expect("truth slot was selected by class");
+        defer_drop!(method, vm);
+        call_member_bound(method, self.id(), ArgValues::Empty, vm)
+    }
+
     /// Dispatches class-only `__iter__` for the frozen wrapper to validate after any suspension.
     pub(crate) fn call_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class_id = self.get(vm.heap).class();
@@ -95,6 +101,53 @@ impl<'h> HeapObjectRead<'h, Instance> {
         } else {
             Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
         }
+    }
+
+    /// Calls `__reversed__` or starts the suspendable indexing fallback.
+    pub(crate) fn reversed(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let class = self.get(vm.heap).class();
+        if let Some(method) = class_member(class, "__reversed__", vm) {
+            defer_drop!(method, vm);
+            return if matches!(method, Value::None) {
+                Err(ExcType::type_error_not_reversible(&self.py_type_name(vm)))
+            } else {
+                call_member_bound(method, self.id(), ArgValues::Empty, vm)
+            };
+        }
+        if !class_defines(class, "__getitem__", vm) {
+            return Err(ExcType::type_error_not_reversible(&self.py_type_name(vm)));
+        }
+        if class_defines(class, "__len__", vm) {
+            vm.call_frozen_exact(
+                FrozenFunction::ReverseInit,
+                [
+                    self.clone_value(vm.heap),
+                    Value::from(FrozenFunctions::ReverseLen),
+                    Value::from(FrozenFunctions::BuildReverse),
+                ],
+            )
+        } else {
+            Err(ExcType::type_error_no_len(&self.py_type_name(vm)))
+        }
+    }
+
+    pub(crate) fn call_reverse_slot(&self, name: &str, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let class = self.get(vm.heap).class();
+        let Some(method) = class_member(class, name, vm) else {
+            args.drop_with(vm);
+            return Err(ExcType::type_error_not_reversible(&self.py_type_name(vm)));
+        };
+        defer_drop!(method, vm);
+        call_member_bound(method, self.id(), args, vm)
+    }
+
+    pub(crate) fn call_index(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let class = self.get(vm.heap).class();
+        let Some(method) = class_member(class, "__index__", vm) else {
+            return Err(ExcType::type_error_not_integer(&self.py_type_name(vm)));
+        };
+        defer_drop!(method, vm);
+        call_member_bound(method, self.id(), ArgValues::Empty, vm)
     }
 
     /// Advances a user iterator through class-only lookup without imposing a synchronous boundary.
@@ -709,23 +762,29 @@ pub(crate) fn instance_call_dunder_sync(
 
 /// Validates integer conversion results, normalizing the permitted bool subclass.
 fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    match instance_call_dunder_sync(self_id, dunder, None, vm)? {
-        None => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(Value::Int(i64::from(b)))),
-        Some(result) => {
-            if matches!(result, Value::Int(_) | Value::InternLongInt(_))
-                || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
-            {
-                Ok(Some(result))
-            } else {
-                defer_drop!(result, vm);
-                Err(ExcType::type_error_bad_dunder_return(
-                    class_name(instance_class(self_id, vm), vm.heap, vm.interns),
-                    dunder,
-                    "an int",
-                    result.py_type_name(vm),
-                ))
-            }
+    instance_call_dunder_sync(self_id, dunder, None, vm)?
+        .map(|result| validate_int_dunder_result(self_id, result, dunder, vm))
+        .transpose()
+}
+
+pub(crate) fn validate_int_dunder_result(
+    self_id: HeapId,
+    result: Value,
+    dunder: &str,
+    vm: &mut VM<'_>,
+) -> RunResult<Value> {
+    match result {
+        Value::Bool(b) => Ok(Value::Int(i64::from(b))),
+        Value::Int(_) | Value::InternLongInt(_) => Ok(result),
+        Value::Ref(id) if matches!(vm.heap.get(id), HeapData::LongInt(_)) => Ok(result),
+        _ => {
+            defer_drop!(result, vm);
+            Err(ExcType::type_error_bad_dunder_return(
+                class_name(instance_class(self_id, vm), vm.heap, vm.interns),
+                dunder,
+                "an int",
+                result.py_type_name(vm),
+            ))
         }
     }
 }

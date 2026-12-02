@@ -3753,6 +3753,14 @@ fn get_static_string(strings: &Entries<InternedString>, id: StringId) -> Option<
     }
 }
 
+/// Iterator behavior selected when restoring snapshots predating the current builtins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum LegacyIteratorMode {
+    Eager,
+    LazyMapFilter,
+    SuspendableCollections,
+}
+
 /// Committed strings, literals, functions and snippet sources.
 /// Entries never move or disappear; existing sessions publish private compilation overlays on success.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3765,6 +3773,9 @@ pub(crate) struct Interns {
     functions: Entries<Box<Function>>,
     /// Installed internal implementations by identity, ordered for stable dump bytes.
     frozen_functions: RefCell<BTreeMap<FrozenFunction, FunctionId>>,
+    /// Iterator semantics selected by the original session dump version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_iterator_mode: Option<LegacyIteratorMode>,
     eval_sources: Entries<Arc<str>>,
     /// Sources of imported `.py` files, with the virtual paths tracebacks name.
     #[serde(default)]
@@ -3796,6 +3807,8 @@ struct InternsWire {
     functions: Entries<Box<Function>>,
     #[serde(default)]
     frozen_functions: RefCell<BTreeMap<FrozenFunction, FunctionId>>,
+    #[serde(default)]
+    legacy_iterator_mode: Option<LegacyIteratorMode>,
     eval_sources: Entries<Arc<str>>,
     #[serde(default)]
     file_sources: Entries<FileSource>,
@@ -3834,6 +3847,7 @@ impl TryFrom<InternsWire> for Interns {
             long_ints: wire.long_ints,
             functions: wire.functions,
             frozen_functions: wire.frozen_functions,
+            legacy_iterator_mode: wire.legacy_iterator_mode,
             eval_sources: wire.eval_sources,
             file_sources: wire.file_sources,
             string_id_by_name: RefCell::new(string_id_by_name),
@@ -3859,6 +3873,13 @@ pub(crate) struct FileSource {
 }
 
 impl Interns {
+    pub(crate) fn synchronous_collections(&self) -> bool {
+        matches!(
+            self.legacy_iterator_mode,
+            Some(LegacyIteratorMode::Eager | LegacyIteratorMode::LazyMapFilter)
+        )
+    }
+
     /// Moves session ownership without initializing another interner.
     pub(crate) fn take(&mut self) -> Self {
         mem::replace(self, Self::placeholder())
@@ -3871,6 +3892,7 @@ impl Interns {
             bytes: Entries::default(),
             long_ints: Entries::default(),
             functions: Entries::default(),
+            legacy_iterator_mode: None,
             frozen_functions: RefCell::default(),
             eval_sources: Entries::default(),
             file_sources: Entries::default(),
@@ -3889,6 +3911,7 @@ impl Interns {
             bytes: Entries::default(),
             long_ints: Entries::default(),
             functions: Entries::default(),
+            legacy_iterator_mode: None,
             frozen_functions: RefCell::default(),
             eval_sources: Entries::default(),
             file_sources: Entries::default(),

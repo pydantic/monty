@@ -102,7 +102,7 @@ Everything else raises `AttributeError`, including: `truncate()`,
     It can still change the file on storage.
     A subsequent seek from EOF in `wb` refreshes the file length with a host stat call;
     readable files reload their buffer as usual.
-- Synchronous consumers of an unread file (`enumerate(f)`, `zip(f, …)`, `sorted(f)`, `''.join(f)`, …)
+- Synchronous consumers of an unread file (for example `''.join(f)`)
     cannot issue its host load.
     They raise `NotImplementedError: iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it`
     (`_io.BufferedReader` in binary mode).
@@ -115,11 +115,8 @@ Everything else raises `AttributeError`, including: `truncate()`,
 - Reading a closed file always raises `ValueError: I/O operation on closed file.`,
     CPython's text-mode wording; CPython's binary files say `read of closed file`.
 - File I/O is rejected inside callbacks the interpreter evaluates in a
-    synchronous context that cannot suspend to the host — the `key` of
-    `sorted()`/`list.sort()`/`min()`/`max()`, `map` or `filter` callbacks driven by a synchronous consumer
-    (such as `sorted(filter(...))`),
-    `iter(callable, sentinel)`, `defaultdict`'s `default_factory`, and dunder
-    methods that cannot suspend (see [classes.md](classes.md)).
+    synchronous context, including the `key` of `list.sort()`, `map` and `filter` callbacks driven by
+    `str.join()`, `defaultdict`'s `default_factory`, and some [special methods](classes.md).
     The first read that needs the host raises
     `NotImplementedError: OS function 'Path.read_text' cannot suspend in this synchronous context` where CPython
     would simply read.

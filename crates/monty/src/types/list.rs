@@ -154,6 +154,10 @@ impl List {
         SequenceItems::from_slice(&self.items)
     }
 
+    pub(crate) fn take_items(&mut self) -> Vec<Value> {
+        mem::take(&mut self.items)
+    }
+
     pub(crate) fn swap(&mut self, i: usize, j: usize) {
         self.items.swap(i, j);
     }
@@ -390,7 +394,7 @@ impl List {
     /// Runs synchronously when iteration needs no Python execution or suspension.
     /// `Ok(None)` leaves the source for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
-        if source.py_type(vm).is_sync_iterable() {
+        if vm.interns.synchronous_collections() || source.py_type(vm).is_sync_iterable() {
             let source = mem::replace(source, Value::Undefined);
             return Self::init_sync(vm, source).map(Some);
         }
