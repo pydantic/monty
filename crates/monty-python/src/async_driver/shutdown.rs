@@ -1,4 +1,31 @@
-//! Stops Tokio wakes from attaching to Python after interpreter shutdown.
+//! Drains the async driver's Python-facing work before CPython finalizes.
+//!
+//! The awaiting asyncio task polls each Rust protocol future. Tokio can signal I/O or timer readiness
+//! from a background thread, and PyO3's coroutine waker attaches to Python to call `loop.call_soon_threadsafe`.
+//! Background pool callbacks also attach to Python. Preparing an async call can execute Python during
+//! argument conversion, before there is a future to track. All of these paths need to finish before
+//! CPython begins tearing down its thread state.
+//!
+//! An `Active` guard covers each preparation, poll, wake and background callback, as well as normal
+//! cancellation. Admission and the active count share a mutex, so closing admission also stops the count
+//! from growing. The exit hook detaches from Python while it waits for the guards to drop, allowing
+//! a wake or callback that needs the GIL to finish. New async operations raise `RuntimeError`, and
+//! late wakes and background callbacks are skipped.
+//!
+//! The registry holds operations from coroutine creation, including coroutines that were never awaited.
+//! Once the guards are gone, the exit thread takes the registry and reattaches to Python. It clears the
+//! waker targets to release Python references from any wrapper wakers Tokio still holds, then drops the
+//! protocol futures in Tokio's context. Python tasks remain owned by asyncio.
+//!
+//! Importing the extension registers an `atexit` hook. If Monty is first imported from an exit callback,
+//! CPython can clear the newly registered hook without calling it. The hook's destructor then drains
+//! if it can still attach to Python.
+//!
+//! The sync and async APIs share a Tokio runtime. The first operation claims it for the current PID
+//! before touching runtime state. A fork child rejects operations before acquiring the parent's runtime
+//! locks, since their owning threads may no longer exist. The inherited exit hook also ignores the child.
+//! Importing alone leaves ownership unclaimed, so a child can start its own runtime and register a fresh
+//! exit hook even if `multiprocessing` cleared the inherited hooks.
 
 use std::{
     collections::HashMap,
