@@ -22,7 +22,10 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, str::StringRepr, r#type::strip_underscores},
+    types::{
+        LazyHeapSet, PyTrait, Type, TypeRef, str::StringRepr, r#type::strip_underscores,
+        unicode_type::ascii_decimal_digits,
+    },
     value::{EitherStr, Value, eq_f64},
 };
 
@@ -458,10 +461,13 @@ impl FromValue for Part {
 /// which is why a misplaced one gets a different message from other errors.
 fn parse(text: &str) -> RunResult<Complex> {
     let malformed = || ExcType::value_error("complex() arg is a malformed string");
+    let original = text;
+    let digits = ascii_decimal_digits(text);
+    let text = &*digits;
     let stripped;
     let text = if text.contains('_') {
         stripped = strip_underscores(text).ok_or_else(|| {
-            ExcType::value_error(format!("could not convert string to complex: {}", StringRepr(text)))
+            ExcType::value_error(format!("could not convert string to complex: {}", StringRepr(original)))
         })?;
         stripped.as_str()
     } else {
