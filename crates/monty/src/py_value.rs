@@ -28,7 +28,7 @@ use crate::{
     modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
-        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union, allocate_tuple,
+        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
         long_int::{PyInt, arithmetic::float_binary},
@@ -353,7 +353,7 @@ impl<'h> PyValue<'h> {
                     }
                     Some(StaticStrings::AsIntegerRatio) => {
                         args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                        Ok(CallResult::Value(allocate_tuple(
+                        Ok(CallResult::Value(Value::tuple(
                             smallvec![Value::Int(i64::from(*value)), Value::Int(1)],
                             vm.heap,
                         )))

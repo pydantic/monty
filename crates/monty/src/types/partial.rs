@@ -24,7 +24,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
-    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, list::repr_should_truncate, tuple::allocate_tuple},
+    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, list::repr_should_truncate},
     value::{EitherStr, VALUE_SIZE, Value},
 };
 
@@ -426,7 +426,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
                 let args: SmallVec<_> = (0..self.get(vm.heap).args.len())
                     .map(|index| self.get(vm.heap).args[index].clone_with_heap(vm))
                     .collect();
-                Ok(Some(CallResult::Value(allocate_tuple(args, vm.heap))))
+                Ok(Some(CallResult::Value(Value::tuple(args, vm.heap))))
             }
             "keywords" => {
                 check_clone_slots(self.get(vm.heap).keywords.len().saturating_mul(2), vm.heap)?;

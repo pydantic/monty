@@ -32,11 +32,8 @@ use crate::{
     },
     intern::StaticStrings,
     types::{
-        LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, Union,
-        instance::class_name,
-        key_hash::hash_or_culprit,
-        list::repr_should_truncate,
-        tuple::{TupleVec, allocate_tuple},
+        LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, Union, instance::class_name, key_hash::hash_or_culprit,
+        list::repr_should_truncate, tuple::TupleVec,
     },
     value::{EitherStr, Marker, VALUE_SIZE, Value},
 };
@@ -134,7 +131,7 @@ impl GenericAlias {
         let args = if is_tuple {
             key
         } else {
-            allocate_tuple(smallvec![key], vm.heap)
+            Value::tuple(smallvec![key], vm.heap)
         };
         Value::allocate(Self { origin, args }, vm.heap)
     }
@@ -212,7 +209,7 @@ impl<'h> HeapObjectRead<'h, GenericAlias> {
         let this = self.get(vm.heap);
         if this.is_annotated() {
             let item = this.annotated_type(vm.heap);
-            allocate_tuple(smallvec![item], vm.heap)
+            Value::tuple(smallvec![item], vm.heap)
         } else {
             this.args.clone_with_heap(vm)
         }
@@ -400,7 +397,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                     .iter()
                     .map(|item| item.clone_with_heap(vm.heap))
                     .collect();
-                Ok(Some(CallResult::Value(allocate_tuple(metadata, vm.heap))))
+                Ok(Some(CallResult::Value(Value::tuple(metadata, vm.heap))))
             }
             _ => match origin {
                 AliasOrigin::Builtin(origin) => Value::Builtin(Builtins::Type(origin)).py_getattr(attr, vm).map(Some),
@@ -517,7 +514,7 @@ fn none_to_none_type(key: Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Val
         converted
     };
     key.drop_with(vm);
-    Ok(allocate_tuple(converted, vm.heap))
+    Ok(Value::tuple(converted, vm.heap))
 }
 
 /// `Annotated[Annotated[T, a], b]` is `Annotated[T, a, b]`: nested metadata
@@ -559,7 +556,7 @@ fn flatten_annotated(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         }
     };
     Ok(match flattened {
-        Some(flattened) => allocate_tuple(flattened, vm.heap),
+        Some(flattened) => Value::tuple(flattened, vm.heap),
         None => key.clone_with_heap(vm),
     })
 }
@@ -639,7 +636,7 @@ fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         }
     }
     let (params, vm) = params_guard.into_parts();
-    Ok(allocate_tuple(params, vm.heap))
+    Ok(Value::tuple(params, vm.heap))
 }
 
 /// How many values a nested `Literal` contributes when flattened; `None` for
@@ -755,7 +752,7 @@ fn callable_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         smallvec![params.clone_with_heap(vm)]
     };
     flattened.push(pair.clone_item(1, vm));
-    Ok(allocate_tuple(flattened, vm.heap))
+    Ok(Value::tuple(flattened, vm.heap))
 }
 
 /// Whether `name` is a `__dunder__`, which CPython's alias never forwards to its origin.
@@ -827,7 +824,7 @@ pub(crate) fn call_alias_with(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Val
         for index in 1..count {
             items.push(stored.clone_item(index, vm));
         }
-        let key = allocate_tuple(items, vm.heap);
+        let key = Value::tuple(items, vm.heap);
         return Ok(GenericAlias::allocate(origin, key, vm));
     }
     if resolved.py_eq(args, vm)? {

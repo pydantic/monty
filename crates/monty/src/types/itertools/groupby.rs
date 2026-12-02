@@ -8,6 +8,7 @@
 //! does, so a group kept from earlier is empty rather than out of order.
 
 use serde::{Deserialize, Serialize};
+use smallvec::smallvec;
 
 use crate::{
     args::ArgValues,
@@ -15,10 +16,7 @@ use crate::{
     defer_drop,
     exception_private::RunResult,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
-    types::{
-        allocate_tuple,
-        itertools::{ItertoolsIter, step::next_item},
-    },
+    types::itertools::{ItertoolsIter, step::next_item},
     value::Value,
 };
 
@@ -175,10 +173,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     groupby.current_grouper = Some(grouper_id);
     let previous_target = groupby.target_key.replace(target);
     previous_target.drop_with(vm);
-    Ok(Some(allocate_tuple(
-        [yielded, Value::Ref(grouper_id)].into_iter().collect(),
-        vm.heap,
-    )))
+    Ok(Some(Value::tuple(smallvec![yielded, Value::Ref(grouper_id)], vm.heap)))
 }
 
 /// Hands out the read-ahead item if it belongs to this group, reading one in

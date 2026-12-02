@@ -8,7 +8,7 @@ use crate::{
     intern::StringId,
     resource_checks::check_estimated_size,
     types::{
-        Dict, List, PyTrait, Set, Slice, allocate_tuple, collect_iterable, collect_iterable_bounded,
+        Dict, List, PyTrait, Set, Slice, TupleVec, collect_iterable, collect_iterable_bounded,
         instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
     },
     value::{VALUE_SIZE, Value},
@@ -27,8 +27,10 @@ impl VM<'_> {
     /// Uses the empty tuple singleton when count is 0, and SmallVec
     /// optimization for small tuples (≤2 elements).
     pub(super) fn build_tuple(&mut self, count: usize) {
-        let items = self.pop_n(count);
-        let value = allocate_tuple(items.into(), self.heap);
+        let start = self.stack.len() - count;
+        let mut items = TupleVec::with_capacity(count);
+        items.extend(self.stack.drain(start..));
+        let value = Value::tuple(items, self.heap);
         self.push(value);
     }
 
@@ -165,7 +167,7 @@ impl VM<'_> {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
         let items = list.items().cloned(this.heap).collect();
-        let value = allocate_tuple(items, this.heap);
+        let value = Value::tuple(items, this.heap);
         this.push(value);
         Ok(())
     }
