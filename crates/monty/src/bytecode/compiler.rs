@@ -1902,7 +1902,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             // Short-circuit AND: evaluate left, jump if falsy
             Operator::And => {
                 self.compile_expr(left)?;
-                let end_jump = self.code.emit_truth_jump(Opcode::JumpIfBoolFalseOrPop)?;
+                let end_jump = self.code.emit_truth_jump_or_pop(Opcode::JumpIfFalse)?;
                 self.compile_expr(right)?;
                 self.code.patch_jump(end_jump)?;
             }
@@ -1910,7 +1910,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             // Short-circuit OR: evaluate left, jump if truthy
             Operator::Or => {
                 self.compile_expr(left)?;
-                let end_jump = self.code.emit_truth_jump(Opcode::JumpIfBoolTrueOrPop)?;
+                let end_jump = self.code.emit_truth_jump_or_pop(Opcode::JumpIfTrue)?;
                 self.compile_expr(right)?;
                 self.code.patch_jump(end_jump)?;
             }
@@ -1940,13 +1940,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Rot3                # Stack: [b, a, b]
     /// CompareLt           # Stack: [b, result1]
     /// Dup; ToBool         # Stack: [b, result1, bool(result1)]
-    /// JumpIfBoolFalseOrPop # consumes bool; keeps result1 only when false
+    /// JumpIfFalse @cleanup
+    /// Pop                 # Stack: [b]
     /// eval c              # Stack: [b, c]
     /// CompareLt           # Stack: [result2]
     /// Jump @end
-    /// @cleanup:           # Stack: [b, False]
-    /// Rot2                # Stack: [False, b]
-    /// Pop                 # Stack: [False]
+    /// @cleanup:           # Stack: [b, result1]
+    /// Rot2                # Stack: [result1, b]
+    /// Pop                 # Stack: [result1]
     /// @end:
     /// ```
     fn compile_chain_comparison(
@@ -1982,7 +1983,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
             if !is_last {
                 // Short-circuit: if false, jump to cleanup
-                let jump = self.code.emit_truth_jump(Opcode::JumpIfBoolFalseOrPop)?;
+                let jump = self.code.emit_truth_jump_or_pop(Opcode::JumpIfFalse)?;
                 cleanup_jumps.push(jump);
             }
         }
@@ -1990,12 +1991,12 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // Jump past cleanup (result already on stack).
         let end_jump = self.code.emit_jump(Opcode::Jump)?;
 
-        // Cleanup: remove the saved intermediate value, keep False result.
+        // Cleanup: remove the saved intermediate value, keep the falsy result.
         for jump in cleanup_jumps {
             self.code.patch_jump(jump)?;
         }
-        self.code.emit(Opcode::Rot2)?; // [False, intermediate]
-        self.code.emit(Opcode::Pop)?; // [False]
+        self.code.emit(Opcode::Rot2)?;
+        self.code.emit(Opcode::Pop)?;
 
         self.code.patch_jump(end_jump)?;
         Ok(())
@@ -3790,7 +3791,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.code.set_location(test.position, None);
             if let Some(msg_expr) = msg {
                 // Keep the falsy test value for the failure message.
-                let fail = self.code.emit_truth_jump(Opcode::JumpIfBoolFalseOrPop)?;
+                let fail = self.code.emit_truth_jump_or_pop(Opcode::JumpIfFalse)?;
                 let end = self.code.emit_jump(Opcode::Jump)?;
                 self.code.patch_jump(fail)?;
                 self.compile_expr(msg_expr)?;

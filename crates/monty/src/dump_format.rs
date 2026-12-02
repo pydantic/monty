@@ -374,7 +374,7 @@ mod tests {
         let operand_shapes = opcode_operand_shapes_fingerprint();
         assert_eq!(
             operand_shapes,
-            0x10b6_12e8_597d_ed61,
+            0x09c0_9aab_7fca_12a8,
             "opcode operand shapes changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(operand_shapes)
         );

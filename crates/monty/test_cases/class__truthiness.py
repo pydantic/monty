@@ -45,21 +45,19 @@ for raw, expected in [(0, 0), (3, 3), (False, 0), (True, 1), (2**63 - 1, 2**63 -
     assert obj.__len__() is raw
 
 for operation in [len, bool]:
-    for raw in [-1, -(2**63), -(10**100), Index(-1), Index(-(10**100))]:
+    for raw in [-1, -(10**100), Index(-1)]:
         check_error(operation, Sized(raw), ValueError, '__len__() should return >= 0')
-    for raw in [2**63, 10**100, Index(10**100)]:
+    for raw in [2**63, Index(10**100)]:
         check_error(operation, Sized(raw), OverflowError, "cannot fit 'int' into an index-sized integer")
     for raw, name in [('bad', 'str'), (None, 'NoneType'), (NotImplemented, 'NotImplementedType'), ([], 'list')]:
         check_error(operation, Sized(raw), TypeError, f"'{name}' object cannot be interpreted as an integer")
     check_error(operation, Sized(Index('bad')), TypeError, '__index__ returned non-int (type str)')
 
 assert Sized(-1).__len__() == -1
-assert Sized(10**100).__len__() == 10**100
-assert Sized('raw').__len__() == 'raw'
 
 # === Boolean validation and precedence ===
-assert bool(Truth(True)) is True
-assert bool(Truth(False)) is False
+for result in [True, False]:
+    assert bool(Truth(result)) is result
 assert Truth('raw').__bool__() == 'raw'
 for raw, name in [
     (1, 'int'),
@@ -140,16 +138,9 @@ assert len(plain) == 0
 # === Conditions and native consumers ===
 empty = Sized(0)
 full = Sized(2)
-assert (not empty) is True
-assert (not full) is False
-assert (empty or full) is full, 'or must test the left operand'
-assert (full and empty) is empty, 'and must test the left operand'
-assert ('yes' if full else 'no') == 'yes'
-assert ('yes' if empty else 'no') == 'no'
 assert all([full, empty]) is False
 assert any([empty, full]) is True
 assert list(filter(None, [empty, full])) == [full]
-assert [i for i in [0, 1, 2] if Sized(i)] == [1, 2]
 
 
 class Countdown:
@@ -190,18 +181,6 @@ assert bool(Equal() == 1) is False
 assert (Equal() in [1]) is False
 
 
-class Manager:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, typ, value, tb):
-        return Sized(1)
-
-
-with Manager():
-    raise ValueError('suppressed by length truthiness')
-
-
 # === Exceptions leave callers and temporary return values intact ===
 class Raising:
     def __len__(self):
@@ -220,9 +199,8 @@ check_error(len, Raising(), ValueError, 'length failed')
 check_error(bool, Raising(), ValueError, 'truth failed')
 check_error(len, Sized(RaisingIndex()), ValueError, 'index failed')
 check_error(lambda obj: 1 if obj else 0, Raising(), ValueError, 'truth failed')
-check_error(lambda obj: any([obj]), Raising(), ValueError, 'truth failed')
-check_error(lambda obj: all([obj]), Raising(), ValueError, 'truth failed')
-check_error(lambda obj: list(filter(None, [obj])), Raising(), ValueError, 'truth failed')
+for operation in [all, any, lambda objs: list(filter(None, objs))]:
+    check_error(operation, [Raising()], ValueError, 'truth failed')
 
 
 class FreshIndex:

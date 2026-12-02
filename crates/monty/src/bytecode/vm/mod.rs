@@ -1684,22 +1684,6 @@ impl<'h> VM<'h> {
                         Err(error) => catch!(self, error),
                     }
                 }
-                Opcode::JumpIfBoolTrueOrPop => {
-                    let offset = self.current_frame.fetch_i16();
-                    if self.pop_bool() {
-                        jump_relative!(self.current_frame.ip, offset);
-                    } else {
-                        self.pop().drop_with(self);
-                    }
-                }
-                Opcode::JumpIfBoolFalseOrPop => {
-                    let offset = self.current_frame.fetch_i16();
-                    if self.pop_bool() {
-                        self.pop().drop_with(self);
-                    } else {
-                        jump_relative!(self.current_frame.ip, offset);
-                    }
-                }
                 // Iteration - route through exception handling
                 Opcode::GetIter => {
                     let value = self.pop();

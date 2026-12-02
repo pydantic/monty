@@ -92,12 +92,9 @@ pub(crate) enum FrozenFunction {
     /// Validate a user length after both length and index hooks return.
     #[serde(rename = "builtins.len")]
     Len,
-    /// Validate a boolean hook or a length fallback.
-    #[serde(rename = "builtins.bool")]
-    Bool,
-    /// Validate a suspendable index conversion.
-    #[serde(rename = "builtins.index")]
-    Index,
+    /// Call a suspendable protocol helper and validate its result.
+    #[serde(rename = "builtins.call_and_validate")]
+    CallAndValidate,
     /// Negate a suspendable truth test.
     #[serde(rename = "builtins.not")]
     Not,
@@ -131,8 +128,7 @@ impl FrozenFunction {
             Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
             Self::Len => truthiness::LEN_SOURCE,
-            Self::Bool => truthiness::BOOL_SOURCE,
-            Self::Index => truthiness::INDEX_SOURCE,
+            Self::CallAndValidate => truthiness::CALL_AND_VALIDATE_SOURCE,
             Self::Not => truthiness::NOT_SOURCE,
             Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,
             Self::ForwardRefEvaluate => forward_ref::EVALUATE_SOURCE,
@@ -176,7 +172,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0xac4d_55d7_e066_a901)]
+#[monty_macros::explicit_discriminants(checksum = 0x4d3b_657f_2fd0_a2bf)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -232,8 +228,6 @@ pub(crate) enum FrozenFunctions {
     ValidateBool = 24,
     /// Require an integer result from `__index__`.
     ValidateIndex = 25,
-    /// Truth-test an already validated length.
-    LengthBool = 26,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -262,8 +256,7 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         | FrozenFunctions::GetIndex
         | FrozenFunctions::ValidateLength
         | FrozenFunctions::ValidateBool
-        | FrozenFunctions::ValidateIndex
-        | FrozenFunctions::LengthBool => truthiness::call_helper(function, args, vm),
+        | FrozenFunctions::ValidateIndex => truthiness::call_helper(function, args, vm),
         FrozenFunctions::BuildMap => map_filter::build_map(args, vm).map(CallResult::Value),
         FrozenFunctions::BuildFilter => map_filter::build_filter(args, vm).map(CallResult::Value),
         FrozenFunctions::EndForIter => vm.end_for_iter(args),

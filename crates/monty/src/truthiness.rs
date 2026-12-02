@@ -23,16 +23,10 @@ def __monty_len(obj, get_len, index, validate):
     return validate(index(get_len(obj)))
 ";
 
-/// Validates a boolean hook or truth-tests an already validated length.
-pub(crate) const BOOL_SOURCE: &str = r"
-def __monty_bool(obj, get_value, validate):
+/// Applies a second protocol step after the first one returns, possibly after suspension.
+pub(crate) const CALL_AND_VALIDATE_SOURCE: &str = r"
+def __monty_call_and_validate(obj, get_value, validate):
     return validate(get_value(obj))
-";
-
-/// Checks an index hook's return type after any suspension in its body.
-pub(crate) const INDEX_SOURCE: &str = r"
-def __monty_index(obj, get_index, validate):
-    return validate(get_index(obj))
 ";
 
 /// Negates an arbitrary comparison result only after its truth test completes.
@@ -44,14 +38,7 @@ def __monty_not(value, truth):
 impl<'h> HeapObjectRead<'h, Instance> {
     /// Calls and validates `__index__` without narrowing its magnitude.
     pub(crate) fn call_index(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        vm.call_frozen_exact(
-            FrozenFunction::Index,
-            [
-                self.clone_value(vm.heap),
-                helper(FrozenFunctions::GetIndex),
-                helper(FrozenFunctions::ValidateIndex),
-            ],
-        )
+        self.call_and_validate(FrozenFunctions::GetIndex, FrozenFunctions::ValidateIndex, vm)
     }
 
     /// Calls and validates `__len__` using a resumable internal frame.
@@ -73,18 +60,28 @@ impl<'h> HeapObjectRead<'h, Instance> {
         let hooks = if class_defines(class, "__bool__", vm) {
             Some((FrozenFunctions::GetBool, FrozenFunctions::ValidateBool))
         } else if class_defines(class, "__len__", vm) {
-            Some((FrozenFunctions::Len, FrozenFunctions::LengthBool))
+            Some((FrozenFunctions::Len, FrozenFunctions::Bool))
         } else {
             None
         };
         if let Some((get, validate)) = hooks {
-            vm.call_frozen_exact(
-                FrozenFunction::Bool,
-                [self.clone_value(vm.heap), helper(get), helper(validate)],
-            )
+            self.call_and_validate(get, validate, vm)
         } else {
             Ok(CallResult::Value(Value::Bool(true)))
         }
+    }
+
+    /// Keeps the validation step live across suspension in the getter.
+    fn call_and_validate(
+        &self,
+        get: FrozenFunctions,
+        validate: FrozenFunctions,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        vm.call_frozen_exact(
+            FrozenFunction::CallAndValidate,
+            [self.clone_value(vm.heap), helper(get), helper(validate)],
+        )
     }
 }
 
@@ -149,12 +146,6 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
                     .as_int_with_overflow(vm, || ExcType::overflow_index_sized_int().into())
                     .map(|n| CallResult::Value(Value::Int(n)))
             }
-        }
-        FrozenFunctions::LengthBool => {
-            let Value::Int(length) = value else {
-                unreachable!("length was validated before truth testing")
-            };
-            Ok(CallResult::Value(Value::Bool(*length != 0)))
         }
         _ => unreachable!("not a truth protocol helper"),
     }

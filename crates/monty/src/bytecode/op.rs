@@ -104,7 +104,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0xd5df_eef2_c92e_acaa)]
+#[monty_macros::explicit_discriminants(checksum = 0x2c11_2923_0961_deec)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -636,10 +636,6 @@ pub enum Opcode {
     DeleteLocalW = 134,
     /// Replace TOS with its validated truth value, suspending in user hooks if needed.
     ToBool = 135,
-    /// Pop a validated bool; if true jump keeping the operand below it, else pop that too.
-    JumpIfBoolTrueOrPop = 136,
-    /// Pop a validated bool; if false jump keeping the operand below it, else pop that too.
-    JumpIfBoolFalseOrPop = 137,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -800,8 +796,6 @@ impl Opcode {
             | Self::JumpIfFalse
             | Self::JumpIfTrueOrPop
             | Self::JumpIfFalseOrPop
-            | Self::JumpIfBoolTrueOrPop
-            | Self::JumpIfBoolFalseOrPop
             | Self::ForIter => OperandShape::Offset,
             Self::CallBuiltinFunction | Self::CallBuiltinType | Self::UnpackEx => OperandShape::U8U8,
             Self::CallAttr | Self::CallAttrExtended | Self::MakeFunction | Self::MatchShape | Self::DeleteLocalW => {
@@ -1104,7 +1098,6 @@ impl Opcode {
             (Jump, Operand::Offset(_)) => 0,
             // Conditional jumps pop the condition on either path, so the tracker absorbs the pop immediately.
             (JumpIfTrue | JumpIfFalse | JumpIfTrueOrPop | JumpIfFalseOrPop, Operand::Offset(_)) => -1,
-            (JumpIfBoolTrueOrPop | JumpIfBoolFalseOrPop, Operand::Offset(_)) => -2,
             // `ForIter` adds the value yielded by the iterator to the stack.
             (ForIter, Operand::Offset(_)) => 1,
 
@@ -1133,7 +1126,6 @@ impl Opcode {
             Self::JumpIfTrue | Self::JumpIfFalse => -1,
             Self::JumpIfTrueOrPop | Self::JumpIfFalseOrPop => 0,
             // Pop the bool, retaining the original operand on jump-taken.
-            Self::JumpIfBoolTrueOrPop | Self::JumpIfBoolFalseOrPop => -1,
             // Pop iterator on jump-taken (no value pushed).
             Self::ForIter => -1,
             _ => panic!("Opcode::jump_taken_delta: {self:?} is not a jump opcode"),
