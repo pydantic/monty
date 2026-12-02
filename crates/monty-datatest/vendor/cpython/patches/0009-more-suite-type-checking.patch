@@ -92,7 +92,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
          else: self.ampm='(PM|pm)'
  
 -        jan1 = time.struct_time(
-+        jan1 = time.struct_time(  # ty: ignore[unresolved-attribute]
++        jan1 = time.struct_time(  # ty: ignore[missing-attribute]
              (
                  now.tm_year,  # Year
                  1,  # Month (January)
@@ -166,11 +166,11 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 -        self.assertEqual(e.pos, pos)
 -        self.assertEqual(e.lineno, 3)
 -        self.assertEqual(e.colno, 2)
-+        self.assertEqual(e.msg, msg)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.doc, doc)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.pos, pos)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.lineno, 3)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.colno, 2)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(e.msg, msg)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.doc, doc)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.pos, pos)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.lineno, 3)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.colno, 2)  # ty: ignore[missing-attribute]
 --- a/test/test_unicode_identifiers.py
 +++ b/test/test_unicode_identifiers.py
 @@ -15,7 +15,7 @@

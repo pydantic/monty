@@ -40,7 +40,7 @@ Declare the textwrap fixture attribute initialized by subclasses.
  
      def test_star_indices_locations(self):
 -        from fnmatch import _translate
-+        from fnmatch import _translate  # ty: ignore[import-not-found]
++        from fnmatch import _translate  # ty: ignore[missing-module-member]
  
          blocks = ['a^b', '***', '?', '?', '[a-z]', '[1-9]', '*', '++', '[[a']
          parts, star_indices = _translate(''.join(blocks), '*', '.')
@@ -49,7 +49,7 @@ Declare the textwrap fixture attribute initialized by subclasses.
  
      def test_filterfalse(self):
 -        from fnmatch import filterfalse
-+        from fnmatch import filterfalse  # ty: ignore[import-not-found]
++        from fnmatch import filterfalse  # ty: ignore[missing-module-member]
  
          actual = filterfalse(['Python', 'Ruby', 'Perl', 'Tcl'], 'P*')
          self.assertListEqual(actual, ['Ruby', 'Tcl'])
@@ -58,14 +58,14 @@ Declare the textwrap fixture attribute initialized by subclasses.
  
      def test_mix_bytes_str(self):
 -        from fnmatch import filterfalse
-+        from fnmatch import filterfalse  # ty: ignore[import-not-found]
++        from fnmatch import filterfalse  # ty: ignore[missing-module-member]
  
          self.assertRaises(TypeError, filterfalse, ['test'], b'*')
          self.assertRaises(TypeError, filterfalse, [b'test'], '*')
  
      def test_case(self):
 -        from fnmatch import filterfalse
-+        from fnmatch import filterfalse  # ty: ignore[import-not-found]
++        from fnmatch import filterfalse  # ty: ignore[missing-module-member]
  
          self.assertEqual(filterfalse(['Test.py', 'Test.rb', 'Test.PL'], '*.p*'),
                           ['Test.rb'] if IGNORECASE else ['Test.rb', 'Test.PL'])
@@ -74,7 +74,7 @@ Declare the textwrap fixture attribute initialized by subclasses.
  
      def test_sep(self):
 -        from fnmatch import filterfalse
-+        from fnmatch import filterfalse  # ty: ignore[import-not-found]
++        from fnmatch import filterfalse  # ty: ignore[missing-module-member]
  
          self.assertEqual(filterfalse(['usr/bin', 'usr', 'usr\\lib'], 'usr/*'),
                           ['usr'] if NORMSEP else ['usr', 'usr\\lib'])
