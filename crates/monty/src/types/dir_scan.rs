@@ -20,7 +20,6 @@ use monty_types::{
     },
 };
 use serde::{Deserialize, Serialize};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
@@ -33,9 +32,7 @@ use crate::{
     intern::StaticStrings,
     os_dispatch::value_as_path_str,
     py_attrs::PyAttrs,
-    types::{
-        LazyHeapSet, List, Path, PyTrait, Type, TypeRef, allocate_tuple, list::ListIterator, str::string_repr_fmt,
-    },
+    types::{LazyHeapSet, List, Path, PyTrait, Type, TypeRef, list::ListIterator, str::string_repr_fmt},
     value::{EitherStr, Value},
 };
 
@@ -404,7 +401,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     _ if path_flavor => Value::allocate(Path::new(spelled), vm.heap),
                     _ => Value::from_str(spelled, vm.heap),
                 };
-                return Ok(Some(allocate_tuple(smallvec![dirpath, dirs, files], vm.heap)));
+                return Ok(Some(Value::tuple([dirpath, dirs, files], vm.heap)));
             }
         }
     }

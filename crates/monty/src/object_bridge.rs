@@ -25,8 +25,8 @@ use crate::{
     intern::StringId,
     modules::dataclasses,
     types::{
-        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Type,
-        allocate_tuple,
+        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, TupleVec,
+        Type,
         bytes::Bytes,
         date as date_type, datetime as datetime_type, decimal as decimal_type,
         decimal::py as py_decimal,
@@ -939,12 +939,13 @@ fn import_node(
         MontyNode::String(s) => Ok(Value::from_str(s, vm.heap)),
         MontyNode::Bytes(b) => Ok(Value::allocate(Bytes::new(b), vm.heap)),
         MontyNode::List(ids) => {
-            let values = clone_children(&ids, built, vm);
+            let values = clone_children(&ids, built, vm.heap).collect();
             Ok(Value::allocate(List::new(values), vm.heap))
         }
         MontyNode::Tuple(ids) => {
-            let values = clone_children(&ids, built, vm);
-            Ok(allocate_tuple(values.into(), vm.heap))
+            let mut values = TupleVec::with_capacity(ids.len());
+            values.extend(clone_children(&ids, built, vm.heap));
+            Ok(Value::tuple(values, vm.heap))
         }
         MontyNode::NamedTuple {
             type_name,
@@ -958,7 +959,7 @@ fn import_node(
                     "NamedTuple field_names and values must have the same length",
                 ));
             }
-            let values = clone_children(&values, built, vm);
+            let values = clone_children(&values, built, vm.heap).collect();
             let field_name_strs: Vec<EitherStr> = field_names.into_iter().map(Into::into).collect();
             let nt = NamedTuple::new(type_name, field_name_strs, values);
             Ok(Value::allocate(nt, vm.heap))
@@ -1152,10 +1153,12 @@ fn import_node(
 }
 
 /// Owned clones of already-imported children.
-fn clone_children(ids: &[NodeId], built: &[Value], vm: &VM<'_>) -> Vec<Value> {
-    ids.iter()
-        .map(|id| built[id.index()].clone_with_heap(vm.heap))
-        .collect()
+fn clone_children<'a>(
+    ids: &'a [NodeId],
+    built: &'a [Value],
+    heap: &'a Heap,
+) -> impl ExactSizeIterator<Item = Value> + 'a {
+    ids.iter().map(|id| built[id.index()].clone_with_heap(heap))
 }
 
 /// Owned clones of already-imported `(key, value)` children.

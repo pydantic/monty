@@ -27,7 +27,7 @@ use crate::{
     bytecode::VM,
     intern::StaticStrings,
     modules::StandardLib,
-    types::{List, Module, NamedTuple, allocate_tuple, long_int::INT_MAX_STR_DIGITS},
+    types::{List, Module, NamedTuple, TupleVec, long_int::INT_MAX_STR_DIGITS},
     value::{EitherStr, Marker, Value},
 };
 
@@ -308,8 +308,8 @@ fn builtin_module_names(vm: &VM<'_>) -> Value {
     let mut names: SmallVec<[&str; 32]> = StandardLib::names().collect();
     names.sort_unstable();
 
-    let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
-    allocate_tuple(values, vm.heap)
+    let values: TupleVec = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
+    Value::tuple(values, vm.heap)
 }
 
 /// Dispatches a `sys` module function call.

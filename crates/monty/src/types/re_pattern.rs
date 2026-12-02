@@ -29,10 +29,7 @@ use crate::{
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
     py_attrs::PyAttrs,
     resource_checks::check_estimated_size,
-    types::{
-        LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, allocate_tuple, re_syntax, str::string_repr_fmt,
-        tuple::TupleVec,
-    },
+    types::{LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, re_syntax, str::string_repr_fmt, tuple::TupleVec},
     value::{EitherStr, VALUE_SIZE, Value},
 };
 
@@ -508,7 +505,7 @@ fn allocate_tuple_list(flat: &[&str], groups: usize, heap: &Heap) -> RunResult<V
         .chunks_exact(groups)
         .map(|row| {
             let elements: TupleVec = row.iter().map(|s| Value::from_str(*s, heap)).collect();
-            allocate_tuple(elements, heap)
+            Value::tuple(elements, heap)
         })
         .collect();
     Ok(Value::allocate(List::new(results), heap))

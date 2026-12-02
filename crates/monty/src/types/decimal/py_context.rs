@@ -11,7 +11,6 @@
 use std::{fmt::Write, iter};
 
 use monty_macros::pyattrs;
-use smallvec::smallvec;
 
 use super::{
     context::{Conditions, DecContext, MAX_EMAX, MAX_PREC, MIN_EMIN, Rounding, Signal},
@@ -26,7 +25,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, iter::collect_iterable, tuple::allocate_tuple},
+    types::{Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, iter::collect_iterable},
     value::{EitherStr, Value},
 };
 
@@ -664,7 +663,7 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                 match part {
                     SignalDictPart::Keys => key,
                     SignalDictPart::Values => flag,
-                    SignalDictPart::Items => allocate_tuple(smallvec![key, flag], vm.heap),
+                    SignalDictPart::Items => Value::tuple([key, flag], vm.heap),
                 }
             })
             .collect();

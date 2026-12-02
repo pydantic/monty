@@ -9,7 +9,6 @@ use std::{
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive};
 use serde::de::Error as _;
-use smallvec::smallvec;
 
 use crate::{
     annotations,
@@ -38,7 +37,6 @@ use crate::{
         },
         namedtuple::cmp_item_seqs,
         str::{InlineStr, PyStr},
-        tuple::allocate_tuple,
     },
 };
 
@@ -848,18 +846,18 @@ fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrde
         // cannot coexist with two live `HeapRead`s. Guard the first clone
         // while the second clone's memory check can still fail.
         (HeapReadOutput::NamedTuple(a), HeapReadOutput::NamedTuple(b)) => {
-            let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
-            let b_items = b.cloned_items(a_items.ctx())?;
+            let mut a_items = DropGuard::new(a.cloned_items(vm, Vec::with_capacity)?, vm);
+            let b_items = b.cloned_items(a_items.ctx(), Vec::with_capacity)?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::NamedTuple(a), HeapReadOutput::Tuple(b)) => {
-            let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
+            let mut a_items = DropGuard::new(a.cloned_items(vm, Vec::with_capacity)?, vm);
             let b_items = b.cloned_items(a_items.ctx())?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::Tuple(a), HeapReadOutput::NamedTuple(b)) => {
             let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
-            let b_items = b.cloned_items(a_items.ctx())?;
+            let b_items = b.cloned_items(a_items.ctx(), Vec::with_capacity)?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::List(a), HeapReadOutput::List(b)) => a.py_cmp(&b, vm),
@@ -2345,10 +2343,7 @@ pub(crate) fn int_divmod_tuple(lhs: i64, rhs: i64, heap: &Heap) -> RunResult<Val
     if rhs == 0 {
         Err(ExcType::zero_division().into())
     } else if let Some((quotient, remainder)) = floor_divmod(lhs, rhs) {
-        Ok(allocate_tuple(
-            smallvec![Value::Int(quotient), Value::Int(remainder)],
-            heap,
-        ))
+        Ok(Value::tuple([Value::Int(quotient), Value::Int(remainder)], heap))
     } else {
         Ok(bigint_divmod_tuple(&BigInt::from(lhs), &BigInt::from(rhs), heap))
     }
@@ -2362,10 +2357,7 @@ pub(crate) fn float_divmod_tuple(lhs: f64, rhs: f64, heap: &Heap) -> RunResult<V
         Err(ExcType::zero_division().into())
     } else {
         let (quotient, remainder) = py_float_divmod(lhs, rhs);
-        Ok(allocate_tuple(
-            smallvec![Value::Float(quotient), Value::Float(remainder)],
-            heap,
-        ))
+        Ok(Value::tuple([Value::Float(quotient), Value::Float(remainder)], heap))
     }
 }
 

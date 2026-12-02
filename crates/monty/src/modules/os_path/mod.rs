@@ -33,7 +33,7 @@ use crate::{
         os::{PathAccepts, PathArgError, extract_accepted_path, extract_os_path},
     },
     os_dispatch::{PreConversionEffect, Reshaped, bool_reply, invalid_reply, stat_result_field, value_to_owned_string},
-    types::{Bytes, Module, PyTrait, Slice, Type, TypeRef, allocate_tuple, collect_iterable},
+    types::{Bytes, Module, PyTrait, Slice, Type, TypeRef, collect_iterable},
     value::Value,
     virtual_path::posix_join,
 };
@@ -291,7 +291,7 @@ fn splitroot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         text.allocate(root.to_vec(), vm.heap),
         text.allocate(tail.to_vec(), vm.heap),
     ];
-    Ok(allocate_tuple(items, vm.heap))
+    Ok(Value::tuple(items, vm.heap))
 }
 
 /// `os.path.basename(p)` argument shape.
@@ -1217,7 +1217,7 @@ impl PathText {
             self.allocate(first.to_vec(), heap),
             self.allocate(second.to_vec(), heap)
         ];
-        allocate_tuple(items, heap)
+        Value::tuple(items, heap)
     }
 }
 

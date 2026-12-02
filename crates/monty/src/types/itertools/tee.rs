@@ -13,7 +13,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{HeapData, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
-    types::itertools::{ItertoolsIter, step::next_source},
+    types::{
+        TupleVec,
+        itertools::{ItertoolsIter, step::next_source},
+    },
     value::Value,
 };
 
@@ -102,7 +105,7 @@ impl TeeBlock {
 }
 
 /// Builds `consumers` iterators over `source`, all starting at one new chain.
-pub(crate) fn new_group(source: Value, consumers: usize, vm: &mut VM<'_>) -> Vec<Value> {
+pub(crate) fn new_group(source: Value, consumers: usize, vm: &mut VM<'_>) -> TupleVec {
     let block = TeeBlock::new(source);
     let block_id = vm
         .heap
@@ -119,7 +122,7 @@ pub(crate) fn new_group(source: Value, consumers: usize, vm: &mut VM<'_>) -> Vec
 /// a copyable argument from one it must drain. CPython copies through
 /// `__copy__` for the same reason: the copies replay from the original's
 /// position rather than draining it.
-pub(crate) fn fork_group(tee: &Value, consumers: usize, vm: &mut VM<'_>) -> Option<Vec<Value>> {
+pub(crate) fn fork_group(tee: &Value, consumers: usize, vm: &mut VM<'_>) -> Option<TupleVec> {
     let read = tee.read_as::<ItertoolsIter>(vm.heap)?;
     let ItertoolsIter::Tee(existing) = read.get(vm.heap) else {
         return None;
@@ -134,19 +137,18 @@ pub(crate) fn fork_group(tee: &Value, consumers: usize, vm: &mut VM<'_>) -> Opti
 }
 
 /// Makes `consumers` iterators, each reading `block_id` from `index`.
-fn consumers_at(block_id: HeapId, index: usize, consumers: usize, vm: &mut VM<'_>) -> Vec<Value> {
-    (0..consumers)
-        .map(|_| {
-            // Each consumer owns its own reference to the block, counted here
-            // rather than cloned from a temporary that would need releasing.
-            vm.heap.inc_ref(block_id);
-            let tee = ItertoolsIter::Tee(Tee {
-                block: Value::Ref(block_id),
-                index,
-            });
-            Value::allocate(tee, vm.heap)
-        })
-        .collect()
+fn consumers_at(block_id: HeapId, index: usize, consumers: usize, vm: &mut VM<'_>) -> TupleVec {
+    let mut tees = TupleVec::with_capacity(consumers);
+    for _ in 0..consumers {
+        // Each consumer owns one reference to the block.
+        vm.heap.inc_ref(block_id);
+        let tee = ItertoolsIter::Tee(Tee {
+            block: Value::Ref(block_id),
+            index,
+        });
+        tees.push(Value::allocate(tee, vm.heap));
+    }
+    tees
 }
 
 /// Yields this consumer's next item, reading one from the source when the

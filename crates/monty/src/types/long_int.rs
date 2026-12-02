@@ -22,7 +22,6 @@ use monty_types::ResourceTracker;
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
-use smallvec::smallvec;
 
 use self::arithmetic::IntArithmetic;
 use crate::{
@@ -38,7 +37,6 @@ use crate::{
         LazyHeapSet, PyTrait, Type, TypeRef,
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
-        tuple::allocate_tuple,
     },
     value::{EitherStr, Value, eq_bigint, float_pow_value},
 };
@@ -231,7 +229,7 @@ impl<'h> PyInt<'h> {
 
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
-        allocate_tuple(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
+        Value::tuple([self.to_value(vm.heap), Value::Int(1)], vm.heap)
     }
 }
 
@@ -1309,7 +1307,7 @@ pub(crate) fn bigint_divmod_tuple(lhs: &BigInt, rhs: &BigInt, heap: &Heap) -> Va
     let (quotient, remainder) = lhs.div_mod_floor(rhs);
     let quotient = LongInt::new(quotient).into_value(heap);
     let remainder = LongInt::new(remainder).into_value(heap);
-    allocate_tuple(smallvec![quotient, remainder], heap)
+    Value::tuple([quotient, remainder], heap)
 }
 
 impl From<BigInt> for LongInt {
