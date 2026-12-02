@@ -11,13 +11,12 @@ any code runs.
     `__init__`/`__repr__`/`__str__`, class variables of arbitrary expressions).
     Rejected at parse time: metaclasses (`class Foo(metaclass=M):`), `**kwargs`
     in a class statement, and class-body statements other than `def`, a simple
-    `name [: T] = <expr>` assignment, `pass`, or a docstring. Classes can inherit
+    `name [: T] = <expr>` assignment, `del`, `pass`, or a docstring. Classes can inherit
     from other classes and `object` but not from native types, and there is no
     general dunder protocol. See [classes.md](classes.md).
 - **`async with` statements** — not yet supported.
 - **Async generator functions and expressions** — rejected with `NotImplementedError`.
     See [generators.md](generators.md).
-- **Unsupported `del` forms** — `del x`, `del d[k]`, and multiple targets.
 - **`try*` / `except*` exception groups** — PEP 654 syntax rejected.
 - **`type` aliases** (PEP 695 `type Foo = int`).
 - **`async for` loops** and **async comprehensions**.
@@ -45,6 +44,10 @@ Unpacking a named tuple into too few targets reports its total length, for examp
 `ValueError: too many values to unpack (expected 1, got 2)`. CPython omits `got 2` for named tuples.
 
 See [comprehensions.md](comprehensions.md) for the comprehension target restriction.
+
+## Deletion
+
+Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, where CPython names the kind of target.
 
 ## Source nesting depth
 
@@ -165,6 +168,8 @@ via `global __name__` inside a function, and augmented assignment like
 `NotImplementedError: cannot reassign read-only module attribute '<name>'`.
 CPython instead *allows* rebinding most of them (it is how you set a module
 docstring), and rejects only `__debug__`, with a `SyntaxError`.
+Deleting one of these names raises `NameError` when there is no namespace entry behind it, except `del __debug__`,
+which is a `SyntaxError` as in CPython.
 
 Binding one of these names as a **function local** is allowed (it is an
 ordinary local in a separate namespace), matching CPython, except `__debug__`,
@@ -192,13 +197,15 @@ nor safe to surface in the sandbox.
 
 ## Function objects
 
-Functions support read-only `__name__`, `__qualname__`, `__doc__`, `__module__`, `__annotate__`, and `__annotations__`.
+Functions support read-only `__name__`, `__qualname__`, `__doc__`, `__module__`, `__annotate__`, `__annotations__`,
+`__defaults__`, and `__kwdefaults__` (see [typing.md](typing.md#annotations) for annotations).
 
 Divergences from CPython:
 
 - `__qualname__`: returns only the function's base identifier (`fn.__name__`). Monty does not track enclosing scopes at compile time, so nested functions and methods do not carry scope prefixes (`outer.<locals>.inner` or `Class.method`).
 - `__doc__`: always returns `None`. Docstrings in function bodies are discarded at compile time.
 - `__module__`: resolved on each access from the defining module's `__name__` global, rather than snapshotted at definition time.
+- `__defaults__` and `__kwdefaults__`: built on each access (`f.__defaults__ is f.__defaults__` is `False` when non-`None`); CPython caches them on the function object and permits assignment.
 - Functions in the `os` module report `__module__ == 'os'` across all platforms rather than CPython's underlying platform module (`'posix'` or `'nt'`).
 - Attributes cannot be set on functions — `fn.tag = True` raises `AttributeError: 'function' object has no attribute 'tag' and no __dict__ for setting new attributes`. Functions have no `__dict__`.
 

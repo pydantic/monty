@@ -34,6 +34,83 @@ fn restore_idle(repl: MontyRepl) -> MontyRepl {
     *repl
 }
 
+/// A class-bound super call retains its arguments while the descriptor getter suspends.
+#[test]
+fn super_descriptor_call_survives_restore() {
+    let code = r"
+class Descriptor:
+    def __get__(self, instance, owner):
+        assert instance is None
+        return build(owner.__name__)
+
+class Base:
+    add = Descriptor()
+
+class Child(Base):
+    pass
+
+super(Child, Child).add(2, offset=3)
+";
+    let progress = repl()
+        .feed_start(
+            code,
+            vec![("build".to_owned(), MontyObject::function("build", None))],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let call = restore(progress).into_function_call().unwrap();
+    assert_eq!(call.function_name, "build");
+    assert_eq!(call.args.args().next().unwrap().as_str(), Some("Child"));
+    let progress = call
+        .resume(
+            ExtFunctionResult::Return(MontyObject::function("add", None)),
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let call = restore(progress).into_function_call().unwrap();
+    assert_eq!(call.function_name, "add");
+    assert_eq!(call.args.args().next().unwrap().as_int(), Some(2));
+    let (key, value) = call.args.kwargs().next().unwrap();
+    assert_eq!(key.as_str(), Some("offset"));
+    assert_eq!(value.as_int(), Some(3));
+    let complete = call
+        .resume(ExtFunctionResult::Return(MontyObject::int(5)), PrintWriter::Disabled)
+        .unwrap();
+    assert_eq!(complete.into_complete().unwrap().1, MontyObject::int(5));
+}
+
+#[test]
+fn saved_native_methods_survive_restore() {
+    let mut repl = repl();
+    repl.feed_run(
+        "from collections import namedtuple
+Point = namedtuple('Point', ['x'])
+make_point = Point(1)._make
+items = []
+append = items.append
+unbound = list.append
+make = dict.fromkeys
+lookup = {unbound: 1}",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    restore_idle(repl)
+        .feed_run(
+            "append(1)
+unbound(items, 2)
+assert items == [1, 2]
+assert append.__self__ is items
+assert lookup[list.append] == 1
+assert make(items) == {1: None, 2: None}
+assert make_point.__self__ is Point
+assert type(make_point([3])) is Point",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
 /// Forwarded annotation getters retain the caller's fallback across a host error and restore.
 #[test]
 fn bound_method_attribute_errors_survive_suspension_and_restore() {
