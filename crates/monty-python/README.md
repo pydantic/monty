@@ -75,20 +75,8 @@ Operations under `AsyncMonty` or `AsyncMontyRemote` return coroutines, not eager
 Await them directly or schedule them with `asyncio.create_task()` if you need a task to cancel.
 Blocking callbacks block the event loop; see [async host functions](https://pydantic.dev/docs/monty/concepts/host-functions/#async-host-functions).
 
-## Python async shutdown
-
-Tokio can wake a PyO3 coroutine from a background thread.
-The exit hook waits for async call preparation, in-flight wakes, and background pool callbacks with the GIL released.
-It then drops pending protocol futures on the exit thread.
-It also drains when CPython releases the hook after a first import from an exit callback.
-A sync or async operation records the process ID before accessing Tokio or the shutdown state.
-Importing the bindings leaves the runtime available for first use in a fork child.
-The child registers its own exit hook before using the runtime, including when multiprocessing clears inherited hooks.
-Fork before opening a local pool, or close its sessions and the pool before forking.
-Only the owning process runs pool and session destructors. A child that inherits live workers retains its copies
-of their handles until process exit.
-See [interpreter shutdown](https://pydantic.dev/docs/monty/quickstart/python/#interpreter-shutdown) and
-[forking](https://pydantic.dev/docs/monty/quickstart/python/#forking) for application guidance.
+See the Python quickstart for [interpreter shutdown](https://pydantic.dev/docs/monty/quickstart/python/#interpreter-shutdown)
+and [forking](https://pydantic.dev/docs/monty/quickstart/python/#forking).
 
 ## Host decode budget
 

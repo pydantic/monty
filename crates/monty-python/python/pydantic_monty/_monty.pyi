@@ -1211,7 +1211,6 @@ class AsyncMontyRemote:
     opens a stream to the configured URL. There is no sync counterpart — remote
     turns are network-bound. `checkout()` yields the same `AsyncMontySession`.
     `AsyncMontyWebsocket` is the same class under its former name.
-    Async operations follow the shutdown and runtime ownership rules on `AsyncMonty`.
 
     A `monty-server` enforces its own policy on top of the pool's. On SIGTERM
     drain it answers the session's next request with `MontyShutdown`, whose
@@ -1390,7 +1389,6 @@ class AsyncMontySession:
     Obtained from `AsyncMonty.checkout()` or `AsyncMontyRemote.checkout()`
     and used as an async context manager. Session state (globals, functions) persists across
     `feed_run` calls within the session.
-    Async operations follow the shutdown and post-fork rules on `AsyncMonty`.
     """
 
     async def __aenter__(self) -> Self: ...
@@ -1767,10 +1765,7 @@ class FutureSnapshot:
 
 @final
 class AsyncFunctionSnapshot:
-    """Async sibling of `FunctionSnapshot`. A resume claims it when the coroutine starts.
-
-    Async operations follow the shutdown and post-fork rules on `AsyncMonty`.
-    """
+    """Async sibling of `FunctionSnapshot`. A resume claims it when the coroutine starts."""
 
     @property
     def allow_eager_await(self) -> bool:
@@ -1809,10 +1804,7 @@ class AsyncFunctionSnapshot:
 
 @final
 class AsyncNameLookupSnapshot:
-    """Async sibling of `NameLookupSnapshot`. A resume claims it when the coroutine starts.
-
-    Async operations follow the shutdown and post-fork rules on `AsyncMonty`.
-    """
+    """Async sibling of `NameLookupSnapshot`. A resume claims it when the coroutine starts."""
 
     @property
     def script_name(self) -> str: ...
@@ -1837,10 +1829,7 @@ class AsyncNameLookupSnapshot:
 
 @final
 class AsyncFutureSnapshot:
-    """Async sibling of `FutureSnapshot`. A resume claims it when the coroutine starts.
-
-    Async operations follow the shutdown and post-fork rules on `AsyncMonty`.
-    """
+    """Async sibling of `FutureSnapshot`. A resume claims it when the coroutine starts."""
 
     @property
     def script_name(self) -> str: ...
