@@ -89,6 +89,7 @@ The following modules are present:
 | `base64`        | [base64.md](base64.md)                            |
 | `binascii`      | [base64.md](base64.md)                            |
 | `bisect`        | [bisect.md](bisect.md)                            |
+| `builtins`      | [builtins.md](builtins.md)                        |
 | `collections`   | [collections.md](collections.md)                  |
 | `colorsys`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `copy`          | [copy.md](copy.md)                                |
