@@ -1532,6 +1532,12 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         // The json encoder preflights each doubling of its output buffer.
         ("import json\njson.dumps(['x' * 1000] * 2000)", 1_169_048),
+        // `asdict` rebuilds a shared list once per path through it, so a doubling chain of
+        // two-item lists grows exponentially; each container converted polls the limit.
+        (
+            "from dataclasses import dataclass, asdict\n@dataclass\nclass Box:\n    value: object\nx = None\nfor _ in range(30):\n    x = [x, x]\nasdict(Box(x))",
+            1_062_598,
+        ),
         // `randbytes` charges its word buffer and the byte buffer it fills.
         ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_249_543),
         // A `range` population can be as long as `i64::MAX` while costing nothing,
@@ -1680,7 +1686,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         "from dataclasses import dataclass\ns = 'x' * 6_000\n@dataclass\nclass C:\n{fields}c = C(*([s] * 200))\nlen(repr(c))"
     );
     let cases = cases.map(|(code, expected)| (code.to_owned(), expected));
-    for (code, expected) in cases.into_iter().chain([(dataclass, 1_248_355)]) {
+    for (code, expected) in cases.into_iter().chain([(dataclass, 1_254_817)]) {
         let code = code.as_str();
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(1024 * 1024));

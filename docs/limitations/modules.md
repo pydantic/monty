@@ -84,7 +84,7 @@ excluded because they would breach the sandbox. Others (`enum`, `operator`)
 are unimplemented and may appear over time.
 
 Some available modules cover only part of their CPython surface: `functools`
-implements only `reduce`, `partial`, `lru_cache`, and `cache`, `copy` only `copy()` and `deepcopy()`,
+implements only `reduce`, `partial`, `lru_cache`, and `cache`, `copy` only `copy()`, `deepcopy()` and `replace()`,
 `time` everything but `tzset` and the `clock_*` family, `hashlib` everything but `file_digest()` and `scrypt()`,
 `io` the in-memory streams, `open()` and its constants but not the ABCs or `FileIO` (see [io.md](io.md)),
 and `collections` only the four types above; `tomllib` all three of its names, with the argument and exception differences listed in [tomllib.md](tomllib.md).

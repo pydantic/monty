@@ -1,36 +1,40 @@
-Expose Monty's copy functions without upstream copy.replace.
+Expose Monty's copy functions, with replace() typed against __replace__.
 
 --- a/copy.pyi
 +++ b/copy.pyi
-@@ -1,28 +1,13 @@
+@@ -1,28 +1,21 @@
 -import sys
 -from typing import Any, Protocol, TypeVar, type_check_only
 +# Based on python/typeshed's `stdlib/copy.pyi`, cut down to what Monty
-+# implements at runtime. `replace()` and the `Error` / `error` class are absent
-+# so type checking rejects them up front instead of letting them fail with
-+# `AttributeError`. Extend in lockstep with `crates/monty/src/modules/copy.rs`.
++# implements at runtime. The `Error` / `error` class is absent so type checking
++# rejects it up front instead of letting it fail with `AttributeError`. Extend
++# in lockstep with `crates/monty/src/modules/copy.rs`.
  
 -__all__ = ["Error", "copy", "deepcopy"]
-+from typing import Any, TypeVar
++from typing import Any, Protocol, TypeVar
  
 -_T = TypeVar("_T")
 -_RT_co = TypeVar("_RT_co", covariant=True)
-+__all__ = ['copy', 'deepcopy']
++from typing_extensions import Self
  
 -@type_check_only
 -class _SupportsReplace(Protocol[_RT_co]):
 -    # In reality doesn't support args, but there's no great way to express this.
 -    def __replace__(self, /, *_: Any, **changes: Any) -> _RT_co: ...
-+_T = TypeVar('_T')
++__all__ = ['copy', 'deepcopy', 'replace']
  
 -# None in CPython but non-None in Jython
 -PyStringMap: Any
--
++_T = TypeVar('_T')
++_SR = TypeVar('_SR', bound=_SupportsReplace)
+ 
 -# Note: memo and _nil are internal kwargs.
-+def copy(x: _T) -> _T: ...
- def deepcopy(x: _T, memo: dict[int, Any] | None = None, _nil: Any = []) -> _T: ...
+-def deepcopy(x: _T, memo: dict[int, Any] | None = None, _nil: Any = []) -> _T: ...
 -def copy(x: _T) -> _T: ...
--
++class _SupportsReplace(Protocol):
++    # In reality doesn't support args, but there's no other great way to express this.
++    def __replace__(self, *args: Any, **kwargs: Any) -> Self: ...
+ 
 -if sys.version_info >= (3, 13):
 -    __all__ += ["replace"]
 -    # The types accepted by `**changes` match those of `obj.__replace__`.
@@ -39,3 +43,6 @@ Expose Monty's copy functions without upstream copy.replace.
 -class Error(Exception): ...
 -
 -error = Error
++def copy(x: _T) -> _T: ...
++def deepcopy(x: _T, memo: dict[int, Any] | None = None, _nil: Any = []) -> _T: ...
++def replace(obj: _SR, /, **changes: Any) -> _SR: ...

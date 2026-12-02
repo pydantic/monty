@@ -631,6 +631,8 @@ pub enum StaticStrings {
     AsTuple,
     /// `time.asctime()` function.
     Asctime,
+    /// `dataclasses.asdict()` function.
+    Asdict,
     /// `math.asin()` function.
     Asin,
     /// `math.asinh()` function.
@@ -641,6 +643,8 @@ pub enum StaticStrings {
     AssertType,
     /// `datetime.astimezone()` method.
     Astimezone,
+    /// `dataclasses.astuple()` function.
+    Astuple,
     /// Module name for `import asyncio`.
     Asyncio,
     /// `math.atan()` function.
@@ -705,6 +709,8 @@ pub enum StaticStrings {
     BasePrefix,
     /// `os.path.basename()` function.
     Basename,
+    /// `make_dataclass(bases=...)` keyword argument.
+    Bases,
     /// `decimal.BasicContext` template context.
     #[strum(serialize = "BasicContext")]
     BasicContext,
@@ -815,6 +821,8 @@ pub enum StaticStrings {
     /// `__class_getitem__`, the classmethod behind `list[int]`.
     #[strum(serialize = "__class_getitem__")]
     ClassGetitem,
+    /// `dataclasses.fields(class_or_instance)` parameter.
+    ClassOrInstance,
     /// `typing.ClassVar` marker.
     #[strum(serialize = "ClassVar")]
     ClassVar,
@@ -835,6 +843,8 @@ pub enum StaticStrings {
     /// The class parameter of the decorator `@dataclass(...)` returns, which
     /// CPython spells `def wrap(cls)` and so accepts by keyword.
     Cls,
+    /// `make_dataclass(cls_name, ...)` parameter.
+    ClsName,
     /// `gc.collect()` function.
     Collect,
     /// Module name for `import collections`.
@@ -980,6 +990,8 @@ pub enum StaticStrings {
     /// `base64.decodebytes()` function.
     #[strum(serialize = "decodebytes")]
     Decodebytes,
+    /// `make_dataclass(decorator=...)` keyword argument.
+    Decorator,
     /// `copy.deepcopy()`. The module name and `copy.copy()` reuse [`Self::Copy`].
     Deepcopy,
     /// Kwarg name `default` — `os.getenv(default=...)`.
@@ -1030,6 +1042,8 @@ pub enum StaticStrings {
     /// `csv.Dialect`, the `_csv.Dialect` class.
     #[strum(serialize = "Dialect")]
     DialectClass,
+    /// `dataclasses.asdict(dict_factory=...)` keyword argument.
+    DictFactory,
     /// `csv.DictReader` class.
     #[strum(serialize = "DictReader")]
     DictReader,
@@ -1176,12 +1190,18 @@ pub enum StaticStrings {
     /// `__forward_module__` attribute of `annotationlib.ForwardRef`.
     #[strum(serialize = "__forward_module__")]
     DunderForwardModule,
+    /// `__ge__` — written into a class namespace by `@dataclass(order=True)`.
+    #[strum(serialize = "__ge__")]
+    DunderGe,
     /// Binds a descriptor to its receiver.
     #[strum(serialize = "__get__")]
     DunderGet,
     /// `__getnewargs__` — the copy/pickle hook on named tuples.
     #[strum(serialize = "__getnewargs__")]
     DunderGetnewargs,
+    /// `__gt__` — written into a class namespace by `@dataclass(order=True)`.
+    #[strum(serialize = "__gt__")]
+    DunderGt,
     /// `__hash__` — written into a class namespace by `@dataclass`, or synthesized for classes with `__eq__`.
     #[strum(serialize = "__hash__")]
     DunderHash,
@@ -1194,9 +1214,15 @@ pub enum StaticStrings {
     /// `Decimal.__int__()`.
     #[strum(serialize = "__int__")]
     DunderInt,
+    /// `__le__` — written into a class namespace by `@dataclass(order=True)`.
+    #[strum(serialize = "__le__")]
+    DunderLe,
     /// `decimal.__libmpdec_version__` attribute.
     #[strum(serialize = "__libmpdec_version__")]
     DunderLibmpdecVersion,
+    /// `__lt__` — written into a class namespace by `@dataclass(order=True)`.
+    #[strum(serialize = "__lt__")]
+    DunderLt,
     /// `__main__`, the `__name__` of the module being run.
     #[strum(serialize = "__main__")]
     DunderMain,
@@ -1233,6 +1259,10 @@ pub enum StaticStrings {
     /// `Decimal.__reduce__()`.
     #[strum(serialize = "__reduce__")]
     DunderReduce,
+    /// `__replace__` — written into a class namespace by `@dataclass`, and
+    /// what `copy.replace()` calls.
+    #[strum(serialize = "__replace__")]
+    DunderReplace,
     /// `__repr__` — written into a class namespace by `@dataclass`.
     #[strum(serialize = "__repr__")]
     DunderRepr,
@@ -1659,10 +1689,15 @@ pub enum StaticStrings {
     /// `namedtuple(field_names=...)` keyword argument.
     #[strum(serialize = "field_names")]
     FieldNames,
+    /// `dataclasses._FIELD`, the `Field._field_type` of an ordinary field.
+    #[strum(serialize = "_FIELD")]
+    FieldSentinel,
     /// `csv.field_size_limit()` function.
     FieldSizeLimit,
     /// `fieldnames` parameter and attribute of `csv.DictReader` / `csv.DictWriter`.
     Fieldnames,
+    /// `dataclasses.fields()` function.
+    Fields,
     /// Kwarg name `file` — `open(file=...)`.
     File,
     /// Kwarg name `filename` — `os.path.getsize(filename=...)`, `os.path.realpath(filename=...)`.
@@ -1922,6 +1957,12 @@ pub enum StaticStrings {
     Inexact,
     /// `@dataclass(init=...)`.
     Init,
+    /// `dataclasses.InitVar`, the annotation form for an `__init__`-only parameter.
+    #[strum(serialize = "InitVar")]
+    InitVar,
+    /// `dataclasses._FIELD_INITVAR`, the `Field._field_type` of an `InitVar`.
+    #[strum(serialize = "_FIELD_INITVAR")]
+    InitVarSentinel,
     /// `initial` keyword argument of `functools.reduce()` and
     /// `itertools.accumulate()`.
     Initial,
@@ -2106,6 +2147,10 @@ pub enum StaticStrings {
     Keywords,
     /// `@dataclass(kw_only=...)`.
     KwOnly,
+    /// `dataclasses.KW_ONLY`, the class-body marker after which every field is
+    /// keyword-only.
+    #[strum(serialize = "KW_ONLY")]
+    KwOnlyMarker,
     /// `lambd` parameter of `random.expovariate()`.
     Lambd,
     /// `last_node` parameter of `hashlib.blake2b()`.
@@ -2194,6 +2239,8 @@ pub enum StaticStrings {
     Lstrip,
     /// `sys.version_info.major` field.
     Major,
+    /// `dataclasses.make_dataclass()` function.
+    MakeDataclass,
     /// `os.makedirs()` function.
     Makedirs,
     /// `bytes.maketrans()` and `str.maketrans()` static methods.
@@ -2325,7 +2372,7 @@ pub enum StaticStrings {
     /// `<module>`, the traceback frame name for top-level code.
     #[strum(serialize = "<module>")]
     Module,
-    /// `namedtuple(..., module=...)` keyword argument.
+    /// `namedtuple(..., module=...)` and `make_dataclass(..., module=...)` keyword argument.
     #[strum(serialize = "module")]
     ModuleKwarg,
     /// Kwarg name `modulo` — `Context.power()`.
@@ -2362,6 +2409,8 @@ pub enum StaticStrings {
     Namedtuple,
     /// `names` parameter of `fnmatch.filter()`.
     Names,
+    /// `make_dataclass(namespace=...)` keyword argument.
+    Namespace,
     /// Kwarg name `ndigits` — `round(ndigits=...)`.
     Ndigits,
     /// `typing.Never` marker.
@@ -3145,6 +3194,8 @@ pub enum StaticStrings {
     Trunc,
     /// `truncate()` method of the io classes.
     Truncate,
+    /// `dataclasses.astuple(tuple_factory=...)` keyword argument.
+    TupleFactory,
     /// `typing.Tuple` marker.
     #[strum(serialize = "Tuple")]
     TupleType,
