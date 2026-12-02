@@ -4,6 +4,7 @@ import asyncio
 import subprocess
 import sys
 from collections.abc import Awaitable
+from pathlib import Path
 
 import pytest
 from inline_snapshot import snapshot
@@ -650,6 +651,85 @@ def late_import():
     )
     assert result.returncode == snapshot(0), result.stderr
     assert result.stdout == snapshot('late import pending\nreleased\n'), result.stderr
+    assert 'PanicException' not in result.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform == 'win32' or sys.version_info < (3, 14),
+    reason='requires Python 3.14 multiprocessing fork exit handlers',
+)
+@pytest.mark.parametrize('start_method', ['fork', 'forkserver'])
+def test_multiprocessing_child_can_use_and_drain_monty(tmp_path: Path, start_method: str):
+    script = tmp_path / 'monty_child.py'
+    script.write_text(
+        """
+import atexit
+import asyncio
+import multiprocessing
+import sys
+import weakref
+
+from pydantic_monty import AsyncMonty
+
+def child():
+    pending = None
+
+    @atexit.register
+    def observe():
+        if pending is not None:
+            _, reference = pending
+            print('drained' if reference() is None else 'retained', flush=True)
+
+    class Sink:
+        def __call__(self, stream, text):
+            pass
+
+    async def setup():
+        pool = await AsyncMonty().__aenter__()
+        session = await pool.checkout().__aenter__()
+        assert await session.feed_run('6 * 7') == 42
+        started = asyncio.Event()
+
+        async def wait_forever():
+            started.set()
+            await asyncio.Event().wait()
+
+        sink = Sink()
+        reference = weakref.ref(sink)
+        operation = asyncio.create_task(session.feed_run(
+            'await wait_forever()',
+            external_lookup={'wait_forever': wait_forever},
+            print_callback=sink,
+        ))
+        del sink
+        await started.wait()
+        assert reference() is not None
+        return operation, reference
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    pending = loop.run_until_complete(setup())
+
+if __name__ == '__main__':
+    process = multiprocessing.get_context(sys.argv[1]).Process(target=child)
+    process.start()
+    process.join(15)
+    if process.is_alive():
+        process.kill()
+        process.join()
+        raise AssertionError('Monty child hung')
+    assert process.exitcode == 0, process.exitcode
+""",
+        encoding='utf-8',
+    )
+    result = subprocess.run(
+        [sys.executable, '-X', 'faulthandler', str(script), start_method],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == snapshot(0), result.stderr
+    assert result.stdout == snapshot('drained\n'), result.stderr
     assert 'PanicException' not in result.stderr
 
 

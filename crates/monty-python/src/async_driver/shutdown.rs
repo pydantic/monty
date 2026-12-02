@@ -10,12 +10,14 @@ use std::{
     task::{Wake, Waker},
 };
 
-use pyo3::{exceptions::PyRuntimeError, prelude::*};
+use pyo3::{exceptions::PyRuntimeError, prelude::*, sync::PyOnceLock};
 
 use super::Operation;
 use crate::pool::lock;
 
 static OWNER_PID: AtomicU32 = AtomicU32::new(0);
+static HOOK_PID: AtomicU32 = AtomicU32::new(0);
+static FORK_HOOK: PyOnceLock<()> = PyOnceLock::new();
 pub(super) static SHUTDOWN: LazyLock<Shutdown> = LazyLock::new(Shutdown::default);
 
 pub(super) fn original_process() -> bool {
@@ -36,11 +38,18 @@ pub(super) fn check_process() -> PyResult<()> {
 
 /// Records ownership before a sync or async operation can touch Tokio.
 pub(crate) fn claim_runtime() -> PyResult<()> {
-    try_claim_process().then_some(()).ok_or_else(fork_error)
+    let pid = process::id();
+    if !try_claim_process(pid) {
+        return Err(fork_error());
+    }
+    if HOOK_PID.load(Ordering::Acquire) != pid {
+        // Multiprocessing can clear the inherited atexit registry before the child starts.
+        Python::try_attach(|py| FORK_HOOK.get_or_try_init(py, || register(py))).ok_or_else(closing_error)??;
+    }
+    Ok(())
 }
 
-fn try_claim_process() -> bool {
-    let pid = process::id();
+fn try_claim_process(pid: u32) -> bool {
     match OWNER_PID.compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed) {
         Ok(_) => true,
         Err(owner) => owner == pid,
@@ -48,25 +57,30 @@ fn try_claim_process() -> bool {
 }
 
 pub(super) fn register(py: Python<'_>) -> PyResult<()> {
+    let pid = process::id();
     py.import("atexit")?
-        .call_method1("register", (Py::new(py, ShutdownHook)?,))?;
+        .call_method1("register", (Py::new(py, ShutdownHook { pid })?,))?;
+    HOOK_PID.store(pid, Ordering::Release);
     Ok(())
 }
 
 #[pyclass(frozen)]
-struct ShutdownHook;
+struct ShutdownHook {
+    pid: u32,
+}
 
 #[pymethods]
 impl ShutdownHook {
-    #[expect(clippy::unused_self, reason = "a Python callable must take &self")]
     fn __call__(&self, py: Python<'_>) {
-        drain(py);
+        if self.pid == process::id() {
+            drain(py);
+        }
     }
 }
 
 impl Drop for ShutdownHook {
     fn drop(&mut self) {
-        if try_claim_process() {
+        if self.pid == process::id() {
             // An exit callback can import Monty after CPython has started running
             // its atexit registry. CPython drops that new hook without calling it.
             Python::try_attach(drain);
@@ -75,7 +89,7 @@ impl Drop for ShutdownHook {
 }
 
 fn drain(py: Python<'_>) {
-    if !try_claim_process() {
+    if !try_claim_process(process::id()) {
         return;
     }
     // A Tokio wake may be inside call_soon_threadsafe and need the GIL to return.

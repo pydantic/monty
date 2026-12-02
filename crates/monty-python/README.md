@@ -83,6 +83,7 @@ It then drops pending protocol futures on the exit thread.
 It also drains when CPython releases the hook after a first import from an exit callback.
 A sync or async operation records the process ID before accessing Tokio or the shutdown state.
 Importing the bindings leaves the runtime available for first use in a fork child.
+The child registers its own exit hook before using the runtime, including when multiprocessing clears inherited hooks.
 Fork before opening a local pool, or close its sessions and the pool before forking.
 The child inherits worker process handles that kill their workers on drop.
 Python exit in the child can therefore kill workers the parent still uses.

@@ -273,9 +273,11 @@ When embedded in a current-thread Tokio runtime, sync methods raise `RuntimeErro
 Let async feeds finish and leave the pool and session contexts before interpreter exit.
 Monty drains in-flight asyncio wakes and drops pending Rust protocol operations during shutdown.
 New async operations raise `RuntimeError("Monty async runtime is shutting down")` once the drain begins.
-An `atexit` callback registered before importing Monty runs after this drain and cannot start async Monty work.
+An `atexit` callback registered before Monty is imported in that process runs after the drain and cannot start async
+Monty work.
 
 Python host coroutine tasks can remain pending after the drain and may run cleanup during Python teardown.
+Python can report these tasks as destroyed while pending.
 Cancel and await any host tasks you create before closing your event loop.
 The drain waits for executing synchronous callbacks to return, including callbacks preparing an async operation, pre-warm
 metadata providers, and pool metric callbacks.

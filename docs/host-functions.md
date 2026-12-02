@@ -249,6 +249,7 @@ Blocking work in a callback blocks the loop; use `asyncio.to_thread()` in corout
 Worker I/O and the default writes to stdout/stderr run without blocking the event loop.
 A full pipe can still delay turns that write to that stream, even after an earlier turn was cancelled.
 Cancelling the Monty operation can leave its host coroutine tasks pending.
+Interpreter shutdown waits for any executing synchronous host callback to return, even after a worker deadline expires.
 Complete your host work before closing the event loop. See [interpreter shutdown](quickstart/python.md#interpreter-shutdown).
 In JavaScript every host function may be async, and there is no separate pool class.
 `asyncio.gather` inside the sandbox lets several run concurrently:
