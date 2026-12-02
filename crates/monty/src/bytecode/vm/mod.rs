@@ -13,6 +13,9 @@ mod context_manager;
 mod exceptions;
 mod execution_state;
 mod format;
+mod generator;
+pub(super) use generator::GeneratorRole;
+pub(crate) use generator::{Generator, PyGeneratorImpl};
 mod import_star;
 mod iteration;
 pub(crate) use iteration::compile_iteration_catcher;
@@ -35,8 +38,8 @@ pub(crate) use module_cache::ModuleCache;
 pub(crate) use module_finder::PendingImport;
 use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, SourceRange};
 pub(crate) use namespace::{FrameGlobals, FrameNamespace, MissingNames, function_namespace};
-use recursion::frame_recursion_depth;
 pub(crate) use recursion::{ContainsVM, RecursionToken, RunReentryGuard};
+use recursion::{frame_recursion_depth, frozen_frame_depth};
 use scheduler::Scheduler;
 pub(crate) use snapshot_dump::{SnapshotDumpRef, SuspendedExecution};
 
@@ -46,7 +49,7 @@ use crate::{
     builtins::Builtins,
     bytecode::{
         code::{Code, LocationEntry},
-        op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, decode_assert_flags},
+        op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
     },
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -76,7 +79,6 @@ use crate::{
             apply_write_position,
         },
         random::SEED_BYTES,
-        str::allocate_string,
     },
     value::{EitherStr, Value},
 };
@@ -313,6 +315,20 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
     }
 }
 
+/// Closed set of opcode stack effects for descriptor continuations.
+/// MatchAttr is shared by attribute and class-pattern metadata reads; other continuations
+/// must return one ordinary value rather than introduce new return-stack shapes.
+#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum FrameResult {
+    #[default]
+    /// Push one ordinary result; also the default for frames from older dumps.
+    Value,
+    /// A statement assignment ignores its setter's result.
+    Discard,
+    /// Unpack the frozen pattern helper's (value, matched) pair for the pattern opcode.
+    MatchAttr,
+}
+
 /// A single function activation record.
 ///
 /// Each frame represents one level in the call stack and owns its own
@@ -375,11 +391,17 @@ pub struct CallFrame<'code> {
     /// construction or import. Threaded through serialization (`SerializedFrame`)
     /// so a suspended initializer resumes correctly.
     is_initializer: bool,
+    /// Post-process a descriptor continuation after restoring its caller.
+    result: FrameResult,
 
     /// Module name for `LoadAttrImport` errors, set by `LoadModule`/`LoadSubmodule`.
     /// Keeping it on the frame avoids another opcode operand; the compiler emits
     /// no intervening instructions that change it.
     import_from_module: Option<StringId>,
+
+    /// Whether this frame runs a generator or advances a `yield from` delegate;
+    /// owns the running generator's reference until the frame yields or returns.
+    generator: GeneratorRole,
 }
 
 /// Narrows a VM stack index to the frame's `u32` field.
@@ -418,7 +440,9 @@ impl<'code> CallFrame<'code> {
             is_parked: false,
             namespace: None,
             is_initializer: false,
+            result: FrameResult::Value,
             import_from_module: None,
+            generator: GeneratorRole::default(),
         }
     }
 
@@ -442,7 +466,9 @@ impl<'code> CallFrame<'code> {
         self.should_return = false;
         self.is_parked = true;
         self.is_initializer = false;
+        self.result = FrameResult::Value;
         debug_assert!(self.namespace.is_none(), "parked frame still owns a namespace");
+        debug_assert!(self.generator.is_plain(), "parked frame still runs a generator");
     }
 
     /// Creates a new call frame for a function call.
@@ -475,7 +501,9 @@ impl<'code> CallFrame<'code> {
             is_parked: false,
             namespace,
             is_initializer: false,
+            result: FrameResult::Value,
             import_from_module: None,
+            generator: GeneratorRole::default(),
         }
     }
 }
@@ -617,6 +645,8 @@ pub struct SerializedFrame {
     /// `None` instead of leaving the instance on the stack.
     #[serde(rename = "I")]
     is_initializer: bool,
+    #[serde(default, rename = "R")]
+    result: FrameResult,
 
     /// Frame namespace, with ownership of its dict references (see
     /// `CallFrame.namespace`).
@@ -626,6 +656,11 @@ pub struct SerializedFrame {
     /// The `from ... import` in progress, if the frame suspended inside one.
     #[serde(default, rename = "M")]
     import_from_module: Option<StringId>,
+
+    /// The frame's generator role, owning a running generator's reference (see
+    /// `CallFrame.generator`).
+    #[serde(default, rename = "G", skip_serializing_if = "GeneratorRole::is_plain")]
+    generator: GeneratorRole,
 }
 
 impl CallFrame<'_> {
@@ -645,8 +680,10 @@ impl CallFrame<'_> {
             exception_stack_base: self.exception_stack_base(),
             call_offset: self.call_offset,
             is_initializer: self.is_initializer,
+            result: self.result,
             namespace: mem::take(&mut self.namespace),
             import_from_module: self.import_from_module,
+            generator: mem::take(&mut self.generator),
         }
     }
 }
@@ -710,6 +747,7 @@ impl VMSnapshot {
             stack.drop_with(heap);
             for frame in frames {
                 frame.namespace.drop_with(heap);
+                frame.generator.drop_with(heap);
             }
             scheduler.cleanup(heap);
             state.modules.remove_unfinished(heap);
@@ -837,6 +875,8 @@ pub struct VM<'h> {
     /// maintain it. Not serialized: it is reconstructed from the active frame
     /// count, excluding root and frozen frames, on `restore` and async switches.
     recursion_depth: usize,
+    /// Active implementation frames, independently bounded and reconstructed on restore/task switches.
+    frozen_frame_depth: usize,
 
     /// Reusable scratch buffer for building a sync call's locals, avoiding a
     /// `malloc`/`free` per call. Only held transiently within
@@ -899,6 +939,7 @@ impl<'h> VM<'h> {
             pending_effect: None,
             pending_lookup_effect: None,
             recursion_depth: 0,
+            frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
@@ -943,12 +984,15 @@ impl<'h> VM<'h> {
                     is_parked: false,
                     namespace: sf.namespace,
                     is_initializer: sf.is_initializer,
+                    result: sf.result,
                     import_from_module: sf.import_from_module,
+                    generator: sf.generator,
                 }
             })
             .collect();
 
         let current_frame_depth = frame_recursion_depth(frames.iter().map(|f| f.function_id), interns);
+        let current_frozen_depth = frozen_frame_depth(frames.iter().map(|f| f.function_id), interns);
         let mut frames = frames;
         let current_frame = frames
             .pop()
@@ -972,6 +1016,7 @@ impl<'h> VM<'h> {
             pending_effect: snapshot.pending_effect,
             pending_lookup_effect: snapshot.pending_lookup_effect,
             recursion_depth: current_frame_depth,
+            frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
@@ -1325,8 +1370,7 @@ impl<'h> VM<'h> {
                 Opcode::LoadTrue => self.push(Value::Bool(true)),
                 Opcode::LoadFalse => self.push(Value::Bool(false)),
                 Opcode::BuildCell => {
-                    let cell_id = self.heap.allocate(HeapData::Cell(CellValue(Value::Undefined)));
-                    self.push(Value::Ref(cell_id));
+                    self.push(Value::allocate(CellValue(Value::Undefined), self.heap));
                 }
                 Opcode::LoadSmallInt => {
                     let n = self.current_frame.fetch_i8();
@@ -1377,7 +1421,11 @@ impl<'h> VM<'h> {
                 }
                 Opcode::DeleteLocal => {
                     let slot = u16::from(self.current_frame.fetch_u8());
-                    self.delete_local(slot);
+                    try_catch!(self, self.delete_local(slot, false));
+                }
+                Opcode::DeleteLocalW => {
+                    let (slot, class_scope) = self.current_frame.fetch_u16_u8();
+                    try_catch!(self, self.delete_local(slot, class_scope != 0));
                 }
                 Opcode::DeleteGlobal => {
                     let slot = self.current_frame.fetch_u16();
@@ -1421,7 +1469,7 @@ impl<'h> VM<'h> {
                 }
                 Opcode::DeleteCell => {
                     let slot = self.current_frame.fetch_u16();
-                    self.delete_cell(slot);
+                    try_catch!(self, self.delete_cell(slot));
                 }
                 // Binary Operations - route through exception handling for tracebacks
                 Opcode::BinaryAdd => try_catch!(self, self.binary_add()),
@@ -1566,6 +1614,13 @@ impl<'h> VM<'h> {
                         catch!(self, e);
                     }
                 }
+                Opcode::DeleteSubscr => {
+                    let index = self.pop();
+                    let obj = self.pop();
+                    let result = obj.py_delitem(index, self);
+                    obj.drop_with(self);
+                    try_catch!(self, result);
+                }
                 Opcode::LoadAttr => {
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
@@ -1591,7 +1646,15 @@ impl<'h> VM<'h> {
                 Opcode::StoreAttr => {
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
-                    try_catch!(self, self.store_attr(name_id));
+                    match self.store_attr(name_id) {
+                        Ok(CallResult::Value(value)) => value.drop_with(self),
+                        Ok(CallResult::FramePushed) => self.current_frame_mut().result = FrameResult::Discard,
+                        Ok(other) => {
+                            let error = self.unsupported_call_result(other);
+                            catch!(self, error);
+                        }
+                        Err(error) => catch!(self, error),
+                    }
                 }
                 // Control Flow - use self.current_frame.ip directly for jumps
                 Opcode::Jump => {
@@ -1749,12 +1812,14 @@ impl<'h> VM<'h> {
                         }
 
                         // Create FunctionDefaults on heap and push reference
-                        let heap_id = self.heap.allocate(HeapData::FunctionDefaults(FunctionDefaults {
-                            func_id,
-                            defaults,
-                            globals,
-                        }));
-                        self.push(Value::Ref(heap_id));
+                        self.push(Value::allocate(
+                            FunctionDefaults {
+                                func_id,
+                                defaults,
+                                globals,
+                            },
+                            self.heap,
+                        ));
                     }
                 }
                 Opcode::MakeClosure => {
@@ -1800,13 +1865,15 @@ impl<'h> VM<'h> {
                     }
 
                     // Create Closure on heap and push reference
-                    let heap_id = self.heap.allocate(HeapData::Closure(Closure {
-                        func_id,
-                        cells: cells.into_boxed_slice(),
-                        defaults: defaults.into_boxed_slice(),
-                        globals,
-                    }));
-                    self.push(Value::Ref(heap_id));
+                    self.push(Value::allocate(
+                        Closure {
+                            func_id,
+                            cells: cells.into_boxed_slice(),
+                            defaults: defaults.into_boxed_slice(),
+                            globals,
+                        },
+                        self.heap,
+                    ));
                 }
                 // Exception Handling
                 Opcode::Raise => {
@@ -1881,9 +1948,41 @@ impl<'h> VM<'h> {
                         Err(err) => catch!(self, err),
                     }
                 }
+                Opcode::Yield => {
+                    let mode = self.current_frame.fetch_u8();
+                    let exit = if mode == YIELD_FROM {
+                        match self.yield_from() {
+                            Ok(exit) => exit,
+                            Err(error) => {
+                                catch!(self, error);
+                                None
+                            }
+                        }
+                    } else {
+                        self.yield_value()
+                    };
+                    if let Some(exit) = exit {
+                        return Ok(exit);
+                    }
+                }
                 // Return
                 Opcode::ReturnValue => {
                     let value = self.pop();
+                    if !self.current_frame.generator.is_plain() {
+                        if self.current_frame.generator.is_generator() {
+                            if let Some(error) = self.return_from_generator(value) {
+                                return Err(error);
+                            }
+                            yield_if_parked!(self);
+                        } else {
+                            match self.return_to_delegating_generator(value) {
+                                Ok(Some(exit)) => return Ok(exit),
+                                Ok(None) => {}
+                                Err(error) => catch!(self, error),
+                            }
+                        }
+                        continue;
+                    }
                     if self.suspended_frames.is_empty() {
                         // Last frame - check if this is main task or spawned task
                         let is_main_task = self.is_main_task();
@@ -1909,6 +2008,7 @@ impl<'h> VM<'h> {
                         continue;
                     }
                     // Read the initializer flag before popping the frame.
+                    let result = self.current_frame().result;
                     let is_init = self.current_frame().is_initializer;
                     // Pop current frame; `stop` requests returning to the host
                     // (e.g. `evaluate_function`).
@@ -1945,6 +2045,23 @@ impl<'h> VM<'h> {
                         // Instance (or imported module) already on the caller's
                         // stack — push nothing.
                         try_catch!(self, self.finish_module_init());
+                    } else if matches!(result, FrameResult::MatchAttr) && !stop {
+                        let Value::Ref(id) = &value else {
+                            unreachable!("match continuation returns a tuple")
+                        };
+                        let HeapData::Tuple(pair) = self.heap.get(*id) else {
+                            unreachable!("match continuation returns a tuple")
+                        };
+                        let [attr, found] = pair.as_slice() else {
+                            unreachable!("match continuation returns a pair")
+                        };
+                        let attr = attr.clone_with_heap(self.heap);
+                        let found = found.clone_with_heap(self.heap);
+                        value.drop_with(self);
+                        self.push(attr);
+                        self.push(found);
+                    } else if matches!(result, FrameResult::Discard) && !stop {
+                        value.drop_with(self);
                     } else if stop {
                         // This frame indicated evaluation should stop - return to host with value
                         // e.g. `evaluate_function`
@@ -2033,15 +2150,24 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Loads a top-level built-in, a cached file module or a vendored CPython
-    /// module, or suspends with [`OsFunctionCall::Import`]: the host's value
-    /// becomes the module, and a host with no such module falls back to a `.py`
-    /// file (see `module_finder`). `LoadSubmodule` resolves the remaining dotted components.
+    /// Loads the first module in an import: a top-level name or the package named by leading dots.
+    /// `LoadSubmodule` resolves the remaining dotted components.
     fn load_module(&mut self, module_id: u16) -> RunResult<CallResult> {
         let name_id = StringId::from_index(module_id);
-        match self.interns.static_string(name_id).and_then(StandardLib::from_static) {
+        let name = self.interns.get_str(name_id);
+        if name.starts_with('.') {
+            // `from . import x`: the compiler names the package by its dots alone
+            self.import_relative_package(name.len())
+        } else {
+            self.import_absolute(name, self.interns.static_string(name_id))
+        }
+    }
+
+    /// Loads a native module before consulting the file cache, vendored sources or host.
+    pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
+        match static_name.and_then(StandardLib::from_static) {
             Some(module) => Ok(CallResult::Value(Value::Ref(module.create(self)))),
-            None => self.import_top_level(self.interns.get_str(name_id)),
+            None => self.import_top_level(name),
         }
     }
 
@@ -2423,7 +2549,10 @@ impl<'h> VM<'h> {
         // Sync instruction_ip to the restored caller so exception table lookups
         // target the correct frame after returning from a nested run() call.
         self.instruction_ip = self.current_frame.ip;
-        if !self.current_frame.is_parked && !is_frozen {
+        if is_frozen {
+            debug_assert!(self.frozen_frame_depth > 0, "frozen frame must own a depth reservation");
+            self.frozen_frame_depth -= 1;
+        } else if !self.current_frame.is_parked {
             self.decr_recursion();
         }
         should_return
@@ -2447,6 +2576,10 @@ impl<'h> VM<'h> {
         if let Some(namespace) = frame.namespace {
             namespace.drop_with(self.heap);
         }
+        // A generator frame discarded without yielding or returning completes it.
+        if !frame.generator.is_plain() {
+            frame.generator.drop_with(self.heap);
+        }
     }
 
     /// Drops the current task's operand and exception stacks and discards its frames.
@@ -2456,9 +2589,12 @@ impl<'h> VM<'h> {
         self.exception_stack.drain(..).drop_with(self.heap);
         for frame in self.suspended_frames.drain(..) {
             frame.namespace.drop_with(self.heap);
+            frame.generator.drop_with(self.heap);
         }
         self.current_frame.namespace.take().drop_with(self.heap);
+        mem::take(&mut self.current_frame.generator).drop_with(self.heap);
         self.current_frame.park(self.module_code);
+        self.frozen_frame_depth = 0;
     }
 
     /// Runs the trial-deletion cycle collector.
@@ -2691,8 +2827,8 @@ impl<'h> VM<'h> {
         let value = match self.interns.get_str(name_id) {
             "__name__" => Value::InternString(self.interns.intern_static(StaticStrings::DunderMain)),
             "__debug__" => Value::Bool(true),
-            "__file__" => allocate_string(self.env.file(), self.heap),
-            "__annotations__" => Value::Ref(self.heap.allocate(HeapData::Dict(Dict::new()))),
+            "__file__" => Value::from_str(self.env.file(), self.heap),
+            "__annotations__" => Value::allocate(Dict::new(), self.heap),
             "__doc__" | "__spec__" | "__package__" => Value::None,
             _ => return None,
         };
@@ -2716,11 +2852,21 @@ impl<'h> VM<'h> {
         old_value.drop_with(self);
     }
 
-    /// Deletes a local variable (sets it to Undefined).
-    fn delete_local(&mut self, slot: u16) {
-        let index = self.current_frame.stack_base() + slot as usize;
+    /// Unbinds a function local or a class namespace entry.
+    fn delete_local(&mut self, slot: u16, class_scope: bool) -> RunResult<()> {
+        let index = self.current_frame.stack_base() + usize::from(slot);
         let old_value = mem::replace(&mut self.stack[index], Value::Undefined);
-        old_value.drop_with(self);
+        if matches!(old_value, Value::Undefined) {
+            let name = self.current_frame.code.local_name(slot);
+            Err(if class_scope {
+                self.name_error(slot, name)
+            } else {
+                self.unbound_local_error(slot, name)
+            })
+        } else {
+            old_value.drop_with(self);
+            Ok(())
+        }
     }
 
     /// Loads a global variable and pushes it onto the stack.
@@ -2788,8 +2934,6 @@ impl<'h> VM<'h> {
     ///
     /// Raises `NameError` if the slot is already `Undefined`.
     fn delete_global(&mut self, slot: u16) -> RunResult<()> {
-        // TODO: the `Undefined` branch is currently unreachable from Python source,
-        // needs support for the `del` statement.
         if matches!(self.globals[slot as usize], Value::Undefined) {
             let name = self.global_name(slot);
             return Err(self.name_error(slot, name));
@@ -2799,17 +2943,49 @@ impl<'h> VM<'h> {
         Ok(())
     }
 
+    /// Reads the current value of the first positional parameter, including `Undefined`.
+    pub(crate) fn frame_first_positional(&self) -> Option<&Value> {
+        let func = self.interns.get_function(self.current_frame.function_id?);
+        func.signature.has_positional_param().then(|| {
+            let cell_slot = func
+                .cell_var_slots
+                .iter()
+                .zip(&func.cell_param_indices)
+                .find_map(|(&slot, &index)| (index == Some(0)).then_some(slot));
+            if let Some(slot) = cell_slot {
+                self.local_cell_value(slot.as_u16())
+            } else {
+                &self.stack[self.current_frame.stack_base()]
+            }
+        })
+    }
+
+    /// Reads a captured free variable, not a local of the same name.
+    pub(crate) fn frame_free_var(&self, name: &str) -> Option<&Value> {
+        let func = self.interns.get_function(self.current_frame.function_id?);
+        let slot = func.free_var_slots.iter().map(|slot| slot.as_u16()).find(|&slot| {
+            func.code
+                .local_name(slot)
+                .is_some_and(|id| self.interns.get_str(id) == name)
+        })?;
+        Some(self.local_cell_value(slot))
+    }
+
+    /// Reads the payload of a closure cell held in a frame local.
+    fn local_cell_value(&self, slot: u16) -> &Value {
+        let HeapData::Cell(cell) = self.heap.get(self.cell_id_from_local(slot)) else {
+            unreachable!("cell slots hold cells")
+        };
+        &cell.0
+    }
+
     /// Loads from a closure cell and pushes onto the stack.
     ///
     /// The cell `HeapId` is read from the frame's local variable slot on the stack
     /// (cells are stored as `Value::Ref(cell_id)` at known positions in the locals region).
     /// Returns a `NameError` if the cell value is undefined (free variable not bound).
     fn load_cell(&mut self, slot: u16) -> RunResult<()> {
-        let cell_id = self.cell_id_from_local(slot);
-        let value = match self.heap.get(cell_id) {
-            HeapData::Cell(c) => c.0.clone_with_heap(self),
-            _ => panic!("LoadCell: entry is not a Cell"),
-        };
+        let value = self.local_cell_value(slot).clone_with_heap(self);
 
         // An undefined value raises the error CPython picks by cell kind: the
         // free-variable NameError only for a cell *captured* from an enclosing
@@ -2817,12 +2993,7 @@ impl<'h> VM<'h> {
         // nested functions) is an ordinary UnboundLocalError, like any local.
         if matches!(value, Value::Undefined) {
             value.drop_with(self);
-            let name = self.current_frame.code.local_name(slot);
-            Err(if self.is_free_var_slot(slot) {
-                self.free_var_error(name)
-            } else {
-                self.unbound_local_error(slot, name)
-            })
+            Err(self.unbound_cell_error(slot))
         } else {
             self.push(value);
             Ok(())
@@ -2878,14 +3049,9 @@ impl<'h> VM<'h> {
         mem::swap(&mut cell.get_mut(this.heap).0, value);
     }
 
-    /// Unbinds a closure cell: replaces its contents with `Undefined`, so a
-    /// later [`Self::load_cell`] raises the free-variable `NameError` —
-    /// CPython's `DELETE_DEREF` cleanup of a captured `except ... as` target.
-    /// The only emitter stores `None` first, so the cell is never already
-    /// unbound here (no error path, unlike [`Self::delete_global`]).
-    fn delete_cell(&mut self, slot: u16) {
+    /// Unbinds a closure cell, distinguishing an unbound local from a free variable.
+    fn delete_cell(&mut self, slot: u16) -> RunResult<()> {
         let value = Value::Undefined;
-        // the guard drops the cell's previous contents after the swap
         let this = self;
         defer_drop_mut!(value, this);
 
@@ -2894,6 +3060,21 @@ impl<'h> VM<'h> {
             panic!("DeleteCell: entry is not a Cell")
         };
         mem::swap(&mut cell.get_mut(this.heap).0, value);
+        if matches!(value, Value::Undefined) {
+            Err(this.unbound_cell_error(slot))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Builds the error for an unbound cell based on whether this frame owns it.
+    fn unbound_cell_error(&self, slot: u16) -> RunError {
+        let name = self.current_frame.code.local_name(slot);
+        if self.is_free_var_slot(slot) {
+            self.free_var_error(name)
+        } else {
+            self.unbound_local_error(slot, name)
+        }
     }
 }
 

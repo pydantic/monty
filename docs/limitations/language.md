@@ -11,20 +11,12 @@ any code runs.
     `__init__`/`__repr__`/`__str__`, class variables of arbitrary expressions).
     Rejected at parse time: metaclasses (`class Foo(metaclass=M):`), `**kwargs`
     in a class statement, and class-body statements other than `def`, a simple
-    `name [: T] = <expr>` assignment, `pass`, or a docstring. Classes can inherit
+    `name [: T] = <expr>` assignment, `del`, `pass`, or a docstring. Classes can inherit
     from other classes and `object` but not from native types, and there is no
     general dunder protocol. See [classes.md](classes.md).
-- **Decorators** (`@deco`) — supported on classes and on top-level or nested
-    `def`/`async def`, taking any callable in scope, evaluated in the enclosing
-    scope and applied bottom-up. Rejected at parse time on **methods**, so
-    `@classmethod`, `@staticmethod`, `@property` and any decorator on a `def`
-    inside a class body are unavailable. See [classes.md](classes.md).
 - **`async with` statements** — not yet supported.
-- **`yield` / `yield from` expressions** — no generator functions. Generator
-    *expressions* (`(x for x in ...)`) parse but currently materialize to a
-    `list` rather than a lazy iterator, a known temporary divergence; see
-    `iter__generator_expr_type.py`.
-- **`del` statements** — neither `del x` nor `del d[k]` parse.
+- **Async generator functions and expressions** — rejected with `NotImplementedError`.
+    See [generators.md](generators.md).
 - **`try*` / `except*` exception groups** — PEP 654 syntax rejected.
 - **`type` aliases** (PEP 695 `type Foo = int`).
 - **`async for` loops** and **async comprehensions**.
@@ -52,6 +44,10 @@ Unpacking a named tuple into too few targets reports its total length, for examp
 `ValueError: too many values to unpack (expected 1, got 2)`. CPython omits `got 2` for named tuples.
 
 See [comprehensions.md](comprehensions.md) for the comprehension target restriction.
+
+## Deletion
+
+Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, where CPython names the kind of target.
 
 ## Source nesting depth
 
@@ -99,11 +95,26 @@ See [comprehensions.md](comprehensions.md) for the comprehension target restrict
 
 ## Imports
 
-- Only the bundled stdlib modules listed in [modules.md](modules.md) can be
-    imported. Importing anything else raises `ModuleNotFoundError`.
-- Relative imports (`from . import x`) raise `ImportError: "attempted relative import with no known parent package"`;
-    there is no package
-    system.
+- Imports can load bundled modules, [host modules](modules.md#host-modules) and
+    [modules from files](modules.md#modules-from-files).
+    Monty does not search the host Python installation.
+- Relative imports (`from . import x`, `from ..pkg import y`) resolve against the importing module's `__package__`,
+    else its `__name__` (less the last component unless `__path__` is set), as CPython does, with these differences:
+    - `__spec__` is never consulted, and falling back on `__name__` issues no `ImportWarning`.
+    - The main script and REPL feeds have no package, even if they assign `__package__`, so a relative import there
+        raises `ImportError: attempted relative import with no known parent package`.
+        `exec()` with an explicit globals dict reads that dict's `__package__` and `__name__`.
+    - Each component of the resolved package name must be a Python identifier and not a keyword.
+        For example, with `__package__ = 'my-plugin'`, `from . import x` raises `ModuleNotFoundError` even if the
+        package exists; CPython can import it.
+    - If neither `pkg` nor `pkg.sub` is loaded, `exec('from . import x', {'__package__': 'pkg.sub'})` raises
+        `ModuleNotFoundError` naming `pkg.sub` instead of importing `pkg` first as CPython does.
+        This can fail even when both packages exist, including when a previous import of those packages raised.
+    - If `pkg/__init__.py` imports `pkg.sibling` and then raises, a later `from .sibling import x` in a surviving
+        module of `pkg` can rerun the initializer, repeating its side effects or raising again.
+        CPython uses the cached `pkg.sibling` without rerunning the initializer.
+    - With `__package__ = 'os.path'`, `from .missing import x` reports `No module named 'posixpath.missing'` instead
+        of naming `os.path.missing` as CPython does.
 - `__import__` is not defined.
 
 ## `__future__` imports
@@ -157,6 +168,8 @@ via `global __name__` inside a function, and augmented assignment like
 `NotImplementedError: cannot reassign read-only module attribute '<name>'`.
 CPython instead *allows* rebinding most of them (it is how you set a module
 docstring), and rejects only `__debug__`, with a `SyntaxError`.
+Deleting one of these names raises `NameError` when there is no namespace entry behind it, except `del __debug__`,
+which is a `SyntaxError` as in CPython.
 
 Binding one of these names as a **function local** is allowed (it is an
 ordinary local in a separate namespace), matching CPython, except `__debug__`,
@@ -184,7 +197,10 @@ nor safe to surface in the sandbox.
 
 ## Function objects
 
-A function exposes only `__annotations__` and `__annotate__` (see [typing.md](typing.md#annotations)):
+A function exposes only `__annotations__`, `__annotate__` (see [typing.md](typing.md#annotations)), `__defaults__` and
+`__kwdefaults__`.
+Both `__defaults__` and `__kwdefaults__` are read-only and built on each access (`f.__defaults__ is f.__defaults__` is
+`False` when non-`None`); CPython caches them on the function object and permits assignment.
 `__name__`, `__doc__`, `__qualname__` and `__module__` all raise
 `AttributeError: 'function' object has no attribute '<name>'`, and attributes cannot be set —
 `fn.tag = True` raises
@@ -261,10 +277,10 @@ another order (`Counter(a=x, b=x, c=x).most_common(2)` is
 
 ## What *does* work
 
-- Functions (`def`, `async def`), nested functions, closures, and decorators on
-    them, but not on methods (see above).
-- List / dict / set comprehensions; generator comprehensions degrade to
-    lists (see above).
+- Functions (`def`, `async def`), nested functions, closures, and decorators on functions and methods.
+- List, dict and set comprehensions and generator expressions.
+- Generator functions with `yield`, `yield from` and `send()`; see
+    [generators.md](generators.md).
 - `try` / `except` / `else` / `finally`, `raise ... from ...`.
 - `for` / `while` / `if` / `elif` / `else`, `break`, `continue`, `pass`,
     `assert`, `global`, `nonlocal`, `return`.

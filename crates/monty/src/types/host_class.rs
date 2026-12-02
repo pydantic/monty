@@ -10,7 +10,7 @@ use monty_types::{
     unstable::{ClassEq, ClassHash, ClassTypeNode},
 };
 
-use super::{Dict, LazyHeapSet, PyTrait, list::repr_should_truncate, str::allocate_string};
+use super::{Dict, LazyHeapSet, PyTrait, list::repr_should_truncate};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -19,8 +19,7 @@ use crate::{
     hash::HashValue,
     heap::{
         BorrowedHeapRead, BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem,
-        HeapObjectRead, HeapRead, HeapReadMut, HeapReadOutput, HeapReader, heap_read_ref_as_field,
-        heap_read_ref_as_field_mut,
+        HeapObjectRead, HeapRead, HeapReadMut, HeapReader, heap_read_ref_as_field, heap_read_ref_as_field_mut,
     },
     intern::Interns,
     types::{Type, TypeRef, Union},
@@ -146,11 +145,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
             .to_cow(vm.interns)
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        // Host class instances don't have a length
-        None
-    }
-
     fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let mut value_guard = DropGuard::new(value, vm);
         let name = name.as_value(value_guard.ctx().heap);
@@ -161,7 +155,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(HeapReadOutput::HostClass(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<HostClass>(vm.heap) else {
             return Ok(None);
         };
         // Equal only for the same class (one type entry per class uuid, so the
@@ -495,10 +489,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         Type::Type.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Union::heap_or(self, other, vm)
     }
@@ -516,7 +506,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(HeapReadOutput::HostClassType(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<HostClassType>(vm.heap) else {
             return Ok(None);
         };
         // Same class identity — uuids are collision-free, so no name gate
@@ -540,16 +530,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         Ok(write!(f, "<class '{}'>", self.get(vm.heap).name(vm.interns))?)
     }
 
-    /// Resolves `Type.attr`: `__name__`, then eager class attrs, then a lazy
-    /// host lookup for public names.
+    /// Resolves `Type.attr`: `__name__`, then eager class attrs (with
+    /// `__qualname__` falling back to the class name), then a lazy host lookup
+    /// for public names.
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let attr_name = attr.as_str(vm.interns);
         if attr_name == "__name__" {
             let name = self.get(vm.heap).name(vm.interns).to_owned();
-            return Ok(Some(CallResult::Value(allocate_string(name, vm.heap))));
+            return Ok(Some(CallResult::Value(Value::from_str(name, vm.heap))));
         }
         match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.interns) {
             Some(value) => Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap)))),
+            None if attr_name == "__qualname__" => {
+                let name = self.get(vm.heap).name(vm.interns).to_owned();
+                Ok(Some(CallResult::Value(Value::from_str(name, vm.heap))))
+            }
             None if !attr_name.starts_with('_') => Ok(Some(CallResult::AttrLookup {
                 name: attr.clone(),
                 class_name: self.get(vm.heap).name(vm.interns).to_owned(),

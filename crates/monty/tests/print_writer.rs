@@ -186,6 +186,12 @@ fn run_and_capture(code: &str) -> String {
 }
 
 #[test]
+fn import_this_prints_once() {
+    let output = run_and_capture("from this import s\nimport this");
+    assert_snapshot!(output);
+}
+
+#[test]
 fn print_single_string() {
     assert_snapshot!(run_and_capture("print('hello')"), @"hello
 ");
@@ -461,6 +467,6 @@ fn print_file_other_than_a_sys_stream_raises() {
         .expect_err("only sys.stdout and sys.stderr can be written to");
     assert_snapshot!(
         err.message().unwrap(),
-        @"print() 'file' argument must be sys.stdout or sys.stderr, not int"
+        @"print() 'file' argument must be sys.stdout, sys.stderr, io.StringIO or io.BytesIO, not int"
     );
 }

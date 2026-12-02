@@ -22,11 +22,9 @@ access raises `AttributeError`.
     `"win32"`. Code that branches on the host OS will not work; the sandbox
     does not expose which OS it runs on.
 - `sys.copyright` — Monty's copyright line, not CPython's.
-- `sys.builtin_module_names` — every module Monty can import, since they are
-    all compiled into the interpreter. CPython lists only its C modules, so the
-    tuple differs: it includes `json`, `re`, `typing` and the other modules that
-    are pure Python in CPython, and omits `builtins`, `time` and everything else
-    Monty does not implement. See [modules.md](modules.md) for the module list.
+- `sys.builtin_module_names` lists the names of Monty's native modules, including aliases such as `posixpath`.
+    The tuple includes `json`, `re` and `typing`, which are not built-in modules in CPython.
+    Vendored Python modules and modules provided by the host are absent.
 - `sys.maxsize` — `2**63 - 1` on every target, including 32-bit wasm where the
     real container ceiling is lower. Resource limits bind long before either.
 - `sys.maxunicode` — `1114111` (`U+10FFFF`), as in CPython.
@@ -59,6 +57,7 @@ access raises `AttributeError`.
     counted by `len()`. They describe the GIL and thread-context machinery
     Monty does not have, so they raise `AttributeError`; the 18-element
     sequence itself matches CPython's.
+- `sys.stdin` / `sys.__stdin__` are both `None` because the sandbox has no standard input.
 - `sys.stdout` / `sys.stderr` — opaque marker objects with no methods. They
     cannot be written to via `.write()`, and `sys.stdout.flush()` and the rest
     raise `AttributeError`. They are useful only as `print(..., file=...)`,
@@ -69,7 +68,7 @@ access raises `AttributeError`.
 
 `path`, `modules`, `exit`, `exc_info`, `getrecursionlimit`,
 `getsizeof`, `getrefcount`, `intern`, `displayhook`, `excepthook`,
-`settrace`, `setprofile`, `stdin`, `__stdout__`, `_getframe`, `audit`.
+`settrace`, `setprofile`, `__stdout__`, `_getframe`, `audit`.
 
 `hash_info`, `int_info` and `thread_info` describe CPython's own C
 implementation — its string and integer hashing, its bignum digit layout, its

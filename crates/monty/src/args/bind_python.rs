@@ -23,10 +23,10 @@ use crate::{
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     expressions::Identifier,
-    heap::{DropGuard, DropWithContext, HeapData},
+    heap::{DropGuard, DropWithContext, Heap},
     intern::{Interns, StringId},
     resource_checks::check_estimated_size,
-    types::{Dict, allocate_tuple},
+    types::{Dict, allocate_tuple, dict},
     value::{VALUE_SIZE, Value},
 };
 
@@ -366,7 +366,7 @@ impl Signature {
         let mut excess_kwargs_guard = DropGuard::new(self.var_kwargs.is_some().then(Dict::new), vm);
         let (excess_kwargs, vm) = excess_kwargs_guard.as_parts_mut();
 
-        'kwargs: for (key, value) in keyword_args {
+        'kwargs: while let Some((key, value)) = keyword_args.next() {
             // Guard key: dropped on most paths, consumed into **kwargs via into_parts().
             let mut key_guard = DropGuard::new(key, vm);
             let (key, vm) = key_guard.as_parts_mut();
@@ -379,17 +379,6 @@ impl Signature {
             let Some(keyword_name) = key.as_either_str(vm.heap) else {
                 return Err(ExcType::type_error("keywords must be strings"));
             };
-
-            // Check if this keyword matches a positional-only param (error)
-            if let Some(pos_args) = &self.pos_args
-                && let Some(&param_id) = pos_args
-                    .iter()
-                    .find(|&&param_id| keyword_name.matches(param_id, vm.interns))
-            {
-                let func = vm.interns.get_str(func_name.name_id);
-                let param = vm.interns.get_str(param_id);
-                return Err(ExcType::type_error_positional_only(func, param));
-            }
 
             // Try positional-or-keyword params
             if let Some(args) = &self.args {
@@ -435,7 +424,10 @@ impl Signature {
 
             let func = vm.interns.get_str(func_name.name_id);
             let key_str = keyword_name.as_str(vm.interns);
-            return Err(ExcType::type_error_unexpected_keyword(func, key_str));
+            let pos_only = self.pos_args.iter().flatten().map(|&id| vm.interns.get_str(id));
+            return Err(keyword_args
+                .positional_only_error(func, key_str, pos_only, vm)
+                .unwrap_or_else(|| ExcType::type_error_unexpected_keyword(func, key_str)));
         }
 
         // 3.4. Raise the deferred too-many-positional error now that every
@@ -562,9 +554,8 @@ impl Signature {
         // Namespace layout: [pos_args][args][*args?][kwargs][**kwargs?]
         let (excess_kwargs, vm) = excess_kwargs_guard.into_parts();
         if let Some(excess_kwargs) = excess_kwargs {
-            let dict_id = vm.heap.allocate(HeapData::Dict(excess_kwargs));
             let last_slot = namespace.len() - 1;
-            namespace[last_slot] = Value::Ref(dict_id);
+            namespace[last_slot] = Value::allocate(excess_kwargs, vm.heap);
         }
 
         Ok(())
@@ -599,6 +590,40 @@ impl Signature {
         self.pos_defaults_count + self.arg_defaults_count + self.kwarg_defaults_count()
     }
 
+    /// Builds `f.__defaults__`: a tuple of positional default values, or `None` when none exist.
+    pub(crate) fn defaults_tuple(&self, defaults: &[Value], heap: &Heap) -> Value {
+        let count = self.pos_defaults_count + self.arg_defaults_count;
+        if count == 0 || defaults.len() < count {
+            Value::None
+        } else {
+            let items = defaults[..count].iter().map(|v| v.clone_with_heap(heap)).collect();
+            allocate_tuple(items, heap)
+        }
+    }
+
+    /// Builds `f.__kwdefaults__`: a dict of keyword-only default values, or `None` when none exist.
+    pub(crate) fn kwdefaults_dict(&self, defaults: &[Value], vm: &mut VM<'_>) -> RunResult<Value> {
+        let (Some(kwargs), Some(default_map)) = (&self.kwargs, &self.kwarg_default_map) else {
+            return Ok(Value::None);
+        };
+        let pair_count = self.kwarg_defaults_count();
+        if pair_count == 0 {
+            return Ok(Value::None);
+        }
+        dict::check_pairs_into_fresh_dict(pair_count, vm)?;
+        let kw_offset = self.pos_defaults_count + self.arg_defaults_count;
+        let mut pairs = Vec::with_capacity(pair_count);
+        for (&name_id, slot) in kwargs.iter().zip(default_map.iter()) {
+            if let Some(slot_idx) = slot
+                && let Some(val) = defaults.get(kw_offset + slot_idx)
+            {
+                pairs.push((Value::InternString(name_id), val.clone_with_heap(vm.heap)));
+            }
+        }
+        let dict = Dict::from_pairs(pairs, vm)?;
+        Ok(Value::allocate(dict, vm.heap))
+    }
+
     /// Returns the minimum number of positional arguments required.
     ///
     /// This is the total positional param count minus the number of defaults.
@@ -612,6 +637,11 @@ impl Signature {
         self.kwarg_default_map
             .as_deref()
             .map_or_default(|v| v.iter().filter(|&x| x.is_some()).count())
+    }
+
+    /// Whether the signature declares a first positional parameter, excluding `*args`.
+    pub(crate) fn has_positional_param(&self) -> bool {
+        self.pos_arg_count() != 0 || self.arg_count() != 0
     }
 
     /// Returns the number of positional-only parameters.

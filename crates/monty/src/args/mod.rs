@@ -4,9 +4,10 @@ mod from_value;
 
 use std::{mem, slice, vec::IntoIter};
 
+use ahash::AHashSet;
 pub(crate) use bind_native::{Bound, ErrorFamily, Param, ParamKind, ParamSpec, bind};
 pub(crate) use bind_python::Signature;
-pub(crate) use from_value::{ArgErrCtx, FromValue, FromValueFail, LaxBool, StrArg, is_long_int, long_int};
+pub(crate) use from_value::{ArgErrCtx, FromValue, FromValueFail, LaxBool, StrArg};
 pub(crate) use monty_macros::FromArgs;
 use monty_types::{
     CallArgs,
@@ -63,7 +64,7 @@ impl ArgValues {
 
     /// Whether any keyword argument was passed.
     #[must_use]
-    fn has_kwargs(&self) -> bool {
+    pub(crate) fn has_kwargs(&self) -> bool {
         match self {
             Self::Empty | Self::One(_) | Self::Two(_, _) => false,
             Self::Kwargs(kwargs) | Self::ArgsKargs { kwargs, .. } => !kwargs.is_empty(),
@@ -579,6 +580,33 @@ impl Iterator for KwargsValuesIter {
 }
 
 impl ExactSizeIterator for KwargsValuesIter {}
+
+impl KwargsValuesIter {
+    /// Finds positional-only conflicts at the first unmatched keyword, as CPython's `def` binder does.
+    /// Keys already consumed matched valid parameters, so only this key and the remaining keys matter.
+    fn positional_only_error<'a>(
+        &self,
+        func: &str,
+        first: &str,
+        pos_only: impl Iterator<Item = &'a str>,
+        vm: &VM<'_>,
+    ) -> Option<RunError> {
+        let mut pos_only = pos_only.peekable();
+        pos_only.peek()?;
+
+        let mut keywords = AHashSet::new();
+        match self {
+            Self::Empty => {}
+            Self::Inline(iter) => keywords.extend(iter.as_slice().iter().map(|(id, _)| vm.interns.get_str(*id))),
+            Self::Pairs(iter) => keywords.extend(iter.as_slice().iter().filter_map(|(key, _)| key.as_str(vm))),
+            Self::Dict(iter) => keywords.extend(iter.remaining_keys().filter_map(|key| key.as_str(vm))),
+        }
+        let conflicts: Vec<_> = pos_only
+            .filter(|&name| name == first || keywords.contains(name))
+            .collect();
+        (!conflicts.is_empty()).then(|| ExcType::type_error_positional_only(func, &conflicts.join(", ")))
+    }
+}
 
 impl<C: ContainsHeap> DropWithContext<C> for KwargsValuesIter {
     fn drop_with(self, heap: &mut C) {

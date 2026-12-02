@@ -11,6 +11,7 @@
 
 use std::{cell::OnceCell, cmp::Ordering, fmt::Write};
 
+use monty_macros::pyattrs;
 use smallvec::smallvec;
 
 use crate::{
@@ -18,12 +19,10 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
-    types::{
-        Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
-        str::{allocate_string, string_repr_fmt},
-    },
+    py_attrs::PyAttrs,
+    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple, str::string_repr_fmt},
     value::{EitherStr, Value},
 };
 
@@ -147,7 +146,7 @@ impl ReMatch {
             let (start, end) = if self.all_ascii {
                 (self.start, self.end)
             } else {
-                let text = self.subject.try_to_str(vm).expect("subject is always a str");
+                let text = self.subject.try_as_str(vm).expect("subject is always a str");
                 let start = byte_to_char_offset(text, self.start);
                 // Count only the matched slice for `end` instead of rescanning from zero.
                 (start, start + text[self.start..self.end].chars().count())
@@ -165,7 +164,7 @@ impl ReMatch {
         let char_offset = if self.all_ascii {
             byte_offset
         } else {
-            let text = self.subject.try_to_str(vm).expect("subject is always a str");
+            let text = self.subject.try_as_str(vm).expect("subject is always a str");
             byte_to_char_offset(text, byte_offset)
         };
         position_i64(char_offset)
@@ -178,7 +177,7 @@ impl ReMatch {
     /// Raises `IndexError` for invalid group numbers.
     fn get_group(&self, n: i64, heap: &Heap) -> RunResult<Value> {
         match n.cmp(&0) {
-            Ordering::Equal => Ok(allocate_string(self.full_match.as_str(), heap)),
+            Ordering::Equal => Ok(Value::from_str(self.full_match.as_str(), heap)),
             Ordering::Less => Err(ExcType::re_match_group_index_error()),
             Ordering::Greater => {
                 let idx = group_index(n);
@@ -186,7 +185,7 @@ impl ReMatch {
                     return Err(ExcType::re_match_group_index_error());
                 }
                 match &self.groups[idx] {
-                    Some(s) => Ok(allocate_string(s.as_str(), heap)),
+                    Some(s) => Ok(Value::from_str(s.as_str(), heap)),
                     None => Ok(Value::None),
                 }
             }
@@ -217,11 +216,11 @@ impl<'h> HeapRead<'h, ReMatch> {
         let this = self.get(vm.heap);
         let mut pairs = Vec::with_capacity(this.named_groups.len());
         for (name, idx) in &this.named_groups {
-            let key = allocate_string(name.as_str(), vm.heap);
+            let key = Value::from_str(name.as_str(), vm.heap);
             // idx is 1-based, groups vec is 0-based (index 0 = group 1)
             let value = if *idx > 0 && (*idx - 1) < this.groups.len() {
                 match &this.groups[*idx - 1] {
-                    Some(s) => allocate_string(s.as_str(), vm.heap),
+                    Some(s) => Value::from_str(s.as_str(), vm.heap),
                     None => default.clone_with_heap(vm),
                 }
             } else {
@@ -230,7 +229,7 @@ impl<'h> HeapRead<'h, ReMatch> {
             pairs.push((key, value));
         }
         let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
+        Ok(Value::allocate(dict, vm.heap))
     }
 }
 
@@ -242,7 +241,7 @@ impl ReMatch {
         let mut elements = smallvec![];
         for group in &self.groups {
             match group {
-                Some(s) => elements.push(allocate_string(s.as_str(), heap)),
+                Some(s) => elements.push(Value::from_str(s.as_str(), heap)),
                 None => elements.push(Value::None),
             }
         }
@@ -319,10 +318,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
         Type::ReMatch.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // Match objects use identity equality (handled before the heap read).
         Ok(None)
@@ -349,39 +344,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
                 let v = self.get(vm.heap).subject.clone_with_heap(vm);
                 Ok(Some(CallResult::Value(v)))
             }
-            _ => Err(ExcType::attribute_error(Type::ReMatch, attr.as_str(vm.interns))),
+            _ => Ok(None),
         }
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let result = match attr.static_string(vm.interns) {
-            Some(StaticStrings::Group) => call_group(self, args, vm)?,
-            Some(StaticStrings::Groups) => {
-                args.check_zero_args("re.Match.groups", vm.heap)?;
-                self.get(vm.heap).get_groups(vm.heap)
-            }
-            Some(StaticStrings::Groupdict) => {
-                let GroupdictArgs { default } = GroupdictArgs::from_args(args, vm)?;
-                let default = default.unwrap_or(Value::None);
-                let result = self.get_groupdict(&default, vm)?;
-                default.drop_with(vm);
-                result
-            }
-            Some(StaticStrings::Start) => {
-                let n = extract_optional_group_arg(args, "re.Match.start", 0, vm.heap)?;
-                self.get(vm.heap).get_start(n, vm)?
-            }
-            Some(StaticStrings::End) => {
-                let n = extract_optional_group_arg(args, "re.Match.end", 0, vm.heap)?;
-                self.get(vm.heap).get_end(n, vm)?
-            }
-            Some(StaticStrings::Span) => {
-                let n = extract_optional_group_arg(args, "re.Match.span", 0, vm.heap)?;
-                self.get(vm.heap).get_span(n, vm)?
-            }
-            _ => return Err(ExcType::attribute_error_method(Type::ReMatch, attr, args, vm)),
-        };
-        Ok(CallResult::Value(result))
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -405,33 +369,6 @@ impl HeapItem for ReMatch {
             stack.push(*id);
             #[cfg(feature = "memory-model-checks")]
             self.subject.dec_ref_forget();
-        }
-    }
-}
-
-/// Handles `m.group(...)` calls, supporting zero, one, or multiple arguments.
-///
-/// - `m.group()` → equivalent to `m.group(0)`, returns full match string
-/// - `m.group(n)` → returns the nth group (integer or named string)
-/// - `m.group(n1, n2, ...)` → returns a tuple of groups
-fn call_group<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    match args {
-        ArgValues::Empty => m.get(vm.heap).get_group(0, vm.heap),
-        ArgValues::One(v) => {
-            let result = resolve_group_arg(m.get(vm.heap), &v, vm);
-            v.drop_with(vm);
-            result
-        }
-        other => {
-            let pos = other.into_pos_only("re.Match.group", vm.heap)?;
-            defer_drop_mut!(pos, vm);
-            let mut elements_guard = DropGuard::new(smallvec::smallvec![], vm);
-            let (elements, vm) = elements_guard.as_parts_mut();
-            for val in pos.as_slice() {
-                elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);
-            }
-            let (elements, vm) = elements_guard.into_parts();
-            Ok(allocate_tuple(elements, vm.heap))
         }
     }
 }
@@ -503,4 +440,72 @@ fn group_index(n: i64) -> usize {
 struct GroupdictArgs {
     #[from_args(default)]
     default: Option<Value>,
+}
+
+pub(crate) struct PyReMatchImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
+    type Receiver = HeapRead<'heap, ReMatch>;
+
+    /// Handles `m.group(...)` calls, supporting zero, one, or multiple arguments.
+    ///
+    /// - `m.group()` → equivalent to `m.group(0)`, returns full match string
+    /// - `m.group(n)` → returns the nth group (integer or named string)
+    /// - `m.group(n1, n2, ...)` → returns a tuple of groups
+    #[pymethod(Group)]
+    fn group<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        match args {
+            ArgValues::Empty => m.get(vm.heap).get_group(0, vm.heap),
+            ArgValues::One(v) => {
+                let result = resolve_group_arg(m.get(vm.heap), &v, vm);
+                v.drop_with(vm);
+                result
+            }
+            other => {
+                let pos = other.into_pos_only("re.Match.group", vm.heap)?;
+                defer_drop_mut!(pos, vm);
+                let mut elements_guard = DropGuard::new(smallvec::smallvec![], vm);
+                let (elements, vm) = elements_guard.as_parts_mut();
+                for val in pos.as_slice() {
+                    elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);
+                }
+                let (elements, vm) = elements_guard.into_parts();
+                Ok(allocate_tuple(elements, vm.heap))
+            }
+        }
+    }
+
+    #[pymethod(Groups)]
+    fn groups<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("re.Match.groups", vm.heap)?;
+        Ok(m.get(vm.heap).get_groups(vm.heap))
+    }
+
+    #[pymethod(Groupdict)]
+    fn groupdict<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let GroupdictArgs { default } = GroupdictArgs::from_args(args, vm)?;
+        let default = default.unwrap_or(Value::None);
+        let result = m.get_groupdict(&default, vm)?;
+        default.drop_with(vm);
+        Ok(result)
+    }
+
+    #[pymethod(Start)]
+    fn start<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let n = extract_optional_group_arg(args, "re.Match.start", 0, vm.heap)?;
+        m.get(vm.heap).get_start(n, vm)
+    }
+
+    #[pymethod(End)]
+    fn end<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let n = extract_optional_group_arg(args, "re.Match.end", 0, vm.heap)?;
+        m.get(vm.heap).get_end(n, vm)
+    }
+
+    #[pymethod(Span)]
+    fn span<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let n = extract_optional_group_arg(args, "re.Match.span", 0, vm.heap)?;
+        m.get(vm.heap).get_span(n, vm)
+    }
 }

@@ -9,14 +9,15 @@
 
 use std::{iter, ops::Not};
 
-use ahash::AHashSet;
+use ahash::{AHashMap, AHashSet};
 
 use super::{CallFrame, VM};
 use crate::{
-    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY},
+    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    intern::{CompileInterns, FunctionId, StringId},
+    heap_data::CellValue,
+    intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     prepare::SnippetNames,
     types::{Dict, ForwardRef},
     value::Value,
@@ -368,6 +369,15 @@ impl<'h> VM<'h> {
             }
         }
         match globals {
+            FrameGlobals::Slots if flags & NAME_REQUIRE_BINDING != 0 => {
+                let value = &self.globals[usize::from(slot)];
+                if matches!(value, Value::Undefined) {
+                    Err(self.name_error(slot, Some(name_id)))
+                } else {
+                    self.push(value.clone_with_heap(self.heap));
+                    Ok(None)
+                }
+            }
             FrameGlobals::Slots if flags & NAME_CALLABLE != 0 && stringify.is_none() && !without_host => {
                 self.load_global_callable(slot, name_id);
                 Ok(None)
@@ -387,6 +397,8 @@ impl<'h> VM<'h> {
             FrameGlobals::Dict(dict) => {
                 if let Some(value) = self.namespace_get(dict, name_id)? {
                     self.push(value);
+                } else if flags & NAME_REQUIRE_BINDING != 0 {
+                    return Err(self.name_error(slot, Some(name_id)));
                 } else if let Some(builtin) = self.builtin_for_name(name_id) {
                     self.push(builtin);
                 } else if stringify.is_some() {
@@ -467,7 +479,7 @@ impl<'h> VM<'h> {
             *is_class,
             *globals,
         );
-        Value::Ref(self.heap.allocate(HeapData::ForwardRef(Box::new(forward_ref))))
+        Value::allocate(forward_ref, self.heap)
     }
 
     /// Whether a `FORWARDREF` annotation evaluation is on the stack, during
@@ -539,11 +551,13 @@ impl<'h> VM<'h> {
                 .filter(|name_id| *name_id != StringId::default())
                 .map(|name_id| (usize::from(slot), name_id))
         });
-        // Cell slots go last so a captured parameter's live cell value replaces
-        // the stale copy left in its parameter slot under the same name.
-        let cell_slots: AHashSet<usize> = frame
-            .function_id
-            .map(|id| this.interns.get_function(id))
+        let function = frame.function_id.map(|id| this.interns.get_function(id));
+        let captured_params: AHashMap<usize, usize> = function
+            .into_iter()
+            .flat_map(|func| func.cell_var_slots.iter().zip(&func.cell_param_indices))
+            .filter_map(|(cell, param)| param.map(|slot| (slot, cell.index())))
+            .collect();
+        let cell_slots: AHashSet<usize> = function
             .into_iter()
             .flat_map(|func| {
                 func.cell_var_slots
@@ -553,17 +567,22 @@ impl<'h> VM<'h> {
             })
             .collect();
         for (slot, name_id) in names.clone().filter(|(slot, _)| !cell_slots.contains(slot)) {
-            let value = this.stack[base + slot].clone_with_heap(this.heap);
+            // Read captured parameters through their cells at their original positions.
+            let value = if let Some(&cell) = captured_params.get(&slot) {
+                this.stack[base + cell]
+                    .get_as::<CellValue>(this.heap)
+                    .expect("captured parameter has a cell")
+                    .0
+                    .clone_with_heap(this.heap)
+            } else {
+                this.stack[base + slot].clone_with_heap(this.heap)
+            };
             this.snapshot_entry(dict_id, name_id, value)?;
         }
         for (slot, name_id) in names.filter(|(slot, _)| cell_slots.contains(slot)) {
-            let value = match &this.stack[base + slot] {
-                Value::Ref(cell_id) => match this.heap.get(*cell_id) {
-                    HeapData::Cell(cell) => cell.0.clone_with_heap(this.heap),
-                    _ => Value::Undefined,
-                },
-                _ => Value::Undefined,
-            };
+            let value = this.stack[base + slot]
+                .get_as::<CellValue>(this.heap)
+                .map_or(Value::Undefined, |cell| cell.0.clone_with_heap(this.heap));
             this.snapshot_entry(dict_id, name_id, value)?;
         }
         let (dict, _) = dict_guard.into_parts();
@@ -583,6 +602,24 @@ impl<'h> VM<'h> {
                     .is_none_or(|id| !self.interns.is_internal_function(id))
             })
             .expect("frozen code has a Python caller")
+    }
+
+    /// The caller frame's module name (`__name__`), for synthesizing a new
+    /// class's `__module__`: the `"__name__"` entry of an explicit globals dict
+    /// when bound, otherwise `'__main__'`.
+    pub(crate) fn caller_module_name(&self) -> Value {
+        if let Some(globals) = self
+            .namespace_frame()
+            .namespace
+            .as_deref()
+            .and_then(FrameNamespace::dict_globals)
+            && let HeapData::Dict(dict) = self.heap.get(globals)
+            && let Some(name) = dict.get_by_str("__name__", self.heap, self.interns)
+        {
+            name.clone_with_heap(self.heap)
+        } else {
+            Value::InternString(self.interns.intern_static(StaticStrings::DunderMain))
+        }
     }
 
     /// Stores one `locals()` entry, skipping unbound slots.

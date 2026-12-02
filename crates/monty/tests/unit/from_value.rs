@@ -6,8 +6,9 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
     heap::{Heap, HeapData},
+    intern::{CompileInterns, Interns},
     run::{Program, SessionTables},
-    types::{LongInt, str::allocate_string},
+    types::{Bytes, List, LongInt, NamedTuple},
 };
 
 fn with_test_vm<R>(f: impl for<'h> FnOnce(&mut VM<'h>) -> R) -> R {
@@ -15,6 +16,42 @@ fn with_test_vm<R>(f: impl for<'h> FnOnce(&mut VM<'h>) -> R) -> R {
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     program.with_test_vm(&mut heap, &mut tables, |vm| f(vm))
+}
+
+#[test]
+fn access_allocated_payload_by_type() {
+    with_test_vm(|vm| {
+        let bytes = Value::allocate(Bytes::new(vec![1, 2]), vm.heap);
+        let point = Value::allocate(NamedTuple::new("Point".to_owned(), vec![], vec![]), vm.heap);
+
+        assert_eq!(
+            bytes.read_as::<Bytes>(vm.heap).unwrap().get(vm.heap).as_slice(),
+            &[1, 2]
+        );
+        assert!(bytes.read_as::<List>(vm.heap).is_none());
+        assert!(Value::None.read_as::<Bytes>(vm.heap).is_none());
+
+        assert_eq!(bytes.get_as::<Bytes>(vm.heap).unwrap().as_slice(), &[1, 2]);
+        assert_eq!(point.get_as::<NamedTuple>(vm.heap).unwrap().name(vm.interns), "Point");
+        assert!(point.get_as::<Bytes>(vm.heap).is_none());
+        assert!(Value::None.get_as::<Bytes>(vm.heap).is_none());
+
+        point.drop_with(vm);
+        bytes.drop_with(vm);
+    });
+}
+
+#[test]
+fn borrow_bytes_from_intern_table_or_heap() {
+    let mut interns = Interns::default();
+    let id = CompileInterns::direct(&mut interns).intern_bytes(b"literal");
+    let mut heap = Heap::new(16, ResourceTracker::default());
+    let literal = Value::InternBytes(id);
+    let allocated = Value::allocate(Bytes::from(&b"allocated"[..]), &heap);
+    assert_eq!(literal.as_bytes_heap(&heap, &interns), Some(&b"literal"[..]));
+    assert_eq!(allocated.as_bytes_heap(&heap, &interns), Some(&b"allocated"[..]));
+    assert_eq!(Value::None.as_bytes_heap(&heap, &interns), None);
+    allocated.drop_with(&mut heap);
 }
 
 #[test]
@@ -224,12 +261,12 @@ fn bool_conversions() {
 #[test]
 fn str_arg_conversions() {
     with_test_vm(|vm| {
-        let s = allocate_string("hello", vm.heap);
+        let s = Value::from_str("hello", vm.heap);
         let str_arg = StrArg::from_value(s, vm).unwrap();
         assert_eq!(str_arg.as_str(vm), "hello");
         str_arg.drop_extracted(vm.heap);
 
-        let s2 = allocate_string("world", vm.heap);
+        let s2 = Value::from_str("world", vm.heap);
         let str_arg2 = StrArg::from_value(s2, vm).unwrap();
         str_arg2.drop_with(vm);
 
@@ -248,7 +285,7 @@ fn option_and_lax_bool_and_value() {
         // Option<T>
         assert_eq!(Option::<i64>::from_value(Value::Int(42), vm).unwrap(), Some(42));
         Option::<StrArg>::drop_extracted(None, vm.heap);
-        let s = allocate_string("opt", vm.heap);
+        let s = Value::from_str("opt", vm.heap);
         let opt = Option::<StrArg>::from_value(s, vm).unwrap();
         opt.drop_extracted(vm.heap);
 
@@ -329,11 +366,9 @@ fn default_trait_impls_and_unconstrained() {
 fn long_int_and_index_dunder_edge_cases() {
     with_test_vm(|vm| {
         // non-LongInt heap value
-        let s = allocate_string("not_long", vm.heap);
-        assert!(!is_long_int(&s, vm));
-        assert!(long_int(&s, vm).is_none());
-        assert!(!is_long_int(&Value::None, vm));
-        assert!(long_int(&Value::None, vm).is_none());
+        let s = Value::from_str("a heap-allocated string", vm.heap);
+        assert!(s.as_long_int(vm).is_none());
+        assert!(Value::None.as_long_int(vm).is_none());
 
         // resolve_index_dunder with None and Str
         assert!(matches!(resolve_index_dunder(Value::None, vm), Ok(Value::None)));

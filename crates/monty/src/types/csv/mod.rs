@@ -14,6 +14,7 @@ use std::{fmt::Write, mem};
 
 pub(crate) use dialect::{DIALECT_NAMES, Dialect, FmtParams, Quoting};
 pub(crate) use dict::{DictReader, DictWriter};
+use monty_macros::pyattrs;
 pub(crate) use reader::{FIELD_SIZE_LIMIT, Reader};
 use serde::{Deserialize, Serialize};
 pub(crate) use writer::{Writer, write_method};
@@ -23,8 +24,9 @@ use crate::{
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
+    py_attrs::PyAttrs,
     types::{LazyHeapSet, PyTrait, Type, TypeRef},
     value::{EitherStr, Value},
 };
@@ -85,7 +87,7 @@ impl CsvObject {
 
     /// Allocates this object on the heap.
     pub(crate) fn allocate(self, vm: &VM<'_>) -> Value {
-        Value::Ref(vm.heap.allocate(HeapData::Csv(Box::new(self))))
+        Value::allocate(self, vm.heap)
     }
 }
 
@@ -105,10 +107,6 @@ impl HeapItem for CsvObject {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, CsvObject> {
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         self.get(vm.heap).py_type().into()
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -154,7 +152,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CsvObject> {
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let Some(name) = attr.static_string(vm.interns) else {
-            return Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm.interns)));
+            return Ok(None);
         };
         let value = match (self.get(vm.heap), name) {
             (CsvObject::Reader(reader), StaticStrings::Dialect) => {
@@ -184,9 +182,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CsvObject> {
             (CsvObject::DictWriter(writer), StaticStrings::Writer) => writer.writer.clone_with_heap(vm.heap),
             (CsvObject::Dialect(dialect), name) => match dialect.attr(name, vm) {
                 Some(value) => value,
-                None => return Err(ExcType::attribute_error(Type::CsvDialect, attr.as_str(vm.interns))),
+                None => return Ok(None),
             },
-            _ => return Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm.interns))),
+            _ => return Ok(None),
         };
         Ok(Some(CallResult::Value(value)))
     }
@@ -233,20 +231,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CsvObject> {
         mem::replace(slot, value).drop_with(vm);
         Ok(())
     }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match (self.get(vm.heap).kind(), attr.static_string(vm.interns)) {
-            (Kind::Writer, Some(StaticStrings::Writerow)) => writer::writerow(self, args, vm),
-            (Kind::Writer, Some(StaticStrings::Writerows)) => writer::writerows(self, args, vm),
-            (Kind::DictWriter, Some(StaticStrings::Writerow)) => dict::writer_writerow(self, args, vm),
-            (Kind::DictWriter, Some(StaticStrings::Writerows)) => dict::writer_writerows(self, args, vm),
-            (Kind::DictWriter, Some(StaticStrings::Writeheader)) => dict::writer_writeheader(self, args, vm),
-            _ => {
-                let type_name = self.py_type_name(vm);
-                Err(ExcType::attribute_error_method(type_name, attr, args, vm))
-            }
-        }
-    }
 }
 
 /// `line_num` as a Python `int`.
@@ -254,4 +238,63 @@ fn line_num_value(line_num: u64) -> RunResult<Value> {
     i64::try_from(line_num)
         .map(Value::Int)
         .map_err(|_| ExcType::overflow_c_ssize_t())
+}
+
+pub(crate) struct PyCsvWriterImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyCsvWriterImpl {
+    type Receiver = HeapObjectRead<'heap, CsvObject>;
+
+    #[pymethod(Writerow)]
+    fn writerow<'h>(
+        this: &mut HeapObjectRead<'h, CsvObject>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        writer::writerow(this, args, vm)
+    }
+
+    #[pymethod(Writerows)]
+    fn writerows<'h>(
+        this: &mut HeapObjectRead<'h, CsvObject>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        writer::writerows(this, args, vm)
+    }
+}
+
+pub(crate) struct PyCsvDictWriterImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyCsvDictWriterImpl {
+    type Receiver = HeapObjectRead<'heap, CsvObject>;
+
+    #[pymethod(Writerow)]
+    fn writerow<'h>(
+        this: &mut HeapObjectRead<'h, CsvObject>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        dict::writer_writerow(this, args, vm)
+    }
+
+    #[pymethod(Writerows)]
+    fn writerows<'h>(
+        this: &mut HeapObjectRead<'h, CsvObject>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        dict::writer_writerows(this, args, vm)
+    }
+
+    #[pymethod(Writeheader)]
+    fn writeheader<'h>(
+        this: &mut HeapObjectRead<'h, CsvObject>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        dict::writer_writeheader(this, args, vm)
+    }
 }

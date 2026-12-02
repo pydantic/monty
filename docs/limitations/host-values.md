@@ -16,7 +16,8 @@ have their own identity rules.
 ## Lossy outputs
 
 Sandbox values without a host representation become strings rather than raising a conversion error.
-Examples include sandbox-defined class objects, functions and compiled `re` patterns, which return their repr text.
+Examples include `object()` instances, sandbox-defined class objects, functions and compiled `re` patterns, which return
+their repr text.
 Iterators return type placeholders, and a host-function proxy returned from the sandbox becomes its name.
 Python and JavaScript hosts cannot distinguish these from ordinary sandbox strings with the same text.
 Rust hosts can distinguish the corresponding `MontyNode` variants.
@@ -136,7 +137,7 @@ Field access, indexing, equality, `repr`, `_fields`, `_asdict()`, `_replace()` a
 - `_field_defaults` is always empty.
 - Fields starting with `_`, which `rename=True` produces, are kept, though a host namedtuple class cannot have them.
 - Each instance carries a `__dict__`, so it costs more memory than a `collections.namedtuple` instance, and field
-    access runs Python code rather than a C accessor, so it is slower.
+    access goes through `__getattr__` rather than a C accessor, so it is slower.
 
 ## Message size
 

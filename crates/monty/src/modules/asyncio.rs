@@ -32,7 +32,7 @@ use crate::{
         time::{HostSleep, host_sleep},
     },
     os_dispatch::{PostConversionEffect, SleepDestination},
-    types::{Module, Type, str::allocate_string},
+    types::{Module, Type},
     value::Value,
 };
 
@@ -89,17 +89,17 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     );
     module.set_attr(
         StaticStrings::FirstCompleted,
-        allocate_string("FIRST_COMPLETED", vm.heap),
+        Value::from_str("FIRST_COMPLETED", vm.heap),
         vm,
     );
     module.set_attr(
         StaticStrings::FirstException,
-        allocate_string("FIRST_EXCEPTION", vm.heap),
+        Value::from_str("FIRST_EXCEPTION", vm.heap),
         vm,
     );
     module.set_attr(
         StaticStrings::AllCompleted,
-        allocate_string("ALL_COMPLETED", vm.heap),
+        Value::from_str("ALL_COMPLETED", vm.heap),
         vm,
     );
 
@@ -246,8 +246,7 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         .map(|arg| arg.into_ref_id().expect("validated gather awaitable is heap-backed"))
         .collect();
     let gather_future = GatherFuture::new(items);
-    let id = vm.heap.allocate(HeapData::GatherFuture(Box::new(gather_future)));
-    Ok(Value::Ref(id))
+    Ok(Value::allocate(gather_future, vm.heap))
 }
 
 /// `asyncio.gather(*awaitables)` — variadic positional, no kwargs accepted.

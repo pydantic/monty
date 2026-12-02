@@ -69,23 +69,28 @@ behaviour also needs a `limitations/` entry.
 Patches stack: each applies, with no fuzz and in file-name order, on top of the ones before it, so several may edit one
 file. `--make-patch` saves only the edits the earlier patches do not make, so it adds a new last patch or replaces the
 last one; changing an earlier patch means editing it by hand and checking the later ones still apply.
-`make check-stdlib-patches` (CI) fails once a patch is no longer needed, i.e. its module's `<module>__module.py` case
-passes without it, so the PR that fixes the Monty gap drops the patch; that test case must exercise the patched code. A `Permanent: <why>`
-line in a patch's reason exempts it.
+`make check-stdlib-patches` (CI) fails if a module's `<module>__module.py` case passes without its patch.
+That test case must exercise the patched code.
+A `Permanent: <why>` line in a patch's reason exempts it from the check.
 An import finds them after the native `StandardLib` modules and before the host (`module_finder.rs`), running them like
 a module from a file with no OS call. A newly vendored module also goes in `SANDBOX_MODULE_NAMES`, the typeshed
-`COPY_FILES`/`VERSIONS`, `limitations/modules.md` and a `test_cases` file.
+`crates/monty-typeshed/vendor.toml` and `VERSIONS` patch, `limitations/modules.md` and a `test_cases` file.
 Only list modules that load: `make stdlib-candidates` reports each candidate's first blocker, then every syntax
 blocker in its source and the modules with only one syntax blocker (which may still have import or runtime
 blockers).
 
-The manifest’s `[tests]` tree vendors upstream suites and their `unittest` dependencies into
-`crates/monty-datatest/vendor/cpython/`, which is not part of the runtime.
-`make test-cases` runs the adapted suites on Monty and CPython; `make check-stdlib` verifies both trees.
-Use `--test --make-patch NNNN-name --reason '...'` to save adaptations against the full upstream files.
+`make test-cpython` extracts `Lib/test` from the pinned CPython archive into the gitignored
+`crates/monty-datatest/vendor/cpython/work/` tree, type-checks the suites enabled in `[tests].suites`, and runs them on both interpreters.
+`make test-cases` runs only Monty's own cases and does not need the archive.
+Use `make prepare-cpython-tests`, edit the generated sources, then use `--test --make-patch NNNN-name --reason '...'`
+to save adaptations against the full upstream files.
 Keep definitions unless they block execution, and preserve the upstream inputs and assertions when adapting suite setup.
 
-Keep the CPython change summary in `crates/monty/stdlib/NOTICE` current when patches change.
+When a PR closes a CPython compatibility gap, remove the corresponding workarounds from the vendored stdlib and test patches in the same PR.
+If a patch is still needed for other gaps, remove only the obsolete hunks.
+Restore the upstream test layout and remove any Monty-only exclusions or type-check suppressions that are no longer needed.
+
+Keep the CPython change summary in `crates/monty/stdlib/NOTICE` current when runtime patches change.
 `make update-licenses` regenerates the licence bundle shipped with native and WASM workers.
 
 ## Cross-Platform Requirements
@@ -226,6 +231,7 @@ subprocesses:
     Its `python` feature (`monty_proto::python`, PyO3 value conversion) serves `monty-python` and also
     `monty-cpython`, an embedded-CPython worker in the private `monty-private` repository, so keep shared
     conversion there and host-only binding logic in `monty-python`.
+    `monty_proto::python` must not import from `pydantic_monty`, which is built on it (see its module docs).
     `monty-private`'s crates (`monty-cpython`, `monty-relay`, `monty-server`, ...) also consume the wire
     protocol: check them before changing `monty_proto::python`'s API or the `OsCall` arms, which
     `monty-relay` scans by field number.
@@ -540,7 +546,7 @@ builder.finish(vm.heap)
 
 `StringBuilder` also implements `fmt::Write`, so `write!(builder, ...)`, `format_args!`, and the existing `py_repr_fmt(f, ...)` machinery work against a tracker-protected buffer. `fmt::Error` is payload-free, so any `ResourceError` raised by a write is stashed on the builder and surfaced by `finish(heap)` — callers using `write!` don't need to thread the tracker error themselves.
 
-When the input *is* already bounded (e.g. `s.to_lowercase()`, slicing, `to_owned()` of an existing tracked string), passing a plain `String` / `&str` to `allocate_string` is fine — the result is bounded by a known multiple of an already-tracked input, so no amplification is possible.
+When the input *is* already bounded (e.g. `s.to_lowercase()`, slicing, `to_owned()` of an existing tracked string), passing a plain `String` / `&str` to `Value::from_str` is fine — the result is bounded by a known multiple of an already-tracked input, so no amplification is possible.
 
 ### Soft memory-limit checks — when and why
 
@@ -612,7 +618,8 @@ make lint                 Lint the code with ruff, clippy and mdformat
 make test-no-features     Run rust tests without any features enabled
 make test-memory-model-checks Run rust tests with memory-model-checks enabled - THIS IS EXTREMELY SLOW, SHOULD MOSTLY BE RUN IN CI OR IF ABSOLUTELY NECESSARY
 make test-ref-count-return Run rust tests with ref-count-return enabled
-make test-cases           Run tests cases only
+make test-cases           Run Monty's test cases on both interpreters
+make test-cpython         Type-check and run the enabled upstream CPython suites
 make test-type-checking   Run rust tests on monty-type-checking
 make pytest               Run Python tests with pytest
 make test-py              Build the python package (debug profile) and run tests
@@ -735,7 +742,9 @@ Python docstrings use Markdown, with single backticks rather than reStructuredTe
 ## Tests
 
 Include a regression test for behaviour changes.
-Core interpreter behaviour belongs in `crates/monty/test_cases/` or `crates/monty/tests/`, not binding tests.
+Follow the [CPython compatibility test policy](CONTRIBUTING.md#cpython-compatibility-tests): prefer upstream coverage
+where available, and use `make test-cpython` to run the enabled suites.
+Put Monty-specific core interpreter tests in `crates/monty/test_cases/` or `crates/monty/tests/`, not binding tests.
 Prefer Python cases for language behaviour; use binding tests for the public host APIs.
 Rust tests belong in the relevant `tests/` directory, not inline modules.
 Consolidate related Python cases in feature-level files rather than creating a file for each variation.

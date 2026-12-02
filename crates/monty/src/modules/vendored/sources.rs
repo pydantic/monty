@@ -10,13 +10,33 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         source: include_str!("../../../stdlib/Lib/colorsys.py"),
     },
     VendoredSource {
+        name: "io",
+        file: "io.py",
+        source: include_str!("../../../stdlib/Lib/io.py"),
+    },
+    VendoredSource {
         name: "keyword",
         file: "keyword.py",
         source: include_str!("../../../stdlib/Lib/keyword.py"),
     },
     VendoredSource {
+        name: "shlex",
+        file: "shlex.py",
+        source: include_str!("../../../stdlib/Lib/shlex.py"),
+    },
+    VendoredSource {
         name: "stat",
         file: "stat.py",
         source: include_str!("../../../stdlib/Lib/stat.py"),
+    },
+    VendoredSource {
+        name: "textwrap",
+        file: "textwrap.py",
+        source: include_str!("../../../stdlib/Lib/textwrap.py"),
+    },
+    VendoredSource {
+        name: "this",
+        file: "this.py",
+        source: include_str!("../../../stdlib/Lib/this.py"),
     },
 ];

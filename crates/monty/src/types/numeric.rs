@@ -1,5 +1,6 @@
 //! Numeric helpers shared by immediate and heap-allocated numbers.
 
+use monty_macros::pyattrs;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Pow, ToPrimitive, float::FloatCore};
@@ -12,8 +13,9 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::Heap,
     intern::StaticStrings,
-    types::{LongInt, allocate_tuple, long_int::bigint_true_divide},
-    value::{EitherStr, Value},
+    py_attrs::PyAttrs,
+    types::{LongInt, TypeRef, allocate_tuple, long_int::bigint_true_divide},
+    value::Value,
 };
 
 /// Resolves numeric rounding precision through `__index__`, clamping huge integers.
@@ -180,16 +182,6 @@ fn round_float_to_digits_u128(mantissa: u64, exponent: i16, digits: i64) -> Opti
     Some(exact_float(numerator)? / exact_float(denominator)?)
 }
 
-/// Returns `true` if `value` is finite and has an integral value (`float.is_integer()`).
-#[inline]
-#[expect(
-    clippy::float_cmp,
-    reason = "integral float definition requires exact equality with truncation"
-)]
-pub(crate) fn float_is_integer(value: f64) -> bool {
-    value.is_finite() && value.trunc() == value
-}
-
 /// `abs(f).as_integer_ratio()` as `(n, k)` with denominator `2**k`, in lowest terms.
 ///
 /// Caller must ensure `value` is finite and non-negative (`value.abs()`).
@@ -243,15 +235,63 @@ pub(crate) fn float_as_integer_ratio(value: f64, heap: &Heap) -> RunResult<Value
     Ok(allocate_tuple(smallvec![num_val, den_val], heap))
 }
 
-/// Class methods on `float` (`fromhex`).
-pub(crate) fn float_class_method(
-    attr: &EitherStr,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> Result<RunResult<CallResult>, ArgValues> {
-    match attr.static_string(vm.interns) {
-        Some(StaticStrings::Fromhex) => Ok(float_fromhex(args, vm).map(CallResult::Value)),
-        _ => Err(args),
+pub(crate) struct PyFloatImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyFloatImpl {
+    type Receiver = f64;
+
+    #[pymethod(AsIntegerRatio)]
+    fn as_integer_ratio(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("float.as_integer_ratio", vm.heap)?;
+        float_as_integer_ratio(value, vm.heap)
+    }
+
+    #[pymethod(IsInteger)]
+    #[expect(
+        clippy::float_cmp,
+        reason = "integral float definition requires exact equality with truncation"
+    )]
+    fn is_integer(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("float.is_integer", vm.heap)?;
+        Ok(Value::Bool(value.is_finite() && value.trunc() == value))
+    }
+
+    #[pymethod(Hex)]
+    fn hex(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("float.hex", vm.heap)?;
+        Ok(Value::from_str(float_hex(value), vm.heap))
+    }
+
+    #[pymethod(Conjugate)]
+    fn conjugate(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("float.conjugate", vm.heap)?;
+        Ok(Value::Float(value))
+    }
+
+    #[pyclassmethod(Fromhex)]
+    fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let args = args.reject_kwargs("float.fromhex", vm.heap)?;
+        let arg = args.get_one_arg("float.fromhex", vm.heap)?;
+        defer_drop!(arg, vm);
+        let Some(s) = arg.as_str(vm) else {
+            return Err(ExcType::type_error("bad argument type for built-in operation"));
+        };
+        Ok(CallResult::Value(Value::Float(parse_float_fromhex(s)?)))
+    }
+
+    #[pyclassmethod(FromNumber)]
+    fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let args = args.reject_kwargs("float.from_number", vm.heap)?;
+        let value = args.get_one_arg("float.from_number", vm.heap)?;
+        defer_drop!(value, vm);
+        match value.py_float(vm)? {
+            Some(f) => Ok(CallResult::Value(Value::Float(f))),
+            None => Err(ExcType::type_error(format!(
+                "must be real number, not {}",
+                value.py_type_name(vm)
+            ))),
+        }
     }
 }
 
@@ -281,17 +321,6 @@ pub(crate) fn float_hex(value: f64) -> String {
         let unbiased = exponent - 1023;
         format!("{sign}0x1.{fraction:013x}p{unbiased:+}")
     }
-}
-
-/// Implements `float.fromhex(string)` (both classmethod and instance method).
-pub(crate) fn float_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let args = args.reject_kwargs("float.fromhex", vm.heap)?;
-    let arg = args.get_one_arg("float.fromhex", vm.heap)?;
-    defer_drop!(arg, vm);
-    let Some(s) = arg.as_str(vm) else {
-        return Err(ExcType::type_error("bad argument type for built-in operation"));
-    };
-    parse_float_fromhex(s).map(Value::Float)
 }
 
 /// Returns `true` if `b` is an ASCII whitespace character recognized by CPython's `Py_ISSPACE`.

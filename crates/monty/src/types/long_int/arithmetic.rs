@@ -9,12 +9,11 @@ use num_traits::{Signed, ToPrimitive, Zero};
 
 use super::{
     LongInt, bigint_divmod_tuple, bigint_to_f64_checked, bigint_true_divide, integer_value, long_int_pow_value,
-    wide_i128_into_value,
+    modular_pow, wide_i128_into_value,
 };
 use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::HeapData,
     resource_checks::{check_div_size, check_lshift_size, check_pow_size},
     value::{
         Value, float_divmod_tuple, float_pow_value, floor_divmod, int_divmod_tuple, py_float_divmod, py_float_mod,
@@ -196,6 +195,15 @@ pub(super) trait IntArithmetic {
         }
     }
 
+    /// Avoids promoting machine integers when computing a modular power.
+    fn pow_modulo(&self, exponent: &Value, modulus: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
+        if let (Some(base), Some(exponent), Some(modulus)) = (self.small(), small_int(exponent), small_int(modulus)) {
+            small_modular_pow(base, exponent, modulus).map(Some)
+        } else {
+            modular_pow(&self.big(), exponent, modulus, vm)
+        }
+    }
+
     /// Shares exact bitwise arithmetic while rejecting non-integer operands.
     fn bitwise(
         &self,
@@ -285,6 +293,60 @@ impl IntArithmetic for BigInt {
     }
 }
 
+/// Computes a modular power directly on inline integers, reducing before each product.
+/// The positive modulus fits in 64 bits even for `i64::MIN`, so multiplying two residues fits in `i128`.
+fn small_modular_pow(base: i64, exponent: i64, modulus: i64) -> RunResult<Value> {
+    let modulus_abs = i128::from(modulus).abs();
+    if modulus_abs == 0 {
+        return Err(ExcType::value_error_pow_modulus_zero());
+    }
+    if modulus_abs == 1 {
+        return Ok(Value::Int(0));
+    }
+    let base = i128::from(base).rem_euclid(modulus_abs);
+    let base = if exponent < 0 {
+        small_modular_inverse(base, modulus_abs)?
+    } else {
+        base
+    };
+    let exponent = exponent.unsigned_abs();
+    let result = if exponent == 0 {
+        1
+    } else {
+        let mut result = base;
+        for bit in (0..exponent.ilog2()).rev() {
+            result = result * result % modulus_abs;
+            if exponent & (1 << bit) != 0 {
+                result = result * base % modulus_abs;
+            }
+        }
+        result
+    };
+    let result = if modulus < 0 && result != 0 {
+        result - modulus_abs
+    } else {
+        result
+    };
+    Ok(Value::Int(i64::try_from(result).expect("reduced residue fits in i64")))
+}
+
+/// Finds the inverse of a reduced base by extended Euclid.
+/// Both the quotients and the absolute coefficients are bounded by the modulus.
+fn small_modular_inverse(mut base: i128, modulus: i128) -> RunResult<i128> {
+    let mut remainder = modulus;
+    let (mut coefficient, mut next_coefficient) = (0, 1);
+    while base != 0 {
+        let (quotient, next_remainder) = remainder.div_rem(&base);
+        (remainder, base) = (base, next_remainder);
+        (coefficient, next_coefficient) = (next_coefficient, coefficient - quotient * next_coefficient);
+    }
+    if remainder == 1 {
+        Ok(coefficient.rem_euclid(modulus))
+    } else {
+        Err(ExcType::value_error_pow_not_invertible())
+    }
+}
+
 /// Applies a float operation after converting only builtin numeric operands.
 pub(crate) fn float_binary(
     lhs: f64,
@@ -297,8 +359,7 @@ pub(crate) fn float_binary(
         Value::Int(value) => *value as f64,
         Value::Bool(value) => f64::from(*value),
         Value::Float(value) => *value,
-        Value::InternLongInt(id) => bigint_to_f64_checked(vm.interns.get_long_int(*id))?,
-        Value::Ref(id) if let HeapData::LongInt(value) = vm.heap.get(*id) => value.to_f64_checked()?,
+        _ if let Some(big) = other.as_long_int(vm) => bigint_to_f64_checked(big)?,
         _ => return Ok(None),
     };
     let (lhs, rhs) = ordered(lhs, rhs, reflected);

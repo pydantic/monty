@@ -18,14 +18,13 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, Heap},
-    intern::StaticStrings,
+    intern::{Interns, StaticStrings},
+    modules::collections,
+    py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        GenericAlias, LongInt, PyTrait, allocate_tuple,
-        bytes::bytes_repr,
-        instance::BoundMethod,
-        long_int::INT_MAX_STR_DIGITS,
-        str::{StringRepr, allocate_string},
+        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple, bytes::bytes_repr,
+        long_int::INT_MAX_STR_DIGITS, str::StringRepr,
     },
     value::{EitherStr, Value},
 };
@@ -39,6 +38,26 @@ impl Type {
     pub(crate) fn dunder_name(self) -> &'static str {
         let name = self.name();
         name.rsplit_once('.').map_or(name, |(_, bare)| bare)
+    }
+
+    /// The module name CPython's `__module__` reports for this native type.
+    ///
+    /// Qualified `tp_name`s split at the last dot (`datetime.date` → `datetime`);
+    /// bare names belong to `"builtins"` except for stdlib types whose `tp_name`
+    /// is bare.
+    #[must_use]
+    pub(crate) fn dunder_module(self) -> &'static str {
+        if let Some((module, _)) = self.name().rsplit_once('.') {
+            module
+        } else {
+            match self {
+                Self::Counter => "collections",
+                Self::Path => "pathlib",
+                Self::DataclassField | Self::DataclassParams | Self::FrozenInstanceError => "dataclasses",
+                Self::DecimalSignalDict => "abc",
+                _ => "builtins",
+            }
+        }
     }
 
     /// [`name`](Self::name) as rendered by CPython's `_PyArg_BadArgument`
@@ -86,19 +105,53 @@ impl Type {
         CALLABLE_TYPES.get(usize::from(id)).copied()
     }
 
-    /// Dispatches calls on a type object's attribute (`dict.fromkeys(...)`).
-    ///
-    /// A type's own class methods run first, then `__class_getitem__`; any
-    /// other name is looked up as a plain attribute and the result called, so
-    /// `list.__name__()` raises `'str' object is not callable`.
-    pub(crate) fn call_class_method(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let args = match self.def().class_method {
-            Some(class_method) => match class_method(attr, args, vm) {
-                Ok(result) => return result,
-                Err(args) => args,
+    /// Returns the first definition in the MRO and the native namespace that owns it.
+    /// The owner validates descriptors; class methods bind to the accessing class.
+    pub(crate) fn lookup_attr(self, attr: &EitherStr, interns: &Interns) -> Option<(Self, AttrDef)> {
+        self.lookup_static_attr(attr.static_string(interns)?)
+    }
+
+    pub(crate) fn lookup_static_attr(self, name: StaticStrings) -> Option<(Self, AttrDef)> {
+        self.mro()
+            .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
+    }
+
+    /// Calls registered methods on existing views, binding class methods to the receiver's class.
+    pub(crate) fn call_attr<'h>(
+        self,
+        obj: &mut PyValue<'h>,
+        attr: &EitherStr,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        match self.lookup_attr(attr, vm.interns) {
+            Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
+            Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
+                Some(class) => call(class, args, vm),
+                None => obj.call_dynamic_attr(vm, attr, args),
             },
-            None => args,
-        };
+            _ => obj.call_dynamic_attr(vm, attr, args),
+        }
+    }
+
+    /// Calls an attribute through the class object, as in `list.append(items, x)`.
+    ///
+    /// Instance methods take the receiver from the first positional argument.
+    /// Class methods receive this class. Other attributes are read and then called.
+    /// Generic classes also support a direct call to `__class_getitem__`.
+    pub(crate) fn call_on_class(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        match self.lookup_attr(attr, vm.interns) {
+            Some((_, AttrDef::ClassMethod(classmethod))) => {
+                return classmethod(TypeRef::Native(self), args, vm);
+            }
+            Some((Self::Counter, AttrDef::Method(call))) => {
+                return collections::counter::call_unbound(attr, call, args, vm);
+            }
+            Some((owner, AttrDef::Method(call))) => {
+                return py_attrs::call_unbound(owner, attr, call, args, vm);
+            }
+            _ => {}
+        }
         if self.has_class_getitem() && attr.static_string(vm.interns) == Some(StaticStrings::ClassGetitem) {
             // `list.__class_getitem__(int)` is `list[int]`; the error names the
             // bare type as CPython does (`deque.__class_getitem__()`).
@@ -118,15 +171,11 @@ impl Type {
     /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
     /// there is no such member so the caller raises [`Self::attribute_error`].
     pub(crate) fn class_getattr(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-        let is_dunder_name = attr.static_string(vm.interns).map_or_else(
-            || attr.as_str(vm.interns) == "__name__",
-            |ss| ss == StaticStrings::DunderName,
-        );
-        if is_dunder_name {
-            return Some(allocate_string(self.dunder_name(), vm.heap));
-        }
         let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
         Some(match attr.as_str(vm.interns) {
+            "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
+            "__module__" => Value::from_str(self.dunder_module(), vm.heap),
+            "__doc__" => Value::None,
             "__bases__" => allocate_tuple(self.def().bases.iter().copied().map(type_value).collect(), vm.heap),
             "__mro__" => allocate_tuple(self.mro().map(type_value).collect(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
@@ -138,7 +187,7 @@ impl Type {
                 vm.heap,
             ),
             "__init_subclass__" => bind_init_subclass(type_value(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => self.class_constant(attr, vm)?,
+            _ => py_attrs::read_member(self, attr, None, vm)?,
         })
     }
 
@@ -149,9 +198,10 @@ impl Type {
     /// Every lookup allocates a fresh object, so `date.min is date.min` is
     /// `False` where CPython caches (see limitations/datetime.md).
     pub(crate) fn class_constant(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-        // Native ancestors' members are inherited too: `int.__init__` is `object`'s.
-        self.mro()
-            .find_map(|ty| ty.def().class_attr.and_then(|class_attr| class_attr(attr, vm)))
+        match self.lookup_attr(attr, vm.interns) {
+            Some((_, AttrDef::Value(get))) => Some(get(vm)),
+            _ => None,
+        }
     }
 
     /// The `AttributeError` for a name missing from this type object.

@@ -6,17 +6,18 @@ Python.
 
 ## Implemented builtin functions
 
-`abs`, `all`, `any`, `bin`, `chr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
-`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `iter`, `len`,
+`abs`, `all`, `any`, `ascii`, `bin`, `callable`, `chr`, `delattr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
+`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `issubclass`, `iter`, `len`,
 `locals`, `map`, `max`, `min`, `next`, `oct`, `open`, `ord`, `pow`, `print`, `repr`,
 `reversed`, `round`, `setattr`, `sorted`, `sum`, `type`, `zip`.
 `eval`, `exec` and `locals` are described in [eval_exec.md](eval_exec.md).
 
 ## Implemented type constructors (also builtins)
 
-`bool`, `bytes`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `range`,
-`set`, `slice`, `str`, `tuple`. Exception classes (`ValueError`,
+`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
+`set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
+See [classes](classes.md#object) for limitations on `object`.
 
 ## Builtins that are NOT implemented
 
@@ -25,24 +26,20 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Decorators / descriptors**: `classmethod`, `staticmethod`, `property`.
-    (`@property` on functions is not recognized; use a method.)
-- **Construction / coercion**: `bytearray`, `memoryview`, `object`, `ascii`.
-- **Inheritance**: `super`; call the base explicitly (`Base.__init__(self, ...)`).
-- **Other**: `callable`, `delattr`, `aiter`, `anext`.
-
-`object` exists as the root class but cannot be instantiated, and `issubclass()`
-works on classes; see [classes.md](classes.md#inheritance).
+- **Construction / coercion**: `bytearray`, `memoryview`.
+- **Other**: `aiter`, `anext`.
 
 ## Behavioural divergences
 
-- **No `__class__` on builtin values** — `[].__class__`, `list.__class__` and
-    `list[int].__class__` raise `AttributeError`; only instances of Monty classes
-    carry it (see [classes.md](classes.md)). Use `type(x)`.
-- **Builtin methods are call-only** — reading one without calling it raises
-    `AttributeError`, so `[1].append`, `'a'.upper`, `{}.get`, `dict.fromkeys`
-    and `list.__class_getitem__` cannot be assigned, passed as a callback or
-    reached through `getattr`. Call them directly (`list.__class_getitem__(int)`).
+- **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
+    when reading `__class__`. Use `type(x)`.
+- **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
+    even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
+    Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
+- **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
+    (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
+    hold lone surrogates.
 - **Large integer literal identity** — separate occurrences of the same literal outside the `i64` range are not
     deduplicated, so `a = 18446744073709551616; b = 18446744073709551616; a is b` is `False` where CPython may reuse a
     single constant and return `True`.
@@ -122,8 +119,9 @@ works on classes; see [classes.md](classes.md#inheritance).
     CPython completes, as in `d.keys() - s`; CPython raises too wherever its own
     walk observes the change, as in `s - d.keys()` and `d.items() - s`.
     The operand that is *not* the view is snapshotted before these operators
-    begin, so mutating that one is never observed. Absent mutation every result
-    agrees. `&` and `isdisjoint` walk and probe the same operands as CPython, set-to-set operators do not
+    begin, so mutating that one is never observed. With a `frozenset` on the left and a keys or items view
+    on the right, `-`, `|`, and `^` return a `frozenset` rather than a `set`.
+    `&` and `isdisjoint` walk and probe the same operands as CPython, set-to-set operators do not
     re-hash at all, and dict-view equality (`d.keys() == s`) raises exactly where CPython does.
 - **`enumerate`, `zip` and `reversed` are eager, not lazy** — each returns a `list`, so
     `type(enumerate(x)).__name__` is `'list'` rather than `'enumerate'`.
@@ -144,26 +142,22 @@ works on classes; see [classes.md](classes.md#inheritance).
     (`encode`, `decode`,
     `expandtabs`, `splitlines`, `replace`, …) already match; the remainder
     need a per-function `at_most_total` audit.
-- **`getattr(obj, name)`** — if the resolved attribute would be an async
-    coroutine, external function, or OS call, raises `TypeError: "getattr(): attribute is not a simple value"` rather
-    than returning a
-    bound method object. Use direct attribute access (`obj.name(...)`) for
-    these.
 - **`int(x, base=10)`** — string/bytes parsing accepts ASCII digits only;
     CPython also accepts non-ASCII Unicode decimal digits (`int('١٢')` == 12),
     which Monty rejects with `invalid literal for int() with base 10`.
 - **`float(x)`** — string parsing accepts ASCII digits only; CPython also accepts Unicode decimal digits
     (`float('١.٥')` == 1.5), which Monty rejects with `could not convert string to float`.
 - **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
+- **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
+    probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.
 - **`isinstance(obj, T)`** — `T` must be a built-in type (`int`, `str`,
     `list`, ...), a built-in exception class, a sandbox-defined class (see
     [classes.md](classes.md)), a `|` union of those (see [typing.md](typing.md)),
     or a tuple of those. Passing a host-supplied dataclass / namedtuple as the
     second argument raises `TypeError`.
 - **`iter()`** — see [iter.md](iter.md) for iterator and `iter(callable, sentinel)` divergences.
-- **`pow(base, exp, mod)` with integer operands** rejects negative exponents with `ValueError`
-    instead of computing a modular inverse. Non-modular exponents whose result cannot be materialized raise
-    `OverflowError` (see [resource_limits.md](resource_limits.md)).
+- **`pow(base, exp)` with integer operands** raises `OverflowError` if the result cannot be materialized
+    (see [resource_limits.md](resource_limits.md)).
 - **`pow(base, exp)` and `**` with float operands and a real result** — overflow raises
     `OverflowError` like CPython, always worded
     `(34, 'Numerical result out of range')` (glibc's `strerror(ERANGE)`; CPython
