@@ -4,7 +4,10 @@
 use super::bytes_payload;
 use crate::{
     builtins::{Builtins, BuiltinsFunctions},
-    modules::{ModuleFunctions, ModuleFunctionsDiscriminants, dataclasses::DataclassesFunctions},
+    modules::{
+        ModuleFunctions, ModuleFunctionsDiscriminants,
+        dataclasses::{DataclassOptions, DataclassesFunctions},
+    },
     types::{Property, Type},
     value::Marker,
 };
@@ -43,8 +46,33 @@ pub(super) fn module_function(value: ModuleFunctions) -> u128 {
                 DataclassesFunctions::IsDataclass => indices_payload(&[module, 1]),
                 DataclassesFunctions::Field => indices_payload(&[module, 2]),
                 DataclassesFunctions::Configured(options) => {
-                    indices_payload(&[module, 3, u32::from(options.eq), u32::from(options.frozen)])
+                    // The later options are encoded only when one differs from its
+                    // default, so `eq`/`frozen`-only decorators keep their legacy numbers.
+                    let defaults = DataclassOptions::default();
+                    let changed = [
+                        options.init != defaults.init,
+                        options.repr != defaults.repr,
+                        options.order != defaults.order,
+                        options.unsafe_hash != defaults.unsafe_hash,
+                        options.match_args != defaults.match_args,
+                        options.kw_only != defaults.kw_only,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .fold(0, |bits, (i, set)| bits | (u32::from(set) << i));
+                    let (eq, frozen) = (u32::from(options.eq), u32::from(options.frozen));
+                    if changed == 0 {
+                        indices_payload(&[module, 3, eq, frozen])
+                    } else {
+                        indices_payload(&[module, 3, eq, frozen, changed])
+                    }
                 }
+                DataclassesFunctions::Fields => indices_payload(&[module, 4]),
+                DataclassesFunctions::Asdict => indices_payload(&[module, 5]),
+                DataclassesFunctions::Astuple => indices_payload(&[module, 6]),
+                DataclassesFunctions::Replace => indices_payload(&[module, 7]),
+                DataclassesFunctions::MakeDataclass => indices_payload(&[module, 8]),
+                DataclassesFunctions::ReplaceDunder => indices_payload(&[module, 9]),
             };
         }
         ModuleFunctions::Functools(function) => function as u32,

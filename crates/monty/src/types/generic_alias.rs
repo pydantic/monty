@@ -336,6 +336,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
 
         match origin {
             AliasOrigin::Builtin(origin) => write!(f, "{}[", origin.name())?,
+            // `InitVar` alone reprs as the class it is in CPython; its alias does not.
+            AliasOrigin::Special(Marker(StaticStrings::InitVar)) => f.write_str("dataclasses.InitVar[")?,
             AliasOrigin::Special(form) => {
                 form.py_repr_fmt(f)?;
                 f.write_char('[')?;

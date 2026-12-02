@@ -9,7 +9,9 @@
 //! See `limitations/dataclasses.md` for divergences from CPython.
 
 mod field;
+mod helpers;
 mod legacy;
+mod make;
 mod method;
 mod options;
 
@@ -17,19 +19,19 @@ pub(crate) use self::{
     field::DataclassField,
     legacy::{LEGACY_DUMP_VERSION, upgrade_legacy_classes},
     method::{
-        DataclassMethod, dataclass_eq, dataclass_hash, dataclass_repr_fmt, frozen_assignment_error,
+        DataclassMethod, dataclass_cmp, dataclass_eq, dataclass_hash, dataclass_repr_fmt, frozen_assignment_error,
         frozen_deletion_error, generated_fields, is_generated_init, run_init,
     },
     options::{DataclassOptions, DataclassParams},
 };
 use self::{
-    field::{adoptable_field, field_at_id},
-    method::{FieldInit, MethodKind},
+    field::{FieldFlags, FieldKind, adoptable_field, field_at_id},
+    method::{FieldInit, InitField, InitRole, MethodKind},
 };
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::Builtins,
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReadMut, HeapReadOutput, HeapReader},
@@ -58,6 +60,20 @@ pub(crate) enum DataclassesFunctions {
     /// `field(...)` — builds the `Field` a class body binds and the decorator
     /// then adopts.
     Field,
+    /// `fields(class_or_instance)` — the real fields, as a tuple of `Field`s.
+    Fields,
+    /// `asdict(obj)` — an instance as a dict, recursively.
+    Asdict,
+    /// `astuple(obj)` — an instance as a tuple, recursively.
+    Astuple,
+    /// `replace(obj, /, **changes)` — a new instance with some fields replaced.
+    Replace,
+    /// `make_dataclass(cls_name, fields, ...)` — builds a class, then decorates it.
+    MakeDataclass,
+    /// CPython's private `_replace(self, /, **changes)`: not a module attribute,
+    /// but the one function every dataclass stores as `__replace__`.
+    #[strum(serialize = "_replace")]
+    ReplaceDunder,
     /// The decorator `@dataclass(...)` returns while it waits for the class,
     /// carrying the bound options so `d = dataclass(frozen=True)` then `@d`
     /// works. Named for the user-visible decorator, not the variant.
@@ -83,11 +99,16 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         Value::Builtin(Builtins::Type(Type::FrozenInstanceError)),
         vm,
     );
-    module.set_attr(
-        StaticStrings::Field,
-        Value::ModuleFunction(ModuleFunctions::Dataclasses(DataclassesFunctions::Field)),
-        vm,
-    );
+    for (name, function) in [
+        (StaticStrings::Field, DataclassesFunctions::Field),
+        (StaticStrings::Fields, DataclassesFunctions::Fields),
+        (StaticStrings::Asdict, DataclassesFunctions::Asdict),
+        (StaticStrings::Astuple, DataclassesFunctions::Astuple),
+        (StaticStrings::Replace, DataclassesFunctions::Replace),
+        (StaticStrings::MakeDataclass, DataclassesFunctions::MakeDataclass),
+    ] {
+        module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Dataclasses(function)), vm);
+    }
     // `MISSING` is a bare sentinel compared by identity, so it needs no state
     // beyond its name — a `Marker` like `sys.stdout`, with a type of its own.
     module.set_attr(
@@ -95,21 +116,35 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         Value::Marker(Marker(StaticStrings::Missing)),
         vm,
     );
+    // Likewise `KW_ONLY` and `InitVar`, which are only ever written in
+    // annotations, and annotations are never evaluated: the decorator matches
+    // them by text. They exist so `from dataclasses import KW_ONLY` resolves.
+    for marker in [StaticStrings::KwOnlyMarker, StaticStrings::InitVar] {
+        module.set_attr(marker, Value::Marker(Marker(marker)), vm);
+    }
     module
 }
 
-/// Dispatches a `dataclasses` module function call.
-pub(super) fn call(vm: &mut VM<'_>, func: DataclassesFunctions, args: ArgValues) -> RunResult<Value> {
-    match func {
+/// Dispatches a `dataclasses` module function call. `make_dataclass` and the
+/// two `replace` functions tail-call (the decorator, the class), so can push a frame.
+pub(super) fn call(vm: &mut VM<'_>, func: DataclassesFunctions, args: ArgValues) -> RunResult<CallResult> {
+    let value = match func {
         DataclassesFunctions::Dataclass => dataclass_decorator(vm, args),
         DataclassesFunctions::IsDataclass => is_dataclass(vm, args),
         DataclassesFunctions::Field => field::field(vm, args),
+        DataclassesFunctions::Fields => helpers::fields(vm, args),
+        DataclassesFunctions::Asdict => helpers::asdict(vm, args),
+        DataclassesFunctions::Astuple => helpers::astuple(vm, args),
+        DataclassesFunctions::Replace => return helpers::replace(vm, args),
+        DataclassesFunctions::ReplaceDunder => return helpers::replace_dunder(vm, args),
+        DataclassesFunctions::MakeDataclass => return make::make_dataclass(vm, args),
         // The options are already bound; this call supplies the class.
         DataclassesFunctions::Configured(options) => {
             let ConfiguredArgs { cls } = ConfiguredArgs::from_args(args, vm)?;
             apply_dataclass(vm, cls, options)
         }
-    }
+    };
+    value.map(CallResult::Value)
 }
 
 /// The `@dataclass` decorator, in both spellings: applied bare the class
@@ -165,28 +200,28 @@ fn dataclass_decorator(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         slots,
         weakref_slot,
     ] = truthy;
-    let options = DataclassOptions { eq, frozen };
-    // Options Monty does not implement are refused when set away from their
-    // CPython default, rather than accepted and ignored.
-    let unimplemented = [
-        ("init", init, true),
-        ("repr", repr, true),
-        ("order", order, false),
-        ("unsafe_hash", unsafe_hash, false),
-        ("match_args", match_args, true),
-        ("kw_only", kw_only, false),
-        ("slots", slots, false),
-        ("weakref_slot", weakref_slot, false),
-    ]
-    .into_iter()
-    .find(|&(_, given, default)| given != default);
+    let options = DataclassOptions {
+        init,
+        repr,
+        eq,
+        order,
+        unsafe_hash,
+        frozen,
+        match_args,
+        kw_only,
+    };
+    // Monty has neither `__slots__` nor weakrefs, so these two are refused when
+    // set rather than accepted and ignored.
+    let unimplemented = [("slots", slots), ("weakref_slot", weakref_slot)]
+        .into_iter()
+        .find(|&(_, given)| given);
     // Only truthiness is kept, so the flags are released here; `cls` alone lives
     // on, into the return value.
     let (values, vm) = guard.into_parts();
     let [cls, flags @ ..] = values;
     flags.drop_with(vm);
     match unimplemented {
-        Some((name, _, _)) => {
+        Some((name, _)) => {
             cls.drop_with(vm);
             Err(ExcType::not_implemented(format!("dataclass() does not yet support the {name} option")).into())
         }
@@ -272,7 +307,7 @@ fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: 
     let HeapReadOutput::Class(class) = vm.heap.read(class_id) else {
         unreachable!("the caller checked the class")
     };
-    let fields = build_dataclass_fields(&class, annotations, vm)?;
+    let fields = build_dataclass_fields(&class, annotations, options, vm)?;
     // After the fields, as CPython rejects a bad field before a frozen mismatch.
     if let Err(err) = check_frozen_inheritance(class.get(vm.heap), options, vm) {
         fields.drop_with(vm);
@@ -289,7 +324,10 @@ fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: 
     rewrite_field_attributes(&class, fields_id, vm)?;
     store_dataclass_params(&class, options, vm)?;
     install_generated_methods(class_id, &class, fields_id, options, &mut Installer::Decorate(vm))?;
-    store_match_args(&class, fields_id, vm)
+    if options.match_args {
+        store_match_args(&class, fields_id, vm)?;
+    }
+    Ok(())
 }
 
 /// CPython's rule that a dataclass matches the frozenness of every dataclass it inherits from.
@@ -347,21 +385,46 @@ fn dataclass_annotations(cls: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
 
 /// Builds the `name -> Field` mapping for `class` from its evaluated
 /// `annotations`: the annotated names in definition order, minus `ClassVar`
-/// entries, each owning the default the class namespace bound for it (`y: int = 5`).
+/// entries and the `KW_ONLY` marker, each owning the default the class namespace
+/// bound for it (`y: int = 5`).
 ///
 /// Also where a class body Monty cannot yet honour is rejected, so an
 /// unimplemented feature raises rather than producing a subtly wrong class
 /// (see `limitations/dataclasses.md`). The fields are guarded throughout, so a
 /// rejection releases the defaults already captured.
-fn build_dataclass_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-    let fields = collect_annotated_fields(class, annotations, vm);
+fn build_dataclass_fields<'h>(
+    class: &HeapRead<'h, Class>,
+    annotations: &Value,
+    options: DataclassOptions,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let fields = collect_annotated_fields(class, annotations, options.kw_only, vm)?;
     let mut guard = DropGuard::new(fields, vm);
     let (fields, vm) = guard.as_parts();
-    // Field validation runs first, so a class CPython would reject reports
-    // CPython's own message and the Monty-only guards can only fire after.
     validate_fields(vm, fields)?;
+    reject_unannotated_fields(class, annotations, vm)?;
     let (fields, vm) = guard.into_parts();
     allocate_fields_dict(vm, fields)
+}
+
+/// Rejects a `field()` the class body bound to a name it never annotated,
+/// which CPython raises after collecting the fields rather than ignoring.
+fn reject_unannotated_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value, vm: &VM<'h>) -> RunResult<()> {
+    let annotations = annotations_dict(annotations, vm);
+    let unannotated = class.get(vm.heap).namespace().iter().find_map(|(key, value)| {
+        let Value::InternString(name_id) = key else {
+            return None;
+        };
+        let name = vm.interns.get_str(*name_id);
+        let annotated = annotations.get_by_str(name, vm.heap, vm.interns).is_some();
+        (!annotated && adoptable_field(Some(value), vm).is_some()).then_some(name)
+    });
+    match unannotated {
+        Some(name) => Err(ExcType::type_error(format!(
+            "'{name}' is a field but has no type annotation"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Allocates the dict `__dataclass_fields__` holds, consuming the collected
@@ -419,18 +482,19 @@ fn store_dataclass_params<'h>(
     Ok(())
 }
 
-/// Writes `__match_args__` into the class namespace: the field names in
-/// definition order, so `case Point(x, y):` binds positionally. A class that
-/// defines its own `__match_args__` keeps it, as in CPython.
+/// Writes `__match_args__` into the class namespace: the positional `__init__`
+/// parameters in definition order, so `case Point(x, y):` binds positionally.
+/// A class that defines its own `__match_args__` keeps it, as in CPython.
 fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &mut VM<'h>) -> RunResult<()> {
     let name_id = vm.interns.intern_static(StaticStrings::MatchArgsDunder);
     let namespace = class.get(vm.heap).namespace();
     if namespace.get_by_str("__match_args__", vm.heap, vm.interns).is_some() {
         return Ok(());
     }
-    let names: TupleVec = adopted_field_ids(fields_id, vm.heap)
+    let names: TupleVec = field_specs(fields_id, vm.heap)
         .into_iter()
-        .map(|(name, _)| Value::InternString(name))
+        .filter(|spec| spec.flags.init && !spec.flags.is_kw_only())
+        .map(|spec| Value::InternString(spec.name))
         .collect();
     let match_args = allocate_tuple(names, vm.heap);
     let replaced = class.set_attr(Value::InternString(name_id), match_args, vm)?;
@@ -439,12 +503,13 @@ fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &
 }
 
 /// Writes the dunders CPython's `_process_class` generates, each a
-/// [`DataclassMethod`] built from the fields just stored.
+/// [`DataclassMethod`] built from the fields just stored, in CPython's order.
 ///
-/// `__init__`, `__repr__` and `__eq__` are only added when the class body did
-/// not define them. Frozen classes refuse a body `__setattr__`/`__delattr__`
-/// with CPython's `TypeError`. `__hash__` follows CPython's `_hash_action`
-/// table and overwrites whatever the body left, as CPython assigns it outright.
+/// `__init__`, `__repr__` and `__eq__` are only added when the option asks and
+/// the class body did not define them. A body ordering dunder, or a frozen
+/// class's body `__setattr__`/`__delattr__`, is refused with CPython's
+/// `TypeError`. `__hash__` follows CPython's `_hash_action` table and
+/// overwrites whatever the body left, as CPython assigns it outright.
 /// [`Installer::Upgrade`] changes three of those choices; see its docs.
 fn install_generated_methods<'h>(
     class_id: HeapId,
@@ -458,34 +523,63 @@ fn install_generated_methods<'h>(
         .name()
         .as_str(installer.interns())
         .to_owned();
-    let names: Vec<StringId> = adopted_field_ids(fields_id, installer.heap())
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
     // Read before anything is added: CPython's `has_explicit_hash` sees the body
     // alone. A `__hash__ = None` beside a body `__eq__` is the opt-out `type`
     // inserted, not one the author wrote, so a generated hash replaces it.
     let explicit_hash = installer
         .member(class_id, "__hash__")
         .is_some_and(|hash| !(matches!(hash, Value::None) && installer.defines(class_id, "__eq__")));
-    let post_init = installer.is_decorating() && installer.defines(class_id, "__post_init__");
+    if options.order && !options.eq {
+        return Err(ExcType::value_error("eq must be true if order is true"));
+    }
+    let specs = field_specs(fields_id, installer.heap());
+    // The real fields, without the `InitVar`s, filtered by a `field()` switch.
+    let names = |keep: fn(FieldFlags) -> bool| -> Vec<StringId> {
+        specs
+            .iter()
+            .filter(|spec| spec.kind == FieldKind::Field && keep(spec.flags))
+            .map(|spec| spec.name)
+            .collect()
+    };
 
-    if !installer.defines(class_id, "__init__") {
-        let init = DataclassMethod::init(
-            class_name.clone(),
-            init_fields(fields_id, installer.heap()),
-            post_init,
-            options.frozen,
-        );
+    // CPython checks the order whenever `init=True`, even beside a body `__init__`.
+    if options.init && installer.is_decorating() {
+        check_default_order(&specs, installer.heap(), installer.interns())?;
+    }
+    if options.init && !installer.defines(class_id, "__init__") {
+        let post_init = installer.is_decorating() && installer.defines(class_id, "__post_init__");
+        let fields = init_fields(&specs, installer.heap());
+        let init = DataclassMethod::init(class_name.clone(), fields, post_init, options.frozen);
         installer.set_method(class, init)?;
     }
-    if !installer.defines(class_id, "__repr__") {
-        let repr = DataclassMethod::new(class_name.clone(), MethodKind::Repr(names.clone()));
+    // Unconditional, as CPython's `_set_new_attribute` is: only a body
+    // `__replace__` keeps it out.
+    if !installer.defines(class_id, "__replace__") {
+        let replace = Value::ModuleFunction(ModuleFunctions::Dataclasses(DataclassesFunctions::ReplaceDunder));
+        installer.set_member(class, StaticStrings::DunderReplace, replace)?;
+    }
+    if options.repr && !installer.defines(class_id, "__repr__") {
+        let repr = DataclassMethod::new(class_name.clone(), MethodKind::Repr(names(|flags| flags.repr)));
         installer.set_method(class, repr)?;
     }
+    let compared = names(|flags| flags.compare);
     if options.eq && !installer.defines(class_id, "__eq__") {
-        let eq = DataclassMethod::new(class_name.clone(), MethodKind::Eq(names.clone()));
+        let eq = DataclassMethod::new(class_name.clone(), MethodKind::Eq(compared.clone()));
         installer.set_method(class, eq)?;
+    }
+    if options.order {
+        let kinds: [fn(Vec<StringId>) -> MethodKind; 4] =
+            [MethodKind::Lt, MethodKind::Le, MethodKind::Gt, MethodKind::Ge];
+        for kind in kinds {
+            let kind = kind(compared.clone());
+            let dunder: &'static str = kind.dunder().into();
+            if installer.defines(class_id, dunder) {
+                return Err(ExcType::type_error(format!(
+                    "Cannot overwrite attribute {dunder} in class {class_name} Consider using functools.total_ordering"
+                )));
+            }
+            installer.set_method(class, DataclassMethod::new(class_name.clone(), kind))?;
+        }
     }
     if options.frozen {
         for kind in [MethodKind::FrozenSetattr, MethodKind::FrozenDelattr] {
@@ -498,30 +592,66 @@ fn install_generated_methods<'h>(
             installer.set_method(class, DataclassMethod::new(class_name.clone(), kind))?;
         }
     }
-    // CPython's `_hash_action` rows for `unsafe_hash=False`, which Monty requires.
-    match (options.eq, options.frozen, explicit_hash) {
-        (true, true, false) => {
-            let hash = DataclassMethod::new(class_name, MethodKind::Hash(names));
+    // CPython's `_hash_action`, keyed on `unsafe_hash`, `eq`, `frozen` and
+    // whether the body set its own `__hash__`.
+    match (options.unsafe_hash, options.eq, options.frozen, explicit_hash) {
+        (true, _, _, true) => Err(ExcType::type_error(format!(
+            "Cannot overwrite attribute __hash__ in class {class_name}"
+        ))),
+        (true, _, _, false) | (false, true, true, false) => {
+            let hash = DataclassMethod::new(class_name, MethodKind::Hash(names(FieldFlags::hashed)));
             installer.set_method(class, hash)
         }
-        (true, false, false) => installer.set_member(class, StaticStrings::DunderHash, Value::None),
+        (false, true, false, false) => installer.set_member(class, StaticStrings::DunderHash, Value::None),
         _ => Ok(()),
     }
 }
 
-/// Each field's `__init__` parameter: its name and the default or factory
-/// captured at decoration, as owned references for the method to hold.
-fn init_fields(fields_id: HeapId, heap: &Heap) -> Vec<(StringId, FieldInit)> {
-    adopted_field_ids(fields_id, heap)
-        .into_iter()
-        .map(|(name, field_id)| {
-            let field = field_at_id(heap, field_id).expect("adopted ids name fields");
+/// CPython's `_init_fn` check: no positional parameter without a default may
+/// follow one with a default. Keyword-only and `init=False` fields are exempt,
+/// and a `default_factory` counts as a default.
+fn check_default_order(specs: &[FieldSpec], heap: &Heap, interns: &Interns) -> RunResult<()> {
+    let mut last_default = None;
+    for spec in specs.iter().filter(|spec| spec.flags.init && !spec.flags.is_kw_only()) {
+        let has_default = field_at_id(heap, spec.field_id).is_some_and(DataclassField::has_default);
+        match (has_default, last_default) {
+            (true, _) => last_default = Some(spec.name),
+            (false, Some(prev)) => {
+                let (prev, field) = (interns.get_str(prev), interns.get_str(spec.name));
+                return Err(ExcType::type_error(format!(
+                    "non-default argument '{field}' follows default argument '{prev}'"
+                )));
+            }
+            (false, None) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The fields a generated `__init__` handles, each with the default or factory
+/// captured at decoration as owned references for the method to hold.
+///
+/// An `init=False` field without a factory is left out: CPython's `__init__`
+/// never touches it, leaving the class attribute to answer. So is an
+/// `init=False` `InitVar`, which is not a parameter either.
+fn init_fields(specs: &[FieldSpec], heap: &Heap) -> Vec<InitField> {
+    specs
+        .iter()
+        .filter_map(|spec| {
+            let field = field_at_id(heap, spec.field_id).expect("specs name fields");
+            let role = match (spec.kind, spec.flags.init) {
+                (FieldKind::InitVar, true) => InitRole::InitVar,
+                (FieldKind::InitVar, false) => return None,
+                (FieldKind::Field, true) => InitRole::Stored,
+                (FieldKind::Field, false) if field.default_factory().is_some() => InitRole::Computed,
+                (FieldKind::Field, false) => return None,
+            };
             let init = match (field.default(), field.default_factory()) {
                 (Some(default), _) => FieldInit::Default(default.clone_with_heap(heap)),
                 (None, Some(factory)) => FieldInit::Factory(factory.clone_with_heap(heap)),
                 (None, None) => FieldInit::Unsupplied,
             };
-            (name, init)
+            Some(InitField::new(spec.name, init, spec.flags.is_kw_only(), role))
         })
         .collect()
 }
@@ -579,7 +709,7 @@ impl<'h> Installer<'_, 'h> {
 
     /// Stores `value` in the class namespace under `name`, releasing what it
     /// replaces. Only the decorator's write can fail, on its memory preflight;
-    /// an upgrade adds at most six entries to a class and skips it.
+    /// an upgrade adds at most seven entries to a class and skips it.
     fn set_member(&mut self, class: &HeapReadMut<'h, Class>, name: StaticStrings, value: Value) -> RunResult<()> {
         match self {
             Self::Decorate(vm) => {
@@ -624,6 +754,33 @@ fn rewrite_field_attributes<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapI
     Ok(())
 }
 
+/// One entry of a `__dataclass_fields__` dict, read out of the heap.
+#[derive(Debug, Clone, Copy)]
+struct FieldSpec {
+    /// The mapping key; see [`adopted_field_ids`] for why not `Field.name`.
+    name: StringId,
+    field_id: HeapId,
+    flags: FieldFlags,
+    kind: FieldKind,
+}
+
+/// Every entry of a `__dataclass_fields__` dict as a [`FieldSpec`], in
+/// definition order.
+fn field_specs(fields_id: HeapId, heap: &Heap) -> Vec<FieldSpec> {
+    adopted_field_ids(fields_id, heap)
+        .into_iter()
+        .map(|(name, field_id)| {
+            let field = field_at_id(heap, field_id).expect("adopted ids name fields");
+            FieldSpec {
+                name,
+                field_id,
+                flags: field.flags(),
+                kind: field.kind(),
+            }
+        })
+        .collect()
+}
+
 /// The `(name, field_id)` of every field in a `__dataclass_fields__` dict.
 ///
 /// The name is the mapping **key**, not the live `Field.name`: adoption writes
@@ -652,12 +809,18 @@ fn adopted_field_ids(fields_id: HeapId, heap: &Heap) -> Vec<(StringId, HeapId)> 
 /// gets a fresh `Field` built around it.
 ///
 /// The returned references are owned, so a caller that discards them must
-/// release them (`drop_with`).
-fn collect_annotated_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value, vm: &mut VM<'h>) -> Vec<Value> {
-    let names = annotated_field_names(annotations, vm);
+/// release them (`drop_with`). A second `KW_ONLY` marker is the one error this
+/// walk raises, before a single field is collected.
+fn collect_annotated_fields<'h>(
+    class: &HeapRead<'h, Class>,
+    annotations: &Value,
+    kw_only: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<Vec<Value>> {
+    let names = annotated_field_names(annotations, kw_only, vm)?;
     let mut guard = DropGuard::new(Vec::with_capacity(names.len()), vm);
     let (fields, vm) = guard.as_parts_mut();
-    for name_id in names {
+    for (name_id, kw_only, kind) in names {
         let namespace = class.get(vm.heap).namespace();
         // Captured now, as CPython bakes it into the generated `__init__`:
         // rebinding the class attribute later must not change it.
@@ -672,29 +835,85 @@ fn collect_annotated_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value
             let HeapReadOutput::DataclassField(field) = vm.heap.read(field_id) else {
                 unreachable!("adoptable_field matched the variant")
             };
-            let replaced = field.get_mut(vm.heap).adopt(name_id, annotation);
+            let replaced = field.get_mut(vm.heap).adopt(name_id, annotation, kw_only, kind);
             replaced.drop_with(vm);
             fields.push(bound.expect("adoptable_field matched a bound value"));
         } else {
-            let field = DataclassField::new(name_id, annotation, bound);
+            let field = DataclassField::new(name_id, annotation, bound, kw_only, kind);
             fields.push(Value::allocate(field, vm.heap));
         }
     }
-    guard.into_parts().0
+    Ok(guard.into_parts().0)
 }
 
-/// The annotated field names in definition order, minus `ClassVar` entries.
+/// The annotated field names in definition order, each with its class-level
+/// `kw_only` (the decorator's, or set by an earlier `KW_ONLY` marker) and its
+/// kind. `ClassVar` entries and the marker itself are dropped.
 ///
 /// Names alone, so the collection loop can take the heap mutably instead of
 /// holding a borrow of the annotations dict across an allocation.
-fn annotated_field_names(annotations: &Value, vm: &VM<'_>) -> Vec<StringId> {
-    annotations_dict(annotations, vm)
-        .iter()
-        .filter_map(|(key, annotation)| match key {
-            Value::InternString(name_id) if !is_classvar(annotation, vm) => Some(*name_id),
-            _ => None,
-        })
-        .collect()
+fn annotated_field_names(
+    annotations: &Value,
+    mut kw_only: bool,
+    vm: &VM<'_>,
+) -> RunResult<Vec<(StringId, bool, FieldKind)>> {
+    let mut seen_marker = false;
+    let mut names = Vec::new();
+    for (key, annotation) in annotations_dict(annotations, vm) {
+        let Value::InternString(name_id) = key else {
+            continue;
+        };
+        match AnnotationRole::of(annotation, vm) {
+            AnnotationRole::KwOnly if seen_marker => {
+                let name = vm.interns.get_str(*name_id);
+                return Err(ExcType::type_error(format!(
+                    "'{name}' is KW_ONLY, but KW_ONLY has already been specified"
+                )));
+            }
+            AnnotationRole::KwOnly => {
+                seen_marker = true;
+                kw_only = true;
+            }
+            AnnotationRole::ClassVar => {}
+            AnnotationRole::Field(kind) => names.push((*name_id, kw_only, kind)),
+        }
+    }
+    Ok(names)
+}
+
+/// What an annotation makes the name it annotates.
+#[derive(Debug, Clone, Copy)]
+enum AnnotationRole {
+    /// A field, or an `InitVar` pseudo-field.
+    Field(FieldKind),
+    /// `ClassVar`: not a field at all.
+    ClassVar,
+    /// The `KW_ONLY` marker, after which every field is keyword-only.
+    KwOnly,
+}
+
+impl AnnotationRole {
+    /// The `KW_ONLY` and `InitVar` objects (bare or subscripted) by identity, as
+    /// CPython does; a string or `ForwardRef` annotation by its text.
+    fn of(annotation: &Value, vm: &VM<'_>) -> Self {
+        match annotation {
+            Value::Marker(Marker(StaticStrings::KwOnlyMarker)) => Self::KwOnly,
+            Value::Marker(Marker(StaticStrings::InitVar)) => Self::Field(FieldKind::InitVar),
+            value
+                if value
+                    .get_as::<GenericAlias>(vm.heap)
+                    .is_some_and(|alias| alias.origin() == AliasOrigin::Special(Marker(StaticStrings::InitVar))) =>
+            {
+                Self::Field(FieldKind::InitVar)
+            }
+            _ if is_classvar(annotation, vm) => Self::ClassVar,
+            _ => match annotation_text(annotation, vm) {
+                Some(text) if annotation_head(&text, "KW_ONLY") => Self::KwOnly,
+                Some(text) if annotation_head(&text, "InitVar") => Self::Field(FieldKind::InitVar),
+                _ => Self::Field(FieldKind::Field),
+            },
+        }
+    }
 }
 
 /// One field's annotation, cloned as an owned reference for the `Field` to hold.
@@ -724,24 +943,25 @@ fn annotation_text(annotation: &Value, vm: &VM<'_>) -> Option<String> {
     }
 }
 
-/// Rejects field lists Monty cannot honour, in CPython's checking order.
-///
-/// CPython validates defaults per field as it collects them, so a mutable
-/// default is reported before the whole-list non-default-after-default check.
+/// Rejects the fields CPython's `_get_field` rejects, in its order: an
+/// `InitVar` with a `default_factory`, then a mutable default on a real field.
+/// (The argument-order check needs the `__init__` options, so it runs when the
+/// method is built.)
 fn validate_fields(vm: &mut VM<'_>, fields: &[Value]) -> RunResult<()> {
     for field_value in fields {
         // Read out first: hashing a default needs the heap mutably.
-        let Some((name, annotation, default)) = read_field(field_value, vm) else {
+        let Some((name, kind, has_factory, default)) = read_field(field_value, vm) else {
             continue;
         };
-        defer_drop!(annotation, vm);
         defer_drop!(default, vm);
         let name = vm.interns.get_str(name).to_owned();
-        if annotation.as_ref().is_some_and(|annotation| is_initvar(annotation, vm)) {
-            return Err(ExcType::not_implemented(format!(
-                "dataclass() does not yet support InitVar (field {name}), which would become an ordinary field"
-            ))
-            .into());
+        if kind == FieldKind::InitVar {
+            if has_factory {
+                return Err(ExcType::type_error(format!(
+                    "field {name} cannot have a default factory"
+                )));
+            }
+            continue;
         }
         if let Some(default) = default {
             // CPython's rule is hashability, not a list/dict/set type check, so
@@ -755,46 +975,19 @@ fn validate_fields(vm: &mut VM<'_>, fields: &[Value]) -> RunResult<()> {
             }
         }
     }
-    // CPython rejects the class outright rather than failing at construction.
-    if let Some((prev, field)) = first_non_default_after_default(fields, vm) {
-        let (prev, field) = (vm.interns.get_str(prev), vm.interns.get_str(field));
-        return Err(ExcType::type_error(format!(
-            "non-default argument '{field}' follows default argument '{prev}'"
-        )));
-    }
     Ok(())
 }
 
-/// A collected field's name, annotation text, and a **cloned** default — the
-/// three things validation needs, read before it takes the heap mutably.
-fn read_field(field: &Value, vm: &VM<'_>) -> Option<(StringId, Option<Value>, Option<Value>)> {
+/// A collected field's name, kind, whether it has a factory, and a **cloned**
+/// default — what validation needs, read before it takes the heap mutably.
+fn read_field(field: &Value, vm: &VM<'_>) -> Option<(StringId, FieldKind, bool, Option<Value>)> {
     let field = field.get_as::<DataclassField>(vm.heap)?;
     Some((
         field.name().expect("collection adopts every field"),
-        field.annotation().map(|a| a.clone_with_heap(vm.heap)),
+        field.kind(),
+        field.default_factory().is_some(),
         field.default().map(|d| d.clone_with_heap(vm.heap)),
     ))
-}
-
-/// The first `(defaulted, non_defaulted)` field pair that would produce an
-/// invalid `__init__` signature, or `None` when the order is valid.
-///
-/// A `default_factory` counts as a default, as it does in CPython's generated
-/// signature.
-fn first_non_default_after_default(fields: &[Value], vm: &VM<'_>) -> Option<(StringId, StringId)> {
-    let mut last_default = None;
-    fields.iter().find_map(|field| {
-        let field = field.get_as::<DataclassField>(vm.heap)?;
-        let name = field.name().expect("collection adopts every field");
-        match (field.has_default(), last_default) {
-            (true, _) => {
-                last_default = Some(name);
-                None
-            }
-            (false, Some(prev)) => Some((prev, name)),
-            (false, None) => None,
-        }
-    })
 }
 
 /// Whether an annotation denotes `typing.ClassVar`, so the field is excluded:
@@ -812,12 +1005,6 @@ fn is_classvar(annotation: &Value, vm: &VM<'_>) -> bool {
         }
         _ => annotation_text(annotation, vm).is_some_and(|text| annotation_head(&text, "ClassVar")),
     }
-}
-
-/// Whether a string or `ForwardRef` annotation names `dataclasses.InitVar`,
-/// which Monty has no object for; matched as [`is_classvar`] matches text.
-fn is_initvar(annotation: &Value, vm: &VM<'_>) -> bool {
-    annotation_text(annotation, vm).is_some_and(|text| annotation_head(&text, "InitVar"))
 }
 
 /// Whether a stringized annotation names `name`, bare, subscripted, or
