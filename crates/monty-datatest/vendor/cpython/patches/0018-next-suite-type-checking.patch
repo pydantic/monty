@@ -1,0 +1,1263 @@
+Annotate deliberate negative probes and APIs missing from the sandbox stubs.
+The type checker sees CPython-only methods even when Monty excludes them.
+
+--- a/test/test_base64.py
++++ b/test/test_base64.py
+@@ -3,7 +3,7 @@
+ import binascii
+ import os
+ import sys
+-from test.support import cpython_only
++from test.support import cpython_only  # ty: ignore[import-not-found]
+ 
+ if sys.platform != 'monty':
+     from array import array
+@@ -13,7 +13,7 @@
+ class LazyImportTest(unittest.TestCase):
+     @cpython_only
+     def test_lazy_import(self):
+-        from test.support.import_helper import ensure_lazy_imports
++        from test.support.import_helper import ensure_lazy_imports  # ty: ignore[import-not-found]
+ 
+         ensure_lazy_imports("base64", {"re", "getopt"})
+ 
+@@ -26,9 +26,9 @@
+         self.assertRaises(TypeError, f, [])
+ 
+     def check_buffer_type_errors(self, f):
+-        multidimensional = memoryview(b"1234").cast('B', (2, 2))
++        multidimensional = memoryview(b"1234").cast('B', (2, 2))  # ty: ignore[unresolved-reference]
+         self.assertRaises(TypeError, f, multidimensional)
+-        int_data = memoryview(b"1234").cast('I')
++        int_data = memoryview(b"1234").cast('I')  # ty: ignore[unresolved-reference]
+         self.assertRaises(TypeError, f, int_data)
+ 
+     def test_encodebytes(self):
+@@ -50,8 +50,8 @@
+ 
+     def test_encodebytes_buffers(self):
+         eq = self.assertEqual
+-        eq(base64.encodebytes(bytearray(b'abc')), b'YWJj\n')
+-        eq(base64.encodebytes(memoryview(b'abc')), b'YWJj\n')
++        eq(base64.encodebytes(bytearray(b'abc')), b'YWJj\n')  # ty: ignore[unresolved-reference]
++        eq(base64.encodebytes(memoryview(b'abc')), b'YWJj\n')  # ty: ignore[unresolved-reference]
+         eq(base64.encodebytes(array('B', b'abc')), b'YWJj\n')
+         self.check_buffer_type_errors(base64.encodebytes)
+ 
+@@ -74,8 +74,8 @@
+ 
+     def test_decodebytes_buffers(self):
+         eq = self.assertEqual
+-        eq(base64.decodebytes(bytearray(b'YWJj\n')), b'abc')
+-        eq(base64.decodebytes(memoryview(b'YWJj\n')), b'abc')
++        eq(base64.decodebytes(bytearray(b'YWJj\n')), b'abc')  # ty: ignore[unresolved-reference]
++        eq(base64.decodebytes(memoryview(b'YWJj\n')), b'abc')  # ty: ignore[unresolved-reference]
+         eq(base64.decodebytes(array('B', b'YWJj\n')), b'abc')
+         self.check_buffer_type_errors(base64.decodebytes)
+ 
+@@ -86,26 +86,26 @@
+                        b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+                        b'0123456789!@#0^&*();:<>,. []{}')
+         outfp = BytesIO()
+-        base64.encode(infp, outfp)
++        base64.encode(infp, outfp)  # ty: ignore[missing-attribute]
+         eq(outfp.getvalue(),
+            b'YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNE'
+            b'RUZHSElKS0xNTk9QUVJTVFVWV1hZWjAxMjM0\nNT'
+            b'Y3ODkhQCMwXiYqKCk7Ojw+LC4gW117fQ==\n')
+         # Non-binary files
+-        self.assertRaises(TypeError, base64.encode, StringIO('abc'), BytesIO())
+-        self.assertRaises(TypeError, base64.encode, BytesIO(b'abc'), StringIO())
+-        self.assertRaises(TypeError, base64.encode, StringIO('abc'), StringIO())
++        self.assertRaises(TypeError, base64.encode, StringIO('abc'), BytesIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, BytesIO(b'abc'), StringIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, StringIO('abc'), StringIO())  # ty: ignore[missing-attribute]
+ 
+     def test_decode(self):
+         from io import BytesIO, StringIO
+         infp = BytesIO(b'd3d3LnB5dGhvbi5vcmc=')
+         outfp = BytesIO()
+-        base64.decode(infp, outfp)
++        base64.decode(infp, outfp)  # ty: ignore[missing-attribute]
+         self.assertEqual(outfp.getvalue(), b'www.python.org')
+         # Non-binary files
+-        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), BytesIO())
+-        self.assertRaises(TypeError, base64.encode, BytesIO(b'YWJj\n'), StringIO())
+-        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), StringIO())
++        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), BytesIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, BytesIO(b'YWJj\n'), StringIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), StringIO())  # ty: ignore[missing-attribute]
+ 
+ 
+ class BaseXYTestCase(unittest.TestCase):
+@@ -121,11 +121,11 @@
+ 
+     def check_other_types(self, f, bytes_data, expected):
+         eq = self.assertEqual
+-        b = bytearray(bytes_data)
++        b = bytearray(bytes_data)  # ty: ignore[unresolved-reference]
+         eq(f(b), expected)
+         # The bytearray wasn't mutated
+         eq(b, bytes_data)
+-        eq(f(memoryview(bytes_data)), expected)
++        eq(f(memoryview(bytes_data)), expected)  # ty: ignore[unresolved-reference]
+         eq(f(array('B', bytes_data)), expected)
+         # XXX why is b64encode hardcoded here?
+         self.check_nonbyte_element_format(base64.b64encode, bytes_data)
+@@ -135,13 +135,13 @@
+         padding = b"\x00" if len(data) % 2 else b""
+         bytes_data = data + padding # Make sure cast works
+         shape = (len(bytes_data) // 2, 2)
+-        multidimensional = memoryview(bytes_data).cast('B', shape)
++        multidimensional = memoryview(bytes_data).cast('B', shape)  # ty: ignore[unresolved-reference]
+         self.assertEqual(f(multidimensional), f(bytes_data))
+ 
+     def check_nonbyte_element_format(self, f, data):
+         padding = b"\x00" * ((4 - len(data)) % 4)
+         bytes_data = data + padding # Make sure cast works
+-        int_data = memoryview(bytes_data).cast('I')
++        int_data = memoryview(bytes_data).cast('I')  # ty: ignore[unresolved-reference]
+         self.assertEqual(f(int_data), f(bytes_data))
+ 
+ 
+@@ -163,7 +163,7 @@
+         # Test with arbitrary alternative characters
+         eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=b'*$'), b'01a*b$cd')
+         self.check_encode_type_errors(base64.b64encode)
+-        self.assertRaises(TypeError, base64.b64encode, b"", altchars="*$")
++        self.assertRaises(TypeError, base64.b64encode, b"", altchars="*$")  # ty: ignore[invalid-argument-type]
+         # Test standard alphabet
+         eq(base64.standard_b64encode(b"www.python.org"), b"d3d3LnB5dGhvbi5vcmc=")
+         eq(base64.standard_b64encode(b"a"), b"YQ==")
+@@ -183,9 +183,9 @@
+ 
+     def test_b64encode_buffers(self):
+         eq = self.assertEqual
+-        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=bytearray(b'*$')),
++        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=bytearray(b'*$')),  # ty: ignore[unresolved-reference]
+            b'01a*b$cd')
+-        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=memoryview(b'*$')),
++        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=memoryview(b'*$')),  # ty: ignore[unresolved-reference]
+            b'01a*b$cd')
+         eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=array('B', b'*$')),
+            b'01a*b$cd')
+@@ -492,9 +492,9 @@
+         eq = self.assertEqual
+         self.check_other_types(base64.b16decode, b"0102ABCDEF",
+                                b'\x01\x02\xab\xcd\xef')
+-        eq(base64.b16decode(bytearray(b"0102abcdef"), True),
++        eq(base64.b16decode(bytearray(b"0102abcdef"), True),  # ty: ignore[unresolved-reference]
+            b'\x01\x02\xab\xcd\xef')
+-        eq(base64.b16decode(memoryview(b"0102abcdef"), True),
++        eq(base64.b16decode(memoryview(b"0102abcdef"), True),  # ty: ignore[unresolved-reference]
+            b'\x01\x02\xab\xcd\xef')
+         eq(base64.b16decode(array('B', b"0102abcdef"), True),
+            b'\x01\x02\xab\xcd\xef')
+@@ -528,11 +528,11 @@
+             }
+ 
+         for data, res in tests.items():
+-            eq(base64.a85encode(data), res, data)
+-            eq(base64.a85encode(data, adobe=False), res, data)
+-            eq(base64.a85encode(data, adobe=True), b'<~' + res + b'~>', data)
+-
+-        self.assertRaises(TypeError, base64.a85encode, "")
++            eq(base64.a85encode(data), res, data)  # ty: ignore[invalid-argument-type]
++            eq(base64.a85encode(data, adobe=False), res, data)  # ty: ignore[invalid-argument-type]
++            eq(base64.a85encode(data, adobe=True), b'<~' + res + b'~>', data)  # ty: ignore[invalid-argument-type]
++
++        self.assertRaises(TypeError, base64.a85encode, "")  # ty: ignore[invalid-argument-type]
+ 
+         eq(base64.a85encode(b"www.python.org", wrapcol=7, adobe=False),
+            b'GB\\6`E-\nZP=Df.1\nGEb>')
+@@ -649,13 +649,13 @@
+             }
+ 
+         for data, res in tests.items():
+-            eq(base64.a85decode(data), res, data)
+-            eq(base64.a85decode(data, adobe=False), res, data)
+-            eq(base64.a85decode(data.decode("ascii"), adobe=False), res, data)
+-            eq(base64.a85decode(b'<~' + data + b'~>', adobe=True), res, data)
+-            eq(base64.a85decode(data + b'~>', adobe=True), res, data)
++            eq(base64.a85decode(data), res, data)  # ty: ignore[invalid-argument-type]
++            eq(base64.a85decode(data, adobe=False), res, data)  # ty: ignore[invalid-argument-type]
++            eq(base64.a85decode(data.decode("ascii"), adobe=False), res, data)  # ty: ignore[invalid-argument-type]
++            eq(base64.a85decode(b'<~' + data + b'~>', adobe=True), res, data)  # ty: ignore[invalid-argument-type]
++            eq(base64.a85decode(data + b'~>', adobe=True), res, data)  # ty: ignore[invalid-argument-type]
+             eq(base64.a85decode('<~%s~>' % data.decode("ascii"), adobe=True),
+-               res, data)
++               res, data)  # ty: ignore[invalid-argument-type]
+ 
+         eq(base64.a85decode(b'yy', foldspaces=True, adobe=False), b' '*8)
+         eq(base64.a85decode(b'y+<Vd', foldspaces=True, adobe=False), b' '*7)
+@@ -774,11 +774,11 @@
+     def test_a85decode_errors(self):
+         illegal = (set(range(32)) | set(range(118, 256))) - set(b' \t\n\r\v')
+         for c in illegal:
+-            with self.assertRaises(ValueError, msg=bytes([c])):
++            with self.assertRaises(ValueError, msg=bytes([c])):  # ty: ignore[no-matching-overload]
+                 base64.a85decode(b'!!!!' + bytes([c]))
+-            with self.assertRaises(ValueError, msg=bytes([c])):
++            with self.assertRaises(ValueError, msg=bytes([c])):  # ty: ignore[no-matching-overload]
+                 base64.a85decode(b'!!!!' + bytes([c]), adobe=False)
+-            with self.assertRaises(ValueError, msg=bytes([c])):
++            with self.assertRaises(ValueError, msg=bytes([c])):  # ty: ignore[no-matching-overload]
+                 base64.a85decode(b'<~!!!!' + bytes([c]) + b'~>', adobe=True)
+ 
+         self.assertRaises(ValueError, base64.a85decode,
+@@ -817,16 +817,16 @@
+         with self.assertRaises(ValueError):
+             base64.a85decode(b"a b\nc", ignorechars=b"\n")
+         with self.assertRaises(TypeError):
+-            base64.a85decode(b"a b\nc", ignorechars=" \n")
++            base64.a85decode(b"a b\nc", ignorechars=" \n")  # ty: ignore[invalid-argument-type]
+         with self.assertRaises(TypeError):
+-            base64.a85decode(b"a b\nc", ignorechars=None)
++            base64.a85decode(b"a b\nc", ignorechars=None)  # ty: ignore[invalid-argument-type]
+ 
+     def test_b85decode_errors(self):
+         illegal = list(range(33)) + \
+                   list(b'"\',./:[\\]') + \
+                   list(range(128, 256))
+         for c in illegal:
+-            with self.assertRaises(ValueError, msg=bytes([c])):
++            with self.assertRaises(ValueError, msg=bytes([c])):  # ty: ignore[no-matching-overload]
+                 base64.b85decode(b'0000' + bytes([c]))
+ 
+         self.assertRaises(ValueError, base64.b85decode, b'|')
+@@ -840,7 +840,7 @@
+                   list(b'"\',;_`|\\~') + \
+                   list(range(128, 256))
+         for c in illegal:
+-            with self.assertRaises(ValueError, msg=bytes([c])):
++            with self.assertRaises(ValueError, msg=bytes([c])):  # ty: ignore[no-matching-overload]
+                 base64.z85decode(b'0000' + bytes([c]))
+ 
+         # b'\xff\xff\xff\xff' encodes to b'%nSc0', the following will overflow:
+@@ -860,7 +860,7 @@
+                         base64.a85decode,
+                         base64.z85decode)
+         for f in decode_funcs:
+-            self.assertRaises(ValueError, f, 'with non-ascii \xcb')
++            self.assertRaises(ValueError, f, 'with non-ascii \xcb')  # ty: ignore[invalid-argument-type]
+ 
+     def test_ErrorHeritage(self):
+         self.assertIsSubclass(binascii.Error, ValueError)
+--- a/test/test_binascii.py
++++ b/test/test_binascii.py
+@@ -4,7 +4,7 @@
+ import binascii
+ import re
+ import sys
+-from test.support import bigmemtest, _1G, _4G
++from test.support import bigmemtest, _1G, _4G  # ty: ignore[import-not-found]
+ 
+ if sys.platform != 'monty':
+     from test.support.hypothesis_helper import hypothesis
+@@ -96,7 +96,7 @@
+             a = binascii.b2a_base64(b)
+             lines.append(a)
+ 
+-        fillers = bytearray()
++        fillers = bytearray()  # ty: ignore[unresolved-reference]
+         valid = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"
+         for i in range(256):
+             if i not in valid:
+@@ -104,7 +104,7 @@
+         def addnoise(line):
+             noise = fillers
+             ratio = len(line) // len(noise)
+-            res = bytearray()
++            res = bytearray()  # ty: ignore[unresolved-reference]
+             while line and noise:
+                 if len(line) // len(noise) > ratio:
+                     c, line = line[0], line[1:]
+@@ -112,7 +112,7 @@
+                     c, noise = noise[0], noise[1:]
+                 res.append(c)
+             return res + noise + line
+-        res = bytearray()
++        res = bytearray()  # ty: ignore[unresolved-reference]
+         for line in map(addnoise, lines):
+             a = self.type2test(line)
+             b = binascii.a2b_base64(a)
+@@ -265,7 +265,7 @@
+         self.assertEqual(binascii.a2b_uu(b'$`$-A=```\n'),
+                          binascii.a2b_uu(b'$ $-A=   \n'))
+         with self.assertRaises(TypeError):
+-            binascii.b2a_uu(b"", True)
++            binascii.b2a_uu(b"", True)  # ty: ignore[too-many-positional-arguments]
+ 
+     @given(lambda: hypothesis.given(
+         binary=hypothesis.strategies.binary(max_size=45),
+@@ -281,8 +281,8 @@
+         crc = binascii.crc_hqx(self.type2test(b" this string."), crc)
+         self.assertEqual(crc, 14290)
+ 
+-        self.assertRaises(TypeError, binascii.crc_hqx)
+-        self.assertRaises(TypeError, binascii.crc_hqx, self.type2test(b''))
++        self.assertRaises(TypeError, binascii.crc_hqx)  # ty: ignore[missing-argument]
++        self.assertRaises(TypeError, binascii.crc_hqx, self.type2test(b''))  # ty: ignore[missing-argument]
+ 
+         for crc in 0, 1, 0x1234, 0x12345, 0x12345678, -1:
+             self.assertEqual(binascii.crc_hqx(self.type2test(b''), crc),
+@@ -293,7 +293,7 @@
+         crc = binascii.crc32(self.type2test(b" this string."), crc)
+         self.assertEqual(crc, 1571220330)
+ 
+-        self.assertRaises(TypeError, binascii.crc32)
++        self.assertRaises(TypeError, binascii.crc32)  # ty: ignore[missing-argument]
+ 
+     def test_hex(self):
+         # test hexlification
+@@ -340,7 +340,7 @@
+ 
+         # A test for SF bug 534347 (segfaults without the proper fix)
+         try:
+-            a2b_qp(b"", **{1:1})
++            a2b_qp(b"", **{1:1})  # ty: ignore[invalid-argument-type]
+         except TypeError:
+             pass
+         else:
+@@ -362,7 +362,7 @@
+         self.assertEqual(a2b_qp(type2test(b'_')), b'_')
+         self.assertEqual(a2b_qp(type2test(b'_'), header=True), b' ')
+ 
+-        self.assertRaises(TypeError, b2a_qp, foo="bar")
++        self.assertRaises(TypeError, b2a_qp, foo="bar")  # ty: ignore[missing-argument, unknown-argument]
+         self.assertEqual(a2b_qp(type2test(b"=00\r\n=00")), b"\x00\r\n\x00")
+         self.assertEqual(b2a_qp(type2test(b"\xff\r\n\xff\n\xff")),
+                          b"=FF\r\n=FF\r\n=FF")
+@@ -473,7 +473,7 @@
+             except Exception as err:
+                 self.fail('{}("test") raises {!r}'.format(func, err))
+         # crc_hqx needs 2 arguments
+-        self.assertRaises(TypeError, binascii.crc_hqx, "test", 0)
++        self.assertRaises(TypeError, binascii.crc_hqx, "test", 0)  # ty: ignore[invalid-argument-type]
+ 
+     def test_unicode_a2b(self):
+         # Unicode strings are accepted by a2b_* functions.
+@@ -516,9 +516,9 @@
+         self.assertConversion(binary, converted, restored, newline=newline)
+ 
+     def test_c_contiguity(self):
+-        m = memoryview(bytearray(b'noncontig'))
++        m = memoryview(bytearray(b'noncontig'))  # ty: ignore[unresolved-reference]
+         noncontig_writable = m[::-2]
+-        with self.assertRaises(BufferError):
++        with self.assertRaises(BufferError):  # ty: ignore[unresolved-reference]
+             binascii.b2a_hex(noncontig_writable)
+ 
+ 
+--- a/test/test_bool.py
++++ b/test/test_bool.py
+@@ -8,7 +8,7 @@
+ 
+     def test_subclass(self):
+         try:
+-            class C(bool):
++            class C(bool):  # ty: ignore[subclass-of-final-class]
+                 pass
+         except TypeError:
+             pass
+@@ -153,25 +153,25 @@
+         self.assertIs(not False, True)
+ 
+     def test_invert_warnings(self):
+-        with self.assertWarns(DeprecationWarning):
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
+             # We need to put the bool in a variable, because the constant
+             # ~False is evaluated at compile time due to constant folding;
+             # consequently the DeprecationWarning would be issued during
+             # module loading and not during test execution.
+             false = False
+             self.assertEqual(~false, -1)
+-        with self.assertWarns(DeprecationWarning):
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
+             # also check that the warning is issued in case of constant
+             # folding at compile time
+             self.assertEqual(eval("~False"), -1)
+-        with self.assertWarns(DeprecationWarning):
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
+             true = True
+             self.assertEqual(~true, -2)
+-        with self.assertWarns(DeprecationWarning):
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
+             self.assertEqual(eval("~True"), -2)
+ 
+     def test_convert(self):
+-        self.assertRaises(TypeError, bool, 42, 42)
++        self.assertRaises(TypeError, bool, 42, 42)  # ty: ignore[too-many-positional-arguments]
+         self.assertIs(bool(10), True)
+         self.assertIs(bool(1), True)
+         self.assertIs(bool(-1), True)
+@@ -182,7 +182,7 @@
+ 
+     def test_keyword_args(self):
+         with self.assertRaisesRegex(TypeError, 'keyword argument'):
+-            bool(x=10)
++            bool(x=10)  # ty: ignore[unknown-argument]
+ 
+     def test_format(self):
+         self.assertEqual("%d" % False, "0")
+@@ -195,8 +195,8 @@
+         self.assertIs(hasattr([], "wobble"), False)
+ 
+     def test_callable(self):
+-        self.assertIs(callable(len), True)
+-        self.assertIs(callable(1), False)
++        self.assertIs(callable(len), True)  # ty: ignore[unresolved-reference]
++        self.assertIs(callable(1), False)  # ty: ignore[unresolved-reference]
+ 
+     def test_isinstance(self):
+         self.assertIs(isinstance(True, bool), True)
+@@ -254,7 +254,7 @@
+         self.assertIs(True ^ True, False)
+ 
+     def test_fileclosed(self):
+-        from test.support import os_helper
++        from test.support import os_helper  # ty: ignore[import-not-found]
+ 
+         try:
+             with open(os_helper.TESTFN, "w", encoding="utf-8") as f:
+@@ -270,7 +270,7 @@
+             self.assertIs(bool(t), True)
+ 
+     def test_operator(self):
+-        import operator
++        import operator  # ty: ignore[import-not-found]
+         self.assertIs(operator.truth(0), False)
+         self.assertIs(operator.truth(1), True)
+         self.assertIs(operator.not_(1), False)
+@@ -285,19 +285,19 @@
+         self.assertIs(operator.is_not(True, False), True)
+ 
+     def test_marshal(self):
+-        import marshal
++        import marshal  # ty: ignore[import-not-found]
+         self.assertIs(marshal.loads(marshal.dumps(True)), True)
+         self.assertIs(marshal.loads(marshal.dumps(False)), False)
+ 
+     def test_pickle(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             self.assertIs(pickle.loads(pickle.dumps(True, proto)), True)
+             self.assertIs(pickle.loads(pickle.dumps(False, proto)), False)
+ 
+     def test_picklevalues(self):
+         # Test for specific backwards-compatible pickle values
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+         self.assertEqual(pickle.dumps(True, protocol=0), b"I01\n.")
+         self.assertEqual(pickle.dumps(False, protocol=0), b"I00\n.")
+         self.assertEqual(pickle.dumps(True, protocol=1), b"I01\n.")
+--- a/test/test_copy.py
++++ b/test/test_copy.py
+@@ -3,7 +3,7 @@
+ import copy
+ import sys
+ import unittest
+-from test import support
++from test import support  # ty: ignore[missing-module-member]
+ 
+ if sys.platform != 'monty':
+     import abc
+@@ -20,8 +20,8 @@
+     # Attempt full line coverage of copy.py from top to bottom
+ 
+     def test_exceptions(self):
+-        self.assertIs(copy.Error, copy.error)
+-        self.assertIsSubclass(copy.Error, Exception)
++        self.assertIs(copy.Error, copy.error)  # ty: ignore[missing-attribute]
++        self.assertIsSubclass(copy.Error, Exception)  # ty: ignore[missing-attribute]
+ 
+     # The copy() method
+ 
+@@ -45,7 +45,7 @@
+         class C(object):
+             def __new__(cls, foo):
+                 obj = object.__new__(cls)
+-                obj.foo = foo
++                obj.foo = foo  # ty: ignore[missing-attribute]
+                 return obj
+         def pickle_C(obj):
+             return (C, (obj.foo,))
+@@ -55,7 +55,7 @@
+         y = copy.copy(x)
+         self.assertIsNot(x, y)
+         self.assertEqual(type(y), C)
+-        self.assertEqual(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_copy_reduce_ex(self):
+         class C(object):
+@@ -94,7 +94,7 @@
+                     raise AttributeError(name)
+                 return object.__getattribute__(self, name)
+         x = C()
+-        self.assertRaises(copy.Error, copy.copy, x)
++        self.assertRaises(copy.Error, copy.copy, x)  # ty: ignore[missing-attribute]
+ 
+     # Type-specific _copy_xxx() methods
+ 
+@@ -162,11 +162,11 @@
+         self.assertIs(copy.copy(x), x)
+ 
+     def test_copy_bytearray(self):
+-        x = bytearray(b'abc')
+-        y = copy.copy(x)
+-        self.assertEqual(y, x)
+-        self.assertIsNot(y, x)
+-        x = bytearray()
++        x = bytearray(b'abc')  # ty: ignore[unresolved-reference]
++        y = copy.copy(x)
++        self.assertEqual(y, x)
++        self.assertIsNot(y, x)
++        x = bytearray()  # ty: ignore[unresolved-reference]
+         y = copy.copy(x)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+@@ -206,35 +206,35 @@
+         class C(int):
+             def __new__(cls, foo):
+                 self = int.__new__(cls)
+-                self.foo = foo
++                self.foo = foo  # ty: ignore[missing-attribute]
+                 return self
+             def __getnewargs__(self):
+-                return self.foo,
+-            def __eq__(self, other):
+-                return self.foo == other.foo
++                return self.foo,  # ty: ignore[missing-attribute]
++            def __eq__(self, other):
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
+         x = C(42)
+         y = copy.copy(x)
+         self.assertIsInstance(y, C)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+-        self.assertEqual(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_copy_inst_getnewargs_ex(self):
+         class C(int):
+             def __new__(cls, *, foo):
+                 self = int.__new__(cls)
+-                self.foo = foo
++                self.foo = foo  # ty: ignore[missing-attribute]
+                 return self
+             def __getnewargs_ex__(self):
+-                return (), {'foo': self.foo}
+-            def __eq__(self, other):
+-                return self.foo == other.foo
++                return (), {'foo': self.foo}  # ty: ignore[missing-attribute]
++            def __eq__(self, other):
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
+         x = C(foo=42)
+         y = copy.copy(x)
+         self.assertIsInstance(y, C)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+-        self.assertEqual(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_copy_inst_getstate(self):
+         class C:
+@@ -319,7 +319,7 @@
+         class C(object):
+             def __new__(cls, foo):
+                 obj = object.__new__(cls)
+-                obj.foo = foo
++                obj.foo = foo  # ty: ignore[missing-attribute]
+                 return obj
+         def pickle_C(obj):
+             return (C, (obj.foo,))
+@@ -329,7 +329,7 @@
+         y = copy.deepcopy(x)
+         self.assertIsNot(x, y)
+         self.assertEqual(type(y), C)
+-        self.assertEqual(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_reduce_ex(self):
+         class C(object):
+@@ -368,7 +368,7 @@
+                     raise AttributeError(name)
+                 return object.__getattribute__(self, name)
+         x = C()
+-        self.assertRaises(copy.Error, copy.deepcopy, x)
++        self.assertRaises(copy.Error, copy.deepcopy, x)  # ty: ignore[missing-attribute]
+ 
+     # Type-specific _deepcopy_xxx() methods
+ 
+@@ -519,37 +519,37 @@
+         class C(int):
+             def __new__(cls, foo):
+                 self = int.__new__(cls)
+-                self.foo = foo
++                self.foo = foo  # ty: ignore[missing-attribute]
+                 return self
+             def __getnewargs__(self):
+-                return self.foo,
+-            def __eq__(self, other):
+-                return self.foo == other.foo
++                return self.foo,  # ty: ignore[missing-attribute]
++            def __eq__(self, other):
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
+         x = C([42])
+         y = copy.deepcopy(x)
+         self.assertIsInstance(y, C)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+-        self.assertEqual(y.foo, x.foo)
+-        self.assertIsNot(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_inst_getnewargs_ex(self):
+         class C(int):
+             def __new__(cls, *, foo):
+                 self = int.__new__(cls)
+-                self.foo = foo
++                self.foo = foo  # ty: ignore[missing-attribute]
+                 return self
+             def __getnewargs_ex__(self):
+-                return (), {'foo': self.foo}
+-            def __eq__(self, other):
+-                return self.foo == other.foo
++                return (), {'foo': self.foo}  # ty: ignore[missing-attribute]
++            def __eq__(self, other):
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
+         x = C(foo=[42])
+         y = copy.deepcopy(x)
+         self.assertIsInstance(y, C)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+-        self.assertEqual(y.foo, x.foo)
+-        self.assertIsNot(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_inst_getstate(self):
+         class C:
+@@ -606,10 +606,10 @@
+         class C:
+             pass
+         x = C()
+-        x.foo = x
+-        y = copy.deepcopy(x)
+-        self.assertIsNot(y, x)
+-        self.assertIs(y.foo, y)
++        x.foo = x  # ty: ignore[missing-attribute]
++        y = copy.deepcopy(x)
++        self.assertIsNot(y, x)
++        self.assertIs(y.foo, y)  # ty: ignore[missing-attribute]
+ 
+     # _reconstruct()
+ 
+@@ -628,7 +628,7 @@
+             def __reduce__(self):
+                 return (C, ())
+         x = C()
+-        x.foo = 42
++        x.foo = 42  # ty: ignore[missing-attribute]
+         y = copy.copy(x)
+         self.assertIs(y.__class__, x.__class__)
+         y = copy.deepcopy(x)
+@@ -641,12 +641,12 @@
+             def __eq__(self, other):
+                 return self.__dict__ == other.__dict__
+         x = C()
+-        x.foo = [42]
+-        y = copy.copy(x)
+-        self.assertEqual(y, x)
+-        y = copy.deepcopy(x)
+-        self.assertEqual(y, x)
+-        self.assertIsNot(y.foo, x.foo)
++        x.foo = [42]  # ty: ignore[missing-attribute]
++        y = copy.copy(x)
++        self.assertEqual(y, x)
++        y = copy.deepcopy(x)
++        self.assertEqual(y, x)
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_reconstruct_state_setstate(self):
+         class C(object):
+@@ -657,22 +657,22 @@
+             def __eq__(self, other):
+                 return self.__dict__ == other.__dict__
+         x = C()
+-        x.foo = [42]
+-        y = copy.copy(x)
+-        self.assertEqual(y, x)
+-        y = copy.deepcopy(x)
+-        self.assertEqual(y, x)
+-        self.assertIsNot(y.foo, x.foo)
++        x.foo = [42]  # ty: ignore[missing-attribute]
++        y = copy.copy(x)
++        self.assertEqual(y, x)
++        y = copy.deepcopy(x)
++        self.assertEqual(y, x)
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     @support.skip_if_huge_c_stack()
+     def test_reconstruct_reflexive(self):
+         class C(object):
+             pass
+         x = C()
+-        x.foo = x
+-        y = copy.deepcopy(x)
+-        self.assertIsNot(y, x)
+-        self.assertIs(y.foo, y)
++        x.foo = x  # ty: ignore[missing-attribute]
++        y = copy.deepcopy(x)
++        self.assertIsNot(y, x)
++        self.assertIs(y.foo, y)  # ty: ignore[missing-attribute]
+ 
+     # Additions for Python 2.3 and pickle protocol 2
+ 
+@@ -773,23 +773,23 @@
+         class C(list):
+             pass
+         x = C([[1, 2], 3])
+-        x.foo = [4, 5]
++        x.foo = [4, 5]  # ty: ignore[missing-attribute]
+         y = copy.copy(x)
+         self.assertEqual(list(x), list(y))
+-        self.assertEqual(x.foo, y.foo)
++        self.assertEqual(x.foo, y.foo)  # ty: ignore[missing-attribute]
+         self.assertIs(x[0], y[0])
+-        self.assertIs(x.foo, y.foo)
++        self.assertIs(x.foo, y.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_list_subclass(self):
+         class C(list):
+             pass
+         x = C([[1, 2], 3])
+-        x.foo = [4, 5]
++        x.foo = [4, 5]  # ty: ignore[missing-attribute]
+         y = copy.deepcopy(x)
+         self.assertEqual(list(x), list(y))
+-        self.assertEqual(x.foo, y.foo)
++        self.assertEqual(x.foo, y.foo)  # ty: ignore[missing-attribute]
+         self.assertIsNot(x[0], y[0])
+-        self.assertIsNot(x.foo, y.foo)
++        self.assertIsNot(x.foo, y.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_copy_tuple_subclass(self):
+         class C(tuple):
+@@ -922,52 +922,52 @@
+             def m(self):
+                 pass
+         f = Foo()
+-        f.b = f.m
++        f.b = f.m  # ty: ignore[missing-attribute]
+         g = copy.deepcopy(f)
+-        self.assertEqual(g.m, g.b)
+-        self.assertIs(g.b.__self__, g)
+-        g.b()
++        self.assertEqual(g.m, g.b)  # ty: ignore[missing-attribute]
++        self.assertIs(g.b.__self__, g)  # ty: ignore[missing-attribute]
++        g.b()  # ty: ignore[missing-attribute]
+ 
+ 
+ class TestReplace(unittest.TestCase):
+ 
+     def test_unsupported(self):
+-        self.assertRaises(TypeError, copy.replace, 1)
+-        self.assertRaises(TypeError, copy.replace, [])
+-        self.assertRaises(TypeError, copy.replace, {})
++        self.assertRaises(TypeError, copy.replace, 1)  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, [])  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, {})  # ty: ignore[missing-attribute]
+         def f(): pass
+-        self.assertRaises(TypeError, copy.replace, f)
++        self.assertRaises(TypeError, copy.replace, f)  # ty: ignore[missing-attribute]
+         class A: pass
+-        self.assertRaises(TypeError, copy.replace, A)
+-        self.assertRaises(TypeError, copy.replace, A())
++        self.assertRaises(TypeError, copy.replace, A)  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, A())  # ty: ignore[missing-attribute]
+ 
+     def test_replace_method(self):
+         class A:
+             def __new__(cls, x, y=0):
+                 self = object.__new__(cls)
+-                self.x = x
+-                self.y = y
++                self.x = x  # ty: ignore[missing-attribute]
++                self.y = y  # ty: ignore[missing-attribute]
+                 return self
+ 
+             def __init__(self, *args, **kwargs):
+-                self.z = self.x + self.y
++                self.z = self.x + self.y  # ty: ignore[missing-attribute]
+ 
+             def __replace__(self, **changes):
+-                x = changes.get('x', self.x)
+-                y = changes.get('y', self.y)
++                x = changes.get('x', self.x)  # ty: ignore[missing-attribute]
++                y = changes.get('y', self.y)  # ty: ignore[missing-attribute]
+                 return type(self)(x, y)
+ 
+         attrs = attrgetter('x', 'y', 'z')
+         a = A(11, 22)
+-        self.assertEqual(attrs(copy.replace(a)), (11, 22, 33))
+-        self.assertEqual(attrs(copy.replace(a, x=1)), (1, 22, 23))
+-        self.assertEqual(attrs(copy.replace(a, y=2)), (11, 2, 13))
+-        self.assertEqual(attrs(copy.replace(a, x=1, y=2)), (1, 2, 3))
++        self.assertEqual(attrs(copy.replace(a)), (11, 22, 33))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, x=1)), (1, 22, 23))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, y=2)), (11, 2, 13))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, x=1, y=2)), (1, 2, 3))  # ty: ignore[missing-attribute]
+ 
+     def test_namedtuple(self):
+         from collections import namedtuple
+         from typing import NamedTuple
+-        PointFromCall = namedtuple('Point', 'x y', defaults=(0,))
++        PointFromCall = namedtuple('Point', 'x y', defaults=(0,))  # ty: ignore[mismatched-type-name]
+         class PointFromInheritance(PointFromCall):
+             pass
+         class PointFromClass(NamedTuple):
+@@ -977,13 +977,13 @@
+             with self.subTest(Point=Point):
+                 p = Point(11, 22)
+                 self.assertIsInstance(p, Point)
+-                self.assertEqual(copy.replace(p), (11, 22))
+-                self.assertIsInstance(copy.replace(p), Point)
+-                self.assertEqual(copy.replace(p, x=1), (1, 22))
+-                self.assertEqual(copy.replace(p, y=2), (11, 2))
+-                self.assertEqual(copy.replace(p, x=1, y=2), (1, 2))
++                self.assertEqual(copy.replace(p), (11, 22))  # ty: ignore[missing-attribute]
++                self.assertIsInstance(copy.replace(p), Point)  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, x=1), (1, 22))  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, y=2), (11, 2))  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, x=1, y=2), (1, 2))  # ty: ignore[missing-attribute]
+                 with self.assertRaisesRegex(TypeError, 'unexpected field name'):
+-                    copy.replace(p, x=1, error=2)
++                    copy.replace(p, x=1, error=2)  # ty: ignore[missing-attribute]
+ 
+     def test_dataclass(self):
+         from dataclasses import dataclass
+@@ -994,12 +994,12 @@
+ 
+         attrs = attrgetter('x', 'y')
+         c = C(11, 22)
+-        self.assertEqual(attrs(copy.replace(c)), (11, 22))
+-        self.assertEqual(attrs(copy.replace(c, x=1)), (1, 22))
+-        self.assertEqual(attrs(copy.replace(c, y=2)), (11, 2))
+-        self.assertEqual(attrs(copy.replace(c, x=1, y=2)), (1, 2))
++        self.assertEqual(attrs(copy.replace(c)), (11, 22))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, x=1)), (1, 22))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, y=2)), (11, 2))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, x=1, y=2)), (1, 2))  # ty: ignore[missing-attribute]
+         with self.assertRaisesRegex(TypeError, 'unexpected keyword argument'):
+-            copy.replace(c, x=1, error=2)
++            copy.replace(c, x=1, error=2)  # ty: ignore[missing-attribute]
+ 
+ 
+ class MiscTestCase(unittest.TestCase):
+--- a/test/test_defaultdict.py
++++ b/test/test_defaultdict.py
+@@ -22,12 +22,12 @@
+         d1[14]
+         self.assertEqual(d1, {12: [42, 24], 13: [], 14: []})
+         self.assertTrue(d1[12] is not d1[13] is not d1[14])
+-        d2 = defaultdict(list, foo=1, bar=2)
++        d2 = defaultdict(list, foo=1, bar=2)  # ty: ignore[invalid-argument-type]
+         self.assertEqual(d2.default_factory, list)
+         self.assertEqual(d2, {"foo": 1, "bar": 2})
+         self.assertEqual(d2["foo"], 1)
+         self.assertEqual(d2["bar"], 2)
+-        self.assertEqual(d2[42], [])
++        self.assertEqual(d2[42], [])  # ty: ignore[invalid-argument-type]
+         self.assertIn("foo", d2)
+         self.assertIn("foo", d2.keys())
+         self.assertIn("bar", d2)
+@@ -36,13 +36,13 @@
+         self.assertIn(42, d2.keys())
+         self.assertNotIn(12, d2)
+         self.assertNotIn(12, d2.keys())
+-        d2.default_factory = list
++        d2.default_factory = list  # ty: ignore[invalid-assignment]
+         del d2.default_factory
+         self.assertEqual(d2.default_factory, None)
+         d2.default_factory = None
+         self.assertEqual(d2.default_factory, None)
+         try:
+-            d2[15]
++            d2[15]  # ty: ignore[invalid-argument-type]
+         except KeyError as err:
+             self.assertEqual(err.args, (15,))
+         else:
+@@ -143,7 +143,7 @@
+         self.assertRaises(TypeError, defaultdict, {})
+ 
+     def test_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         d = defaultdict(int)
+         d[1]
+@@ -172,17 +172,17 @@
+         self.assertEqual(list(i_ds), [1, 2, 0])
+ 
+         ds_i = dict(s) | i
+-        self.assertIs(ds_i.default_factory, int)
++        self.assertIs(ds_i.default_factory, int)  # ty: ignore[missing-attribute]
+         self.assertDictEqual(ds_i, {0: "zero", 1: 1, 2: 2})
+         self.assertEqual(list(ds_i), [0, 1, 2])
+ 
+         with self.assertRaises(TypeError):
+-            i | list(s.items())
++            i | list(s.items())  # ty: ignore[unsupported-operator]
+         with self.assertRaises(TypeError):
+-            list(s.items()) | i
++            list(s.items()) | i  # ty: ignore[unsupported-operator]
+ 
+         # We inherit a fine |= from dict, so just a few sanity checks here:
+-        i |= list(s.items())
++        i |= list(s.items())  # ty: ignore[unsupported-operator]
+         self.assertIs(i.default_factory, int)
+         self.assertDictEqual(i, {1: "one", 2: 2, 0: "zero"})
+         self.assertEqual(list(i), [1, 2, 0])
+--- a/test/test_json/test_decode.py
++++ b/test/test_json/test_decode.py
+@@ -2,7 +2,7 @@
+ from io import StringIO
+ from typing import TYPE_CHECKING
+ from test.test_json import PyTest, CTest
+-from test import support
++from test import support  # ty: ignore[missing-module-member]
+ 
+ 
+ if TYPE_CHECKING:
+@@ -74,7 +74,7 @@
+ 
+ 
+     def test_object_pairs_hook(self):
+-        from collections import OrderedDict
++        from collections import OrderedDict  # ty: ignore[missing-module-member]
+ 
+         s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
+         p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
+@@ -115,7 +115,7 @@
+         self.check_keys_reuse(s, self.loads)
+         decoder = self.json.decoder.JSONDecoder()
+         self.check_keys_reuse(s, decoder.decode)
+-        self.assertFalse(decoder.memo)
++        self.assertFalse(decoder.memo)  # ty: ignore[missing-attribute]
+ 
+     def test_extra_data(self):
+         s = '[1, 2, 3]5'
+@@ -163,14 +163,14 @@
+                 self.loads('1' * (maxdigits + 1))
+ 
+     def test_explicit_cls_skips_json_decoder_default(self):
+-        import unittest.mock
++        import unittest.mock  # ty: ignore[import-not-found]
+ 
+         class CustomDecoder:
+             pass
+ 
+         with unittest.mock.patch.object(
+                 CustomDecoder, 'decode', create=True) as mock_decode:
+-            self.loads('{}', cls=CustomDecoder)
++            self.loads('{}', cls=CustomDecoder)  # ty: ignore[invalid-argument-type]
+         mock_decode.assert_called_once()
+ 
+ 
+--- a/test/test_json/test_dump.py
++++ b/test/test_json/test_dump.py
+@@ -2,7 +2,7 @@
+ from typing import TYPE_CHECKING
+ from test.test_json import PyTest, CTest
+ 
+-from test.support import bigmemtest, _1G
++from test.support import bigmemtest, _1G  # ty: ignore[import-not-found]
+ 
+ if TYPE_CHECKING:
+     from test.test_json import _JSONTestCase
+--- a/test/test_json/test_unicode.py
++++ b/test/test_json/test_unicode.py
+@@ -104,7 +104,7 @@
+         self.assertRaises(TypeError, self.dumps, [b"hi"])
+ 
+     def test_bytes_decode(self):
+-        import codecs
++        import codecs  # ty: ignore[import-not-found]
+ 
+         for encoding, bom in [
+                 ('utf-8', codecs.BOM_UTF8),
+@@ -133,7 +133,7 @@
+         self.assertEqual(self.loads(b'57'), 57)
+ 
+     def test_object_pairs_hook_with_unicode(self):
+-        from collections import OrderedDict
++        from collections import OrderedDict  # ty: ignore[missing-module-member]
+ 
+         s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
+         p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
+--- a/test/test_named_expressions.py
++++ b/test/test_named_expressions.py
+@@ -753,7 +753,7 @@
+     def test_named_expression_scope_mangled_names(self):
+         class Foo:
+             def f(self_):
+-                global __x1
++                global __x1  # ty: ignore[unresolved-global]
+                 __x1 = 0
+                 [_Foo__x1 := 1 for a in [2]]
+                 self.assertEqual(__x1, 1)
+@@ -761,7 +761,7 @@
+                 self.assertEqual(__x1, 2)
+ 
+         Foo().f()
+-        self.assertEqual(_Foo__x1, 2)
++        self.assertEqual(_Foo__x1, 2)  # ty: ignore[unresolved-reference]
+ 
+ if __name__ == "__main__":
+     unittest.main()
+--- a/test/test_range.py
++++ b/test/test_range.py
+@@ -3,7 +3,7 @@
+ import unittest
+ import sys
+ import itertools
+-from test.support import ALWAYS_EQ
++from test.support import ALWAYS_EQ  # ty: ignore[import-not-found]
+ 
+ # pure Python implementations (3 args only), for comparison
+ def pyrange(start, stop, step):
+@@ -73,17 +73,17 @@
+         self.assertNotIn(-b, seq)
+         self.assertEqual(len(seq), 2)
+ 
+-        self.assertRaises(TypeError, range)
+-        self.assertRaises(TypeError, range, 1, 2, 3, 4)
++        self.assertRaises(TypeError, range)  # ty: ignore[missing-argument]
++        self.assertRaises(TypeError, range, 1, 2, 3, 4)  # ty: ignore[too-many-positional-arguments]
+         self.assertRaises(ValueError, range, 1, 2, 0)
+ 
+-        self.assertRaises(TypeError, range, 0.0, 2, 1)
+-        self.assertRaises(TypeError, range, 1, 2.0, 1)
+-        self.assertRaises(TypeError, range, 1, 2, 1.0)
+-        self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)
+-
+-        self.assertRaises(TypeError, range, 0, "spam")
+-        self.assertRaises(TypeError, range, 0, 42, "spam")
++        self.assertRaises(TypeError, range, 0.0, 2, 1)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 1, 2.0, 1)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 1, 2, 1.0)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)  # ty: ignore[invalid-argument-type]
++
++        self.assertRaises(TypeError, range, 0, "spam")  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0, 42, "spam")  # ty: ignore[invalid-argument-type]
+ 
+         self.assertEqual(len(range(0, sys.maxsize, sys.maxsize-1)), 2)
+ 
+@@ -95,13 +95,13 @@
+                 TypeError,
+                 "range expected at least 1 argument, got 0"
+         ):
+-            range()
++            range()  # ty: ignore[no-matching-overload]
+ 
+         with self.assertRaisesRegex(
+                 TypeError,
+                 "range expected at most 3 arguments, got 6"
+         ):
+-            range(1, 2, 3, 4, 5, 6)
++            range(1, 2, 3, 4, 5, 6)  # ty: ignore[no-matching-overload]
+ 
+     def test_large_operands(self):
+         x = range(10**20, 10**20+10, 3)
+@@ -245,26 +245,26 @@
+             x[expected_len]
+ 
+     def test_invalid_invocation(self):
+-        self.assertRaises(TypeError, range)
+-        self.assertRaises(TypeError, range, 1, 2, 3, 4)
++        self.assertRaises(TypeError, range)  # ty: ignore[missing-argument]
++        self.assertRaises(TypeError, range, 1, 2, 3, 4)  # ty: ignore[too-many-positional-arguments]
+         self.assertRaises(ValueError, range, 1, 2, 0)
+-        self.assertRaises(TypeError, range, 1., 1., 1.)
+-        self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)
+-        self.assertRaises(TypeError, range, 0, "spam")
+-        self.assertRaises(TypeError, range, 0, 42, "spam")
++        self.assertRaises(TypeError, range, 1., 1., 1.)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0, "spam")  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0, 42, "spam")  # ty: ignore[invalid-argument-type]
+         # Exercise various combinations of bad arguments, to check
+         # refcounting logic
+-        self.assertRaises(TypeError, range, 0.0)
+-        self.assertRaises(TypeError, range, 0, 0.0)
+-        self.assertRaises(TypeError, range, 0.0, 0)
+-        self.assertRaises(TypeError, range, 0.0, 0.0)
+-        self.assertRaises(TypeError, range, 0, 0, 1.0)
+-        self.assertRaises(TypeError, range, 0, 0.0, 1)
+-        self.assertRaises(TypeError, range, 0, 0.0, 1.0)
+-        self.assertRaises(TypeError, range, 0.0, 0, 1)
+-        self.assertRaises(TypeError, range, 0.0, 0, 1.0)
+-        self.assertRaises(TypeError, range, 0.0, 0.0, 1)
+-        self.assertRaises(TypeError, range, 0.0, 0.0, 1.0)
++        self.assertRaises(TypeError, range, 0.0)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0, 0.0)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0.0, 0)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0.0, 0.0)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0, 0, 1.0)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0, 0.0, 1)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0, 0.0, 1.0)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0.0, 0, 1)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0.0, 0, 1.0)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0.0, 0.0, 1)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, range, 0.0, 0.0, 1.0)  # ty: ignore[invalid-argument-type]
+ 
+     def test_invalid_invocation_large_operand(self):
+         a = int(10 * sys.maxsize)
+@@ -279,7 +279,7 @@
+         u = range(-2, 3)
+         self.assertEqual(u.count(0), 1)
+         self.assertEqual(u.index(0), 2)
+-        self.assertRaises(TypeError, u.index)
++        self.assertRaises(TypeError, u.index)  # ty: ignore[missing-argument]
+ 
+         a = range(-2, 3)
+         self.assertEqual(a.index(0), 2)
+@@ -304,7 +304,7 @@
+                 return False
+ 
+         a = range(4)
+-        self.assertRaises(BadExc, a.index, BadCmp())
++        self.assertRaises(BadExc, a.index, BadCmp())  # ty: ignore[invalid-argument-type]
+ 
+         self.assertEqual(range(10).index(ALWAYS_EQ), 0)
+ 
+@@ -370,7 +370,7 @@
+         self.assertEqual(repr(range(1, 2, 3)), 'range(1, 2, 3)')
+ 
+     def test_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         testcases = [(13,), (0, 11), (-22, 10), (20, 3, -1),
+                      (13, 21, 3), (-2, 2, 2), (2**65, 2**65+2)]
+@@ -382,7 +382,7 @@
+                                      list(r))
+ 
+     def test_iterator_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         testcases = [(13,), (0, 11), (-22, 10), (20, 3, -1), (13, 21, 3),
+                      (-2, 2, 2)]
+@@ -414,18 +414,18 @@
+                     self.assertEqual(list(it), data[1:])
+ 
+     def test_iterator_pickling_overflowing_index(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             with self.subTest(proto=proto):
+                 it = iter(range(2**32 + 2))
+-                it.__setstate__(2**32 + 1)  # undocumented way to advance an iterator
++                it.__setstate__(2**32 + 1)  # undocumented way to advance an iterator  # ty: ignore[missing-attribute]
+                 d = pickle.dumps(it, proto)
+                 it = pickle.loads(d)
+                 self.assertEqual(next(it), 2**32 + 1)
+ 
+     def test_exhausted_iterator_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             r = range(2**65, 2**65+2)
+@@ -440,7 +440,7 @@
+             self.assertEqual(list(i2), [])
+ 
+     def test_large_exhausted_iterator_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             r = range(20)
+@@ -455,7 +455,7 @@
+             self.assertEqual(list(i2), [])
+ 
+     def test_iterator_unpickle_compat(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         testcases = [
+             b'c__builtin__\niter\n(c__builtin__\nxrange\n(I10\nI20\nI2\ntRtRI2\nb.',
+@@ -476,16 +476,16 @@
+ 
+     def test_iterator_setstate(self):
+         it = iter(range(10, 20, 2))
+-        it.__setstate__(2)
++        it.__setstate__(2)  # ty: ignore[missing-attribute]
+         self.assertEqual(list(it), [14, 16, 18])
+         it = reversed(range(10, 20, 2))
+-        it.__setstate__(3)
++        it.__setstate__(3)  # ty: ignore[missing-attribute]
+         self.assertEqual(list(it), [12, 10])
+         it = iter(range(-2**65, 20, 2))
+-        it.__setstate__(2**64 + 7)
++        it.__setstate__(2**64 + 7)  # ty: ignore[missing-attribute]
+         self.assertEqual(list(it), [14, 16, 18])
+         it = reversed(range(10, 2**65, 2))
+-        it.__setstate__(2**64 - 7)
++        it.__setstate__(2**64 - 7)  # ty: ignore[missing-attribute]
+         self.assertEqual(list(it), [12, 10])
+ 
+     def test_iterator_invalid_setstate(self):
+@@ -496,14 +496,14 @@
+                 with self.subTest(invalid_value=invalid_value, range=rng_name):
+                     it = iter(rng)
+                     with self.assertRaises(TypeError):
+-                        it.__setstate__(invalid_value)
++                        it.__setstate__(invalid_value)  # ty: ignore[missing-attribute]
+ 
+     def test_odd_bug(self):
+         # This used to raise a "SystemError: NULL result without error"
+         # because the range validation step was eating the exception
+         # before NULL was returned.
+         with self.assertRaises(TypeError):
+-            range([], 1, -1)
++            range([], 1, -1)  # ty: ignore[invalid-argument-type]
+ 
+     def test_types(self):
+         # Non-integer objects *equal* to any of the range's items are supposed
+@@ -588,9 +588,9 @@
+         # verify range iterators instances cannot be created by
+         # calling their type
+         rangeiter_type = type(iter(range(0)))
+-        self.assertRaises(TypeError, rangeiter_type, 1, 3, 1)
++        self.assertRaises(TypeError, rangeiter_type, 1, 3, 1)  # ty: ignore[too-many-positional-arguments]
+         long_rangeiter_type = type(iter(range(1 << 1000)))
+-        self.assertRaises(TypeError, long_rangeiter_type, 1, 3, 1)
++        self.assertRaises(TypeError, long_rangeiter_type, 1, 3, 1)  # ty: ignore[too-many-positional-arguments]
+ 
+     def check_slices(self, r):
+         def check(start, stop, step=None):
+@@ -694,13 +694,13 @@
+ 
+         # Order comparisons are not implemented for ranges.
+         with self.assertRaises(TypeError):
+-            range(0) < range(0)
++            range(0) < range(0)  # ty: ignore[unsupported-operator]
+         with self.assertRaises(TypeError):
+-            range(0) > range(0)
++            range(0) > range(0)  # ty: ignore[unsupported-operator]
+         with self.assertRaises(TypeError):
+-            range(0) <= range(0)
++            range(0) <= range(0)  # ty: ignore[unsupported-operator]
+         with self.assertRaises(TypeError):
+-            range(0) >= range(0)
++            range(0) >= range(0)  # ty: ignore[unsupported-operator]
+ 
+     def test_comparison_large_operands(self):
+         # Huge integers aren't a problem.
