@@ -16,7 +16,7 @@ repos:
 
   - repo: https://github.com/codespell-project/codespell
     # Configuration for codespell is in pyproject.toml
-    rev: v2.3.0
+    rev: v2.4.3
     hooks:
       - id: codespell
         additional_dependencies:
@@ -29,8 +29,8 @@ repos:
       - id: yamlfmt
 
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    # Configuration for yamlfmt is in .github/zizmor.yml
-    rev: v1.23.1
+    # Configuration is in .github/zizmor.yml
+    rev: v1.33.1
     hooks:
       - id: zizmor
 
