@@ -1789,7 +1789,19 @@ impl<'h> VM<'h> {
                     };
                     let stack_base = self.stack.len();
                     let mut iterator = PyValue::from_heap(heap_id, self.heap);
-                    let result = match self.try_next_unpacked(&iterator, countdown) {
+                    // A due checkpoint or possible stack growth requires ordinary dispatch.
+                    let ip = self.current_frame.ip;
+                    let unpacked = if matches!(&iterator, PyValue::DictItemIterator(_) | PyValue::Itertools(_))
+                        && let Some(&[opcode, count]) = self.current_frame.bytecode.get(ip..ip + 2)
+                        && opcode == Opcode::UnpackSequence as u8
+                        && countdown > 0
+                        && self.stack.capacity() - stack_base >= usize::from(count)
+                    {
+                        self.try_next_unpacked(&iterator, usize::from(count))
+                    } else {
+                        None
+                    };
+                    let result = match unpacked {
                         Some(Ok(UnpackStep::Yielded)) => {
                             // Skip the opcode and operand. Charge the skipped instruction
                             // to preserve the dispatch checkpoint cadence.

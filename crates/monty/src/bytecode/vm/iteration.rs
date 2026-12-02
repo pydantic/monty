@@ -23,29 +23,17 @@ use crate::{
 };
 
 impl<'h> VM<'h> {
-    /// Advances a native iterator straight into the operand stack when the next opcode unpacks it.
+    /// Advances a native iterator straight into the operand stack.
     /// Returning `None` leaves the iterator and stack untouched for ordinary dispatch.
-    pub(super) fn try_next_unpacked(&mut self, iterator: &PyValue<'h>, countdown: u8) -> Option<RunResult<UnpackStep>> {
+    pub(super) fn try_next_unpacked(&mut self, iterator: &PyValue<'h>, width: usize) -> Option<RunResult<UnpackStep>> {
         match iterator {
-            PyValue::DictItemIterator(dict) if self.direct_unpack_width(countdown) == Some(2) => Some(
+            PyValue::DictItemIterator(dict) if width == 2 => Some(
                 dict.next_pair(self)
                     .map(|pair| UnpackStep::push_pair(&mut self.stack, pair)),
             ),
-            PyValue::Itertools(iter) => {
-                let width = self.direct_unpack_width(countdown)?;
-                iter.try_next_unpacked(self, width)
-            }
+            PyValue::Itertools(iter) => iter.try_next_unpacked(self, width),
             _ => None,
         }
-    }
-
-    /// A due checkpoint or possible stack growth requires ordinary dispatch.
-    fn direct_unpack_width(&self, countdown: u8) -> Option<usize> {
-        let bytes = self.current_frame.bytecode.get(self.current_frame.ip..)?;
-        let &[opcode, count] = bytes.first_chunk()?;
-        let count = usize::from(count);
-        (opcode == Opcode::UnpackSequence as u8 && countdown > 0 && self.stack.capacity() - self.stack.len() >= count)
-            .then_some(count)
     }
 
     /// Insert a catcher *below* the advancement so its own exception handlers see errors first.
