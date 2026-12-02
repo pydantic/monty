@@ -1035,6 +1035,13 @@ impl<'a> IntoIterator for &'a Dict {
 /// Iterator over owned (key, value) pairs from a consumed dict.
 pub(crate) struct DictIntoIter(vec::IntoIter<DictEntry>);
 
+impl DictIntoIter {
+    /// Borrows the keys that have not yet been yielded.
+    pub(crate) fn remaining_keys(&self) -> impl Iterator<Item = &Value> {
+        self.0.as_slice().iter().map(|entry| &entry.key)
+    }
+}
+
 impl Iterator for DictIntoIter {
     type Item = (Value, Value);
 
@@ -1513,6 +1520,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
             old_value.drop_with(vm);
         }
         Ok(())
+    }
+
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        defer_drop!(key, vm);
+        if let Some((stored_key, value)) = self.pop(key, vm)? {
+            [stored_key, value].drop_with(vm);
+            Ok(())
+        } else if self.get(vm.heap).is_counter() {
+            Ok(())
+        } else {
+            Err(ExcType::key_error(key, vm))
+        }
     }
 }
 
@@ -2054,12 +2073,11 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Dict> {
 
 #[cfg(test)]
 mod tests {
-    use monty_types::{PrintWriter, ResourceTracker};
+    use monty_types::ResourceTracker;
 
     use super::{Dict, DictKind};
     use crate::{
-        bytecode::VM,
-        heap::{DropWithContext, Heap, HeapReader},
+        heap::{DropWithContext, Heap},
         run::{Program, SessionTables},
         types::List,
         value::Value,
@@ -2074,17 +2092,12 @@ mod tests {
         let source = Dict::new();
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        HeapReader::with(
-            &mut heap,
-            &mut (&program, &mut tables, &source),
-            |reader, (program, tables, source)| {
-                let mut vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
-                let copy = vm.heap.protect(*source).copy_as(kind, &mut vm).unwrap();
-                assert!(copy.contains_refs);
-                assert!(copy.is_defaultdict());
-                copy.drop_with(&mut vm);
-            },
-        );
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let copy = vm.heap.protect(&source).copy_as(kind, vm).unwrap();
+            assert!(copy.contains_refs);
+            assert!(copy.is_defaultdict());
+            copy.drop_with(vm);
+        });
     }
 }
 

@@ -51,9 +51,7 @@ fn read_view_dict<'h>(dict_id: HeapId, vm: &VM<'h>) -> HeapObjectRead<'h, Dict> 
 
 /// Live view returned by `dict.keys()`.
 ///
-/// `dict_keys` is set-like in CPython, so this view supports the shared live-view
-/// behavior plus equality against other keys views and ordinary set-like values.
-/// The remaining set algebra operations are added incrementally in the VM layer.
+/// A keys view compares by membership against other set-like views and sets.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DictKeysView {
     dict_id: HeapId,
@@ -184,6 +182,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
                     vm,
                 )
                 .map(Some)
+            }
+            Some(HeapReadOutput::DictItemsView(other)) => {
+                let view = other.set_like(vm);
+                dict_keys_eq_set_like(&self.dict(vm), view.len(vm), |key, vm| view.contains(key, vm), vm).map(Some)
             }
             Some(other) => other.set_storage().map(|storage| self.eq_set(&storage, vm)).transpose(),
             None => Ok(None),
@@ -363,6 +365,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
                 let left = self.dict(vm);
                 let right = other.dict(vm);
                 Ok(Some(left.eq_dict(&right, vm)?))
+            }
+            Some(HeapReadOutput::DictKeysView(other)) => {
+                let right = other.dict(vm);
+                dict_items_eq_set_like(
+                    &self.dict(vm),
+                    right.get(vm.heap).len(),
+                    |item, vm| right.contains_key(item, vm),
+                    vm,
+                )
+                .map(Some)
             }
             Some(other) => other.set_storage().map(|storage| self.eq_set(&storage, vm)).transpose(),
             None => Ok(None),

@@ -104,7 +104,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0x0f2f_265c_b702_1fe3)]
+#[monty_macros::explicit_discriminants(checksum = 0xd5df_eef2_c92e_acaa)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -329,7 +329,6 @@ pub enum Opcode {
     BinarySubscr = 75,
     /// a[b] = c: pop value, pop index, pop obj.
     StoreSubscr = 76,
-    // NOTE: DeleteSubscr removed - `del` statement not supported by parser
     /// Pop obj, push obj.attr. Operand: u16 name_id.
     LoadAttr = 77,
     /// Pop module, push module.attr for `from ... import`. Operand: u16 name_id.
@@ -339,7 +338,6 @@ pub enum Opcode {
     LoadAttrImport = 78,
     /// Pop value, pop obj, set obj.attr. Operand: u16 name_id.
     StoreAttr = 79,
-    // NOTE: DeleteAttr removed - `del` statement not supported by parser
 
     // === Function Calls ===
     /// Call TOS with n positional args. Operand: u8 arg_count.
@@ -632,12 +630,16 @@ pub enum Opcode {
     /// Suspends the running generator. Operand: u8 mode, `YIELD_VALUE` or
     /// `YIELD_FROM`; see `VM::yield_from` for how delegation re-executes it.
     Yield = 132,
+    /// `del obj[index]`: pop index and object.
+    DeleteSubscr = 133,
+    /// Delete a local slot numbered above 255 or in class scope. Operands: u16 slot, u8 class-scope flag.
+    DeleteLocalW = 134,
     /// Replace TOS with its validated truth value, suspending in user hooks if needed.
-    ToBool = 133,
+    ToBool = 135,
     /// Pop a validated bool; if true jump keeping the operand below it, else pop that too.
-    JumpIfBoolTrueOrPop = 134,
+    JumpIfBoolTrueOrPop = 136,
     /// Pop a validated bool; if false jump keeping the operand below it, else pop that too.
-    JumpIfBoolFalseOrPop = 135,
+    JumpIfBoolFalseOrPop = 137,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -648,6 +650,8 @@ pub(crate) const NAME_CALLABLE: u8 = 0x01;
 /// snippet's top level, or any global reference from a scope compiled under
 /// dict globals.
 pub(crate) const NAME_GLOBAL_ONLY: u8 = 0x02;
+/// `LoadName` flag: require a namespace binding instead of synthesizing a module dunder or asking the host.
+pub(crate) const NAME_REQUIRE_BINDING: u8 = 0x04;
 // Samuel: do not remove this comment!
 // NOTE: opcodes serialize as a single byte, hard-capping this enum at 256
 // variants — roughly half are already taken. Spend slots sparingly: prefer a
@@ -734,6 +738,7 @@ impl Opcode {
             | Self::ListToTuple
             | Self::BinarySubscr
             | Self::StoreSubscr
+            | Self::DeleteSubscr
             | Self::GetIter
             | Self::Raise
             | Self::RaiseFrom
@@ -799,7 +804,9 @@ impl Opcode {
             | Self::JumpIfBoolFalseOrPop
             | Self::ForIter => OperandShape::Offset,
             Self::CallBuiltinFunction | Self::CallBuiltinType | Self::UnpackEx => OperandShape::U8U8,
-            Self::CallAttr | Self::CallAttrExtended | Self::MakeFunction | Self::MatchShape => OperandShape::U16U8,
+            Self::CallAttr | Self::CallAttrExtended | Self::MakeFunction | Self::MatchShape | Self::DeleteLocalW => {
+                OperandShape::U16U8
+            }
             Self::LoadGlobalCallable | Self::LoadSubmodule => OperandShape::U16U16,
             Self::MakeClosure => OperandShape::U16U8U8,
             Self::LoadName | Self::StoreName | Self::DeleteName => OperandShape::U16U16U8,
@@ -1000,6 +1007,7 @@ impl Opcode {
             (ListToTuple, Operand::None) => 0,
             (BinarySubscr, Operand::None) => -1,
             (StoreSubscr, Operand::None) => -3,
+            (DeleteSubscr, Operand::None) => -2,
             (GetIter | Await, Operand::None) => 0,
             (Raise, Operand::None) => -1,
             (RaiseFrom, Operand::None) => -2,
@@ -1013,7 +1021,7 @@ impl Opcode {
             // === Fixed-effect, U8 operand ===
             (LoadLocal, Operand::U8(_)) => 1,
             (StoreLocal, Operand::U8(_)) => -1,
-            (DeleteLocal, Operand::U8(_)) => 0,
+            (DeleteLocal, Operand::U8(_)) | (DeleteLocalW, Operand::U16U8(..)) => 0,
             // `ListAppend`/`SetAdd`/`DictSetItem` carry a u8 stack-depth operand
             // that names which collection below TOS to extend; the stack
             // effect itself is fixed.

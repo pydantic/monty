@@ -324,6 +324,13 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Creates the TypeError for `del obj[key]` on an unsupported type.
+    #[must_use]
+    fn type_error_not_sub_deletion(type_: &str, contracted: bool) -> RunError {
+        let negative = if contracted { "doesn't" } else { "does not" };
+        Self::type_error(format!("'{type_}' object {negative} support item deletion"))
+    }
+
     /// Creates a TypeError for unhashable types when calling `hash()`.
     ///
     /// This matches Python 3.14's error message: `TypeError: unhashable type: 'list'`
@@ -699,14 +706,12 @@ pub(crate) trait ExcTypeExt: Sized {
         }
     }
 
-    /// Creates a TypeError for positional-only parameter passed as keyword.
-    ///
-    /// Matches CPython's format: `{name}() got some positional-only arguments passed as keyword arguments: '{param}'`
+    /// Reports positional-only parameters passed by keyword, with `params` comma-separated in declaration order.
     #[must_use]
-    fn type_error_positional_only(name: &str, param: &str) -> RunError {
+    fn type_error_positional_only(name: &str, params: &str) -> RunError {
         SimpleException::new_msg(
             ExcType::TypeError,
-            format!("{name}() got some positional-only arguments passed as keyword arguments: '{param}'"),
+            format!("{name}() got some positional-only arguments passed as keyword arguments: '{params}'"),
         )
         .into()
     }
@@ -1814,6 +1819,7 @@ pub(crate) trait ExcTypeExt: Sized {
         let message = match container {
             Type::Str => format!("string indices must be integers, not '{index_type}'"),
             Type::Bytes => format!("byte indices must be integers or slices, not {index_type}"),
+            Type::Deque => return Self::type_error_sequence_index(index_type),
             _ => format!("{container} indices must be integers or slices, not {index_type}"),
         };
         SimpleException::new_msg(ExcType::TypeError, message).into()
