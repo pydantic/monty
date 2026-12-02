@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 use super::{CompileOptions, Executor, Heap, Interns, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot};
 use crate::{
-    bytecode::{ExecutionState, ModuleCache, SnapshotDumpRef, SuspendedExecution, VMSnapshot},
+    bytecode::{ExecutionState, ModuleCache, SnapshotDumpRef, SuspendedExecution},
     types::SessionRandom,
     value::Value,
 };
@@ -106,12 +106,6 @@ impl Serialize for ReplDumpRef<'_> {
     }
 }
 
-/// Shared decoding of a suspended snippet's session and in-flight state.
-fn restore_session(mut repl: MontyRepl, vm_state: SuspendedExecution) -> (MontyRepl, VMSnapshot) {
-    repl.state = vm_state.state;
-    (repl, vm_state.snapshot)
-}
-
 /// Legacy map for a REPL suspended on one host call or name lookup.
 #[derive(Deserialize, Serialize)]
 #[serde(rename = "ReplSnapshot")]
@@ -121,8 +115,9 @@ pub(super) struct DumpedReplSnapshot<R, E, V> {
     vm_state: V,
 }
 
-impl Serialize for ReplSnapshot {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl ReplSnapshot {
+    /// Borrows the fields shared by both suspended REPL dump forms.
+    fn dump_ref(&self) -> DumpedReplSnapshot<ReplDumpRef<'_>, &Executor, SnapshotDumpRef<'_>> {
         DumpedReplSnapshot {
             repl: ReplDumpRef {
                 repl: &self.repl,
@@ -131,17 +126,27 @@ impl Serialize for ReplSnapshot {
             executor: &self.executor,
             vm_state: SnapshotDumpRef::new(&self.repl.state, &self.vm_state),
         }
-        .serialize(serializer)
+    }
+}
+
+impl Serialize for ReplSnapshot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.dump_ref().serialize(serializer)
     }
 }
 
 impl From<DumpedReplSnapshot<MontyRepl, Executor, SuspendedExecution>> for ReplSnapshot {
     fn from(dump: DumpedReplSnapshot<MontyRepl, Executor, SuspendedExecution>) -> Self {
-        let (repl, vm_state) = restore_session(dump.repl, dump.vm_state);
+        let DumpedReplSnapshot {
+            mut repl,
+            executor,
+            vm_state,
+        } = dump;
+        repl.state = vm_state.state;
         Self {
             repl,
-            executor: dump.executor,
-            vm_state,
+            executor,
+            vm_state: vm_state.snapshot,
         }
     }
 }
@@ -159,13 +164,15 @@ pub(super) struct DumpedReplFutures<R, E, V, C, P> {
 
 impl Serialize for ReplResolveFutures {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let DumpedReplSnapshot {
+            repl,
+            executor,
+            vm_state,
+        } = self.snapshot.dump_ref();
         DumpedReplFutures {
-            repl: ReplDumpRef {
-                repl: &self.repl,
-                snippet: Some(&self.executor),
-            },
-            executor: &self.executor,
-            vm_state: SnapshotDumpRef::new(&self.repl.state, &self.vm_state),
+            repl,
+            executor,
+            vm_state,
             pending_call_ids: &self.pending_call_ids,
             position: &self.position,
         }
@@ -175,11 +182,13 @@ impl Serialize for ReplResolveFutures {
 
 impl From<DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>> for ReplResolveFutures {
     fn from(dump: DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>) -> Self {
-        let (repl, vm_state) = restore_session(dump.repl, dump.vm_state);
         Self {
-            repl,
-            executor: dump.executor,
-            vm_state,
+            snapshot: DumpedReplSnapshot {
+                repl: dump.repl,
+                executor: dump.executor,
+                vm_state: dump.vm_state,
+            }
+            .into(),
             pending_call_ids: dump.pending_call_ids,
             position: dump.position,
         }

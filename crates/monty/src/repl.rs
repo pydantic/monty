@@ -26,7 +26,7 @@ use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{ExecutionState, FrameExit, SuspendedExecution, VM, VMSnapshot},
     defer_drop,
-    exception_private::{ExcTypeExt, RunError},
+    exception_private::{ExcTypeExt, RunError, RunResult},
     heap::{DropWithContext, Heap, HeapData, HeapReader},
     intern::{Interns, StringId},
     name_map::NameMap,
@@ -652,11 +652,9 @@ impl ReplProgress {
         match self {
             Self::FunctionCall(ReplFunctionCall { snapshot, .. })
             | Self::OsCall(ReplOsCall { snapshot, .. })
-            | Self::NameLookup(ReplNameLookup { snapshot, .. }) => {
+            | Self::NameLookup(ReplNameLookup { snapshot, .. })
+            | Self::ResolveFutures(ReplResolveFutures { snapshot, .. }) => {
                 (&mut snapshot.repl.heap, &mut snapshot.executor.tables.interns)
-            }
-            Self::ResolveFutures(ReplResolveFutures { repl, executor, .. }) => {
-                (&mut repl.heap, &mut executor.tables.interns)
             }
             Self::Complete { repl, .. } => repl.heap_and_interns(),
         }
@@ -725,7 +723,7 @@ impl ReplProgress {
         match self {
             Self::FunctionCall(call) => call.snapshot.repl.tracker(),
             Self::OsCall(call) => call.snapshot.repl.tracker(),
-            Self::ResolveFutures(state) => state.repl.tracker(),
+            Self::ResolveFutures(state) => state.snapshot.repl.tracker(),
             Self::NameLookup(lookup) => lookup.snapshot.repl.tracker(),
             Self::Complete { repl, .. } => repl.tracker(),
         }
@@ -736,7 +734,7 @@ impl ReplProgress {
         match self {
             Self::FunctionCall(call) => call.snapshot.repl.tracker_mut(),
             Self::OsCall(call) => call.snapshot.repl.tracker_mut(),
-            Self::ResolveFutures(state) => state.repl.tracker_mut(),
+            Self::ResolveFutures(state) => state.snapshot.repl.tracker_mut(),
             Self::NameLookup(lookup) => lookup.snapshot.repl.tracker_mut(),
             Self::Complete { repl, .. } => repl.tracker_mut(),
         }
@@ -747,7 +745,7 @@ impl ReplProgress {
         match self {
             Self::FunctionCall(call) => call.snapshot.set_legacy_binary_writes(legacy),
             Self::OsCall(call) => call.snapshot.set_legacy_binary_writes(legacy),
-            Self::ResolveFutures(state) => state.set_legacy_binary_writes(legacy),
+            Self::ResolveFutures(state) => state.snapshot.set_legacy_binary_writes(legacy),
             Self::NameLookup(lookup) => lookup.snapshot.set_legacy_binary_writes(legacy),
             Self::Complete { repl, .. } => repl.set_legacy_binary_writes(legacy),
         }
@@ -763,7 +761,7 @@ impl ReplProgress {
         match self {
             Self::FunctionCall(call) => call.snapshot.set_os_policy(os_policy),
             Self::OsCall(call) => call.snapshot.set_os_policy(os_policy),
-            Self::ResolveFutures(state) => state.set_os_policy(os_policy),
+            Self::ResolveFutures(state) => state.snapshot.set_os_policy(os_policy),
             Self::NameLookup(lookup) => lookup.snapshot.set_os_policy(os_policy),
             Self::Complete { repl, .. } => repl.os_policy = os_policy,
         }
@@ -998,17 +996,7 @@ impl ReplNameLookup {
             name, scope, snapshot, ..
         } = self;
 
-        let ReplSnapshot {
-            mut repl,
-            mut executor,
-            vm_state,
-        } = snapshot;
-
-        repl.heap.tracker.on_turn_start();
-        let (converted, vm_state) = resume_vm(vm_state, &mut executor, &mut repl.state, &mut repl.heap, print, |vm| {
-            resume_host_lookup(vm, result, &scope, &name)
-        });
-        build_repl_progress(converted, vm_state, executor, repl)
+        snapshot.resume_turn(Turn::New, print, |vm| resume_host_lookup(vm, result, &scope, &name))
     }
 }
 
@@ -1022,12 +1010,7 @@ impl ReplNameLookup {
 #[derive(Debug, serde::Deserialize)]
 #[serde(from = "dump::DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>")]
 pub struct ReplResolveFutures {
-    /// Persistent REPL session state while this snippet is suspended.
-    repl: MontyRepl,
-    /// Compiled snippet and intern/function tables for this execution.
-    executor: Executor,
-    /// VM stack/frame state at suspension.
-    vm_state: VMSnapshot,
+    snapshot: ReplSnapshot,
     /// Pending call IDs expected by this snapshot.
     pending_call_ids: Vec<u32>,
     /// Where the main task's blocked `await` is in the source.
@@ -1035,30 +1018,10 @@ pub struct ReplResolveFutures {
 }
 
 impl ReplResolveFutures {
-    /// Updates both the session and its suspended snippet.
-    fn set_legacy_binary_writes(&mut self, legacy: bool) {
-        self.repl.legacy_binary_writes = legacy;
-        self.executor.program.legacy_binary_writes = legacy;
-    }
-
-    /// Points the session and the blocked snippet's program at `os_policy`,
-    /// as [`ReplSnapshot`] does for the other suspensions.
-    fn set_os_policy(&mut self, os_policy: Arc<OsPolicy>) {
-        set_session_os_policy(&mut self.repl, &mut self.executor, os_policy);
-    }
-
     /// Discards the suspended snippet, keeping its changes to the session.
     #[must_use]
     pub fn into_repl(self) -> MontyRepl {
-        let Self {
-            mut repl,
-            executor,
-            vm_state,
-            ..
-        } = self;
-        vm_state.abandon(&mut repl.state, &mut repl.heap);
-        repl.commit_executor(executor);
-        repl
+        self.snapshot.into_repl()
     }
 
     /// Returns unresolved call IDs for this suspended state.
@@ -1075,13 +1038,7 @@ impl ReplResolveFutures {
 
     /// Aborts with an uncatchable exception and abandons pending futures.
     pub fn abort(self, exc: MontyException, print: PrintWriter<'_>) -> Result<ReplProgress, Box<ReplStartError>> {
-        let Self {
-            repl,
-            executor,
-            vm_state,
-            ..
-        } = self;
-        abort_restored(repl, executor, vm_state, exc, print)
+        self.snapshot.abort(exc, print)
     }
 
     /// Resumes snippet execution with zero or more resolved futures.
@@ -1097,11 +1054,11 @@ impl ReplResolveFutures {
         results: Vec<(u32, ExtFunctionResult)>,
         print: PrintWriter<'_>,
     ) -> Result<ReplProgress, Box<ReplStartError>> {
-        self.repl.heap.tracker.on_turn_start();
         if let Some((call_id, _)) = results
             .iter()
             .find(|(call_id, _)| !self.pending_call_ids.contains(call_id))
         {
+            self.snapshot.repl.heap.tracker.on_turn_start();
             let pending_call_ids = &self.pending_call_ids;
             let error = MontyException::runtime_error(format!(
                 "unknown call_id {call_id}, expected one of: {pending_call_ids:?}"
@@ -1112,16 +1069,8 @@ impl ReplResolveFutures {
             }));
         }
 
-        let Self {
-            mut repl,
-            mut executor,
-            vm_state,
-            ..
-        } = self;
-        let (converted, vm_state) = resume_vm(vm_state, &mut executor, &mut repl.state, &mut repl.heap, print, |vm| {
-            vm.resume_with_resolved_futures(results)
-        });
-        build_repl_progress(converted, vm_state, executor, repl)
+        self.snapshot
+            .resume_turn(Turn::New, print, |vm| vm.resume_with_resolved_futures(results))
     }
 }
 
@@ -1231,23 +1180,6 @@ enum Turn {
     Continue,
 }
 
-/// Restores the REPL VM and aborts uncatchably, preserving its globals.
-///
-/// Any armed OS effect is rolled back.
-fn abort_restored(
-    mut repl: MontyRepl,
-    mut executor: Executor,
-    vm_state: VMSnapshot,
-    exc: MontyException,
-    print: PrintWriter<'_>,
-) -> Result<ReplProgress, Box<ReplStartError>> {
-    repl.heap.tracker.on_turn_start();
-    let (converted, vm_state) = resume_vm(vm_state, &mut executor, &mut repl.state, &mut repl.heap, print, |vm| {
-        vm.abort(exc)
-    });
-    build_repl_progress(converted, vm_state, executor, repl)
-}
-
 /// REPL execution state that can resume after suspension.
 ///
 /// This is the internal REPL-aware counterpart to `Snapshot`.
@@ -1272,17 +1204,13 @@ impl ReplSnapshot {
     /// Points both the session and the suspended snippet's program at `os_policy`,
     /// which a resumed VM reads from the program.
     fn set_os_policy(&mut self, os_policy: Arc<OsPolicy>) {
-        set_session_os_policy(&mut self.repl, &mut self.executor, os_policy);
+        self.executor.program.os_policy = Arc::clone(&os_policy);
+        self.repl.os_policy = os_policy;
     }
 
     /// Raises `exc` uncatchably at the suspension point.
     fn abort(self, exc: MontyException, print: PrintWriter<'_>) -> Result<ReplProgress, Box<ReplStartError>> {
-        let Self {
-            repl,
-            executor,
-            vm_state,
-        } = self;
-        abort_restored(repl, executor, vm_state, exc, print)
+        self.resume_turn(Turn::New, print, |vm| vm.abort(exc))
     }
 
     /// Discards the suspended snippet, keeping its changes to the session.
@@ -1315,6 +1243,16 @@ impl ReplSnapshot {
         turn: Turn,
         print: PrintWriter<'_>,
     ) -> Result<ReplProgress, Box<ReplStartError>> {
+        self.resume_turn(turn, print, |vm| resume_with_result(vm, ext_result, eager_call_id))
+    }
+
+    /// Resumes a suspended snippet, starting a fresh turn unless the current one is still in progress.
+    fn resume_turn(
+        self,
+        turn: Turn,
+        print: PrintWriter<'_>,
+        execute: impl FnOnce(&mut VM<'_>) -> RunResult<FrameExit>,
+    ) -> Result<ReplProgress, Box<ReplStartError>> {
         let Self {
             mut repl,
             mut executor,
@@ -1324,9 +1262,7 @@ impl ReplSnapshot {
         if turn == Turn::New {
             repl.heap.tracker.on_turn_start();
         }
-        let (converted, vm_state) = resume_vm(vm_state, &mut executor, &mut repl.state, &mut repl.heap, print, |vm| {
-            resume_with_result(vm, ext_result, eager_call_id)
-        });
+        let (converted, vm_state) = resume_vm(vm_state, &mut executor, &mut repl.state, &mut repl.heap, print, execute);
         build_repl_progress(converted, vm_state, executor, repl)
     }
 }
@@ -1420,9 +1356,7 @@ fn build_repl_progress(
             pending_call_ids,
             position,
         } => Ok(ReplProgress::ResolveFutures(ReplResolveFutures {
-            repl,
-            executor,
-            vm_state: vm_state.expect("snapshot should exist for ResolveFutures"),
+            snapshot: new_repl_snapshot!(),
             pending_call_ids,
             position,
         })),
@@ -1494,11 +1428,4 @@ fn is_callable(value: &Value, heap: &Heap) -> bool {
         ),
         _ => false,
     }
-}
-
-/// Gives a suspended session and its snippet's program the same `os_policy`;
-/// the resumed VM reads the program's copy, later snippets the session's.
-fn set_session_os_policy(repl: &mut MontyRepl, executor: &mut Executor, os_policy: Arc<OsPolicy>) {
-    executor.program.os_policy = Arc::clone(&os_policy);
-    repl.os_policy = os_policy;
 }

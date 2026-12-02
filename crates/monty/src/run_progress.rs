@@ -451,7 +451,6 @@ impl NameLookup {
         let scope = self.scope;
         let name = self.name;
 
-        heap.tracker.on_turn_start();
         resume_run(executor, snapshot_vm_state, heap, print, |vm| {
             resume_host_lookup(vm, result, &scope, &name)
         })
@@ -704,7 +703,7 @@ impl ResolveFutures {
             heap,
             ..
         } = self;
-        abort_restored(executor, vm_state, heap, exc, print)
+        resume_run(executor, vm_state, heap, print, |vm| vm.abort(exc))
     }
 
     /// Forces a GC cycle against the exact root walk used by the live VM.
@@ -799,8 +798,8 @@ impl ResolveFutures {
             .find(|(call_id, _)| !pending_call_ids.contains(call_id))
             .map(|(call_id, _)| *call_id);
 
-        heap.tracker.on_turn_start();
         if let Some(call_id) = invalid_call_id {
+            heap.tracker.on_turn_start();
             let SuspendedExecution { state, snapshot } = vm_state;
             let heap = &mut heap;
             defer_drop_mut!(state, heap);
@@ -858,7 +857,6 @@ impl Snapshot {
             heap,
         } = self;
 
-        heap.tracker.on_turn_start();
         resume_run(executor, vm_state, heap, print, |vm| {
             resume_with_result(vm, ext_result, eager_call_id)
         })
@@ -871,7 +869,7 @@ impl Snapshot {
             vm_state,
             heap,
         } = self;
-        abort_restored(executor, vm_state, heap, exc, print)
+        resume_run(executor, vm_state, heap, print, |vm| vm.abort(exc))
     }
 }
 
@@ -984,18 +982,6 @@ pub(crate) fn resume_with_result(
     }
 }
 
-/// Restores the VM and aborts uncatchably, rolling back any armed OS effect.
-fn abort_restored(
-    executor: Executor,
-    vm_state: SuspendedExecution,
-    heap: Heap,
-    exc: MontyException,
-    print: PrintWriter<'_>,
-) -> Result<RunProgress, MontyException> {
-    heap.tracker.on_turn_start();
-    resume_run(executor, vm_state, heap, print, |vm| vm.abort(exc))
-}
-
 /// Resumes a one-shot run, releasing its state unless it suspends again.
 fn resume_run(
     mut executor: Executor,
@@ -1004,6 +990,7 @@ fn resume_run(
     print: PrintWriter<'_>,
     execute: impl FnOnce(&mut VM<'_>) -> RunResult<FrameExit>,
 ) -> Result<RunProgress, MontyException> {
+    heap.tracker.on_turn_start();
     let SuspendedExecution { state, snapshot } = suspended;
     let mut state_guard = DropGuard::new(state, &mut heap);
     let (state, heap_ref) = state_guard.as_parts_mut();
