@@ -195,10 +195,10 @@ impl TextWrapper {
 
     /// Up to `limit` chars of the read-ahead (all of it for `None`), stopping
     /// after the first line ending when `line` is set, with newlines translated.
-    fn take(&mut self, limit: Option<usize>, line: bool) -> String {
+    /// `capacity` is [`take_bound`](Self::take_bound)'s result for the same arguments.
+    fn take(&mut self, limit: Option<usize>, line: bool, capacity: usize) -> String {
         let newline = self.newline;
         let end = self.piece_end(self.remaining(), line);
-        let capacity = limit.map_or(end, |limit| end.min(limit.saturating_mul(4)));
         let Some(ahead) = self.ahead.as_mut() else {
             return String::new();
         };
@@ -544,11 +544,11 @@ impl<'h> HeapObjectRead<'h, TextWrapper> {
                 return Ok(out);
             }
             let wanted = limit.map(|limit| limit - out.chars().count());
+            // Checked before `take` moves the read position, so a refusal loses nothing.
             let bound = self.get(vm.heap).take_bound(wanted, line);
-            vm.heap.tracker.check_allocation(bound)?;
-            let piece = self.get_mut(vm.heap).take(wanted, line);
-            let growth = buffer_growth(out.len() + piece.len(), out.capacity());
-            vm.heap.tracker.check_allocation(growth)?;
+            let growth = buffer_growth(out.len() + bound, out.capacity());
+            vm.heap.tracker.check_allocation(bound.saturating_add(growth))?;
+            let piece = self.get_mut(vm.heap).take(wanted, line, bound);
             out.push_str(&piece);
             let done = limit.is_some_and(|limit| out.chars().count() >= limit)
                 || (line && !self.get(vm.heap).remaining().is_empty());
