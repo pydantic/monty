@@ -12,7 +12,7 @@ use std::{fmt::Write, mem};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    call_bool, call_method, get_attr,
+    buffer_growth, call_bool, call_method, get_attr,
     newline::{Newline, SeenNewlines},
     optional_size, position_value, reject_open_file, seek_args, write_name_repr,
 };
@@ -175,22 +175,35 @@ impl TextWrapper {
         self.ahead.as_ref().map_or("", |ahead| &ahead.text[ahead.pos..])
     }
 
+    /// The most bytes [`take`](Self::take) can return for these arguments: the
+    /// rest of the line or the read-ahead, and at most four bytes per char wanted.
+    fn take_bound(&self, limit: Option<usize>, line: bool) -> usize {
+        let end = self.piece_end(self.remaining(), line);
+        limit.map_or(end, |limit| end.min(limit.saturating_mul(4)))
+    }
+
+    /// The bytes of `tail` a read can return: the first line when `line` is set, else all of it.
+    fn piece_end(&self, tail: &str, line: bool) -> usize {
+        // The read-ahead is untranslated, so a universal stream splits on every ending.
+        let splitter = if self.newline == Newline::Universal {
+            Newline::Passthrough
+        } else {
+            self.newline
+        };
+        if line { splitter.line_len(tail) } else { tail.len() }
+    }
+
     /// Up to `limit` chars of the read-ahead (all of it for `None`), stopping
     /// after the first line ending when `line` is set, with newlines translated.
     fn take(&mut self, limit: Option<usize>, line: bool) -> String {
         let newline = self.newline;
+        let end = self.piece_end(self.remaining(), line);
+        let capacity = limit.map_or(end, |limit| end.min(limit.saturating_mul(4)));
         let Some(ahead) = self.ahead.as_mut() else {
             return String::new();
         };
         let tail = &ahead.text[ahead.pos..];
-        // The read-ahead is untranslated, so a universal stream splits on every ending.
-        let splitter = if newline == Newline::Universal {
-            Newline::Passthrough
-        } else {
-            newline
-        };
-        let end = if line { splitter.line_len(tail) } else { tail.len() };
-        let mut out = String::new();
+        let mut out = String::with_capacity(capacity);
         let mut chars = 0;
         let mut consumed = 0;
         let mut iter = tail[..end].char_indices().peekable();
@@ -531,7 +544,11 @@ impl<'h> HeapObjectRead<'h, TextWrapper> {
                 return Ok(out);
             }
             let wanted = limit.map(|limit| limit - out.chars().count());
+            let bound = self.get(vm.heap).take_bound(wanted, line);
+            vm.heap.tracker.check_allocation(bound)?;
             let piece = self.get_mut(vm.heap).take(wanted, line);
+            let growth = buffer_growth(out.len() + piece.len(), out.capacity());
+            vm.heap.tracker.check_allocation(growth)?;
             out.push_str(&piece);
             let done = limit.is_some_and(|limit| out.chars().count() >= limit)
                 || (line && !self.get(vm.heap).remaining().is_empty());

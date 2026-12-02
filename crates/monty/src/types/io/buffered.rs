@@ -440,15 +440,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
                 } else {
                     pos
                 };
-                self.get_mut(vm.heap).ahead.clear();
                 let raw = self.get(vm.heap).raw.clone_with_heap(vm.heap);
                 defer_drop!(raw, vm);
-                call_method(
+                let moved = call_method(
                     raw,
                     StaticStrings::Seek,
                     ArgValues::Two(Value::Int(pos), Value::Int(whence)),
                     vm,
-                )?
+                )?;
+                // Only a seek that succeeded leaves the held bytes behind.
+                self.get_mut(vm.heap).ahead.clear();
+                moved
             }
             Some(StaticStrings::Truncate) => {
                 let pos = args.reject_kwargs(&format!("{class}.truncate"), vm.heap)?;
@@ -729,7 +731,6 @@ impl<'h> HeapObjectRead<'h, Buffered> {
         let stream = self.get(vm.heap);
         let (kind, held) = (stream.kind, stream.ahead.len());
         if kind == BufferedKind::Random && held > 0 {
-            self.get_mut(vm.heap).ahead.clear();
             let raw = self.get(vm.heap).raw.clone_with_heap(vm.heap);
             defer_drop!(raw, vm);
             let back = -i64::try_from(held).unwrap_or(i64::MAX);
@@ -740,6 +741,7 @@ impl<'h> HeapObjectRead<'h, Buffered> {
                 vm,
             )?;
             moved.drop_with(vm);
+            self.get_mut(vm.heap).ahead.clear();
         }
         let stream = self.get(vm.heap);
         let target = if kind == BufferedKind::RwPair {

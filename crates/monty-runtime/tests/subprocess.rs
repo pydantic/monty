@@ -1611,6 +1611,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import _io\nclass R:\n    def readable(self): return True\n    closed = False\n    def read(self, n): return b'x' * 50_000\n_io.BufferedReader(R()).read(2_000_000)",
             1_709_252,
         ),
+        // A read served from the read-ahead preflights the text it copies out.
+        (
+            "import _io\nw = _io.TextIOWrapper(_io.BytesIO(b'x' * 150_000))\nw.read(1)\npad = 'y' * 400_000\nw.read(149_999)",
+            1_055_686,
+        ),
         // The constructor copies its `encoding` and `errors` strings.
         (
             "import _io\n_io.TextIOWrapper(_io.BytesIO(), errors='x' * 600_000)",

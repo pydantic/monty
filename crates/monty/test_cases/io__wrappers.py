@@ -344,6 +344,11 @@ r = BufferedReader(BytesIO(b'abc'))
 r.peek(1)
 # a relative seek is moved back over the bytes `peek()` holds, which must not overflow
 check(OverflowError, 'new position too large', lambda: r.seek(-(2**63), 1))
+# A seek the raw stream refuses keeps the bytes `peek()` holds.
+r = BufferedReader(BytesIO(b'abcdef'))
+assert r.peek(1)[:1] == b'a'
+check(ValueError, 'negative seek value -1', lambda: r.seek(-1))
+assert r.read() == b'abcdef'
 check(ValueError, 'whence value 5 unsupported', lambda: BufferedReader(BytesIO(b'abc')).seek(0, 5))
 check(ValueError, 'whence value -1 unsupported', lambda: BufferedRandom(BytesIO(b'abc')).seek(0, -1))
 # `SEEK_DATA` (3) reaches the raw stream, except on Windows, which has no such constant.
