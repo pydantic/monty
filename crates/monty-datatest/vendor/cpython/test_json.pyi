@@ -1,0 +1,10 @@
+import json as _json
+from unittest import TestCase
+
+class _JSONTestCase(TestCase):
+    json = _json
+    loads = staticmethod(_json.loads)
+    dumps = staticmethod(_json.dumps)
+
+class PyTest(_JSONTestCase): ...
+class CTest(_JSONTestCase): ...

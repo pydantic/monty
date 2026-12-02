@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Write};
 
-use super::{LazyHeapSet, PyTrait, Type, instance::bind_method};
+use super::{BoundMethod, LazyHeapSet, PyTrait, Type, bind_method};
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::type_of_ref,
@@ -170,9 +170,7 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
                 Some(owner) if !matches!(owner, Value::None) => owner.clone_with_heap(vm.heap),
                 _ => type_of_ref(vm, instance),
             };
-            Ok(CallResult::Value(Value::Ref(vm.heap.allocate(HeapData::BoundMethod(
-                super::BoundMethod { instance, func },
-            )))))
+            Ok(CallResult::Value(BoundMethod::allocate(instance, func, vm.heap)))
         }
         BuiltinDescriptor::Property { .. } if matches!(instance, Value::None) => {
             vm.heap.inc_ref(id);

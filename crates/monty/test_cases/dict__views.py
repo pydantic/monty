@@ -67,6 +67,12 @@ assert items != {('a', 1)}
 assert items != {('a', 2), ('b', 2)}
 assert items != {('a', 1), ('x', 9)}
 assert items != 0
+
+pair_keys = {('a', 1): None, ('b', 2): None}.keys()
+assert pair_keys == items
+assert items == pair_keys
+assert items != {('a', 1): None}.keys()
+assert {}.keys() == {}.items()
 assert ({'a': 1}.values() == {'a': 1}.values()) is False
 
 # === Live behavior after mutation ===
@@ -212,6 +218,16 @@ assert d.keys() & {'b', 'c', 'x'} == {'b', 'c'}
 assert d.keys() & ('b', 'x', 'a') == {'a', 'b'}
 assert d.keys() & iter(['c', 'c', 'a']) == {'a', 'c'}
 assert type(d.keys() & {'a'}).__name__ == 'set'
+
+frozen_keys = frozenset({'a', 'x'})
+assert frozen_keys & d.keys() == {'a'}
+assert type(frozen_keys & d.keys()) is set
+assert type(d.keys() & frozen_keys) is set
+
+frozen_items = frozenset({('a', 1), ('b', 2)})
+assert frozen_items & {'a': 1, 'b': [2]}.items() == {('a', 1)}
+assert type(frozen_items & d.items()) is set
+assert type(d.items() & frozen_items) is set
 
 try:
     d.keys() & 1

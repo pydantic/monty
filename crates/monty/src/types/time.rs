@@ -208,40 +208,6 @@ fn allocate_with_tz(vm: &mut VM<'_>, mut time: Time, tz_ref: Option<HeapId>) -> 
     Value::allocate(time, vm.heap)
 }
 
-/// `time.fromisoformat(s)` — the inverse of `isoformat()`.
-///
-/// Parsing is delegated to `speedate`, the same parser `date`/`datetime` use,
-/// so the accepted grammar (and the rejection message) stays consistent across
-/// the three classes.
-pub(crate) fn class_fromisoformat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args
-        .reject_kwargs("time.fromisoformat", vm.heap)?
-        .get_one_arg("time.fromisoformat", vm.heap)?;
-    let s = date::extract_str_arg(&value, "fromisoformat", vm.heap, vm.interns);
-    value.drop_with(vm.heap);
-    let s = s?;
-
-    let parsed = speedate::Time::parse_str(&s)
-        .map_err(|_| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
-    let mut time = from_components(
-        i32::from(parsed.hour),
-        i32::from(parsed.minute),
-        i32::from(parsed.second),
-        i32::try_from(parsed.microsecond).expect("speedate microseconds are in 0..999_999"),
-        0,
-    )?;
-
-    if let Some(offset_seconds) = parsed.tz_offset {
-        // Validates the offset bounds with CPython's wording before we commit to
-        // an aware time; `allocate_tzinfo_ref` then hands back an owned
-        // reference (the `timezone.utc` singleton for a `Z`/`+00:00` suffix).
-        TimeZone::new(offset_seconds, None)?;
-        time.tzinfo = Some(allocate_tzinfo_ref(offset_seconds, None, vm.heap));
-    }
-
-    Ok(Value::allocate(time, vm.heap))
-}
-
 /// Allocates a naive `time` from already-in-range components.
 ///
 /// For Rust-side construction where the values are known good (the `time.min` /
@@ -708,7 +674,32 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
 
     #[pyclassmethod(Fromisoformat)]
     fn fromisoformat(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        class_fromisoformat(vm, args).map(CallResult::Value)
+        let value = args
+            .reject_kwargs("time.fromisoformat", vm.heap)?
+            .get_one_arg("time.fromisoformat", vm.heap)?;
+        let s = date::extract_str_arg(&value, "fromisoformat", vm.heap, vm.interns);
+        value.drop_with(vm.heap);
+        let s = s?;
+
+        let parsed = speedate::Time::parse_str(&s)
+            .map_err(|_| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
+        let mut time = from_components(
+            i32::from(parsed.hour),
+            i32::from(parsed.minute),
+            i32::from(parsed.second),
+            i32::try_from(parsed.microsecond).expect("speedate microseconds are in 0..999_999"),
+            0,
+        )?;
+
+        if let Some(offset_seconds) = parsed.tz_offset {
+            // Validates the offset bounds with CPython's wording before we commit to
+            // an aware time; `allocate_tzinfo_ref` then hands back an owned
+            // reference (the `timezone.utc` singleton for a `Z`/`+00:00` suffix).
+            TimeZone::new(offset_seconds, None)?;
+            time.tzinfo = Some(allocate_tzinfo_ref(offset_seconds, None, vm.heap));
+        }
+
+        Ok(CallResult::Value(Value::allocate(time, vm.heap)))
     }
 
     #[pyvalue(Min)]

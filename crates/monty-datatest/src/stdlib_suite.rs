@@ -16,8 +16,8 @@ use pyo3::prelude::*;
 use serde::Deserialize;
 
 use crate::{
-    CPYTHON_TEST_LOCK, CpythonWatchdog, Expectation, TestConfig, format_cpython_exception, import_script,
-    run_monty_case, try_run_mounted_test,
+    CPYTHON_TEST_LOCK, CpythonWatchdog, Expectation, TestConfig, ensure_python_modules_imported,
+    format_cpython_exception, import_script, run_monty_case, try_run_mounted_test,
 };
 
 pub(crate) const STDLIB_TESTS_DIR: &str =
@@ -154,6 +154,7 @@ impl Suite {
         run: impl for<'py> FnOnce(Bound<'py, PyModule>, &str, &str) -> PyResult<T>,
     ) -> Result<T, Box<dyn Error>> {
         let path = self.path.to_str().ok_or("non-UTF-8 suite path")?;
+        ensure_python_modules_imported();
         let _lock = CPYTHON_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let watchdog = CpythonWatchdog::arm(&self.module);
         let result = Python::attach(|py| {
@@ -201,10 +202,10 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
 pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     let suite = Suite::new(path)?;
     let source = fs::read_to_string(&suite.path)?;
-    let module_stubs = [ModuleStub::new(
-        "unittest",
-        include_str!("../vendor/cpython/unittest.pyi"),
-    )?];
+    let module_stubs = [
+        ModuleStub::new("unittest", include_str!("../vendor/cpython/unittest.pyi"))?,
+        ModuleStub::new("test.test_json", include_str!("../vendor/cpython/test_json.pyi"))?,
+    ];
     let context = TypeCheckContext {
         module_stubs: &module_stubs,
         ..Default::default()

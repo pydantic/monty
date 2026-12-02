@@ -29,8 +29,8 @@ repos:
       - id: yamlfmt
 
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    # Configuration for yamlfmt is in .github/zizmor.yml
-    rev: v1.23.1
+    # Configuration is in .github/zizmor.yml
+    rev: v1.33.1
     hooks:
       - id: zizmor
 

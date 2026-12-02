@@ -386,7 +386,7 @@ fn dangling_symlink(target: &str, link: &Path) {
 ///
 /// This function must be called once before any parallel test execution to ensure
 /// all relevant modules are fully initialized.
-fn ensure_python_modules_imported() {
+pub(crate) fn ensure_python_modules_imported() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
         Python::attach(|py| {

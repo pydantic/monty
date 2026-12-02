@@ -753,6 +753,8 @@ pub enum StaticStrings {
     BuiltinModuleNames,
     /// `sys.byteorder` attribute.
     Byteorder,
+    /// `bytes` parameter of `int.from_bytes()`.
+    Bytes,
     /// `io.BytesIO` in-memory binary stream.
     #[strum(serialize = "BytesIO")]
     BytesIo,
@@ -1010,6 +1012,8 @@ pub enum StaticStrings {
     Delete,
     /// `delimiter` dialect attribute and `csv` format parameter.
     Delimiter,
+    /// `int.denominator` attribute.
+    Denominator,
     /// `depth` parameter of `hashlib.blake2b()`.
     Depth,
     /// The `collections.deque` type.
@@ -1174,6 +1178,9 @@ pub enum StaticStrings {
     /// `__forward_module__` attribute of `annotationlib.ForwardRef`.
     #[strum(serialize = "__forward_module__")]
     DunderForwardModule,
+    /// Binds a descriptor to its receiver.
+    #[strum(serialize = "__get__")]
+    DunderGet,
     /// `__getnewargs__` — the copy/pickle hook on named tuples.
     #[strum(serialize = "__getnewargs__")]
     DunderGetnewargs,
@@ -1734,6 +1741,8 @@ pub enum StaticStrings {
     Fp,
     /// `math.frexp()` function.
     Frexp,
+    /// `int.from_bytes()` classmethod.
+    FromBytes,
     /// `Decimal.from_float()`.
     FromFloat,
     /// `chain.from_iterable` — the one attribute an `itertools` type carries.
@@ -2417,6 +2426,8 @@ pub enum StaticStrings {
     Number,
     /// `Decimal.number_class()` / `Context.number_class()`.
     NumberClass,
+    /// `int.numerator` attribute.
+    Numerator,
     /// Kwarg name `obj` — `json.dumps(obj=...)`.
     Obj,
     /// Kwarg name `object` — `str(object=...)`, `itertools.repeat(object=...)`.
@@ -2866,6 +2877,8 @@ pub enum StaticStrings {
     Sigma,
     /// `DecimalTuple.sign` field.
     Sign,
+    /// `signed` parameter of `int.to_bytes()` / `int.from_bytes()`.
+    Signed,
     /// `math.sin()` function.
     Sin,
     /// `math.sinh()` function.
@@ -3096,6 +3109,8 @@ pub enum StaticStrings {
     TmYear,
     /// `struct_time.tm_zone` field.
     TmZone,
+    /// `int.to_bytes()` method.
+    ToBytes,
     /// `Decimal.to_eng_string()` / `Context.to_eng_string()`.
     ToEngString,
     /// `Decimal.to_integral()` / `Context.to_integral()`.
