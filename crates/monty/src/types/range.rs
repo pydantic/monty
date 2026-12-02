@@ -9,17 +9,20 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use monty_macros::pyattrs;
 use num_integer::div_ceil;
 
 use crate::{
     args::ArgValues,
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
-    types::{LazyHeapSet, PyTrait, Type},
-    value::Value,
+    heap::{Heap, HeapId, HeapItem, HeapObjectRead},
+    intern::StaticStrings,
+    py_attrs::PyAttrs,
+    types::{Complex, LazyHeapSet, PyTrait, Slice, Type, TypeRef, long_int::wide_i128_into_value},
+    value::{EitherStr, Value},
 };
 
 /// Python range object representing an immutable sequence of integers.
@@ -73,7 +76,8 @@ impl Range {
         self.len_i128().try_into().unwrap_or(usize::MAX)
     }
 
-    fn len_i128(&self) -> i128 {
+    /// Exact length before `len()` saturates to the target pointer width.
+    pub(crate) fn len_i128(&self) -> i128 {
         // self.stop - self.start could be up to i64::MAX - i64::MIN, which overflows i64,
         // so we use i128 for the calculation to avoid overflow.
         let start = i128::from(self.start);
@@ -142,7 +146,7 @@ impl Range {
             _ => return Err(ExcType::type_error_at_most("range", 3, pos_args.len())),
         };
 
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Range(range))))
+        Ok(Value::allocate(range, vm.heap))
     }
 
     /// Handles slice-based indexing for ranges.
@@ -175,7 +179,7 @@ impl Range {
         let new_stop = i64::try_from(new_stop_i128).map_err(|_| ExcType::overflow_c_ssize_t())?;
 
         let new_range = Self::new(new_start, new_stop, new_step);
-        Ok(Value::Ref(heap.allocate(HeapData::Range(new_range))))
+        Ok(Value::allocate(new_range, heap))
     }
 }
 
@@ -190,38 +194,34 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
         true
     }
 
-    /// O(1) containment: bounds plus step alignment, no iteration. Non-integral
-    /// items can never be members, matching CPython's fast path.
+    /// O(1) containment: test the bounds and step alignment of an equal integer.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let range = self.get(vm.heap);
-        let n = match item {
-            Value::Int(i) => *i,
-            Value::Bool(b) => i64::from(*b),
-            Value::Float(f) => {
-                if f.fract() != 0.0 {
-                    return Ok(Some(false));
-                }
-                let int_val = f.trunc();
-                // Exclusive upper bound: `i64::MAX as f64` rounds up to 2^63, which
-                // `int_val as i64` would saturate back down to `i64::MAX`.
-                if int_val < i64::MIN as f64 || int_val >= i64::MAX as f64 {
-                    return Ok(Some(false));
-                }
-                #[expect(clippy::cast_possible_truncation)]
-                let n = int_val as i64;
-                n
-            }
-            _ => return Ok(Some(false)),
+        let real = match item {
+            Value::Int(i) => return Ok(Some(range.contains(*i))),
+            Value::Bool(b) => return Ok(Some(range.contains(i64::from(*b)))),
+            Value::Float(f) => *f,
+            _ => match item.get_as::<Complex>(vm.heap) {
+                Some(z) if z.imag == 0.0 => z.real,
+                _ => return Ok(Some(false)),
+            },
         };
+        // Exclusive upper bound: `i64::MAX as f64` rounds up to 2^63, which
+        // a cast would saturate back down to `i64::MAX`.
+        if real.fract() != 0.0 || real < i64::MIN as f64 || real >= i64::MAX as f64 {
+            return Ok(Some(false));
+        }
+        #[expect(clippy::cast_possible_truncation)]
+        let n = real as i64;
         Ok(Some(range.contains(n)))
     }
 
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::Range
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::Range.into()
     }
 
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(RangeIterator::allocate(*self.get(vm.heap), vm))
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(RangeIterator::allocate(*self.get(vm.heap), vm)))
     }
 
     fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
@@ -230,9 +230,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         // Check for slice first (Value::Ref pointing to HeapData::Slice)
-        if let Value::Ref(id) = key
-            && let HeapData::Slice(slice) = vm.heap.get(*id)
-        {
+        if let Some(slice) = key.get_as::<Slice>(vm.heap) {
             let range = *self.get(vm.heap);
             return range.getitem_slice(slice, vm.heap);
         }
@@ -266,7 +264,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(HeapReadOutput::Range(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<Range>(vm.heap) else {
             return Ok(None);
         };
         let a = self.get(vm.heap);
@@ -320,11 +318,117 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
             Ok(write!(f, "range({}, {}, {})", this.start, this.stop, this.step)?)
         }
     }
+
+    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let range = self.get(vm.heap);
+        match attr.static_string(vm.interns) {
+            Some(StaticStrings::Start) => Ok(Some(CallResult::Value(Value::Int(range.start)))),
+            Some(StaticStrings::Stop) => Ok(Some(CallResult::Value(Value::Int(range.stop)))),
+            Some(StaticStrings::Step) => Ok(Some(CallResult::Value(Value::Int(range.step)))),
+            _ => Ok(None),
+        }
+    }
+
+    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        value.drop_with(vm);
+        Err(match name.static_string(vm.interns) {
+            Some(StaticStrings::Start | StaticStrings::Stop | StaticStrings::Step) => {
+                ExcType::attribute_error_readonly()
+            }
+            _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm.interns)),
+        })
+    }
 }
 
 impl HeapItem for Range {
     fn py_dec_ref_ids(&mut self, _stack: &mut Vec<HeapId>) {
         // Range doesn't contain heap references, nothing to do
+    }
+}
+
+pub(crate) struct PyRangeImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyRangeImpl {
+    type Receiver = HeapObjectRead<'heap, Range>;
+
+    /// Counts with O(1) int/bool lookup, rejects out-of-span big ints early,
+    /// and otherwise falls back to generic Python equality over the range.
+    #[pymethod(Count)]
+    fn count<'h>(range: &HeapObjectRead<'h, Range>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let args = args.reject_kwargs("range.count", vm.heap)?;
+        let value = args.get_one_arg("range.count", vm.heap)?;
+        defer_drop!(value, vm);
+
+        let range = *range.get(vm.heap);
+        match value {
+            Value::Int(value) => Ok(Value::Int(i64::from(range.contains(*value)))),
+            Value::Bool(value) => Ok(Value::Int(i64::from(range.contains(i64::from(*value))))),
+            _ if value.as_long_int(vm).is_some() => Ok(Value::Int(0)),
+            _ => {
+                let mut count = 0_i128;
+                // Nested `__eq__` callbacks restart dispatch, so short loops need a check before periodic polling.
+                vm.heap.tracker.check_time()?;
+                for index in 0..range.len_i128() {
+                    let check_index = usize::try_from(index).unwrap_or(usize::MAX);
+                    vm.heap.tracker.check_time_every(check_index)?;
+                    let item = i128::from(range.start) + index * i128::from(range.step);
+                    let item = Value::Int(i64::try_from(item).expect("range element must fit in i64"));
+                    if value.py_eq(&item, vm)? {
+                        count += 1;
+                    }
+                }
+                Ok(i64::try_from(count).map_or_else(|_| wide_i128_into_value(count, vm.heap), Value::Int))
+            }
+        }
+    }
+
+    /// Finds ints/bools in O(1), rejects out-of-span big ints early, and uses
+    /// generic Python equality as the fallback for all other values.
+    #[pymethod(Index)]
+    fn index<'h>(range: &HeapObjectRead<'h, Range>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let args = args.reject_kwargs("range.index", vm.heap)?;
+        let value = args.get_one_arg("range.index", vm.heap)?;
+        defer_drop!(value, vm);
+
+        let range = *range.get(vm.heap);
+        let int_value = match value {
+            Value::Int(value) => Some(*value),
+            Value::Bool(value) => Some(i64::from(*value)),
+            _ => None,
+        };
+        match int_value {
+            Some(value) if range.contains(value) => {
+                let index = (i128::from(value) - i128::from(range.start)) / i128::from(range.step);
+                Ok(i64::try_from(index).map_or_else(|_| wide_i128_into_value(index, vm.heap), Value::Int))
+            }
+            Some(_) => Err(ExcType::value_error_not_in_range()),
+            None if value.as_long_int(vm).is_some() => Err(ExcType::value_error_not_in_range()),
+            None => {
+                let mut index = 0_i128;
+                // Nested `__eq__` callbacks restart dispatch, so short loops need a check before periodic polling.
+                vm.heap.tracker.check_time()?;
+                let found = loop {
+                    if index == range.len_i128() {
+                        break None;
+                    }
+                    let check_index = usize::try_from(index).unwrap_or(usize::MAX);
+                    vm.heap.tracker.check_time_every(check_index)?;
+                    let item = i128::from(range.start) + index * i128::from(range.step);
+                    let item = Value::Int(i64::try_from(item).expect("range element must fit in i64"));
+                    if value.py_eq(&item, vm)? {
+                        break Some(index);
+                    }
+                    index += 1;
+                };
+                match found {
+                    Some(index) => {
+                        Ok(i64::try_from(index).map_or_else(|_| wide_i128_into_value(index, vm.heap), Value::Int))
+                    }
+                    None => Err(ExcType::value_error_not_in_sequence()),
+                }
+            }
+        }
     }
 }
 
@@ -339,11 +443,14 @@ pub(crate) struct RangeIterator {
 impl RangeIterator {
     /// Allocates independent iteration state copied from `range`.
     fn allocate(range: Range, vm: &mut VM<'_>) -> Value {
-        Value::Ref(vm.heap.allocate(HeapData::RangeIterator(Self {
-            next: range.start,
-            step: range.step,
-            remaining: range.len(),
-        })))
+        Value::allocate(
+            Self {
+                next: range.start,
+                step: range.step,
+                remaining: range.len(),
+            },
+            vm.heap,
+        )
     }
 
     /// Returns the exact number of values not yet yielded.
@@ -361,23 +468,19 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RangeIterator> {
         true
     }
 
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::RangeIterator
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::RangeIterator.into()
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
 
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(self.clone_value(vm.heap))
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
 
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let iter = self.get_mut(vm.heap);
         if iter.remaining == 0 {
             Ok(None)
@@ -387,7 +490,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RangeIterator> {
             if iter.remaining > 0 {
                 iter.next += iter.step;
             }
-            Ok(Some(Value::Int(value)))
+            Ok(Some(CallResult::Value(Value::Int(value))))
         }
     }
 }

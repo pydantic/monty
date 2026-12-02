@@ -1,23 +1,12 @@
-use std::{borrow::Cow, cmp::Ordering, fmt::Write};
+use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
 
 use ahash::AHashSet;
 
-/// Trait for heap-allocated Python values that need common operations.
-///
-/// This trait abstracts over container types (List, Tuple, Str, Bytes) stored
-/// in the heap, providing a unified interface for operations like length,
-/// equality, reference counting support, and attribute dispatch.
-///
-/// The lifetime `'h` ties methods to the heap lifetime so that
-/// `HeapObjectRead<'h, T>` types can implement the trait with access to the `VM<'h, …>`.
-///
-/// The trait is designed to work with `enum_dispatch` for efficient virtual
-/// dispatch on `HeapData` without boxing overhead.
-use super::{Type, allocate_string};
+use super::{Type, TypeRef};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
     hash::HashValue,
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
@@ -53,14 +42,8 @@ pub(crate) enum CmpOrder {
 }
 
 impl CmpOrder {
-    /// Maps an `Option<Ordering>` from a numeric comparison helper, where `None`
-    /// can *only* mean a `NaN` operand (`f64::partial_cmp`, `i64_cmp_f64`,
-    /// `bigint_cmp_f64`, and `LongInt::partial_cmp_f64` all return `None`
-    /// exclusively for `NaN`). `None` therefore becomes [`Unordered`], never
-    /// [`Incomparable`].
-    ///
-    /// [`Unordered`]: Self::Unordered
-    /// [`Incomparable`]: Self::Incomparable
+    /// Numeric comparisons such as [`bigint_cmp_f64`](super::long_int::bigint_cmp_f64)
+    /// return `None` for NaN. Map that case to [`Self::Unordered`].
     pub(crate) fn from_numeric(ordering: Option<Ordering>) -> Self {
         match ordering {
             Some(ordering) => Self::Ordered(ordering),
@@ -109,28 +92,22 @@ impl PyObjectIdentity for Value {
     }
 }
 
-/// Common operations for Python values.
+/// Common Python operations, with `'h` tying heap handles to their VM.
 ///
-/// Implementers should provide Python-compatible semantics for all operations.
-/// Dynamic heap calls are forwarded exhaustively through [`HeapReadOutput`]
-/// without boxing.
-///
-/// Methods take the concrete [`VM`]/`Heap` types, which own the resource
-/// tracker enforcing time/memory/recursion limits. The lifetime `'h` connects
-/// [`HeapObjectRead`] implementations to the VM's heap reference; immediate
-/// [`Value`] implementations use it only through the VM argument.
+/// [`PyValue`](crate::py_value::PyValue) normalizes representations for generic dispatch.
+/// [`Value`] retains fast paths, pairwise comparisons, and operation coordination.
 pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Returns the Python type name for this value (e.g., "list", "str").
     ///
     /// Used for error messages and the `type()` builtin.
     /// Takes heap reference for cases where nested Value lookups are needed.
-    fn py_type(&self, vm: &VM<'h>) -> Type;
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef;
 
     /// The type name used in error messages (`'list'`, `'MutablePoint'`).
     ///
-    /// Defaults to [`py_type`](Self::py_type)'s name; types whose [`Type`]
-    /// carries no class identity (host class instances, named tuples)
-    /// override it to name their real class rather than a placeholder.
+    /// Defaults to [`py_type`](Self::py_type)'s name; types whose [`TypeRef`]
+    /// is a native placeholder (host class instances, named tuples) override it
+    /// to name their real class.
     /// Borrows only `vm.interns`, so it survives heap cleanup.
     fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
         self.py_type(vm).name(vm.heap, vm.interns)
@@ -140,7 +117,9 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// For interns, returns the number of Unicode codepoints (characters), matching Python.
     /// Returns `None` if the type doesn't support `len()`.
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize>;
+    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
+        None
+    }
 
     /// Computes the hash for this Python value, used for dict and set keys.
     ///
@@ -258,7 +237,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// TODO: the intermediate `String` here is *not* tracked, so recursive
     /// `repr()` of nested containers can amplify into a multi-gigabyte
-    /// host-side buffer before `allocate_string` consults the tracker.
+    /// host-side buffer before `Value::from_str` consults the tracker.
     /// `StringBuilder` is the canonical fix: now that `py_repr` returns a
     /// `Value`, the builder can be `finish`ed here (outside the recursion),
     /// but `py_repr_fmt` still borrows `&mut vm` while writing, so plugging it
@@ -270,7 +249,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         let mut s = String::new();
         let mut heap_ids = LazyHeapSet::default();
         self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-        Ok(allocate_string(s, vm.heap))
+        Ok(Value::from_str(s, vm.heap))
     }
 
     /// Returns the Python `str()` string for this value.
@@ -285,11 +264,54 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// (`list indices must be integers`, `cannot be interpreted as an integer`,
     /// `slice indices must be...`), which is why it is not raised here.
     ///
-    /// The returned value is always a real `int` (`Int`/`Bool`/`LongInt`), so a
-    /// caller may narrow it — or recurse once through its own int arms — without
+    /// The returned value is always a real `int` (`Int`/`InternLongInt`/heap `LongInt`),
+    /// with `bool` normalized to `Int`, so a caller may narrow it without
     /// re-entering the protocol. Out-of-range policy stays with the caller,
     /// since `as_int` and `as_index` disagree on it.
     fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python absolute value (`__abs__`); `None` means the operation is absent.
+    fn py_abs_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python bitwise inversion (`__invert__`); `None` means the operation is absent.
+    fn py_invert_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python rounding (`__round__`), receiving the uncoerced precision argument.
+    /// `None` means no precision was supplied; `Ok(None)` means no rounding hook.
+    fn py_round_impl(&self, _ndigits: Option<&Value>, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Integer conversion (`__int__`), returning a real integer or no hook.
+    /// The caller supplies the `__index__` fallback and string parsing.
+    fn py_int_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Float conversion (`__float__`), validating the result before unwrapping it.
+    /// The caller supplies the `__index__` fallback and string parsing.
+    fn py_float_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<f64>> {
+        Ok(None)
+    }
+
+    /// Python floor (`__floor__`); user hooks may return any Python value.
+    fn py_floor_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python ceiling (`__ceil__`); user hooks may return any Python value.
+    fn py_ceil_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Python truncation (`__trunc__`); user hooks may return any Python value.
+    fn py_trunc_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Ok(None)
     }
 
@@ -454,11 +476,16 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// # Returns
     ///
-    /// Returns `Ok(true)` if the operation was successful, `Ok(false)` if not supported
+    /// Returns `Ok(true)` if the operation was handled, `Ok(false)` if not supported
     /// (the VM then falls back to `py_add`), or `Err` if the operation raised — including
     /// types whose `+=` is `extend` (e.g. `deque`), which raise `TypeError` from the
     /// iterator protocol rather than a `ResourceError`.
     fn py_iadd_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(false)
+    }
+
+    /// Mutates in place for `*=`, or returns false to use ordinary multiplication.
+    fn py_imul_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
         Ok(false)
     }
 
@@ -475,6 +502,11 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Python in-place bitwise OR (`__ior__`), with [`py_iadd_impl`](Self::py_iadd_impl)'s contract.
     fn py_ior_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(false)
+    }
+
+    /// Mutates in place for `^=`, or returns false to use binary XOR.
+    fn py_ixor_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
         Ok(false)
     }
 
@@ -521,7 +553,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// - `Ok(CallResult::Value(v))` - Method completed synchronously with value `v`
     /// - `Ok(CallResult::OsCall(func, args))` - Method needs OS operation; VM yields to host
-    /// - `Ok(CallResult::External(name, args))` - Method needs external function call
+    /// - `Ok(CallResult::External { .. })` - Method needs external function call
     /// - `Ok(CallResult::MethodCall { .. })` - Host-class method call; VM yields to host
     /// - `Err(e)` - Method call failed with error
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
@@ -631,6 +663,31 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         .into())
     }
 
+    /// Python subscript deletion, consuming `key` on both success and error.
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        key.drop_with(vm);
+        Err(self.unsupported_delitem(vm))
+    }
+
+    /// Uses CPython's contracted error message for the matching types.
+    fn unsupported_delitem(&self, vm: &VM<'h>) -> RunError {
+        let ty = self.py_type(vm);
+        let contracted = matches!(
+            ty.native(),
+            Some(
+                Type::Str
+                    | Type::Bytes
+                    | Type::Range
+                    | Type::Set
+                    | Type::FrozenSet
+                    | Type::DictKeys
+                    | Type::DictItems
+                    | Type::DictValues
+            )
+        ) || ty.is_subclass_of(Type::Tuple.into(), vm.heap);
+        ExcType::type_error_not_sub_deletion(&self.py_type_name(vm), contracted)
+    }
+
     /// Python attribute assignment, consuming `value` on both success and error.
     ///
     /// The default rejects assignment. Mutable attribute-bearing types override
@@ -681,31 +738,22 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Whether `next()` can drive this object, the counterpart to
     /// [`py_is_iterable`](PyTrait::py_is_iterable)'s "can `iter()` be called".
     ///
-    /// Mirrors CPython's `PyIter_Check`, used by `PyObject_GetIter` to reject an
-    /// `__iter__` returning a non-iterator — the one caller here, in
-    /// `Instance::py_iter`. A type overriding `py_next` MUST return `true`, or
-    /// a user `__iter__` returning it is wrongly rejected.
+    /// Rejects a user `__iter__` returning a non-iterator, like CPython's `PyIter_Check`.
+    /// A type overriding `py_next` must return `true` or its instances will be rejected.
     fn py_is_iterator(&self, _vm: &VM<'h>) -> bool {
         false
     }
 
-    /// Returns a Python iterator for this object (`__iter__`).
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+    /// Invokes `__iter__`; use `Value::py_iter` to also validate a user method's eventual result.
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
     }
 
-    /// Advances this object using Python's iterator protocol (`__next__`).
-    ///
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    /// Advances once. Native exhaustion returns `None`; a call may instead raise `StopIteration`.
+    /// VM callers dispatch the returned call. Synchronous consumers use [`ValueRead::py_next`](crate::value::ValueRead::py_next)
+    /// or [`PyValue::next_sync`](crate::py_value::PyValue::next_sync) to finish it and translate exhaustion to `None`.
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Err(ExcType::type_error_not_iterator(&self.py_type_name(vm)))
-    }
-}
-
-/// Converts an attribute name into an owned dict key, preserving interned names.
-pub(crate) fn attribute_name_value(name: &EitherStr, vm: &VM<'_>) -> Value {
-    match name {
-        EitherStr::Interned(string_id) => Value::InternString(*string_id),
-        EitherStr::Heap(s) => allocate_string(s.as_str(), vm.heap),
     }
 }
 

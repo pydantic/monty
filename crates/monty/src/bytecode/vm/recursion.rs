@@ -1,7 +1,7 @@
 //! Recursion-depth tracking for the [`VM`].
 //!
 //! The recursion counter lives on the `VM` (not the heap) because every site
-//! that charges depth — function-call frames, container `repr`/`eq`/`cmp`/`hash`,
+//! that charges depth — non-frozen call frames, container `repr`/`eq`/`cmp`/`hash`,
 //! `isinstance`, json encoding — has a `&mut VM` in scope. Two primitives charge
 //! a level:
 //!
@@ -21,9 +21,44 @@ use std::ops::{Deref, DerefMut};
 use monty_types::ResourceError;
 
 use super::VM;
-use crate::heap::{ContainsHeap, DropWithContext};
+use crate::{
+    heap::{ContainsHeap, DropWithContext},
+    intern::{FunctionId, Interns},
+};
+
+/// Bounds implementation-only call cycles without reducing the user's Python recursion budget.
+const MAX_FROZEN_FRAME_DEPTH: usize = 1024;
+
+/// Reconstructs the independent implementation-frame budget on restore and task switches.
+pub(super) fn frozen_frame_depth(frames: impl Iterator<Item = Option<FunctionId>>, interns: &Interns) -> usize {
+    frames
+        .filter(|id| id.is_some_and(|id| interns.is_internal_function(id)))
+        .count()
+}
+
+/// Counts charged frames when restoring a VM or switching tasks.
+/// The first frame is the uncharged root; frozen implementation frames never contribute.
+pub(super) fn frame_recursion_depth(frames: impl Iterator<Item = Option<FunctionId>>, interns: &Interns) -> usize {
+    frames
+        .skip(1)
+        .filter(|id| id.is_none_or(|id| !interns.is_internal_function(id)))
+        .count()
+}
 
 impl<'h> VM<'h> {
+    /// Reserve one implementation frame until it returns or unwinds.
+    pub(super) fn enter_frozen_frame(&mut self) -> Result<(), ResourceError> {
+        if self.frozen_frame_depth >= MAX_FROZEN_FRAME_DEPTH {
+            Err(ResourceError::Recursion {
+                limit: MAX_FROZEN_FRAME_DEPTH,
+                depth: self.frozen_frame_depth,
+            })
+        } else {
+            self.frozen_frame_depth += 1;
+            Ok(())
+        }
+    }
+
     /// Enters a lexically-scoped recursive operation, returning a guard that
     /// releases the depth level when dropped.
     ///
@@ -61,7 +96,7 @@ impl<'h> VM<'h> {
         Ok(())
     }
 
-    /// Releases one recursion level. Paired with [`charge_recursion`](Self::charge_recursion);
+    /// Releases one recursion level. Paired with [`incr_recursion`](Self::incr_recursion);
     /// called by the guard/token cleanup and by `pop_frame`.
     #[inline]
     pub(crate) fn decr_recursion(&mut self) {
@@ -100,7 +135,7 @@ impl Drop for RecursionGuard<'_, '_> {
 /// Hard cap on native Rust call-stack re-entry, enforced by
 /// [`VM::enter_run_reentry`] and released by [`RunReentryGuard`]. Much smaller
 /// than the 1000-frame Python recursion limit because each level costs a real
-/// nested call to [`VM::run`], not a switch of the VM's current frame.
+/// nested dispatch or call to [`VM::run`], not just a switch of the VM's current frame.
 ///
 /// Tuned conservatively from the smallest native stack observed while fixing
 /// recursive callback crashes. A debug monty-datatest worker with an ~2 MiB

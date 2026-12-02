@@ -2,16 +2,27 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    bytecode::VM,
-    defer_drop,
-    exception_private::RunResult,
-    types::iter::iterator_next,
+    builtins::{Builtins, BuiltinsFunctions},
+    bytecode::{CallResult, VM},
+    defer_drop_mut,
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::FrozenFunction,
+    heap::DropGuard,
+    py_value::PyValue,
+    types::{PyTrait, Type},
     value::Value,
 };
 
-/// Argument shape for `next(iterator, default=...)` — positional-only in
-/// CPython, so `style = unpack` gives the `PyArg_UnpackTuple` arity wording
-/// and the blanket `next() takes no keyword arguments` rejection.
+/// Catches exhaustion after any iterator advancement, including one that suspends.
+pub(crate) const NEXT_DEFAULT_SOURCE: &str = r"
+def __monty_next_default(iterator, default, next_, stop_iteration):
+    try:
+        return next_(iterator)
+    except stop_iteration:
+        return default
+";
+
+/// Positional-only `next(iterator[, default])`, preserving an explicitly supplied `None`.
 #[derive(FromArgs)]
 #[from_args(name = "next", style = unpack)]
 struct NextArgs {
@@ -21,17 +32,27 @@ struct NextArgs {
     default: Option<Value>,
 }
 
-/// Implementation of the next() builtin function.
-///
-/// Retrieves the next item from an iterator.
-///
-/// Two forms are supported:
-/// - `next(iterator)` - Returns the next item from the iterator. Raises
-///   `StopIteration` when the iterator is exhausted.
-/// - `next(iterator, default)` - Returns the next item from the iterator, or
-///   `default` if the iterator is exhausted.
-pub fn builtin_next(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+/// Advances an iterator, optionally replacing exhaustion with a default after resumption.
+pub fn builtin_next(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let NextArgs { iterator, default } = NextArgs::from_args(args, vm)?;
-    defer_drop!(iterator, vm);
-    iterator_next(iterator, default, vm)
+    let Some(default) = default else {
+        defer_drop_mut!(iterator, vm);
+        return iterator.py_next(vm)?.ok_or_else(ExcType::stop_iteration);
+    };
+    // Only bypass the handler for sources known not to call Python. All other iterators
+    // get the handler before dispatch, even if they currently always finish inline.
+    if let Some(result) = PyValue::native_iterator(&iterator, vm).map(|mut native| native.next_sync(vm)) {
+        iterator.drop_with(vm);
+        let default = DropGuard::new(default, vm);
+        return Ok(CallResult::Value(result?.unwrap_or_else(|| default.into_inner())));
+    }
+    vm.call_frozen_exact(
+        FrozenFunction::NextDefault,
+        [
+            iterator,
+            default,
+            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+            Value::Builtin(Builtins::Type(Type::StopIteration)),
+        ],
+    )
 }

@@ -9,48 +9,45 @@ any code runs.
 
 - **`class` definitions** — simple classes are supported (instance methods,
     `__init__`/`__repr__`/`__str__`, class variables of arbitrary expressions).
-    Rejected at parse time: base classes / metaclasses (`class Foo(Bar):`) and
-    class-body statements other than `def`, a simple `name [: T] = <expr>`
-    assignment, `pass`, or a docstring. There is no inheritance and no general
-    dunder protocol. See [classes.md](classes.md).
-- **Decorators** (`@deco`) — supported on classes and on top-level or nested
-    `def`/`async def`, taking any callable in scope, evaluated in the enclosing
-    scope and applied bottom-up. Rejected at parse time on **methods**, so
-    `@classmethod`, `@staticmethod`, `@property` and any decorator on a `def`
-    inside a class body are unavailable. See [classes.md](classes.md).
+    Rejected at parse time: metaclasses (`class Foo(metaclass=M):`), `**kwargs`
+    in a class statement, and class-body statements other than `def`, a simple
+    `name [: T] = <expr>` assignment, `del`, `pass`, or a docstring. Classes can inherit
+    from other classes and `object` but not from native types, and there is no
+    general dunder protocol. See [classes.md](classes.md).
 - **`async with` statements** — not yet supported.
-- **`yield` / `yield from` expressions** — no generator functions. Generator
-    *expressions* (`(x for x in ...)`) parse but currently materialize to a
-    `list` rather than a lazy iterator, a known temporary divergence; see
-    `iter__generator_expr_type.py`.
-- **`match` statements** — structural pattern matching is not supported.
-- **`del` statements** — neither `del x` nor `del d[k]` parse.
+- **Async generator functions and expressions** — rejected with `NotImplementedError`.
+    See [generators.md](generators.md).
 - **`try*` / `except*` exception groups** — PEP 654 syntax rejected.
 - **`type` aliases** (PEP 695 `type Foo = int`).
 - **`async for` loops** and **async comprehensions**.
-- **Wildcard imports** (`from m import *`) — raises
-    `` NotImplementedError: "Wildcard imports (`from ... import *`) are not supported" ``.
 
 ## Expressions rejected at parse time
 
 - **Template strings (t-strings)** — PEP 750.
 
-## Starred unpacking
+## Unpacking
 
 Anything Monty can iterate may follow a `*`, matching CPython: `[*xs]`,
 `(*xs,)`, `{*xs}`, `f(*xs)`, `a, b = xs` and `a, *b = xs` all accept whatever
 `list(xs)` accepts.
 
-One message divergence: passing a non-iterable to a call, `f(*1)`, reports
+Passing a non-iterable to a call, `f(*1)`, reports
 `TypeError: Value after * must be an iterable, not int`, the same wording as a
 list literal. CPython instead names the callable by its module-qualified
 `__qualname__`: `__main__.f() argument after * must be an iterable, not int`,
 and correspondingly `__main__.C.m()`, `__main__.<lambda>()` or
 `__main__.outer.<locals>.inner()`. Monty has neither function `__qualname__`
 nor module-qualified names (see the class-name note in [collections.md](collections.md)), so
-it reports the generic form. Every other unpacking form matches CPython
-exactly, except for the comprehension target restriction in
-[comprehensions.md](comprehensions.md).
+it reports the generic form.
+
+Unpacking a named tuple into too few targets reports its total length, for example
+`ValueError: too many values to unpack (expected 1, got 2)`. CPython omits `got 2` for named tuples.
+
+See [comprehensions.md](comprehensions.md) for the comprehension target restriction.
+
+## Deletion
+
+Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, where CPython names the kind of target.
 
 ## Source nesting depth
 
@@ -61,9 +58,8 @@ exactly, except for the comprehension target restriction in
     see [with.md](with.md).
 - The message differs from CPython, which uses construct-specific wording (`too many nested parentheses`,
     `too many statically nested blocks`, …).
-- Class-body annotations count against the budget even though they are stringized rather than evaluated (see
-    [typing.md](typing.md)), as do class-variable values and method parameter defaults; all three are walked before
-    being parsed. CPython imposes no comparable limit on a stringized annotation.
+- Class-body annotations count against the budget, as do class-variable values and method parameter defaults; all
+    three are walked before being parsed.
 - A source longer than `CompileOptions::source_scan_threshold` bytes (4 KiB by default) is first scanned token by
     token and rejected with the same `SyntaxError` when its estimated parser nesting exceeds the cap.
     The scan bounds how much native stack the parser grows on a long source, memory the sandbox allocator does not
@@ -77,25 +73,60 @@ exactly, except for the comprehension target restriction in
 - The scan also enters string literals, because the type checker parses a forward-reference annotation such as
     `x: "list[int]"` from the text between the quotes; a string longer than 200 bytes holding more than 200 unbalanced
     brackets is rejected the same way even when it is plain data.
+- A source longer than 2,000 bytes whose AST nests more than 2,000 levels deep (300 in debug builds) is rejected with
+    the same `SyntaxError` as soon as it is parsed.
+    A flat chain such as `1 + 1 + ...` or `a.b.b...` nests one level per link without tripping the scan, and so does
+    source the parser recovers from a syntax error in, such as a repeated `not a <`.
+    That check runs before any syntax error is reported, so such a source raises
+    `Source is too deeply nested` where CPython reports the syntax error.
+    It also covers parts of the AST the cap above never reaches, such as an annotation the compiler discards.
+- With type checking on, the whole AST is checked against the cap before the type checker runs, whatever the source's
+    length.
+    That includes function parameter and return annotations.
+    Every string literal longer than the remaining budget is parsed as a forward-reference annotation and counted
+    from the depth it sits at, so a string that parses as a deeply nested expression is rejected even when it is data.
+    A string that does not parse is rejected only when the AST recovered from it nests more than 20,000 levels deep
+    (3,000 in debug builds), which takes data that lexes as one long operator chain, such as several thousand absolute
+    paths on consecutive lines.
+    A string over the remaining budget that sits inside eight enclosing string literals is rejected without being
+    parsed.
 - Only Rust hosts can change the threshold, with `CompileOptions { source_scan_threshold: n, ..CompileOptions::default() }`
     (`0` scans every source, `usize::MAX` never scans); Python and JavaScript sessions use the default.
 
 ## Imports
 
-- Only the bundled stdlib modules listed in [modules.md](modules.md) can be
-    imported. Importing anything else raises `ModuleNotFoundError`.
-- Relative imports (`from . import x`) raise `ImportError: "attempted relative import with no known parent package"`;
-    there is no package
-    system.
+- Imports can load bundled modules, [host modules](modules.md#host-modules) and
+    [modules from files](modules.md#modules-from-files).
+    Monty does not search the host Python installation.
+- Relative imports (`from . import x`, `from ..pkg import y`) resolve against the importing module's `__package__`,
+    else its `__name__` (less the last component unless `__path__` is set), as CPython does, with these differences:
+    - `__spec__` is never consulted, and falling back on `__name__` issues no `ImportWarning`.
+    - The main script and REPL feeds have no package, even if they assign `__package__`, so a relative import there
+        raises `ImportError: attempted relative import with no known parent package`.
+        `exec()` with an explicit globals dict reads that dict's `__package__` and `__name__`.
+    - Each component of the resolved package name must be a Python identifier and not a keyword.
+        For example, with `__package__ = 'my-plugin'`, `from . import x` raises `ModuleNotFoundError` even if the
+        package exists; CPython can import it.
+    - If neither `pkg` nor `pkg.sub` is loaded, `exec('from . import x', {'__package__': 'pkg.sub'})` raises
+        `ModuleNotFoundError` naming `pkg.sub` instead of importing `pkg` first as CPython does.
+        This can fail even when both packages exist, including when a previous import of those packages raised.
+    - If `pkg/__init__.py` imports `pkg.sibling` and then raises, a later `from .sibling import x` in a surviving
+        module of `pkg` can rerun the initializer, repeating its side effects or raising again.
+        CPython uses the cached `pkg.sibling` without rerunning the initializer.
+    - With `__package__ = 'os.path'`, `from .missing import x` reports `No module named 'posixpath.missing'` instead
+        of naming `os.path.missing` as CPython does.
 - `__import__` is not defined.
 
 ## `__future__` imports
 
 `from __future__ import ...` is a compiler directive, not a real import: it
-binds nothing and is accepted as a no-op. Of CPython's ten features, eight
-became mandatory in Python 3.7 or earlier and so are inert there too, and
-`annotations` is a no-op here because Monty already stringizes annotations
-(see [typing.md](typing.md)). Divergences:
+binds nothing. Of CPython's ten features, eight became mandatory in Python 3.7
+or earlier and so are inert there too. `annotations` is recorded on the
+module's code, and on the `exec()` snippets and later REPL feeds that inherit
+it: a class body under it stores its annotations as PEP 563 strings in
+`__annotations__` and a `def`'s `__annotate__` returns the strings, which
+`typing.get_type_hints()` evaluates as forward references (see
+[typing.md](typing.md#annotations)). Divergences:
 
 - **`barry_as_FLUFL`** (PEP 401) raises
     `NotImplementedError: "The monty syntax parser does not yet support the 'barry_as_FLUFL' future feature"`.
@@ -106,9 +137,6 @@ became mandatory in Python 3.7 or earlier and so are inert there too, and
     `` NotImplementedError: "The monty syntax parser does not yet support aliasing a `__future__` feature" ``.
     CPython binds `ann` to a `__future__._Feature` object; a no-op would bind nothing and surface as a `NameError`
     far from the import, so it is rejected at the import instead.
-- **Position is not enforced.** CPython requires `__future__` imports to
-    precede all other statements (`SyntaxError: "from __future__ imports must occur at the beginning of the file"`);
-    Monty accepts them anywhere.
 - `import __future__` (as opposed to `from __future__ import ...`) raises
     `ModuleNotFoundError`; there is no `__future__` module object.
 
@@ -140,6 +168,8 @@ via `global __name__` inside a function, and augmented assignment like
 `NotImplementedError: cannot reassign read-only module attribute '<name>'`.
 CPython instead *allows* rebinding most of them (it is how you set a module
 docstring), and rejects only `__debug__`, with a `SyntaxError`.
+Deleting one of these names raises `NameError` when there is no namespace entry behind it, except `del __debug__`,
+which is a `SyntaxError` as in CPython.
 
 Binding one of these names as a **function local** is allowed (it is an
 ordinary local in a separate namespace), matching CPython, except `__debug__`,
@@ -167,8 +197,12 @@ nor safe to surface in the sandbox.
 
 ## Function objects
 
-A function exposes **no** attributes: `__name__`, `__doc__`, `__qualname__` and
-`__module__` all raise `AttributeError: 'function' object has no attribute '<name>'`, and new ones cannot be set —
+A function exposes only `__annotations__`, `__annotate__` (see [typing.md](typing.md#annotations)), `__defaults__` and
+`__kwdefaults__`.
+Both `__defaults__` and `__kwdefaults__` are read-only and built on each access (`f.__defaults__ is f.__defaults__` is
+`False` when non-`None`); CPython caches them on the function object and permits assignment.
+`__name__`, `__doc__`, `__qualname__` and `__module__` all raise
+`AttributeError: 'function' object has no attribute '<name>'`, and attributes cannot be set —
 `fn.tag = True` raises
 `AttributeError: 'function' object has no attribute 'tag' and no __dict__ for setting new attributes`. CPython supports
 all of these.
@@ -177,6 +211,29 @@ This bounds what a decorator can do: it can call, wrap, store or replace the
 function it receives, but cannot ask the function about itself, so
 `functools.wraps`-style metadata copying, registries keyed by `fn.__name__`, and
 attribute tagging for later discovery all have no equivalent.
+
+## Walrus assignments in lambda defaults
+
+Monty does not recognize a new enclosing local introduced only by a lambda default.
+
+For example, Monty raises `SyntaxError: no binding for nonlocal 'name' found` for this code:
+
+```python test="skip"
+def outer():
+    assert (lambda value=(name := 0): value)() == 0
+
+    def inner():
+        nonlocal name
+        name += 1
+
+    inner()
+    return name
+
+
+assert outer() == 1
+```
+
+CPython accepts this code, and `outer()` returns `1`.
 
 ## Ordering comparisons
 
@@ -213,12 +270,17 @@ unequal to itself. *Distinct* `NaN` objects agree on both
 (`[1, float('nan')] < [1, float('nan'), 3]` is `False` either way), as does a
 direct `x == x` (`False` on both). Named tuples inherit all of this from `tuple`.
 
+`Counter.most_common(n)` differs the same way: CPython ranks equal counts by
+tuple comparison, so the same `NaN` held as several counts can come back in
+another order (`Counter(a=x, b=x, c=x).most_common(2)` is
+`[('a', x), ('b', x)]` in CPython, `[('b', x), ('a', x)]` in Monty).
+
 ## What *does* work
 
-- Functions (`def`, `async def`), nested functions, closures, and decorators on
-    them, but not on methods (see above).
-- List / dict / set comprehensions; generator comprehensions degrade to
-    lists (see above).
+- Functions (`def`, `async def`), nested functions, closures, and decorators on functions and methods.
+- List, dict and set comprehensions and generator expressions.
+- Generator functions with `yield`, `yield from` and `send()`; see
+    [generators.md](generators.md).
 - `try` / `except` / `else` / `finally`, `raise ... from ...`.
 - `for` / `while` / `if` / `elif` / `else`, `break`, `continue`, `pass`,
     `assert`, `global`, `nonlocal`, `return`.

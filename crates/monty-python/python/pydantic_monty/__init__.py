@@ -11,11 +11,13 @@ from ._monty import (
     AsyncFunctionSnapshot,
     AsyncFutureSnapshot,
     AsyncMonty,
+    AsyncMontyRemote,
     AsyncMontySession,
-    AsyncMontyWebsocket,
+    AsyncMontyWebsocket,  # pyright: ignore[reportDeprecated]
     AsyncNameLookupSnapshot,
     CollectStreams,
     CollectString,
+    ExternalModule,
     Frame,
     FunctionSnapshot,
     FutureSnapshot,
@@ -23,11 +25,15 @@ from ._monty import (
     MontyClassProxy,
     MontyClassTypeProxy,
     MontyComplete,
+    MontyConfigurationError,
+    MontyConnectError,
     MontyConversionError,
     MontyCrashedError,
     MontyDisconnectError,
     MontyError,
     MontyFileHandle,
+    MontyNamedTuple,
+    MontyRefusedError,
     MontyRuntimeError,
     MontySession,
     MontyShutdown,
@@ -48,6 +54,7 @@ from .os_access import (
     MemoryFile,
     OSAccess,
     OsFunction,
+    ScanEntry,
     StatResult,
 )
 
@@ -78,9 +85,11 @@ __all__ = (
     '__version__',
     'AsyncMonty',
     'AsyncMontySession',
+    'AsyncMontyRemote',
     'AsyncMontyWebsocket',
     'CollectStreams',
     'CollectString',
+    'ExternalModule',
     'Frame',
     'SourceRange',
     'Monty',
@@ -92,6 +101,10 @@ __all__ = (
     'MontyDisconnectError',
     'MontyError',
     'MontyFileHandle',
+    'MontyNamedTuple',
+    'MontyRefusedError',
+    'MontyConfigurationError',
+    'MontyConnectError',
     'MontySession',
     'MontyShutdown',
     'MontySyntaxError',
@@ -108,6 +121,7 @@ __all__ = (
     'AsyncFutureSnapshot',
     # os_access
     'StatResult',
+    'ScanEntry',
     'OsFunction',
     'NOT_HANDLED',
     'AbstractOS',
@@ -256,6 +270,7 @@ ExcType = Literal[
     'IndexError',
     'KeyError',
     'RuntimeError',
+    'asyncio.exceptions.InvalidStateError',
     'NotImplementedError',
     'RecursionError',
     'AttributeError',
@@ -266,6 +281,8 @@ ExcType = Literal[
     'UnicodeDecodeError',
     'UnicodeEncodeError',
     'json.JSONDecodeError',
+    'tomllib.TOMLDecodeError',
+    '_csv.Error',
     'ImportError',
     'ModuleNotFoundError',
     'OSError',
@@ -280,18 +297,35 @@ ExcType = Literal[
     'StopIteration',
     'SyntaxError',
     'TimeoutError',
+    'BlockingIOError',
     'TypeError',
     're.PatternError',
     'binascii.Error',
     'binascii.Incomplete',
+    'statistics.StatisticsError',
+    'decimal.DecimalException',
+    'decimal.Clamped',
+    'decimal.InvalidOperation',
+    'decimal.ConversionSyntax',
+    'decimal.DivisionByZero',
+    'decimal.DivisionImpossible',
+    'decimal.DivisionUndefined',
+    'decimal.Inexact',
+    'decimal.InvalidContext',
+    'decimal.Rounded',
+    'decimal.Subnormal',
+    'decimal.Overflow',
+    'decimal.Underflow',
+    'decimal.FloatOperation',
 ]
 """String names of Python exception types that Monty understands.
 
 Used by `ExternalExceptionData` to identify an exception by name rather than
 passing a concrete Python exception instance. Names match Python's built-in
-exception classes, except for `json.JSONDecodeError`, `re.PatternError`,
-`binascii.Error` and `binascii.Incomplete`, which are dotted to disambiguate
-from their `ValueError` / `Exception` parents.
+exception classes, except for `json.JSONDecodeError`, `tomllib.TOMLDecodeError`,
+`asyncio.exceptions.InvalidStateError`, `re.PatternError`, `binascii.Error`, `binascii.Incomplete`,
+`statistics.StatisticsError`, `_csv.Error` and the `decimal` signals (`decimal.InvalidOperation`, ...), which are
+dotted to disambiguate from their `ValueError` / `Exception` / `ArithmeticError` parents.
 """
 
 

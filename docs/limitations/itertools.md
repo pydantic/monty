@@ -18,8 +18,8 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     `tuple()`, but does not expose it as a Python-visible attribute.
 - **`count` and `repeat` objects are unhashable.** `hash(itertools.count())`
     raises `TypeError: unhashable type: 'itertools.count'`, where CPython falls
-    back to identity hashing. This applies to Monty's iterators generally, not
-    just these two.
+    back to identity hashing.
+    The other `itertools` adaptors and built-in container iterators are also unhashable.
 - **`count` accepts only `int`, `float`, `complex` and `bool`.** CPython accepts anything
     satisfying `PyNumber_Check` (e.g. `Decimal`, `Fraction`). Monty has
     no other numeric types, so the same `TypeError: a number is required` covers
@@ -28,17 +28,13 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     reaches back to the `repeat` holding it, Monty prints `repeat([...])` where
     CPython prints `repeat([repeat([...])])`. This is Monty's general cycle
     detection in `repr()`, not specific to `itertools`.
-- **A callable that suspends is rejected, not paused.** `takewhile`,
-    `dropwhile`, `filterfalse`, `starmap`, `accumulate` and `groupby` apply their callable
-    through the synchronous `evaluate_function` path, which runs a frame to
-    completion and cannot yield to the host. A callable that reaches an external
-    function, an `os` operation, or a host method call therefore raises
-    `NotImplementedError`, naming the adaptor that called it —
-    `takewhile(): external function 'f' is not yet supported in this context`
-    from `takewhile`, `groupby(): ...` from `groupby`, and so on.
-    CPython would simply call it. This is the same restriction that applies to `__init__`,
-    `__next__` and `__repr__` (see [classes.md](classes.md)); ordinary
-    sandbox-defined functions and lambdas are unaffected.
+- **A callable that suspends is rejected, not paused.** `takewhile`, `dropwhile`, `filterfalse`, `starmap`,
+    `accumulate` and `groupby` cannot suspend in their callbacks.
+    An external function, OS operation, or host method call raises `NotImplementedError`, for example
+    `external function 'f' cannot suspend in this synchronous context`.
+    The traceback identifies the consuming expression and any Python callback frames.
+    CPython would simply call it.
+    See [classes.md](classes.md) and [iter.md](iter.md) for related special-method restrictions.
 - **`zip_longest` names the rejected keyword.** A bad keyword raises
     `zip_longest() got an unexpected keyword argument 'bogus'`, where CPython
     raises `zip_longest() got an unexpected keyword argument` with no name —
@@ -126,24 +122,17 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
 
 ## Infinite iterators and the eager builtins
 
-`map()`, `filter()` and `enumerate()` are **eager** in Monty: each drains its
-source into a list and returns a concrete result, rather than the lazy iterator
-CPython returns. Applied to an infinite `itertools` iterator they therefore
-never return, where CPython yields lazily:
+`enumerate()` is eager in Monty: it drains its source into a list rather than returning a lazy iterator.
+Applied to an infinite `itertools` iterator it therefore never returns until a resource limit trips:
 
 ```python test="skip"
 import itertools
 
-map(str, itertools.count())  # CPython: lazy. Monty: runs until a limit trips.
-filter(bool, itertools.repeat(1))  # likewise
-enumerate(itertools.count())  # likewise
+enumerate(itertools.count())
 ```
 
-`zip()` stops at the shortest input, so `zip(itertools.count(), 'ab')` behaves
-as in CPython, as does slicing an infinite iterator by hand via `next()`. This
-is a pre-existing property of those builtins rather than something `itertools`
-introduces, but `count()`/`repeat()` are the first easy way for sandboxed code
-to reach it.
+`zip()` is also eager, but stops at the shortest input, so `zip(itertools.count(), 'ab')` stays bounded.
+See [builtins.md](builtins.md) for the other consequences of eager iteration.
 
 ## Resource limits
 

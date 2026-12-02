@@ -1,8 +1,10 @@
 use std::thread;
 
 use insta::assert_snapshot;
-use monty_type_checking::{SourceFile, TypeChecker};
-use monty_types::{TypeCheckingConfig, TypeCheckingFormat};
+use monty_type_checking::{ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports};
+use monty_types::{
+    CHECKER_MODULE_NAMES, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckingConfig, TypeCheckingFormat,
+};
 
 /// Type-checks one snippet with a throwaway checker, rendered in `Full`.
 fn check(code: &str, path: &str) -> Option<String> {
@@ -41,6 +43,134 @@ result = add(1, 2)
     ";
 
     assert!(check(code, "main.py").is_none());
+}
+
+#[test]
+fn narrowed_stdlib_stubs_accept_supported_calls() {
+    let code = r"
+import asyncio
+import csv
+import functools
+import hashlib
+import itertools
+import random
+import sys
+import time
+import tomllib
+from typing import Any, Literal, assert_type
+
+assert_type(sys.platform, Literal['monty'])
+assert_type(time.localtime()[0], int)
+assert_type(time.localtime()[10], str | None)
+assert_type(random.choices([1, 2], cum_weights=(float(i) for i in [1, 2])), list[int])
+assert_type(tomllib.load(open('config.toml', 'rb')), dict[str, Any])
+assert_type(csv.reader(['a,b']).dialect.delimiter, str)
+assert_type(hashlib.sha256().copy().digest(), bytes)
+assert_type(hashlib.shake_128().hexdigest(3), str)
+
+@functools.cache
+def identity(n: int) -> int:
+    return n
+
+assert_type(identity.cache_info().hits, int)
+assert_type(identity(3), int)
+
+for _, group in itertools.groupby([1, 2]):
+    assert isinstance(group, itertools._grouper)
+    assert_type(next(group), int)
+assert isinstance(itertools.tee([1, 2])[0], itertools._tee)
+assert isinstance(None, itertools._tee_dataobject) is False
+
+async def main() -> int:
+    task = asyncio.create_task(asyncio.sleep(0, int('1')))
+    done, pending = await asyncio.wait({task}, return_when=asyncio.ALL_COMPLETED)
+    assert_type(next(iter(done)).result(), int)
+    result = await asyncio.gather(task, asyncio.sleep(0, int('2')))
+    assert_type(result, list[int])
+    result.append(3)
+    try:
+        return task.result()
+    except asyncio.InvalidStateError:
+        return 0
+
+assert_type(asyncio.run(main()), int)
+";
+    let diagnostics = check_concise(code, "supported.py");
+    assert_eq!(diagnostics, None);
+}
+
+#[test]
+fn narrowed_stdlib_stubs_reject_unsupported_calls() {
+    let code = r"
+import asyncio
+import csv
+import datetime
+import functools
+import hashlib
+import io
+import itertools
+import tomllib
+from typing import Generator
+from typing_extensions import type_repr
+
+class CustomAwaitable:
+    def __await__(self) -> Generator[None, None, int]:
+        raise ValueError()
+
+class CustomReader:
+    def read(self, length: int = -1, /) -> bytes:
+        return b'x = 1'
+
+class CustomDialect(csv.Dialect): ...
+class CustomDictReader(csv.DictReader[str]): ...
+class CustomDictWriter(csv.DictWriter[str]): ...
+
+csv.Reader
+csv.Writer
+functools._lru_cache_wrapper
+functools._CacheInfo
+hashlib.HASH
+hashlib.HASHXOF
+itertools._tee()
+datetime.date(2026, 1, 1).timetuple()
+datetime.datetime(2026, 1, 1).utctimetuple()
+tomllib.load(CustomReader())
+io.IOBase
+io.TextIOBase
+io.FileIO
+io.IncrementalNewlineDecoder
+io.Reader
+
+async def main() -> None:
+    await asyncio.gather(CustomAwaitable())
+    await asyncio.gather(return_exceptions=False)
+
+asyncio.run(main(), debug=True)
+";
+    assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @"
+    unsupported.py:11:31: error[import-not-found] Module `typing_extensions` has no member `type_repr`
+    unsupported.py:21:21: error[subclass-of-final-class] Class `CustomDialect` cannot inherit from final class `Dialect`
+    unsupported.py:22:24: error[subclass-of-final-class] Class `CustomDictReader` cannot inherit from final class `DictReader`
+    unsupported.py:23:24: error[subclass-of-final-class] Class `CustomDictWriter` cannot inherit from final class `DictWriter`
+    unsupported.py:25:1: error[unresolved-attribute] Module `csv` has no member `Reader`
+    unsupported.py:26:1: error[unresolved-attribute] Module `csv` has no member `Writer`
+    unsupported.py:27:1: error[unresolved-attribute] Module `functools` has no member `_lru_cache_wrapper`
+    unsupported.py:28:1: error[unresolved-attribute] Module `functools` has no member `_CacheInfo`
+    unsupported.py:29:1: error[unresolved-attribute] Module `hashlib` has no member `HASH`
+    unsupported.py:30:1: error[unresolved-attribute] Module `hashlib` has no member `HASHXOF`
+    unsupported.py:31:1: error[missing-argument] No argument provided for required parameter `_unavailable` of constructor `_tee.__new__`
+    unsupported.py:32:1: error[unresolved-attribute] Object of type `date` has no attribute `timetuple`
+    unsupported.py:33:1: error[unresolved-attribute] Object of type `datetime` has no attribute `utctimetuple`
+    unsupported.py:34:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
+    unsupported.py:35:1: error[unresolved-attribute] Module `io` has no member `IOBase`
+    unsupported.py:36:1: error[unresolved-attribute] Module `io` has no member `TextIOBase`
+    unsupported.py:37:1: error[unresolved-attribute] Module `io` has no member `FileIO`
+    unsupported.py:38:1: error[unresolved-attribute] Module `io` has no member `IncrementalNewlineDecoder`
+    unsupported.py:39:1: error[unresolved-attribute] Module `io` has no member `Reader`
+    unsupported.py:42:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
+    unsupported.py:43:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
+    unsupported.py:45:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
+    ");
 }
 
 #[test]
@@ -223,88 +353,19 @@ fn same_path_rerun_does_not_see_previous_source() {
     assert_snapshot!(second, @"main.py:1:10: error[unresolved-reference] Name `GOOD` used when not defined");
 }
 
-/// Security-critical: `reset` must scrub every file a session wrote, so a
-/// worker recycled onto the next session cannot import the previous one's
-/// modules.
+/// The warm-up snippet must stay clean against the stubs, and leave later checks
+/// reporting exactly what a fresh checker reports.
 #[test]
-fn reset_removes_previous_modules() {
+fn warm_up_leaves_diagnostics_unchanged() {
     let mut checker = TypeChecker::default();
-    let first = checker
-        .run(&SourceFile::new("SECRET = 'hunter2'\n", "leaky.py"), None, concise())
-        .unwrap()
-        .map(|d| d.to_string());
-    assert!(first.is_none(), "first run should succeed: {first:#?}");
-    checker.reset().expect("reset");
+    checker.warm_up().unwrap();
 
-    let second = checker
-        .run(
-            &SourceFile::new("from leaky import SECRET\nprint(SECRET)\n", "main.py"),
-            None,
-            concise(),
-        )
+    let code = include_str!("bad_types.py");
+    let warm = checker
+        .run(&SourceFile::new(code, "bad_types.py"), None, concise())
         .unwrap()
-        .expect("second run must raise unresolved-import for the scrubbed module")
-        .to_string();
-    assert_snapshot!(second, @"main.py:1:6: error[unresolved-import] Cannot resolve imported module `leaky`");
-}
-
-/// Security-critical: stubs are files too — they must not survive `reset`
-/// either, or the next session could import the previous session's stubs.
-#[test]
-fn reset_removes_stubs() {
-    let mut checker = TypeChecker::default();
-    let first = checker
-        .run(
-            &SourceFile::new("from type_stubs import Widget\nw: Widget\n", "main.py"),
-            Some(&SourceFile::new("class Widget:\n    x: int\n", "type_stubs.pyi")),
-            concise(),
-        )
-        .unwrap()
-        .map(|d| d.to_string());
-    assert!(first.is_none(), "first run with stubs should succeed: {first:#?}");
-    checker.reset().expect("reset");
-
-    let second = checker
-        .run(
-            &SourceFile::new("from type_stubs import Widget\n", "main.py"),
-            None,
-            concise(),
-        )
-        .unwrap()
-        .expect("second run must error — `type_stubs` was only provided in the first run")
-        .to_string();
-    assert_snapshot!(second, @"main.py:1:6: error[unresolved-import] Cannot resolve imported module `type_stubs`");
-}
-
-/// Security-critical: nested paths must be accepted and fully scrubbed
-/// (including the intermediate directories) so the next session cannot see
-/// the previous one's module structure.
-#[test]
-fn reset_removes_nested_paths() {
-    let mut checker = TypeChecker::default();
-    let first = checker
-        .run(
-            &SourceFile::new("LEAKY: int = 1\n", "sub_dir/leaky.py"),
-            None,
-            concise(),
-        )
-        .unwrap()
-        .map(|d| d.to_string());
-    assert!(first.is_none(), "first nested-path run should succeed: {first:#?}");
-    checker.reset().expect("reset");
-
-    // A different nested path importing the scrubbed module: the containing
-    // directory must be gone too, not just the file.
-    let second = checker
-        .run(
-            &SourceFile::new("from sub_dir.leaky import LEAKY\n", "other.py"),
-            None,
-            concise(),
-        )
-        .unwrap()
-        .expect("second run must error — sub_dir/leaky.py was scrubbed by reset")
-        .to_string();
-    assert_snapshot!(second, @"other.py:1:6: error[unresolved-import] Cannot resolve imported module `sub_dir.leaky`");
+        .map(|diagnostics| diagnostics.to_string());
+    assert_eq!(warm, check_concise(code, "bad_types.py"));
 }
 
 /// Security-critical: checkers hold no shared state, so concurrent sessions
@@ -358,8 +419,8 @@ fn test_reveal_types() {
 }
 
 /// ruff grows its parser stack on demand, so the type checker accepts nesting
-/// the interpreter rejects; hosts skip it for such sources
-/// (`monty::source_within_nesting_bound`) rather than rely on a limit here.
+/// the interpreter rejects; hosts reject such sources before type checking
+/// (`monty::type_check_nesting_exception`) rather than rely on a limit here.
 #[test]
 fn deeply_nested_parentheses_type_check_without_overflow() {
     let depth = 500;
@@ -424,33 +485,33 @@ fn collections_implemented_names_type_check() {
 #[test]
 fn collections_unimplemented_names_are_unresolved() {
     let code = "from collections import OrderedDict, ChainMap, UserDict, UserList, UserString\n";
-    let diagnostics = check(code, "main.py").expect("expected unresolved-import errors");
+    let diagnostics = check(code, "main.py").expect("expected import-not-found errors");
     assert_snapshot!(diagnostics, @"
-    error[unresolved-import]: Module `collections` has no member `OrderedDict`
+    error[import-not-found]: Module `collections` has no member `OrderedDict`
      --> main.py:1:25
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                         ^^^^^^^^^^^
 
-    error[unresolved-import]: Module `collections` has no member `ChainMap`
+    error[import-not-found]: Module `collections` has no member `ChainMap`
      --> main.py:1:38
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                      ^^^^^^^^
 
-    error[unresolved-import]: Module `collections` has no member `UserDict`
+    error[import-not-found]: Module `collections` has no member `UserDict`
      --> main.py:1:48
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                                ^^^^^^^^
 
-    error[unresolved-import]: Module `collections` has no member `UserList`
+    error[import-not-found]: Module `collections` has no member `UserList`
      --> main.py:1:58
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                                          ^^^^^^^^
 
-    error[unresolved-import]: Module `collections` has no member `UserString`
+    error[import-not-found]: Module `collections` has no member `UserString`
      --> main.py:1:68
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
@@ -478,4 +539,251 @@ fn script_colliding_with_stubs_is_rejected() {
             format!("script `{script_name}` collides with the type stubs file `type_stubs.pyi`"),
         );
     }
+}
+
+// Host module stubs and the import prelude
+
+/// The `Concise` rendering of one snippet checked with `context`.
+fn render_with(checker: &mut TypeChecker, code: &str, context: &TypeCheckContext<'_>) -> Option<String> {
+    checker
+        .run_with(&SourceFile::new(code, "main.py"), context, concise())
+        .expect("type check should not fail internally")
+        .map(|diagnostics| diagnostics.to_string())
+}
+
+fn tools_stub() -> ModuleStub {
+    ModuleStub::new("tools", "async def add(*, a: int, b: int) -> int: ...\n").unwrap()
+}
+
+#[test]
+fn a_module_stub_resolves_the_module_import() {
+    let stubs = [tools_stub()];
+    let context = TypeCheckContext {
+        module_stubs: &stubs,
+        ..TypeCheckContext::default()
+    };
+    let mut checker = TypeChecker::default();
+    let ok = render_with(&mut checker, "import tools\nawait tools.add(a=1, b=2)\n", &context);
+    assert!(ok.is_none(), "the stubbed module should resolve: {ok:#?}");
+    let wrong = render_with(&mut checker, "from tools import add\nawait add(a='x', b=2)\n", &context);
+    assert_snapshot!(wrong.unwrap(), @r#"main.py:2:11: error[invalid-argument-type] Argument to function `add` is incorrect: Expected `int`, found `Literal["x"]`"#);
+}
+
+#[test]
+fn a_module_stub_is_not_star_imported() {
+    let stubs = [tools_stub()];
+    let context = TypeCheckContext {
+        module_stubs: &stubs,
+        ..TypeCheckContext::default()
+    };
+    let mut checker = TypeChecker::default();
+    let unresolved = render_with(&mut checker, "add(a=1, b=2)\n", &context);
+    assert_snapshot!(unresolved.unwrap(), @"main.py:1:1: error[unresolved-reference] Name `add` used when not defined");
+}
+
+/// A `.pyi` re-exports an import only as `import x as x`, so the committed
+/// snippets' star import loses `import math`; the prelude restores it.
+#[test]
+fn the_prelude_carries_a_committed_import_into_the_next_snippet() {
+    let committed = SourceFile::new("import math\nfrom tools import add as plus\n", "repl_type_stubs.pyi");
+    let stubs = [tools_stub()];
+    let mut checker = TypeChecker::default();
+
+    let without = TypeCheckContext {
+        stubs: Some(&committed),
+        module_stubs: &stubs,
+        prelude: "",
+    };
+    let lost = render_with(&mut checker, "math.sqrt(4)\n", &without);
+    assert_snapshot!(lost.unwrap(), @"main.py:1:1: error[unresolved-reference] Name `math` used when not defined");
+
+    let prelude = scan_imports(committed.source_code).prelude;
+    let with = TypeCheckContext {
+        prelude: &prelude,
+        ..without
+    };
+    let ok = render_with(&mut checker, "math.sqrt(4)\nawait plus(a=1, b=2)\n", &with);
+    assert!(ok.is_none(), "the prelude should bind `math` and `plus`: {ok:#?}");
+    // Diagnostics retain the snippet's original line numbers.
+    let wrong = render_with(&mut checker, "x = 1\nmath.sqrt('4')\n", &with);
+    assert_snapshot!(wrong.unwrap(), @r#"main.py:2:11: error[invalid-argument-type] Argument to function `sqrt` is incorrect: Expected `SupportsFloat | SupportsIndex`, found `Literal["4"]`"#);
+}
+
+/// Replaying imports drops `# type: ignore`; suppress the resulting diagnostics while keeping names bound.
+/// Imports committed with type checking skipped also remain accepted.
+#[test]
+fn an_unresolved_import_in_the_prelude_is_not_reported_again() {
+    let committed = SourceFile::new("import requests\n", "repl_type_stubs.pyi");
+    let prelude = scan_imports("import requests  # type: ignore\n").prelude;
+    assert_eq!(prelude, "import requests\n");
+    let context = TypeCheckContext {
+        stubs: Some(&committed),
+        module_stubs: &[],
+        prelude: &prelude,
+    };
+    let mut checker = TypeChecker::default();
+    let ok = render_with(&mut checker, "x = 1\nrequests.get('/')\n", &context);
+    assert!(ok.is_none(), "the prelude's own diagnostics must not surface: {ok:#?}");
+    // The snippet's own unresolved imports must still be reported.
+    let wrong = render_with(&mut checker, "x = 1\nimport requests\n", &context);
+    assert_snapshot!(wrong.unwrap(), @"main.py:2:8: error[import-not-found] Cannot resolve imported module `requests`");
+}
+
+/// Module-level branches may bind globals; function and class imports only bind locally.
+#[test]
+fn scan_imports_keeps_aliases_and_drops_the_rest() {
+    let source = "\
+from __future__ import annotations
+import math, json as j
+from tools import add, sub as minus
+from . import sibling
+x = 1
+def f():
+    import re
+    return re
+class C:
+    import re as class_re
+if x:
+    import os
+else:
+    import sys
+for _ in ():
+    import time
+try:
+    import fast
+except ImportError:
+    import slow as fast
+finally:
+    import datetime
+with open('f'):
+    import random
+match x:
+    case 1:
+        import asyncio
+";
+    let imports = scan_imports(source);
+    assert_snapshot!(imports.prelude, @r"
+    import math, json as j
+    from tools import add, sub as minus
+    import os
+    import sys
+    import time
+    import fast
+    import slow as fast
+    import datetime
+    import random
+    import asyncio
+    ");
+    let modules: Vec<_> = imports.modules.iter().map(|module| module.name.as_str()).collect();
+    assert_eq!(
+        modules,
+        [
+            "math", "json", "tools", "os", "sys", "time", "fast", "slow", "datetime", "random", "asyncio"
+        ]
+    );
+    assert_eq!(scan_imports("x = (\n"), SnippetImports::default());
+
+    // Dotted imports share their top-level module's first import location.
+    let imports = scan_imports("import a.b\nfrom a.c import d\nimport a\n");
+    assert_eq!(imports.modules.len(), 1);
+    let ImportedModule { name, range } = &imports.modules[0];
+    assert_eq!(name, "a");
+    assert_eq!(&"import a.b\nfrom a.c import d\nimport a\n"[*range], "import a.b");
+}
+
+#[test]
+fn module_stub_names_are_validated() {
+    let stub = |name: &str| ModuleStub::new(name, "").map(|_| ()).unwrap_err();
+    assert_eq!(stub("1tools"), ModuleStubError::InvalidName("1tools".to_owned()));
+    assert_eq!(stub("class"), ModuleStubError::InvalidName("class".to_owned()));
+    assert_eq!(stub("a.1b"), ModuleStubError::InvalidName("a.1b".to_owned()));
+    assert_eq!(stub("a."), ModuleStubError::InvalidName("a.".to_owned()));
+    assert_eq!(stub("json"), ModuleStubError::ReservedName("json".to_owned()));
+    assert_eq!(stub("json.decoder"), ModuleStubError::ReservedName("json".to_owned()));
+    assert_eq!(stub("builtins"), ModuleStubError::ReservedName("builtins".to_owned()));
+    assert_snapshot!(stub("a.1b").to_string(), @r#"module name "a.1b" is not a valid identifier"#);
+    assert_snapshot!(stub("json").to_string(), @r#"module "json" is provided by the sandbox or its type checker and cannot be replaced"#);
+    assert_eq!(ModuleStub::new("stripe", "x: int\n").unwrap().module(), "stripe");
+    // Only top-level names are reserved.
+    assert_eq!(ModuleStub::new("stripe.json", "").unwrap().module(), "stripe.json");
+}
+
+/// Missing ancestors become empty packages; submodule members stay separate from parent members.
+#[test]
+fn dotted_module_stubs_form_a_package() {
+    let stubs = [
+        ModuleStub::new("pkg", "VERSION: int\n").unwrap(),
+        ModuleStub::new("pkg.tools", "def add(a: int, b: int) -> int: ...\n").unwrap(),
+        ModuleStub::new("bare.sub", "x: str\n").unwrap(),
+    ];
+    let context = TypeCheckContext {
+        module_stubs: &stubs,
+        ..TypeCheckContext::default()
+    };
+    let mut checker = TypeChecker::default();
+    let code = "import pkg.tools\nfrom pkg.tools import add\nfrom pkg import tools, VERSION\nimport bare.sub\n[pkg.tools.add(1, 2), add(3, 4), tools.add(5, 6), VERSION, bare.sub.x]\n";
+    let ok = render_with(&mut checker, code, &context);
+    assert!(ok.is_none(), "the package stubs should resolve: {ok:#?}");
+    let wrong = render_with(&mut checker, "from pkg.tools import add\nadd('x', 2)\n", &context);
+    assert_snapshot!(wrong.unwrap(), @r#"main.py:2:5: error[invalid-argument-type] Argument to function `add` is incorrect: Expected `int`, found `Literal["x"]`"#);
+    let unresolved = render_with(&mut checker, "from pkg import add\n", &context);
+    assert_snapshot!(unresolved.unwrap(), @"main.py:1:17: error[import-not-found] Module `pkg` has no member `add`");
+}
+
+/// Host stubs must not shadow the checker's vendored typeshed definitions.
+#[test]
+fn reserved_names_cover_the_vendored_typeshed() {
+    let versions = monty_typeshed::file_system()
+        .read_to_string("stdlib/VERSIONS")
+        .expect("the vendored typeshed lists its modules");
+    for line in versions.lines() {
+        let entry = line.split('#').next().unwrap_or_default().trim();
+        let Some((module, _)) = entry.split_once(':') else {
+            continue;
+        };
+        let top_level = module.split('.').next().unwrap_or_default();
+        assert!(
+            SANDBOX_MODULE_NAMES.contains(&top_level) || CHECKER_MODULE_NAMES.contains(&top_level),
+            "typeshed module {top_level} is missing from SANDBOX_MODULE_NAMES and CHECKER_MODULE_NAMES"
+        );
+    }
+    // Keep runtime and checker-only reservations separate.
+    for name in CHECKER_MODULE_NAMES {
+        assert!(!SANDBOX_MODULE_NAMES.contains(name), "{name} is in both lists");
+    }
+}
+
+#[test]
+fn bisect_star_import_exports_the_public_functions() {
+    let code = "\
+from bisect import *
+assert bisect_left([1, 2], 2) == 1
+assert bisect_right([1, 2], 2) == 2
+assert bisect([1, 2], 2) == 2
+insort_left([1, 2], 2)
+insort_right([1, 2], 2)
+insort([1, 2], 2)
+";
+    assert!(check(code, "main.py").is_none());
+}
+
+#[test]
+fn bisect_does_not_declare_runtime_all_metadata() {
+    let diagnostics = check_concise("import bisect\nbisect.__all__", "main.py").expect("__all__ is absent at runtime");
+    assert_snapshot!(diagnostics, @"main.py:2:1: error[unresolved-attribute] Module `bisect` has no member `__all__`");
+}
+
+#[test]
+fn errno_constants_and_reverse_lookup_type_check() {
+    let code = r"
+from collections.abc import Mapping
+from errno import EACCES, EHWPOISON, errorcode
+from typing import assert_type
+
+assert_type(EHWPOISON, int)
+assert_type(errorcode, Mapping[int, str])
+assert_type(errorcode[EACCES], str)
+assert_type(errorcode.get(EACCES), str | None)
+";
+    assert_eq!(check_concise(code, "main.py"), None);
 }

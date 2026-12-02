@@ -5,19 +5,49 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import subprocess
 import sys
 import threading
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from conftest import RunMonty
 from inline_snapshot import snapshot
 
-from pydantic_monty import AsyncMonty, Monty, MontyCrashedError, MontyRuntimeError, MontySession
+from pydantic_monty import (
+    AsyncMonty,
+    Monty,
+    MontyConfigurationError,
+    MontyCrashedError,
+    MontyRuntimeError,
+    MontySession,
+)
 
 
 def test_basic_execution(monty_run: RunMonty):
     assert monty_run('1 + 2') == snapshot(3)
+
+
+def test_pool_construction_imports_no_modules_lazily():
+    # hosts that run `pydantic_monty` under an import-restricted environment
+    # (e.g. Temporal's workflow sandbox) fail any module first imported after
+    # the initial load — pool construction must not trigger a `pydantic_monty.*`
+    # import, which is why `_monty`'s init imports `_binary` and caches the
+    # resolver. A fresh interpreter is required since pytest has already
+    # imported the module.
+    code = """\
+import sys
+
+import pydantic_monty
+
+loaded = set(sys.modules)
+with pydantic_monty.Monty() as pool, pool.checkout() as session:
+    session.feed_run('1 + 1')
+late = sorted(name for name in sys.modules.keys() - loaded if name.startswith('pydantic_monty'))
+print(late)
+"""
+    result = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True)
+    assert result.stdout == snapshot('[]\n')
 
 
 def test_session_state_persists_across_feeds(pool: Monty):
@@ -111,6 +141,59 @@ def test_worker_pid_mid_turn_does_not_deadlock(pool: Monty):
         assert mid_turn_pid == [None]
         # idle again: the getter sees the worker
         assert session.worker_pid is not None
+
+
+def test_one_checkout_per_worker_gets_a_fresh_process_each_time():
+    # every session gets a fresh process; the background refill itself is covered by monty-pool's tests
+    pids: set[int | None] = set()
+    with Monty(min_processes=2, max_processes=2, max_checkouts_per_worker=1) as pool:
+        for i in range(4):
+            with pool.checkout() as session:
+                pids.add(session.worker_pid)
+                assert session.feed_run(f'{i} * 2') == i * 2
+    assert None not in pids
+    assert len(pids) == snapshot(4)
+
+
+def test_pre_warm_pool_serves_concurrent_sessions():
+    # what `pre_warm` keeps ready is covered by monty-pool's tests: nothing here can see idle workers
+    with Monty(pre_warm=2, max_processes=3) as pool:
+        with pool.checkout() as first, pool.checkout() as second:
+            assert first.feed_run('1 + 1') == snapshot(2)
+            assert second.feed_run('2 + 2') == snapshot(4)
+            assert first.worker_pid != second.worker_pid
+
+
+async def test_async_pre_warm_pool_serves_concurrent_sessions():
+    async with AsyncMonty(pre_warm=2, max_processes=3) as pool:
+        async with pool.checkout() as first, pool.checkout() as second:
+            assert await first.feed_run('1 + 1') == snapshot(2)
+            assert await second.feed_run('2 + 2') == snapshot(4)
+            assert first.worker_pid != second.worker_pid
+
+
+def test_pre_warm_above_max_processes_is_refused():
+    with pytest.raises(MontyConfigurationError) as exc_info:
+        with Monty(pre_warm=3, max_processes=2):
+            pass
+    assert str(exc_info.value) == snapshot('invalid pool size: pre_warm=3 max_processes=2')
+
+
+@pytest.mark.parametrize(
+    'kwargs,recycled',
+    [
+        pytest.param({}, True, id='default'),
+        pytest.param({'max_checkouts_per_worker': None}, False, id='none'),
+    ],
+)
+def test_default_recycles_after_1000_checkouts(kwargs: dict[str, Any], recycled: bool):
+    with Monty(max_processes=1, **kwargs) as pool:
+        pids: list[int | None] = []
+        for _ in range(1001):
+            with pool.checkout() as session:
+                pids.append(session.worker_pid)
+    assert len(set(pids[:1000])) == 1
+    assert (pids[1000] != pids[0]) == recycled
 
 
 def test_request_timeout_kills_hung_worker():

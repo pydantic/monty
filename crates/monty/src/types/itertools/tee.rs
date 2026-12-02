@@ -120,10 +120,7 @@ pub(crate) fn new_group(source: Value, consumers: usize, vm: &mut VM<'_>) -> Vec
 /// `__copy__` for the same reason: the copies replay from the original's
 /// position rather than draining it.
 pub(crate) fn fork_group(tee: &Value, consumers: usize, vm: &mut VM<'_>) -> Option<Vec<Value>> {
-    let Value::Ref(id) = tee else { return None };
-    let HeapReadOutput::Itertools(read) = vm.heap.read(*id) else {
-        return None;
-    };
+    let read = tee.read_as::<ItertoolsIter>(vm.heap)?;
     let ItertoolsIter::Tee(existing) = read.get(vm.heap) else {
         return None;
     };
@@ -147,7 +144,7 @@ fn consumers_at(block_id: HeapId, index: usize, consumers: usize, vm: &mut VM<'_
                 block: Value::Ref(block_id),
                 index,
             });
-            Value::Ref(vm.heap.allocate(HeapData::Itertools(tee)))
+            Value::allocate(tee, vm.heap)
         })
         .collect()
 }
@@ -280,7 +277,7 @@ fn read_block<T>(block_id: HeapId, vm: &VM<'_>, f: impl FnOnce(&TeeBlock, &HeapR
 /// The heap is exclusively borrowed for the call, so the closure can only work
 /// with values it is handed or already owns.
 fn write_block<T>(block_id: HeapId, vm: &mut VM<'_>, f: impl FnOnce(&mut TeeBlock) -> T) -> T {
-    let HeapReadOutput::Itertools(mut read) = vm.heap.read(block_id) else {
+    let HeapReadOutput::Itertools(read) = vm.heap.read(block_id) else {
         unreachable!("a tee's block is always a tee block")
     };
     let ItertoolsIter::TeeBlock(block) = read.get_mut(vm.heap) else {

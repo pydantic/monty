@@ -1,32 +1,33 @@
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, cmp::Ordering, fmt, mem};
 
 use ahash::AHashSet;
-use monty_types::{MontyException, StackFrame};
+use monty_types::{FormatComplex, FormatFloat, MontyException, StackFrame, StringRepr, bytes_repr};
 use num_bigint::BigInt;
-use num_traits::Num;
+use num_traits::{Num, ToPrimitive};
 use ruff_python_ast::{
     self as ast, BoolOp, CmpOp, ConversionFlag as RuffConversionFlag, ElifElseClause, Expr as AstExpr,
-    InterpolatedStringElement, Keyword, Number, Operator as AstOperator, ParameterWithDefault, Stmt, UnaryOp,
+    InterpolatedStringElement, Keyword, Number, Operator as AstOperator, ParameterWithDefault, Pattern as AstPattern,
+    Singleton, Stmt, UnaryOp,
     name::Name,
     token::TokenKind,
     visitor::{Visitor, walk_expr},
 };
-use ruff_python_parser::{Mode, parse_expression, parse_module};
+use ruff_python_parser::{Mode, parse_expression_range};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::{
     args::{ArgExprs, CallArg, CallKwarg, Kwarg},
-    exception_private::{ExcType, ExcTypeExt, RunError, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RunError, SimpleException},
     expressions::{
         AssignTarget, Callable, CmpOperator, Comprehension, DictItem, Expr, ExprLoc, Identifier, ImportName, Literal,
-        Node, Operator, SequenceItem, UnpackTarget,
+        MatchCase, Node, Operator, Pattern, SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec, ParsedFormatSpec, encode_format_spec},
     intern::{CompileInterns, StringId},
     source_map::{SourceMap, StackFrameExt},
-    source_nesting::nesting_bound_exceeded,
+    source_nesting::{ast_depth_exceeded, ast_too_deep, nesting_bound_exceeded, parse_shallow},
     stringize::stringize_annotation,
-    types::long_int::INT_MAX_STR_DIGITS,
+    types::long_int::{INT_MAX_STR_DIGITS, bigint_cmp_f64, check_bigint_str_digits_limit},
     value::EitherStr,
 };
 
@@ -45,12 +46,14 @@ pub const MAX_NESTING_DEPTH: u16 = 200;
 #[cfg(debug_assertions)]
 pub const MAX_NESTING_DEPTH: u16 = 30;
 
-/// `from __future__ import ...` features whose semantics Monty already provides,
-/// so importing them is a no-op rather than an error.
+/// Caps dotted-import components to bound quadratic storage for interned path prefixes.
+pub const MAX_IMPORT_COMPONENTS: usize = 32;
+
+/// `from __future__ import ...` features Monty accepts.
 ///
 /// All but the last are inert in CPython too, having become mandatory by 3.7.
-/// `annotations` is still meaningful there, and a no-op here only because Monty
-/// stringizes unconditionally (see `limitations/typing.md`) — what it asks for.
+/// `annotations` binds nothing either, but is recorded on the module's code so
+/// `typing.get_type_hints()` applies PEP 563's namespace rules.
 const SUPPORTED_FUTURES: [&str; 9] = [
     "nested_scopes",
     "generators",
@@ -144,6 +147,14 @@ pub struct RawFunctionDef {
     pub body: Vec<ParseNode>,
     /// Whether this is an async function (`async def`).
     pub is_async: bool,
+    /// Whether the body contains `yield` in its own scope, making a call create a generator.
+    pub is_generator: bool,
+    /// The `__annotate__(format)` function of an annotated `def` (PEP 649), built by
+    /// [`Parser::synthesize_annotate`]; `None` when nothing is annotated.
+    pub annotate: Option<Box<Self>>,
+    /// Whether this is a synthesized `__annotate__`: every name but the `format`
+    /// parameter resolves by name at run time and nothing is captured as a cell.
+    pub is_annotate: bool,
 }
 
 /// Type alias for parsed AST nodes (output of the parser).
@@ -194,32 +205,51 @@ fn code_range(filename: StringId, range: TextRange) -> CodeRange {
     }
 }
 
+/// A parsed module body.
+pub(crate) struct ParsedModule {
+    pub nodes: Vec<ParseNode>,
+    /// Whether the module runs under `from __future__ import annotations`,
+    /// inherited or imported; the compiler stamps it on every `Code`.
+    pub future_annotations: bool,
+}
+
 /// Parses code into a private interner overlay, discarded if any compilation stage fails.
+/// `future_annotations` is the flag inherited from an earlier REPL feed.
 pub(crate) fn parse_with_interner(
     code: &str,
     filename: &str,
     interner: &mut CompileInterns<'_>,
-) -> Result<Vec<ParseNode>, ParseError> {
+    future_annotations: bool,
+) -> Result<ParsedModule, ParseError> {
     // Interned up front so a syntax error can be located without a `Parser`,
     // leaving the parser to be built once, fully populated, after parsing.
     let filename_id = interner.intern(filename);
     // Module sources are scanned for nesting by their entry points
     // (`MontyRun::new`, the REPL feeds), not here.
-    parse_module_with_filename_id(code, filename_id, interner, usize::MAX)
+    parse_module_with_filename_id(code, filename_id, interner, usize::MAX, future_annotations)
 }
 
 /// [`parse_with_interner`] for a filename already interned — an `exec()`
 /// snippet, whose `<string>` id is fresh per call so tracebacks can tell the
-/// snippets apart.
+/// snippets apart, and which inherits its caller's `future_annotations`.
 pub(crate) fn parse_module_with_filename_id(
     code: &str,
     filename_id: StringId,
     interner: &mut CompileInterns<'_>,
     source_scan_threshold: usize,
-) -> Result<Vec<ParseNode>, ParseError> {
+    future_annotations: bool,
+) -> Result<ParsedModule, ParseError> {
     check_source_nesting(code, Mode::Module, filename_id, source_scan_threshold)?;
-    let parsed =
-        parse_module(code).map_err(|e| ParseError::syntax(e.error.to_string(), code_range(filename_id, e.range())))?;
+    // Not `parse_module`, which drops the AST itself on a syntax error, however deep.
+    let parsed = parse_shallow(code, Mode::Module)
+        .map_err(|range| ParseError::too_deeply_nested(code_range(filename_id, range)))?;
+    if let Some(e) = parsed.errors().first() {
+        return Err(ParseError::syntax(
+            e.error.to_string(),
+            code_range(filename_id, e.range()),
+        ));
+    }
+    let parsed = parsed.try_into_module().expect("module mode parses to a module");
     // Harvested before `into_syntax` drops the token stream.
     let class_keyword_offsets = parsed
         .tokens()
@@ -227,12 +257,19 @@ pub(crate) fn parse_module_with_filename_id(
         .filter(|token| token.kind() == TokenKind::Class)
         .map(Ranged::start)
         .collect();
-    let mut parser = Parser::new(code, filename_id, interner, class_keyword_offsets);
-    parser.parse_statements(parsed.into_syntax().body)
+    let mut parser = Parser::new(code, filename_id, interner, class_keyword_offsets, future_annotations);
+    let nodes = parser.parse_statements(parsed.into_syntax().body)?;
+    Ok(ParsedModule {
+        nodes,
+        future_annotations: parser.future_annotations,
+    })
 }
 
 /// Parses `code` as a single expression, as `eval()` does.
 ///
+/// Leading spaces and tabs are skipped, as CPython's `eval()` strips them, but
+/// parsing starts at that offset in the full source so every position in the
+/// result and in any error stays relative to what the caller passed.
 /// `filename_id` is the snippet's fresh `<string>` id (see
 /// [`parse_module_with_filename_id`]).
 pub(crate) fn parse_expression_with_interner(
@@ -242,11 +279,65 @@ pub(crate) fn parse_expression_with_interner(
     source_scan_threshold: usize,
 ) -> Result<ExprLoc, ParseError> {
     check_source_nesting(code, Mode::Expression, filename_id, source_scan_threshold)?;
-    let parsed = parse_expression(code)
+    // ruff's lexer asserts the same `u32` bound on every source it parses.
+    let end = TextSize::try_from(code.len()).expect("eval source exceeds u32 offsets");
+    let start = end - TextSize::of(code.trim_start_matches([' ', '\t']));
+    reject_leading_bom(code, start, filename_id)?;
+    // `parse_expression_range` drops the AST itself on a syntax error, so a
+    // source long enough to nest one too deep for that is measured first.
+    if let Some(range) = ast_too_deep(&code[start.to_usize()..], Mode::Expression) {
+        return Err(ParseError::too_deeply_nested(code_range(filename_id, range + start)));
+    }
+    let parsed = parse_expression_range(code, TextRange::new(start, end))
         .map_err(|e| ParseError::syntax(e.error.to_string(), code_range(filename_id, e.range())))?;
+    if let Some(range) = trailing_indent(code) {
+        return Err(ParseError::syntax(
+            "Unexpected indentation",
+            code_range(filename_id, range),
+        ));
+    }
     // No `class` keywords can occur in a bare expression.
-    let mut parser = Parser::new(code, filename_id, interner, Vec::new());
+    // An expression holds no annotations, so the `__future__` state is moot.
+    let mut parser = Parser::new(code, filename_id, interner, Vec::new(), false);
     parser.parse_expression(*parsed.into_syntax().body)
+}
+
+/// Rejects a byte-order mark at `start`, where an `eval()` or `exec()` snippet's
+/// code begins, with CPython's `SyntaxError`.
+///
+/// ruff skips a BOM at offset 0, which suits a module read from a file, but
+/// CPython treats one in a `str` snippet as an invalid character.
+pub(crate) fn reject_leading_bom(code: &str, start: TextSize, filename_id: StringId) -> Result<(), ParseError> {
+    if code[start.to_usize()..].starts_with('\u{feff}') {
+        Err(ParseError::syntax(
+            "invalid non-printable character U+FEFF",
+            code_range(filename_id, TextRange::at(start, TextSize::of('\u{feff}'))),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// The last line of an `eval()` source when it holds only indentation, which
+/// CPython's tokenizer rejects as an unexpected indent but ruff accepts.
+///
+/// A final line with no newline after it is not blank to CPython, so its
+/// indentation counts. A form feed resets the column, as in CPython, and a line
+/// continued by a backslash is not a new line at all.
+fn trailing_indent(code: &str) -> Option<TextRange> {
+    let line_start = code.rfind(['\n', '\r'])? + 1;
+    let line = &code[line_start..];
+    let column = line.chars().try_fold(0usize, |column, c| match c {
+        ' ' => Some(column + 1),
+        '\t' => Some(column / 8 * 8 + 8),
+        '\x0c' => Some(0),
+        _ => None,
+    })?;
+    let continued = code[..line_start].trim_end_matches(['\n', '\r']).ends_with('\\');
+    (column > 0 && !continued).then(|| {
+        let start = TextSize::try_from(line_start).expect("eval source exceeds u32 offsets");
+        TextRange::at(start, TextSize::of(line))
+    })
 }
 
 /// [`check_source_nesting`] for a host vetting a snippet before compiling it,
@@ -261,23 +352,57 @@ pub(crate) fn source_nesting_exception(
         .map_err(|e| e.into_python_exc(script_name, code))
 }
 
-/// Rejects a source over `source_scan_threshold` bytes whose estimated parser
-/// nesting exceeds [`MAX_NESTING_DEPTH`] before ruff can grow its stack on it.
+/// [`source_nesting_exception`] for a source about to be type-checked, which
+/// also rejects any expression nested deeper than [`MAX_NESTING_DEPTH`].
 ///
-/// Same message as the converter's exact check, so either path reads alike.
+/// The compiler bounds expression depth itself, but ty walks the whole AST
+/// first — annotations the compiler drops included — and a flat source such
+/// as `1+1+...` builds one deep enough to overflow the stack.
+///
+/// # Errors
+/// A located `SyntaxError` if source exceeds `u32::MAX` UTF-8 bytes or its nesting/depth limit.
+pub fn type_check_nesting_exception(
+    code: &str,
+    script_name: &str,
+    source_scan_threshold: usize,
+) -> Result<(), MontyException> {
+    source_nesting_exception(code, script_name, source_scan_threshold)?;
+    match ast_depth_exceeded(code, MAX_NESTING_DEPTH) {
+        Some(range) => {
+            Err(ParseError::too_deeply_nested(code_range(StringId::default(), range))
+                .into_python_exc(script_name, code))
+        }
+        None => Ok(()),
+    }
+}
+
+/// Rejects source lengths that Ruff's 32-bit offsets cannot represent.
+pub(crate) fn check_source_length(byte_len: usize, filename_id: StringId) -> Result<(), ParseError> {
+    u32::try_from(byte_len).map(|_| ()).map_err(|_| {
+        ParseError::syntax(
+            "source exceeds maximum length of 4294967295 bytes",
+            CodeRange {
+                filename: filename_id,
+                ..CodeRange::default()
+            },
+        )
+    })
+}
+
+/// Rejects source above `u32::MAX` bytes regardless of `source_scan_threshold`.
+/// Sources above `source_scan_threshold` also get a nesting check against [`MAX_NESTING_DEPTH`].
 fn check_source_nesting(
     code: &str,
     mode: Mode,
     filename_id: StringId,
     source_scan_threshold: usize,
 ) -> Result<(), ParseError> {
+    check_source_length(code.len(), filename_id)?;
+
     if code.len() > source_scan_threshold
         && let Some(range) = nesting_bound_exceeded(code, mode, MAX_NESTING_DEPTH)
     {
-        Err(ParseError::syntax(
-            "Source is too deeply nested",
-            code_range(filename_id, range),
-        ))
+        Err(ParseError::too_deeply_nested(code_range(filename_id, range)))
     } else {
         Ok(())
     }
@@ -305,6 +430,42 @@ pub struct Parser<'a, 'i> {
     /// class's traceback frame needs the concrete position. Read only by
     /// [`Parser::class_keyword_range`].
     class_keyword_offsets: Vec<TextSize>,
+    /// Whether the module runs under `from __future__ import annotations`:
+    /// inherited by an `exec()` snippet or REPL feed, or set by the import.
+    future_annotations: bool,
+    /// Whether a `__future__` import may still appear: only a docstring and
+    /// other `__future__` imports precede one, at module level.
+    future_allowed: bool,
+    /// Where a `yield` parsed now would bind; see [`YieldScope`].
+    yield_scope: YieldScope,
+    comprehension: ComprehensionContext,
+}
+
+/// Syntax restrictions inherited through nested comprehensions.
+#[derive(Default)]
+struct ComprehensionContext {
+    /// Assignment expressions are forbidden here, even in nested scopes.
+    in_iterable: bool,
+    /// An `await` here would make a generator expression asynchronous.
+    in_generator: bool,
+}
+
+/// The scope a `yield` would belong to, tracked so the enclosing `def` or `lambda`
+/// learns it is a generator and misplaced yields get CPython's `SyntaxError`s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum YieldScope {
+    /// Module or class body, where `yield` is an error.
+    Outside,
+    /// A `def` or `lambda` body; `yields` records whether one has been seen, and
+    /// `is_async` rejects `yield from`.
+    Function {
+        yields: bool,
+        is_async: bool,
+    },
+    /// A comprehension's own scope, named for the error message. Its first
+    /// iterable is evaluated in the enclosing scope, so it is not in here.
+    Comprehension(&'static str),
+    GeneratorExpression,
 }
 
 impl<'a, 'i> Parser<'a, 'i> {
@@ -313,6 +474,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         filename_id: StringId,
         interner: &'a mut CompileInterns<'i>,
         class_keyword_offsets: Vec<TextSize>,
+        future_annotations: bool,
     ) -> Self {
         Self {
             code,
@@ -320,6 +482,10 @@ impl<'a, 'i> Parser<'a, 'i> {
             interner,
             depth_remaining: MAX_NESTING_DEPTH,
             class_keyword_offsets,
+            future_annotations,
+            future_allowed: true,
+            yield_scope: YieldScope::Outside,
+            comprehension: ComprehensionContext::default(),
         }
     }
 
@@ -338,7 +504,12 @@ impl<'a, 'i> Parser<'a, 'i> {
         // pass either `Vec<Stmt>` or ruff's `ThinVec<Stmt>` without an intermediate copy.
         let iter = statements.into_iter();
         let mut out = Vec::with_capacity(iter.len());
-        for stmt in iter {
+        for (index, stmt) in iter.enumerate() {
+            // Any other statement, including one whose body this is, ends the
+            // stretch of the file where `__future__` imports are allowed.
+            if self.future_allowed && !(is_future_import(&stmt) || (index == 0 && is_docstring(&stmt))) {
+                self.future_allowed = false;
+            }
             out.push(self.parse_statement(stmt)?);
         }
         Ok(out)
@@ -398,6 +569,188 @@ impl<'a, 'i> Parser<'a, 'i> {
         Ok(ExceptHandler { exc_type, name, body })
     }
 
+    /// Parses `match SUBJECT:` and its `case` clauses into [`Node::Match`].
+    fn parse_match(&mut self, m: ast::StmtMatch) -> Result<ParseNode, ParseError> {
+        let position = self.convert_range(m.range);
+        let subject = self.parse_expression(*m.subject)?;
+        let cases = m
+            .cases
+            .into_iter()
+            .map(|case| self.parse_match_case(case))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Node::Match {
+            subject,
+            cases,
+            position,
+        })
+    }
+
+    /// Parses one `case PATTERN [if GUARD]:` clause.
+    fn parse_match_case(&mut self, case: ast::MatchCase) -> Result<MatchCase<ParseNode>, ParseError> {
+        let position = self.convert_range(case.pattern.range());
+        let pattern = self.parse_pattern(case.pattern)?;
+        let guard = match case.guard {
+            Some(guard) => Some(self.parse_expression(*guard)?),
+            None => None,
+        };
+        let body = self.parse_statements(case.body)?;
+        Ok(MatchCase {
+            pattern,
+            guard,
+            body,
+            position,
+        })
+    }
+
+    /// Parses a pattern, charging each nesting level against the depth budget
+    /// like [`Self::parse_expression`], so a deeply nested pattern cannot
+    /// overflow the host stack in the prepare and compile passes.
+    fn parse_pattern(&mut self, pattern: AstPattern) -> Result<Pattern, ParseError> {
+        self.decr_depth_remaining(|| pattern.range())?;
+        let result = self.parse_pattern_impl(pattern);
+        self.depth_remaining += 1;
+        result
+    }
+
+    /// Converts one Ruff pattern, raising the shape errors CPython's compiler
+    /// raises: two starred names, duplicate constant mapping keys and repeated
+    /// class attributes. Context-dependent errors (duplicate captures,
+    /// unreachable irrefutable patterns, mismatched alternatives) belong to the
+    /// bytecode compiler.
+    fn parse_pattern_impl(&mut self, pattern: AstPattern) -> Result<Pattern, ParseError> {
+        match pattern {
+            AstPattern::MatchValue(p) => Ok(Pattern::Value(self.parse_expression(*p.value)?)),
+            AstPattern::MatchSingleton(p) => {
+                let literal = match p.value {
+                    Singleton::None => Literal::None,
+                    Singleton::True => Literal::Bool(true),
+                    Singleton::False => Literal::Bool(false),
+                };
+                let position = self.convert_range(p.range);
+                Ok(Pattern::Singleton(ExprLoc::new(position, Expr::Literal(literal))))
+            }
+            AstPattern::MatchSequence(p) => {
+                let position = self.convert_range(p.range);
+                let patterns = self.parse_patterns(p.patterns)?;
+                let stars = patterns.iter().filter(|p| matches!(p, Pattern::Star { .. })).count();
+                if stars > 1 {
+                    Err(ParseError::syntax(
+                        "multiple starred names in sequence pattern",
+                        position,
+                    ))
+                } else {
+                    Ok(Pattern::Sequence { patterns, position })
+                }
+            }
+            AstPattern::MatchMapping(p) => {
+                let position = self.convert_range(p.range);
+                check_subpattern_count(p.keys.len(), "mapping", position)?;
+                let keys = p
+                    .keys
+                    .into_iter()
+                    .map(|key| self.parse_expression(key))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.check_duplicate_mapping_keys(&keys, position)?;
+                let patterns = self.parse_patterns(p.patterns)?;
+                let rest = p.rest.map(|name| self.identifier(&name.id, name.range));
+                Ok(Pattern::Mapping {
+                    keys,
+                    patterns,
+                    rest,
+                    position,
+                })
+            }
+            AstPattern::MatchClass(p) => {
+                let position = self.convert_range(p.range);
+                check_subpattern_count(
+                    p.arguments.patterns.len() + p.arguments.keywords.len(),
+                    "class",
+                    position,
+                )?;
+                let cls = self.parse_expression(*p.cls)?;
+                let patterns = self.parse_patterns(p.arguments.patterns)?;
+                let mut kwd_attrs: Vec<StringId> = Vec::with_capacity(p.arguments.keywords.len());
+                let mut kwd_patterns = Vec::with_capacity(p.arguments.keywords.len());
+                for keyword in p.arguments.keywords {
+                    let attr = self.interner.intern(&keyword.attr.id);
+                    let pattern = self.parse_pattern(keyword.pattern)?;
+                    // CPython anchors the diagnostic on the repeated keyword's sub-pattern.
+                    if kwd_attrs.contains(&attr) {
+                        return Err(ParseError::syntax(
+                            format!("attribute name repeated in class pattern: {}", keyword.attr.id),
+                            pattern.position(),
+                        ));
+                    }
+                    kwd_attrs.push(attr);
+                    kwd_patterns.push(pattern);
+                }
+                Ok(Pattern::Class {
+                    cls,
+                    patterns,
+                    kwd_attrs,
+                    kwd_patterns,
+                    position,
+                })
+            }
+            AstPattern::MatchStar(p) => Ok(Pattern::Star {
+                name: p.name.map(|name| self.identifier(&name.id, name.range)),
+                position: self.convert_range(p.range),
+            }),
+            AstPattern::MatchAs(p) => {
+                let position = self.convert_range(p.range);
+                let pattern = match p.pattern {
+                    Some(inner) => Some(Box::new(self.parse_pattern(*inner)?)),
+                    None => None,
+                };
+                let name = p.name.map(|name| self.identifier(&name.id, name.range));
+                Ok(Pattern::As {
+                    pattern,
+                    name,
+                    position,
+                })
+            }
+            AstPattern::MatchOr(p) => Ok(Pattern::Or {
+                patterns: self.parse_patterns(p.patterns)?,
+                position: self.convert_range(p.range),
+            }),
+        }
+    }
+
+    fn parse_patterns(&mut self, patterns: impl IntoIterator<Item = AstPattern>) -> Result<Vec<Pattern>, ParseError> {
+        patterns.into_iter().map(|p| self.parse_pattern(p)).collect()
+    }
+
+    /// Rejects a mapping pattern that checks one constant key twice (`{1: a, 1: b}`),
+    /// as CPython's compiler does. Keys compare by Python equality, so `1`, `1.0`
+    /// and `True` collide; dotted-name keys are runtime values and are not checked.
+    /// The pairwise scan is bounded by [`check_subpattern_count`]; each key is
+    /// folded once beforehand, so it never re-clones a big integer per pair.
+    fn check_duplicate_mapping_keys(&self, keys: &[ExprLoc], position: CodeRange) -> Result<(), ParseError> {
+        let folded: Vec<FoldedKey<'_>> = keys
+            .iter()
+            .filter_map(|key| ConstantKey::of(key, self.interner))
+            .map(|key| FoldedKey {
+                key,
+                number: key.number(self.interner),
+            })
+            .collect();
+        for (i, constant) in folded.iter().enumerate() {
+            if folded[..i].iter().any(|seen| seen.py_eq(constant)) {
+                let constant = constant.key;
+                // CPython's compiler raises `ValueError` formatting a key past the digit limit.
+                let msg = match constant.repr(self.interner) {
+                    Some(repr) => format!("mapping pattern checks duplicate key ({repr})"),
+                    None => format!(
+                        "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion; use \
+                         sys.set_int_max_str_digits() to increase the limit"
+                    ),
+                };
+                return Err(ParseError::syntax(msg, position));
+            }
+        }
+        Ok(())
+    }
+
     fn parse_statement(&mut self, statement: Stmt) -> Result<ParseNode, ParseError> {
         self.decr_depth_remaining(|| statement.range())?;
         let result = self.parse_statement_impl(statement);
@@ -416,10 +769,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Some(value) => Some(self.parse_expression(*value)?),
                 None => None,
             })),
-            Stmt::Delete(d) => Err(ParseError::not_implemented(
-                "the 'del' statement",
-                self.convert_range(d.range),
-            )),
+            Stmt::Delete(d) => self.parse_delete(d.targets),
             Stmt::TypeAlias(t) => Err(ParseError::not_implemented("type aliases", self.convert_range(t.range))),
             Stmt::Assign(ast::StmtAssign {
                 mut targets,
@@ -478,10 +828,18 @@ impl<'a, 'i> Parser<'a, 'i> {
                     }),
                 }
             }
-            Stmt::AnnAssign(ast::StmtAnnAssign { target, value, .. }) => match value {
-                Some(value) => self.parse_assignment(*target, *value),
-                None => Ok(Node::Pass),
-            },
+            Stmt::AnnAssign(ast::StmtAnnAssign {
+                target,
+                annotation,
+                value,
+                ..
+            }) => {
+                self.check_annotation(&annotation)?;
+                match value {
+                    Some(value) => self.parse_assignment(*target, *value),
+                    None => Ok(Node::Pass),
+                }
+            }
             Stmt::For(ast::StmtFor {
                 is_async,
                 target,
@@ -589,17 +947,17 @@ impl<'a, 'i> Parser<'a, 'i> {
                 self.depth_remaining += levels;
                 Ok(node)
             }
-            Stmt::Match(m) => Err(ParseError::not_implemented(
-                "pattern matching (match statements)",
-                self.convert_range(m.range),
-            )),
-            Stmt::Raise(ast::StmtRaise { exc, .. }) => {
-                // TODO add cause to Node::Raise
-                let expr = match exc {
+            Stmt::Match(m) => self.parse_match(m),
+            Stmt::Raise(ast::StmtRaise { exc, cause, .. }) => {
+                let exc = match exc {
                     Some(expr) => Some(self.parse_expression(*expr)?),
                     None => None,
                 };
-                Ok(Node::Raise(expr))
+                let cause = match cause {
+                    Some(expr) => Some(self.parse_expression(*expr)?),
+                    None => None,
+                };
+                Ok(Node::Raise { exc, cause })
             }
             Stmt::Try(ast::StmtTry {
                 body,
@@ -644,16 +1002,24 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let import_names = names
                     .iter()
                     .map(|alias_node| {
-                        let module_name = self.interner.intern(&alias_node.name);
-                        // The binding name is the alias if present, otherwise the module name
+                        let (module_name, submodules) = self.import_path("", &alias_node.name, position)?;
+                        // `import a.b` loads `a.b` but binds `a`; an alias binds `a.b` itself.
+                        let binds_top_level = alias_node.asname.is_none() && !submodules.is_empty();
+                        // The binding name is the alias if present, otherwise the module
+                        // name (or its top-level package when dotted).
                         let binding_name = alias_node
                             .asname
                             .as_ref()
                             .map_or(module_name, |n| self.interner.intern(&n.id));
                         let binding = Identifier::new(binding_name, position);
-                        ImportName { module_name, binding }
+                        Ok(ImportName {
+                            module_name,
+                            submodules,
+                            binds_top_level,
+                            binding,
+                        })
                     })
-                    .collect();
+                    .collect::<Result<_, ParseError>>()?;
                 Ok(Node::Import { names: import_names })
             }
             Stmt::ImportFrom(ast::StmtImportFrom {
@@ -668,8 +1034,14 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // to a no-op, so real-world modules import cleanly. Anything Monty
                 // does not implement is rejected rather than quietly failing to do
                 // what it says. `level == 0` keeps `from .__future__ import x` an
-                // ordinary relative import, falling through to the `ImportError`.
+                // ordinary relative import.
                 if level == 0 && module.as_ref().is_some_and(|m| m.as_str() == "__future__") {
+                    if !self.future_allowed {
+                        return Err(ParseError::syntax(
+                            "from __future__ imports must occur at the beginning of the file",
+                            position,
+                        ));
+                    }
                     return match names
                         .iter()
                         .find(|a| a.asname.is_some() || !SUPPORTED_FUTURES.contains(&a.name.id.as_str()))
@@ -695,37 +1067,33 @@ impl<'a, 'i> Parser<'a, 'i> {
                             "aliasing a `__future__` feature",
                             self.convert_range(alias.range),
                         )),
-                        None => Ok(Node::Pass),
+                        None => {
+                            if names.iter().any(|a| a.name.id.as_str() == "annotations") {
+                                self.future_annotations = true;
+                            }
+                            Ok(Node::Pass)
+                        }
                     };
                 }
-                // We only support absolute imports (level 0)
-                if level != 0 {
-                    return Err(ParseError::import_error(
-                        "attempted relative import with no known parent package",
+                // For `..pkg.mod`, the VM resolves `..` against the importing module's `__package__`.
+                let dots = ".".repeat(level as usize);
+                let module = module.as_ref().map_or("", |m| m.as_str());
+                let (module_name, submodules) = self.import_path(&dots, module, position)?;
+                // The grammar only allows `*` as the sole imported name.
+                if let [alias] = names.as_slice()
+                    && alias.name.as_str() == "*"
+                {
+                    return Ok(Node::ImportStar {
+                        module_name,
+                        submodules,
                         position,
-                    ));
+                        star_position: self.convert_range(alias.range),
+                    });
                 }
-                // Module name is required for absolute imports
-                let module_name = match module {
-                    Some(m) => self.interner.intern(&m),
-                    None => {
-                        return Err(ParseError::import_error(
-                            "attempted relative import with no known parent package",
-                            position,
-                        ));
-                    }
-                };
                 // Parse the imported names
                 let names = names
                     .iter()
                     .map(|alias| {
-                        // Check for star import which is not supported
-                        if alias.name.as_str() == "*" {
-                            return Err(ParseError::not_supported(
-                                "Wildcard imports (`from ... import *`) are not supported",
-                                position,
-                            ));
-                        }
                         let name = self.interner.intern(&alias.name);
                         // The binding name is the alias if provided, otherwise the import name
                         let binding_name = alias.asname.as_ref().map_or(name, |n| self.interner.intern(&n.id));
@@ -736,6 +1104,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(Node::ImportFrom {
                     module_name,
+                    submodules,
                     names,
                     position,
                 })
@@ -780,13 +1149,13 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// Shared by the top-level `Stmt::FunctionDef` arm and by class-body method
     /// parsing in [`parse_class_def`](Self::parse_class_def). The decorators are
     /// returned separately because they belong to the statement, not the function
-    /// (see [`Node::FunctionDef`]); the class-body path rejects decorated methods
-    /// before calling here, so it always receives an empty list.
+    /// (see [`Node::FunctionDef`]). Class-body methods use the same decorator path.
     fn parse_function_def(
         &mut self,
-        function: ast::StmtFunctionDef,
+        mut function: ast::StmtFunctionDef,
     ) -> Result<(RawFunctionDef, Vec<ExprLoc>), ParseError> {
         let decorators = self.parse_decorators(function.decorator_list)?;
+        let annotations = self.take_function_annotations(&mut function.parameters, function.returns.take());
 
         let params = &function.parameters;
 
@@ -814,9 +1183,25 @@ impl<'a, 'i> Parser<'a, 'i> {
         };
 
         let name = self.identifier(&function.name.id, function.name.range);
-        // Parse function body recursively
-        let body = self.parse_statements(function.body)?;
+        let annotate = if annotations.is_empty() {
+            None
+        } else {
+            let annotate_id = self.interner.intern("__annotate__");
+            Some(Box::new(self.synthesize_annotate(
+                annotations,
+                annotate_id,
+                name.position,
+            )?))
+        };
+        // Parse function body recursively, recording whether its own scope yields.
         let is_async = function.is_async;
+        let (body, is_generator) = self.in_function_scope(is_async, |parser| parser.parse_statements(function.body))?;
+        if is_async && is_generator {
+            return Err(ParseError::not_implemented(
+                "async generator functions",
+                self.convert_range(function.range),
+            ));
+        }
 
         Ok((
             RawFunctionDef {
@@ -824,9 +1209,135 @@ impl<'a, 'i> Parser<'a, 'i> {
                 signature,
                 body,
                 is_async,
+                is_generator,
+                annotate,
+                is_annotate: false,
             },
             decorators,
         ))
+    }
+
+    /// Takes a `def`'s parameter and return annotations out of the signature, in
+    /// the order CPython stores them: regular parameters before positional-only
+    /// ones, then `*args`, keyword-only, `**kwargs` and `return`.
+    fn take_function_annotations(
+        &mut self,
+        params: &mut ast::Parameters,
+        returns: Option<Box<AstExpr>>,
+    ) -> Vec<(StringId, Box<AstExpr>)> {
+        let ast::Parameters {
+            posonlyargs,
+            args,
+            vararg,
+            kwonlyargs,
+            kwarg,
+            ..
+        } = params;
+        let mut annotations: Vec<(StringId, Box<AstExpr>)> = args
+            .iter_mut()
+            .chain(posonlyargs.iter_mut())
+            .map(|p| &mut p.parameter)
+            .chain(vararg.as_deref_mut())
+            .chain(kwonlyargs.iter_mut().map(|p| &mut p.parameter))
+            .chain(kwarg.as_deref_mut())
+            .filter_map(|p| Some((self.interner.intern(&p.name.id), p.annotation.take()?)))
+            .collect();
+        if let Some(returns) = returns {
+            annotations.push((self.interner.intern("return"), returns));
+        }
+        annotations
+    }
+
+    /// Builds the `__annotate__(format)` function CPython's compiler emits for an
+    /// annotated `def` or class body (PEP 649):
+    ///
+    /// ```python test="skip"
+    /// def __annotate__(format):
+    ///     if format > 2:
+    ///         raise NotImplementedError
+    ///     return {'x': <annotation>, ...}
+    /// ```
+    ///
+    /// Under `from __future__ import annotations` the dict holds the stringized
+    /// text instead, so `__annotations__` reads as PEP 563 strings.
+    fn synthesize_annotate(
+        &mut self,
+        annotations: Vec<(StringId, Box<AstExpr>)>,
+        name_id: StringId,
+        position: CodeRange,
+    ) -> Result<RawFunctionDef, ParseError> {
+        let items = self.annotation_items(annotations, position)?;
+        let format_id = self.interner.intern("format");
+        let name = |parser: &mut Self, text: &str| {
+            let id = parser.interner.intern(text);
+            ExprLoc::new(position, Expr::Name(Identifier::new(id, position)))
+        };
+        let test = ExprLoc::new(
+            position,
+            Expr::CmpOp {
+                left: Box::new(name(self, "format")),
+                op: CmpOperator::Gt,
+                right: Box::new(ExprLoc::new(position, Expr::Literal(Literal::Int(2)))),
+            },
+        );
+        let raise = Node::Raise {
+            exc: Some(name(self, "NotImplementedError")),
+            cause: None,
+        };
+        let body = vec![
+            Node::If {
+                test,
+                body: vec![raise],
+                or_else: Vec::new(),
+            },
+            Node::Return(Some(ExprLoc::new(position, Expr::Dict(items)))),
+        ];
+        Ok(RawFunctionDef {
+            name: Identifier::new(name_id, position),
+            signature: ParsedSignature {
+                args: vec![ParsedParam {
+                    name: format_id,
+                    default: None,
+                }],
+                ..ParsedSignature::default()
+            },
+            body,
+            is_async: false,
+            is_generator: false,
+            annotate: None,
+            is_annotate: true,
+        })
+    }
+
+    /// The `'name': annotation` pairs of an `__annotations__` dict: each
+    /// annotation parsed as an expression, or under `from __future__ import
+    /// annotations` stringized to the text CPython would store.
+    ///
+    /// A stringized annotation never reaches [`Parser::parse_expression`], so
+    /// the depth check guarding stringization's recursive passes is made here.
+    fn annotation_items(
+        &mut self,
+        annotations: Vec<(StringId, Box<AstExpr>)>,
+        position: CodeRange,
+    ) -> Result<Vec<DictItem>, ParseError> {
+        let mut items = Vec::with_capacity(annotations.len());
+        for (name, annotation) in annotations {
+            let key = ExprLoc::new(position, Expr::Literal(Literal::Str(name)));
+            items.push(DictItem::Pair(key, self.parse_annotation(*annotation)?));
+        }
+        Ok(items)
+    }
+
+    /// Parses an annotation or stringizes it under `from __future__ import annotations`.
+    fn parse_annotation(&mut self, mut annotation: AstExpr) -> Result<ExprLoc, ParseError> {
+        self.check_annotation(&annotation)?;
+        if self.future_annotations {
+            let range = self.convert_range(annotation.range());
+            let text_id = self.interner.intern(&stringize_annotation(&mut annotation));
+            Ok(ExprLoc::new(range, Expr::Literal(Literal::Str(text_id))))
+        } else {
+            self.parse_expression(annotation)
+        }
     }
 
     /// Parses decorator expressions in source order.
@@ -850,41 +1361,61 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// The class body is modelled as a synthetic zero-argument function (like
     /// CPython's class-body code object): the class statements are collected in
     /// source order into a [`RawFunctionDef`] that, when prepared and compiled,
-    /// runs in its own scope and returns the assembled `Class`. Methods become
-    /// nested `FunctionDef`s; class variables become `Assign`s with arbitrary
-    /// expressions (`name = <expr>` / `name: T = <expr>`). Every member name is
-    /// recorded in `members`, in source order, for namespace assembly.
+    /// runs in its own scope and returns the namespace `Dict` that
+    /// `type(name, bases, dict, **kw)` turns into the class. Methods become nested
+    /// `FunctionDef`s, nested classes become `ClassDef`s, and class variables become
+    /// `Assign`s with arbitrary expressions (`name = <expr>` / `name: T = <expr>`).
+    /// Every member name is collected during preparation for namespace assembly.
     ///
     /// `pass` and `...` are ignored; a leading docstring becomes a `__doc__`
-    /// member, and annotated names a stringized `__annotations__`. Class
-    /// decorators are supported (enclosing scope, applied bottom-up);
-    /// inheritance, function/method decorators, and anything else in the body
-    /// are rejected as not-implemented, reserving the syntax for later.
+    /// member, and annotated names the class's `__annotate__` function. Class
+    /// decorators and base classes are supported (enclosing scope, applied bottom-up);
+    /// metaclasses and anything else in the body are rejected as not-implemented.
     fn parse_class_def(&mut self, class: ast::StmtClassDef) -> Result<ParseNode, ParseError> {
         let position = self.class_keyword_range(&class);
         let decorators = self.parse_decorators(class.decorator_list)?;
-        // `class.arguments` carries base classes and metaclass keywords.
+        let mut bases = Vec::new();
+        let mut keywords = Vec::new();
+        // `class.arguments` carries base classes and kwargs.
         if let Some(arguments) = &class.arguments {
             // CPython rejects the repeat before it would consider the metaclass.
             self.check_repeated_keywords(&arguments.keywords)?;
-            if !arguments.args.is_empty() || !arguments.keywords.is_empty() {
-                return Err(ParseError::not_implemented(
-                    "class inheritance and metaclasses",
-                    position,
-                ));
+            for keyword in &arguments.keywords {
+                let Some(arg) = &keyword.arg else {
+                    return Err(ParseError::not_implemented(
+                        "**kwargs unpacking in class definition",
+                        self.convert_range(keyword.range),
+                    ));
+                };
+                if arg.as_str() == "metaclass" {
+                    return Err(ParseError::not_implemented(
+                        "metaclasses",
+                        self.convert_range(keyword.range),
+                    ));
+                }
+                let key = self.identifier(&arg.id, arg.range);
+                let value = self.parse_expression(keyword.value.clone())?;
+                keywords.push(Kwarg { key, value });
+            }
+
+            for base_expr in &arguments.args {
+                bases.push(self.parse_sequence_item(base_expr.clone())?);
             }
         }
 
         let name = self.identifier(&class.name.id, class.name.range);
-        // The class-body statements (in source order) and the member names they
-        // bind. Both methods and class vars are ordinary bindings of the body
-        // scope; `members` records the order so the compiler can assemble the
-        // namespace dict from the body's locals.
         let mut body = Vec::new();
-        let mut members = Vec::new();
-        // `(name, "source text")` pairs assembled into `__annotations__` below;
-        // always stringized (PEP 563). See `limitations/typing.md`.
-        let mut annotations: Vec<DictItem> = Vec::new();
+        // CPython's SETUP_ANNOTATIONS creates this dict before any class-body statement.
+        let future_annotations_target =
+            (self.future_annotations && class.body.iter().any(|stmt| matches!(stmt, Stmt::AnnAssign(_)))).then(|| {
+                let target = Identifier::new(self.interner.intern("__annotations__"), position);
+                body.push(Node::Assign {
+                    target,
+                    object: ExprLoc::new(position, Expr::Dict(Vec::new())),
+                });
+                target
+            });
+        let mut annotations = Vec::new();
 
         // CPython stores the class docstring as a real `__doc__` entry in the
         // class dict (`None` when absent), so synthesize a `__doc__ = <docstring
@@ -893,35 +1424,51 @@ impl<'a, 'i> Parser<'a, 'i> {
         // `__doc__ = ...` later in the body overwrites it, as in CPython.
         let doc_target = Identifier::new(self.interner.intern("__doc__"), self.convert_range(class.name.range));
         let mut doc_value = ExprLoc::new(self.convert_range(class.name.range), Expr::Literal(Literal::None));
+        // Prepare only borrows the interner. Intern `__class__` here because a
+        // `super` reference can capture it even if no method names it explicitly.
+        self.interner.intern("__class__");
 
+        // A class body cannot yield, even inside a function; methods open their own scope.
+        // Not restored on error, which abandons the whole parse.
+        let outer_yield_scope = mem::replace(&mut self.yield_scope, YieldScope::Outside);
         for (i, stmt) in class.body.into_iter().enumerate() {
             match stmt {
                 Stmt::FunctionDef(function) => {
-                    if !function.decorator_list.is_empty() {
-                        return Err(ParseError::not_implemented(
-                            "method decorators (classmethod/staticmethod/property)",
-                            self.convert_range(function.range),
-                        ));
-                    }
-                    // Parameter defaults evaluate in the class-body scope, so a
-                    // walrus target there would become a class member (see
-                    // `reject_class_body_walrus`); walrus in the method *body*
-                    // binds in the method scope and is fine.
+                    // Defaults and decorators run in class-body scope; a walrus there
+                    // would bind a class member. Walruses in method bodies remain local.
                     for param in function.parameters.iter_non_variadic_params() {
                         if let Some(default) = &param.default {
                             self.reject_class_body_walrus(default)?;
                         }
                     }
+                    for decorator in &function.decorator_list {
+                        self.reject_class_body_walrus(&decorator.expression)?;
+                    }
                     let (method, decorators) = self.parse_function_def(function)?;
-                    // Rejected above, so a decorated method never reaches the
-                    // class namespace — where a decorator's return value, not a
-                    // function, would end up bound as the member.
-                    debug_assert!(decorators.is_empty(), "method decorators are rejected above");
-                    members.push(method.name);
                     body.push(Node::FunctionDef {
                         def: method,
                         decorators,
                     });
+                }
+                Stmt::ClassDef(inner_class) => {
+                    // Decorators, bases, and keyword arguments run in the enclosing
+                    // class-body scope; a walrus there would bind an outer class member.
+                    for decorator in &inner_class.decorator_list {
+                        self.reject_class_body_walrus(&decorator.expression)?;
+                    }
+                    if let Some(arguments) = &inner_class.arguments {
+                        for base_expr in &arguments.args {
+                            self.reject_class_body_walrus(base_expr)?;
+                        }
+                        for keyword in &arguments.keywords {
+                            self.reject_class_body_walrus(&keyword.value)?;
+                        }
+                    }
+                    let inner_range = inner_class.range;
+                    self.decr_depth_remaining(|| inner_range)?;
+                    let parsed = self.parse_class_def(inner_class);
+                    self.depth_remaining += 1;
+                    body.push(parsed?);
                 }
                 // `name = <expr>` — a class-level variable.
                 Stmt::Assign(ast::StmtAssign {
@@ -939,17 +1486,14 @@ impl<'a, 'i> Parser<'a, 'i> {
                         ));
                     };
                     let ident = self.identifier(id, *name_range);
-                    self.parse_class_var(ident, *value, &mut members, &mut body)?;
+                    self.parse_class_var(ident, *value, &mut body)?;
                 }
-                // `name: T [= <expr>]` — an annotated class-level name. The
-                // annotation is recorded (stringized) in `__annotations__`; a
-                // value additionally makes it a class variable. A bare `name: T`
-                // records the annotation but binds no value (matching CPython).
                 Stmt::AnnAssign(ast::StmtAnnAssign {
                     target,
-                    mut annotation,
+                    annotation,
                     value,
                     range,
+                    simple,
                     ..
                 }) => {
                     if let AstExpr::Name(ast::ExprName {
@@ -957,9 +1501,25 @@ impl<'a, 'i> Parser<'a, 'i> {
                     }) = *target
                     {
                         let ident = self.identifier(&id, name_range);
-                        annotations.push(self.parse_class_annotation(ident, &mut annotation)?);
                         if let Some(value) = value {
-                            self.parse_class_var(ident, *value, &mut members, &mut body)?;
+                            self.parse_class_var(ident, *value, &mut body)?;
+                        }
+                        if let Some(target) = future_annotations_target {
+                            if simple {
+                                let target_position = self.convert_range(range);
+                                let target = Identifier::new(target.name_id, target_position);
+                                let value = self.parse_annotation(*annotation)?;
+                                body.push(Node::SubscriptAssign {
+                                    target: ExprLoc::new(target_position, Expr::Name(target)),
+                                    index: ExprLoc::new(ident.position, Expr::Literal(Literal::Str(ident.name_id))),
+                                    value,
+                                    target_position,
+                                });
+                            } else {
+                                self.check_annotation(&annotation)?;
+                            }
+                        } else {
+                            annotations.push((ident.name_id, annotation));
                         }
                     } else if value.is_some() {
                         // Complex target with a value (`x.y: T = v`) is unsupported;
@@ -974,6 +1534,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                         ));
                     }
                 }
+                Stmt::Delete(d) => {
+                    for target in &d.targets {
+                        self.reject_class_body_walrus(target)?;
+                    }
+                    body.push(self.parse_delete(d.targets)?);
+                }
                 // `pass` and `...` (the common `class C: ...` stub idiom) are
                 // no-ops. A leading string literal is the class docstring and
                 // becomes the synthesized `__doc__` value; later bare string
@@ -986,6 +1552,19 @@ impl<'a, 'i> Parser<'a, 'i> {
                         doc_value = self.parse_expression(*value)?;
                     }
                 }
+                // CPython's own error comes before Monty's class-body restriction.
+                Stmt::ImportFrom(ast::StmtImportFrom { names, .. })
+                    if names.iter().any(|alias| alias.name.as_str() == "*") =>
+                {
+                    let star = names
+                        .iter()
+                        .find(|alias| alias.name.as_str() == "*")
+                        .expect("checked above");
+                    return Err(ParseError::syntax(
+                        "import * only allowed at module level",
+                        self.convert_range(star.range),
+                    ));
+                }
                 other => {
                     return Err(ParseError::not_implemented(
                         "class bodies containing anything other than methods and simple class variables",
@@ -994,39 +1573,22 @@ impl<'a, 'i> Parser<'a, 'i> {
                 }
             }
         }
+        self.yield_scope = outer_yield_scope;
 
-        // The synthesized `__doc__` binding runs first (like CPython's docstring
-        // store); the namespace assembly loads final local values, so an explicit
-        // `__doc__` member still wins.
-        members.insert(0, doc_target);
         body.insert(
-            0,
+            usize::from(future_annotations_target.is_some()),
             Node::Assign {
                 target: doc_target,
                 object: doc_value,
             },
         );
 
-        // Last statement so the values are assembled after all members exist.
-        // Always present (empty dict) to match `Cls.__annotations__ == {}`.
-        let annotations_target = Identifier::new(self.interner.intern("__annotations__"), position);
-        let body_binds_annotations = members.iter().any(|m| m.name_id == annotations_target.name_id);
-        if body_binds_annotations && !annotations.is_empty() {
-            // Being last, the synthetic assignment would clobber the body's own
-            // binding and lose these entries. CPython stores into whatever the name
-            // holds instead — merging into a dict, `TypeError` otherwise.
-            return Err(ParseError::not_implemented(
-                "assigning `__annotations__` in a class body with annotated names",
-                position,
-            ));
-        }
-        // With nothing to store, the body's own binding stands — synthesizing an
-        // empty dict over it would break class bodies CPython accepts.
-        if !body_binds_annotations {
-            members.push(annotations_target);
-            body.push(Node::Assign {
-                target: annotations_target,
-                object: ExprLoc::new(position, Expr::Dict(annotations)),
+        if !annotations.is_empty() {
+            let annotate_id = self.interner.intern("__annotate_func__");
+            let def = self.synthesize_annotate(annotations, annotate_id, position)?;
+            body.push(Node::FunctionDef {
+                def,
+                decorators: Vec::new(),
             });
         }
 
@@ -1039,12 +1601,17 @@ impl<'a, 'i> Parser<'a, 'i> {
             signature: ParsedSignature::default(),
             body,
             is_async: false,
+            is_generator: false,
+            annotate: None,
+            is_annotate: false,
         };
 
         Ok(Node::ClassDef {
             name,
+            bases,
+            keywords,
             body,
-            members,
+            members: Vec::new(),
             decorators,
             position,
         })
@@ -1082,37 +1649,15 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
     }
 
-    /// Builds the `'name': 'annotation'` pair for one annotated class-body name.
-    ///
-    /// The annotation is stringized rather than evaluated (see
-    /// `limitations/typing.md`); [`stringize_annotation`] owns rendering it back
-    /// to the text CPython would store.
-    ///
-    /// The annotation never reaches [`Parser::parse_expression`], so the depth
-    /// check guarding stringization's two recursive passes is made here.
-    fn parse_class_annotation(&mut self, ident: Identifier, annotation: &mut AstExpr) -> Result<DictItem, ParseError> {
-        self.check_expression_depth(annotation)?;
-        let ann_range = annotation.range();
-        let ann_id = self.interner.intern(&stringize_annotation(annotation));
-        Ok(DictItem::Pair(
-            ExprLoc::new(ident.position, Expr::Literal(Literal::Str(ident.name_id))),
-            ExprLoc::new(self.convert_range(ann_range), Expr::Literal(Literal::Str(ann_id))),
-        ))
-    }
-
-    /// Parses a class-variable value and records the binding: rejects class-scope
-    /// walrus, parses the value expression, and appends the member / `Assign` pair
-    /// shared by the `Assign` and `AnnAssign` class-body arms.
+    /// Parses a class-variable assignment, rejecting class-scope walrus.
     fn parse_class_var(
         &mut self,
         ident: Identifier,
         value: AstExpr,
-        members: &mut Vec<Identifier>,
         body: &mut Vec<ParseNode>,
     ) -> Result<(), ParseError> {
         self.reject_class_body_walrus(&value)?;
         let object = self.parse_expression(value)?;
-        members.push(ident);
         body.push(Node::Assign { target: ident, object });
         Ok(())
     }
@@ -1137,6 +1682,19 @@ impl<'a, 'i> Parser<'a, 'i> {
             ))
         } else {
             Ok(())
+        }
+    }
+
+    /// Depth-checks an annotation and rejects what CPython's compiler refuses in
+    /// one: a walrus, `yield` or `await` evaluated in the annotation's own scope.
+    fn check_annotation(&self, annotation: &AstExpr) -> Result<(), ParseError> {
+        self.check_expression_depth(annotation)?;
+        match forbidden_in_annotation(annotation) {
+            Some((kind, range)) => Err(ParseError::syntax(
+                format!("{kind} cannot be used within an annotation"),
+                self.convert_range(range),
+            )),
+            None => Ok(()),
         }
     }
 
@@ -1294,6 +1852,12 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::Named(ast::ExprNamed {
                 target, value, range, ..
             }) => {
+                if self.comprehension.in_iterable {
+                    return Err(ParseError::syntax(
+                        "assignment expression cannot be used in a comprehension iterable expression",
+                        self.convert_range(range),
+                    ));
+                }
                 let target_ident = self.parse_identifier(*target)?;
                 let value_expr = self.parse_expression(*value)?;
                 Ok(ExprLoc::new(
@@ -1376,15 +1940,16 @@ impl<'a, 'i> Parser<'a, 'i> {
                     ParsedSignature::default()
                 };
 
-                // Parse the body expression
-                let body = Box::new(self.parse_expression(*body)?);
+                // Parse the body expression; `lambda: (yield)` is a generator.
+                let (body, is_generator) = self.in_function_scope(false, |parser| parser.parse_expression(*body))?;
 
                 Ok(ExprLoc::new(
                     position,
                     Expr::LambdaRaw {
                         name_id,
                         signature,
-                        body,
+                        body: Box::new(body),
+                        is_generator,
                     },
                 ))
             }
@@ -1429,8 +1994,9 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::ListComp(ast::ExprListComp {
                 elt, generators, range, ..
             }) => {
-                let elt = Box::new(self.parse_expression(*elt)?);
-                let generators = self.parse_comprehension_generators(generators)?;
+                let scope = YieldScope::Comprehension("list comprehension");
+                let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
+                let generators = self.parse_comprehension_generators(generators, scope)?;
                 Ok(ExprLoc::new(
                     self.convert_range(range),
                     Expr::ListComp {
@@ -1443,8 +2009,9 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::SetComp(ast::ExprSetComp {
                 elt, generators, range, ..
             }) => {
-                let elt = Box::new(self.parse_expression(*elt)?);
-                let generators = self.parse_comprehension_generators(generators)?;
+                let scope = YieldScope::Comprehension("set comprehension");
+                let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
+                let generators = self.parse_comprehension_generators(generators, scope)?;
                 Ok(ExprLoc::new(
                     self.convert_range(range),
                     Expr::SetComp {
@@ -1472,9 +2039,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.convert_range(range),
                     )
                 })?;
-                let key = Box::new(self.parse_expression(*key)?);
-                let value = Box::new(self.parse_expression(*value)?);
-                let generators = self.parse_comprehension_generators(generators)?;
+                let scope = YieldScope::Comprehension("dict comprehension");
+                let (key, value) = self.in_yield_scope(scope, |parser| {
+                    Ok((parser.parse_expression(*key)?, parser.parse_expression(*value)?))
+                })?;
+                let (key, value) = (Box::new(key), Box::new(value));
+                let generators = self.parse_comprehension_generators(generators, scope)?;
                 Ok(ExprLoc::new(
                     self.convert_range(range),
                     Expr::DictComp {
@@ -1488,32 +2058,43 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::Generator(ast::ExprGenerator {
                 elt, generators, range, ..
             }) => {
-                // TODO: When proper generators are implemented, this should produce
-                // Expr::Generator instead of Expr::ListComp. Currently we treat generator
-                // expressions as list comprehensions since we don't have generator support.
-                let elt = Box::new(self.parse_expression(*elt)?);
-                let generators = self.parse_comprehension_generators(generators)?;
+                let name_id = self.interner.intern("<genexpr>");
+                self.interner.intern(".0");
+                let scope = YieldScope::GeneratorExpression;
+                let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
+                let generators = self.parse_comprehension_generators(generators, scope)?;
                 Ok(ExprLoc::new(
                     self.convert_range(range),
-                    Expr::ListComp {
+                    Expr::GeneratorRaw {
+                        name_id,
                         elt,
                         generators,
-                        captured_slots: Vec::new(),
                     },
                 ))
             }
             AstExpr::Await(a) => {
+                if self.comprehension.in_generator {
+                    return Err(ParseError::not_implemented(
+                        "async generator expressions",
+                        self.convert_range(a.range),
+                    ));
+                }
                 let value = self.parse_expression(*a.value)?;
                 Ok(ExprLoc::new(self.convert_range(a.range), Expr::Await(Box::new(value))))
             }
-            AstExpr::Yield(y) => Err(ParseError::not_implemented(
-                "yield expressions",
-                self.convert_range(y.range),
-            )),
-            AstExpr::YieldFrom(y) => Err(ParseError::not_implemented(
-                "yield from expressions",
-                self.convert_range(y.range),
-            )),
+            AstExpr::Yield(y) => {
+                let position = self.mark_generator_scope(y.range, "yield")?;
+                let value = match y.value {
+                    Some(value) => self.parse_expression(*value)?,
+                    None => ExprLoc::new(position, Expr::Literal(Literal::None)),
+                };
+                Ok(ExprLoc::new(position, Expr::Yield(Box::new(value))))
+            }
+            AstExpr::YieldFrom(y) => {
+                let position = self.mark_generator_scope(y.range, "yield from")?;
+                let value = self.parse_expression(*y.value)?;
+                Ok(ExprLoc::new(position, Expr::YieldFrom(Box::new(value))))
+            }
             AstExpr::Compare(ast::ExprCompare {
                 ops, operands, range, ..
             }) => {
@@ -1927,31 +2508,55 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
     }
 
+    /// Parses a deletion using the same target shapes as unpacking, without stars.
+    fn parse_delete(&mut self, targets: Vec<AstExpr>) -> Result<ParseNode, ParseError> {
+        let targets = targets
+            .into_iter()
+            .map(|target| self.parse_target(target, true))
+            .collect::<Result<_, _>>()?;
+        Ok(Node::Delete(targets))
+    }
+
     /// Parses an unpack target - either a single identifier or a nested tuple.
     ///
     /// Handles patterns like `a` (single variable), `a, b` (flat tuple), or `(a, b), c` (nested).
     /// Includes depth tracking to prevent stack overflow from deeply nested structures.
     fn parse_unpack_target(&mut self, ast: AstExpr) -> Result<UnpackTarget, ParseError> {
+        self.parse_target(ast, false)
+    }
+
+    fn parse_target(&mut self, ast: AstExpr, deleting: bool) -> Result<UnpackTarget, ParseError> {
         self.decr_depth_remaining(|| ast.range())?;
-        let result = self.parse_unpack_target_impl(ast);
+        let result = self.parse_target_impl(ast, deleting);
         self.depth_remaining += 1;
         result
     }
 
-    fn parse_unpack_target_impl(&mut self, ast: AstExpr) -> Result<UnpackTarget, ParseError> {
+    fn parse_target_impl(&mut self, ast: AstExpr, deleting: bool) -> Result<UnpackTarget, ParseError> {
         match ast {
-            AstExpr::Name(ast::ExprName { id, range, .. }) => Ok(UnpackTarget::Name(self.identifier(&id, range))),
+            AstExpr::Name(ast::ExprName { id, range, .. }) => {
+                if deleting && id.as_str() == "__debug__" {
+                    Err(ParseError::syntax("cannot delete __debug__", self.convert_range(range)))
+                } else {
+                    Ok(UnpackTarget::Name(self.identifier(&id, range)))
+                }
+            }
             AstExpr::Tuple(ast::ExprTuple { elts, range, .. }) => {
                 let position = self.convert_range(range);
                 let targets = elts
                     .into_iter()
-                    .map(|e| self.parse_unpack_target(e)) // Recursive call for nested tuples
+                    .map(|e| self.parse_target(e, deleting))
                     .collect::<Result<Vec<_>, _>>()?;
-                if targets.is_empty() {
-                    return Err(ParseError::syntax("empty tuple in unpack target", position));
+                if !deleting {
+                    if targets.is_empty() {
+                        return Err(ParseError::syntax("empty tuple in unpack target", position));
+                    }
+                    check_single_starred(&targets, position)?;
                 }
-                check_single_starred(&targets, position)?;
                 Ok(UnpackTarget::Tuple { targets, position })
+            }
+            AstExpr::Starred(ast::ExprStarred { range, .. }) if deleting => {
+                Err(ParseError::syntax("cannot delete starred", self.convert_range(range)))
             }
             AstExpr::Starred(ast::ExprStarred { value, .. }) => {
                 // `*rest` captures into a list, which is then stored like any
@@ -1963,13 +2568,18 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let position = self.convert_range(range);
                 let targets = elts
                     .into_iter()
-                    .map(|e| self.parse_unpack_target(e))
+                    .map(|e| self.parse_target(e, deleting))
                     .collect::<Result<Vec<_>, _>>()?;
-                if targets.is_empty() {
-                    return Err(ParseError::syntax("empty list in unpack target", position));
+                if !deleting {
+                    if targets.is_empty() {
+                        return Err(ParseError::syntax("empty list in unpack target", position));
+                    }
+                    check_single_starred(&targets, position)?;
                 }
-                check_single_starred(&targets, position)?;
                 Ok(UnpackTarget::Tuple { targets, position })
+            }
+            AstExpr::Attribute(ast::ExprAttribute { attr, range, .. }) if deleting && attr.as_str() == "__debug__" => {
+                Err(ParseError::syntax("cannot delete __debug__", self.convert_range(range)))
             }
             AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. }) => Ok(UnpackTarget::Attr {
                 object: Box::new(self.parse_expression(*value)?),
@@ -1983,6 +2593,10 @@ impl<'a, 'i> Parser<'a, 'i> {
                 index: Box::new(self.parse_expression(*slice)?),
                 position: self.convert_range(range),
             }),
+            other if deleting => Err(ParseError::syntax(
+                format!("cannot delete {}", describe_expr_kind(&other)),
+                self.convert_range(other.range()),
+            )),
             other => Err(ParseError::syntax(
                 format!("invalid unpacking target: {}", describe_expr_kind(&other)),
                 self.convert_range(other.range()),
@@ -2019,13 +2633,16 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// Each generator represents one `for` clause with zero or more `if` filters.
     /// Multiple generators create nested iteration. Supports both single identifiers
     /// (`for x in ...`) and tuple unpacking (`for x, y in ...`).
+    /// Parses a comprehension's `for` clauses; all but the first iterable are in `scope`.
     fn parse_comprehension_generators(
         &mut self,
         generators: impl IntoIterator<Item = ast::Comprehension>,
+        scope: YieldScope,
     ) -> Result<Vec<Comprehension>, ParseError> {
         generators
             .into_iter()
-            .map(|comp| {
+            .enumerate()
+            .map(|(index, comp)| {
                 if comp.is_async {
                     return Err(ParseError::not_implemented(
                         "async comprehensions",
@@ -2033,12 +2650,21 @@ impl<'a, 'i> Parser<'a, 'i> {
                     ));
                 }
                 let target = self.parse_unpack_target_root(comp.target)?;
-                let iter = self.parse_expression(comp.iter)?;
-                let ifs = comp
-                    .ifs
-                    .into_iter()
-                    .map(|cond| self.parse_expression(cond))
-                    .collect::<Result<Vec<_>, _>>()?;
+                // The first iterable is evaluated in the enclosing scope.
+                let was_in_iterable = mem::replace(&mut self.comprehension.in_iterable, true);
+                let iter = if index == 0 {
+                    self.parse_expression(comp.iter)
+                } else {
+                    self.in_yield_scope(scope, |parser| parser.parse_expression(comp.iter))
+                };
+                self.comprehension.in_iterable = was_in_iterable;
+                let iter = iter?;
+                let ifs = self.in_yield_scope(scope, |parser| {
+                    comp.ifs
+                        .into_iter()
+                        .map(|cond| parser.parse_expression(cond))
+                        .collect::<Result<Vec<_>, _>>()
+                })?;
                 Ok(Comprehension { target, iter, ifs })
             })
             .collect()
@@ -2198,11 +2824,15 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
             match static_spec.parse::<ParsedFormatSpec>() {
                 Ok(parsed) => {
-                    if let Some(encoded) = encode_format_spec(&parsed) {
+                    // A spec that does not round-trip stays text: `Decimal` parses its
+                    // own grammar from `to_spec_string`, which would see `0<5` for `<05`.
+                    if let Some(encoded) = encode_format_spec(&parsed)
+                        && parsed.to_spec_string() == static_spec
+                    {
                         Ok(Some(FormatSpec::Static(encoded)))
                     } else {
-                        // Valid but too large for the compact encoding — re-parse
-                        // the literal at runtime.
+                        // Valid but too large for the compact encoding, or not in
+                        // canonical form — re-parse the literal at runtime.
                         let string_id = self.interner.intern(&static_spec);
                         Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
                     }
@@ -2227,8 +2857,101 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
     }
 
+    /// Interns dotted-import components and prefixes; rejects more than [`MAX_IMPORT_COMPONENTS`].
+    /// A relative import (non-empty `dots`) loads the package its dots name, then each
+    /// component of `dotted`, whose paths keep the dots (`..pkg`, `..pkg.mod`).
+    fn import_path(
+        &mut self,
+        dots: &str,
+        dotted: &str,
+        position: CodeRange,
+    ) -> Result<(StringId, Vec<Submodule>), ParseError> {
+        if dotted.split('.').nth(MAX_IMPORT_COMPONENTS).is_some() {
+            return Err(ParseError::syntax(
+                format!("dotted import has more than {MAX_IMPORT_COMPONENTS} components"),
+                position,
+            ));
+        }
+        let path = format!("{dots}{dotted}");
+        let mut end = if dots.is_empty() {
+            dotted.find('.').unwrap_or(dotted.len())
+        } else {
+            dots.len()
+        };
+        let module_name = self.interner.intern(&path[..end]);
+        // `.b.c` after an absolute head, `pkg.mod` after a relative one.
+        let (rest, mut separator) = match path[end..].strip_prefix('.') {
+            Some(rest) => (rest, 1),
+            None => (&path[end..], 0),
+        };
+        let submodules = rest
+            .split('.')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                end += separator + part.len();
+                separator = 1;
+                Submodule {
+                    name: self.interner.intern(part),
+                    path: self.interner.intern(&path[..end]),
+                }
+            })
+            .collect();
+        Ok((module_name, submodules))
+    }
+
     fn convert_range(&self, range: TextRange) -> CodeRange {
         code_range(self.filename_id, range)
+    }
+
+    /// Parses a `def` or `lambda` body in its own yield scope, returning whether it yields.
+    fn in_function_scope<T>(
+        &mut self,
+        is_async: bool,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<(T, bool), ParseError> {
+        let scope = YieldScope::Function {
+            yields: false,
+            is_async,
+        };
+        let outer = mem::replace(&mut self.yield_scope, scope);
+        let was_in_generator = mem::take(&mut self.comprehension.in_generator);
+        let result = parse(self);
+        self.comprehension.in_generator = was_in_generator;
+        let inner = mem::replace(&mut self.yield_scope, outer);
+        result.map(|parsed| (parsed, matches!(inner, YieldScope::Function { yields: true, .. })))
+    }
+
+    /// Parses part of a class body or comprehension, where a `yield` is an error.
+    fn in_yield_scope<T>(
+        &mut self,
+        scope: YieldScope,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        let outer = mem::replace(&mut self.yield_scope, scope);
+        let was_in_generator = self.comprehension.in_generator;
+        self.comprehension.in_generator |= scope == YieldScope::GeneratorExpression;
+        let result = parse(self);
+        self.comprehension.in_generator = was_in_generator;
+        self.yield_scope = outer;
+        result
+    }
+
+    /// Marks the innermost function as a generator, or rejects a `yield` it cannot own.
+    /// `keyword` is `yield` or `yield from`, which CPython names only outside a function.
+    fn mark_generator_scope(&mut self, range: TextRange, keyword: &str) -> Result<CodeRange, ParseError> {
+        let position = self.convert_range(range);
+        match &mut self.yield_scope {
+            YieldScope::Function { is_async: true, .. } if keyword == "yield from" => {
+                Err(ParseError::syntax("'yield from' inside async function", position))
+            }
+            YieldScope::Function { yields, .. } => {
+                *yields = true;
+                Ok(position)
+            }
+            YieldScope::Outside => Err(ParseError::syntax(format!("'{keyword}' outside function"), position)),
+            YieldScope::Comprehension(kind) => Err(ParseError::syntax(format!("'yield' inside {kind}"), position)),
+            YieldScope::GeneratorExpression => Err(ParseError::syntax("'yield' inside generator expression", position)),
+        }
     }
 
     /// Decrements the depth remaining for nested parentheses.
@@ -2238,8 +2961,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             self.depth_remaining = depth_remaining;
             Ok(())
         } else {
-            let position = self.convert_range(get_range());
-            Err(ParseError::syntax("Source is too deeply nested", position))
+            Err(ParseError::too_deeply_nested(self.convert_range(get_range())))
         }
     }
 
@@ -2279,10 +3001,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         };
         check.visit_expr(expr);
         if check.too_deep {
-            Err(ParseError::syntax(
-                "Source is too deeply nested",
-                self.convert_range(expr.range()),
-            ))
+            Err(ParseError::too_deeply_nested(self.convert_range(expr.range())))
         } else {
             Ok(())
         }
@@ -2339,6 +3058,17 @@ fn convert_conversion_flag(flag: RuffConversionFlag) -> ConversionFlag {
     }
 }
 
+/// Whether `stmt` is a `from __future__ import ...` directive; a relative
+/// `from .__future__` is an ordinary import and ends the stretch like any other.
+fn is_future_import(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::ImportFrom(ast::StmtImportFrom { module: Some(module), level: 0, .. }) if module.as_str() == "__future__")
+}
+
+/// Whether `stmt` is a bare string literal, the docstring when it comes first.
+fn is_docstring(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::Expr(ast::StmtExpr { value, .. }) if matches!(**value, AstExpr::StringLiteral(_)))
+}
+
 /// Does `expr` contain a `:=` that binds in the enclosing (class-body) scope?
 ///
 /// Like ruff's `any_over_expr`, but scope-aware for lambdas: a walrus inside a
@@ -2373,6 +3103,57 @@ fn contains_class_scope_walrus(expr: &AstExpr) -> bool {
 
     let mut finder = Finder { found: false };
     finder.visit_expr(expr);
+    finder.found
+}
+
+/// The first expression CPython rejects in an annotation, in source order, as
+/// its error's noun and range. Lambda bodies and comprehensions are their own
+/// scopes, so only lambda defaults and a comprehension's first iterable are checked.
+fn forbidden_in_annotation(annotation: &AstExpr) -> Option<(&'static str, TextRange)> {
+    /// Expression visitor recording the first forbidden expression.
+    struct Finder {
+        found: Option<(&'static str, TextRange)>,
+    }
+    impl Finder {
+        /// Visits a comprehension's first iterable, the only part evaluated in the annotation's scope.
+        fn visit_first_iter(&mut self, generators: &[ast::Comprehension]) {
+            if let Some(first) = generators.first() {
+                self.visit_expr(&first.iter);
+            }
+        }
+    }
+    impl<'a> Visitor<'a> for Finder {
+        fn visit_expr(&mut self, expr: &'a AstExpr) {
+            match expr {
+                _ if self.found.is_some() => {}
+                AstExpr::Named(e) => self.found = Some(("named expression", e.range)),
+                AstExpr::Yield(ast::ExprYield { range, .. }) | AstExpr::YieldFrom(ast::ExprYieldFrom { range, .. }) => {
+                    self.found = Some(("yield expression", *range));
+                }
+                AstExpr::Await(e) => self.found = Some(("await expression", e.range)),
+                // Defaults are evaluated in the annotation's scope, the body is not.
+                AstExpr::Lambda(lambda) => {
+                    for param in lambda
+                        .parameters
+                        .iter()
+                        .flat_map(|params| params.iter_non_variadic_params())
+                    {
+                        if let Some(default) = &param.default {
+                            self.visit_expr(default);
+                        }
+                    }
+                }
+                AstExpr::ListComp(ast::ExprListComp { generators, .. })
+                | AstExpr::SetComp(ast::ExprSetComp { generators, .. })
+                | AstExpr::Generator(ast::ExprGenerator { generators, .. }) => self.visit_first_iter(generators),
+                AstExpr::DictComp(ast::ExprDictComp { generators, .. }) => self.visit_first_iter(generators),
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+
+    let mut finder = Finder { found: None };
+    finder.visit_expr(annotation);
     finder.found
 }
 
@@ -2491,48 +3272,11 @@ pub enum ParseError {
         msg: Cow<'static, str>,
         position: CodeRange,
     },
-    /// Missing feature with a custom full message (no prefix added).
-    NotSupported {
-        msg: Cow<'static, str>,
-        position: CodeRange,
-    },
-    /// Import error (e.g., relative imports without a package).
-    Import {
-        msg: Cow<'static, str>,
-        position: CodeRange,
-    },
 }
 
 impl ParseError {
-    /// Moves the error `bytes` later in the source, for a parse of a suffix
-    /// of the caller's text (`eval()` trims leading whitespace) so the line
-    /// number is counted from the start of what the caller passed.
-    pub(crate) fn shifted(mut self, bytes: u32) -> Self {
-        let (Self::Syntax { position, .. }
-        | Self::NotImplemented { position, .. }
-        | Self::NotSupported { position, .. }
-        | Self::Import { position, .. }) = &mut self;
-        position.start_byte = position.start_byte.saturating_add(bytes);
-        position.end_byte = position.end_byte.saturating_add(bytes);
-        self
-    }
-
     pub(crate) fn not_implemented(msg: impl Into<Cow<'static, str>>, position: CodeRange) -> Self {
         Self::NotImplemented {
-            msg: msg.into(),
-            position,
-        }
-    }
-
-    fn not_supported(msg: impl Into<Cow<'static, str>>, position: CodeRange) -> Self {
-        Self::NotSupported {
-            msg: msg.into(),
-            position,
-        }
-    }
-
-    fn import_error(msg: impl Into<Cow<'static, str>>, position: CodeRange) -> Self {
-        Self::Import {
             msg: msg.into(),
             position,
         }
@@ -2543,6 +3287,12 @@ impl ParseError {
             msg: msg.into(),
             position,
         }
+    }
+
+    /// The `SyntaxError` for source nested past [`MAX_NESTING_DEPTH`], or
+    /// parsed to an AST too deep to drop.
+    pub(crate) fn too_deeply_nested(position: CodeRange) -> Self {
+        Self::syntax("Source is too deeply nested", position)
     }
 }
 
@@ -2560,41 +3310,39 @@ impl ParseError {
                     .with_snippet_position(position, source)
                     .into()
             }
-            Self::NotSupported { msg, position } => ExcType::not_implemented(msg)
-                .with_snippet_position(position, source)
-                .into(),
-            Self::Import { msg, position } => SimpleException::new_msg(ExcType::ImportError, msg)
-                .with_snippet_position(position, source)
-                .into(),
         }
     }
 
+    /// Converts an imported file's compile error: the file is the innermost
+    /// traceback frame, under an `import` line shown without carets, as CPython does.
+    pub(crate) fn into_file_run_error(self, path: &str, source: &str) -> RunError {
+        let (exc_type, msg, frame) = self.into_parts(path, source);
+        RunError::Exc(ExceptionRaise {
+            exc: SimpleException::new_msg(exc_type, msg),
+            frame: None,
+            snippet_frame: Some(Box::new(frame)),
+            hide_caret: true,
+        })
+    }
+
     pub fn into_python_exc(self, filename: &str, source: &str) -> MontyException {
+        let (exc_type, msg, frame) = self.into_parts(filename, source);
+        MontyException::with_traceback(exc_type, Some(msg), vec![frame])
+    }
+
+    /// The exception type, message and the frame locating the error in `filename`.
+    fn into_parts(self, filename: &str, source: &str) -> (ExcType, String, StackFrame) {
         let mut source_map = SourceMap::new(source);
         match self {
-            Self::Syntax { msg, position } => MontyException::with_traceback(
+            Self::Syntax { msg, position } => (
                 ExcType::SyntaxError,
-                Some(msg.into_owned()),
-                vec![StackFrame::from_position_syntax_error(
-                    position,
-                    filename,
-                    &mut source_map,
-                )],
+                msg.into_owned(),
+                StackFrame::from_position_syntax_error(position, filename, &mut source_map),
             ),
-            Self::NotImplemented { msg, position } => MontyException::with_traceback(
+            Self::NotImplemented { msg, position } => (
                 ExcType::NotImplementedError,
-                Some(format!("The monty syntax parser does not yet support {msg}")),
-                vec![StackFrame::from_position(position, filename, &mut source_map)],
-            ),
-            Self::NotSupported { msg, position } => MontyException::with_traceback(
-                ExcType::NotImplementedError,
-                Some(msg.into_owned()),
-                vec![StackFrame::from_position(position, filename, &mut source_map)],
-            ),
-            Self::Import { msg, position } => MontyException::with_traceback(
-                ExcType::ImportError,
-                Some(msg.into_owned()),
-                vec![StackFrame::from_position_no_caret(position, filename, &mut source_map)],
+                format!("The monty syntax parser does not yet support {msg}"),
+                StackFrame::from_position(position, filename, &mut source_map),
             ),
         }
     }
@@ -2651,3 +3399,195 @@ fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError>
             .map_err(|e| ParseError::syntax(format!("invalid integer literal {s:?}, error: {e}"), position))
     }
 }
+
+/// The widest pattern the bytecode can encode: sub-pattern counts and attribute
+/// indexes are `u8` operands. Checked before any pairwise scan over a pattern's
+/// parts so untrusted source cannot buy quadratic parse time with a wide pattern.
+const MAX_SUBPATTERNS: usize = u8::MAX as usize;
+
+/// `SyntaxError: too many sub-patterns in <kind> pattern` past [`MAX_SUBPATTERNS`].
+fn check_subpattern_count(count: usize, kind: &str, position: CodeRange) -> Result<(), ParseError> {
+    if count > MAX_SUBPATTERNS {
+        Err(ParseError::syntax(
+            format!("too many sub-patterns in {kind} pattern"),
+            position,
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// A mapping-pattern key the parser can evaluate: a literal, optionally negated,
+/// or a `real ± imag j` complex number.
+///
+/// Mirrors the constant folding CPython applies before its duplicate-key check,
+/// so `-1` and `1+2j` are constant keys while `Color.RED` is not.
+#[derive(Clone, Copy)]
+enum ConstantKey<'a> {
+    Literal {
+        literal: &'a Literal,
+        negated: bool,
+    },
+    /// `1+2j`, folded as CPython does: `complex(real) ± complex(0, imag)`.
+    Complex {
+        real: f64,
+        imag: f64,
+    },
+}
+
+impl<'a> ConstantKey<'a> {
+    fn of(key: &'a ExprLoc, interner: &CompileInterns<'_>) -> Option<Self> {
+        match &key.expr {
+            Expr::Literal(literal) => Some(Self::Literal {
+                literal,
+                negated: false,
+            }),
+            Expr::UnaryMinus(inner) => match &inner.expr {
+                Expr::Literal(
+                    literal @ (Literal::Int(_) | Literal::Float(_) | Literal::LongInt(_) | Literal::Complex(_)),
+                ) => Some(Self::Literal { literal, negated: true }),
+                _ => None,
+            },
+            // The grammar only allows a signed real on the left and an
+            // imaginary literal on the right.
+            Expr::Op { left, op, right } => {
+                let Expr::Literal(Literal::Complex(imag)) = right.expr else {
+                    return None;
+                };
+                let real = match Self::of(left, interner)?.number(interner)? {
+                    ConstantNumber::Int(i) => i.to_f64().filter(|f| f.is_finite())?,
+                    ConstantNumber::Float(f) => f,
+                    ConstantNumber::Complex { .. } => return None,
+                };
+                match op {
+                    Operator::Add => Some(Self::Complex {
+                        real: real + 0.0,
+                        imag: 0.0 + imag,
+                    }),
+                    Operator::Sub => Some(Self::Complex {
+                        real: real - 0.0,
+                        imag: 0.0 - imag,
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The key as an exact number (`bool` included), with its sign applied.
+    fn number(self, interner: &CompileInterns<'_>) -> Option<ConstantNumber> {
+        let (literal, negated) = match self {
+            Self::Literal { literal, negated } => (literal, negated),
+            Self::Complex { real, imag } => return Some(ConstantNumber::Complex { real, imag }),
+        };
+        let number = match literal {
+            Literal::Bool(b) => ConstantNumber::Int(BigInt::from(u8::from(*b))),
+            Literal::Int(i) => ConstantNumber::Int(BigInt::from(*i)),
+            Literal::LongInt(id) => ConstantNumber::Int(interner.get_long_int(*id).clone()),
+            Literal::Float(f) => ConstantNumber::Float(*f),
+            Literal::Complex(imag) => ConstantNumber::Complex { real: 0.0, imag: *imag },
+            _ => return None,
+        };
+        Some(if negated { number.neg() } else { number })
+    }
+
+    /// The key's `repr`, for the duplicate-key diagnostic, or `None` for an
+    /// integer (e.g. a long hex literal) past the decimal digit limit.
+    fn repr(self, interner: &CompileInterns<'_>) -> Option<String> {
+        let (literal, negated) = match self {
+            Self::Literal { literal, negated } => (literal, negated),
+            Self::Complex { real, imag } => return Some(FormatComplex { real, imag }.to_string()),
+        };
+        let sign = if negated { "-" } else { "" };
+        let repr = match literal {
+            Literal::None => "None".to_owned(),
+            Literal::Bool(true) => "True".to_owned(),
+            Literal::Bool(false) => "False".to_owned(),
+            Literal::Int(i) => format!("{sign}{i}"),
+            Literal::Float(f) => format!("{sign}{}", FormatFloat(*f)),
+            Literal::Str(id) => StringRepr(interner.get_str(*id)).to_string(),
+            Literal::Bytes(id) => bytes_repr(interner.get_bytes(*id)),
+            Literal::LongInt(id) => {
+                let value = interner.get_long_int(*id);
+                check_bigint_str_digits_limit(value).ok()?;
+                format!("{sign}{value}")
+            }
+            // `-2j` negates `0+2j`, so its real part is `-0.0` and CPython shows `(-0-2j)`.
+            Literal::Complex(imag) => FormatComplex {
+                real: if negated { -0.0 } else { 0.0 },
+                imag: if negated { -imag } else { *imag },
+            }
+            .to_string(),
+            Literal::Ellipsis => "Ellipsis".to_owned(),
+            Literal::Marker(_) => "<marker>".to_owned(),
+        };
+        Some(repr)
+    }
+}
+
+/// A [`ConstantKey`] with its numeric value computed once, for the pairwise duplicate scan.
+struct FoldedKey<'a> {
+    key: ConstantKey<'a>,
+    number: Option<ConstantNumber>,
+}
+
+impl FoldedKey<'_> {
+    /// Python equality between two constant keys, as a `set` of them would see it.
+    fn py_eq(&self, other: &Self) -> bool {
+        match (&self.number, &other.number) {
+            (Some(a), Some(b)) => a.py_eq(b),
+            (None, None) => match (self.key, other.key) {
+                (ConstantKey::Literal { literal: a, .. }, ConstantKey::Literal { literal: b, .. }) => match (a, b) {
+                    (Literal::None, Literal::None) => true,
+                    (Literal::Str(a), Literal::Str(b)) => a == b,
+                    (Literal::Bytes(a), Literal::Bytes(b)) => a == b,
+                    _ => false,
+                },
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// A constant mapping-pattern key's numeric value, compared without rounding
+/// so distinct integers above 2**53 never collide and `2**63 == 2.0**63` does.
+enum ConstantNumber {
+    Int(BigInt),
+    Float(f64),
+    Complex { real: f64, imag: f64 },
+}
+
+impl ConstantNumber {
+    fn neg(self) -> Self {
+        match self {
+            Self::Int(i) => Self::Int(-i),
+            Self::Float(f) => Self::Float(-f),
+            Self::Complex { real, imag } => Self::Complex {
+                real: -real,
+                imag: -imag,
+            },
+        }
+    }
+
+    /// Python `==` across `int`, `float` and `complex`.
+    fn py_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a == b,
+            (Self::Int(i), Self::Float(f)) | (Self::Float(f), Self::Int(i)) => {
+                bigint_cmp_f64(i, *f) == Some(Ordering::Equal)
+            }
+            (Self::Complex { real: ar, imag: ai }, Self::Complex { real: br, imag: bi }) => ar == br && ai == bi,
+            // A complex equals a real only when its imaginary part is zero.
+            (Self::Complex { real, imag }, other) | (other, Self::Complex { real, imag }) => {
+                *imag == 0.0 && other.py_eq(&Self::Float(*real))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/source_length.rs"]
+mod source_length_tests;

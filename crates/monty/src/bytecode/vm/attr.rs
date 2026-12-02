@@ -2,11 +2,12 @@
 
 use super::VM;
 use crate::{
-    bytecode::vm::CallResult,
+    bytecode::{Opcode, vm::CallResult},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError},
-    heap::{ContainsHeap, DropWithContext},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapReadOutput},
     intern::StringId,
+    types::{Module, descriptor},
     value::{EitherStr, Value},
 };
 
@@ -27,6 +28,11 @@ pub(crate) enum PendingLookupEffect {
     /// `getattr(obj, name, default)`: push `default` for `Undefined`. Owns
     /// the heap reference until the resume consumes it.
     Default(Value),
+    /// A class-pattern attribute read (`MatchAttr`): pushes the served value
+    /// (or `None` for `Undefined`) itself and yields the match flag, so the
+    /// resumed instruction lands the same `[value, bool]` pair it pushes
+    /// when the attribute is answered synchronously.
+    MatchAttr,
 }
 
 impl PendingLookupEffect {
@@ -44,6 +50,14 @@ impl PendingLookupEffect {
                 value
             }
             (Self::Default(default), None) => default,
+            (Self::MatchAttr, Some(value)) => {
+                vm.push(value);
+                Value::Bool(true)
+            }
+            (Self::MatchAttr, None) => {
+                vm.push(Value::None);
+                Value::Bool(false)
+            }
         }
     }
 }
@@ -70,11 +84,10 @@ impl VM<'_> {
         obj.py_getattr(&attr, this)
     }
 
-    /// Loads an attribute from a module for `from ... import` and pushes it onto the stack.
-    ///
-    /// Returns an ImportError (not AttributeError) if the attribute doesn't exist,
-    /// matching CPython's behavior for `from module import name`.
-    pub(super) fn load_attr_import(&mut self, name_id: StringId) -> Result<CallResult, RunError> {
+    /// Loads a `from ... import` attribute, raising `ImportError` if missing.
+    /// A file package's missing attribute may be a submodule, imported here.
+    /// `module_id` supplies the error's module name because host values need not be `Module`s.
+    pub(super) fn load_attr_import(&mut self, name_id: StringId, module_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 
         let obj = this.pop();
@@ -84,26 +97,129 @@ impl VM<'_> {
         match obj.py_getattr(&attr, this) {
             Ok(result) => Ok(result),
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
-                // Only compute module_name when we need it for the error message
-                let module_name = obj.module_name(this);
-                let name_str = this.interns.get_str(name_id);
-                Err(ExcType::cannot_import_name(name_str, &module_name))
+                this.import_file_attr(obj, name_id).unwrap_or_else(|| {
+                    let module = this.import_target_name(module_id, obj, None);
+                    Err(ExcType::cannot_import_name(
+                        this.interns.get_str(name_id),
+                        &module,
+                        None,
+                    ))
+                })
             }
             Err(e) => Err(e),
         }
     }
 
+    /// Replaces the stack top with the next submodule of a dotted import.
+    /// Missing attributes raise `ModuleNotFoundError` naming `path_id`. Modules also
+    /// reject non-module attributes (`math.pi`, the host-served `os.environ`); bundled
+    /// ones add "is not a package" to errors, host modules being packages. A file
+    /// package imports the submodule's own file, whatever attribute it has.
+    pub(super) fn load_submodule(&mut self, name_id: StringId, path_id: StringId) -> Result<CallResult, RunError> {
+        let this = self;
+
+        let obj = this.pop();
+        defer_drop!(obj, this);
+
+        let name = this.import_target_name(path_id, obj, Some(name_id));
+        if let Some(result) = this.import_file_submodule(obj, &name) {
+            return result;
+        }
+        let package = module_package(obj, this.heap);
+        let is_builtin = package == Some(false);
+        let attr = EitherStr::Interned(name_id);
+        match obj.py_getattr(&attr, this) {
+            Ok(CallResult::Value(value)) if package.is_some() && module_package(&value, this.heap).is_some() => {
+                Ok(CallResult::Value(value))
+            }
+            // a property's OS call (`os.environ`) is no more a submodule than a value
+            Ok(result) if package.is_some() => {
+                result.drop_with(this);
+                Err(not_a_submodule(&name, is_builtin))
+            }
+            Ok(result) => Ok(result),
+            Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                Err(not_a_submodule(&name, is_builtin))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The name an import error gives for `path_id`, which is a relative import's dotted
+    /// path (`..pkg`) when it starts with a dot: then `module` names it, plus `leaf` if given.
+    fn import_target_name(&self, path_id: StringId, module: &Value, leaf: Option<StringId>) -> String {
+        let path = self.interns.get_str(path_id);
+        match module.ref_id().map(|id| self.heap.get(id)) {
+            Some(HeapData::Module(module)) if path.starts_with('.') => {
+                let name = module.name_str(self.interns);
+                match leaf {
+                    Some(leaf) => format!("{name}.{}", self.interns.get_str(leaf)),
+                    None => name.to_owned(),
+                }
+            }
+            _ => path.to_owned(),
+        }
+    }
+
+    /// Returns the suspended `LoadSubmodule` path for errors from lazy attribute lookups.
+    pub(crate) fn suspended_submodule(&self) -> Option<StringId> {
+        let ip = self.instruction_ip;
+        let bytecode = self.current_frame.bytecode;
+        (bytecode.get(ip) == Some(&(Opcode::LoadSubmodule as u8))).then(|| {
+            // operands: u16 attribute name_id, then u16 path name_id, little-endian
+            StringId::from_index(u16::from_le_bytes([bytecode[ip + 3], bytecode[ip + 4]]))
+        })
+    }
+
+    /// Returns the suspended `LoadAttrImport` module for errors from lazy attribute lookups.
+    pub(crate) fn suspended_import_from(&self) -> Option<StringId> {
+        let frame = &self.current_frame;
+        (frame.bytecode.get(self.instruction_ip) == Some(&(Opcode::LoadAttrImport as u8)))
+            .then_some(frame.import_from_module)
+            .flatten()
+    }
+
+    /// Returns the suspended `LoadModule` name, distinguishing imports from calls to `__import__`.
+    pub(crate) fn suspended_import(&self) -> Option<StringId> {
+        let ip = self.instruction_ip;
+        let bytecode = self.current_frame.bytecode;
+        (bytecode.get(ip) == Some(&(Opcode::LoadModule as u8))).then(|| {
+            // operand: u16 module name_id, little-endian
+            StringId::from_index(u16::from_le_bytes([bytecode[ip + 1], bytecode[ip + 2]]))
+        })
+    }
+
     /// Stores a value as an attribute on an object.
     ///
     /// Returns an AttributeError if the attribute cannot be set.
-    pub(super) fn store_attr(&mut self, name_id: StringId) -> Result<(), RunError> {
+    pub(super) fn store_attr(&mut self, name_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 
         let obj = this.pop();
         defer_drop!(obj, this);
 
         let value = this.pop();
+        if let Value::Ref(id) = obj
+            && let HeapReadOutput::Instance(instance) = this.heap.read(*id)
+            && descriptor::class_descriptor_free(instance.get(this.heap).class(), this)
+        {
+            let replaced = instance.set_attr(Value::InternString(name_id), value, this)?;
+            replaced.drop_with(this);
+            return Ok(CallResult::Value(Value::None));
+        }
         // py_set_attr takes ownership of value and drops it on error
-        obj.py_set_attr(&EitherStr::Interned(name_id), value, this)
+        descriptor::set_attr(obj, &EitherStr::Interned(name_id), value, this)
     }
+}
+
+/// `Some(is_package)` when `value` is a module: a host module is a package
+/// (its submodules are module attributes), a bundled one is not.
+fn module_package(value: &Value, heap: &Heap) -> Option<bool> {
+    value.get_as::<Module>(heap).map(|module| module.id().is_some())
+}
+
+/// Builds a missing-submodule error using the import's spelling of a built-in parent (`os.path`).
+fn not_a_submodule(path: &str, is_builtin: bool) -> RunError {
+    let parent = is_builtin.then(|| path.rsplit_once('.').map_or(path, |(parent, _)| parent));
+    ExcType::module_not_found_error(path, parent)
 }

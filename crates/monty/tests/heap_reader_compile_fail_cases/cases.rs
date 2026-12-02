@@ -8,17 +8,39 @@
 //! These tests are never compiled during normal builds — only when the
 //! `heap_reader_compile_fail_tests` cfg (plus a per-test cfg) is set.
 
+#[cfg(any(
+    heap_reader_compile_fail_test_protected_get_escape,
+    heap_reader_compile_fail_test_protected_mut_get_escape,
+    heap_reader_compile_fail_test_protected_get_mut_escape,
+    heap_reader_compile_fail_test_protected_get_alias,
+    heap_reader_compile_fail_test_protected_mut_get_alias,
+    heap_reader_compile_fail_test_protected_get_mut_alias,
+    heap_reader_compile_fail_test_projected_get_escape,
+    heap_reader_compile_fail_test_slice_get_escape,
+    heap_reader_compile_fail_test_box_get_escape,
+    heap_reader_compile_fail_test_mutable_inner_swap,
+    heap_reader_compile_fail_test_shared_inner_swap,
+    heap_reader_compile_fail_test_counted_inner_swap,
+    heap_reader_compile_fail_test_readonly_mutation,
+    heap_reader_compile_fail_test_readonly_mutable_projection,
+    heap_reader_compile_fail_test_aliased_payload_borrows,
+    heap_reader_compile_fail_test_projected_get_mut_escape,
+    heap_reader_compile_fail_test_projection_live_borrow,
+))]
+#[path = "borrowed.rs"]
+mod borrowed;
+
 use super::*;
 #[cfg(heap_reader_compile_fail_test_smuggle_vm)]
 use crate::bytecode::VM;
 #[cfg(heap_reader_compile_fail_test_smuggle_heap_read)]
 use crate::types::List;
 #[cfg(heap_reader_compile_fail_test_heap_mutation_while_reading)]
-use crate::types::str::allocate_string;
+use crate::value::Value;
 
 /// Must not compile: allocating on the heap while holding a reference derived from `HeapRead::get`.
 ///
-/// `a.get(heap)` borrows `heap` immutably, and the resulting slice keeps that borrow alive.
+/// `a.get(heap)` borrows `heap` immutably, and the sequence view keeps that borrow alive.
 /// `heap.heap_mut().allocate(...)` requires mutable access to `heap`, which
 /// conflicts with the live immutable borrow.
 ///
@@ -30,9 +52,9 @@ fn heap_mutation_while_reading(list_id: HeapId, heap: &mut Heap) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
         };
-        let slice = a.get(heap).as_slice();
-        let _ = allocate_string("boom", heap.heap_mut());
-        let _ = slice.len();
+        let items = a.get(heap).items();
+        let _ = Value::from_str("boom", heap.heap_mut());
+        let _ = items.len();
     });
 }
 
@@ -45,11 +67,11 @@ fn heap_mutation_while_reading(list_id: HeapId, heap: &mut Heap) {
 #[cfg(heap_reader_compile_fail_test_double_get_mut)]
 fn double_get_mut(list_id: HeapId, heap: &mut Heap) {
     HeapReader::with(heap, &mut (), |heap, ()| {
-        let mut a = match heap.read(list_id) {
+        let a = match heap.read(list_id) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
         };
-        let mut b = match heap.read(list_id) {
+        let b = match heap.read(list_id) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
         };
@@ -74,7 +96,7 @@ fn dec_ref_while_reading(list_id: HeapId, heap: &mut Heap) {
         };
         let list_ref = a.get(heap);
         heap.heap_mut().dec_ref(list_id);
-        let _ = list_ref.as_slice().len();
+        let _ = list_ref.len();
     });
 }
 
@@ -100,7 +122,7 @@ fn smuggle_heap_read(list_id: HeapId, heap: &mut Heap) {
 /// Must not compile: heap mutation inside a `.map()` closure while iterating over
 /// data derived from `HeapRead::get`.
 ///
-/// The iterator borrows the slice (which keeps `heap` immutably borrowed), and the
+/// The iterator borrows the list (which keeps `heap` immutably borrowed), and the
 /// closure attempts to capture `heap` for mutable access.
 ///
 /// Expected: E0500 (closure requires unique access to `*heap` but it is already borrowed)
@@ -111,33 +133,15 @@ fn mutation_in_map_closure(list_id: HeapId, other_id: HeapId, heap: &mut Heap) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
         };
-        let result: Vec<bool> = a
-            .get(heap)
-            .as_slice()
-            .iter()
+        let items = a.get(heap).items();
+
+        let result: Vec<bool> = items
             .map(|_v| {
                 heap.heap_mut().dec_ref(other_id);
                 true
             })
             .collect();
         let _ = result;
-    });
-}
-
-/// Must not compile: calling `read()` (which takes `&mut self`) while holding a live
-/// reference from `get()` (which borrows `self` as `&`).
-///
-/// Expected: E0502 (cannot borrow `*heap` as mutable because it is also borrowed as immutable)
-#[cfg(heap_reader_compile_fail_test_read_while_ref_alive)]
-fn read_while_ref_alive(id_a: HeapId, id_b: HeapId, heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
-        let a = match heap.read(id_a) {
-            HeapReadOutput::List(list) => list,
-            _ => unreachable!(),
-        };
-        let a_ref = a.get(heap);
-        let _b = heap.read(id_b);
-        let _ = a_ref.as_slice();
     });
 }
 

@@ -41,13 +41,13 @@ The snippet does not run, and the session survives — fix the code and feed aga
 ## Why it matters more here than usual
 
 The Monty sandbox runs a [deliberately small subset](limitations/index.md) of Python.
-A model that writes `import statistics` produces code that is perfectly valid CPython and completely unrunnable here.
+For example, `import subprocess` works in CPython but not in Monty.
 
-Type checking closes that gap, because Monty does not check against CPython's typeshed.
-It checks against [`monty-typeshed`](https://crates.io/crates/monty-typeshed), a trimmed typeshed describing *Monty's*
-runtime surface: unsupported modules, builtins and methods are filtered out of the stubs entirely.
-Code reaching for something Monty does not implement usually fails the check up front, instead of failing at runtime
-halfway through.
+Monty checks against [`monty-typeshed`](https://crates.io/crates/monty-typeshed), a subset of typeshed patched to describe
+Monty's runtime surface.
+The checker uses `sys.platform == 'monty'` regardless of the host OS.
+Code reaching for something Monty does not implement can fail the check up front, instead of failing at runtime.
+Some stubs still describe more than the runtime implements; see the `os.path` examples in [limitations/os.md](limitations/os.md).
 
 For an LLM writing code, that turns a whole class of runtime failures into a diagnostic you can hand straight back to
 the model as a retry prompt.
@@ -109,6 +109,73 @@ back to the original snippet — so an error points at the line the model wrote,
 Stubs are scoped to the checkout.
 A later session does not see them.
 
+Global stubs declare names at the top level of the snippet.
+For imported host modules, supply `.pyi` source in the `stubs` of each `external_modules` entry of the `checkout()`
+(`externalModules` in JavaScript).
+The worker requests it on the first type-checked import, running the entry's factory if needed.
+The checker writes `<module>.pyi` beside the snippet so imports resolve against its declarations.
+Replies must fit the [import-stub storage budget](resource-limits.md#import-stubs).
+Module stubs are not star-imported.
+A module with neither `stubs` nor a typeshed entry fails a type-checked import as unresolved:
+
+=== "Python"
+
+    ```python
+    from pydantic_monty import ExternalModule, Monty, MontyTypingError
+
+
+    def add(a: int, b: int) -> int:
+        return a + b
+
+
+    tools = ExternalModule({'add': add}, stubs='def add(a: int, b: int) -> int: ...\n')
+    modules = {'tools': tools}
+
+    with Monty() as pool:
+        with pool.checkout(type_check=True, external_modules=modules) as session:
+            try:
+                session.feed_run("from tools import add\nadd('x', 2)")
+            except MontyTypingError as exc:
+                print('invalid-argument-type' in exc.display())
+                #> True
+            print(session.feed_run('from tools import add\nadd(1, 2)'))
+            #> 3
+    ```
+
+=== "TypeScript"
+
+    ```ts
+    import { ExternalModule, Monty, MontyTypingError } from '@pydantic/monty'
+
+    const tools = new ExternalModule(
+      { add: (a: number, b: number) => a + b },
+      { stubs: 'def add(a: int, b: int) -> int: ...\n' },
+    )
+
+    await using pool = await Monty.create()
+    await using session = await pool.checkout({ typeCheck: true, externalModules: { tools } })
+    try {
+      await session.feedRun("from tools import add\nadd('x', 2)")
+    } catch (err) {
+      if (!(err instanceof MontyTypingError)) throw err
+      console.log(err.display().includes('invalid-argument-type')) // true
+    }
+    console.log(await session.feedRun('from tools import add\nadd(1, 2)')) // 3
+    ```
+
+The session requests each module's stub once and retains the answer in its dumps.
+Later feeds use that first answer even if they supply a different stub or none.
+A submodule's `stubs` is laid out as a package beside its parent's (`pkg/__init__.pyi`, `pkg/sub.pyi`), so
+`import pkg.sub` and `from pkg import sub` resolve; a parent with no `stubs` of its own becomes an empty package.
+A module name that is not an identifier, or that the sandbox provides itself (`json`, `math`, and `gc` in a test
+build), raises `ValueError` (throws in JavaScript), since an import of it never reaches the host.
+Hosts can supply modules such as `abc` and `enum` that the checker resolves but the runtime does not.
+The checker retains its own stubs and never requests host stubs for vendored typeshed modules, including `__future__`
+and `__main__`, or for `ty_extensions`.
+See [modules](limitations/modules.md#modules-the-type-checker-resolves-but-the-runtime-does-not).
+The runtime side of a host module is the entry's `module`; see
+[importing host modules](host-functions.md#importing-host-modules).
+
 Passing the same declarations to the model in its prompt, and to `type_check_stubs` here, is the pattern the
 [`examples/`](https://github.com/pydantic/monty/tree/main/examples) directory uses: the model sees the tool signatures,
 the checker enforces them.
@@ -150,6 +217,14 @@ checks as one growing program:
     ```
 
 A snippet that fails the check never runs, so it never enters the accumulated context.
+Committed module-level imports are retained for later checks, including imports inside module-level `if` and `try`
+blocks.
+They precede committed definitions, so later rebindings override them; deleting an imported name leaves it bound in the
+checker.
+Conditional imports are retained even if their branch never ran, so a later use can pass checking but raise `NameError`.
+Retained imports lose their comments, including `# type: ignore`.
+The checker suppresses their diagnostics because the earlier feed accepted them; unresolved names retain an unknown
+type.
 
 Set `skip_type_check=True` on an individual `feed_run` or `feed_start` (`skipTypeCheck` in JavaScript) to bypass
 checking for that feed only.
@@ -184,19 +259,22 @@ the flag is `--type-check-format`.
     `.display()`.
 - **Rust**: [`ReplConfig`](api/rust/monty-pool.md#replconfig) on `monty-pool`, or the [`monty-type-checking`](https://crates.io/crates/monty-type-checking)
     crate directly.
+    [`PoolConfig::prewarm_type_checker`](api/rust/monty-pool.md#poolconfig) has subprocess workers resolve the builtins
+    between checkouts, which cuts most of a session's first check, at about 6 MiB per worker.
 - **CLI**: `monty --type-check file.py`.
     See [command line](cli.md).
 
 ## Caveats
 
 - **Type checking is static only.** The `typing` module inside the sandbox provides markers, not runtime enforcement —
-    no annotation is ever checked at runtime, and class annotations are stored in stringized form.
+    no annotation is ever checked at runtime; annotations evaluate lazily, as in CPython 3.14.
     See [`limitations/typing.md`](limitations/typing.md).
 - **Code compiled at runtime is not checked.** `eval()` and `exec()` compile their source strings inside the sandbox,
     where no checker runs.
     See [`limitations/eval_exec.md`](limitations/eval_exec.md).
-- **Passing the type check does not mean the code runs.** Parser-rejected constructs (`match`, `yield`) are not
+- **Passing the type check does not mean the code runs.** Parser-rejected constructs (`del`, async generators) are not
     modelled.
-    Five stub-only modules (`abc`, `types`, `typing_extensions`, `_collections_abc`, `_typeshed`) resolve during checking
-    because the stubs need them, then raise `ModuleNotFoundError` at runtime.
+    Modules the stubs need, such as `abc`, `io` and `collections.abc`, resolve during checking, then raise
+    `ModuleNotFoundError` at runtime.
+    Other stub dependencies are omitted, so types imported from them can resolve to `Unknown`.
     See [`limitations/modules.md`](limitations/modules.md).
