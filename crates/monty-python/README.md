@@ -83,7 +83,11 @@ It then drops pending protocol futures on the exit thread.
 It also drains when CPython releases the hook after a first import from an exit callback.
 A sync or async operation records the process ID before accessing Tokio or the shutdown state.
 Importing the bindings leaves the runtime available for first use in a fork child.
-See [interpreter shutdown](https://pydantic.dev/docs/monty/quickstart/python/#interpreter-shutdown) for the application contract.
+Fork before opening a local pool, or close its sessions and the pool before forking.
+The child inherits worker process handles that kill their workers on drop.
+Python exit in the child can therefore kill workers the parent still uses.
+See [interpreter shutdown](https://pydantic.dev/docs/monty/quickstart/python/#interpreter-shutdown) and
+[forking](https://pydantic.dev/docs/monty/quickstart/python/#forking) for application guidance.
 
 ## Host decode budget
 

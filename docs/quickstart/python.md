@@ -274,15 +274,22 @@ Let async feeds finish and leave the pool and session contexts before interprete
 Monty drains in-flight asyncio wakes and drops pending Rust protocol operations during shutdown.
 New async operations raise `RuntimeError("Monty async runtime is shutting down")` once the drain begins.
 An `atexit` callback registered before importing Monty runs after this drain and cannot start async Monty work.
-A parent can import Monty before `fork` and leave each child to start its own pool.
-If the parent has run a synchronous operation or created an async operation, the child raises `RuntimeError` when it starts
-or awaits an async operation. Preparing a checkout alone leaves the runtime unused.
 
 Python host coroutine tasks can remain pending after the drain and may run cleanup during Python teardown.
 Cancel and await any host tasks you create before closing your event loop.
 The drain waits for executing synchronous callbacks to return, including callbacks preparing an async operation, pre-warm
 metadata providers, and pool metric callbacks.
 Worker deadlines cannot preempt those callbacks.
+
+### Forking
+
+Fork before opening a local `Monty` or `AsyncMonty` pool, or close all its sessions and the pool before forking.
+Dropping inherited handles in the child can kill the parent's workers, including during normal Python exit.
+
+A parent can import Monty and prepare a checkout before forking without starting the runtime.
+If the parent has run a synchronous operation or created an async operation, start a fresh interpreter to use Monty in
+the child, for example with the `spawn` start method in `multiprocessing`.
+Starting or awaiting an async operation in a child that inherited an initialized runtime raises `RuntimeError`.
 
 ## Pausing at host calls
 
