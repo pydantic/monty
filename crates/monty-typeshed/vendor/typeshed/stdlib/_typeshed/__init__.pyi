@@ -295,7 +295,7 @@ class SupportsGetItemViewable(Protocol[_KT, _VT_co]):
 # distinguish these cases in the type system.
 ReadOnlyBuffer: TypeAlias = bytes | bytearray  # stable
 # Anything that implements the read-write buffer interface.
-WriteableBuffer: TypeAlias = bytes | bytearray
+WriteableBuffer: TypeAlias = bytearray
 # Same as WriteableBuffer, but also includes read-only buffer types (like bytes).
 ReadableBuffer: TypeAlias = bytes | bytearray  # stable
 

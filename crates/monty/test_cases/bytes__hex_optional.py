@@ -21,3 +21,11 @@ for factory in [bytes, bytearray]:
             else:
                 assert False, args
     assert factory(b'abc').hex(':', GroupSize()) == '6162:63'
+    assert factory(b'abc').hex(bytes_per_sep=2) == '616263'
+    assert factory(b'abc').hex(sep=':', bytes_per_sep=2) == '61:6263'
+    try:
+        factory(b'abc').hex(bytes_per_sep=None)
+    except TypeError:
+        pass
+    else:
+        assert False

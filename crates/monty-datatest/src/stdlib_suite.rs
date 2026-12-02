@@ -3,8 +3,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
-    fmt::Write,
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{LazyLock, PoisonError},
 };
@@ -96,6 +96,8 @@ struct Manifest {
 struct SuitePolicy {
     /// Use this instead of method exclusions if Monty cannot load the suite.
     skip: Option<String>,
+    /// Maximum methods sharing a Monty run and its watchdog.
+    batch_size: Option<NonZeroUsize>,
     exclude: BTreeMap<String, String>,
 }
 
@@ -181,21 +183,31 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
             .extract()
     })?;
     let calls = monty_test_calls(&suite.module, &cases, policy)?;
-    let code = format!("import {} as _monty_suite\n{MONTY_RUNNER}{calls}", suite.module);
+    let batch_size = policy
+        .and_then(|policy| policy.batch_size)
+        .map_or(calls.len(), NonZeroUsize::get);
     let lib = Path::new(STDLIB_TESTS_DIR)
         .parent()
         .expect("test directory is under Lib");
-    let mut mounts = MountTable::new();
-    mounts.mount("/mnt", lib, MountMode::ReadOnly, None)?;
-    run_monty_case(&suite.path, false, move |path| {
-        try_run_mounted_test(
-            path,
-            &code,
-            &Expectation::NoException,
-            &TestConfig::default(),
-            &mut mounts,
-        )
-    })
+    for batch in calls.chunks(batch_size) {
+        let code = format!(
+            "import {} as _monty_suite\n{MONTY_RUNNER}{}",
+            suite.module,
+            batch.join("\n")
+        );
+        let mut mounts = MountTable::new();
+        mounts.mount("/mnt", lib, MountMode::ReadOnly, None)?;
+        run_monty_case(&suite.path, false, move |path| {
+            try_run_mounted_test(
+                path,
+                &code,
+                &Expectation::NoException,
+                &TestConfig::default(),
+                &mut mounts,
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// Check the suite source, including methods excluded from runtime execution.
@@ -229,9 +241,9 @@ fn monty_test_calls(
     module: &str,
     cases: &[(String, String, String)],
     policy: Option<&SuitePolicy>,
-) -> Result<String, Box<dyn Error>> {
+) -> Result<Vec<String>, Box<dyn Error>> {
     let mut discovered = BTreeSet::new();
-    let mut calls = String::new();
+    let mut calls = Vec::new();
     for (id, class, method) in cases {
         if !discovered.insert(id) {
             return Err(format!("{module}: unittest discovered {id} twice").into());
@@ -239,7 +251,7 @@ fn monty_test_calls(
         if let Some(reason) = policy.and_then(|policy| policy.exclude.get(id)) {
             eprintln!("Monty excluded test {id}: {reason}");
         } else {
-            writeln!(calls, "_monty_run_unittest(_monty_suite.{class}, '{method}')")?;
+            calls.push(format!("_monty_run_unittest(_monty_suite.{class}, '{method}')"));
         }
     }
     if let Some(policy) = policy {

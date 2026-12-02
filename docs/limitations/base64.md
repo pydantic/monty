@@ -28,7 +28,8 @@ types and error messages match CPython 3.14 subject to the divergences below.
 
 ## Input types
 
-Encoders and decoders accept `bytes` and `bytearray`. Decoders also accept ASCII-only strings where CPython does.
+For binary input, encoders and decoders accept only `bytes` and `bytearray`.
+CPython also accepts other buffer objects, including `memoryview` and `array.array`.
 
 For invalid encoder inputs, Monty uses the standard bytes-like `TypeError` message.
 CPython prefixes that message with `memoryview: ` for `b32encode`, `b32hexencode`,

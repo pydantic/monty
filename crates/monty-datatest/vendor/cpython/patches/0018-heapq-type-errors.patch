@@ -33,7 +33,7 @@ Suppress the deliberate `assertRaises` call on a list in test_heapsort, and the 
              x = random.randrange(500)
              obj = Int(x)
 -            obj.pair = (x, stream)
-+            obj.pair = (x, stream)  # ty: ignore[unresolved-attribute]
++            obj.pair = (x, stream)  # ty: ignore[missing-attribute]
              inputs[stream].append(obj)
          for stream in inputs:
              stream.sort()
