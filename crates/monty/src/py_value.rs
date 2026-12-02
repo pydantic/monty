@@ -205,6 +205,7 @@ macro_rules! forward_py_value {
             Self::Object($value) => $body,
             Self::BuiltinDescriptor($value) => $body,
             Self::BoundMethod($value) => $body,
+            Self::Super($value) => $body,
             Self::DataclassField($value) => $body,
             Self::DataclassMethod($value) => $body,
             Self::DataclassParams($value) => $body,
@@ -539,6 +540,17 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                 Err(ExcType::type_error_not_sub_assignment(
                     &self.py_type_name(vm),
                 ))
+            }
+        )
+    }
+
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        forward_py_value!(
+            self,
+            |item| item.py_delitem(key, vm),
+            else {
+                key.drop_with(vm);
+                Err(self.unsupported_delitem(vm))
             }
         )
     }

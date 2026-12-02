@@ -35,9 +35,10 @@ CPython-matching features: instance methods, `__init__` (full parameter
 shapes), instance and class attribute get/set (including `setattr(Foo, ...)`
 and function-attributes-become-methods), bound methods, class variables
 (arbitrary expressions, evaluated in a real suspendable class-body scope),
+nested class definitions,
 class and method decorators (including `property`, `classmethod`, and `staticmethod`),
 `__repr__`/`__str__`/`__enter__`/`__exit__`/`__eq__`/`__hash__` dispatch,
-`__call__`, `__getitem__`/`__setitem__`, unary `+`/`-`, and binary numeric operators
+`__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`, and binary numeric operators
 (including `@`, `divmod()` and `pow()`) with their reflected forms,
 `obj.__class__`, `Foo.__name__`, `Foo.__qualname__`, `Foo.__module__`/`obj.__module__`, `Foo.__doc__`/`obj.__doc__`,
 `Foo.__annotations__` (evaluated lazily, see [typing.md](typing.md#annotations)),
@@ -51,6 +52,7 @@ multiple bases. The MRO is CPython's C3 linearisation (`__mro__`, `mro()`,
 it. `isinstance`, `issubclass`,
 `__new__`, `__init_subclass__` with class keyword arguments, and the
 subclass-first rule for reflected operators and `==` all follow CPython.
+`super()` searches that same MRO and binds descriptors to the receiver and its most-derived class.
 
 ## Inheritance
 
@@ -61,9 +63,8 @@ subclass-first rule for reflected operators and `==` all follow CPython.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
     `type 'bool' is not an acceptable base type`. In particular there are no
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
-- **No `super()`**: the name is undefined, so `super().__init__()` raises
-    `NameError: name 'super' is not defined`. Call the base class explicitly
-    (`Base.__init__(self, ...)`, `object.__init_subclass__(**kwargs)`).
+- **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
+    Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
 - **No metaclasses**: `class Foo(metaclass=M)` and `**kwargs` unpacking in a
     class statement are rejected at parse time.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
@@ -132,7 +133,8 @@ order and error wording, but with these divergences:
     comparison.
 - **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
     `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
-    `__trunc__`, binary numeric dunders (including reflected forms), `__getitem__` and `__setitem__` run synchronously.
+    `__trunc__`, binary numeric dunders (including reflected forms), and `__getitem__`, `__setitem__` and `__delitem__`
+    run synchronously.
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
 - **Ordering dunders are still not dispatched**; see the entry above.
@@ -174,8 +176,9 @@ order and error wording, but with these divergences:
     (`[n + offset for n in nums]` referencing a class variable `offset` raises
     `NameError` in CPython but succeeds in Monty).
 - **Same-name collision is rejected, not resolved.** When an enclosing-function
-    local and a class variable share a name *and* a method captures the enclosing
-    one, CPython keeps the two distinct (a class-dict entry vs. a closure cell).
+    local and a class variable share a name *and* a method or nested class
+    captures the enclosing one (e.g. `def f(): x = 1; class Outer: x = 2; class Inner: y = x`),
+    CPython keeps the two distinct (a class-dict entry vs. a closure cell).
     Monty maps one name to a single slot and so cannot represent both; it raises
     `NotImplementedError` at compile time ("class member 'x' that shadows a
     captured variable of the same name from an enclosing scope") rather than
@@ -511,20 +514,23 @@ every construction request. Divergences:
     (a `type()` namespace may bind its own; see [typing.md](typing.md#annotations)), and explicit
     `obj.__repr__()` / `obj.__str__()` calls when the class defines none, all
     raise `AttributeError`.
-- Class-body statements other than a `def`, a simple `name [: T] = <expr>`
-    variable assignment, `pass`, `...`, or a docstring, e.g. `if`/`for`/`while`
-    in the class body, or tuple/multiple assignment targets (rejected at parse
-    time).
+- Class-body statements other than a `def`, a nested `class`, a simple
+    `name [: T] = <expr>` variable assignment, `del`, `pass`, `...`, or a docstring,
+    e.g. `if`/`for`/`while` in the class body, or tuple/multiple assignment
+    targets (rejected at parse time).
 - Assignment expressions (`:=`) that bind in the class-body scope: in
-    class-variable values, method parameter defaults, and lambda parameter
-    defaults (rejected at parse time). In CPython the walrus target becomes a
+    class-variable values, method parameter defaults, lambda parameter
+    defaults, and a nested class's decorators, base classes, or keyword
+    arguments (rejected at parse time). In CPython the walrus target becomes a
     class member (`class C: x = (y := 5)` gives `C.y`); Monty's class-namespace
     assembly only records directly-assigned names, so the syntax is reserved
     rather than silently dropping the binding. A walrus inside a lambda *body*
-    (`f = lambda: (z := 1)`) binds in the lambda's own scope and works. A walrus
-    in a comprehension in the class body is also rejected (CPython rejects that
-    too, but as a `SyntaxError` with different wording).
-- `del obj.attr` (the `del` statement is unsupported generally).
+    (`f = lambda: (z := 1)`) or a nested class's method body binds in that
+    inner scope and works. A walrus in a comprehension in the class body is also
+    rejected (CPython rejects that too, but as a `SyntaxError` with different
+    wording).
+- **Implicit class attributes are not all bound during the class body.** For example, `del __module__` raises
+    `NameError`, where CPython deletes the binding.
 
 ## `object`
 

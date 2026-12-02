@@ -65,9 +65,6 @@ Divergences:
     still *evaluates the target expression*: `undefined.attr: int` raises
     `NameError` there and is silently dropped by Monty. With a value
     (`obj.attr: T = v`) Monty raises `NotImplementedError`.
-- Binding **`__annotations__` explicitly** in a class body that *also* has annotated names raises
-    `NotImplementedError` under `from __future__ import annotations`, where CPython merges the collected strings into
-    it. Without the import the binding is an ordinary member that `C.__annotations__` returns, as in CPython.
 - **A hand-written `__annotate__` closure runs with its real cells** in `FORWARDREF` and `STRING` format, where
     CPython substitutes a stringifier for an empty cell.
 

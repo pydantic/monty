@@ -268,6 +268,16 @@
 [suites."test_strftime.py".exclude]
 "test.test_strftime.StrftimeTest.test_strftime" = "The locale fixture and calendar module are unavailable in Monty."
 
+[suites."test_super.py".exclude]
+"test.test_super.TestSuper.test___class___modification_multithreaded" = "Monty does not provide threading."
+"test.test_super.TestSuper.test_cell_as_self" = "Monty does not expose function closure cells."
+"test.test_super.TestSuper.test_pickling" = "Monty does not provide pickle."
+"test.test_super.TestSuper.test_reassigned_new" = "Monty does not expose a class's __dict__, and this test uses CPython's internal specialization threshold."
+"test.test_super.TestSuper.test_special_methods" = "Monty does not implement the pickle protocol."
+"test.test_super.TestSuper.test_super_init_leaks" = "Monty does not expose super.__init__."
+"test.test_super.TestSuper.test_super_subclass___class__" = "Monty does not support subclassing super."
+"test.test_super.TestSuper.test_unusual_getattro" = "Monty does not support metaclasses or CPython's internal specialization threshold."
+
 [suites."test_tomllib/test_error.py".exclude]
 "test.test_tomllib.test_error.TestError.test_deprecated_tomldecodeerror" = "Monty does not implement warnings."
 "test.test_tomllib.test_error.TestError.test_invalid_parse_float" = "Monty does not accept parse_float."
