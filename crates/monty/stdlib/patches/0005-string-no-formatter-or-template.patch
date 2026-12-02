@@ -1,0 +1,22 @@
+Do not import _string or export Formatter and Template until Monty supports their dependencies.
+
+--- a/string/__init__.py
++++ b/string/__init__.py
+@@ -16,9 +16,7 @@
+ 
+ __all__ = ["ascii_letters", "ascii_lowercase", "ascii_uppercase", "capwords",
+            "digits", "hexdigits", "octdigits", "printable", "punctuation",
+-           "whitespace", "Formatter", "Template"]
+-
+-import _string
++           "whitespace"]
+ 
+ # Some strings for ctype-style character classification
+ whitespace = ' \t\n\r\v\f'
+@@ -330,3 +328,6 @@
+                 obj = obj[i]
+ 
+         return obj, first
++
++
++del Formatter, Template, _TemplatePattern, _sentinel_dict

@@ -28,7 +28,10 @@ compiles it on import. The files colorsys.py, shlex.py, textwrap.py and this.py
 are unmodified. In keyword, Monty replaces the bound frozenset membership methods
 with Python functions. In stat, Monty removes the optional _stat accelerator
 import. In io, Monty removes the abstract base classes, the Reader and Writer
-protocols and the _io names it does not provide. See patches/ for the source changes.
+protocols and the _io names it does not provide. In string, Monty does not import
+_string or export Formatter and Template. In types, Monty retains only the supported
+type aliases and class helpers, and avoids list slice assignment and namespace
+introspection. See patches/ for the source changes.
 
 A. HISTORY OF THE SOFTWARE
 ==========================

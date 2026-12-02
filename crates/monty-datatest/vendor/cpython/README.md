@@ -24,7 +24,7 @@ It does not implement class or module fixtures, runtime skips, or expected failu
 
 [`skips.toml`](skips.toml) affects Monty only.
 Under `[suites."<file>".exclude]`, list exact `unittest` IDs with reasons.
-If the file cannot even load in Monty, use `skip = "<reason>"` under `[suites."<file>"]` instead of listing methods.
+Patch import-time blockers so every enabled suite loads and runs at least one method on Monty.
 Stale IDs and enabled suites with no runnable methods are errors.
 Use `--nocapture` to see manifest exclusions and native `unittest` runtime skips.
 

@@ -54,6 +54,7 @@ files = [
     "shlex.pyi",
     "stat.pyi",
     "statistics.pyi",
+    "string/__init__.pyi",
     "textwrap.pyi",
     "this.pyi",
     "time.pyi",

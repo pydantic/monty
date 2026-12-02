@@ -19,24 +19,6 @@ Declare the textwrap fixture attribute initialized by subclasses.
  
      def test_fnmatchcase(self):
          check = self.check_match
-@@ -93,7 +93,7 @@
-         check('usr\\bin', 'usr\\bin')
- 
-     def test_char_set(self):
--        import string
-+        import string  # ty: ignore[import-not-found]
- 
-         check = self.check_match
-         tescases = string.ascii_lowercase + string.digits + string.punctuation
-@@ -121,7 +121,7 @@
-         check('[!]', '[!]')
- 
-     def test_range(self):
--        import string
-+        import string  # ty: ignore[import-not-found]
- 
-         check = self.check_match
-         tescases = string.ascii_lowercase + string.digits + string.punctuation
 @@ -205,10 +205,10 @@
          check('a[Z-/]b', r'a[Z-\]b', False)
  
