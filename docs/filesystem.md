@@ -153,7 +153,7 @@ and shadow a mounted file before it runs as code.
 To refuse one, raise `FileNotFoundError`, `NotADirectoryError`, `IsADirectoryError` or `PermissionError`, which skips
 that file even when a mount holds it; any other error fails the import.
 Only a name `external_modules` lacks is searched for: a factory exception is the import's error, and no file is read.
-With [type checking](type-checking.md#imports-from-mounted-files) enabled, the checker reads the file before execution:
+With [type checking](type-checking.md#imports-from-mounted-files) enabled, the checker reads a neighbouring `.pyi` or falls back to `.py` without running it:
 
 === "Python"
 

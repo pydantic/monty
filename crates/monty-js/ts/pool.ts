@@ -88,7 +88,7 @@ export interface CheckoutOptions {
   scriptName?: string
   /** Resource limits enforced inside the worker for the whole session. */
   limits?: ResourceLimits
-  /** Type-check each fed snippet before executing it (default false), using source for static imports from mounts. */
+  /** Type-check each fed snippet before executing it (default false). */
   typeCheck?: boolean
   /** Global type-checking stubs. Supply module stubs through `ExternalModule.stubs` in `externalModules`. */
   typeCheckStubs?: string

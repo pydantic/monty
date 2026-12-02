@@ -66,7 +66,7 @@ pub struct TypeCheckContext<'a> {
 pub struct TypeChecker {
     db: MemoryDb,
     next_revision: u128,
-    /// Paths of `.py` dependencies installed for the previous check.
+    /// Paths of file dependencies installed for the previous check.
     import_paths: Vec<SystemPathBuf>,
 }
 
@@ -227,10 +227,11 @@ impl TypeChecker {
             .map(|(name, file)| {
                 ModuleStub::validate_module(name).map_err(to_string)?;
                 let stem = name.replace('.', "/");
+                let extension = if file.is_stub() { "pyi" } else { "py" };
                 let path = if package_dir(&file.path).is_some() {
-                    root.join(format!("{stem}/__init__.py"))
+                    root.join(format!("{stem}/__init__.{extension}"))
                 } else {
-                    root.join(format!("{stem}.py"))
+                    root.join(format!("{stem}.{extension}"))
                 };
                 Ok((path, file.source.as_str()))
             })

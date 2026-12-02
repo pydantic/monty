@@ -25,6 +25,8 @@ pub(crate) struct ModuleCache(BTreeMap<String, CachedModule>);
 struct CachedModule {
     module: HeapId,
     initializing: bool,
+    // TODO: move this ID to FileModule. Reclaiming source text also requires
+    // compiled code to keep its traceback source alive independently of the module.
     /// Interned filename and source of this particular load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<StringId>,

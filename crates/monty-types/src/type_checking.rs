@@ -109,6 +109,9 @@ pub struct TypeCheckState {
     /// File sources used for the current check, to verify first loads during execution.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_module_files: BTreeMap<String, ModuleFile>,
+    /// Files from checks that used mounted stubs, retained for later inference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cached_type_files: BTreeMap<String, ModuleFile>,
 }
 
 /// A host module's `.pyi`, written as a module or package tree for the type checker.

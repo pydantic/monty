@@ -30,7 +30,7 @@ use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_imp
 use monty_types::{
     CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, ImportArgs, ModuleFile,
     MontyException, MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits,
-    ResourceTracker, SOURCE_SCAN_THRESHOLD, SleepMode, TypeCheckingConfig, find_module_file,
+    ResourceTracker, SOURCE_SCAN_THRESHOLD, SleepMode, TypeCheckingConfig, find_module_file, find_module_type_file,
     memory_limit_with_headroom, validate_cwd,
 };
 use rustyline::{DefaultEditor, error::ReadlineError};
@@ -719,7 +719,7 @@ impl HostOs {
         // The CLI has no host modules: an import is a file on the mounts or nothing.
         if let OsFunctionCall::Import(args) = &call {
             let result = self.find_import_file(args).unwrap_or_else(|| call.no_handler_result());
-            return if let Some(expected) = self.checked_files.get(&args.module)
+            return if let Some(expected) = self.checked_files.get(&args.module).filter(|file| !file.is_stub())
                 && !matches!(&result, ExtFunctionResult::ModuleFile(file) if file == expected)
             {
                 MontyException::new(
@@ -749,12 +749,12 @@ impl HostOs {
 
     /// Resolves static dependencies of a one-shot script without running them.
     fn type_check_files(&mut self, code: &str, cwd: &str) -> Result<BTreeMap<String, ModuleFile>, MontyException> {
-        if self.mounts.is_some() {
+        if let Some(mounts) = &mut self.mounts {
             resolve_import_files(
                 code,
                 None,
                 cwd,
-                |args| self.find_import_file(args),
+                |args| find_module_type_file(args, |path| mounts.read_module(path)),
                 |file| type_check_nesting_exception(&file.source, &file.path, SOURCE_SCAN_THRESHOLD),
             )
         } else {

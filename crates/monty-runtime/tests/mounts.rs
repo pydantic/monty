@@ -69,11 +69,12 @@ fn unmounted_paths_report_permission_error() {
 }
 
 #[test]
-fn type_check_reads_mounted_modules() {
+fn type_check_prefers_mounted_stubs() {
     let dir = script_dir("from helpers import double\nprint(double(21))\n");
+    fs::write(dir.path().join("helpers.pyi"), "def double(x: int) -> int: ...\n").unwrap();
     fs::write(
         dir.path().join("helpers.py"),
-        "def double(x: int) -> int:\n    return x * 2\n",
+        "def double(x: str) -> str:\n    return x * 2\n",
     )
     .unwrap();
     let mount = format!("{}::/mnt", dir.path().display());

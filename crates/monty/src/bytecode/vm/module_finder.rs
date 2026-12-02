@@ -308,6 +308,10 @@ impl VM<'_> {
 
     /// Runs the file the host found as the module `name`.
     fn resume_import_file(&mut self, name: &str, file: ModuleFile) -> Result<FrameExit, RunError> {
+        if file.is_stub() {
+            let message = format!("import of '{name}' cannot execute a type stub");
+            return self.resume_with_exception(SimpleException::new_msg(ExcType::RuntimeError, message).into());
+        }
         let source = Arc::from(file.source);
         // Compiling is execution: it counts against the time limits.
         self.heap.tracker.on_execution_start();

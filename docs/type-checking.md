@@ -183,12 +183,12 @@ the checker enforces them.
 ## Imports from mounted files
 
 A type-checked feed with a mount resolves static imports through the [normal import search](filesystem.md#importing-modules).
-The checker uses the `.py` source, including dependencies imported through ordinary packages, without running their bodies.
-It checks the feed against the modules' types; it does not report diagnostics for the bodies of imported modules.
-A host module takes precedence even if it has no stubs.
+In each search directory, the checker looks for a package before a module, preferring `.pyi` to `.py` for each.
+A stub-only module can resolve for type checking but still fail to import at runtime: Monty never runs a `.pyi` file.
+The checker does not report diagnostics for the bodies of imported modules, and host modules take precedence even without stubs.
 
-A first load reads the file again at runtime and rejects a different path or source.
-Once a file module is loaded, later checks use the session's cached source, even without the original mount.
+If the checker uses `.py` source, the first runtime load rejects a different path or source.
+Later checks reuse loaded source and files retained from checks that used mounted stubs, including after restoring a snapshot.
 See [the file-module limitations](limitations/modules.md#modules-from-files) for imports that depend on runtime state.
 
 ## Sessions accumulate

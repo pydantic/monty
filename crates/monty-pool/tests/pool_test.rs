@@ -39,9 +39,9 @@ use monty_types::ExecutionClock;
 #[cfg(unix)]
 use monty_types::SourceRange;
 use monty_types::{
-    CallArgs, DateTimeSource, ExcType, ExtFunctionResult, IMPORT_CALL, IMPORT_STUBS_CALL, ImportArgs, ModuleFile,
-    ModuleRead, MontyException, MontyObject, MontyUuid, NameLookupResult, OsPolicy, PrintStream, RandomSeed,
-    RandomStart, ResourceLimits, SleepMode, TYPE_CHECK_IMPORT_CALL_ID, TypeCheckingConfig, TypeCheckingFormat,
+    CallArgs, DateTimeSource, ExcType, ExtFunctionResult, IMPORT_CALL, IMPORT_STUBS_CALL, IMPORT_STUBS_CALL_ID,
+    ImportArgs, ModuleFile, ModuleRead, MontyException, MontyObject, MontyUuid, NameLookupResult, OsPolicy,
+    PrintStream, RandomSeed, RandomStart, ResourceLimits, SleepMode, TypeCheckingConfig, TypeCheckingFormat,
     unstable::{self, MontyNode},
 };
 #[cfg(unix)]
@@ -513,7 +513,7 @@ async fn a_module_file_in_a_mount_is_imported() {
     let mut asked = Vec::new();
     while matches!(&event, TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_CALL) {
         let args = expect_import_args(event);
-        let answer = read_mounted_import(&mut session, &args).await;
+        let answer = read_mounted_import(&mut session, &args, false).await;
         asked.push((args.module, args.search_path));
         event = session.resume(answer, &mut no_print).await.unwrap();
     }
@@ -540,10 +540,21 @@ async fn a_module_file_in_a_mount_is_imported() {
 async fn mounted_imports_are_type_checked_before_execution() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("pkg")).unwrap();
-    fs::write(dir.path().join("pkg/__init__.py"), "from .ops import twice as twice\n").unwrap();
+    fs::write(
+        dir.path().join("pkg/__init__.py"),
+        "from .ops import twice as _twice\ndef twice(x: str) -> str:\n    return _twice(x)\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("pkg/__init__.pyi"), "from .ops import twice as twice\n").unwrap();
+    fs::write(dir.path().join("pkg/alias.py"), "Number = int\n").unwrap();
+    fs::write(
+        dir.path().join("pkg/ops.pyi"),
+        "from .alias import Number\ndef twice(x: Number) -> Number: ...\n",
+    )
+    .unwrap();
     fs::write(
         dir.path().join("pkg/ops.py"),
-        "def twice(x: int) -> int:\n    return x * 2\n",
+        "def twice(x: str) -> str:\n    return x * 2\n",
     )
     .unwrap();
     let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
@@ -587,15 +598,12 @@ async fn mounted_imports_are_type_checked_before_execution() {
         .await
         .unwrap_err();
     assert!(matches!(err, PoolError::Typing(_)), "expected Typing, got {err:?}");
-    fs::write(
-        dir.path().join("pkg/ops.py"),
-        "def twice(x: str) -> str:\n    return x * 2\n",
-    )
-    .unwrap();
-    let event = restored
-        .feed("twice(3)", vec![], mount(), false, &mut no_print)
-        .await
-        .unwrap();
+    fs::write(dir.path().join("pkg/ops.pyi"), "def twice(x: str) -> str: ...\n").unwrap();
+    fs::write(dir.path().join("pkg/alias.py"), "Number = str\n").unwrap();
+    let first = restored
+        .feed("from pkg import twice\ntwice(3)", vec![], mount(), false, &mut no_print)
+        .await;
+    let event = answer_mounted_type_check(&mut restored, first, false).await.unwrap();
     assert_eq!(expect_complete(event), MontyObject::int(6));
     restored.finish().await.unwrap();
 }
@@ -614,18 +622,12 @@ async fn mounted_imports_cannot_execute_different_source_than_was_checked() {
         .unwrap();
     assert_eq!(expect_import_stubs(event), ["helpers"]);
     let event = session.resume(ResumeValue::NotFound, &mut no_print).await.unwrap();
-    assert!(matches!(
-        &event,
-        TurnEvent::OsCall {
-            call_id: TYPE_CHECK_IMPORT_CALL_ID,
-            ..
-        }
-    ));
-    let answer = read_mounted_import(&mut session, &expect_import_args(event)).await;
+    let args = expect_import_args_for(event, IMPORT_STUBS_CALL);
+    let answer = read_mounted_import(&mut session, &args, true).await;
     let event = session.resume(answer, &mut no_print).await.unwrap();
-    assert!(matches!(&event, TurnEvent::OsCall { call_id, .. } if *call_id != TYPE_CHECK_IMPORT_CALL_ID));
+    let args = expect_import_args(event);
     fs::write(&path, "value: str = 'different'\n").unwrap();
-    let answer = read_mounted_import(&mut session, &expect_import_args(event)).await;
+    let answer = read_mounted_import(&mut session, &args, false).await;
     let err = session.resume(answer, &mut no_print).await.unwrap_err();
     let PoolError::Runtime(exc) = err else {
         panic!("expected Runtime, got {err:?}");
@@ -642,15 +644,21 @@ async fn answer_mounted_type_check(
     let mut event = first?;
     loop {
         let answer = match &event {
-            TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_STUBS_CALL => ResumeValue::NotFound,
             TurnEvent::OsCall {
-                function_name, call_id, ..
-            } if function_name == IMPORT_CALL => {
-                assert!(
-                    executes || *call_id == TYPE_CHECK_IMPORT_CALL_ID,
-                    "the rejected feed began executing"
-                );
-                read_mounted_import(session, &expect_import_args(event)).await
+                function_name,
+                args,
+                call_id,
+                ..
+            } if function_name == IMPORT_STUBS_CALL => {
+                assert_eq!(*call_id, IMPORT_STUBS_CALL_ID);
+                match ImportArgs::from_call_args(args) {
+                    Some(search) => read_mounted_import(session, &search, true).await,
+                    None => ResumeValue::NotFound,
+                }
+            }
+            TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_CALL => {
+                assert!(executes, "the rejected feed began executing");
+                read_mounted_import(session, &expect_import_args(event), false).await
             }
             _ => return Ok(event),
         };
@@ -658,8 +666,8 @@ async fn answer_mounted_type_check(
     }
 }
 
-async fn read_mounted_import(session: &mut Checkout, import: &ImportArgs) -> ResumeValue {
-    for path in import.candidates() {
+async fn read_mounted_import(session: &mut Checkout, import: &ImportArgs, stubs: bool) -> ResumeValue {
+    for path in import.candidates_with_stubs(stubs) {
         match session.read_from_mounts(&path).await.unwrap() {
             ModuleRead::Text(source) => return ResumeValue::ModuleFile(ModuleFile { path, source }),
             ModuleRead::Error(exc) => return ResumeValue::Error(exc),
@@ -3944,13 +3952,17 @@ fn expect_import(event: TurnEvent) -> String {
 
 /// The arguments of the `import` call `event` suspended on.
 fn expect_import_args(event: TurnEvent) -> ImportArgs {
+    expect_import_args_for(event, IMPORT_CALL)
+}
+
+fn expect_import_args_for(event: TurnEvent, name: &str) -> ImportArgs {
     let TurnEvent::OsCall {
         function_name, args, ..
     } = event
     else {
         panic!("expected the import to suspend, got {event:?}");
     };
-    assert_eq!(function_name, IMPORT_CALL);
+    assert_eq!(function_name, name);
     ImportArgs::from_call_args(&args).expect("well-formed import arguments")
 }
 

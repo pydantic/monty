@@ -23,7 +23,7 @@ use monty_types::{
     AssertMessageAnnotations, CallArgs, DEFAULT_MAX_SUSPENSIONS, ExcType, ExecutionClock, ExtFunctionResult,
     IMPORT_STUBS_CALL_ID, MONTY_VERSION, ModuleFile, ModuleRead, MontyException, MontyObject, MontyUuid,
     NameLookupResult, NamedValues, OsFunctionCall, OsPolicy, PrintStream, ResourceLimits, SleepMode, SourceRange,
-    TYPE_CHECK_IMPORT_CALL_ID, TypeCheckingConfig, validate_cwd,
+    TypeCheckingConfig, validate_cwd,
 };
 #[cfg(feature = "telemetry")]
 use opentelemetry::trace::{FutureExt, TraceContextExt};
@@ -320,11 +320,9 @@ pub enum TurnEvent {
     /// Answer host imports from the caller's modules before other handlers.
     /// [`OsFunctionCall::Import`] takes a module value, or, failing that, the module's
     /// [`ResumeValue::ModuleFile`] from its search path (the caller's `os` handler, then
-    /// [`Checkout::read_from_mounts`]). The sandbox runs the file except on
-    /// [`TYPE_CHECK_IMPORT_CALL_ID`], which only supplies source to the checker.
-    /// At runtime, `NotFound` / `NotHandled` raise the statement's miss error.
-    /// [`OsFunctionCall::ImportStubs`] takes a dict of dotted module paths to `.pyi` source
-    /// or `None` (a host module with no stub). Omit names the host does not serve.
+    /// [`Checkout::read_from_mounts`]). The sandbox runs the file; `NotFound` / `NotHandled` raise the import's miss error.
+    /// `import_stubs` asks for either host declarations ([`OsFunctionCall::ImportStubs`]) or a
+    /// file for the checker ([`OsFunctionCall::ImportTypeFile`]).
     OsCall {
         function_name: String,
         /// One arena holding every positional and keyword argument.
@@ -409,9 +407,7 @@ pub enum ResumeValue {
     /// No handler exists for the called name — the sandbox raises
     /// `NameError` (`ModuleNotFoundError` for an `import`).
     NotFound,
-    /// The module's `.py` file, answering an `import` call with a non-empty
-    /// search path (see [`Checkout::read_from_mounts`]). Type-check preflight
-    /// reads the source without running it.
+    /// A `.py` file for `import`, or a `.pyi` or `.py` file for the file-search form of `import_stubs`.
     ModuleFile(ModuleFile),
     /// No handler accepted this OS call — the sandbox raises the call's own
     /// no-handler default (`PermissionError` naming the path for filesystem
@@ -1238,7 +1234,7 @@ impl Checkout {
         // A worker that sent no search path predates file imports and cannot read the answer.
         let searches_files = matches!(
             os_call.as_deref(),
-            Some(OsFunctionCall::Import(args)) if !args.search_path.is_empty()
+            Some(OsFunctionCall::Import(args) | OsFunctionCall::ImportTypeFile(args)) if !args.search_path.is_empty()
         );
         if matches!(value, ResumeValue::ModuleFile(_)) && !searches_files {
             return Err(PoolError::Protocol(
@@ -1350,11 +1346,9 @@ impl Checkout {
         }
     }
 
-    /// Reads one candidate file of a pending `import` call through this feed's
-    /// mounts, without resuming the worker; [`ModuleRead::NotHandled`] when no
-    /// mount covers `path`. Any other pending suspension is a protocol error. A host answering an import itself reads each
-    /// [`ImportArgs::candidates`](monty_types::ImportArgs::candidates) path,
-    /// then resumes with [`ResumeValue::ModuleFile`] or [`ResumeValue::NotFound`].
+    /// Reads a candidate through the feed's mounts without resuming the worker.
+    /// Requires a pending `import` or `import_stubs` with a search path.
+    /// Returns [`ModuleRead::NotHandled`] if no mount covers the path.
     ///
     /// The read runs on tokio's blocking pool; dropping this future mid-read
     /// discards the worker on the next call, as for [`Self::resume_from_mounts`].
@@ -1363,7 +1357,8 @@ impl Checkout {
         let searches_files = matches!(
             &self.pending,
             Some(Pending::Call { os_call: Some(call), .. })
-                if matches!(call.as_ref(), OsFunctionCall::Import(args) if !args.search_path.is_empty())
+                if matches!(call.as_ref(), OsFunctionCall::Import(args) | OsFunctionCall::ImportTypeFile(args)
+                    if !args.search_path.is_empty())
         );
         if !searches_files {
             return Err(PoolError::Protocol(
@@ -2592,9 +2587,7 @@ impl Checkout {
                     // Accepting it elsewhere would falsely mark a suspended feed complete.
                     let type_checked = match &request.message.kind {
                         Some(pb::client_request::Kind::Feed(feed)) => !feed.skip_type_check,
-                        Some(pb::client_request::Kind::ResumeCall(resume)) => {
-                            matches!(resume.call_id, IMPORT_STUBS_CALL_ID | TYPE_CHECK_IMPORT_CALL_ID)
-                        }
+                        Some(pb::client_request::Kind::ResumeCall(resume)) => resume.call_id == IMPORT_STUBS_CALL_ID,
                         _ => false,
                     };
                     if !type_checked {

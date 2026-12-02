@@ -421,11 +421,30 @@ def test_type_check_and_runtime_use_the_same_import_callback(pool: Monty, test_d
     with pool.checkout(type_check=True) as session:
         session.feed_run("import os\nos.chdir('/data/subdir')", mount=md)
         assert session.feed_run(code, mount=md, os=os_handler) == snapshot(42)
-    assert reads == snapshot(['/data/subdir/helpers/__init__.py', '/data/subdir/helpers.py'] * 2)
+    assert reads == snapshot(
+        [
+            '/data/subdir/helpers/__init__.pyi',
+            '/data/subdir/helpers/__init__.py',
+            '/data/subdir/helpers.pyi',
+            '/data/subdir/helpers.py',
+            '/data/subdir/helpers/__init__.py',
+            '/data/subdir/helpers.py',
+        ]
+    )
+
+
+def test_mounted_stub_only_module_cannot_be_imported_at_runtime(pool: Monty, test_dir: Path):
+    (test_dir / 'declarations.pyi').write_text('value: int\n')
+    with MountDir(host_path=test_dir, virtual_path='/data', mode='read-only') as mount:
+        with pool.checkout(type_check=True) as session:
+            with pytest.raises(MontyRuntimeError) as exc_info:
+                session.feed_run('from declarations import value\nvalue + 1', mount=mount)
+            assert str(exc_info.value) == snapshot("ModuleNotFoundError: No module named 'declarations'")
 
 
 def test_host_module_without_stubs_still_shadows_a_mounted_module(pool: Monty, test_dir: Path):
     (test_dir / 'helpers.py').write_text('value: int = 42\n')
+    (test_dir / 'helpers.pyi').write_text('value: int\n')
     md = MountDir(host_path=test_dir, virtual_path='/data', mode='read-only')
     modules = {'helpers': ExternalModule({'value': 42})}
     with pool.checkout(type_check=True, type_check_format='concise', external_modules=modules) as session:

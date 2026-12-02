@@ -12,8 +12,10 @@ use ruff_python_ast::{
 };
 use ruff_python_parser::parse_module;
 
-const MAX_MODULES: usize = 128;
-const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum candidates discovered per feed or files retained for mounted stub inference.
+pub const MAX_IMPORT_MODULES: usize = 128;
+/// Maximum source bytes read per feed or retained for mounted stub inference.
+pub const MAX_IMPORT_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Resolves the static file imports of an already-guarded source through a synchronous host.
 /// `guard_source` applies the host's source nesting limit before parsing each dependency.
@@ -101,7 +103,7 @@ impl ImportFiles {
     /// Stores the file and queues its dependencies. As with `scan`, the caller guards nesting.
     pub fn add(&mut self, module: String, file: ModuleFile) -> Result<(), &'static str> {
         self.source_bytes = self.source_bytes.saturating_add(file.source.len());
-        if self.source_bytes > MAX_SOURCE_BYTES {
+        if self.source_bytes > MAX_IMPORT_SOURCE_BYTES {
             return Err("type-checked imports exceed 16 MiB of source");
         }
         let package = if package_dir(&file.path).is_some() {
@@ -134,7 +136,7 @@ impl ImportFiles {
             let optional = optional && end == name.len();
             if let Some(previous) = self.seen.get_mut(module) {
                 *previous &= optional;
-            } else if self.seen.len() == MAX_MODULES {
+            } else if self.seen.len() == MAX_IMPORT_MODULES {
                 return Err("type-checked imports exceed 128 module candidates");
             } else {
                 self.seen.insert(module.to_owned(), optional);
@@ -148,6 +150,7 @@ impl ImportFiles {
 /// The search directory for a conventional package initializer.
 pub(crate) fn package_dir(path: &str) -> Option<&str> {
     path.strip_suffix("/__init__.py")
+        .or_else(|| path.strip_suffix("/__init__.pyi"))
 }
 
 /// Walks imports in every scope, including relative imports within a file module.

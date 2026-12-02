@@ -39,7 +39,7 @@ line numbers are adjusted back to the original source.
 Each `ModuleStub` becomes a `.pyi` module or package tree, resolved through imports rather than star-imported.
 `scan_imports` collects committed imports into a `prelude`, injected before the stubs' star import so later snippets
 can use earlier imports.
-`run_with_imports` also accepts resolved `.py` files for inference, keyed by dotted module name.
+`run_with_imports` accepts resolved `.pyi` or `.py` files for inference, keyed by dotted module name.
 `ImportFiles` discovers static dependencies and yields the search arguments; the caller supplies the sources.
 Synchronous hosts can drive the whole search with `resolve_import_files`.
 

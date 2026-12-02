@@ -12,7 +12,7 @@ use std::{
 use monty::type_check_nesting_exception;
 use monty_fs::{MountMode, MountTable};
 use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
-use monty_types::{ModuleStub, SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_file};
+use monty_types::{ModuleStub, SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_type_file};
 use pyo3::prelude::*;
 use serde::Deserialize;
 
@@ -230,7 +230,7 @@ pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
             if module_stubs.iter().any(|stub| stub.module() == args.module) {
                 None
             } else {
-                find_module_file(args, |path| mounts.read_module(path))
+                find_module_type_file(args, |path| mounts.read_module(path))
             }
         },
         |file| type_check_nesting_exception(&file.source, &file.path, SOURCE_SCAN_THRESHOLD),

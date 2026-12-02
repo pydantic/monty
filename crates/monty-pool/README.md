@@ -428,8 +428,8 @@ A bare disconnect is never resumed, since the request may have run.
 Before type checking a feed, `import_stubs` requests host module stubs once per module per session.
 Answer with a dict of dotted module paths to `.pyi` source or `None` for host modules without stubs.
 Omit names the host does not serve, or use `NotHandled` if it serves none of the requested modules.
-In a feed with mounts, `import` with `TYPE_CHECK_IMPORT_CALL_ID` asks for the source for type checking, not execution.
-Use the same `Checkout::read_from_mounts` candidate search as for a runtime `import`.
+In a feed with mounts, `import_stubs` can also ask for one module with a search path.
+Read `ImportArgs::candidates_with_stubs(true)` through `Checkout::read_from_mounts` and answer with `ModuleFile` or `NotFound`.
 `typing.get_type_hints()` of a host function or class asks the host with `OsFunctionCall::GetTypeHints`,
 naming the function or the `ClassType` id; answer with a dict of hints, or `NotHandled` for `{}`.
 

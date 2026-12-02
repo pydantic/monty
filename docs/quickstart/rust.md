@@ -412,8 +412,8 @@ Answer with a dict of [`ModuleStub`](../api/rust/monty-types.md#modulestub) name
 using `None` for a host module without a stub, omitting unserved names, or returning `NotHandled` if none are served.
 The pool and worker enforce the [import-stub storage budget](../resource-limits.md#import-stubs).
 The session retains these stubs in its dumps.
-A type-checked feed with mounts can also request `Import` with the reserved `TYPE_CHECK_IMPORT_CALL_ID` before it runs.
-Answer it with the same file search as a runtime `Import`; the worker uses the returned source for checking, not execution.
+For a type-checked feed with mounts, `import_stubs` can instead ask for one module by name and search path.
+Use [`ImportArgs::candidates_with_stubs`](../api/rust/monty-types.md#importargs) to prefer `.pyi` to `.py`, and answer with `ModuleFile` or `NotFound`.
 
 [`FunctionCall`](../api/rust/monty.md#functioncall), [`OsCall`](../api/rust/monty.md#oscall), [`NameLookup`](../api/rust/monty.md#namelookup) and [`ResolveFutures`](../api/rust/monty.md#resolvefutures) expose `abort`, which raises a host-supplied
 [`MontyException`](../api/rust/monty-types.md#montyexception) uncatchably at the suspension point and unwinds the run with a traceback.

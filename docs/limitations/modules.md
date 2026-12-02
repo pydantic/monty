@@ -232,7 +232,8 @@ Differences from CPython:
 - No bytecode is cached: each session compiles every module it imports.
     The source of an imported module stays allocated for the rest of the session, counted against `max_memory`.
 - [Type checking file imports](../type-checking.md#imports-from-mounted-files) uses the working directory at the start
-    of the feed and the directory containing each package's `__init__.py`.
+    of the feed and the directory containing each package's `__init__.py` or `__init__.pyi`.
+    It checks local stubs, not PEP 561 `-stubs` packages or installed-package metadata.
     It does not follow changes made by `os.chdir()` or assignments to `__path__` in the feed, or discover imports in
     dynamically compiled code.
     A script named `main.py` cannot type-check a mounted `import main`; use a different script name.

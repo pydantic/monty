@@ -715,13 +715,13 @@ pub mod ext_function_result {
         /// suspension; the worker computes it from its retained call payload.
         #[prost(message, tag = "5")]
         NotHandled(super::Unit),
-        /// The module's `.py` file, answering an `import` call with a non-empty
-        /// `search_path`; the worker runs it as the module.
+        /// A `.py` file for Import, or a `.pyi` or `.py` file for ImportStubs.file.
+        /// Only Import runs the file.
         #[prost(message, tag = "6")]
         ModuleFile(super::ModuleFile),
     }
 }
-/// A module's file found on an `import` call's search path.
+/// A module's file found on a virtual search path.
 #[derive(Clone, PartialEq, Eq, Hash, crate::budgeted_prost::Message)]
 #[prost(prost_path = "crate::budgeted_prost")]
 pub struct ModuleFile {
@@ -948,8 +948,7 @@ pub struct Feed {
     /// suspend like any call, for a client that answers every call itself.
     #[prost(bool, tag = "7")]
     pub stream_async_calls: bool,
-    /// Allow source-only `Import` requests before type checking this feed. They
-    /// use call ID 4294967294 and do not execute the returned module file.
+    /// Allow the file-search form of ImportStubs before type checking this feed.
     #[prost(bool, tag = "8")]
     pub resolve_type_check_imports: bool,
 }
@@ -1420,14 +1419,19 @@ pub mod os_call {
             crate::budgeted_prost::alloc::string::String,
         >,
     }
-    /// The argument of `OsCall.import_stubs`, in source order.
+    /// Ask for host module declarations or search for one module's typing file.
     #[derive(Clone, PartialEq, Eq, Hash, crate::budgeted_prost::Message)]
     #[prost(prost_path = "crate::budgeted_prost")]
     pub struct ImportStubs {
+        /// Host module names, in source order. Empty when searching for a file.
         #[prost(string, repeated, tag = "1")]
         pub modules: crate::budgeted_prost::alloc::vec::Vec<
             crate::budgeted_prost::alloc::string::String,
         >,
+        /// The same virtual search path as Import, but prefer .pyi to .py.
+        /// Only sent to clients that set Feed.resolve_type_check_imports.
+        #[prost(message, optional, tag = "2")]
+        pub file: ::core::option::Option<Import>,
     }
     /// The host object `OsCall.get_type_hints` asks about.
     #[derive(Clone, PartialEq, Eq, Hash, crate::budgeted_prost::Message)]

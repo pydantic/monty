@@ -583,13 +583,13 @@ message ExtFunctionResult {
     // calls, RuntimeError for the rest). Only valid answering an `OsCall`
     // suspension; the worker computes it from its retained call payload.
     Unit not_handled = 5;
-    // The module's `.py` file, answering an `import` call with a non-empty
-    // `search_path`; the worker runs it as the module.
+    // A `.py` file for Import, or a `.pyi` or `.py` file for ImportStubs.file.
+    // Only Import runs the file.
     ModuleFile module_file = 6;
   }
 }
 
-// A module's file found on an `import` call's search path.
+// A module's file found on a virtual search path.
 message ModuleFile {
   // The virtual path it was read from.
   string path = 1;
@@ -771,8 +771,7 @@ message Feed {
   // (see `Configure.accepts_streamed_calls`, which must also be set). False makes them
   // suspend like any call, for a client that answers every call itself.
   bool stream_async_calls = 7;
-  // Allow source-only `Import` requests before type checking this feed. They
-  // use call ID 4294967294 and do not execute the returned module file.
+  // Allow the file-search form of ImportStubs before type checking this feed.
   bool resolve_type_check_imports = 8;
 }
 
@@ -1200,9 +1199,13 @@ message OsCall {
     repeated string search_path = 2;
   }
 
-  // The argument of `OsCall.import_stubs`, in source order.
+  // Ask for host module declarations or search for one module's typing file.
   message ImportStubs {
+    // Host module names, in source order. Empty when searching for a file.
     repeated string modules = 1;
+    // The same virtual search path as Import, but prefer .pyi to .py.
+    // Only sent to clients that set Feed.resolve_type_check_imports.
+    Import file = 2;
   }
 
   // The host object `OsCall.get_type_hints` asks about.

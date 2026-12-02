@@ -325,7 +325,8 @@ Shared source strings and duplicate entries also count separately.
 This conservative estimate prevents compact replies from expanding into large collections of files and copied sources.
 It excludes temporary string copies and the type checker's database and analysis allocations, so it does not cap peak or total session memory.
 
-A type-checked feed can discover up to 128 module candidates and load up to 16 MiB of `.py` source for the check.
+A type-checked feed can discover up to 128 module candidates and read up to 16 MiB of `.pyi` and `.py` source.
+The retained mounted-stub cache has the same limits on file count and source size.
 The worker requests files from the host through OS calls that count toward `max_suspensions`.
 
 ## What is not covered
