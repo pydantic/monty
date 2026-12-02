@@ -446,9 +446,7 @@ fn run_progress_round_trip_multiple_calls() {
     assert_eq!(result.into_complete().unwrap(), MontyObject::int(30)); // 10 + 20
 }
 
-/// Live `itertools` iterators on the heap survive a round-trip with their state
-/// intact — the only coverage that carries `HeapData::Itertools` through
-/// the dump codec, since a `MontyRun` dump holds compiled code and no heap at all.
+/// Live `itertools` iterators keep their positions across a dump round-trip.
 #[test]
 fn run_progress_round_trip_preserves_itertools_iterators() {
     let code = r"
@@ -491,6 +489,39 @@ ext_fn(0)
     let call = loaded.into_function_call().expect("should be at function call");
     let from_loaded = call.resume(MontyObject::int(0), PrintWriter::Stdout).unwrap();
     assert_eq!(from_loaded.into_complete().unwrap(), expected);
+}
+
+#[test]
+fn run_progress_round_trip_during_pair_unpacking_loops() {
+    let code = r"
+from itertools import combinations
+
+rows = {'a': [10], 'bb': [20]}
+total = 0
+for key, value in rows.items():
+    for a, b in combinations([1, 2, 4], 2):
+        if total == 0:
+            total = ext_fn(len(key), a, b, value[0])
+        total += len(key) * 100 + a * 10 + b + value[0]
+total
+";
+    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let progress = runner
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let progress = resolve_name_lookups(progress).unwrap();
+    let loaded = round_trip_progress(&progress);
+
+    for progress in [progress, loaded] {
+        let call = progress.into_function_call().unwrap();
+        assert_eq!(call.function_name, "ext_fn");
+        assert_eq!(
+            call.args.args().collect::<Vec<_>>(),
+            [1, 1, 2, 10].map(MontyObject::int)
+        );
+        let resumed = call.resume(MontyObject::int(7), PrintWriter::Stdout).unwrap();
+        assert_eq!(resumed.into_complete().unwrap(), MontyObject::int(1097));
+    }
 }
 
 /// A live `functools.partial` on the heap survives a round-trip with its bound

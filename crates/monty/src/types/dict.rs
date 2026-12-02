@@ -1983,30 +1983,32 @@ impl_dict_iterator!(
     }
 );
 
+impl<'h> HeapReadMut<'h, DictItemIterator> {
+    pub(crate) fn next_pair(&self, vm: &mut VM<'h>) -> RunResult<Option<[Value; 2]>> {
+        let (cursor, pair) = {
+            let state = self.get(vm.heap);
+            let HeapData::Dict(dict) = vm.heap.get(state.source_id()) else {
+                unreachable!("dict iterator must retain a dict")
+            };
+            let (cursor, entry) = state.0.step(dict);
+            let pair = entry.map(|entry| {
+                entry.map(|entry| [entry.key.clone_with_heap(vm.heap), entry.value.clone_with_heap(vm.heap)])
+            });
+            (cursor, pair)
+        };
+        self.get_mut(vm.heap).0.cursor = cursor;
+        pair
+    }
+}
+
 impl_dict_iterator!(
     DictItemIterator,
     Type::DictItemIterator,
     HeapData::DictItemIterator,
     |this: &HeapReadMut<'h, DictItemIterator>, vm: &mut VM<'h>| {
-        let (cursor, item) = {
-            let HeapData::Dict(dict) = vm.heap.get(this.get(vm.heap).source_id()) else {
-                unreachable!("dict iterator must retain a dict")
-            };
-            let (cursor, entry) = this.get(vm.heap).0.step(dict);
-            (
-                cursor,
-                entry.map(|entry| {
-                    entry.map(|entry| {
-                        allocate_tuple(
-                            smallvec![entry.key.clone_with_heap(vm.heap), entry.value.clone_with_heap(vm.heap)],
-                            vm.heap,
-                        )
-                    })
-                }),
-            )
-        };
-        this.get_mut(vm.heap).0.cursor = cursor;
-        item
+        Ok(this
+            .next_pair(vm)?
+            .map(|[key, value]| allocate_tuple(smallvec![key, value], vm.heap)))
     }
 );
 

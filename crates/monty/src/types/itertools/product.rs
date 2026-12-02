@@ -66,6 +66,10 @@ impl Product {
         }
     }
 
+    pub(super) fn has_pair_width(&self) -> bool {
+        self.indices.len() == 2
+    }
+
     /// Moves `indices` to the next element, or reports that there is none.
     ///
     /// An odometer: the rightmost slot steps, and one that wraps carries into
@@ -114,4 +118,23 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         .map(|(k, &i)| product.pools[k % width][i].clone_with_heap(vm.heap))
         .collect();
     Some(allocate_tuple(items, vm.heap))
+}
+
+pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<[Value; 2]> {
+    let ItertoolsIter::Product(source) = iter.get_mut(vm.heap) else {
+        unreachable!("dispatched on Kind::Product");
+    };
+    if !source.advance() {
+        return None;
+    }
+    let ItertoolsIter::Product(source) = iter.get(vm.heap) else {
+        unreachable!("dispatched on Kind::Product");
+    };
+    let indices: &[usize; 2] = source.indices.as_slice().try_into().expect("checked result width");
+    let width = source.pools.len();
+    let [first, second] = *indices;
+    Some([
+        source.pools[0][first].clone_with_heap(vm.heap),
+        source.pools[1 % width][second].clone_with_heap(vm.heap),
+    ])
 }

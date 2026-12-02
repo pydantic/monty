@@ -78,6 +78,10 @@ impl Combinations {
         pool_dec_ref_ids(&mut self.pool, stack);
     }
 
+    pub(super) fn has_pair_width(&self) -> bool {
+        self.indices.len() == 2
+    }
+
     /// Moves `indices` to the next combination, or reports that there is none.
     ///
     /// The rightmost slot below its ceiling steps up and every slot after it
@@ -127,4 +131,22 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         unreachable!("dispatched on Kind::Combinations")
     };
     Some(gather(&combinations.pool, &combinations.indices, vm.heap))
+}
+
+pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<[Value; 2]> {
+    let ItertoolsIter::Combinations(source) = iter.get_mut(vm.heap) else {
+        unreachable!("dispatched on Kind::Combinations");
+    };
+    if !source.advance() {
+        return None;
+    }
+    let ItertoolsIter::Combinations(source) = iter.get(vm.heap) else {
+        unreachable!("dispatched on Kind::Combinations");
+    };
+    let indices: &[usize; 2] = source.indices.as_slice().try_into().expect("checked result width");
+    let [first, second] = *indices;
+    Some([
+        source.pool[first].clone_with_heap(vm.heap),
+        source.pool[second].clone_with_heap(vm.heap),
+    ])
 }

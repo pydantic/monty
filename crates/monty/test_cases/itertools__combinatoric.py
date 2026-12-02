@@ -462,3 +462,13 @@ total = 0
 for a, b in itertools.permutations([1, 2, 3], 2):
     total += a * 10 + b
 assert total == 132
+
+assert [a * 10 + b for a, b in itertools.combinations_with_replacement([1, 2], 2)] == [11, 12, 22]
+assert [a * 10 + b for a, b in itertools.product([1, 2], repeat=2)] == [11, 12, 21, 22]
+assert [a * 10 + b for a, b in itertools.product([1, 2], [])] == []
+
+try:
+    for a, b in itertools.combinations([1, 2, 3], 3):
+        assert False, 'expected unpacking to fail'
+except ValueError as exc:
+    assert str(exc) == 'too many values to unpack (expected 2, got 3)'

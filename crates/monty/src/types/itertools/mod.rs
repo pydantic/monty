@@ -61,7 +61,7 @@ use crate::types::Dict;
 use crate::{
     bytecode::{CallResult, VM},
     exception_private::RunResult,
-    heap::{HeapId, HeapItem, HeapObjectRead},
+    heap::{HeapId, HeapItem, HeapObjectRead, HeapReadMut},
     types::{LazyHeapSet, PyTrait, Type, TypeRef},
     value::Value,
 };
@@ -289,6 +289,20 @@ impl ItertoolsIter {
             Self::Grouper(grouper) => grouper.for_each_child_id(on_child),
             Self::Tee(tee) => tee.for_each_child_id(on_child),
             Self::TeeBlock(block) => block.for_each_child_id(on_child),
+        }
+    }
+}
+
+impl<'h> HeapReadMut<'h, ItertoolsIter> {
+    /// Outer `None` leaves the iterator untouched for ordinary dispatch.
+    pub(crate) fn next_direct_pair(&self, vm: &mut VM<'h>) -> Option<RunResult<Option<[Value; 2]>>> {
+        match self.get(vm.heap) {
+            ItertoolsIter::Product(source) if source.has_pair_width() => Some(Ok(product::next_pair(self, vm))),
+            ItertoolsIter::Combinations(source) if source.has_pair_width() => {
+                Some(Ok(combinations::next_pair(self, vm)))
+            }
+            ItertoolsIter::Pairwise(_) => Some(pairwise::next_pair(self, vm)),
+            _ => None,
         }
     }
 }

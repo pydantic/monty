@@ -1785,7 +1785,27 @@ impl<'h> VM<'h> {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
                     let stack_base = self.stack.len();
-                    let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
+                    let mut iterator = PyValue::from_heap(heap_id, self.heap);
+                    let pair = match &iterator {
+                        PyValue::DictItemIterator(dict) if self.can_unpack_next_pair(countdown) => {
+                            Some(dict.next_pair(self))
+                        }
+                        PyValue::Itertools(iter) if self.can_unpack_next_pair(countdown) => iter.next_direct_pair(self),
+                        _ => None,
+                    };
+                    let result = match pair {
+                        Some(Ok(Some([left, right]))) => {
+                            self.push(right);
+                            self.push(left);
+                            self.current_frame.ip += 2;
+                            countdown -= 1;
+                            continue;
+                        }
+                        Some(Ok(None)) => Ok(None),
+                        Some(Err(error)) => Err(error),
+                        None => iterator.py_next(self),
+                    };
+                    drop(iterator);
                     match result {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
                         Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),
@@ -2540,6 +2560,14 @@ impl<'h> VM<'h> {
     #[inline]
     pub(crate) fn push(&mut self, value: Value) {
         self.stack.push(value);
+    }
+
+    fn can_unpack_next_pair(&self, countdown: u8) -> bool {
+        let ip = self.current_frame.ip;
+        // Use ordinary dispatch when the next instruction must poll or grow the stack.
+        countdown > 0
+            && self.stack.capacity() - self.stack.len() >= 2
+            && self.current_frame.bytecode.get(ip..ip + 2) == Some(&[Opcode::UnpackSequence as u8, 2])
     }
 
     /// Pops a value from the operand stack.

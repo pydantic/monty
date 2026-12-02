@@ -59,9 +59,13 @@ impl Pairwise {
     }
 }
 
+pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    Ok(next_pair(iter, vm)?.map(|pair| allocate_tuple(pair.into_iter().collect(), vm.heap)))
+}
+
 /// Pulls one item and pairs it with the one before, priming `previous` on the
 /// first step so a source of fewer than two items yields nothing.
-pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<[Value; 2]>> {
     let ItertoolsIter::Pairwise(pairwise) = iter.get(vm.heap) else {
         unreachable!("dispatched on Kind::Pairwise")
     };
@@ -108,7 +112,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         .expect("previous was primed above")
         .clone_with_heap(vm.heap);
 
-    // Guarded rather than deferred: `first` is handed to the tuple on success,
+    // Guarded rather than deferred: `first` is yielded on success,
     // and released on both the exhausted and the raising path.
     let mut first_guard = DropGuard::new(first, vm);
     let (_, this) = first_guard.as_parts_mut();
@@ -127,7 +131,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     // a re-entrant call may have moved it on since `first` was cloned.
     let displaced = pairwise.previous.replace(retained);
     displaced.drop_with(vm);
-    Ok(Some(allocate_tuple([first, second].into_iter().collect(), vm.heap)))
+    Ok(Some([first, second]))
 }
 
 /// Advances the source, releasing it and `previous` once it stops.
