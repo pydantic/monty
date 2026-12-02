@@ -30,7 +30,6 @@ use crate::{
         ModuleFunctions,
         base64::{b64_decode, b64_encode_reserving, binascii_error, decode_input_described},
     },
-    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{Module, PyTrait, Type, bytes::allocate_bytes},
     value::Value,
@@ -403,11 +402,7 @@ struct A2bQpArgs {
 /// wraps modulo 2**32 rather than rejecting a value out of range — so a
 /// negative or huge `crc` seed is accepted, as CPython accepts it.
 fn wrapping_u32(value: &Value, vm: &VM<'_>) -> RunResult<u32> {
-    match value.py_value(vm) {
-        PyValue::Int(integer) => Ok(integer.wrapping_u32(vm)),
-        PyValue::Bool(value) => Ok(u32::from(value)),
-        _ => Err(ExcType::type_error_not_integer(&value.py_type_name(vm))),
-    }
+    Ok(value.require_int(vm)?.wrapping_u32(vm))
 }
 
 /// Encodes bytes as lowercase hex, inserting `sep` every `bytes_per_sep` bytes.

@@ -18,6 +18,7 @@ use std::{
     sync::OnceLock,
 };
 
+use monty_macros::pyattrs;
 use monty_types::ResourceTracker;
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
@@ -27,12 +28,15 @@ use smallvec::smallvec;
 use self::arithmetic::IntArithmetic;
 use crate::{
     args::ArgValues,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
-    heap::{DropWithContext, Heap, HeapObjectRead, HeapReader},
+    heap::{Heap, HeapData, HeapId, HeapObjectRead, HeapReader},
     identity::Identity,
     intern::{LongIntId, StaticStrings},
+    py_attrs::{AttrDef, MethodCall, PyAttrs, native_method_value},
+    py_value::PyValue,
     resource_checks::{check_div_size, check_lshift_size, check_mult_size, check_pow_size},
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef,
@@ -71,6 +75,48 @@ static INT_MAX_STR_DIGITS_THRESHOLD: OnceLock<BigInt> = OnceLock::new();
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct LongInt(pub BigInt);
 
+/// An owned integer payload. Only the heap variant holds a counted reference.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) enum StoredInt {
+    #[serde(rename = "Int")]
+    Small(Unaligned<i64>),
+    #[serde(rename = "InternLongInt")]
+    Interned(Unaligned<LongIntId>),
+    #[serde(rename = "LongInt")]
+    Heap(Unaligned<HeapId>),
+}
+
+/// Byte alignment keeps the inline i64 and its tag in nine bytes.
+#[repr(C, packed)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct Unaligned<T: Copy>(T);
+
+impl StoredInt {
+    pub(super) fn from_value(value: Value) -> Self {
+        match value {
+            Value::Int(n) => Self::Small(Unaligned(n)),
+            Value::InternLongInt(id) => Self::Interned(Unaligned(id)),
+            Value::Ref(_) => Self::Heap(Unaligned(value.into_ref_id().expect("heap integer"))),
+            _ => unreachable!("int constructor returns an integer"),
+        }
+    }
+
+    pub(super) fn view<'h>(&self, heap: &HeapReader<'h>) -> PyInt<'h> {
+        match self {
+            Self::Small(n) => PyInt::Small(n.0),
+            Self::Interned(id) => PyInt::Interned(id.0),
+            Self::Heap(id) => PyInt::Heap(heap.read_as(id.0).expect("integer payload")),
+        }
+    }
+
+    pub(super) fn heap_id(&self) -> Option<HeapId> {
+        match self {
+            Self::Heap(id) => Some(id.0),
+            Self::Small(_) | Self::Interned(_) => None,
+        }
+    }
+}
+
 /// A Python integer view preserving small, interned-big and heap-big storage.
 /// Small-integer operations stay allocation-free unless their result overflows.
 pub(crate) enum PyInt<'h> {
@@ -80,6 +126,18 @@ pub(crate) enum PyInt<'h> {
 }
 
 impl<'h> PyInt<'h> {
+    /// Borrows large digits from the VM for operations that promote small integers.
+    pub(crate) fn into_bigint<'a>(self, vm: &'a VM<'h>) -> Cow<'a, BigInt> {
+        match self {
+            Self::Small(n) => Cow::Owned(n.into()),
+            Self::Interned(id) => Cow::Borrowed(vm.interns.get_long_int(id)),
+            Self::Heap(n) => match vm.heap.get(n.id()) {
+                HeapData::LongInt(value) => Cow::Borrowed(value.inner()),
+                _ => unreachable!("integer payload"),
+            },
+        }
+    }
+
     /// Formats the signed, prefixed representation used by `bin`, `oct` and `hex`.
     /// Panics for radices other than 2, 8 and 16.
     pub(crate) fn radix_repr(&self, radix: u32, vm: &VM<'h>) -> String {
@@ -229,9 +287,155 @@ impl<'h> PyInt<'h> {
         }
     }
 
+    fn property_value(&self, key: StaticStrings, heap: &HeapReader<'h>) -> Option<Value> {
+        Some(match key {
+            StaticStrings::Real | StaticStrings::Numerator => self.to_value(heap),
+            StaticStrings::Imag => Value::Int(0),
+            StaticStrings::Denominator => Value::Int(1),
+            _ => return None,
+        })
+    }
+
+    /// Reads an inherited int member, binding methods to the subclass instance.
+    pub(super) fn inherited_attr(&self, receiver: HeapId, name: &str, vm: &VM<'h>) -> Option<Value> {
+        let key = name.parse().ok()?;
+        if let Some(value) = self.property_value(key, vm.heap) {
+            return Some(value);
+        }
+        match key {
+            StaticStrings::DunderNew => Some(Value::Builtin(Builtins::Function(BuiltinsFunctions::IntNew))),
+            _ if matches!((PyIntImpl::TABLE.lookup)(key), Some(AttrDef::Method(_))) => {
+                vm.heap.inc_ref(receiver);
+                Some(native_method_value(Type::Int, key, Some(Value::Ref(receiver)), vm))
+            }
+            _ => None,
+        }
+    }
+
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
         allocate_tuple(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
+    }
+}
+
+pub(super) fn is_property(key: StaticStrings) -> bool {
+    matches!(
+        key,
+        StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator
+    )
+}
+
+/// Native members that stop Python class lookup from selecting a later mixin.
+pub(super) fn defines_member(name: &str) -> bool {
+    if name.starts_with("__") {
+        return matches!(
+            name,
+            "__new__"
+                | "__abs__"
+                | "__add__"
+                | "__radd__"
+                | "__sub__"
+                | "__rsub__"
+                | "__mul__"
+                | "__rmul__"
+                | "__truediv__"
+                | "__rtruediv__"
+                | "__floordiv__"
+                | "__rfloordiv__"
+                | "__mod__"
+                | "__rmod__"
+                | "__divmod__"
+                | "__rdivmod__"
+                | "__pow__"
+                | "__rpow__"
+                | "__and__"
+                | "__rand__"
+                | "__or__"
+                | "__ror__"
+                | "__xor__"
+                | "__rxor__"
+                | "__lshift__"
+                | "__rlshift__"
+                | "__rshift__"
+                | "__rrshift__"
+                | "__pos__"
+                | "__neg__"
+                | "__invert__"
+                | "__round__"
+                | "__trunc__"
+                | "__floor__"
+                | "__ceil__"
+                | "__int__"
+                | "__float__"
+                | "__index__"
+                | "__hash__"
+                | "__repr__"
+                | "__bool__"
+                | "__eq__"
+                | "__ne__"
+                | "__gt__"
+                | "__lt__"
+                | "__ge__"
+                | "__le__"
+                | "__format__"
+        );
+    }
+    name.parse::<StaticStrings>()
+        .is_ok_and(|key| is_property(key) || (PyIntImpl::TABLE.lookup)(key).is_some())
+}
+
+pub(crate) struct PyIntImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyIntImpl {
+    type Receiver = PyInt<'heap>;
+
+    #[pymethod(BitLength)]
+    fn bit_length<'h>(value: &PyInt<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("int.bit_length", vm.heap)?;
+        Ok(value.bit_length(vm))
+    }
+
+    #[pymethod(BitCount)]
+    fn bit_count<'h>(value: &PyInt<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("int.bit_count", vm.heap)?;
+        Ok(value.bit_count(vm))
+    }
+
+    #[pymethod(AsIntegerRatio)]
+    fn as_integer_ratio<'h>(value: &PyInt<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("int.as_integer_ratio", vm.heap)?;
+        Ok(value.as_integer_ratio(vm))
+    }
+
+    #[pymethod(IsInteger)]
+    fn is_integer(_: &PyInt<'_>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("int.is_integer", vm.heap)?;
+        Ok(Value::Bool(true))
+    }
+
+    #[pymethod(Conjugate)]
+    fn conjugate<'h>(value: &PyInt<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("int.conjugate", vm.heap)?;
+        Ok(value.to_value(vm.heap))
+    }
+
+    #[pyvalue(DunderNew)]
+    fn __new__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::IntNew))
+    }
+}
+
+pub(crate) fn call_int_descriptor<'h>(
+    receiver: &mut PyValue<'h>,
+    _attr: &EitherStr,
+    call: MethodCall,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    match receiver.int_subclass(vm) {
+        Some(integer) => call(&mut PyValue::Int(integer), args, vm),
+        None => call(receiver, args, vm),
     }
 }
 
@@ -443,6 +647,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
                     Value::Int(rhs) => *rhs,
                     Value::Bool(rhs) => i64::from(*rhs),
                     Value::Float(rhs) => return Ok(Some(Value::Float(*lhs as f64 * rhs))),
+                    rhs if let Some(big) = rhs.as_long_int(vm) => return multiply_bigint(big, &Value::Int(*lhs), vm),
                     _ => return Ok(None),
                 };
                 Ok(Some(match lhs.checked_mul(rhs) {
@@ -471,6 +676,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
                     Value::Int(rhs) => *rhs,
                     Value::Bool(rhs) => i64::from(*rhs),
                     Value::Float(rhs) => return Ok(Some(Value::Float(*lhs as f64 + rhs))),
+                    rhs if let Some(big) = rhs.as_long_int(vm) => return add_bigint(big, &Value::Int(*lhs), vm),
                     _ => return Ok(None),
                 };
                 Ok(Some(match lhs.checked_add(rhs) {
@@ -483,50 +689,17 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         }
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
-            Some(StaticStrings::BitLength) => {
-                args.check_zero_args("int.bit_length", vm.heap)?;
-                Ok(CallResult::Value(self.bit_length(vm)))
-            }
-            Some(StaticStrings::BitCount) => {
-                args.check_zero_args("int.bit_count", vm.heap)?;
-                Ok(CallResult::Value(self.bit_count(vm)))
-            }
-            Some(StaticStrings::AsIntegerRatio) => {
-                args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                Ok(CallResult::Value(self.as_integer_ratio(vm)))
-            }
-            Some(StaticStrings::IsInteger) => {
-                args.check_zero_args("int.is_integer", vm.heap)?;
-                Ok(CallResult::Value(Value::Bool(true)))
-            }
-            Some(StaticStrings::Conjugate) => {
-                args.check_zero_args("int.conjugate", vm.heap)?;
-                Ok(CallResult::Value(self.to_value(vm.heap)))
-            }
-            _ => {
-                args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm.interns)))
-            }
-        }
-    }
-
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        Ok(match attr.static_string(vm.interns) {
-            Some(StaticStrings::Real | StaticStrings::Numerator) => Some(CallResult::Value(self.to_value(vm.heap))),
-            Some(StaticStrings::Imag) => Some(CallResult::Value(Value::Int(0))),
-            Some(StaticStrings::Denominator) => Some(CallResult::Value(Value::Int(1))),
-            _ => None,
-        })
+        Ok(attr
+            .static_string(vm.interns)
+            .and_then(|key| self.property_value(key, vm.heap))
+            .map(CallResult::Value))
     }
 
     fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
         Err(match name.static_string(vm.interns) {
-            Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator) => {
-                ExcType::attribute_error_not_writable(name.as_str(vm.interns), "int")
-            }
+            Some(key) if is_property(key) => ExcType::attribute_error_not_writable(name.as_str(vm.interns), "int"),
             _ => ExcType::attribute_error_no_setattr("int", name.as_str(vm.interns)),
         })
     }
@@ -657,19 +830,6 @@ impl LongInt {
     /// Mirrors CPython's `PyLong_AsDouble`, which every mixed int/float operation goes through.
     pub fn to_f64_checked(&self) -> RunResult<f64> {
         bigint_to_f64_checked(&self.0)
-    }
-
-    /// Returns the number of significant bits in this LongInt.
-    ///
-    /// Zero returns 0 bits. For non-zero values, this is the position of the
-    /// highest set bit plus one.
-    pub fn bits(&self) -> u64 {
-        self.0.bits()
-    }
-
-    /// Returns the number of ones in the binary representation of the absolute value.
-    pub fn bit_count(&self) -> u64 {
-        self.0.magnitude().count_ones()
     }
 
     /// Checks whether converting this LongInt to a decimal string would exceed
@@ -1048,33 +1208,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     fn py_rrshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         IntArithmetic::rshift(self.get(vm.heap).inner(), other, vm, true)
     }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
-            Some(StaticStrings::BitLength) => {
-                args.check_zero_args("int.bit_length", vm.heap)?;
-                let bits = self.get(vm.heap).bits();
-                let result = match i64::try_from(bits) {
-                    Ok(small) => Value::Int(small),
-                    Err(_) => LongInt::new(BigInt::from(bits)).into_value(vm.heap),
-                };
-                Ok(CallResult::Value(result))
-            }
-            Some(StaticStrings::BitCount) => {
-                args.check_zero_args("int.bit_count", vm.heap)?;
-                let ones = self.get(vm.heap).bit_count();
-                let result = match i64::try_from(ones) {
-                    Ok(small) => Value::Int(small),
-                    Err(_) => LongInt::new(BigInt::from(ones)).into_value(vm.heap),
-                };
-                Ok(CallResult::Value(result))
-            }
-            _ => {
-                args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm.interns)))
-            }
-        }
-    }
 }
 
 /// Work above which `modular_pow` polls the time limit between exponent bits.
@@ -1196,11 +1329,7 @@ fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &Heap) -> RunResul
 
 /// Borrows or promotes an integer value into its arbitrary-precision representation.
 pub(crate) fn integer_value<'a>(value: &Value, vm: &'a VM<'_>) -> Option<Cow<'a, BigInt>> {
-    match value {
-        Value::Int(value) => Some(Cow::Owned(BigInt::from(*value))),
-        Value::Bool(value) => Some(Cow::Owned(BigInt::from(*value))),
-        _ => value.as_long_int(vm).map(Cow::Borrowed),
-    }
+    Some(value.as_py_int(vm)?.into_bigint(vm))
 }
 
 /// Converts an arbitrary-precision integer to float, raising `OverflowError` when out of range.

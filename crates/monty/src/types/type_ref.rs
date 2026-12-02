@@ -143,6 +143,14 @@ impl TypeRef {
         }
     }
 
+    /// Returns the first native type in the MRO, which supplies the instance layout.
+    /// Plain Python classes use `object`.
+    pub(crate) fn native_base(self, heap: &Heap) -> Type {
+        self.mro(heap)
+            .find_map(Self::native)
+            .expect("every MRO includes object")
+    }
+
     /// Whether `self` is `other` or inherits from it: `issubclass(self, other)`.
     #[must_use]
     pub(crate) fn is_subclass_of(self, other: Self, heap: &Heap) -> bool {

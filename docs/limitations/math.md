@@ -22,7 +22,8 @@ below.
 
 ## Behavioural notes
 
-- Except for `floor` and `ceil`, real-number arguments do not call user-defined `__float__` or `__index__` methods.
+- Real-number arguments accept `__float__` overrides on `int` subclasses. Only `floor` and `ceil` also try
+    `__float__` and `__index__` on arbitrary user-defined classes.
 - User `__floor__`, `__ceil__` and `__trunc__` methods cannot suspend on external or OS calls;
     see [classes.md](classes.md).
 - `math.factorial(n)` and `math.perm(n)` accept `n` up to `2**63 - 1` everywhere and

@@ -21,7 +21,6 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::{self, MethodCall},
-    py_value::PyValue,
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
@@ -181,16 +180,13 @@ fn count_is_positive(value: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
 ///
 /// A count outside `ssize_t` raises `OverflowError` *regardless of sign* —
 /// CPython converts before it inspects the sign, so a huge negative count is
-/// rejected rather than skipped. That boundary is exactly Monty's `Int`
-/// (`i64`) / `LongInt` split, so the type of the count decides it.
+/// rejected rather than skipped.
 fn count_repeat_len(value: &Value, vm: &VM<'_>) -> RunResult<usize> {
-    match value {
-        Value::Int(i) => Ok(usize::try_from(*i).unwrap_or(0)),
-        Value::Bool(b) => Ok(usize::from(*b)),
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)) => Err(ExcType::overflow_c_ssize_t()),
-        Value::InternLongInt(_) => Err(ExcType::overflow_c_ssize_t()),
-        other => Err(ExcType::type_error_not_an_integer(&other.py_type_name(vm))),
-    }
+    let n = value
+        .require_int(vm)?
+        .to_i64(vm)
+        .ok_or_else(ExcType::overflow_c_ssize_t)?;
+    usize::try_from(n.max(0)).map_err(|_| ExcType::overflow_c_ssize_t())
 }
 
 /// Adds `delta` to the count for `key` in `counter` (creating the key at
@@ -480,11 +476,9 @@ pub(crate) fn counter_most_common<'h>(
     let limit = {
         let n_arg = args.get_zero_one_arg("most_common", vm.heap)?;
         defer_drop!(n_arg, vm);
-        match n_arg.as_ref().map(|value| value.py_value(vm)) {
-            None | Some(PyValue::None) => None,
-            Some(PyValue::Int(integer)) => Some(integer.collection_limit(vm)),
-            Some(PyValue::Bool(value)) => Some(usize::from(value)),
-            Some(other) => return Err(ExcType::type_error_not_integer(&other.py_type_name(vm))),
+        match n_arg {
+            None | Some(Value::None) => None,
+            Some(value) => Some(value.require_int(vm)?.collection_limit(vm)),
         }
     };
 

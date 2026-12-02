@@ -32,7 +32,9 @@ use crate::{
         Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef,
         bytes::PyBytes,
         decimal,
-        instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
+        instance::{
+            class_defines, instance_getattr, instance_str, instance_user_eq, int_subclass_value, subclass_overrides,
+        },
         long_int::{
             PyInt, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64,
         },
@@ -337,6 +339,14 @@ impl<'h> PyTrait<'h> for Value {
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<CmpOrder> {
+        if let Some(n) = int_subclass_value(self, vm.heap) {
+            defer_drop!(n, vm);
+            return n.py_cmp(other, vm);
+        }
+        if let Some(n) = int_subclass_value(other, vm.heap) {
+            defer_drop!(n, vm);
+            return self.py_cmp(n, vm);
+        }
         let interns = vm.interns;
         // py_cmp handles numbers, strings, bytes, tuples, and lists.
         // Recursion depth tracking for tuples/lists is handled by their iterators.
@@ -1157,7 +1167,9 @@ impl Value {
             } else {
                 Ok(Self::NotImplemented)
             }
-        } else if let Some(result) = self.py_eq_impl(other, vm)? {
+        } else if let Some(result) =
+            Self::with_numeric_operand(self, other, vm, |other, vm| self.py_eq_impl(other, vm))?
+        {
             Ok(Self::Bool(result))
         } else {
             Ok(Self::NotImplemented)
@@ -1308,30 +1320,11 @@ impl Value {
     /// Returns `AttributeError` for other types or unknown attributes.
     pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'_>) -> RunResult<CallResult> {
         match self {
-            Self::Int(i) => match attr.static_string(vm.interns) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::Int(*i)));
+            Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) => {
+                if let Some(result) = self.py_value(vm).py_getattr(attr, vm)? {
+                    return Ok(result);
                 }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::InternLongInt(id) => match attr.static_string(vm.interns) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::InternLongInt(*id)));
-                }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::Bool(b) => match attr.static_string(vm.interns) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::Int(i64::from(*b))));
-                }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
+            }
             Self::Float(f) => match attr.static_string(vm.interns) {
                 Some(StaticStrings::Real) => return Ok(CallResult::Value(Self::Float(*f))),
                 Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Float(0.0))),
@@ -1552,17 +1545,23 @@ impl Value {
         }
     }
 
-    /// Saturating `i64` view of a `LongInt`-valued int (interned or
-    /// heap-allocated), for the consumers that clamp rather than raise on
-    /// overflow — slice bounds, where CPython clamps to the sequence so
-    /// `[1, 2, 3][10**30:]` is `[]` rather than an error.
-    ///
-    /// Returns `None` for every other value, `Int`/`Bool` included, so callers
-    /// keep their own fast paths for those. Do NOT use it for arguments that
-    /// must reject out-of-range ints — [`Self::as_int`] and [`Self::as_index`]
-    /// raise there instead.
-    pub(crate) fn long_int_to_i64_saturating(&self, vm: &VM<'_>) -> Option<i64> {
-        self.as_long_int(vm).map(saturating_i64)
+    /// Reads the stored integer for int and its subclasses without running Python.
+    pub(crate) fn as_py_int<'h>(&self, vm: &VM<'h>) -> Option<PyInt<'h>> {
+        match self.py_value(vm) {
+            PyValue::Int(integer) => Some(integer),
+            other => other.int_subclass(vm),
+        }
+    }
+
+    pub(crate) fn require_int<'h>(&self, vm: &VM<'h>) -> RunResult<PyInt<'h>> {
+        self.as_py_int(vm)
+            .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
+    }
+
+    /// Clamps an integer to the i64 range without calling conversion hooks.
+    pub(crate) fn saturating_int(&self, vm: &VM<'_>) -> Option<i64> {
+        self.as_py_int(vm)
+            .map(|integer| integer.with_value(vm, |n| n, saturating_i64))
     }
 
     /// Borrows the arbitrary-precision value of a `LongInt`-valued int (interned
@@ -1595,8 +1594,8 @@ impl Value {
         self.binary_op_result(
             other,
             vm,
-            |vm| self.py_add_impl(other, vm),
-            |vm| other.py_radd_impl(self, vm),
+            |operand, vm| self.py_add_impl(operand, vm),
+            |operand, vm| other.py_radd_impl(operand, vm),
             "__radd__",
         )
     }
@@ -1606,8 +1605,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_sub_impl(other, vm),
-            |vm| other.py_rsub_impl(self, vm),
+            |operand, vm| self.py_sub_impl(operand, vm),
+            |operand, vm| other.py_rsub_impl(operand, vm),
             "__rsub__",
             "-",
         )
@@ -1634,8 +1633,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_mul_impl(other, vm),
-            |vm| other.py_rmul_impl(self, vm),
+            |operand, vm| self.py_mul_impl(operand, vm),
+            |operand, vm| other.py_rmul_impl(operand, vm),
             "__rmul__",
             "*",
         )
@@ -1646,8 +1645,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_matmul_impl(other, vm),
-            |vm| other.py_rmatmul_impl(self, vm),
+            |operand, vm| self.py_matmul_impl(operand, vm),
+            |operand, vm| other.py_rmatmul_impl(operand, vm),
             "__rmatmul__",
             "@",
         )
@@ -1658,8 +1657,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_truediv_impl(other, vm),
-            |vm| other.py_rtruediv_impl(self, vm),
+            |operand, vm| self.py_truediv_impl(operand, vm),
+            |operand, vm| other.py_rtruediv_impl(operand, vm),
             "__rtruediv__",
             "/",
         )
@@ -1670,8 +1669,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_floordiv_impl(other, vm),
-            |vm| other.py_rfloordiv_impl(self, vm),
+            |operand, vm| self.py_floordiv_impl(operand, vm),
+            |operand, vm| other.py_rfloordiv_impl(operand, vm),
             "__rfloordiv__",
             "//",
         )
@@ -1682,8 +1681,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_mod_impl(other, vm),
-            |vm| other.py_rmod_impl(self, vm),
+            |operand, vm| self.py_mod_impl(operand, vm),
+            |operand, vm| other.py_rmod_impl(operand, vm),
             "__rmod__",
             "%",
         )
@@ -1697,8 +1696,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_divmod_impl(other, vm),
-            |vm| other.py_rdivmod_impl(self, vm),
+            |operand, vm| self.py_divmod_impl(operand, vm),
+            |operand, vm| other.py_rdivmod_impl(operand, vm),
             "__rdivmod__",
             "divmod()",
         )
@@ -1710,8 +1709,8 @@ impl Value {
         let result = self.binary_op_result(
             other,
             vm,
-            |vm| self.py_pow_impl(other, modulus, vm),
-            |vm| other.py_rpow_impl(self, modulus, vm),
+            |operand, vm| self.py_pow_impl(operand, modulus, vm),
+            |operand, vm| other.py_rpow_impl(operand, modulus, vm),
             "__rpow__",
         )?;
         if let Some(result) = result {
@@ -1752,8 +1751,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_and_impl(other, vm),
-            |vm| other.py_rand_impl(self, vm),
+            |operand, vm| self.py_and_impl(operand, vm),
+            |operand, vm| other.py_rand_impl(operand, vm),
             "__rand__",
             "&",
         )
@@ -1764,8 +1763,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_or_impl(other, vm),
-            |vm| other.py_ror_impl(self, vm),
+            |operand, vm| self.py_or_impl(operand, vm),
+            |operand, vm| other.py_ror_impl(operand, vm),
             "__ror__",
             "|",
         )
@@ -1776,8 +1775,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_xor_impl(other, vm),
-            |vm| other.py_rxor_impl(self, vm),
+            |operand, vm| self.py_xor_impl(operand, vm),
+            |operand, vm| other.py_rxor_impl(operand, vm),
             "__rxor__",
             "^",
         )
@@ -1788,8 +1787,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_lshift_impl(other, vm),
-            |vm| other.py_rlshift_impl(self, vm),
+            |operand, vm| self.py_lshift_impl(operand, vm),
+            |operand, vm| other.py_rlshift_impl(operand, vm),
             "__rlshift__",
             "<<",
         )
@@ -1800,8 +1799,8 @@ impl Value {
         self.binary_op(
             other,
             vm,
-            |vm| self.py_rshift_impl(other, vm),
-            |vm| other.py_rrshift_impl(self, vm),
+            |operand, vm| self.py_rshift_impl(operand, vm),
+            |operand, vm| other.py_rrshift_impl(operand, vm),
             "__rrshift__",
             ">>",
         )
@@ -1812,8 +1811,8 @@ impl Value {
         &self,
         other: &Self,
         vm: &mut VM<'_>,
-        direct: impl FnOnce(&mut VM<'_>) -> RunResult<Option<Self>>,
-        reflected: impl FnOnce(&mut VM<'_>) -> RunResult<Option<Self>>,
+        direct: impl FnOnce(&Self, &mut VM<'_>) -> RunResult<Option<Self>>,
+        reflected: impl FnOnce(&Self, &mut VM<'_>) -> RunResult<Option<Self>>,
         reflected_dunder: &'static str,
         operator: &'static str,
     ) -> RunResult<Self> {
@@ -1846,10 +1845,12 @@ impl Value {
         &self,
         other: &Self,
         vm: &mut VM<'_>,
-        direct: impl FnOnce(&mut VM<'_>) -> RunResult<Option<Self>>,
-        reflected: impl FnOnce(&mut VM<'_>) -> RunResult<Option<Self>>,
+        direct: impl FnOnce(&Self, &mut VM<'_>) -> RunResult<Option<Self>>,
+        reflected: impl FnOnce(&Self, &mut VM<'_>) -> RunResult<Option<Self>>,
         reflected_dunder: &'static str,
     ) -> RunResult<Option<Self>> {
+        let direct = |vm: &mut VM<'_>| Self::with_numeric_operand(self, other, vm, direct);
+        let reflected = |vm: &mut VM<'_>| Self::with_numeric_operand(other, self, vm, reflected);
         if subclass_overrides(self, other, Some(reflected_dunder), vm) {
             match reflected(vm)? {
                 Some(result) => Ok(Some(result)),
@@ -1861,6 +1862,27 @@ impl Value {
             Ok(None)
         } else {
             reflected(vm)
+        }
+    }
+
+    /// Native numeric slots consume the magnitude of an int subclass. Python slots receive the instance.
+    fn with_numeric_operand<T>(
+        receiver: &Self,
+        operand: &Self,
+        vm: &mut VM<'_>,
+        slot: impl FnOnce(&Self, &mut VM<'_>) -> RunResult<Option<T>>,
+    ) -> RunResult<Option<T>> {
+        if matches!(operand, Self::Ref(_))
+            && matches!(
+                receiver.py_type_heap(vm.heap).native(),
+                Some(Type::Int | Type::Float | Type::Bool | Type::Complex | Type::Decimal)
+            )
+            && let Some(n) = int_subclass_value(operand, vm.heap)
+        {
+            defer_drop!(n, vm);
+            slot(n, vm)
+        } else {
+            slot(operand, vm)
         }
     }
 
@@ -2326,7 +2348,7 @@ impl Marker {
 }
 
 /// Clamps a `BigInt` to `i64`, pinning out-of-range values to the bound they
-/// overflowed past. Backs [`Value::long_int_to_i64_saturating`].
+/// overflowed past.
 fn saturating_i64(value: &BigInt) -> i64 {
     value.to_i64().unwrap_or({
         if value.sign() == Sign::Minus {

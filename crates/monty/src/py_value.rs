@@ -8,7 +8,6 @@ use std::{
 };
 
 use num_bigint::BigInt;
-use smallvec::smallvec;
 
 use crate::{
     annotations,
@@ -28,7 +27,7 @@ use crate::{
     modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
-        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union, allocate_tuple,
+        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
         long_int::{PyInt, arithmetic::float_binary},
@@ -301,6 +300,23 @@ impl<'h> PyValue<'h> {
         heap.read(id).into()
     }
 
+    /// Opens the native payload for consumers such as JSON that ignore subclass overrides.
+    pub(crate) fn native_storage(self, vm: &VM<'h>) -> Self {
+        match &self {
+            Self::Instance(i) if let Some(n) = i.get(vm.heap).as_int(vm.heap) => Self::Int(n),
+            _ => self,
+        }
+    }
+
+    /// Projects a subclass receiver onto the native int implementation.
+    pub(crate) fn int_subclass(&self, vm: &VM<'h>) -> Option<PyInt<'h>> {
+        match self {
+            Self::Instance(instance) => instance.get(vm.heap).as_int(vm.heap),
+            Self::Bool(value) => Some(PyInt::Small(i64::from(*value))),
+            _ => None,
+        }
+    }
+
     /// Converts an integer or an object implementing `__index__` into a repetition count.
     /// Returns `None` for unsupported operands; out-of-range counts raise `OverflowError`.
     /// Negative counts within range become zero.
@@ -341,37 +357,6 @@ impl<'h> PyValue<'h> {
             Self::Module(value) => value.py_call_attr(vm, attr, args),
             Self::Task(value) => task_call_method(value, attr, args, vm),
             Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
-            Self::Bool(value) => {
-                match attr.static_string(vm.interns) {
-                    Some(StaticStrings::BitLength) => {
-                        args.check_zero_args("int.bit_length", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::BitCount) => {
-                        args.check_zero_args("int.bit_count", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::AsIntegerRatio) => {
-                        args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                        Ok(CallResult::Value(allocate_tuple(
-                            smallvec![Value::Int(i64::from(*value)), Value::Int(1)],
-                            vm.heap,
-                        )))
-                    }
-                    Some(StaticStrings::IsInteger) => {
-                        args.check_zero_args("int.is_integer", vm.heap)?;
-                        Ok(CallResult::Value(Value::Bool(true)))
-                    }
-                    Some(StaticStrings::Conjugate) => {
-                        args.check_zero_args("int.conjugate", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    _ => {
-                        args.drop_with(vm);
-                        Err(ExcType::attribute_error("bool", attr.as_str(vm.interns)))
-                    }
-                }
-            }
             Self::DefFunction(func_id) => {
                 match annotations::function_call_attr(*func_id, None, &[], attr.as_str(vm.interns), args, vm) {
                     Some(result) => result,
@@ -579,6 +564,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             |value| value.py_getattr(attr, vm),
             else {
                 match self {
+                    Self::Bool(value) => PyInt::Small(i64::from(*value)).py_getattr(attr, vm),
                     Self::Module(m) => Ok(m.py_getattr(attr, vm)),
                     Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
                     _ => Ok(None),

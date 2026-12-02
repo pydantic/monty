@@ -24,6 +24,8 @@ Rust hosts can distinguish the corresponding `MontyNode` variants.
 Sandbox-defined class *instances* instead return structured proxies;
 see [classes](classes.md#crossing-the-host-boundary-pydantic_monty-pydanticmonty).
 
+A sandbox `int` subclass crosses as its integer value. Its class and instance attributes stay in the sandbox.
+
 Builtin functions and type objects outside the data-type allowlist never resolve to the host's own objects.
 Python receives a read-only [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy] with `kind` and `name`,
 JavaScript a `{ __monty_type__, value }` marker.
