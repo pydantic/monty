@@ -170,19 +170,19 @@ import re
 try:
     re.compile('a').search()
 except (TypeError, ValueError) as exc:
-    assert str(exc) == 'Pattern.search() takes exactly one argument (0 given)'
+    assert str(exc) == 'search() missing required argument \'string\' (pos 1)'
 else:
     assert False, 'expected argument error'
 try:
     re.compile('a').match()
 except (TypeError, ValueError) as exc:
-    assert str(exc) == 'Pattern.match() takes exactly one argument (0 given)'
+    assert str(exc) == 'match() missing required argument \'string\' (pos 1)'
 else:
     assert False, 'expected argument error'
 try:
     re.compile('a').fullmatch()
 except (TypeError, ValueError) as exc:
-    assert str(exc) == 'Pattern.fullmatch() takes exactly one argument (0 given)'
+    assert str(exc) == 'fullmatch() missing required argument \'string\' (pos 1)'
 else:
     assert False, 'expected argument error'
 try:

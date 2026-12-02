@@ -1,0 +1,97 @@
+Mark test_htmlparser type errors the suite makes on purpose or that come from typeshed: the stub lacks _set_support_cdata and names handler parameters differently, and test.support, pprint and unittest.mock are not in the checker stubs.
+
+--- a/test/test_htmlparser.py
++++ b/test/test_htmlparser.py
+@@ -3,7 +3,7 @@
+ import html.parser
+ import unittest
+ 
+-from test import support
++from test import support  # ty: ignore[missing-module-member]
+ 
+ 
+ SAMPLE_RCDATA = (
+@@ -26,7 +26,7 @@
+         self.append = self.events.append
+         html.parser.HTMLParser.__init__(self, *args, **kw)
+         if autocdata:
+-            self._set_support_cdata(False)
++            self._set_support_cdata(False)  # ty: ignore[missing-attribute]
+ 
+     def get_events(self):
+         # Normalize the list of events so that buffer artefacts don't
+@@ -48,7 +48,7 @@
+     def handle_starttag(self, tag, attrs):
+         self.append(("starttag", tag, attrs))
+         if self.autocdata and tag == 'svg':
+-            self._set_support_cdata(True)
++            self._set_support_cdata(True)  # ty: ignore[missing-attribute]
+ 
+     def handle_startendtag(self, tag, attrs):
+         self.append(("startendtag", tag, attrs))
+@@ -56,29 +56,29 @@
+     def handle_endtag(self, tag):
+         self.append(("endtag", tag))
+         if self.autocdata and tag == 'svg':
+-            self._set_support_cdata(False)
++            self._set_support_cdata(False)  # ty: ignore[missing-attribute]
+ 
+     # all other markup
+ 
+     def handle_comment(self, data):
+         self.append(("comment", data))
+ 
+-    def handle_charref(self, data):
++    def handle_charref(self, data):  # ty: ignore[lost-keyword-for-regular-parameter]
+         self.append(("charref", data))
+ 
+     def handle_data(self, data):
+         self.append(("data", data))
+ 
+-    def handle_decl(self, data):
++    def handle_decl(self, data):  # ty: ignore[lost-keyword-for-regular-parameter]
+         self.append(("decl", data))
+ 
+-    def handle_entityref(self, data):
++    def handle_entityref(self, data):  # ty: ignore[lost-keyword-for-regular-parameter]
+         self.append(("entityref", data))
+ 
+     def handle_pi(self, data):
+         self.append(("pi", data))
+ 
+-    def unknown_decl(self, decl):
++    def unknown_decl(self, decl):  # ty: ignore[lost-keyword-for-regular-parameter]
+         self.append(("unknown decl", decl))
+ 
+ 
+@@ -92,10 +92,10 @@
+ class EventCollectorCharrefs(EventCollector):
+ 
+     def handle_charref(self, data):
+-        self.fail('This should never be called with convert_charrefs=True')
++        self.fail('This should never be called with convert_charrefs=True')  # ty: ignore[missing-attribute]
+ 
+     def handle_entityref(self, data):
+-        self.fail('This should never be called with convert_charrefs=True')
++        self.fail('This should never be called with convert_charrefs=True')  # ty: ignore[missing-attribute]
+ 
+ 
+ # The normal event collector normalizes the events in get_events,
+@@ -125,7 +125,7 @@
+         parser.close()
+         events = parser.get_events()
+         if events != expected_events:
+-            import pprint
++            import pprint  # ty: ignore[import-not-found]
+ 
+             self.fail("received events did not match expected events" +
+                       "\nSource:\n" + repr(source) +
+@@ -1268,7 +1268,7 @@
+ class TestInheritance(unittest.TestCase):
+ 
+     def test_base_class_methods_called(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         @patch("_markupbase.ParserBase.__init__")
+         @patch("_markupbase.ParserBase.reset")

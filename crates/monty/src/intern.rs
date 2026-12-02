@@ -1416,6 +1416,8 @@ pub enum StaticStrings {
     Encoding,
     /// `match.end()` method
     End,
+    /// `endpos` parameter of `Pattern.search()`, `match()` and `fullmatch()`.
+    Endpos,
     /// `endswith()` method, shared by `str` and `bytes`.
     Endswith,
     #[strum(serialize = "ENETDOWN")]
@@ -2558,6 +2560,8 @@ pub enum StaticStrings {
     Popleft,
     /// `population` parameter of `random.choices()` and `random.sample()`.
     Population,
+    /// `pos` parameter of `Pattern.search()`, `match()` and `fullmatch()`.
+    Pos,
     /// Value of `os.name`.
     Posix,
     /// Module name for `import posixpath`, and the name `os.path` reports.

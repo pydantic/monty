@@ -297,44 +297,72 @@ except TypeError as e:
     assert str(e) == "expected string or bytes-like object, got 'int'", f're.sub negative count subject: {e}'
 # ... and a non-str repl is rejected too — CPython processes the replacement
 # template before its match loop, even when zero substitutions will run
-# (messages differ: callable replacement is a Monty feature gap, see
-# limitations/re.md)
 try:
     re.sub(r'\d', 123, '1a2', -1)
     assert False, 're.sub with int repl and negative count should raise TypeError'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'callable replacement is not yet supported in re.sub()', f're.sub neg-count repl: {e}'
-    else:
-        assert str(e) == 'decoding to str: need a bytes-like object, int found', f're.sub neg-count repl: {e}'
+    assert str(e) == 'decoding to str: need a bytes-like object, int found'
 # ... with the repl error winning over a bad subject
 try:
     re.sub(r'\d', None, 456, -1)
     assert False, 're.sub with bad repl and bad subject should raise for the repl'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'callable replacement is not yet supported in re.sub()', f're.sub repl-first: {e}'
-    else:
-        assert str(e) == 'decoding to str: need a bytes-like object, NoneType found', f're.sub repl-first: {e}'
+    assert str(e) == 'decoding to str: need a bytes-like object, NoneType found'
 # Pattern.sub applies the same order
 try:
     re.compile(r'\d').sub(123, '1a2', -1)
     assert False, 'Pattern.sub with int repl and negative count should raise TypeError'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'callable replacement is not yet supported in re.sub()', f'Pattern.sub neg-count repl: {e}'
-    else:
-        assert str(e) == 'decoding to str: need a bytes-like object, int found', f'Pattern.sub neg-count repl: {e}'
+    assert str(e) == 'decoding to str: need a bytes-like object, int found'
 
 # === re.sub() non-str repl (positive-count path) ===
 try:
     re.sub(r'\d', None, '1a2')
     assert False, 're.sub with None repl should raise TypeError'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'callable replacement is not yet supported in re.sub()', f're.sub None repl: {e}'
-    else:
-        assert str(e) == 'decoding to str: need a bytes-like object, NoneType found', f're.sub None repl: {e}'
+    assert str(e) == 'decoding to str: need a bytes-like object, NoneType found'
+
+# === re.sub() callable repl ===
+assert re.sub(r'\d+', lambda m: str(int(m.group()) * 2), 'a1b22c') == 'a2b44c'
+assert re.sub(r'a', lambda m: m.group().upper(), 'aaaa', count=2) == 'AAaa'
+assert re.sub(r'a', lambda m: 'b', 'aaa', count=-1) == 'aaa'
+assert re.sub(r'a', lambda m: None, 'xaya') == 'xy'
+assert re.sub(r'', lambda m: '-', 'abc') == '-a-b-c-'
+assert re.sub(r'(?P<w>\w+)', lambda m: m['w'][::-1], 'hello big world', 2) == 'olleh gib world'
+assert re.sub(r'é', lambda m: '[' + m.group() + ']', 'aéb€é') == 'a[é]b€[é]'
+assert re.compile(r'a').sub(lambda m: 'b', 'aaa', 1) == 'baa'
+assert re.compile(r'(\w)(\w)').sub(lambda m: m.group(2) + m.group(1), 'abcd') == 'badc'
+calls = []
+assert re.sub(r'\d', lambda m: calls.append(m.start()), 'x') == 'x'
+assert calls == []
+assert re.sub(r'\d', lambda m: calls.append(m.start()), 'a1b2') == 'ab'
+assert calls == [1, 3]
+
+
+def double(m):
+    return m.group() * 2
+
+
+assert re.sub(r'[aeiou]', double, 'monty') == 'moonty'
+try:
+    re.sub(r'a', lambda m: 1, 'xaya')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'sequence item 1: expected str instance, int found'
+try:
+    re.compile(r'a').sub(lambda m: 1, 'a', -1)
+except TypeError:
+    assert False, 'a negative count never calls repl'
+try:
+    re.sub(r'a', lambda m: 1 / 0, 'a')
+    assert False, 'expected ZeroDivisionError'
+except ZeroDivisionError as e:
+    assert str(e) == 'division by zero'
+try:
+    re.sub(r'a', lambda m: m, 123)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "expected string or bytes-like object, got 'int'"
 
 # === Pattern.sub() error: missing repl ===
 pattern = re.compile(r'\d+')

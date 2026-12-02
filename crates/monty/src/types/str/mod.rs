@@ -5,7 +5,7 @@ mod heap_str;
 mod inline_str;
 mod iterator;
 
-use std::{fmt::Write, iter, mem, str};
+use std::{fmt::Write, iter, mem, ops::Range, str};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
@@ -108,7 +108,7 @@ impl<'h> PyStr<'h> {
     }
 
     /// ASCII strings use byte coordinates directly.
-    fn is_ascii(&self, vm: &VM<'h>) -> bool {
+    pub(crate) fn is_ascii(&self, vm: &VM<'h>) -> bool {
         match self {
             PyStr::Heap(heap_string) => heap_string.get(vm.heap).is_ascii(),
             PyStr::Interned(id) => vm.interns.str_is_ascii(*id),
@@ -215,6 +215,30 @@ impl<'h> PyStr<'h> {
         let anchor = (end - start.character <= end.min(characters - end)).then_some(start);
         let end_byte = fast_offsets::byte_offset(text, characters, anchor, end, check_time)?;
         Ok((start, end_byte))
+    }
+
+    /// The byte range of the characters `pos..endpos`, clamped into the string as `re`'s
+    /// `pos` and `endpos` are, or `None` when `pos` is past `endpos`.
+    ///
+    /// A range covering the whole string needs only the byte length; others reuse the
+    /// cached character count and the fast offset scan.
+    pub(crate) fn clamped_byte_range(&self, pos: i64, endpos: i64, vm: &VM<'h>) -> RunResult<Option<Range<usize>>> {
+        let bytes = self.as_str(vm).len();
+        // A string has no more characters than bytes, so these bounds cover all of it.
+        if pos <= 0 && usize::try_from(endpos).is_ok_and(|end| end >= bytes) {
+            return Ok(Some(0..bytes));
+        }
+        let characters = self.checked_char_len(vm)?;
+        let clamp = |offset: i64| usize::try_from(offset).unwrap_or(0).min(characters);
+        let (start, end) = (clamp(pos), clamp(endpos));
+        Ok(if start > end {
+            None
+        } else if start == 0 && end == characters {
+            Some(0..bytes)
+        } else {
+            let (start, end) = self.byte_range(start, end, vm)?;
+            Some(start.byte..end)
+        })
     }
 
     /// Converts a search match at or after the search start to a character index.

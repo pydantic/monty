@@ -169,3 +169,69 @@ assert m.span(3) == (-1, -1)
 assert m.start(2) == 16
 assert m.end(2) == 24
 assert repr(m) == "<re.Match object; span=(9, 24), match='müller@pydantic'>"
+
+# === Pattern.search / match / fullmatch with pos and endpos ===
+p = re.compile(r'(?<=a)b|^c')
+assert p.match('ab', 1).span() == (1, 2)
+assert p.match('cab', 1) is None
+assert p.search('cab', 1).span() == (2, 3)
+assert p.search('cab', -5).span() == (0, 1)
+assert p.search('ab', 10) is None
+assert p.search('ab', 2, 1) is None
+assert p.search('ab', 0, -1) is None
+assert p.search(string='abab', pos=1).span() == (1, 2)
+assert p.search('ab', True).span() == (1, 2)
+assert p.fullmatch('abc', 1, 2).span() == (1, 2)
+assert re.compile('a$').search('aab', 0, 2).span() == (1, 2)
+assert re.compile('b$').search('abc', endpos=2).span() == (1, 2)
+assert re.compile('^b', re.M).search('a\nb', 1).span() == (2, 3)
+assert re.compile(r'\Ab').search('ab', 1) is None
+assert re.compile(r'\b\w').search('ab', 1) is None
+assert re.compile('é').search('ééé', 1).span() == (1, 2)
+assert re.compile('(?<=é)b').match('ébé', 1).span() == (1, 2)
+assert re.compile('x*').match('ab', 2).span() == (2, 2)
+assert re.compile('').search('ab', 1, 1).span() == (1, 1)
+assert re.compile('').search('ab', 2, 1) is None
+assert re.compile('a|ab').match('xab', 1).group() == 'a'
+assert re.compile('a|ab').fullmatch('xab', 1).group() == 'ab'
+assert re.compile('a|ab').fullmatch('xabc', 1, 3).group() == 'ab'
+assert re.compile(r'(a)\1').match('xaa', pos=1).group() == 'aa'
+assert re.compile('b', re.I).match('aBc', endpos=2, pos=1).group() == 'B'
+assert re.compile('abc # comment', re.X).fullmatch('xabc', 1).span() == (1, 4)
+
+# === pos and endpos argument errors ===
+try:
+    p.search()
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "search() missing required argument 'string' (pos 1)"
+try:
+    p.match('x', 1, 2, 3)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'match() takes at most 3 arguments (4 given)'
+try:
+    p.fullmatch('x', bogus=1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "fullmatch() got an unexpected keyword argument 'bogus'"
+try:
+    p.search('x', 1, pos=1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "argument for search() given by name ('pos') and position (2)"
+try:
+    p.search('x', 1.5)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "'float' object cannot be interpreted as an integer"
+try:
+    p.match('x', endpos=None)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "'NoneType' object cannot be interpreted as an integer"
+try:
+    p.search('ab', 2**70)
+    assert False, 'expected OverflowError'
+except OverflowError as e:
+    assert str(e) == 'Python int too large to convert to C ssize_t'

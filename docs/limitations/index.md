@@ -99,6 +99,9 @@ The following modules are present:
 | `functools`     | [functools.md](functools.md)                      |
 | `hashlib`       | [hashlib.md](hashlib.md)                          |
 | `heapq`         | [modules.md](modules.md#vendored-cpython-modules) |
+| `html`          | [modules.md](modules.md#vendored-cpython-modules) |
+| `html.entities` | [modules.md](modules.md#vendored-cpython-modules) |
+| `html.parser`   | [modules.md](modules.md#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                                    |
 | `itertools`     | [itertools.md](itertools.md)                      |
 | `json`          | [json.md](json.md)                                |
@@ -122,7 +125,7 @@ The following modules are present:
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
+`colorsys`, `heapq`, `html`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
