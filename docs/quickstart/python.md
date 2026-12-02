@@ -286,7 +286,8 @@ Worker deadlines cannot preempt those callbacks.
 ### Forking
 
 Fork before opening a local `Monty` or `AsyncMonty` pool, or close all its sessions and the pool before forking.
-Dropping inherited handles in the child can kill the parent's workers, including during normal Python exit.
+Workers belong to the parent. Child teardown leaves inherited worker handles for the operating system to reclaim at
+process exit, so the parent can continue using its sessions.
 
 A parent can import Monty and prepare a checkout before forking without starting the runtime.
 If the parent has run a synchronous operation or created an async operation, start a fresh interpreter to use Monty in

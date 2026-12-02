@@ -734,6 +734,67 @@ if __name__ == '__main__':
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='os.fork is unavailable on Windows')
+@pytest.mark.parametrize('api', ['sync', 'async'])
+def test_child_dropping_inherited_sessions_preserves_parent_workers(api: str):
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            """
+import asyncio
+import os
+import signal
+import sys
+
+from pydantic_monty import AsyncMonty, Monty
+
+sync = sys.argv[1] == 'sync'
+def enter(manager):
+    return manager.__enter__() if sync else asyncio.run(manager.__aenter__())
+
+def leave(manager):
+    if sync:
+        manager.__exit__(None, None, None)
+    else:
+        asyncio.run(manager.__aexit__(None, None, None))
+
+def feed(session, code):
+    result = session.feed_run(code)
+    return result if sync else asyncio.run(result)
+
+pool = enter((Monty if sync else AsyncMonty)(min_processes=2, max_processes=2, request_timeout=5))
+live = enter(pool.checkout())
+assert feed(live, 'value = 42') is None
+idle = enter(pool.checkout())
+idle_pid = idle.worker_pid
+leave(idle)
+del idle
+
+child = os.fork()
+if child == 0:
+    signal.alarm(8)
+    del live, pool
+    sys.exit(0)
+
+assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+assert feed(live, 'value') == 42
+idle = enter(pool.checkout())
+assert idle.worker_pid == idle_pid
+assert feed(idle, '6 * 7') == 42
+leave(idle)
+leave(live)
+leave(pool)
+""",
+            api,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == snapshot(0), result.stderr
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='os.fork is unavailable on Windows')
 @pytest.mark.parametrize('parent_used_monty', [False, True])
 def test_first_async_use_in_a_fork_child(parent_used_monty: bool):
     result = subprocess.run(

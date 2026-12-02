@@ -20,7 +20,7 @@ static HOOK_PID: AtomicU32 = AtomicU32::new(0);
 static FORK_HOOK: PyOnceLock<()> = PyOnceLock::new();
 pub(super) static SHUTDOWN: LazyLock<Shutdown> = LazyLock::new(Shutdown::default);
 
-pub(super) fn original_process() -> bool {
+pub(crate) fn original_process() -> bool {
     OWNER_PID.load(Ordering::Relaxed) == process::id()
 }
 

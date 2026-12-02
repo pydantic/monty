@@ -85,8 +85,8 @@ A sync or async operation records the process ID before accessing Tokio or the s
 Importing the bindings leaves the runtime available for first use in a fork child.
 The child registers its own exit hook before using the runtime, including when multiprocessing clears inherited hooks.
 Fork before opening a local pool, or close its sessions and the pool before forking.
-The child inherits worker process handles that kill their workers on drop.
-Python exit in the child can therefore kill workers the parent still uses.
+Only the owning process runs pool and session destructors. A child that inherits live workers retains its copies
+of their handles until process exit.
 See [interpreter shutdown](https://pydantic.dev/docs/monty/quickstart/python/#interpreter-shutdown) and
 [forking](https://pydantic.dev/docs/monty/quickstart/python/#forking) for application guidance.
 

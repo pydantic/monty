@@ -29,7 +29,9 @@
 use std::{
     collections::HashSet,
     future::{Future, ready},
+    mem,
     num::NonZeroU32,
+    ops::Deref,
     path::PathBuf,
     pin::Pin,
     sync::{
@@ -73,7 +75,7 @@ use crate::{
         AnswerFuture, CoroutineMode, Dispatched, PendingCalls, coroutine_answer, dispatch_coroutine,
         dispatch_system_sleep, pending_module, wait_for_futures,
     },
-    async_driver::{AsyncAdmission, claim_runtime, try_pool_callback},
+    async_driver::{AsyncAdmission, claim_runtime, original_process, try_pool_callback},
     build::{extract_metadata, extract_repl_inputs, extract_source_code, extract_type_check_stubs},
     callback_context,
     exceptions::{
@@ -93,15 +95,36 @@ use crate::{
     telemetry::{capture_otel_context, capture_telemetry_context, capture_turn_options, pool_metrics},
 };
 
+/// A fork child cannot run destructors against the parent's Tokio reactor or
+/// subprocess handles. Leave that inherited copy for the OS to reclaim at exit.
+#[derive(Default)]
+pub(crate) struct RuntimeSlot<T: Default>(T);
+
+impl<T: Default> Deref for RuntimeSlot<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Default> Drop for RuntimeSlot<T> {
+    fn drop(&mut self) {
+        if !original_process() {
+            mem::forget(mem::take(&mut self.0));
+        }
+    }
+}
+
 /// The pool handle shared between a pool object and its sessions. `None`
 /// until the context manager is entered and again after it exits. A std
 /// mutex: it is only ever held to clone/take the `Arc`, never across awaits.
-pub(crate) type SharedPool = Arc<Mutex<Option<Arc<Pool>>>>;
+pub(crate) type SharedPool = Arc<RuntimeSlot<Mutex<Option<Arc<Pool>>>>>;
 /// The worker handle of one session. `None` before the session is entered,
 /// after it exits, and after the worker is discarded on a crash. A *tokio*
 /// mutex: it is held for the whole duration of a protocol turn, across all
 /// of that turn's awaits, which serializes turns on the session.
-pub(crate) type SharedCheckout = Arc<AsyncMutex<Option<Checkout>>>;
+pub(crate) type SharedCheckout = Arc<RuntimeSlot<AsyncMutex<Option<Checkout>>>>;
 
 /// The boxed turn future a [`turn_fn`] closure returns: one protocol turn
 /// borrowing the locked checkout and the per-turn print callback.
@@ -174,7 +197,7 @@ impl PyMonty {
                     turn: turn_duration_limit_grace,
                 },
             )?,
-            pool: Arc::new(Mutex::new(None)),
+            pool: SharedPool::default(),
         })
     }
 
@@ -193,8 +216,12 @@ impl PyMonty {
     /// still checked out keep their workers until they exit.
     #[pyo3(signature = (*_args))]
     fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let pool = lock(&self.pool).take();
-        py.detach(|| block_on_sync(close_pool(pool)))
+        py.detach(|| {
+            block_on_sync(async {
+                let pool = lock(&self.pool).take();
+                close_pool(pool).await;
+            })
+        })
     }
 
     /// Prepares a REPL session; the worker is checked out by `with`.
@@ -246,7 +273,7 @@ impl PyMonty {
             )?,
             instances: InstanceStore::new(py),
             modules: external_modules.map(|m| HostModules::capture(py, m)).transpose()?,
-            checkout: Arc::new(AsyncMutex::new(None)),
+            checkout: SharedCheckout::default(),
             used: AtomicBool::new(false),
         })
     }
@@ -278,6 +305,7 @@ impl PyMontySession {
     /// callbacks, so locking it while attached can deadlock.
     fn __enter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<Self>> {
         let this = slf.get();
+        claim_runtime()?;
         let pool = active_pool(&this.pool)?;
         let repl_config = this.repl_config.clone();
         let slot = Arc::clone(&this.checkout);
@@ -583,7 +611,7 @@ impl PyAsyncMonty {
         config.stream_async_calls = stream_async_calls;
         Ok(Self {
             config,
-            pool: Arc::new(Mutex::new(None)),
+            pool: SharedPool::default(),
         })
     }
 
@@ -662,7 +690,7 @@ impl PyAsyncMonty {
             )?,
             instances: InstanceStore::new(py),
             modules: external_modules.map(|m| HostModules::capture(py, m)).transpose()?,
-            checkout: Arc::new(AsyncMutex::new(None)),
+            checkout: SharedCheckout::default(),
             metadata: None,
             used: AtomicBool::new(false),
             drive_abandoned: Arc::new(AtomicBool::new(false)),
@@ -794,7 +822,7 @@ impl PyAsyncMontyRemote {
         }
         Ok(Self {
             config,
-            pool: Arc::new(Mutex::new(None)),
+            pool: SharedPool::default(),
             metadata,
         })
     }
@@ -882,7 +910,7 @@ impl PyAsyncMontyRemote {
             )?,
             instances: InstanceStore::new(py),
             modules: external_modules.map(|m| HostModules::capture(py, m)).transpose()?,
-            checkout: Arc::new(AsyncMutex::new(None)),
+            checkout: SharedCheckout::default(),
             metadata: self.metadata.as_ref().map(|cb| cb.clone_ref(py)),
             used: AtomicBool::new(false),
             drive_abandoned: Arc::new(AtomicBool::new(false)),

@@ -16,8 +16,8 @@ use pyo3::{IntoPyObjectExt, exceptions::PyRuntimeError, prelude::*};
 use pyo3_async_runtimes::tokio::get_runtime;
 use tokio::{runtime::Handle, task::block_in_place};
 
-pub(crate) use self::shutdown::claim_runtime;
-use self::shutdown::{Active, CoroutineWaker, SHUTDOWN, check_process, closing_error, original_process};
+use self::shutdown::{Active, CoroutineWaker, SHUTDOWN, check_process, closing_error};
+pub(crate) use self::shutdown::{claim_runtime, original_process};
 use crate::pool::lock;
 
 pub(crate) fn register_shutdown(py: Python<'_>) -> PyResult<()> {
