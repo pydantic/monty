@@ -240,11 +240,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
         Type::Slice.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        // Slices don't have a length in Python
-        None
-    }
-
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let Some(other) = other.read_as::<Slice>(vm.heap) else {
             return Ok(None);

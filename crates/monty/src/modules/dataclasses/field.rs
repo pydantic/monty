@@ -13,7 +13,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::{StaticStrings, StringId},
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, str::allocate_string},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef},
     value::{EitherStr, Marker, Value},
 };
 
@@ -265,10 +265,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
         Type::DataclassField.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // `Field` defines no `__eq__`, so it compares by identity, which
         // `Value::py_eq_impl` resolves before ever reaching here.
@@ -335,7 +331,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
             "name" => match self.get(vm.heap).name {
                 Some(name) => {
                     let name = vm.interns.get_str(name).to_owned();
-                    allocate_string(name, vm.heap)
+                    Value::from_str(name, vm.heap)
                 }
                 None => Value::None,
             },

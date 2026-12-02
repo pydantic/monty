@@ -4,7 +4,8 @@ from typing import Any, Final, Literal, TextIO, final, type_check_only
 from _typeshed import MaybeNone, structseq
 from typing_extensions import TypeAlias
 
-# stdin: TextIO | MaybeNone
+stdin: None
+__stdin__: None
 stdout: TextIO | MaybeNone
 stderr: TextIO | MaybeNone
 
