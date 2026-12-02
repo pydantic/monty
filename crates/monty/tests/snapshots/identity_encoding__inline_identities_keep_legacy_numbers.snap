@@ -49,6 +49,7 @@ Exception: 2105354
 BaseException: 2105386
 SystemExit: 2105418
 KeyboardInterrupt: 2105450
+GeneratorExit: 2107210
 ArithmeticError: 2105482
 OverflowError: 2105514
 ZeroDivisionError: 2105546

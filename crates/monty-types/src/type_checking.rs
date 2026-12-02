@@ -207,6 +207,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "bisect",
     "collections",
     "colorsys",
+    "contextlib",
     "copy",
     "csv",
     "dataclasses",

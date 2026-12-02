@@ -22,7 +22,8 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 **Supported:**
 
 - `def`, `async def`, nested functions, closures, `lambda`
-- Generator functions and expressions, `yield`, `yield from` and `send()`; see [generators.md](generators.md)
+- Generator functions and expressions, `yield`, `yield from`, `send()`, `throw()`, `close()` and `StopIteration.value`;
+    see [generators.md](generators.md)
 - `object()` and `object.__new__(object)` for creating sentinels
 - Decorators on functions and classes
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
@@ -89,6 +90,7 @@ The following modules are present:
 | `bisect`        | [bisect.md](bisect.md)                            |
 | `collections`   | [collections.md](collections.md)                  |
 | `colorsys`      | [modules.md](modules.md#vendored-cpython-modules) |
+| `contextlib`    | [contextlib.md](contextlib.md)                    |
 | `copy`          | [copy.md](copy.md)                                |
 | `csv`           | [csv.md](csv.md)                                  |
 | `dataclasses`   | [dataclasses.md](dataclasses.md)                  |
@@ -121,13 +123,13 @@ The following modules are present:
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
+`colorsys`, `contextlib`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
 raising `AttributeError` at runtime.
 
-Notably absent: `enum`, `contextlib`, `string`, `struct`, `operator`,
+Notably absent: `enum`, `string`, `struct`, `operator`,
 `inspect`, `logging`, `traceback`, `uuid`, `urllib`.
 Some of those are absent by design — `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` would breach
 the sandbox — and others are simply not implemented yet.

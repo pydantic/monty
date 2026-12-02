@@ -448,6 +448,7 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
+            Self::GeneratorExit => 174,
         }
     }
 
@@ -993,6 +994,9 @@ native_types! {
     KeyboardInterrupt("KeyboardInterrupt", BaseException)
         .builtin()
         .exc(ExcType::KeyboardInterrupt),
+    GeneratorExit("GeneratorExit", BaseException)
+        .builtin()
+        .exc(ExcType::GeneratorExit),
     ArithmeticError("ArithmeticError", Exception)
         .builtin()
         .exc(ExcType::ArithmeticError),

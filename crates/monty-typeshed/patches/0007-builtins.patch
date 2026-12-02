@@ -493,15 +493,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
      Ellipsis: ellipsis
  
-@@ -2082,7 +1738,6 @@
-         __notes__: list[str]
-         def add_note(self, note: str, /) -> None: ...
- 
--class GeneratorExit(BaseException): ...
- class KeyboardInterrupt(BaseException): ...
- 
- @disjoint_base
-@@ -2123,17 +1778,9 @@
+@@ -2123,17 +1779,9 @@
  else:
      class AttributeError(Exception): ...
  
@@ -520,7 +512,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  class LookupError(Exception): ...
  class MemoryError(Exception): ...
-@@ -2147,9 +1794,7 @@
+@@ -2147,9 +1795,7 @@
  else:
      class NameError(Exception): ...
  
@@ -530,7 +522,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class SyntaxError(Exception):
-@@ -2181,10 +1826,8 @@
+@@ -2181,10 +1827,8 @@
      # If you provide more than two arguments, it still creates the SyntaxError, but
      # the arguments from the info tuple are not parsed. This form is omitted.
  
@@ -541,7 +533,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class OverflowError(ArithmeticError): ...
  class ZeroDivisionError(ArithmeticError): ...
  class ModuleNotFoundError(ImportError): ...
-@@ -2195,136 +1838,25 @@
+@@ -2195,136 +1839,25 @@
  class BlockingIOError(OSError):
      characters_written: int
  

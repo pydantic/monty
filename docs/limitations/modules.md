@@ -29,6 +29,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `bisect`        | [bisect.md](bisect.md)                |
 | `collections`   | [collections.md](collections.md)      |
 | `colorsys`      | [vendored](#vendored-cpython-modules) |
+| `contextlib`    | [contextlib.md](contextlib.md)        |
 | `copy`          | [copy.md](copy.md)                    |
 | `csv`           | [csv.md](csv.md)                      |
 | `dataclasses`   | [dataclasses.md](dataclasses.md)      |
@@ -71,7 +72,7 @@ production sandboxes never see it.
 ## Notable modules NOT available
 
 Common modules that are *not* importable in Monty (non-exhaustive):
-`abc`, `argparse`, `array`, `contextlib`,
+`abc`, `argparse`, `array`,
 `ctypes`, `enum`, `fractions`,
 `heapq`, `hmac`, `http`, `inspect`,
 `logging`, `multiprocessing`, `operator`, `pickle`, `queue`,
@@ -102,8 +103,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied from the
-release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
+`colorsys`, `contextlib`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`,
+copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
+these modules use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
