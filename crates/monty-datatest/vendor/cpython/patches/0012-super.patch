@@ -1,5 +1,5 @@
 Adapt test_super to load under Monty while keeping native unittest discovery.
-Remove unsupported metaclass syntax, name deletion, and class-body global/nonlocal.
+Remove unsupported metaclass syntax, class-body global/nonlocal, and the deleted class-cell probe.
 Keep CPython test helpers off the Monty path, running the mixed staticmethod hierarchy once on Monty.
 Use exec for an isolated global shadow and for temporary rebinding in the suite module, without unittest.mock on Monty.
 
@@ -208,16 +208,10 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
      def test_obscure_super_errors(self):
          def f():
              super()
-@@ -297,20 +135,6 @@
-                 super()
-         with self.assertRaisesRegex(RuntimeError, r"no arguments"):
-             C.f()
--
--        def f(x):
--            del x
--            super()
--        with self.assertRaisesRegex(RuntimeError, r"arg\[0\] deleted"):
--            f(None)
+@@ -303,14 +141,6 @@
+             super()
+         with self.assertRaisesRegex(RuntimeError, r"arg\[0\] deleted"):
+             f(None)
 -
 -        class X:
 -            def f(x):
