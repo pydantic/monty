@@ -335,19 +335,7 @@ impl<'h> HeapRead<'h, Deque> {
 
     /// Resolves a Python index (negative counts from the right) to a real one.
     fn resolve_index(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<usize> {
-        // A slice is rejected with CPython's sequence wording (names the type).
-        if let Value::Ref(id) = key
-            && matches!(vm.heap.get(*id), HeapData::Slice(_))
-        {
-            return Err(ExcType::type_error_sequence_index("slice"));
-        }
-        // A big int is a valid index, raising `IndexError` if it can't fit.
-        let index = if let Some(res) = read_ssize(key, vm, ExcType::index_error_int_too_large) {
-            res?
-        } else {
-            let name = key.py_type_name(vm);
-            return Err(ExcType::type_error_sequence_index(&name));
-        };
+        let index = key.as_index(vm, Type::Deque)?;
         let len = i64::try_from(self.get(vm.heap).len()).expect("deque length exceeds i64::MAX");
         let normalized = if index < 0 { index + len } else { index };
         if normalized < 0 || normalized >= len {
@@ -449,6 +437,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         }
         // The guard drops whatever `value` holds after the swap — i.e. the old item.
         mem::swap(&mut self.get_mut(vm.heap).items[idx], value);
+        Ok(())
+    }
+
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        defer_drop!(key, vm);
+        let idx = self.resolve_index(key, vm)?;
+        let deque = self.get_mut(vm.heap);
+        let value = deque.items.remove(idx).expect("index is in bounds");
+        deque.bump_state();
+        value.drop_with(vm);
         Ok(())
     }
 
@@ -749,10 +747,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DequeIterator> {
         Type::DequeIterator.into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
@@ -961,105 +955,87 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
 
     #[pymethod(Append)]
     fn append<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let item = args.get_one_arg("deque.append", vm.heap)?;
-            this.append(vm, item)?;
-            Ok(Value::None)
-        }
+        let item = args.get_one_arg("deque.append", vm.heap)?;
+        this.append(vm, item)?;
+        Ok(Value::None)
     }
 
     #[pymethod(Appendleft)]
     fn appendleft<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let item = args.get_one_arg("deque.appendleft", vm.heap)?;
-            this.appendleft(vm, item)?;
-            Ok(Value::None)
-        }
+        let item = args.get_one_arg("deque.appendleft", vm.heap)?;
+        this.appendleft(vm, item)?;
+        Ok(Value::None)
     }
 
     #[pymethod(Pop)]
     fn pop<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("deque.pop", vm.heap)?;
-            let this = this.get_mut(vm.heap);
-            // An empty pop raises without mutating, so it must not bump the state.
-            let item = this
-                .items
-                .pop_back()
-                .ok_or_else(ExcType::index_error_pop_from_empty_deque)?;
-            this.bump_state();
-            Ok(item)
-        }
+        args.check_zero_args("deque.pop", vm.heap)?;
+        let this = this.get_mut(vm.heap);
+        // An empty pop raises without mutating, so it must not bump the state.
+        let item = this
+            .items
+            .pop_back()
+            .ok_or_else(ExcType::index_error_pop_from_empty_deque)?;
+        this.bump_state();
+        Ok(item)
     }
 
     #[pymethod(Popleft)]
     fn popleft<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("deque.popleft", vm.heap)?;
-            let this = this.get_mut(vm.heap);
-            let item = this
-                .items
-                .pop_front()
-                .ok_or_else(ExcType::index_error_pop_from_empty_deque)?;
-            this.bump_state();
-            Ok(item)
-        }
+        args.check_zero_args("deque.popleft", vm.heap)?;
+        let this = this.get_mut(vm.heap);
+        let item = this
+            .items
+            .pop_front()
+            .ok_or_else(ExcType::index_error_pop_from_empty_deque)?;
+        this.bump_state();
+        Ok(item)
     }
 
     #[pymethod(Clear)]
     fn clear<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("deque.clear", vm.heap)?;
-            let this = this.get_mut(vm.heap);
-            // CPython returns early for an already-empty deque, leaving state alone.
-            if this.items.is_empty() {
-                return Ok(Value::None);
-            }
-            this.bump_state();
-            let items: Vec<Value> = this.items.drain(..).collect();
-            items.drop_with(vm);
-            Ok(Value::None)
+        args.check_zero_args("deque.clear", vm.heap)?;
+        let this = this.get_mut(vm.heap);
+        // CPython returns early for an already-empty deque, leaving state alone.
+        if this.items.is_empty() {
+            return Ok(Value::None);
         }
+        this.bump_state();
+        let items: Vec<Value> = this.items.drain(..).collect();
+        items.drop_with(vm);
+        Ok(Value::None)
     }
 
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("deque.copy", vm.heap)?;
-            let maxlen = this.get(vm.heap).maxlen();
-            let items = this.clone_all_items(vm)?;
-            let (new_deque, evicted) = Deque::new(items, maxlen);
-            evicted.drop_with(vm);
-            Ok(Value::allocate(new_deque, vm.heap))
-        }
+        args.check_zero_args("deque.copy", vm.heap)?;
+        let maxlen = this.get(vm.heap).maxlen();
+        let items = this.clone_all_items(vm)?;
+        let (new_deque, evicted) = Deque::new(items, maxlen);
+        evicted.drop_with(vm);
+        Ok(Value::allocate(new_deque, vm.heap))
     }
 
     #[pymethod(Reverse)]
     fn reverse<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            args.check_zero_args("deque.reverse", vm.heap)?;
-            this.get_mut(vm.heap).items.make_contiguous().reverse();
-            Ok(Value::None)
-        }
+        args.check_zero_args("deque.reverse", vm.heap)?;
+        this.get_mut(vm.heap).items.make_contiguous().reverse();
+        Ok(Value::None)
     }
 
     #[pymethod(Extend)]
     fn extend<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let iterable = args.get_one_arg("deque.extend", vm.heap)?;
-            deque_extend(this, iterable, ExtendEnd::Right, vm)?;
-            Ok(Value::None)
-        }
+        let iterable = args.get_one_arg("deque.extend", vm.heap)?;
+        deque_extend(this, iterable, ExtendEnd::Right, vm)?;
+        Ok(Value::None)
     }
 
     #[pymethod(Extendleft)]
     fn extendleft<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        {
-            let iterable = args.get_one_arg("deque.extendleft", vm.heap)?;
-            // extendleft REVERSES the input: each item is pushed to the front in turn.
-            deque_extend(this, iterable, ExtendEnd::Left, vm)?;
-            Ok(Value::None)
-        }
+        let iterable = args.get_one_arg("deque.extendleft", vm.heap)?;
+        // extendleft REVERSES the input: each item is pushed to the front in turn.
+        deque_extend(this, iterable, ExtendEnd::Left, vm)?;
+        Ok(Value::None)
     }
 
     #[pymethod(Rotate)]

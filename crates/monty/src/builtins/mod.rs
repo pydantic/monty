@@ -6,6 +6,7 @@
 mod abs;
 mod all;
 mod any;
+pub(crate) mod ascii;
 mod bin;
 mod chr;
 mod delattr;
@@ -158,6 +159,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Abs => abs::builtin_abs(vm, args),
             Self::All => all::builtin_all(vm, args),
             Self::Any => any::builtin_any(vm, args),
+            Self::Ascii => ascii::builtin_ascii(vm, args),
             Self::Bin => bin::builtin_bin(vm, args),
             Self::Chr => chr::builtin_chr(vm, args),
             Self::Divmod => divmod::builtin_divmod(vm, args),

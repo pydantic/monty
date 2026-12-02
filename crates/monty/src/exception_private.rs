@@ -21,7 +21,7 @@ use crate::{
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
         long_int::INT_MAX_STR_DIGITS,
-        str::{StringRepr, allocate_string, string_repr_fmt},
+        str::{StringRepr, string_repr_fmt},
     },
     value::{EitherStr, Value},
 };
@@ -261,6 +261,11 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, format!("'{type_}' object can't be awaited")).into()
     }
 
+    /// Creates the `RuntimeError` for a zero-argument `super()` with no usable frame context.
+    fn runtime_error_super(message: impl Display) -> RunError {
+        SimpleException::new_msg(ExcType::RuntimeError, format!("super(): {message}")).into()
+    }
+
     /// Creates the canonical `RuntimeError: cannot reuse already awaited coroutine`,
     /// raised on direct re-await and on cross-gather coroutine reuse.
     #[must_use]
@@ -317,6 +322,13 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("'{type_}' object does not support item assignment"),
         )
         .into()
+    }
+
+    /// Creates the TypeError for `del obj[key]` on an unsupported type.
+    #[must_use]
+    fn type_error_not_sub_deletion(type_: &str, contracted: bool) -> RunError {
+        let negative = if contracted { "doesn't" } else { "does not" };
+        Self::type_error(format!("'{type_}' object {negative} support item deletion"))
     }
 
     /// Creates a TypeError for unhashable types when calling `hash()`.
@@ -1153,6 +1165,12 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Reports which constructor to use when `object.__new__` rejects a type.
+    #[must_use]
+    fn type_error_unsafe_object_new(name: &str, base: &str) -> RunError {
+        Self::type_error(format_args!("object.__new__({name}) is not safe, use {base}.__new__()"))
+    }
+
     /// Creates a TypeError for `__init__` returning a value other than `None`.
     ///
     /// Matches CPython's format: `TypeError: __init__() should return None, not '{type}'`
@@ -1803,6 +1821,7 @@ pub(crate) trait ExcTypeExt: Sized {
         let message = match container {
             Type::Str => format!("string indices must be integers, not '{index_type}'"),
             Type::Bytes => format!("byte indices must be integers or slices, not {index_type}"),
+            Type::Deque => return Self::type_error_sequence_index(index_type),
             _ => format!("{container} indices must be integers or slices, not {index_type}"),
         };
         SimpleException::new_msg(ExcType::TypeError, message).into()
@@ -2325,14 +2344,10 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::ValueError, "pow() 3rd argument cannot be 0").into()
     }
 
-    /// Creates a ValueError for a negative exponent passed to modular `pow`.
+    /// Creates a ValueError when modular `pow` needs an inverse that does not exist.
     #[must_use]
-    fn value_error_pow_negative_exponent() -> RunError {
-        SimpleException::new_msg(
-            ExcType::ValueError,
-            "pow() 2nd argument cannot be negative when 3rd argument specified",
-        )
-        .into()
+    fn value_error_pow_not_invertible() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "base is not invertible for the given modulus").into()
     }
 
     /// Creates a TypeError for str.join() when an item is not a string.
@@ -2473,6 +2488,18 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn value_error_not_in_tuple() -> RunError {
         SimpleException::new_msg(ExcType::ValueError, "tuple.index(x): x not in tuple").into()
+    }
+
+    /// Creates a ValueError for range.index() when an integer is not found.
+    #[must_use]
+    fn value_error_not_in_range() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "range.index(x): x not in range").into()
+    }
+
+    /// Creates a ValueError for sequence.index() when generic equality finds no match.
+    #[must_use]
+    fn value_error_not_in_sequence() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "sequence.index(x): x not in sequence").into()
     }
 
     /// Creates a ValueError for list.remove() when item is not found.
@@ -3126,7 +3153,7 @@ impl ExceptionValue {
     pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
         match (&self.value, &self.exception.arg) {
             (Some(value), _) => value.clone_with_heap(vm.heap),
-            (None, Some(message)) => allocate_string(message.as_str(), vm.heap),
+            (None, Some(message)) => Value::from_str(message.as_str(), vm.heap),
             (None, None) => Value::None,
         }
     }
@@ -3389,7 +3416,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
     /// `str(exc)`: a `StopIteration` value's own `str`, else the message.
     pub(crate) fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let Some(value) = self.stop_value(vm) else {
-            return Ok(allocate_string(self.get(vm.heap).exception.py_str(), vm.heap));
+            return Ok(Value::from_str(self.get(vm.heap).exception.py_str(), vm.heap));
         };
         defer_drop!(value, vm);
         let mut guard = vm.recursion_guard()?;
@@ -3408,7 +3435,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
 /// `exc.args`: a tuple holding the message, or empty.
 fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
     let elements = match arg {
-        Some(arg) => smallvec![allocate_string(arg, vm.heap)],
+        Some(arg) => smallvec![Value::from_str(arg, vm.heap)],
         None => smallvec![],
     };
     allocate_tuple(elements, vm.heap)
