@@ -9,11 +9,14 @@ use super::{
     CmpOrder, PyTrait,
     iter::{collect_owned_iterable, collect_python_iterator},
 };
+#[cfg(feature = "test-hooks")]
+use crate::intern::StaticStrings;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    frozen::FrozenFunction,
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
         HeapReadOutput, HeapReader,
@@ -305,15 +308,38 @@ impl List {
     ///
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("list", vm.heap)?;
-        match value {
-            None => Ok(Value::allocate(Self::new(Vec::new()), vm.heap)),
-            Some(v) => {
-                let items = collect_owned_iterable(v, vm)?;
-                Ok(Value::allocate(Self::new(items), vm.heap))
-            }
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just list()
+        let Some(source) = args.get_zero_one_arg("list", vm.heap)? else {
+            return Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
         }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(FrozenFunction::List, [source])
+    }
+
+    /// Runs synchronously when iteration needs no Python execution or suspension.
+    /// `Ok(None)` leaves the source for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
+        if source.py_type(vm).is_sync_iterable() {
+            let source = mem::replace(source, Value::Undefined);
+            return Self::init_sync(vm, source).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {
+        let items = collect_owned_iterable(iterable, vm)?;
+        Ok(Value::allocate(Self::new(items), vm.heap))
     }
 }
 
@@ -1029,6 +1055,13 @@ pub(crate) struct PyListImpl;
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyListImpl {
     type Receiver = HeapReadMut<'heap, List>;
+
+    #[cfg(feature = "test-hooks")]
+    #[pyclassmethod(ListSync)]
+    fn sync(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let iterable = args.get_one_arg("list._sync", vm.heap)?;
+        List::init_sync(vm, iterable).map(CallResult::Value)
+    }
 
     #[pymethod(Append)]
     fn append<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

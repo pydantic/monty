@@ -251,13 +251,13 @@ testcov: ## Run Rust tests with coverage, print table, and generate HTML report
 	cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
 	cargo llvm-cov run --no-report -p monty-datatest
 	echo "coverage for `make test-memory-model-checks`"
-	cargo llvm-cov --no-report -p monty --features memory-model-checks
+	cargo llvm-cov --no-report -p monty --features memory-model-checks,test-hooks
 	cargo llvm-cov run --no-report -p monty-datatest --features memory-model-checks
 	echo "coverage for `make test-ref-count-return`"
 	cargo llvm-cov --no-report -p monty --features ref-count-return
 	cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
-	echo "coverage for `make test-type-checking`"
-	cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed
+	echo "coverage for the type checker and proc macros"
+	cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed -p monty-macros
 	echo "Generating reports:"
 	cargo llvm-cov report --ignore-filename-regex '(tests/|test_cases/|/tests\.rs$$)'
 	cargo llvm-cov report --html --ignore-filename-regex '(tests/|test_cases/|/tests\.rs$$)'
