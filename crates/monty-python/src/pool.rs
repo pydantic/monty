@@ -1049,8 +1049,9 @@ impl PyAsyncMontySession {
     /// Async counterpart of [`PyMontySession::load_session`]: the coroutine
     /// restores a dumped idle session, resolving to `None`. Valid only on a
     /// fresh session; raises if the dump is actually a suspended snapshot.
-    fn load_session<'py>(&self, py: Python<'py>, state: Vec<u8>) -> PyResult<Bound<'py, PyAny>> {
+    fn load_session<'py>(&self, py: Python<'py>, state: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let admission = AsyncAdmission::begin()?;
+        let state = state.extract::<Vec<u8>>()?;
         // claim the session in the synchronous prologue (which completes before
         // the future), so a concurrent call is rejected at call time and the
         // off-thread restore can't race onto a fresh session
@@ -1085,13 +1086,14 @@ impl PyAsyncMontySession {
     fn load_snapshot<'py>(
         &self,
         py: Python<'py>,
-        state: Vec<u8>,
+        state: &Bound<'_, PyAny>,
         mount: Option<&Bound<'_, PyAny>>,
         print_callback: Option<&Bound<'_, PyAny>>,
         external_lookup: Option<&Bound<'_, PyDict>>,
         os: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let admission = AsyncAdmission::begin()?;
+        let state = state.extract::<Vec<u8>>()?;
         // extract args before committing the session (a bad-args error leaves
         // it loadable), then claim it in the synchronous prologue
         check_callable(py, os.as_ref())?;
@@ -1145,8 +1147,13 @@ impl PyAsyncMontySession {
     /// coroutine waits asynchronously for installation, resolving to `None`.
     /// Raises `MontyRuntimeError` against the `monty` sandbox worker or on a uv
     /// install failure; the session stays usable.
-    fn install_dependencies<'py>(&self, py: Python<'py>, requirements: Vec<String>) -> PyResult<Bound<'py, PyAny>> {
+    fn install_dependencies<'py>(
+        &self,
+        py: Python<'py>,
+        requirements: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let admission = AsyncAdmission::begin()?;
+        let requirements = requirements.extract::<Vec<String>>()?;
         self.used.store(true, Ordering::Relaxed);
         let checkout = Arc::clone(&self.checkout);
         admission.register(py, async move {

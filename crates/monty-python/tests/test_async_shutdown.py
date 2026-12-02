@@ -204,7 +204,19 @@ atexit.register(exiting.set)
     assert result.stderr == snapshot('')
 
 
-@pytest.mark.parametrize('operation', ['checkout', 'checkout_error', 'feed_run', 'feed_start', 'resume'])
+@pytest.mark.parametrize(
+    'operation',
+    [
+        'checkout',
+        'checkout_error',
+        'feed_run',
+        'feed_start',
+        'resume',
+        'install_dependencies',
+        'load_session',
+        'load_snapshot',
+    ],
+)
 def test_shutdown_waits_for_async_call_preparation(operation: str):
     result = subprocess.run(
         [
@@ -255,6 +267,11 @@ class Item:
         pause()
         return 'label'
 
+class Sequence(list):
+    def __iter__(self):
+        pause()
+        return super().__iter__()
+
 async def setup():
     if kind.startswith('checkout'):
         pool = AsyncMontyRemote('http://127.0.0.1:1', metadata=metadata)
@@ -272,6 +289,8 @@ def prepare():
     try:
         if kind.startswith('checkout'):
             operation = session.__aenter__()
+        elif kind in {'install_dependencies', 'load_session', 'load_snapshot'}:
+            operation = getattr(session, kind)(Sequence())
         else:
             value = ClassInstance(Item(), eager_attrs=['label'])
             if kind == 'resume':
@@ -469,6 +488,11 @@ async def run():
     async with pool:
         async with pool.checkout() as session:
             assert await session.feed_run('1 + 1') == 2
+            return session
+
+class Sequence(list):
+    def __iter__(self):
+        raise AssertionError("shutdown rejection iterated the argument")
 
 def late_callback():
     async def check():
@@ -479,6 +503,9 @@ def late_callback():
             pool.__aexit__(None, None, None)
         with raises(RuntimeError, match=message):
             await pending
+        for method in (session.install_dependencies, session.load_session, session.load_snapshot):
+            with raises(RuntimeError, match=message):
+                method(Sequence())
 
     asyncio.run(check())
     print('rejected', flush=True)
@@ -487,7 +514,7 @@ def late_callback():
 atexit.register(late_callback)
 from pydantic_monty import AsyncMonty
 pool = AsyncMonty()
-asyncio.run(run())
+session = asyncio.run(run())
 pending = pool.__aenter__()
 """,
         ],
