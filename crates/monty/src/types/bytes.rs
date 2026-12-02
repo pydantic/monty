@@ -88,7 +88,8 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{
-        check_estimated_size, check_repeat_size, check_replace_size, push_checked, repeated_len, try_vec_with_capacity,
+        check_ascii, check_estimated_size, check_repeat_size, check_replace_size, push_checked, repeated_len,
+        try_vec_with_capacity,
     },
     types::{
         List,
@@ -2553,11 +2554,15 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
     #[pymethod(Isascii)]
     fn isascii(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let bytes = &bytes;
-        {
-            args.check_zero_args("bytes.isascii", vm.heap)?;
-            Ok(Value::Bool(bytes.get(vm.heap).iter().all(|&b| b <= 127)))
-        }
+        args.check_zero_args("bytes.isascii", vm.heap)?;
+        let bytes = bytes.get(vm.heap);
+        let tracker = vm.heap.tracker();
+        let ascii = if tracker.has_time_limit() {
+            check_ascii(bytes, || tracker.check_time())?
+        } else {
+            bytes.is_ascii()
+        };
+        Ok(Value::Bool(ascii))
     }
 
     #[pymethod(Istitle)]
