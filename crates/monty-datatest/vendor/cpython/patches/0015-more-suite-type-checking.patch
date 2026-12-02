@@ -201,9 +201,8 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          class CustomSet(set):
 -            def intersection(self, other):
--                return CustomSet(super().intersection(other))
 +            def intersection(self, other):  # ty: ignore[invalid-method-override]
-+                return CustomSet(super().intersection(other))  # ty: ignore[unresolved-reference]
+                 return CustomSet(super().intersection(other))
  
          self.assertIs(type(d4.keys() & CustomSet(d3.keys())), set)
  
@@ -526,13 +525,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          gen = f(1, 2)
          self.assertEqual(next(gen), (1, 2))
-@@ -429,16 +429,16 @@
- 
-         class C(A):
-             def method(self, /):
--                return super().method()
-+                return super().method()  # ty: ignore[unresolved-reference]
- 
+@@ -434,11 +434,11 @@
          self.assertEqual(C().method(), sentinel)
  
      def test_annotations_constant_fold(self):
