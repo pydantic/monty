@@ -164,7 +164,7 @@ try:
 except ValueError as e:
     assert 'pow() 3rd argument cannot be 0' in str(e), f'pow mod=0 error: {e}'
 
-for modulus in (4, -4, 2**100):
+for modulus in (4, -4, -(2**63), 2**100):
     try:
         pow(2, -1, modulus)
         assert False, 'expected ValueError for a non-invertible base'
