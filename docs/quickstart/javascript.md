@@ -9,7 +9,6 @@ npm install @pydantic/monty
 ```
 
 Under Node, `@pydantic/monty` is a native (napi) binding over the same Rust worker pool the Python package uses.
-The package supports Node 20 and later.
 The binding and the `monty` worker binary ship as platform-specific packages selected through `optionalDependencies`,
 so a plain `npm install` gets you everything.
 Execution happens in `monty` worker subprocesses, so a crash triggered by adversarial code kills only the worker.
@@ -20,35 +19,20 @@ For browsers, or anywhere subprocesses are impossible, the same package exposes 
 
 ## First run
 
-```ts
-import { Monty } from '@pydantic/monty'
-
-await using pool = await Monty.create()
-await using session = await pool.checkout({ limits: { maxMemory: 10_000_000, maxFeedDurationSecs: 1 } })
-
-const result = await session.feedRun('double(x) + y', {
-  inputs: { x: 5, y: 1 },
-  externalLookup: { double: (x: number) => x * 2 },
-})
-console.log(result) // 11
-```
-
-`Monty.create()` spawns the pool and `pool.checkout()` dedicates one worker to one REPL session, with its resource
-limits.
-`feedRun` executes a snippet and returns the value of its trailing expression; `inputs` are values it can read and
-`externalLookup` holds the host functions it can call.
-`await using` closes the session and the pool at the end of scope.
-It needs Node 24 or later at runtime, unless TypeScript or another transpiler downlevels it.
-On Node 20 or 22, declare both handles without `using` and close them yourself in `finally` blocks, so they are released even if `feedRun` throws:
+Save this example as `first.mts` and run `node first.mts`.
 
 ```ts
 import { Monty } from '@pydantic/monty'
 
 const pool = await Monty.create()
 try {
-  const session = await pool.checkout()
+  const session = await pool.checkout({ limits: { maxMemory: 10_000_000, maxFeedDurationSecs: 1 } })
   try {
-    console.log(await session.feedRun('1 + 2')) // 3
+    const result = await session.feedRun('double(x) + y', {
+      inputs: { x: 5, y: 1 },
+      externalLookup: { double: (x: number) => x * 2 },
+    })
+    console.log(result) // 11
   } finally {
     await session.close()
   }
@@ -57,7 +41,15 @@ try {
 }
 ```
 
+`Monty.create()` spawns the pool and `pool.checkout()` dedicates one worker to one REPL session, with its resource
+limits.
+`feedRun` executes a snippet and returns the value of its trailing expression; `inputs` are values it can read and
+`externalLookup` holds the host functions it can call.
 `checkout({ scriptName })` names diagnostics and supplies the filename portion of the sandbox's `__file__`.
+
+The examples below use `await using` to close the session and pool at the end of their scopes.
+Running those examples directly requires Node.js 24 or later.
+On Node.js 22, transpile `await using` or call `close()` in `finally` blocks as shown above.
 
 ## Sessions keep state
 
