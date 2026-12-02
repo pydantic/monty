@@ -1290,6 +1290,11 @@ fn record_error(error: &pb::Error, micros: u64, max_feed_duration: Option<u64>, 
                 exc_data.colno = j.colno,
             );
         }
+        Some(pb::exc_data::Kind::SystemExit(exit)) => match exit.code {
+            Some(pb::system_exit_data::Code::Boolean(code)) => error_event!(base_cut, exc_data.code = code),
+            Some(pb::system_exit_data::Code::Integer(code)) => error_event!(base_cut, exc_data.code = code),
+            None => error_event!(base_cut),
+        },
         None => error_event!(base_cut),
     }
 }
@@ -2146,6 +2151,44 @@ mod tests {
         }));
         assert!(position.cut);
         assert_eq!(position.file.as_deref().map(str::len), Some(ATTR_SIZE_LIMIT));
+    }
+
+    #[test]
+    fn system_exit_payload_records_scalar_code() {
+        let (logfire, _spans, logs) = test_logfire();
+        let _guard = set_local_logfire(logfire);
+        let mut recorder = Recorder::new(None);
+        let cases = [
+            (
+                Some(pb::system_exit_data::Code::Boolean(false)),
+                Some(AnyValue::Boolean(false)),
+            ),
+            (Some(pb::system_exit_data::Code::Integer(7)), Some(AnyValue::Int(7))),
+            (None, None),
+        ];
+        for (code, _) in &cases {
+            recorder.event(&event(pb::worker_event::Kind::Error(pb::Error {
+                exception: Some(pb::RaisedException {
+                    exc_type: "SystemExit".to_owned(),
+                    message: None,
+                    traceback: vec![].into(),
+                    data: Some(pb::ExcData {
+                        kind: Some(pb::exc_data::Kind::SystemExit(pb::SystemExitData { code: *code })),
+                    }),
+                }),
+            })));
+        }
+
+        let logs = logs.get_emitted_logs().unwrap();
+        assert_eq!(logs.len(), cases.len());
+        for (log, (_, expected)) in logs.iter().zip(cases) {
+            let code = log
+                .record
+                .attributes_iter()
+                .find(|(key, _)| key.as_str() == "exc_data.code")
+                .map(|(_, value)| value.clone());
+            assert_eq!(code, expected);
+        }
     }
 
     /// The `Error` event's structured `exc_data.*` payload fields are capped
