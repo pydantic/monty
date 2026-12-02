@@ -1,32 +1,19 @@
 //! Implementation of the `sys` module.
 //!
-//! `sys` is attribute-only in production builds: every name below is a
-//! constant fixed at module creation, since the sandbox has no interpreter
-//! state a program is allowed to reach. What Monty exposes is limited to
-//! values that are true *of Monty* — the Python version it targets, the
-//! properties of the `f64` it stores floats in, the Unicode range, and the
-//! fact that it has no install tree, no `__pycache__` and no command line.
-//! Structseqs describing CPython's C implementation (`hash_info`, `int_info`,
-//! `thread_info`) are deliberately absent rather than fabricated; see
-//! `limitations/sys.md`.
-//!
-//! Under the `test-hooks` feature one callable is also exposed:
-//! - `setrecursionlimit(n)`: tighten the active recursion ceiling so fixtures
-//!   can simulate Monty's lower default depth on CPython too. Only allows
-//!   *lowering* the host-configured ceiling — see [`SysFunctions`].
+//! `sys.exit()` raises `SystemExit`. With `test-hooks`,
+//! `sys.setrecursionlimit(n)` can lower the active recursion ceiling.
 
 use smallvec::SmallVec;
 
 #[cfg(feature = "test-hooks")]
+use crate::exception_private::{ExcType, ExcTypeExt};
 use crate::{
     args::ArgValues,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
-    modules::ModuleFunctions,
-};
-use crate::{
-    bytecode::VM,
+    bytecode::{CallResult, VM},
+    exception_private::{RunResult, system_exit_value},
+    frozen::FrozenFunction,
     intern::StaticStrings,
-    modules::StandardLib,
+    modules::{ModuleFunctions, StandardLib},
     types::{List, Module, NamedTuple, allocate_tuple, long_int::INT_MAX_STR_DIGITS},
     value::{EitherStr, Marker, Value},
 };
@@ -50,19 +37,15 @@ const MAXSIZE: i64 = i64::MAX;
 /// `sys.maxunicode` — the largest code point, `U+10FFFF`.
 const MAXUNICODE: i64 = 0x0010_FFFF;
 
-/// Functions exposed by the `sys` module under the `test-hooks` feature.
-///
-/// Production builds keep `sys` attribute-only; this enum exists so fixtures
-/// (and only fixtures) can call back into Monty internals that production
-/// sandbox code must never reach.
-#[cfg(feature = "test-hooks")]
-#[monty_macros::explicit_discriminants(checksum = 0x93cf_5b81_e7e9_9376)]
+#[monty_macros::explicit_discriminants(checksum = 0x7ad1_a43c_2ebb_eda7)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum SysFunctions {
     /// `sys.setrecursionlimit(n)` — tightens the live recursion ceiling to
     /// `n`. Only allows lowering; attempting to raise raises `ValueError`.
+    #[cfg(feature = "test-hooks")]
     Setrecursionlimit = 0,
+    Exit = 1,
 }
 
 /// Creates the `sys` module.
@@ -156,6 +139,12 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     // sys.stdout / sys.stderr - markers for standard output/error
     module.set_attr(StaticStrings::Stdout, Value::Marker(Marker(StaticStrings::Stdout)), vm);
     module.set_attr(StaticStrings::Stderr, Value::Marker(Marker(StaticStrings::Stderr)), vm);
+
+    module.set_attr(
+        StaticStrings::SysExit,
+        Value::ModuleFunction(ModuleFunctions::Sys(SysFunctions::Exit)),
+        vm,
+    );
 
     // Test-only callables — see the module-level docs and the
     // [`test-hooks`] feature gate.
@@ -312,17 +301,23 @@ fn builtin_module_names(vm: &VM<'_>) -> Value {
     allocate_tuple(values, vm.heap)
 }
 
-/// Dispatches a `sys` module function call.
-///
-/// Only present under the `test-hooks` feature — production builds register
-/// no callables on the `sys` module, so this dispatcher would have nothing
-/// to do.
-#[cfg(feature = "test-hooks")]
-pub(super) fn call(vm: &mut VM<'_>, function: SysFunctions, args: ArgValues) -> RunResult<Value> {
+pub(super) fn call(vm: &mut VM<'_>, function: SysFunctions, args: ArgValues) -> RunResult<CallResult> {
     match function {
-        SysFunctions::Setrecursionlimit => setrecursionlimit(vm, args),
+        SysFunctions::Exit => {
+            let code = args
+                .reject_kwargs("sys.exit", vm.heap)?
+                .get_zero_one_arg("exit", vm.heap)?
+                .filter(|value| !matches!(value, Value::None));
+            let exception = system_exit_value(vm, code);
+            vm.call_frozen_exact(FrozenFunction::SysExit, [exception])
+        }
+        #[cfg(feature = "test-hooks")]
+        SysFunctions::Setrecursionlimit => setrecursionlimit(vm, args).map(CallResult::Value),
     }
 }
+
+// Raise the heap exception through the usual bytecode path so handlers receive its argument.
+pub(crate) const EXIT_SOURCE: &str = "def exit_(exception):\n    raise exception\n";
 
 /// `sys.setrecursionlimit(n)` — tightens the live recursion ceiling.
 ///

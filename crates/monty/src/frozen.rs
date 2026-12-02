@@ -14,7 +14,7 @@ use crate::{
     bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
-    modules::{functools, typing},
+    modules::{functools, sys, typing},
     name_map::NameMap,
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
@@ -88,6 +88,8 @@ pub(crate) enum FrozenFunction {
     /// Resolve and validate descriptor-backed class pattern names.
     #[serde(rename = "descriptors.match_class")]
     DescriptorMatchClass,
+    #[serde(rename = "sys.exit")]
+    SysExit,
 }
 
 impl FrozenFunction {
@@ -133,6 +135,7 @@ impl FrozenFunction {
             Self::MapNext => map_filter::MAP_NEXT_SOURCE,
             Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
             Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
+            Self::SysExit => sys::EXIT_SOURCE,
         };
         let mut globals = NameMap::new();
         let parsed =

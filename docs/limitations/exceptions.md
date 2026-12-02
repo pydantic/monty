@@ -41,18 +41,16 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 
 ## Constructor signature
 
-All exception constructors accept **zero or one string argument** only, except `StopIteration`, which accepts one
-argument of any type and keeps it as `.value`.
-Multi-argument forms used in CPython (e.g. `OSError(errno, strerror, filename)`,
-`UnicodeDecodeError(encoding, obj, start, end, reason)`) are
-not supported; passing more than one argument raises an internal error.
+Exception constructors accept zero or one string argument.
+`StopIteration` and `SystemExit` accept an argument of any type and store it as `.value` or `.code`, respectively.
+Passing more than one argument raises an internal error, or `TypeError` for `SystemExit`.
 
 ## Attributes
 
 - `exc.args` — a tuple with 0 or 1 elements. Always a `tuple`, even when
     empty.
 
-- `str(exc)` — returns the single message string, or `""` if none.
+- `str(exc)` — converts the single argument to text, or returns `""` if none.
 
 - `KeyError` always carries the missing key's `str()` text rather than the key
     itself, so `str(exc)` and `repr(exc)` quote non-string keys:

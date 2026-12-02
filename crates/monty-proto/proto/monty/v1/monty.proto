@@ -372,6 +372,15 @@ message ExcData {
   oneof kind {
     UnicodeErrorData unicode = 1;
     JsonErrorData json = 2;
+    SystemExitData system_exit = 3;
+  }
+}
+
+// An unset code represents an explicit None argument.
+message SystemExitData {
+  oneof code {
+    bool boolean = 1;
+    sint64 integer = 2;
   }
 }
 

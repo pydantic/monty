@@ -16,9 +16,9 @@ use monty_proto::{
     WireFunctionCall, exceeds_max_frame_len, ext_result_to_proto, named_values_to_proto, pb, write_frame,
 };
 use monty_types::{
-    CallArgs, DateTimeSource, ExcType, ExtFunctionResult, FileMode, IMPORT_STUBS_CALL_ID, MontyDate, MontyDateTime,
-    MontyException, MontyFileHandle, MontyObject, NameLookupResult, NamedValues, OsPolicy, RandomSeed, RandomStart,
-    SandboxTimeZone, SleepMode, SourceRange,
+    CallArgs, DateTimeSource, ExcData, ExcType, ExtFunctionResult, FileMode, IMPORT_STUBS_CALL_ID, MontyDate,
+    MontyDateTime, MontyException, MontyFileHandle, MontyObject, NameLookupResult, NamedValues, OsPolicy, RandomSeed,
+    RandomStart, SandboxTimeZone, SleepMode, SourceRange, SystemExitCode,
     scan::{EntryInfo, ScanEntry, scan_reply},
     unstable::{self, MontyNode},
 };
@@ -4085,4 +4085,15 @@ fn suspended_generators_remain_charged_to_memory_limit() {
         );
         child.shutdown();
     }
+}
+
+#[test]
+fn system_exit_ends_only_the_current_feed() {
+    let mut child = ChildProc::spawn();
+    child.create_repl();
+    let (_, event) = child.feed("import sys\nsys.exit(7)");
+    let error = MontyException::try_from(expect_error(event)).unwrap();
+    assert_eq!(error.exc_type(), ExcType::SystemExit);
+    assert_eq!(error.data(), &ExcData::SystemExit(SystemExitCode::Int(7)));
+    assert_eq!(child.feed_complete("40 + 2"), MontyObject::int(42));
 }

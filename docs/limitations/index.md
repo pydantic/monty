@@ -77,6 +77,8 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 ## Standard library
 
+`sys.exit()` raises a catchable `SystemExit` and supplies the process status in the standalone [CLI](../cli.md).
+
 The following modules are present:
 
 | Module          | Divergences                                       |

@@ -3014,6 +3014,8 @@ pub enum StaticStrings {
     SymmetricDifference,
     /// Module name for `import sys`.
     Sys,
+    #[strum(serialize = "exit")]
+    SysExit,
     /// Named-tuple type name of `sys.flags`.
     #[strum(serialize = "sys.flags")]
     SysFlags,

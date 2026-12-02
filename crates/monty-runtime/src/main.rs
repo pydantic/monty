@@ -2,6 +2,8 @@
 
 use std::process::ExitCode;
 #[cfg(feature = "standalone")]
+use std::process::exit;
+#[cfg(feature = "standalone")]
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -240,7 +242,11 @@ fn main() -> ExitCode {
 /// Hands a non-`subprocess` invocation to the standalone CLI.
 #[cfg(feature = "standalone")]
 fn run_standalone(cli: Cli) -> ExitCode {
-    run::run(cli)
+    let status = run::run(cli);
+    match u8::try_from(status) {
+        Ok(code) => ExitCode::from(code),
+        Err(_) => exit(status),
+    }
 }
 
 /// Without `standalone` this binary is a worker and nothing else. The flags still

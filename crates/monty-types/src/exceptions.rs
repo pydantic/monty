@@ -455,10 +455,7 @@ pub enum ExcType {
     #[strum(serialize = "asyncio.exceptions.InvalidStateError")]
     InvalidStateError = 56,
 }
-/// Structured payload attached to exception types whose CPython counterparts
-/// carry more than a message. Currently unicode and json decode errors have
-/// one; the enum leaves room for future variants (e.g. `OSError`'s
-/// `errno`/`filename`) without another field on every exception.
+/// Structured exception fields preserved across the host boundary.
 #[derive(Debug, Clone, Default, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ExcData {
     /// No structured payload — every exception type without a variant below.
@@ -471,6 +468,16 @@ pub enum ExcData {
     /// `json.JSONDecodeError` attribute fields. Boxed like
     /// [`ExcData::Unicode`] to keep the enum small.
     Json(Box<JsonErrorData>),
+    /// Scalar argument to a raised `SystemExit`.
+    SystemExit(SystemExitCode),
+}
+
+/// Arguments that map directly to a process exit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SystemExitCode {
+    None,
+    Bool(bool),
+    Int(i64),
 }
 
 impl ExcData {

@@ -20,6 +20,10 @@ hello world
 | `monty file.py`     | Run a Python file                                  |
 | `monty -c "<code>"` | Run a program passed as a string, like `python -c` |
 
+An uncaught [`SystemExit`](limitations/sys.md#exit) from a file, `-c` program, or the interactive prompt ends the
+process with its supplied status.
+With `-i`, an uncaught `SystemExit` in the startup code is reported before entering the prompt.
+
 ## Flags
 
 | Flag                    | Meaning                                                                                                                                    |
