@@ -1,0 +1,148 @@
+Type-check test_operator against the stdlib stubs.
+Under TYPE_CHECKING, base the mixins on TestCase with the module attributes their subclasses set.
+Suppress attributes set on instances of empty classes, `test.support` and `sys.modules`, which the stubs do not
+declare, and `vars` and `dir`, which Monty does not provide (their tests are excluded on Monty).
+
+--- a/test/test_operator.py
++++ b/test/test_operator.py
+@@ -1,8 +1,21 @@
+ import unittest
+ import sys
+ from decimal import Decimal
+-
+-from test import support
++from typing import TYPE_CHECKING, Any
++
++from test import support  # ty: ignore[missing-module-member]
++
++if TYPE_CHECKING:
++    # The mixins run only as TestCase bases, with the modules their subclasses set.
++    class _OperatorTestCase(unittest.TestCase):
++        module: Any
++
++    class _OperatorPickleTestCase(unittest.TestCase):
++        module: Any
++        module2: Any
++else:
++    _OperatorTestCase = object
++    _OperatorPickleTestCase = object
+ 
+ if sys.platform == 'monty':
+     # Monty has no _operator, inspect, pickle, weakref or fractions; skips.toml excludes the tests that need them.
+@@ -64,12 +77,12 @@
+         raise ZeroDivisionError
+ 
+ 
+-class OperatorTestCase:
++class OperatorTestCase(_OperatorTestCase):
+     def test___all__(self):
+         operator = self.module
+         actual_all = set(operator.__all__)
+         computed_all = set()
+-        for name in vars(operator):
++        for name in vars(operator):  # ty: ignore[unresolved-reference]
+             if name.startswith('__'):
+                 continue
+             value = getattr(operator, name)
+@@ -389,7 +402,7 @@
+         class A:
+             pass
+         a = A()
+-        a.name = 'arthur'
++        a.name = 'arthur'  # ty: ignore[missing-attribute]
+         f = operator.attrgetter('name')
+         self.assertEqual(f(a), 'arthur')
+         self.assertRaises(TypeError, f)
+@@ -402,9 +415,9 @@
+ 
+         # multiple gets
+         record = A()
+-        record.x = 'X'
+-        record.y = 'Y'
+-        record.z = 'Z'
++        record.x = 'X'  # ty: ignore[missing-attribute]
++        record.y = 'Y'  # ty: ignore[missing-attribute]
++        record.z = 'Z'  # ty: ignore[missing-attribute]
+         self.assertEqual(operator.attrgetter('x','z','y')(record), ('X', 'Z', 'Y'))
+         self.assertRaises(TypeError, operator.attrgetter, ('x', (), 'y'))
+ 
+@@ -415,12 +428,12 @@
+ 
+         # recursive gets
+         a = A()
+-        a.name = 'arthur'
+-        a.child = A()
+-        a.child.name = 'thomas'
++        a.name = 'arthur'  # ty: ignore[missing-attribute]
++        a.child = A()  # ty: ignore[missing-attribute]
++        a.child.name = 'thomas'  # ty: ignore[missing-attribute]
+         f = operator.attrgetter('child.name')
+         self.assertEqual(f(a), 'thomas')
+-        self.assertRaises(AttributeError, f, a.child)
++        self.assertRaises(AttributeError, f, a.child)  # ty: ignore[missing-attribute]
+         f = operator.attrgetter('name', 'child.name')
+         self.assertEqual(f(a), ('arthur', 'thomas'))
+         f = operator.attrgetter('name', 'child.name', 'child.child.name')
+@@ -430,8 +443,8 @@
+         f = operator.attrgetter('.child')
+         self.assertRaises(AttributeError, f, a)
+ 
+-        a.child.child = A()
+-        a.child.child.name = 'johnson'
++        a.child.child = A()  # ty: ignore[missing-attribute]
++        a.child.child.name = 'johnson'  # ty: ignore[missing-attribute]
+         f = operator.attrgetter('child.child.name')
+         self.assertEqual(f(a), 'johnson')
+         f = operator.attrgetter('name', 'child.name', 'child.child.name')
+@@ -537,7 +550,7 @@
+ 
+         c = C()
+         ref = weakref.ref(c)
+-        c.m = operator.methodcaller('foo', c)
++        c.m = operator.methodcaller('foo', c)  # ty: ignore[missing-attribute]
+         del c
+ 
+         support.gc_collect()
+@@ -661,7 +674,7 @@
+     def test_dunder_is_original(self):
+         operator = self.module
+ 
+-        names = [name for name in dir(operator) if not name.startswith('_')]
++        names = [name for name in dir(operator) if not name.startswith('_')]  # ty: ignore[unresolved-reference]
+         for name in names:
+             orig = getattr(operator, name)
+             dunder = getattr(operator, '__' + name.strip('_') + '__', None)
+@@ -702,11 +715,11 @@
+ 
+ 
+ @thread_unsafe("swaps global operator module")
+-class OperatorPickleTestCase:
++class OperatorPickleTestCase(_OperatorPickleTestCase):
+     def copy(self, obj, proto):
+-        with support.swap_item(sys.modules, 'operator', self.module):
++        with support.swap_item(sys.modules, 'operator', self.module):  # ty: ignore[missing-attribute]
+             pickled = pickle.dumps(obj, proto)
+-        with support.swap_item(sys.modules, 'operator', self.module2):
++        with support.swap_item(sys.modules, 'operator', self.module2):  # ty: ignore[missing-attribute]
+             return pickle.loads(pickled)
+ 
+     def test_attrgetter(self):
+@@ -714,12 +727,12 @@
+         class A:
+             pass
+         a = A()
+-        a.x = 'X'
+-        a.y = 'Y'
+-        a.z = 'Z'
+-        a.t = A()
+-        a.t.u = A()
+-        a.t.u.v = 'V'
++        a.x = 'X'  # ty: ignore[missing-attribute]
++        a.y = 'Y'  # ty: ignore[missing-attribute]
++        a.z = 'Z'  # ty: ignore[missing-attribute]
++        a.t = A()  # ty: ignore[missing-attribute]
++        a.t.u = A()  # ty: ignore[missing-attribute]
++        a.t.u.v = 'V'  # ty: ignore[missing-attribute]
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             with self.subTest(proto=proto):
+                 f = attrgetter('x')

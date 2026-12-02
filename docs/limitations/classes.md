@@ -456,8 +456,7 @@ every construction request. Divergences:
     identifies which one raised.
 - Dunder protocols not dispatched for user-defined instances include `__new__`, `__ne__`, ordering comparisons,
     `__bool__`, `__len__`, `__complex__`, `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
-    Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder,
-    except `@=`, which is rejected at compile time.
+    Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder.
     `__ne__` is always the negation of `__eq__`, so a custom `__ne__` is ignored.
 - **Returning `bool` from `__int__` or `__index__` does not emit a `DeprecationWarning`.**
 - **Subscript assignment does not dispatch `__index__`.** `lst[obj] = x` raises

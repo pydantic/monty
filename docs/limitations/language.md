@@ -275,6 +275,13 @@ tuple comparison, so the same `NaN` held as several counts can come back in
 another order (`Counter(a=x, b=x, c=x).most_common(2)` is
 `[('a', x), ('b', x)]` in CPython, `[('b', x), ('a', x)]` in Monty).
 
+## Augmented assignment errors
+
+A failed augmented assignment other than `+=` names the binary operator in its `TypeError`, whatever the operand
+types: `x = None; x -= None` raises `unsupported operand type(s) for -: 'NoneType' and 'NoneType'` (CPython:
+`for -=:`), and `x **= None` says `for ** or pow():` (CPython: `for **=:`).
+The in-place functions of `operator` (`operator.isub()`, `operator.imatmul()`, ...) give the same messages.
+
 ## What *does* work
 
 - Functions (`def`, `async def`), nested functions, closures, and decorators on functions and methods.
