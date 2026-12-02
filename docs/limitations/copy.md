@@ -104,7 +104,7 @@ too. See [random.md](random.md).
 keyed by `id()` as CPython's is, and passes it to `__deepcopy__`. It does not
 receive CPython's private `_keep_alive` entry (the list CPython stores under
 `id(memo)` to pin the sources it has visited), so the memo holds one fewer
-entry than CPython's would, and re-using one memo dict across separate
+entry than CPython's would, and reusing one memo dict across separate
 `deepcopy` calls is unsupported — within a single call, sources are pinned.
 
 `deepcopy`'s third parameter, CPython's private `_nil` sentinel, is accepted

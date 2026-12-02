@@ -930,7 +930,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
                 )),
             });
         }
-        let path = Path::new(vm.env.cwd.to_string());
+        let path = Path::new(vm.cwd.to_string());
         Ok(CallResult::Value(Value::allocate(path, vm.heap)))
     }
 }

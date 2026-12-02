@@ -173,12 +173,15 @@ fn bind_slow<const N: usize>(
         bound.varargs.extend(state.pos.by_ref());
     }
 
-    for (key, value) in state.kwargs.by_ref() {
+    let is_def = matches!(spec.family, ErrorFamily::Def);
+    while let Some((key, value)) = state.kwargs.next() {
         let Some(key_str) = key.as_either_str(vm.heap) else {
             (key, value).drop_with(vm);
             return Err(ExcType::type_error_kwargs_nonstring_key());
         };
-        match find_param(spec, &key_str, vm.interns) {
+        let matched = find_param(spec, &key_str, vm.interns)
+            .filter(|(_, param)| !is_def || !matches!(param.kind, ParamKind::PosOnly));
+        match matched {
             Some((_, param)) if matches!(param.kind, ParamKind::PosOnly) => {
                 (key, value).drop_with(vm);
                 return Err(ExcType::type_error_positional_only(spec.func_name, param.name));
@@ -227,11 +230,21 @@ fn bind_slow<const N: usize>(
                 key.drop_with(vm);
             }
             None => {
-                value.drop_with(vm);
-                let name = key_str.into_string(vm.interns);
-                key.drop_with(vm);
+                (key, value).drop_with(vm);
+                let name = key_str.as_str(vm.interns);
+                if is_def {
+                    let pos_only = spec
+                        .params
+                        .iter()
+                        .take_while(|param| matches!(param.kind, ParamKind::PosOnly))
+                        .filter(|param| param.keyword_name.is_some())
+                        .map(|param| param.name);
+                    if let Some(err) = state.kwargs.positional_only_error(spec.func_name, name, pos_only, vm) {
+                        return Err(err);
+                    }
+                }
                 let err_name = spec.kwarg_error_name.unwrap_or(spec.func_name);
-                return Err(ExcType::type_error_unexpected_keyword(err_name, &name));
+                return Err(ExcType::type_error_unexpected_keyword(err_name, name));
             }
         }
     }

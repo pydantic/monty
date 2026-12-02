@@ -712,14 +712,12 @@ pub(crate) trait ExcTypeExt: Sized {
         }
     }
 
-    /// Creates a TypeError for positional-only parameter passed as keyword.
-    ///
-    /// Matches CPython's format: `{name}() got some positional-only arguments passed as keyword arguments: '{param}'`
+    /// Reports positional-only parameters passed by keyword, with `params` comma-separated in declaration order.
     #[must_use]
-    fn type_error_positional_only(name: &str, param: &str) -> RunError {
+    fn type_error_positional_only(name: &str, params: &str) -> RunError {
         SimpleException::new_msg(
             ExcType::TypeError,
-            format!("{name}() got some positional-only arguments passed as keyword arguments: '{param}'"),
+            format!("{name}() got some positional-only arguments passed as keyword arguments: '{params}'"),
         )
         .into()
     }
