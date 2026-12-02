@@ -915,6 +915,7 @@ Unknown keys, wrong types and malformed blocks are errors, and every key default
 - `mount-fs = true` to mount a fixture directory: `/mnt` for Monty, a real temp dir for CPython, `root` in both;
     modules written there import on both sides (it is first on CPython's `sys.path`; write every file before the first import)
 - `skip-cpython-windows = true` to skip the CPython side on Windows (POSIX path semantics)
+- `cpython-requires-decimal = true` for cases that assert `_decimal` semantics rather than `_pydecimal` fallback behavior
 - `cpython-main-module = true` to set `__name__ = '__main__'` on CPython only
 - `gc-interval = <N>` to override the GC interval
 - `timezone = 'Europe/London'` to run the case in an IANA zone rather than the UTC default:

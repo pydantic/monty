@@ -2952,19 +2952,15 @@ fn expanding_codecs_fail_softly() {
     }
 }
 
-/// A custom ignorechars needs a copy of the input while the decoder holds its output buffer.
+/// The input and output fit under the soft limit, but a second full input buffer would not.
 #[test]
-fn a85decode_budgets_for_custom_ignorechars() {
+fn a85decode_custom_ignorechars_does_not_copy_input() {
     let mut child = ChildProc::spawn();
     child.create_repl_with(configure_with_max_memory(2_400_000));
-    child.feed_complete("import base64\nsrc = b'!' * 1_000_000");
     assert_eq!(
-        child.feed_complete("len(base64.a85decode(src))"),
-        MontyObject::int(800_000)
+        child.feed_complete("import base64\nsrc = b'!!!!!|' * 166_666\nlen(base64.a85decode(src, ignorechars=b'|'))"),
+        MontyObject::int(666_664)
     );
-
-    let (_, event) = child.feed("len(base64.a85decode(src, ignorechars=b''))");
-    assert_eq!(expect_error(event).exc_type, "MemoryError");
     child.shutdown();
 }
 

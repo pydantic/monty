@@ -82,6 +82,7 @@ Supported kwargs, with CPython semantics: `indent`, `sort_keys`,
 `ensure_ascii`, `allow_nan`, `separators`, `skipkeys`, `default`.
 
 Monty accepts a list, tuple, or named tuple for `separators`. CPython can unpack other iterables as well.
+An `indent` outside the index range can produce a different `OverflowError` message, as with [string repetition](builtins.md#behavioural-divergences).
 
 `default` is called synchronously, with the restrictions of a synchronous call (see [classes.md](classes.md)): a
 callback that calls an external function or does host I/O raises `NotImplementedError`.

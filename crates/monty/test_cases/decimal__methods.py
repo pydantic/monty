@@ -1,3 +1,7 @@
+# /// monty
+# cpython-requires-decimal = true
+# ///
+
 import copy
 import math
 from decimal import (
