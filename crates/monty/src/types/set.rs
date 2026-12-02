@@ -241,9 +241,15 @@ impl<'h> HeapRead<'h, SetStorage> {
         }
     }
 
-    /// Operators accept sets and dictionary key/item views; other operands use reflected fallback.
+    /// Applies set algebra or returns `None` to let the other operand handle it.
     fn algebra_from_operand(&self, other: &Value, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<Option<SetStorage>> {
-        let Some(other_storage) = get_storage_from_set_operand(other, vm)? else {
+        let other_storage = if matches!(op, SetAlgebra::Intersection) {
+            // Dict views' reflected `&` probes live membership and always returns a plain set.
+            copy_storage_from_set(other, vm)?
+        } else {
+            get_storage_from_set_operand(other, vm)?
+        };
+        let Some(other_storage) = other_storage else {
             return Ok(None);
         };
         defer_drop!(other_storage, vm);

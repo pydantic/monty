@@ -52,7 +52,7 @@ class TestCase:
     ) -> None: ...
     @overload
     def assertRaisesRegex(
-        self, expected_exception: type[_E] | tuple[type[_E], ...], expected_regex: str
+        self, expected_exception: type[_E] | tuple[type[_E], ...], expected_regex: str, /
     ) -> _AssertRaisesContext[_E]: ...
     @overload
     def assertRaisesRegex(

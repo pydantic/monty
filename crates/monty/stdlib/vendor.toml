@@ -30,14 +30,24 @@ files = [
 # `support` lists additional Lib/ paths to extract; list test helper files here if a patch edits them.
 [tests]
 suites = [
+    "test_augassign.py",
+    "test_bisect.py",
     "test_colorsys.py",
+    "test_contains.py",
+    "test_decorators.py",
     "test_dictcomps.py",
+    "test_dictviews.py",
     "test_errno.py",
     "test_fnmatch.py",
+    "test_generator_stop.py",
     "test_int_literal.py",
+    "test_json/test_float.py",
+    "test_json/test_indent.py",
+    "test_json/test_separators.py",
     "test_keyword.py",
     "test_keywordonlyarg.py",
     "test_memoryio.py",
+    "test_positional_only_arg.py",
     "test_pow.py",
     "test_shlex.py",
     "test_strftime.py",
@@ -51,6 +61,8 @@ suites = [
     "test_unicode_identifiers.py",
 ]
 support = [
+    "test/support/__init__.py",
+    "test/test_json/__init__.py",
     "test/test_string/__init__.py",
     "test/test_tomllib/__init__.py",
     "unittest/__init__.py",
