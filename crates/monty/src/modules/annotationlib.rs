@@ -63,6 +63,10 @@ fn format_class(vm: &mut VM<'_>) -> Value {
         (StaticStrings::Forwardref, Value::Int(3)),
         (StaticStrings::StringFormat, Value::Int(4)),
         (StaticStrings::DunderDoc, Value::None),
+        (
+            StaticStrings::DunderModule,
+            Value::InternString(vm.interns.intern_static(StaticStrings::Annotationlib)),
+        ),
     ];
     let mut namespace = Dict::new();
     for (name, value) in members {
