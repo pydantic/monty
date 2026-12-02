@@ -320,6 +320,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         }
     }
 
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        if let Some(result) = instance_call_dunder_sync(self.id(), "__delitem__", Some(key), vm)? {
+            result.drop_with(vm);
+            Ok(())
+        } else if class_defines(self.get(vm.heap).class(), "__setitem__", vm) {
+            Err(ExcType::attribute_error_descriptor_hook("__delitem__"))
+        } else {
+            Err(ExcType::type_error_not_sub_deletion(&self.py_type_name(vm), true))
+        }
+    }
+
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         // A callable instance can itself be the class's __call__; bound native
         // dispatch must be guarded even when no Python frame is pushed.
@@ -1055,25 +1066,30 @@ mod tests {
     fn assert_repr_write_fails(source: &str) {
         let mut executor = Executor::new(source.to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
         let mut heap = Heap::new(16, ResourceTracker::default());
-        let globals = executor.empty_globals();
+        let mut state = executor.execution_state();
 
-        HeapReader::with(&mut heap, &mut executor, |reader, executor| {
-            let vm = &mut VM::new(
-                globals,
-                &mut executor.tables,
-                &executor.program,
-                reader,
-                PrintWriter::Disabled,
-            );
-            let FrameExit::Return(value) = vm.run_external().unwrap() else {
-                unreachable!("the program returns a value")
-            };
-            defer_drop!(value, vm);
-            assert!(
-                value
-                    .py_repr_fmt(&mut FailingWriter, vm, &mut LazyHeapSet::default())
-                    .is_err()
-            );
-        });
+        HeapReader::with(
+            &mut heap,
+            &mut (&mut executor, &mut state),
+            |reader, (executor, state)| {
+                let vm = &mut VM::new(
+                    state,
+                    &mut executor.tables,
+                    &executor.program,
+                    reader,
+                    PrintWriter::Disabled,
+                );
+                let FrameExit::Return(value) = vm.run_external().unwrap() else {
+                    unreachable!("the program returns its instance")
+                };
+                defer_drop!(value, vm);
+                assert!(
+                    value
+                        .py_repr_fmt(&mut FailingWriter, vm, &mut LazyHeapSet::default())
+                        .is_err()
+                );
+            },
+        );
+        state.clear_heap_values(&mut heap);
     }
 }

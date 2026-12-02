@@ -2,11 +2,11 @@ use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
 
 use ahash::AHashSet;
 
-use super::TypeRef;
+use super::{Type, TypeRef};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
     hash::HashValue,
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
@@ -662,6 +662,31 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
             format!("'{}' object does not support item assignment", self.py_type_name(vm)),
         )
         .into())
+    }
+
+    /// Python subscript deletion, consuming `key` on both success and error.
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        key.drop_with(vm);
+        Err(self.unsupported_delitem(vm))
+    }
+
+    /// Uses CPython's contracted error message for the matching types.
+    fn unsupported_delitem(&self, vm: &VM<'h>) -> RunError {
+        let ty = self.py_type(vm);
+        let contracted = matches!(
+            ty.native(),
+            Some(
+                Type::Str
+                    | Type::Bytes
+                    | Type::Range
+                    | Type::Set
+                    | Type::FrozenSet
+                    | Type::DictKeys
+                    | Type::DictItems
+                    | Type::DictValues
+            )
+        ) || ty.is_subclass_of(Type::Tuple.into(), vm.heap);
+        ExcType::type_error_not_sub_deletion(&self.py_type_name(vm), contracted)
     }
 
     /// Python attribute assignment, consuming `value` on both success and error.
