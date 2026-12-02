@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,349 +1,54 @@
+@@ -1,349 +1,55 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -153,7 +153,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -dbm: 3.0-
 -dbm.sqlite3: 3.13-
  decimal: 3.0-
--difflib: 3.0-
+ difflib: 3.0-
 -dis: 3.0-
 -distutils: 3.0-3.11
 -distutils.command.bdist_msi: 3.0-3.10

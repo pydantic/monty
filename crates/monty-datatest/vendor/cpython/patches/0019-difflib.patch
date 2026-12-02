@@ -1,0 +1,35 @@
+Adapt test_difflib for Monty: drop the doctest load_tests hook, which Monty's runner cannot run and whose module Monty lacks, and let findfile() search the test directory when sys.path is absent.
+
+--- a/test/support/__init__.py
++++ b/test/support/__init__.py
+@@ -739,7 +739,8 @@
+         return filename
+     if subdir is not None:
+         filename = os.path.join(subdir, filename)
+-    path = [TEST_HOME_DIR] + sys.path
++    # Monty has no sys.path; its suites find fixtures in the test directory.
++    path = [TEST_HOME_DIR] + getattr(sys, 'path', [])
+     for dn in path:
+         fn = os.path.join(dn, filename)
+         if os.path.exists(fn): return fn
+--- a/test/test_difflib.py
++++ b/test/test_difflib.py
+@@ -1,7 +1,6 @@
+ import difflib
+ from test.support import findfile
+ import unittest
+-import doctest
+ import sys
+ 
+ 
+@@ -651,10 +650,5 @@
+     difflib.HtmlDiff._default_prefix = 0
+ 
+ 
+-def load_tests(loader, tests, pattern):
+-    tests.addTest(doctest.DocTestSuite(difflib))
+-    return tests
+-
+-
+ if __name__ == '__main__':
+     unittest.main()

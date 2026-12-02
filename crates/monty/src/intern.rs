@@ -1135,6 +1135,9 @@ pub enum StaticStrings {
     /// `Decimal.__complex__()`.
     #[strum(serialize = "__complex__")]
     DunderComplex,
+    /// `dict.__contains__()`, `set.__contains__()` and `frozenset.__contains__()`.
+    #[strum(serialize = "__contains__")]
+    DunderContains,
     /// `__context__` of an exception: the one being handled when it was raised.
     #[strum(serialize = "__context__")]
     DunderContext,

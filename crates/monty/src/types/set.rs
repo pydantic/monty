@@ -105,6 +105,17 @@ impl SetStorage {
         self.table.live()
     }
 
+    /// XORs the members' stored hashes: a frozenset's hash, which a `set` key also takes for lookups.
+    fn members_hash(&self, vm: &VM<'_>) -> RunResult<HashValue> {
+        let mut hash = 0;
+        for (i, entry) in self.live().enumerate() {
+            // A large set must not delay the execution deadline.
+            vm.heap.tracker.check_time_every(i)?;
+            hash ^= entry.hash;
+        }
+        Ok(HashValue::new(hash))
+    }
+
     /// Returns the number of elements in the set.
     pub(super) fn len(&self) -> usize {
         self.table.len()
@@ -172,13 +183,27 @@ impl SetStorage {
     }
 }
 
+/// Hashes the key of a membership test or removal.
+///
+/// Like CPython's `set_contains_key` and `set_discard_key`, an unhashable `set` key is looked up as the equal
+/// `frozenset`, so `{1} in {frozenset({1})}` is `True`.
+fn lookup_hash(value: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
+    if let Value::Ref(id) = value
+        && let PyValue::Set(set) = PyValue::from_heap(*id, vm.heap)
+    {
+        set.get(vm.heap).storage().members_hash(vm).map(HashValue::raw)
+    } else {
+        set_element_hash(value, vm)
+    }
+}
+
 impl<'h> HeapReadMut<'h, SetStorage> {
     /// Removes an element from the set.
     ///
     /// Returns `Ok(true)` if the element was removed, `Ok(false)` if not found.
     /// Returns `Err` if the key is unhashable.
     fn remove(&self, value: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        let hash = set_element_hash(value, vm)?;
+        let hash = lookup_hash(value, vm)?;
         self.remove_with_hash(value, hash, vm)
     }
 
@@ -288,7 +313,7 @@ impl<'h> HeapRead<'h, SetStorage> {
 
     /// Checks if the set contains a value.
     pub fn contains(&self, value: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        let hash = set_element_hash(value, vm)?;
+        let hash = lookup_hash(value, vm)?;
         self.contains_with_hash(value, hash, vm)
     }
 
@@ -1432,13 +1457,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         if let Some(cached) = frozenset.cached_hash.get() {
             return Ok(Some(cached));
         }
-        let mut hash = 0;
-        for (i, entry) in frozenset.storage.live().enumerate() {
-            // A large frozenset must not delay the execution deadline.
-            vm.heap.tracker.check_time_every(i)?;
-            hash ^= entry.hash;
-        }
-        let hash = HashValue::new(hash);
+        let hash = frozenset.storage.members_hash(vm)?;
         frozenset.cached_hash.set(Some(hash));
         Ok(Some(hash))
     }
@@ -1719,6 +1738,17 @@ pub(crate) struct PyFrozenSetImpl;
 impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
     type Receiver = HeapObjectRead<'heap, FrozenSet>;
 
+    #[pymethod(DunderContains)]
+    fn __contains__<'h>(
+        this: &mut HeapObjectRead<'h, FrozenSet>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let value = args.get_one_arg("frozenset.__contains__", vm.heap)?;
+        defer_drop!(value, vm);
+        Ok(Value::Bool(this.contains(value, vm)?))
+    }
+
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("frozenset.copy", vm.heap)?;
@@ -1796,6 +1826,13 @@ pub(crate) struct PySetImpl;
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PySetImpl {
     type Receiver = HeapObjectRead<'heap, Set>;
+
+    #[pymethod(DunderContains)]
+    fn __contains__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("set.__contains__", vm.heap)?;
+        defer_drop!(value, vm);
+        Ok(Value::Bool(this.contains(value, vm)?))
+    }
 
     #[pymethod(Add)]
     fn add<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
