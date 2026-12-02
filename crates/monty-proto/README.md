@@ -37,7 +37,10 @@ for the schema and the protocol rules documented alongside it.
 - Host modules: `OsCall.import` requests a missing top-level module; answer with its value or `not_found`.
   Dotted imports read further components as attributes of that value.
   Before type checking, `import_stubs` requests host stubs once per module per session.
-  Answer with a dict of dotted module paths to `.pyi` source or `None`.
+  Answer with a dict of dotted module paths to `.pyi` source or `None` for host modules without stubs.
+  Omit names the host does not serve.
+  A client setting `Feed.resolve_type_check_imports` may receive `Import` with the reserved `TYPE_CHECK_IMPORT_CALL_ID`.
+  Answer as for runtime import; `module_file` supplies source to the checker without executing it.
   `validate_import_stubs_answer` checks the reply without copying sources.
   `import_stubs_from_answer` applies the same checks before constructing owned `ModuleStub`s.
   Both enforce the [import-stub storage budget](https://pydantic.dev/docs/monty/resource-limits/#import-stubs).

@@ -899,6 +899,7 @@ fn deep_values_cross_the_wire() {
             cwd: "/work".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         traceparent: None,
     };

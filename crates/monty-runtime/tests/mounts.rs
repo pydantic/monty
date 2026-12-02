@@ -68,6 +68,28 @@ fn unmounted_paths_report_permission_error() {
     );
 }
 
+#[test]
+fn type_check_reads_mounted_modules() {
+    let dir = script_dir("from helpers import double\nprint(double(21))\n");
+    fs::write(
+        dir.path().join("helpers.py"),
+        "def double(x: int) -> int:\n    return x * 2\n",
+    )
+    .unwrap();
+    let mount = format!("{}::/mnt", dir.path().display());
+    let script = dir.path().join("script.py");
+    let output = Command::new(env!("CARGO_BIN_EXE_monty"))
+        .args(["-m", &mount, "--type-check", script.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "42\n");
+    let stderr = strip_ansi(&String::from_utf8(output.stderr).unwrap());
+    let mut lines = stderr.lines();
+    let (_, outcome) = lines.next().unwrap().rsplit_once('❯').unwrap();
+    assert_eq!(outcome.trim(), "type check passed");
+}
+
 /// `--max-sleep` cuts a long sleep short; the default cap is ten seconds, so
 /// an hour-long sleep with a tiny cap returns at once.
 #[test]

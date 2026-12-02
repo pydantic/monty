@@ -192,6 +192,31 @@ impl MontyRepl {
         self.cwd = canonical_cwd(cwd);
     }
 
+    /// The virtual working directory that the next snippet inherits.
+    #[must_use]
+    pub fn cwd(&self) -> &str {
+        &self.cwd
+    }
+
+    /// Whether this session has cached any file modules, including bundled Python modules.
+    #[must_use]
+    pub fn has_cached_file_modules(&self) -> bool {
+        !self.modules.is_empty()
+    }
+
+    /// Whether this session already has a file module of this name.
+    #[must_use]
+    pub fn is_file_module_cached(&self, module: &str) -> bool {
+        self.modules.get_id(module).is_some()
+    }
+
+    /// Returns the virtual path and source of a cached file module, if recorded.
+    #[must_use]
+    pub fn cached_module_source(&self, module: &str) -> Option<(&str, &str)> {
+        let filename = self.modules.source(module)?;
+        Some((self.interns.get_filename(filename), self.interns.file_source(filename)?))
+    }
+
     /// Returns the resource tracker that will be used for the next snippet.
     ///
     /// This is primarily intended for host integrations that need to attach

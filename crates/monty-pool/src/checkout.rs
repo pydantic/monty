@@ -23,7 +23,7 @@ use monty_types::{
     AssertMessageAnnotations, CallArgs, DEFAULT_MAX_SUSPENSIONS, ExcType, ExecutionClock, ExtFunctionResult,
     IMPORT_STUBS_CALL_ID, MONTY_VERSION, ModuleFile, ModuleRead, MontyException, MontyObject, MontyUuid,
     NameLookupResult, NamedValues, OsFunctionCall, OsPolicy, PrintStream, ResourceLimits, SleepMode, SourceRange,
-    TypeCheckingConfig, validate_cwd,
+    TYPE_CHECK_IMPORT_CALL_ID, TypeCheckingConfig, validate_cwd,
 };
 #[cfg(feature = "telemetry")]
 use opentelemetry::trace::{FutureExt, TraceContextExt};
@@ -320,11 +320,11 @@ pub enum TurnEvent {
     /// Answer host imports from the caller's modules before other handlers.
     /// [`OsFunctionCall::Import`] takes a module value, or, failing that, the module's
     /// [`ResumeValue::ModuleFile`] from its search path (the caller's `os` handler, then
-    /// [`Checkout::read_from_mounts`]), which the sandbox runs as sandbox code; `NotFound` /
-    /// `NotHandled` raise the statement's miss error (`ModuleNotFoundError`, or `ImportError`
-    /// for `from pkg import sub`), and an error is raised at the import.
+    /// [`Checkout::read_from_mounts`]). The sandbox runs the file except on
+    /// [`TYPE_CHECK_IMPORT_CALL_ID`], which only supplies source to the checker.
+    /// At runtime, `NotFound` / `NotHandled` raise the statement's miss error.
     /// [`OsFunctionCall::ImportStubs`] takes a dict of dotted module paths to `.pyi` source
-    /// or `None`, or `NotHandled` for no stubs.
+    /// or `None` (a host module with no stub). Omit names the host does not serve.
     OsCall {
         function_name: String,
         /// One arena holding every positional and keyword argument.
@@ -410,7 +410,8 @@ pub enum ResumeValue {
     /// `NameError` (`ModuleNotFoundError` for an `import`).
     NotFound,
     /// The module's `.py` file, answering an `import` call with a non-empty
-    /// search path (see [`Checkout::read_from_mounts`]); the sandbox runs it.
+    /// search path (see [`Checkout::read_from_mounts`]). Type-check preflight
+    /// reads the source without running it.
     ModuleFile(ModuleFile),
     /// No handler accepted this OS call — the sandbox raises the call's own
     /// no-handler default (`PermissionError` naming the path for filesystem
@@ -1185,6 +1186,7 @@ impl Checkout {
                 cwd,
                 async_functions: self.async_functions.clone().unwrap_or_default().into(),
                 stream_async_calls: self.feed_handler.is_some(),
+                resolve_type_check_imports: self.feed_mounts.is_some(),
             }),
             options,
         );
@@ -2586,11 +2588,13 @@ impl Checkout {
                     };
                 }
                 Some(pb::worker_event::Kind::TypingError(typing)) => {
-                    // TypingError can only end a checked feed or its pending import_stubs call.
+                    // TypingError can only end a checked feed or a pending preflight call.
                     // Accepting it elsewhere would falsely mark a suspended feed complete.
                     let type_checked = match &request.message.kind {
                         Some(pb::client_request::Kind::Feed(feed)) => !feed.skip_type_check,
-                        Some(pb::client_request::Kind::ResumeCall(resume)) => resume.call_id == IMPORT_STUBS_CALL_ID,
+                        Some(pb::client_request::Kind::ResumeCall(resume)) => {
+                            matches!(resume.call_id, IMPORT_STUBS_CALL_ID | TYPE_CHECK_IMPORT_CALL_ID)
+                        }
                         _ => false,
                     };
                     if !type_checked {

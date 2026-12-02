@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     heap::{ContainsHeap, DropWithContext, HeapId},
+    intern::StringId,
     value::Value,
 };
 
@@ -24,6 +25,9 @@ pub(crate) struct ModuleCache(BTreeMap<String, CachedModule>);
 struct CachedModule {
     module: HeapId,
     initializing: bool,
+    /// Interned filename and source of this particular load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<StringId>,
 }
 
 impl ModuleCache {
@@ -52,10 +56,21 @@ impl ModuleCache {
         let cached = CachedModule {
             module,
             initializing: true,
+            source: None,
         };
         if let Some(old) = self.0.insert(name, cached) {
             heap.heap_mut().dec_ref(old.module);
         }
+    }
+
+    /// Records the source only after the module's body has been compiled.
+    pub fn set_source(&mut self, name: &str, source: StringId) {
+        self.0.get_mut(name).expect("module just cached").source = Some(source);
+    }
+
+    /// Source of the cached load, if recorded by its producer.
+    pub fn source(&self, name: &str) -> Option<StringId> {
+        self.0.get(name)?.source
     }
 
     /// Whether `module`, cached as `name`, is still running its body.

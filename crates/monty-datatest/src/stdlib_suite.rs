@@ -9,9 +9,10 @@ use std::{
     sync::{LazyLock, PoisonError},
 };
 
+use monty::type_check_nesting_exception;
 use monty_fs::{MountMode, MountTable};
-use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker};
-use monty_types::{ModuleStub, TypeCheckingConfig};
+use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
+use monty_types::{SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_file};
 use pyo3::prelude::*;
 use serde::Deserialize;
 
@@ -22,6 +23,9 @@ use crate::{
 
 pub(crate) const STDLIB_TESTS_DIR: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/cpython/work/generated/Lib/test");
+
+/// Virtual import root for the prepared CPython `Lib` tree.
+const SUITE_MOUNT: &str = "/mnt";
 
 #[derive(Deserialize)]
 struct VendorManifest {
@@ -181,11 +185,7 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     })?;
     let calls = monty_test_calls(&suite.module, &cases, policy)?;
     let code = format!("import {} as _monty_suite\n{MONTY_RUNNER}{calls}", suite.module);
-    let lib = Path::new(STDLIB_TESTS_DIR)
-        .parent()
-        .expect("test directory is under Lib");
-    let mut mounts = MountTable::new();
-    mounts.mount("/mnt", lib, MountMode::ReadOnly, None)?;
+    let mut mounts = suite_mounts()?;
     run_monty_case(&suite.path, false, move |path| {
         try_run_mounted_test(
             path,
@@ -201,26 +201,49 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
 pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     let suite = Suite::new(path)?;
     let source = fs::read_to_string(&suite.path)?;
-    let module_stubs = [ModuleStub::new(
-        "unittest",
-        include_str!("../vendor/cpython/unittest.pyi"),
-    )?];
-    let context = TypeCheckContext {
-        module_stubs: &module_stubs,
-        ..Default::default()
+    let path = format!("test/{}", suite.file);
+    type_check_nesting_exception(&source, &path, SOURCE_SCAN_THRESHOLD)?;
+    let package = if suite.file.ends_with("/__init__.py") {
+        Some(suite.module.as_str())
+    } else {
+        suite.module.rsplit_once('.').map(|(package, _)| package)
     };
+    let mut mounts = suite_mounts()?;
+    let mut modules = resolve_import_files(
+        &source,
+        package,
+        SUITE_MOUNT,
+        |args| find_module_file(args, |path| mounts.read_module(path)),
+        |file| type_check_nesting_exception(&file.source, &file.path, SOURCE_SCAN_THRESHOLD),
+    )?;
+    modules.remove(&suite.module);
     let mut checker = TypeChecker::default();
     let config = TypeCheckingConfig {
         color: false,
         ..Default::default()
     };
-    match checker.run_with(&SourceFile::new(&source, &suite.file), &context, config)? {
+    match checker.run_with_imports(
+        &SourceFile::new(&source, &path),
+        &TypeCheckContext::default(),
+        &modules,
+        config,
+    )? {
         Some(diagnostics) => {
             eprintln!("Type diagnostics for {}:\n{diagnostics}", suite.file);
             Err("upstream suite did not type-check".into())
         }
         None => Ok(()),
     }
+}
+
+/// Mounts the same prepared `Lib` tree for execution and type checking.
+fn suite_mounts() -> Result<MountTable, Box<dyn Error>> {
+    let lib = Path::new(STDLIB_TESTS_DIR)
+        .parent()
+        .expect("test directory is under Lib");
+    let mut mounts = MountTable::new();
+    mounts.mount(SUITE_MOUNT, lib, MountMode::ReadOnly, None)?;
+    Ok(mounts)
 }
 
 /// Render calls for the selected tests and reject stale exclusions or an empty selection.

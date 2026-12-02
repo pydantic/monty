@@ -948,6 +948,10 @@ pub struct Feed {
     /// suspend like any call, for a client that answers every call itself.
     #[prost(bool, tag = "7")]
     pub stream_async_calls: bool,
+    /// Allow source-only `Import` requests before type checking this feed. They
+    /// use call ID 4294967294 and do not execute the returned module file.
+    #[prost(bool, tag = "8")]
+    pub resolve_type_check_imports: bool,
 }
 /// Ends a pending suspension by raising `exception` uncatchably at its site.
 /// The session returns ready in an `Error` event. Hosts use this to stop a feed,

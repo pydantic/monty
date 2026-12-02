@@ -771,6 +771,9 @@ message Feed {
   // (see `Configure.accepts_streamed_calls`, which must also be set). False makes them
   // suspend like any call, for a client that answers every call itself.
   bool stream_async_calls = 7;
+  // Allow source-only `Import` requests before type checking this feed. They
+  // use call ID 4294967294 and do not execute the returned module file.
+  bool resolve_type_check_imports = 8;
 }
 
 // Ends a pending suspension by raising `exception` uncatchably at its site.

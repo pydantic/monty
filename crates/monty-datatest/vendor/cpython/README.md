@@ -29,8 +29,8 @@ Use `--nocapture` to see manifest exclusions and native `unittest` runtime skips
 ## Type checking
 
 Each suite's type check runs separately from its runtime tests and fails on any diagnostic, including unused ignores.
-It checks the full suite source, including methods excluded from runtime, using Monty's normal stdlib stubs and a test-only [`unittest.pyi`](unittest.pyi).
-The checker does not resolve imports from the runtime mount.
+It checks the full suite source, including methods excluded from runtime, using Monty's normal stdlib stubs and resolving file imports from the same read-only `Lib` mount used at runtime.
+The checker reads the patched `unittest` source, which declares `main()` under `TYPE_CHECKING` so the suites' guarded entry points can stay unchanged without exposing a runner in Monty.
 Use rule-specific `# ty: ignore[...]` comments for deliberate runtime probes outside the stubs or for missing APIs in excluded methods.
 Keep those comments in a separate patch, and remove them when the relevant stub changes make them unnecessary.
 

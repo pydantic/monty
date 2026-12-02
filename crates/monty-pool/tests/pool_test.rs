@@ -41,7 +41,7 @@ use monty_types::SourceRange;
 use monty_types::{
     CallArgs, DateTimeSource, ExcType, ExtFunctionResult, IMPORT_CALL, IMPORT_STUBS_CALL, ImportArgs, ModuleFile,
     ModuleRead, MontyException, MontyObject, MontyUuid, NameLookupResult, OsPolicy, PrintStream, RandomSeed,
-    RandomStart, ResourceLimits, SleepMode, TypeCheckingConfig, TypeCheckingFormat,
+    RandomStart, ResourceLimits, SleepMode, TYPE_CHECK_IMPORT_CALL_ID, TypeCheckingConfig, TypeCheckingFormat,
     unstable::{self, MontyNode},
 };
 #[cfg(unix)]
@@ -540,6 +540,139 @@ async fn a_module_file_in_a_mount_is_imported() {
     let err = session.read_from_mounts("/mnt/helpers.py").await.unwrap_err();
     assert!(matches!(err, PoolError::Protocol(_)), "{err:?}");
     session.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn mounted_imports_are_type_checked_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("pkg")).unwrap();
+    fs::write(dir.path().join("pkg/__init__.py"), "from .ops import twice as twice\n").unwrap();
+    fs::write(
+        dir.path().join("pkg/ops.py"),
+        "def twice(x: int) -> int:\n    return x * 2\n",
+    )
+    .unwrap();
+    let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = pool.checkout(&type_checked()).await.unwrap();
+
+    let first = session
+        .feed(
+            "from pkg import twice\ntwice('x')",
+            vec![],
+            mount(),
+            false,
+            &mut no_print,
+        )
+        .await;
+    let err = answer_mounted_type_check(&mut session, first, false).await.unwrap_err();
+    let PoolError::Typing(diagnostics) = err else {
+        panic!("expected Typing, got {err:?}");
+    };
+    assert_snapshot!(diagnostics, @r#"main.py:2:7: error[invalid-argument-type] Argument to function `twice` is incorrect: Expected `int`, found `Literal["x"]`"#);
+
+    let first = session
+        .feed(
+            "from pkg import twice\ntwice(21)",
+            vec![],
+            mount(),
+            false,
+            &mut no_print,
+        )
+        .await;
+    let event = answer_mounted_type_check(&mut session, first, true).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(42));
+    let dump = session.dump().await.unwrap();
+    session.finish().await.unwrap();
+
+    let mut restored = pool.checkout(&type_checked()).await.unwrap();
+    let (event, _) = restored.restore(dump, vec![], &mut no_print).await.unwrap();
+    assert!(event.is_none());
+    let err = restored
+        .feed("twice('x')", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PoolError::Typing(_)), "expected Typing, got {err:?}");
+    fs::write(
+        dir.path().join("pkg/ops.py"),
+        "def twice(x: str) -> str:\n    return x * 2\n",
+    )
+    .unwrap();
+    let event = restored
+        .feed("twice(3)", vec![], mount(), false, &mut no_print)
+        .await
+        .unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(6));
+    restored.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn mounted_imports_cannot_execute_different_source_than_was_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("helpers.py");
+    fs::write(&path, "value: int = 42\n").unwrap();
+    let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = pool.checkout(&type_checked()).await.unwrap();
+    let event = session
+        .feed("from helpers import value\nvalue", vec![], mount, false, &mut no_print)
+        .await
+        .unwrap();
+    assert_eq!(expect_import_stubs(event), ["helpers"]);
+    let event = session.resume(ResumeValue::NotFound, &mut no_print).await.unwrap();
+    assert!(matches!(
+        &event,
+        TurnEvent::OsCall {
+            call_id: TYPE_CHECK_IMPORT_CALL_ID,
+            ..
+        }
+    ));
+    let answer = read_mounted_import(&mut session, event).await;
+    let event = session.resume(answer, &mut no_print).await.unwrap();
+    assert!(matches!(&event, TurnEvent::OsCall { call_id, .. } if *call_id != TYPE_CHECK_IMPORT_CALL_ID));
+    fs::write(&path, "value: str = 'different'\n").unwrap();
+    let answer = read_mounted_import(&mut session, event).await;
+    let err = session.resume(answer, &mut no_print).await.unwrap_err();
+    let PoolError::Runtime(exc) = err else {
+        panic!("expected Runtime, got {err:?}");
+    };
+    assert_eq!(exc.message(), Some("module 'helpers' changed after type checking"));
+    session.finish().await.unwrap();
+}
+
+async fn answer_mounted_type_check(
+    session: &mut Checkout,
+    first: Result<TurnEvent, PoolError>,
+    executes: bool,
+) -> Result<TurnEvent, PoolError> {
+    let mut event = first?;
+    loop {
+        let answer = match &event {
+            TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_STUBS_CALL => ResumeValue::NotFound,
+            TurnEvent::OsCall {
+                function_name, call_id, ..
+            } if function_name == IMPORT_CALL => {
+                assert!(
+                    executes || *call_id == TYPE_CHECK_IMPORT_CALL_ID,
+                    "the rejected feed began executing"
+                );
+                read_mounted_import(session, event).await
+            }
+            _ => return Ok(event),
+        };
+        event = session.resume(answer, &mut no_print).await?;
+    }
+}
+
+async fn read_mounted_import(session: &mut Checkout, event: TurnEvent) -> ResumeValue {
+    for path in expect_import_args(event).candidates() {
+        match session.read_from_mounts(&path).await.unwrap() {
+            ModuleRead::Text(source) => return ResumeValue::ModuleFile(ModuleFile { path, source }),
+            ModuleRead::Error(exc) => return ResumeValue::Error(exc),
+            ModuleRead::Missing | ModuleRead::NotHandled => {}
+        }
+    }
+    ResumeValue::NotFound
 }
 
 /// A first feed that type checking rejects never reaches the worker's
@@ -1680,6 +1813,7 @@ async fn a_subprocess_shutdown_dump_is_refused_on_the_raw_path() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1722,6 +1856,7 @@ async fn an_event_with_no_kind_is_refused_on_the_raw_path() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1768,6 +1903,7 @@ async fn a_fatal_error_on_the_raw_path_discards_the_worker() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -2298,6 +2434,7 @@ async fn raw_feeds_of_an_opted_out_session_do_not_stream() {
             cwd: "/".to_owned(),
             async_functions: vec!["f".to_owned()].into(),
             stream_async_calls: true,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -2461,6 +2598,7 @@ async fn raw_turns_forward_only_streamed_calls_within_the_suspension_limit() {
             cwd: "/".to_owned(),
             async_functions: vec!["f".to_owned()].into(),
             stream_async_calls: true,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -3572,6 +3710,7 @@ async fn a_rewound_feed_clock_cannot_loosen_the_feed_backstop() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -3691,6 +3830,7 @@ async fn a_raw_feed_restarts_the_client_feed_clock() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };

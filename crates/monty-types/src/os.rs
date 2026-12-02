@@ -42,6 +42,9 @@ pub const GET_TYPE_HINTS_CALL: &str = "typing.get_type_hints";
 /// Reserved pre-feed [`OsFunctionCall::ImportStubs`] ID, outside the interpreter's IDs counted from zero.
 pub const IMPORT_STUBS_CALL_ID: u32 = u32::MAX;
 
+/// Reserved [`OsFunctionCall::Import`] ID for reading a module before type checking, without executing it.
+pub const TYPE_CHECK_IMPORT_CALL_ID: u32 = u32::MAX - 1;
+
 /// Tagged dispatch value for OS-level operations.
 ///
 /// Each variant carries the strongly-typed args/kwargs the corresponding OS
