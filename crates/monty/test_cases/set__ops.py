@@ -505,3 +505,186 @@ assert _capture_error(lambda: {Plain(), [], Plain()}) == UNHASHABLE
 assert _capture_error(lambda: set([Plain(), [], Plain()])) == UNHASHABLE
 assert _capture_error(lambda: frozenset([Plain(), [], Plain()])) == UNHASHABLE
 assert _capture_error(lambda: {x for x in (Plain(), [], Plain())}) == UNHASHABLE
+
+
+# === difference_update / intersection_update / symmetric_difference_update ===
+s = {1, 2, 3}
+assert s.difference_update([2]) is None
+assert s == {1, 3}
+
+s = {1, 2, 3, 4}
+assert s.difference_update([1], (2,)) is None
+assert s == {3, 4}
+
+s = {1, 2, 3, 4}
+assert s.intersection_update([2, 3, 4], (3, 4, 5)) is None
+assert s == {3, 4}
+
+s = {1, 2, 3}
+assert s.symmetric_difference_update((2, 4)) is None
+assert s == {1, 3, 4}
+
+# Zero arguments leave the receiver unchanged.
+s = {1, 2}
+assert s.difference_update() is None
+assert s == {1, 2}
+assert s.intersection_update() is None
+assert s == {1, 2}
+
+
+# The receiver itself is handled without hashing or equality callbacks.
+class NoSelfEq:
+    def __init__(self, value):
+        self.value = value
+
+    def __hash__(self):
+        return self.value
+
+    def __eq__(self, other):
+        raise AssertionError('self update called __eq__')
+
+
+s = {NoSelfEq(1), NoSelfEq(2)}
+s.intersection_update(s)
+assert len(s) == 2
+s.difference_update(s)
+assert s == set()
+
+s = {NoSelfEq(1), NoSelfEq(2)}
+s.symmetric_difference_update(s)
+assert s == set()
+
+# All method forms accept arbitrary iterables.
+s = {1, 2, 3, 4, 5, 6}
+s.difference_update([1], (2,), (x for x in [3]), {4: 'value'}, frozenset({5}))
+assert s == {6}
+
+s = set('abcdef')
+s.difference_update('ab')
+assert s == set('cdef')
+
+s = {1, 2, 3, 4}
+s.intersection_update(x for x in [2, 3, 5])
+assert s == {2, 3}
+s.intersection_update({2: 'value', 9: 'other'}.keys())
+assert s == {2}
+
+s = set('abc')
+s.intersection_update('bcd')
+assert s == {'b', 'c'}
+
+s = {1}
+s.symmetric_difference_update([2, 2])
+assert s == {1, 2}
+s.symmetric_difference_update({2: 'value', 3: 'other'})
+assert s == {1, 3}
+s.symmetric_difference_update(frozenset({1, 4}))
+assert s == {3, 4}
+
+# Storage is replaced rather than the receiver, so aliases remain valid.
+s = {1, 2, 3}
+t = s
+s.intersection_update([2, 3, 4])
+assert t is s
+assert t == {2, 3}
+
+# The methods are available as unbound set methods too.
+s = {1, 2, 3}
+assert set.difference_update(s, [1]) is None
+assert s == {2, 3}
+assert set.intersection_update(s, [2]) is None
+assert s == {2}
+assert set.symmetric_difference_update(s, [3]) is None
+assert s == {2, 3}
+
+# Keyword arguments are rejected before processing positional values.
+for fn, expected in [
+    (lambda: set().difference_update(other=[]), 'set.difference_update() takes no keyword arguments'),
+    (lambda: set().intersection_update(other=[]), 'set.intersection_update() takes no keyword arguments'),
+    (
+        lambda: set().symmetric_difference_update(other=[]),
+        'set.symmetric_difference_update() takes no keyword arguments',
+    ),
+]:
+    try:
+        fn()
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == expected
+
+for fn, expected in [
+    (
+        lambda: set().symmetric_difference_update(),
+        'set.symmetric_difference_update() takes exactly one argument (0 given)',
+    ),
+    (
+        lambda: set().symmetric_difference_update([], []),
+        'set.symmetric_difference_update() takes exactly one argument (2 given)',
+    ),
+]:
+    try:
+        fn()
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == expected
+
+# Earlier difference updates remain applied if a later argument fails.
+s = {1, 2, 3}
+try:
+    s.difference_update([1], 5)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "'int' object is not iterable"
+assert s == {2, 3}
+
+# Intersection updates are atomic across all arguments.
+s = {1, 2, 3}
+try:
+    s.intersection_update([1, 2], 5)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "'int' object is not iterable"
+assert s == {1, 2, 3}
+
+# Later arguments see the original receiver, not an intermediate result.
+s = {1, 2, 3}
+s.intersection_update([1, 2], s)
+assert s == {1, 2}
+
+try:
+    {1}.difference_update([[]])
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "cannot use 'list' as a set element (unhashable type: 'list')"
+
+
+# An iterator that yields and then raises: difference_update keeps the removals
+# made so far, the other two leave the receiver unchanged.
+def _yield_then_raise(*values):
+    yield from values
+    raise ValueError('boom')
+
+
+for method, expected in [
+    ('difference_update', {2, 3}),
+    ('intersection_update', {1, 2, 3}),
+    ('symmetric_difference_update', {1, 2, 3}),
+]:
+    s = {1, 2, 3}
+    try:
+        getattr(s, method)(_yield_then_raise(1, 4))
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == 'boom'
+    assert s == expected, (method, s)
+
+# frozenset remains immutable and exposes none of the update methods.
+frozen = frozenset({1})
+assert hasattr(frozen, 'difference_update') is False
+assert hasattr(frozen, 'intersection_update') is False
+assert hasattr(frozen, 'symmetric_difference_update') is False
+try:
+    frozen.difference_update([])
+    assert False, 'expected AttributeError'
+except AttributeError as exc:
+    assert str(exc) == "'frozenset' object has no attribute 'difference_update'"
