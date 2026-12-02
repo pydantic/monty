@@ -29,7 +29,7 @@ use pyo3::{
     types::{PyBytes, PyDict, PyList},
 };
 
-use crate::callback_context::CALLBACK_SPAN_KEY;
+use crate::{async_driver::try_pool_callback, callback_context::CALLBACK_SPAN_KEY};
 
 /// Installed bridge and process-global Rust tracing pipeline.
 struct InstalledBridge {
@@ -437,7 +437,7 @@ impl TelemetryAdapter for PythonBridge {
         let Some(meter) = &self.meter else {
             return;
         };
-        let _ = Python::try_attach(|py| {
+        let _ = try_pool_callback(|py| {
             if self.metrics_disabled.load(Ordering::Acquire) {
                 return;
             }

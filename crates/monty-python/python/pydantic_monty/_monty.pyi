@@ -1125,7 +1125,9 @@ class AsyncMonty:
 
     Once interpreter shutdown starts draining pending operations, new async work
     raises `RuntimeError("Monty async runtime is shutting down")`.
-    Starting or awaiting a Monty operation in a fork child also raises `RuntimeError`.
+    A fork child can start its own pool if the parent only imported Monty.
+    Once the parent has run a synchronous operation or created an async operation,
+    the child raises `RuntimeError` when it starts or awaits an async operation.
     Let feeds finish and exit pool and session contexts before interpreter shutdown.
 
     ```python

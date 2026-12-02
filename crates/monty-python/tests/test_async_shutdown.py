@@ -3,11 +3,28 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import sys
+from collections.abc import Awaitable
 
 import pytest
 from inline_snapshot import snapshot
 
 from pydantic_monty import AsyncMonty
+
+_WAIT_FOR_CLOSED_ADMISSION = """
+def wait_for_closed_admission():
+    import time
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            AsyncMonty().__aenter__().close()
+        except RuntimeError as error:
+            assert 'Monty async runtime is shutting down' in str(error)
+            return
+        time.sleep(.001)
+    raise AssertionError('shutdown did not close admission')
+
+"""
 
 
 def test_asyncio_wake_finishes_before_interpreter_shutdown():
@@ -17,12 +34,12 @@ def test_asyncio_wake_finishes_before_interpreter_shutdown():
             '-X',
             'faulthandler',
             '-c',
-            """
+            _WAIT_FOR_CLOSED_ADMISSION
+            + """
 import atexit
 import asyncio
 import contextlib
 import threading
-import time
 
 entered = threading.Event()
 release = threading.Event()
@@ -60,17 +77,9 @@ asyncio.run(main())
 closing = threading.Event()
 
 def release_during_drain():
-    assert closing.wait(10)
-    deadline = time.monotonic() + 5
     try:
-        # The wake stays blocked until the shutdown hook closes admission.
-        while time.monotonic() < deadline:
-            try:
-                AsyncMonty().__aenter__().close()
-            except RuntimeError as error:
-                assert 'Monty async runtime is shutting down' in str(error)
-                return
-            time.sleep(.001)
+        assert closing.wait(10)
+        wait_for_closed_admission()
     finally:
         release.set()
 
@@ -87,7 +96,363 @@ atexit.register(closing.set)
     assert result.stdout == snapshot('drained\n'), result.stderr
 
 
-def test_async_call_from_later_shutdown_callback_fails_without_hanging():
+@pytest.mark.parametrize('callback_kind', ['metadata', 'metrics'])
+def test_shutdown_waits_for_background_pool_callback(callback_kind: str):
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-X',
+            'faulthandler',
+            '-c',
+            _WAIT_FOR_CLOSED_ADMISSION
+            + """
+import atexit
+import asyncio
+import os
+import sys
+import threading
+
+# Leave a Tokio thread free to drive pool close while the callback is blocked.
+os.environ['TOKIO_WORKER_THREADS'] = '2'
+
+entered = threading.Event()
+release = threading.Event()
+finished = threading.Event()
+exiting = threading.Event()
+observed = threading.Event()
+armed = threading.Event()
+loop_thread = threading.get_ident()
+
+def observe():
+    print('drained' if finished.is_set() else 'pending', flush=True)
+    observed.set()
+    release.set()
+    assert finished.wait(5)
+
+atexit.register(observe)
+from pydantic_monty import AsyncMonty, AsyncMontyRemote, instrument_telemetry
+
+def block_callback():
+    assert threading.get_ident() != loop_thread
+    entered.set()
+    assert release.wait(10)
+    finished.set()
+    return {}
+
+class Instrument:
+    def __init__(self, name):
+        self.name = name
+
+    def add(self, value, attributes, **kwargs):
+        if (
+            self.name == 'monty.pool.workers.idle'
+            and value > 0
+            and armed.is_set()
+            and threading.get_ident() != loop_thread
+            and not entered.is_set()
+        ):
+            block_callback()
+
+    record = add
+
+class Meter:
+    def create_counter(self, name, unit, description):
+        return Instrument(name)
+
+    create_up_down_counter = create_histogram = create_counter
+
+async def wait_for_callback():
+    async with asyncio.timeout(5):
+        while not entered.is_set():
+            await asyncio.sleep(.001)
+
+async def main():
+    if sys.argv[1] == 'metadata':
+        async with AsyncMontyRemote(
+            'http://127.0.0.1:1', metadata=block_callback, pre_warm=1, pre_warm_wait=False,
+        ):
+            await wait_for_callback()
+    else:
+        instrument_telemetry(meter=Meter())
+        async with AsyncMonty(pre_warm=1, max_processes=2) as pool:
+            armed.set()
+            async with pool.checkout():
+                await wait_for_callback()
+
+asyncio.run(main())
+assert not finished.is_set()
+
+def release_during_drain():
+    try:
+        assert exiting.wait(10)
+        wait_for_closed_admission()
+        observed.wait(.5)
+    finally:
+        release.set()
+
+threading.Thread(target=release_during_drain, daemon=True).start()
+atexit.register(exiting.set)
+""",
+            callback_kind,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == snapshot(0), result.stderr
+    assert result.stdout == snapshot('drained\n'), result.stderr
+    assert result.stderr == snapshot('')
+
+
+@pytest.mark.parametrize('operation', ['checkout', 'checkout_error', 'feed_run', 'feed_start', 'resume'])
+def test_shutdown_waits_for_async_call_preparation(operation: str):
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-X',
+            'faulthandler',
+            '-c',
+            _WAIT_FOR_CLOSED_ADMISSION
+            + """
+import atexit
+import asyncio
+import sys
+import threading
+
+kind = sys.argv[1]
+entered = threading.Event()
+release = threading.Event()
+returned = threading.Event()
+prepared = threading.Event()
+exiting = threading.Event()
+observed = threading.Event()
+outcome = []
+
+def observe():
+    drained = returned.is_set()
+    observed.set()
+    release.set()
+    assert prepared.wait(5)
+    print('drained' if drained else 'pending', outcome[0], flush=True)
+
+atexit.register(observe)
+from pydantic_monty import AsyncMonty, AsyncMontyRemote, ClassInstance
+
+def pause():
+    entered.set()
+    assert release.wait(10)
+    returned.set()
+
+def metadata():
+    pause()
+    if kind == 'checkout_error':
+        raise ValueError('preparation failed')
+    return {}
+
+class Item:
+    @property
+    def label(self):
+        pause()
+        return 'label'
+
+async def setup():
+    if kind.startswith('checkout'):
+        pool = AsyncMontyRemote('http://127.0.0.1:1', metadata=metadata)
+        await pool.__aenter__()
+        return pool, pool.checkout(), None
+    pool = AsyncMonty()
+    await pool.__aenter__()
+    session = await pool.checkout().__aenter__()
+    pending = await session.feed_start('missing') if kind == 'resume' else None
+    return pool, session, pending
+
+pool, session, pending = asyncio.run(setup())
+
+def prepare():
+    try:
+        if kind.startswith('checkout'):
+            operation = session.__aenter__()
+        else:
+            value = ClassInstance(Item(), eager_attrs=['label'])
+            if kind == 'resume':
+                operation = pending.resume(value=value)
+            else:
+                operation = getattr(session, kind)('value', inputs={'value': value})
+    except Exception as error:
+        outcome.append(str(error))
+    else:
+        operation.close()
+        outcome.append('returned a coroutine')
+    finally:
+        prepared.set()
+
+def release_during_drain():
+    try:
+        assert exiting.wait(10)
+        wait_for_closed_admission()
+        observed.wait(.5)
+    finally:
+        release.set()
+
+threading.Thread(target=prepare, daemon=True).start()
+assert entered.wait(5)
+threading.Thread(target=release_during_drain, daemon=True).start()
+atexit.register(exiting.set)
+""",
+            operation,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == snapshot(0), result.stderr
+    if operation == 'checkout_error':
+        assert result.stdout == snapshot('drained preparation failed\n'), result.stderr
+    else:
+        assert result.stdout == snapshot('drained Monty async runtime is shutting down\n'), result.stderr
+    assert result.stderr == snapshot('')
+
+
+@pytest.mark.parametrize('refill', ['queued', 'retry'])
+def test_shutdown_blocks_late_pre_warm_metadata(refill: str):
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-X',
+            'faulthandler',
+            '-c',
+            _WAIT_FOR_CLOSED_ADMISSION
+            + """
+import atexit
+import asyncio
+import os
+import sys
+import threading
+
+# Keep the second pool's refill queued behind the first callback.
+os.environ['TOKIO_WORKER_THREADS'] = '1'
+kind = sys.argv[1]
+entered = threading.Event()
+release = threading.Event()
+returned = threading.Event()
+exiting = threading.Event()
+late_call = threading.Event()
+
+def observe():
+    assert returned.wait(5)
+    print('late callback' if late_call.wait(1) else 'blocked', flush=True)
+
+atexit.register(observe)
+from pydantic_monty import AsyncMonty, AsyncMontyRemote
+
+def queued_metadata():
+    late_call.set()
+    return {}
+
+def first_metadata():
+    if entered.is_set():
+        return queued_metadata()
+    entered.set()
+    assert release.wait(10)
+    returned.set()
+    raise ValueError('first pre-warm failed')
+
+url = 'http://127.0.0.1:1'
+first = AsyncMontyRemote(url, metadata=first_metadata, pre_warm=1, pre_warm_wait=False)
+
+async def wait_for_first_callback():
+    async with asyncio.timeout(5):
+        while not entered.is_set():
+            await asyncio.sleep(.001)
+
+async def main():
+    if kind == 'queued':
+        async with first:
+            await wait_for_first_callback()
+            async with AsyncMontyRemote(url, metadata=queued_metadata, pre_warm=1, pre_warm_wait=False):
+                assert not late_call.is_set()
+    else:
+        # Keep the pool open so the failed refill can schedule a retry.
+        await first.__aenter__()
+        await wait_for_first_callback()
+
+asyncio.run(main())
+
+def release_when_closed():
+    try:
+        assert exiting.wait(10)
+        wait_for_closed_admission()
+    finally:
+        release.set()
+
+threading.Thread(target=release_when_closed, daemon=True).start()
+atexit.register(exiting.set)
+""",
+            refill,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == snapshot(0), result.stderr
+    assert result.stdout == snapshot('blocked\n'), result.stderr
+    assert result.stderr == snapshot('')
+
+
+def test_shutdown_rejects_snapshot_resume_before_converting_value():
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-X',
+            'faulthandler',
+            '-c',
+            """
+import atexit
+import asyncio
+import gc
+import weakref
+
+from pytest import raises
+
+getter_calls = 0
+
+class Item:
+    @property
+    def label(self):
+        global getter_calls
+        getter_calls += 1
+        return 'label'
+
+def try_resume():
+    item = Item()
+    reference = weakref.ref(item)
+    with raises(RuntimeError, match='Monty async runtime is shutting down'):
+        pending.resume(value=ClassInstance(item, eager_attrs=['label']))
+    del item
+    gc.collect()
+    print(getter_calls, reference() is None, flush=True)
+
+atexit.register(try_resume)
+from pydantic_monty import AsyncMonty, ClassInstance
+
+async def prepare():
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            return await session.feed_start('missing')
+
+pending = asyncio.run(prepare())
+""",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == snapshot(0), result.stderr
+    assert result.stdout == snapshot('0 True\n'), result.stderr
+    assert result.stderr == snapshot('')
+
+
+def test_late_exit_callback_rejects_new_and_previously_created_operations():
     result = subprocess.run(
         [
             sys.executable,
@@ -98,22 +463,32 @@ def test_async_call_from_later_shutdown_callback_fails_without_hanging():
 import atexit
 import asyncio
 
+from pytest import raises
+
 async def run():
-    async with AsyncMonty() as pool:
+    async with pool:
         async with pool.checkout() as session:
             assert await session.feed_run('1 + 1') == 2
 
 def late_callback():
-    try:
-        asyncio.run(run())
-    except RuntimeError as error:
-        assert 'Monty async runtime is shutting down' in str(error)
-        print('rejected', flush=True)
+    async def check():
+        message = 'Monty async runtime is shutting down'
+        with raises(RuntimeError, match=message):
+            AsyncMonty().__aenter__()
+        with raises(RuntimeError, match=message):
+            pool.__aexit__(None, None, None)
+        with raises(RuntimeError, match=message):
+            await pending
+
+    asyncio.run(check())
+    print('rejected', flush=True)
 
 # Runs after the extension's drain hook because atexit uses reverse order.
 atexit.register(late_callback)
 from pydantic_monty import AsyncMonty
+pool = AsyncMonty()
 asyncio.run(run())
+pending = pool.__aenter__()
 """,
         ],
         capture_output=True,
@@ -252,6 +627,62 @@ def late_import():
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='os.fork is unavailable on Windows')
+@pytest.mark.parametrize('parent_used_monty', [False, True])
+def test_first_async_use_in_a_fork_child(parent_used_monty: bool):
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-X',
+            'faulthandler',
+            '-c',
+            """
+import asyncio
+import os
+import signal
+import sys
+
+from pytest import raises
+
+from pydantic_monty import AsyncMonty, Monty
+
+parent_used_monty = sys.argv[1] == 'True'
+if parent_used_monty:
+    with Monty() as pool:
+        with pool.checkout() as session:
+            assert session.feed_run('6 * 7') == 42
+
+async def run():
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            return await session.feed_run('6 * 7')
+
+pid = os.fork()
+if pid == 0:
+    signal.alarm(5)
+    if parent_used_monty:
+        with raises(RuntimeError, match='Monty async runtime cannot be reused after fork'):
+            asyncio.run(run())
+        print('child rejected')
+    else:
+        print(asyncio.run(run()))
+    sys.exit(0)
+
+assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+""",
+            str(parent_used_monty),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == snapshot(0), result.stderr
+    if parent_used_monty:
+        assert result.stdout == snapshot('child rejected\n'), result.stderr
+    else:
+        assert result.stdout == snapshot('42\n'), result.stderr
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='os.fork is unavailable on Windows')
 @pytest.mark.parametrize('unstarted', [True, False])
 def test_fork_child_rejects_async_reuse_and_exits(unstarted: bool):
     result = subprocess.run(
@@ -367,11 +798,11 @@ async def test_sync_callback_can_return_nested_async_coroutine():
     async with AsyncMonty(max_processes=2) as pool:
         async with pool.checkout() as outer, pool.checkout() as inner:
 
-            async def await_coroutine(coroutine):
+            async def await_coroutine(coroutine: Awaitable[object]) -> object:
                 assert asyncio.iscoroutine(coroutine)
                 return await coroutine
 
-            def nested():
+            def nested() -> Awaitable[object]:
                 return await_coroutine(inner.feed_run('42'))
 
             result = await outer.feed_run('await nested()', external_lookup={'nested': nested})

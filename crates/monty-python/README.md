@@ -78,8 +78,11 @@ Blocking callbacks block the event loop; see [async host functions](https://pyda
 ## Python async shutdown
 
 Tokio can wake a PyO3 coroutine from a background thread.
-The exit hook waits for in-flight wakes with the GIL released, then drops pending protocol futures on the exit thread.
+The exit hook waits for async call preparation, in-flight wakes, and background pool callbacks with the GIL released.
+It then drops pending protocol futures on the exit thread.
 It also drains when CPython releases the hook after a first import from an exit callback.
+A sync or async operation records the process ID before accessing Tokio or the shutdown state.
+Importing the bindings leaves the runtime available for first use in a fork child.
 See [interpreter shutdown](https://pydantic.dev/docs/monty/quickstart/python/#interpreter-shutdown) for the application contract.
 
 ## Host decode budget

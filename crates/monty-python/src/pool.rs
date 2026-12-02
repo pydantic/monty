@@ -73,7 +73,7 @@ use crate::{
         AnswerFuture, CoroutineMode, Dispatched, PendingCalls, coroutine_answer, dispatch_coroutine,
         dispatch_system_sleep, pending_module, wait_for_futures,
     },
-    async_driver::{check_async_admission, future_into_py},
+    async_driver::{AsyncAdmission, claim_runtime, try_pool_callback},
     build::{extract_metadata, extract_repl_inputs, extract_source_code, extract_type_check_stubs},
     callback_context,
     exceptions::{
@@ -589,9 +589,10 @@ impl PyAsyncMonty {
 
     /// Starts the pool's workers asynchronously and returns `self`.
     fn __aenter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         let config = slf.get().config.clone();
         let slot = Arc::clone(&slf.get().pool);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let pool = Pool::new(config)
                 .await
                 .map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))?;
@@ -604,9 +605,9 @@ impl PyAsyncMonty {
     /// still checked out keep their workers until they exit.
     #[pyo3(signature = (*_args))]
     fn __aexit__<'py>(&self, py: Python<'py>, _args: &Bound<'_, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
-        check_async_admission()?;
+        let admission = AsyncAdmission::begin()?;
         let pool = lock(&self.pool).take();
-        future_into_py(py, async move {
+        admission.register(py, async move {
             close_pool(pool).await;
             Ok(())
         })
@@ -777,9 +778,10 @@ impl PyAsyncMontyRemote {
         {
             let callback = callback.clone_ref(py);
             config.pre_warm_metadata = Some(MetadataFn::new(move || {
-                ready(Python::attach(|py| {
+                let metadata = try_pool_callback(|py| {
                     extract_metadata(py, &callback).map_err(|err| format!("metadata callback failed: {err}"))
-                }))
+                });
+                ready(metadata.unwrap_or_else(|| Err("Python is unavailable for pre-warm metadata".to_owned())))
             }));
         }
         if let Some(bytes) = max_decode_bytes {
@@ -799,9 +801,10 @@ impl PyAsyncMontyRemote {
 
     /// Initializes the remote pool asynchronously and returns `self`.
     fn __aenter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         let config = slf.get().config.clone();
         let slot = Arc::clone(&slf.get().pool);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let pool = Pool::new(config)
                 .await
                 .map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))?;
@@ -814,9 +817,9 @@ impl PyAsyncMontyRemote {
     /// connections until finished.
     #[pyo3(signature = (*_args))]
     fn __aexit__<'py>(&self, py: Python<'py>, _args: &Bound<'_, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
-        check_async_admission()?;
+        let admission = AsyncAdmission::begin()?;
         let pool = lock(&self.pool).take();
-        future_into_py(py, async move {
+        admission.register(py, async move {
             close_pool(pool).await;
             Ok(())
         })
@@ -925,7 +928,7 @@ impl PyAsyncMontySession {
     /// is captured here, on the caller's task with the GIL held, before the
     /// first protocol operation begins.
     fn __aenter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-        check_async_admission()?;
+        let admission = AsyncAdmission::begin()?;
         let this = slf.get();
         let pool = active_pool(&this.pool)?;
         let repl_config = this.repl_config.clone();
@@ -939,7 +942,7 @@ impl PyAsyncMontySession {
         let options = CheckoutOptions::default()
             .with_telemetry(capture_telemetry_context(py))
             .with_metadata(metadata);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let checkout = pool
                 .checkout_with(&repl_config, options)
                 .await
@@ -956,9 +959,10 @@ impl PyAsyncMontySession {
     /// discards the worker instead of returning it.
     #[pyo3(signature = (*_args))]
     fn __aexit__<'py>(&self, py: Python<'py>, _args: &Bound<'_, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         let slot = Arc::clone(&self.checkout);
         let session_id = Arc::clone(&self.session_id);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             // the getter reads the cache once the checkout is gone: keep the ID
             // an auto-resume adopted during a turn
             refresh_session_id(&slot, &session_id).await;
@@ -986,7 +990,7 @@ impl PyAsyncMontySession {
         os: Option<Py<PyAny>>,
         skip_type_check: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        check_async_admission()?;
+        let admission = AsyncAdmission::begin()?;
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
             py,
@@ -1002,7 +1006,7 @@ impl PyAsyncMontySession {
         )?;
         let names = HostNames::capture(py, external_lookup, self.modules.as_ref());
         let abandoned = Arc::clone(&self.drive_abandoned);
-        future_into_py(py, async move { drive_async(args, names, abandoned).await })
+        admission.register(py, async move { drive_async(args, names, abandoned).await })
     }
 
     /// Async counterpart of [`PyMontySession::feed_start`]: the returned
@@ -1024,7 +1028,7 @@ impl PyAsyncMontySession {
         os: Option<Py<PyAny>>,
         skip_type_check: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        check_async_admission()?;
+        let admission = AsyncAdmission::begin()?;
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
             py,
@@ -1039,14 +1043,14 @@ impl PyAsyncMontySession {
             skip_type_check,
         )?;
         let names = HostNames::capture(py, external_lookup, self.modules.as_ref());
-        feed_start_async(py, args, names, self.repl_config.script_name.clone())
+        feed_start_async(py, &admission, args, names, self.repl_config.script_name.clone())
     }
 
     /// Async counterpart of [`PyMontySession::load_session`]: the coroutine
     /// restores a dumped idle session, resolving to `None`. Valid only on a
     /// fresh session; raises if the dump is actually a suspended snapshot.
     fn load_session<'py>(&self, py: Python<'py>, state: Vec<u8>) -> PyResult<Bound<'py, PyAny>> {
-        check_async_admission()?;
+        let admission = AsyncAdmission::begin()?;
         // claim the session in the synchronous prologue (which completes before
         // the future), so a concurrent call is rejected at call time and the
         // off-thread restore can't race onto a fresh session
@@ -1056,7 +1060,7 @@ impl PyAsyncMontySession {
         let checkout = Arc::clone(&self.checkout);
         let session_id = Arc::clone(&self.session_id);
         let turn = capture_turn_options(py);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             // an idle session has no snapshot, so the restored name is unused
             let restored = restore_turn(&checkout, state, Vec::new(), turn).await;
             refresh_session_id(&checkout, &session_id).await;
@@ -1087,7 +1091,7 @@ impl PyAsyncMontySession {
         external_lookup: Option<&Bound<'_, PyDict>>,
         os: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        check_async_admission()?;
+        let admission = AsyncAdmission::begin()?;
         // extract args before committing the session (a bad-args error leaves
         // it loadable), then claim it in the synchronous prologue
         check_callable(py, os.as_ref())?;
@@ -1103,7 +1107,7 @@ impl PyAsyncMontySession {
         let trace_context = capture_otel_context(py);
         let turn = capture_turn_options(py);
         let session_id = Arc::clone(&self.session_id);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let restored = restore_turn(&checkout, state, mounts, turn).await;
             refresh_session_id(&checkout, &session_id).await;
             let (event, restored_script_name) = restored.map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))?;
@@ -1126,9 +1130,10 @@ impl PyAsyncMontySession {
     /// Serializes the worker's session state (idle or suspended) into opaque
     /// bytes via monty's existing dump format. The session stays usable.
     fn dump<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         let checkout = Arc::clone(&self.checkout);
         let turn = capture_turn_options(py);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let state = dump_checkout(&checkout, turn)
                 .await
                 .map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))?;
@@ -1141,10 +1146,10 @@ impl PyAsyncMontySession {
     /// Raises `MontyRuntimeError` against the `monty` sandbox worker or on a uv
     /// install failure; the session stays usable.
     fn install_dependencies<'py>(&self, py: Python<'py>, requirements: Vec<String>) -> PyResult<Bound<'py, PyAny>> {
-        check_async_admission()?;
+        let admission = AsyncAdmission::begin()?;
         self.used.store(true, Ordering::Relaxed);
         let checkout = Arc::clone(&self.checkout);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             install_deps_checkout(&checkout, requirements)
                 .await
                 .map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))?;
@@ -1166,6 +1171,7 @@ impl PyAsyncMontySession {
     /// session, opening the session first if no request has yet. Waits for a
     /// running turn; after exit, resolves to the last ID seen.
     fn get_session_id<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         if !self.entered.load(Ordering::Relaxed) {
             return Err(PyRuntimeError::new_err(
                 "get_session_id() needs an entered session: use `async with pool.checkout() as session`",
@@ -1173,7 +1179,7 @@ impl PyAsyncMontySession {
         }
         let checkout = Arc::clone(&self.checkout);
         let cache = Arc::clone(&self.session_id);
-        future_into_py(py, async move {
+        admission.register(py, async move {
             if let Some(checkout) = checkout.lock().await.as_mut() {
                 checkout
                     .open()
@@ -2399,6 +2405,7 @@ async fn run_turn_starting_calls<T: TurnOutcome>(
 /// `RuntimeError`. Call with the GIL released (`py.detach`): other tasks may
 /// need the GIL while this thread waits.
 pub(crate) fn block_on_sync<F: Future>(future: F) -> PyResult<F::Output> {
+    claim_runtime()?;
     match Handle::try_current() {
         Err(_) => Ok(get_runtime().block_on(future)),
         Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {

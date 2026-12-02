@@ -26,21 +26,28 @@ pub(super) fn closing_error() -> PyErr {
     PyRuntimeError::new_err("Monty async runtime is shutting down")
 }
 
+fn fork_error() -> PyErr {
+    PyRuntimeError::new_err("Monty async runtime cannot be reused after fork")
+}
+
 pub(super) fn check_process() -> PyResult<()> {
-    if original_process() {
-        Ok(())
-    } else {
-        Err(PyRuntimeError::new_err(
-            "Monty async runtime cannot be reused after fork",
-        ))
+    original_process().then_some(()).ok_or_else(fork_error)
+}
+
+/// Records ownership before a sync or async operation can touch Tokio.
+pub(crate) fn claim_runtime() -> PyResult<()> {
+    try_claim_process().then_some(()).ok_or_else(fork_error)
+}
+
+fn try_claim_process() -> bool {
+    let pid = process::id();
+    match OWNER_PID.compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed) {
+        Ok(_) => true,
+        Err(owner) => owner == pid,
     }
 }
 
 pub(super) fn register(py: Python<'_>) -> PyResult<()> {
-    let pid = process::id();
-    let _ = OWNER_PID.compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed);
-    check_process()?;
-    LazyLock::force(&SHUTDOWN);
     py.import("atexit")?
         .call_method1("register", (Py::new(py, ShutdownHook)?,))?;
     Ok(())
@@ -59,7 +66,7 @@ impl ShutdownHook {
 
 impl Drop for ShutdownHook {
     fn drop(&mut self) {
-        if original_process() {
+        if try_claim_process() {
             // An exit callback can import Monty after CPython has started running
             // its atexit registry. CPython drops that new hook without calling it.
             Python::try_attach(drain);
@@ -68,7 +75,7 @@ impl Drop for ShutdownHook {
 }
 
 fn drain(py: Python<'_>) {
-    if !original_process() {
+    if !try_claim_process() {
         return;
     }
     // A Tokio wake may be inside call_soon_threadsafe and need the GIL to return.
@@ -166,18 +173,9 @@ impl CoroutineWaker {
         let old = mem::replace(&mut *lock(&self.0), waker);
         drop(old);
     }
-}
 
-impl Wake for CoroutineWaker {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        if !original_process() {
-            return;
-        }
-        let Some(_active) = SHUTDOWN.begin() else {
+    fn forward(&self, shutdown: &Shutdown) {
+        let Some(_active) = shutdown.begin() else {
             return;
         };
         let waker = lock(&self.0).clone();
@@ -187,16 +185,34 @@ impl Wake for CoroutineWaker {
     }
 }
 
+impl Wake for CoroutineWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if original_process() {
+            self.forward(&SHUTDOWN);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
         panic::{catch_unwind, resume_unwind},
-        sync::mpsc,
+        process,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        task::Wake,
         thread,
         time::{Duration, Instant},
     };
 
-    use super::Shutdown;
+    use super::{CoroutineWaker, Shutdown, lock};
 
     #[test]
     fn closing_waits_for_an_active_wake_even_during_unwind() {
@@ -223,5 +239,44 @@ mod tests {
             finished.recv_timeout(Duration::from_secs(5)).unwrap();
         });
         assert!(shutdown.begin().is_none());
+    }
+
+    #[test]
+    fn wake_requires_an_open_runtime_and_a_registered_waker() {
+        #[derive(Default)]
+        struct WakeCount(AtomicUsize);
+
+        impl Wake for WakeCount {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let shutdown = Shutdown::default();
+        let coroutine_waker = CoroutineWaker::default();
+        let calls = Arc::new(WakeCount::default());
+        let target = Arc::clone(&calls).into();
+        coroutine_waker.set(Some(target));
+        coroutine_waker.forward(&shutdown);
+        assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+
+        coroutine_waker.set(None);
+        coroutine_waker.forward(&shutdown);
+        assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+
+        coroutine_waker.set(Some(Arc::clone(&calls).into()));
+        assert!(shutdown.close().is_empty());
+        coroutine_waker.forward(&shutdown);
+        assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn an_inherited_guard_does_not_change_the_active_count() {
+        let shutdown = Shutdown {
+            owner: process::id().wrapping_add(1),
+            ..Shutdown::default()
+        };
+        drop(shutdown.begin().unwrap());
+        assert_eq!(lock(&shutdown.state).active, 1);
     }
 }

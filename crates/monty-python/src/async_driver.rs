@@ -16,43 +16,58 @@ use pyo3::{IntoPyObjectExt, exceptions::PyRuntimeError, prelude::*};
 use pyo3_async_runtimes::tokio::get_runtime;
 use tokio::{runtime::Handle, task::block_in_place};
 
-use self::shutdown::{CoroutineWaker, SHUTDOWN, check_process, closing_error, original_process};
+pub(crate) use self::shutdown::claim_runtime;
+use self::shutdown::{Active, CoroutineWaker, SHUTDOWN, check_process, closing_error, original_process};
 use crate::pool::lock;
 
 pub(crate) fn register_shutdown(py: Python<'_>) -> PyResult<()> {
     shutdown::register(py)
 }
 
-/// Rejects work before its synchronous prologue can touch inherited pool state.
-pub(crate) fn check_async_admission() -> PyResult<()> {
-    check_process()?;
-    SHUTDOWN.check_open()
+/// Holds shutdown admission while a pool callback attaches to Python and releases its locals.
+pub(crate) fn try_pool_callback<T>(callback: impl FnOnce(Python<'_>) -> T) -> Option<T> {
+    if !original_process() {
+        return None;
+    }
+    let _active = SHUTDOWN.begin()?;
+    Python::try_attach(callback)
 }
 
-/// Returns a coroutine which drives `future` in its awaiting task, without a Tokio task hop.
-pub(crate) fn future_into_py<T>(
-    py: Python<'_>,
-    future: impl Future<Output = PyResult<T>> + Send + 'static,
-) -> PyResult<Bound<'_, PyAny>>
-where
-    T: for<'py> IntoPyObject<'py> + Send + 'static,
-{
-    check_process()?;
-    let active = SHUTDOWN.begin().ok_or_else(closing_error)?;
-    let operation = Arc::new(Operation {
-        future: Mutex::new(Some(Box::pin(async move {
-            let result = future.await?;
-            Python::attach(|py| result.into_py_any(py))
-        }))),
-        waker: Arc::default(),
-    });
-    active.register(&operation);
-    let future = RuntimeFuture(operation);
-    let coroutine = Py::new(py, PythonFuture(Mutex::new(Some(future))))?
-        .into_bound(py)
-        .call_method0("run")?;
-    SHUTDOWN.check_open()?;
-    Ok(coroutine)
+/// Keeps async call preparation active until registration or error cleanup.
+pub(crate) struct AsyncAdmission(Active<'static>);
+
+impl AsyncAdmission {
+    pub(crate) fn begin() -> PyResult<Self> {
+        claim_runtime()?;
+        SHUTDOWN.begin().map(Self).ok_or_else(closing_error)
+    }
+
+    /// Returns a coroutine that drives the operation in its awaiting task.
+    pub(crate) fn register<'py, T>(
+        &self,
+        py: Python<'py>,
+        future: impl Future<Output = PyResult<T>> + Send + 'static,
+    ) -> PyResult<Bound<'py, PyAny>>
+    where
+        T: for<'a> IntoPyObject<'a> + Send + 'static,
+    {
+        check_process()?;
+        SHUTDOWN.check_open()?;
+        let operation = Arc::new(Operation {
+            future: Mutex::new(Some(Box::pin(async move {
+                let result = future.await?;
+                Python::attach(|py| result.into_py_any(py))
+            }))),
+            waker: Arc::default(),
+        });
+        self.0.register(&operation);
+        let future = RuntimeFuture(operation);
+        let coroutine = Py::new(py, PythonFuture(Mutex::new(Some(future))))?
+            .into_bound(py)
+            .call_method0("run")?;
+        SHUTDOWN.check_open()?;
+        Ok(coroutine)
+    }
 }
 
 /// An owned protocol operation whose coroutine is created by a PyO3 async method.
@@ -86,10 +101,8 @@ impl Operation {
     fn cancel(&self) {
         self.waker.set(None);
         let future = lock(&self.future).take();
-        if future.is_some() {
-            let _runtime = get_runtime().enter();
-            drop(future);
-        }
+        let _runtime = get_runtime().enter();
+        drop(future);
     }
 }
 
