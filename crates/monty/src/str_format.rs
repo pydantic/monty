@@ -12,7 +12,7 @@ use crate::{
     string_builder::StringBuilder,
     types::{
         PyTrait,
-        str::{PyStr, allocate_string, copy_format_template},
+        str::{PyStr, copy_format_template},
     },
     value::{EitherStr, Value},
 };
@@ -31,7 +31,7 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
 
     let mut numbering = Numbering::default();
     let rendered = render(template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
-    Ok(allocate_string(rendered, vm.heap))
+    Ok(Value::from_str(rendered, vm.heap))
 }
 
 /// Renders a runtime format string by indexing `mapping` directly for named fields.
@@ -44,7 +44,7 @@ pub(crate) fn str_format_map<'h>(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>
 
     let mut numbering = Numbering::default();
     let rendered = render(&template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
-    Ok(allocate_string(rendered, vm.heap))
+    Ok(Value::from_str(rendered, vm.heap))
 }
 
 /// Arguments accepted by `str.format()`.
@@ -410,12 +410,12 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments, vm: &mut VM<'_>) -> 
                 }
             }
 
-            let key = allocate_string(name, vm.heap);
+            let key = Value::from_str(name, vm.heap);
             defer_drop!(key, vm);
             Err(ExcType::key_error(key, vm))
         }
         FormatArguments::Mapping(mapping) => {
-            let key = allocate_string(name, vm.heap);
+            let key = Value::from_str(name, vm.heap);
             defer_drop!(key, vm);
             mapping.py_getitem(key, vm)
         }
@@ -449,7 +449,7 @@ fn item_key(item: &str, vm: &VM<'_>) -> RunResult<Value> {
             i64::try_from(index).expect("index is bounded by isize::MAX"),
         ))
     } else {
-        Ok(allocate_string(item, vm.heap))
+        Ok(Value::from_str(item, vm.heap))
     }
 }
 

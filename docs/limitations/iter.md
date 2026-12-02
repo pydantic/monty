@@ -9,9 +9,6 @@
 - `iter(callable, sentinel)` runs `callable` synchronously, so one that calls an external/OS function cannot suspend and
     raises `NotImplementedError`, like `sorted(key=...)`.
 
-- `iter(callable, sentinel)` compares `result == sentinel`, where CPython compares `sentinel == result`; only observable
-    if the two sides have asymmetric `__eq__`.
-
 - The vendored type stub is upstream typeshed's verbatim, so `-t` accepts `iter(obj)` for an object with only
     `__getitem__`; Monty has no `__getitem__` iteration fallback and raises `TypeError` at runtime.
 

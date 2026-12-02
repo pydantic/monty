@@ -106,8 +106,7 @@ field after a defaulted one
 - **A field holding a function or bound method reprs differently**, since
     Monty's own `repr` for those differs (see [classes.md](classes.md)). Only the
     text differs; the value and its equality match CPython.
-- **The generated `__repr__` uses the class's `__name__`**, since Monty classes
-    have no `__qualname__` (see [classes.md](classes.md)). A dataclass defined in
+- **The generated `__repr__` uses the class's bare `__name__`** (see [classes.md](classes.md)): a dataclass defined in
     a function reprs as `Local(x=1)` where CPython gives
     `make.<locals>.Local(x=1)`.
 - **A class-body `__setattr__` never runs for the synthesized `__init__`**,
@@ -129,10 +128,6 @@ field after a defaulted one
     call builds a fresh
     closure. Fixable only if Monty gains closures over native functions; nothing
     else depends on that, so it is not planned.
-- **`del obj.field` on a frozen instance never raises `cannot delete field`**,
-    because Monty's parser has no `del` statement at all. Calling the generated
-    `C.__delattr__(obj, 'x')` directly raises it as CPython does, and assignment
-    matches CPython, message included.
 - **`__dataclass_params__` reads back normalised.** `C.__dataclass_params__`
     exists, reprs like CPython's and answers all ten flags, but each is the `bool`
     Monty acted on: `@dataclass(frozen=1)` reports `frozen=True` where CPython
