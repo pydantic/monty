@@ -91,8 +91,8 @@ ruff_db = { version = "0.0.23", features = ["serde"] }
 ty_python_semantic = "0.0.23"
 ty_python_core = "0.0.23"
 ty_module_resolver = "0.0.23"
-# Match the Salsa version used by Ruff and ty.
-salsa = { version = "0.28.5", default-features = false, features = [
+# ty 0.0.23's cycle callbacks do not compile with Salsa 0.28.7.
+salsa = { version = "=0.28.5", default-features = false, features = [
     "compact_str",
     "macros",
     "salsa_unstable",
@@ -106,8 +106,8 @@ unicode-general-category = "1"
 # Linear-time substring search over `[u8]`, which std only provides for `str`.
 # Already linked transitively via ruff/fancy-regex; this just names it directly.
 memchr = "2.7"
-# bigint and related crates
-num-bigint = { version = "0.5", features = ["serde"] }
+# jiter and PyO3 expose num-bigint 0.4 types in their APIs.
+num-bigint = { version = "0.4", features = ["serde"] }
 num-traits = "0.2"
 num-integer = "0.1"
 # PyO3: one workspace pin so `pyo3` and `pyo3-build-config` (whose versions
