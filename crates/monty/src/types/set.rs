@@ -1968,6 +1968,10 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
     ) -> RunResult<Value> {
         let others = args.into_pos_only("set.intersection_update", vm.heap)?;
         defer_drop_mut!(others, vm);
+        // With no operands there is nothing to intersect, so skip copying the receiver.
+        if others.len() == 0 {
+            return Ok(Value::None);
+        }
         let result = this.storage().copy(vm)?;
         let mut result_guard = DropGuard::new(result, vm);
         for other in others {
