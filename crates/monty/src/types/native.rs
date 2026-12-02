@@ -72,7 +72,7 @@ pub(crate) struct TypeDef {
     pub ctor: Constructor,
     /// Attributes defined in this native namespace.
     pub attrs: Option<AttrTable>,
-    /// Calls this type's descriptors on native subtypes with different payloads.
+    /// Calls this type's descriptors on receivers with a different payload (native subtypes, `io` wrappers).
     pub subtype_call: Option<SubtypeCall>,
     /// The boundary exception type, for exception classes.
     pub exc: Option<ExcType>,
@@ -735,22 +735,26 @@ native_types! {
     TextIOWrapper("_io.TextIOWrapper")
         .basetype()
         .ctor(Constructor::Value(TextWrapper::init))
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE)
+        .subtype_call(super::io::call_file_descriptor),
     /// Binary file object returned by `open(..., "rb")`, or an `io.BufferedReader` over a raw stream.
     BufferedReader("_io.BufferedReader")
         .basetype()
         .ctor(Constructor::Typed(Buffered::init))
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE)
+        .subtype_call(super::io::call_file_descriptor),
     /// Binary file object returned by write-only binary modes, or an `io.BufferedWriter`.
     BufferedWriter("_io.BufferedWriter")
         .basetype()
         .ctor(Constructor::Typed(Buffered::init))
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE)
+        .subtype_call(super::io::call_file_descriptor),
     /// Binary file object returned by read/write binary modes, or an `io.BufferedRandom`.
     BufferedRandom("_io.BufferedRandom")
         .basetype()
         .ctor(Constructor::Typed(Buffered::init))
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE)
+        .subtype_call(super::io::call_file_descriptor),
     /// `io.BufferedRWPair`, a reader and a writer behind one object.
     BufferedRwPair("_io.BufferedRWPair")
         .basetype()

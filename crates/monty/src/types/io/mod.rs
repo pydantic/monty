@@ -29,17 +29,33 @@ pub(crate) use text_wrapper::TextWrapper;
 
 use crate::{
     args::ArgValues,
-    bytecode::{RunReentryGuard, VM},
+    bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
+    py_attrs::MethodCall,
+    py_value::PyValue,
     types::{LazyHeapSet, PyTrait},
     value::{EitherStr, Value},
 };
 
 /// CPython's `DEFAULT_BUFFER_SIZE`, also the buffered classes' default chunk size.
 pub(crate) const DEFAULT_BUFFER_SIZE: i64 = 128 * 1024;
+
+/// Runs an `open()`-file descriptor, sending `io` wrappers, which share the file types, to their own methods.
+pub(crate) fn call_file_descriptor<'h>(
+    receiver: &mut PyValue<'h>,
+    attr: &EitherStr,
+    call: MethodCall,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    match receiver {
+        PyValue::TextWrapper(_) | PyValue::Buffered(_) => receiver.py_call_attr(vm, attr, args),
+        _ => call(receiver, args, vm),
+    }
+}
 
 /// `stream.<method>(*args)`, run to completion.
 ///
