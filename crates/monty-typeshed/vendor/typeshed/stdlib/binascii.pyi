@@ -1,7 +1,7 @@
-# Modified from python/typeshed: Monty accepts only bytes as buffers.
+# Modified from python/typeshed for the buffer types available in Monty.
 
 import sys
-from builtins import bytes as ReadableBuffer
+from _typeshed import ReadableBuffer
 from typing_extensions import TypeAlias, deprecated
 
 # Many functions in binascii accept buffer objects

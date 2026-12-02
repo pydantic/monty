@@ -2999,16 +2999,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, format!("integer argument expected, got '{type_}'")).into()
     }
 
-    /// `TypeError: a bytes-like object is required, not 'X'`.
-    #[must_use]
-    fn type_error_bytes_like_required(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("a bytes-like object is required, not '{type_}'"),
-        )
-        .into()
-    }
-
     /// `TypeError: string argument expected, got 'X'` — `StringIO.write()`.
     #[must_use]
     fn type_error_string_argument_expected(type_: &str) -> RunError {

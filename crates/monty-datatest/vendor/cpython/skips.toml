@@ -156,21 +156,21 @@
 "test.test_memoryio.CBytesIOTest.test_getbuffer_gc_collect" = "It needs CPython internals (test.support or reference counts)."
 "test.test_memoryio.CBytesIOTest.test_getstate" = "Monty has no __getstate__/__setstate__ on the streams (see limitations/io.md)."
 "test.test_memoryio.CBytesIOTest.test_instance_dict_leak" = "Monty's streams have no instance __dict__ (see limitations/io.md)."
-"test.test_memoryio.CBytesIOTest.test_issue141311" = "Monty has no bytearray or memoryview."
+"test.test_memoryio.CBytesIOTest.test_issue141311" = "BytesIO.readinto() is unsupported."
 "test.test_memoryio.CBytesIOTest.test_iterator" = "BytesIO supports iteration but does not expose __iter__ as an attribute."
 "test.test_memoryio.CBytesIOTest.test_memory_error" = "It needs CPython internals (test.support or reference counts)."
 "test.test_memoryio.CBytesIOTest.test_pickling" = "Monty has no pickle."
-"test.test_memoryio.CBytesIOTest.test_readinto" = "Monty has no bytearray or memoryview."
+"test.test_memoryio.CBytesIOTest.test_readinto" = "BytesIO.readinto() is unsupported."
 "test.test_memoryio.CBytesIOTest.test_readinto_overlapping_buffer" = "Monty has no BytesIO.getbuffer() (see limitations/io.md)."
 "test.test_memoryio.CBytesIOTest.test_setstate" = "Monty has no __getstate__/__setstate__ on the streams (see limitations/io.md)."
 "test.test_memoryio.CBytesIOTest.test_sizeof" = "It needs CPython internals (test.support or reference counts)."
 "test.test_memoryio.CBytesIOTest.test_subclassing" = "Monty cannot subclass StringIO or BytesIO (see limitations/io.md)."
 "test.test_memoryio.CBytesIOTest.test_truncate_size_changes_stream" = "Monty has no BytesIO.getbuffer() (see limitations/io.md)."
-"test.test_memoryio.CBytesIOTest.test_write_concurrent_close" = "Monty has no bytearray or memoryview."
+"test.test_memoryio.CBytesIOTest.test_write_concurrent_close" = "Monty does not support memoryview."
 "test.test_memoryio.CBytesIOTest.test_write_concurrent_export" = "Monty has no BytesIO.getbuffer() (see limitations/io.md)."
-"test.test_memoryio.CBytesIOTest.test_write_mutating_buffer" = "Monty has no bytearray or memoryview."
+"test.test_memoryio.CBytesIOTest.test_write_mutating_buffer" = "Monty does not support memoryview."
 "test.test_memoryio.CBytesIOTest.test_write_with_export" = "Monty has no BytesIO.getbuffer() (see limitations/io.md)."
-"test.test_memoryio.CBytesIOTest.test_writelines_concurrent_close" = "Monty has no bytearray or memoryview."
+"test.test_memoryio.CBytesIOTest.test_writelines_concurrent_close" = "Monty does not support memoryview."
 "test.test_memoryio.CBytesIOTest.test_writelines_concurrent_export" = "Monty has no BytesIO.getbuffer() (see limitations/io.md)."
 "test.test_memoryio.CStringIOPickleTest.test_issue5265" = "Monty has no pickle."
 "test.test_memoryio.CStringIOPickleTest.test_newline_argument" = "Monty has no pickle."
@@ -331,3 +331,13 @@
 [suites."test_unicode_identifiers.py".exclude]
 "test.test_unicode_identifiers.PEP3131Test.test_invalid" = "Monty reports different syntax error messages and does not expose their position attributes."
 "test.test_unicode_identifiers.PEP3131Test.test_non_bmp_normalized" = "Monty does not implement dir()."
+
+[suites."test_bytearray.py"]
+# The exhaustive search cases each compare thousands of input pairs.
+batch_size = 1
+
+[suites."test_bytearray.py".exclude]
+"test.test_bytearray.AssortedBytesTest.test_literal" = "The literal comparison encodes non-ASCII text with Latin-1."
+"test.test_bytearray.ByteArrayTest.test_delitem" = "Bytearray subscript deletion is unsupported."
+"test.test_bytearray.ByteArrayTest.test_regexps" = "The re module accepts text patterns only."
+"test.test_bytearray.ByteArrayTest.test_rmod" = "Bytearray does not expose __rmod__ as an attribute."

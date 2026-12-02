@@ -31,6 +31,7 @@ files = [
 suites = [
     "test_augassign.py",
     "test_bisect.py",
+    "test_bytearray.py",
     "test_colorsys.py",
     "test_contains.py",
     "test_decorators.py",

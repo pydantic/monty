@@ -14,7 +14,7 @@ Python.
 
 ## Implemented type constructors (also builtins)
 
-`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
+`bool`, `bytearray`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
 `set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
 See [classes](classes.md#object) for limitations on `object`.
@@ -26,7 +26,7 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `bytearray`, `memoryview`.
+- **Construction / coercion**: `memoryview`.
 - **Other**: `aiter`, `anext`.
 
 ## Behavioural divergences
@@ -197,3 +197,13 @@ These raise `NameError`:
         `PurePosixPath`). A host class Monty does **not** model (e.g. a user-defined
         class) is not preserved as a type; it degrades to a callable, appearing inside
         the sandbox as a `function` rather than a `type`.
+
+## `bytearray`
+
+`memoryview` and persistent exported buffers are not implemented.
+`del buffer[index]` and `del buffer[start:stop]` are not supported; assign an empty buffer to a slice instead,
+including extended slices such as `buffer[::2] = b''`.
+Constructors and mutation methods collect iterables synchronously; suspendable user iteration is not supported.
+Error messages inherited from shared byte algorithms may refer to `bytes` rather than `bytearray`.
+Bytearrays do not expose `__class__`; use `type(buffer)` instead.
+Their `repr` uses the bytes escaping rules, which omit CPython's extra escape for a single quote inside double quotes.

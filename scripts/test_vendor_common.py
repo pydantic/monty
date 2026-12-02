@@ -1,10 +1,14 @@
-"""Regression tests for the shared patch generator."""
+"""Regression tests for vendor patch generation and suite preparation."""
 
+import tarfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import vendor_stdlib
+from vendor_bytearray_tests import class_methods
 from vendor_common import apply_patches, make_patch, write
 
 
@@ -28,3 +32,37 @@ class MakePatchTests(unittest.TestCase):
                 make_patch('0001-module', 'reason', upstream, source_dir, patch_dir)
                 result = apply_patches(upstream, [patch_dir / '0001-module.patch'])
             self.assertEqual(result, updated)
+
+
+class BytearraySuiteTests(unittest.TestCase):
+    def test_prepare_preserves_source_lines_and_writes_lf(self) -> None:
+        source = b'class Example:\r\n    # form\ffeed\r\n    def selected(self):\r\n        return 42\r\n'
+        strings = b'# another source\r\n'
+
+        def suite(byte_tests: str, string_tests: str) -> str:
+            self.assertEqual(string_tests.encode(), strings)
+            return 'class Result:\n' + class_methods(byte_tests, 'Example', 'selected')
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            cache = root / 'cache'
+            cache.mkdir()
+            with tarfile.open(cache / 'example.tar.gz', 'w:gz') as archive:
+                for name, data in [('test_bytes.py', source), ('string_tests.py', strings)]:
+                    info = tarfile.TarInfo('cpython-example/Lib/test/' + name)
+                    info.size = len(data)
+                    archive.addfile(info, BytesIO(data))
+            tree = root / 'generated'
+            with patch.multiple(
+                vendor_stdlib,
+                REPO=root,
+                TEST_WORK=root,
+                TEST_TREE=tree,
+                TEST_PATCHES=root / 'patches',
+                bytearray_suite=suite,
+            ):
+                vendor_stdlib.prepare_tests('example', [vendor_stdlib.BYTEARRAY_SUITE])
+            self.assertEqual(
+                (tree / 'Lib' / vendor_stdlib.BYTEARRAY_SUITE).read_bytes(),
+                b'class Result:\n    def selected(self):\r\n        return 42\r\n\n',
+            )

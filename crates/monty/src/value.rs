@@ -29,7 +29,8 @@ use crate::{
     py_attrs::{self, NativeMethod},
     py_value::PyValue,
     types::{
-        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef,
+        ByteArray, Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type,
+        TypeRef,
         bytes::PyBytes,
         decimal,
         instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
@@ -413,11 +414,11 @@ impl<'h> PyTrait<'h> for Value {
                 Ok(CmpOrder::Ordered(interns.get_bytes(*b1).cmp(interns.get_bytes(*b2))))
             }
             // Cross-type bytes comparisons: interned vs heap-allocated
-            (Self::InternBytes(b1), Self::Ref(id2)) if let HeapData::Bytes(b2) = vm.heap.get(*id2) => {
-                Ok(CmpOrder::Ordered(interns.get_bytes(*b1).cmp(b2.as_slice())))
+            (Self::InternBytes(b1), Self::Ref(_)) if let Some(b2) = other.as_buffer(vm) => {
+                Ok(CmpOrder::Ordered(interns.get_bytes(*b1).cmp(b2)))
             }
-            (Self::Ref(id1), Self::InternBytes(b2)) if let HeapData::Bytes(b1) = vm.heap.get(*id1) => {
-                Ok(CmpOrder::Ordered(b1.as_slice().cmp(interns.get_bytes(*b2))))
+            (Self::Ref(_), Self::InternBytes(b2)) if let Some(b1) = self.as_buffer(vm) => {
+                Ok(CmpOrder::Ordered(b1.cmp(interns.get_bytes(*b2))))
             }
             _ => decimal_cmp_or_incomparable(self, other, vm),
         }
@@ -481,14 +482,17 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    /// For lists/deques, tries user `__radd__` before native extension from an iterable.
-    /// A reflected result replaces the value; native extension preserves the container's identity.
+    /// For lists/deques/bytearrays, tries user `__radd__` before native concatenation.
+    /// A reflected result replaces the value; native concatenation preserves the container's identity.
     fn py_iadd_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
         // CPython tries numeric addition, including the RHS's `__radd__`, before
         // sequence in-place concatenation. A user operand can therefore replace
         // the assigned value even if it is iterable; aliases keep the original container.
         // Only an absent or declined `__radd__` permits native extension; errors propagate.
-        let sequence = matches!(self.py_type_heap(vm.heap).native(), Some(Type::List | Type::Deque));
+        let sequence = matches!(
+            self.py_type_heap(vm.heap).native(),
+            Some(Type::List | Type::Deque | Type::ByteArray)
+        );
         if sequence
             && other.is_instance(vm.heap)
             && let Some(result) = other.py_radd_impl(self, vm)?
@@ -505,14 +509,17 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    /// For lists/deques, tries user `__rmul__` before native repetition through `__index__`.
+    /// For lists/deques/bytearrays, tries user `__rmul__` before native repetition through `__index__`.
     /// A reflected result replaces the value; native repetition preserves the container's identity.
     fn py_imul_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
         // CPython tries numeric multiplication, including the RHS's `__rmul__`, before
         // sequence in-place repetition. A user operand can therefore replace
         // the assigned value even if it implements `__index__`; aliases keep the original container.
         // Only an absent or declined `__rmul__` permits native repetition; errors propagate.
-        let sequence = matches!(self.py_type_heap(vm.heap).native(), Some(Type::List | Type::Deque));
+        let sequence = matches!(
+            self.py_type_heap(vm.heap).native(),
+            Some(Type::List | Type::Deque | Type::ByteArray)
+        );
         if sequence
             && other.is_instance(vm.heap)
             && let Some(result) = other.py_rmul_impl(self, vm)?
@@ -839,6 +846,13 @@ fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrde
             PyStr::Heap(lhs_heap_string).py_cmp(&PyStr::Heap(rhs_heap_string), vm)
         }
         (HeapReadOutput::Bytes(a), HeapReadOutput::Bytes(b)) => Ok(CmpOrder::Ordered(
+            a.get(vm.heap).as_slice().cmp(b.get(vm.heap).as_slice()),
+        )),
+        (HeapReadOutput::ByteArray(a), HeapReadOutput::ByteArray(b)) => a.py_cmp(&b, vm),
+        (HeapReadOutput::Bytes(a), HeapReadOutput::ByteArray(b)) => Ok(CmpOrder::Ordered(
+            a.get(vm.heap).as_slice().cmp(b.get(vm.heap).as_slice()),
+        )),
+        (HeapReadOutput::ByteArray(a), HeapReadOutput::Bytes(b)) => Ok(CmpOrder::Ordered(
             a.get(vm.heap).as_slice().cmp(b.get(vm.heap).as_slice()),
         )),
         (HeapReadOutput::Tuple(a), HeapReadOutput::Tuple(b)) => a.py_cmp(&b, vm),
@@ -1993,6 +2007,12 @@ impl Value {
         }
     }
 
+    /// Borrows bytes or bytearray contents without invoking Python conversion hooks.
+    pub(crate) fn as_buffer<'a>(&self, vm: &'a VM<'_>) -> Option<&'a [u8]> {
+        self.as_bytes(vm)
+            .or_else(|| self.get_as::<ByteArray>(vm.heap).map(ByteArray::as_slice))
+    }
+
     /// Borrows the contents of interned or heap-allocated bytes.
     pub(crate) fn as_bytes<'a>(&self, vm: &'a VM<'_>) -> Option<&'a [u8]> {
         self.as_bytes_heap(vm.heap, vm.interns)
@@ -2008,7 +2028,7 @@ impl Value {
 
     /// Borrows a bytes argument or raises the buffer protocol's type error.
     pub(crate) fn try_as_bytes<'a>(&self, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
-        self.as_bytes(vm)
+        self.as_buffer(vm)
             .ok_or_else(|| ExcType::type_error_bytes_like(self.py_type_name(vm)))
     }
 
@@ -2126,7 +2146,7 @@ pub(crate) fn eq_str(s: &str, other: &Value, vm: &VM<'_>) -> Option<bool> {
 
 /// `b == other`, resolving the other operand from interned or heap bytes.
 pub(crate) fn eq_bytes(b: &[u8], other: &Value, vm: &VM<'_>) -> Option<bool> {
-    other.as_bytes(vm).map(|bytes| b == bytes)
+    other.as_buffer(vm).map(|bytes| b == bytes)
 }
 
 /// A string name that can outlive a heap borrow.

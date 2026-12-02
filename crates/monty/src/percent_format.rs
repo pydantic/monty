@@ -22,31 +22,34 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     fstring::{MAX_FLOAT_PRECISION, ParsedFormatSpec, Sign, TypeChar, format_float_e, format_float_f, format_float_g},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapView},
     py_value::PyValue,
     resource_checks::check_repeat_size,
     str_format::value_error,
     string_builder::{BytesBuilder, StringBuilder},
-    types::{LongInt, PyTrait, Type, bytes::allocate_bytes, long_int::check_bits_str_digits_limit},
+    types::{
+        LongInt, PyTrait, Type,
+        bytes::{BytesOutput, allocate_bytes},
+        long_int::check_bits_str_digits_limit,
+    },
     value::{VALUE_SIZE, Value},
 };
 
 /// Renders `template % args` for a `str` template.
 pub(crate) fn percent_format(template: &str, args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    format_template::<StrTarget>(template, args, vm)
+    let output = format_template::<StrTarget>(&*vm.heap.protect(template), args, vm)?;
+    Ok(Value::from_str(output, vm.heap))
 }
 
 /// Renders `template % args` for a `bytes` template.
-pub(crate) fn percent_format_bytes(template: &[u8], args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    format_template::<BytesTarget>(template, args, vm)
-}
-
-/// Copies a `bytes` template through the tracker, so a template near the
-/// memory limit reports `MemoryError` rather than tripping the hard ceiling.
-pub(crate) fn copy_bytes_template(template: &[u8], tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
-    let mut copy = BytesBuilder::with_capacity(template.len(), tracker)?;
-    copy.push_slice(template)?;
-    Ok(copy.finish())
+pub(crate) fn percent_format_bytes<'h>(
+    template: &impl HeapView<'h, [u8]>,
+    args: &Value,
+    output: BytesOutput,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let bytes = format_template::<BytesTarget>(template, args, vm)?;
+    Ok(output.allocate(bytes, vm.heap))
 }
 
 /// Bytes scanned between tracker clock polls while looking for the next `%`.
@@ -94,8 +97,6 @@ trait Target: Sized {
     fn float_overflow_error() -> RunError;
     /// The error for an unknown conversion at byte `index`.
     fn unsupported(template: &Self::Template, index: usize) -> RunError;
-    /// The finished output as a heap value.
-    fn allocate(output: Self::Output, heap: &Heap) -> Value;
 }
 
 /// The tracked builder a [`Target`] assembles its output with.
@@ -205,10 +206,6 @@ impl Target for StrTarget {
         };
         unsupported_character(shown, conversion, template[..index].chars().count())
     }
-
-    fn allocate(output: String, heap: &Heap) -> Value {
-        Value::from_str(output, heap)
-    }
 }
 
 /// `bytes % args`.
@@ -248,17 +245,21 @@ impl Target for BytesTarget {
         Self::from_bytes(text.as_bytes(), spec.precision)
     }
 
-    /// Only `bytes` values; Monty has no `bytearray`, `memoryview` or `__bytes__`.
+    /// Buffer providers support `%b`; custom `__bytes__` hooks are not implemented.
     fn text_operand(value: &Value, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
-        value
-            .as_bytes(vm)
-            .map(|bytes| Self::from_bytes(bytes, spec.precision))
-            .ok_or_else(|| {
-                ExcType::type_error(format!(
-                    "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'",
-                    value.py_type_name(vm)
-                ))
-            })
+        let bytes = value.as_buffer(vm).ok_or_else(|| {
+            ExcType::type_error(format!(
+                "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'",
+                value.py_type_name(vm)
+            ))
+        })?;
+
+        // Precision truncates the operand before copying; the original buffer remains live.
+        let len = spec
+            .precision
+            .map_or(bytes.len(), |precision| precision.min(bytes.len()));
+        vm.heap.tracker.check_allocation(len)?;
+        Ok(Self::from_bytes(bytes, spec.precision))
     }
 
     fn char_operand(value: &Value, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
@@ -283,10 +284,6 @@ impl Target for BytesTarget {
         } else {
             SimpleException::new_msg(ExcType::OverflowError, "character argument not in range(0x110000)").into()
         }
-    }
-
-    fn allocate(output: Vec<u8>, heap: &Heap) -> Value {
-        allocate_bytes(output, heap)
     }
 }
 
@@ -358,8 +355,11 @@ impl<'t> OutputBuilder<'t> for BytesBuilder<'t> {
 }
 
 /// Walks the template, copying literal runs and rendering each `%` directive.
-fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    let bytes = T::as_bytes(template);
+fn format_template<'h, T: Target>(
+    template: &impl HeapView<'h, T::Template>,
+    args: &Value,
+    vm: &mut VM<'h>,
+) -> RunResult<T::Output> {
     let arguments = Arguments::new(args, T::IS_BYTES, vm)?;
     defer_drop!(arguments, vm);
     let cursor = Cursor::default();
@@ -368,13 +368,16 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
     let mut output = T::Output::default();
     let mut index = 0;
     let mut steps = 0;
-    while index < bytes.len() {
+    let len = T::as_bytes(template.get(vm.heap)).len();
+    while index < len {
+        let current = template.get(vm.heap);
+        let bytes = T::as_bytes(current);
         vm.heap.tracker.check_time_every(steps)?;
         steps += 1;
         let literal_end = find_percent(bytes, index, &vm.heap.tracker)?;
         if literal_end > index {
             output = extend::<T>(output, &vm.heap.tracker, |builder| {
-                T::push_literal(builder, template, index..literal_end)
+                T::push_literal(builder, current, index..literal_end)
             })?;
         }
         if literal_end == bytes.len() {
@@ -404,7 +407,7 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
             "not all arguments converted during {noun} formatting"
         )))
     } else {
-        Ok(T::allocate(output, vm.heap))
+        Ok(output)
     }
 }
 
@@ -523,24 +526,24 @@ struct ParsedDirective {
 }
 
 /// Parses and renders the directive starting just after its `%`.
-fn render_directive<T: Target>(
-    template: &T::Template,
+fn render_directive<'h, T: Target>(
+    template: &impl HeapView<'h, T::Template>,
     start: usize,
     arguments: &Arguments,
     cursor: &mut Cursor,
-    vm: &mut VM<'_>,
+    vm: &mut VM<'h>,
 ) -> RunResult<(T::Output, usize)> {
-    let bytes = T::as_bytes(template);
+    let bytes = T::as_bytes(template.get(vm.heap));
     let mut index = start;
     // `%(key)` is looked up as soon as it is read, so a missing key reports
     // before a malformed spec does.
     if bytes.get(index) == Some(&b'(') {
         let key_end = find_key_end(bytes, index + 1)?;
-        let key = T::key_value(template, index + 1..key_end, vm.heap);
+        let key = T::key_value(template.get(vm.heap), index + 1..key_end, vm.heap);
         lookup_key(key, arguments, cursor, vm)?;
         index = key_end + 1;
     }
-    let parsed = parse_directive::<T>(bytes, index, arguments, cursor, vm)?;
+    let parsed = parse_directive::<T>(template, index, arguments, cursor, vm)?;
 
     // The argument is taken before the conversion is checked, so `'%5%' % ()`
     // reports the missing argument rather than the bad conversion.
@@ -563,23 +566,24 @@ fn render_directive<T: Target>(
         b'F' => format_float::<T>(value, TypeChar::FUpper, spec, vm),
         b'g' => format_float::<T>(value, TypeChar::G, spec, vm),
         b'G' => format_float::<T>(value, TypeChar::GUpper, spec, vm),
-        _ => Err(T::unsupported(template, parsed.end - 1)),
+        _ => Err(T::unsupported(template.get(vm.heap), parsed.end - 1)),
     }?;
     Ok((rendered, parsed.end))
 }
 
 /// Reads the flags, width, precision, optional C length modifier and
 /// conversion byte, consuming the arguments a `*` width or precision names.
-fn parse_directive<T: Target>(
-    template: &[u8],
+fn parse_directive<'h, T: Target>(
+    template: &impl HeapView<'h, T::Template>,
     start: usize,
     arguments: &Arguments,
     cursor: &mut Cursor,
-    vm: &mut VM<'_>,
+    vm: &mut VM<'h>,
 ) -> RunResult<ParsedDirective> {
     let mut spec = Directive::default();
     let mut index = start;
-    while let Some(flag) = template.get(index) {
+    let bytes = T::as_bytes(template.get(vm.heap));
+    while let Some(flag) = bytes.get(index) {
         match flag {
             b'-' => spec.left = true,
             b'+' => spec.sign = Some(Sign::Plus),
@@ -591,37 +595,39 @@ fn parse_directive<T: Target>(
         index += 1;
     }
 
-    if template.get(index) == Some(&b'*') {
+    if bytes.get(index) == Some(&b'*') {
         let width = star_operand(arguments, cursor, vm, ExcType::overflow_c_ssize_t)?;
         // A negative `*` width left-justifies, like the `-` flag.
         spec.left |= width < 0;
         spec.width = usize::try_from(width.unsigned_abs()).map_err(|_| ExcType::overflow_c_ssize_t())?;
         index += 1;
     } else {
-        (spec.width, index) = parse_number(template, index, isize::MAX, "width too big")?;
+        (spec.width, index) = parse_number(bytes, index, isize::MAX, "width too big")?;
     }
 
-    if template.get(index) == Some(&b'.') {
+    let bytes = T::as_bytes(template.get(vm.heap));
+    if bytes.get(index) == Some(&b'.') {
         index += 1;
-        if template.get(index) == Some(&b'*') {
+        if bytes.get(index) == Some(&b'*') {
             let precision = star_operand(arguments, cursor, vm, ExcType::overflow_c_int)?;
             // The precision must fit a C `int`; a negative one clamps to zero.
             let precision = i32::try_from(precision).map_err(|_| ExcType::overflow_c_int())?;
             spec.precision = Some(usize::try_from(precision).unwrap_or(0));
             index += 1;
         } else {
-            let (precision, next) = parse_number(template, index, i32::MAX as isize, T::PRECISION_TOO_BIG)?;
+            let (precision, next) = parse_number(bytes, index, i32::MAX as isize, T::PRECISION_TOO_BIG)?;
             spec.precision = Some(precision);
             index = next;
         }
     }
 
     // C length modifiers are accepted and ignored.
-    if matches!(template.get(index), Some(b'h' | b'l' | b'L')) {
+    let bytes = T::as_bytes(template.get(vm.heap));
+    if matches!(bytes.get(index), Some(b'h' | b'l' | b'L')) {
         index += 1;
     }
 
-    match template.get(index) {
+    match bytes.get(index) {
         Some(conversion) => Ok(ParsedDirective {
             spec,
             conversion: *conversion,
@@ -971,6 +977,7 @@ fn byte_char(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
         }
         PyValue::Bool(value) => Ok(u8::from(value)),
         PyValue::Bytes(value) => single_byte(value.as_slice(vm)),
+        PyValue::ByteArray(value) => single_byte(value.get(vm.heap).as_slice()),
         _ => match value.py_index_impl(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
