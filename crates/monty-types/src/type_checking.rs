@@ -225,6 +225,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "os",
     "pathlib",
     "posixpath",
+    "quopri",
     "random",
     "re",
     "shlex",

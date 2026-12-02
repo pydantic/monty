@@ -47,6 +47,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `os.path`       | [os.md](os.md)                        |
 | `pathlib`       | [pathlib.md](pathlib.md)              |
 | `posixpath`     | [os.md](os.md)                        |
+| `quopri`        | [vendored](#vendored-cpython-modules) |
 | `random`        | [random.md](random.md)                |
 | `re`            | [re.md](re.md)                        |
 | `shlex`         | [vendored](#vendored-cpython-modules) |
@@ -102,8 +103,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied from the
-release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
+`colorsys`, `io`, `keyword`, `quopri`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied
+from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
+they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -145,6 +147,8 @@ Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase
 suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
 Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`
 or a comprehension (bare `shlex.shlex(f)` defaults to `posix=False`, `whitespace_split=False` and `commenters='#'`).
+
+`quopri.main()`, the `python -m quopri` command line, raises `ModuleNotFoundError` because Monty has no `getopt`.
 
 ## Star imports
 

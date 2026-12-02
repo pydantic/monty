@@ -1,0 +1,28 @@
+Type-check test_quopri against the stdlib stubs: typeshed omits the binascii helpers quopri imports, which the suite swaps out to test the pure-Python implementation.
+
+--- a/test/test_quopri.py
++++ b/test/test_quopri.py
+@@ -58,16 +58,16 @@
+         # Test default implementation
+         testfunc(self)
+         # Test Python implementation
+-        if quopri.b2a_qp is not None or quopri.a2b_qp is not None:
+-            oldencode = quopri.b2a_qp
+-            olddecode = quopri.a2b_qp
++        if quopri.b2a_qp is not None or quopri.a2b_qp is not None:  # ty: ignore[unresolved-attribute]
++            oldencode = quopri.b2a_qp  # ty: ignore[unresolved-attribute]
++            olddecode = quopri.a2b_qp  # ty: ignore[unresolved-attribute]
+             try:
+-                quopri.b2a_qp = None
+-                quopri.a2b_qp = None
++                quopri.b2a_qp = None  # ty: ignore[unresolved-attribute]
++                quopri.a2b_qp = None  # ty: ignore[unresolved-attribute]
+                 testfunc(self)
+             finally:
+-                quopri.b2a_qp = oldencode
+-                quopri.a2b_qp = olddecode
++                quopri.b2a_qp = oldencode  # ty: ignore[unresolved-attribute]
++                quopri.a2b_qp = olddecode  # ty: ignore[unresolved-attribute]
+     if sys.platform != 'monty':  # Monty functions have no __name__
+         newtest.__name__ = testfunc.__name__
+     return newtest

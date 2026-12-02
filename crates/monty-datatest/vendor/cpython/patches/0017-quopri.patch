@@ -1,0 +1,55 @@
+Defer subprocess and test.support to CPython so the suite loads on Monty, whose unittest has no skipUnless for support.requires_subprocess(); Monty excludes the script tests. Skip them on CPython too when sys.executable is not an interpreter, as in the embedded datatest harness. Monty functions have no __name__, so leave the wrapper unnamed there.
+
+--- a/test/test_quopri.py
++++ b/test/test_quopri.py
+@@ -1,9 +1,18 @@
+ import unittest
+ 
+-import sys, io, subprocess
++import sys, io
+ import quopri
+ 
+-from test import support
++if sys.platform == 'monty':
++    # test.support's requires_subprocess() needs unittest.skipUnless, which Monty lacks; the script tests are excluded there.
++    class support:
++        @staticmethod
++        def requires_subprocess():
++            return lambda test: test
++else:
++    import os
++    import subprocess
++    from test import support
+ 
+ 
+ ENCSAMPLE = b"""\
+@@ -59,7 +68,8 @@
+             finally:
+                 quopri.b2a_qp = oldencode
+                 quopri.a2b_qp = olddecode
+-    newtest.__name__ = testfunc.__name__
++    if sys.platform != 'monty':  # Monty functions have no __name__
++        newtest.__name__ = testfunc.__name__
+     return newtest
+ 
+ class QuopriTestCase(unittest.TestCase):
+@@ -183,6 +193,9 @@
+ 
+     @support.requires_subprocess()
+     def test_scriptencode(self):
++        # The datatest harness embeds CPython, so sys.executable is the harness binary and cannot run `-m quopri`.
++        if not os.path.basename(sys.executable).startswith('python'):
++            self.skipTest('sys.executable is not a Python interpreter')
+         (p, e) = self.STRINGS[-1]
+         process = subprocess.Popen([sys.executable, "-mquopri"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+@@ -200,6 +213,9 @@
+ 
+     @support.requires_subprocess()
+     def test_scriptdecode(self):
++        # The datatest harness embeds CPython, so sys.executable is the harness binary and cannot run `-m quopri`.
++        if not os.path.basename(sys.executable).startswith('python'):
++            self.skipTest('sys.executable is not a Python interpreter')
+         (p, e) = self.STRINGS[-1]
+         process = subprocess.Popen([sys.executable, "-mquopri", "-d"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)

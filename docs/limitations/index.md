@@ -107,6 +107,7 @@ The following modules are present:
 | `os.path`       | [os.md](os.md)                                    |
 | `pathlib`       | [pathlib.md](pathlib.md)                          |
 | `posixpath`     | [os.md](os.md)                                    |
+| `quopri`        | [modules.md](modules.md#vendored-cpython-modules) |
 | `random`        | [random.md](random.md)                            |
 | `re`            | [re.md](re.md)                                    |
 | `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |
@@ -121,7 +122,7 @@ The following modules are present:
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
+`colorsys`, `io`, `keyword`, `quopri`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as

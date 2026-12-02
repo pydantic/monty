@@ -10,6 +10,7 @@ import io
 import itertools
 import json
 import os
+import quopri
 import random
 import re
 import shlex
@@ -915,3 +916,12 @@ lexer = shlex.shlex('a && b', posix=True, punctuation_chars=True)
 assert_type(lexer.punctuation_chars, str)
 assert_type(lexer.get_token(), str | None)
 assert_type(lexer.error_leader(), str)
+
+# === quopri ===
+
+assert_type(quopri.encodestring(b'caf\xc3\xa9'), bytes)
+assert_type(quopri.encodestring(b'a b', quotetabs=True, header=True), bytes)
+assert_type(quopri.decodestring('caf=C3=A9'), bytes)
+assert_type(quopri.decodestring(b'a_b', header=True), bytes)
+assert_type(quopri.encode(BytesIO(b'x'), BytesIO(), quotetabs=False), None)
+assert_type(quopri.decode(BytesIO(b'x'), BytesIO(), header=True), None)
