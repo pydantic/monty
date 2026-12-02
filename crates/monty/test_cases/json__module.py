@@ -22,7 +22,7 @@ assert json.loads(b'false') is False
 assert json.loads(b'null') is None
 assert json.loads('{"a": 1, "a": 2}') == {'a': 2}
 
-# === loads parse_float / parse_int ===
+# === loads numeric hooks ===
 prices = json.loads('{"a": 1.10, "b": [2.50, 3], "c": NaN}', parse_float=Decimal)
 assert prices['a'] == Decimal('1.10')
 assert str(prices['a']) == '1.10'
@@ -31,6 +31,13 @@ assert prices['c'] != prices['c'], 'NaN goes to parse_constant, not parse_float'
 assert json.loads('[1, 2.5]', parse_int=str) == ['1', 2.5]
 assert json.loads('[1e3, -0.5]', parse_float=str, parse_int=float) == ['1e3', '-0.5']
 assert json.loads('10', parse_int=Decimal) == Decimal(10)
+assert json.loads('[1, 2.5, {"special": -Infinity}, true, null]', parse_int=str, parse_constant=str.lower) == [
+    '1',
+    2.5,
+    {'special': '-infinity'},
+    True,
+    None,
+]
 try:
     json.loads('1.5', parse_float=int)
     assert False, 'expected ValueError'

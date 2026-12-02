@@ -56,39 +56,36 @@ type ParseResult<T> = Result<T, JsonLoadError>;
 /// parser so the lower-level iterator path preserves the same safety boundary.
 const JSON_RECURSION_LIMIT: usize = 200;
 
-/// Implements `json.loads(s)`.
+/// Implements `json.loads(s)` for `str` or `bytes` input.
 ///
-/// The function accepts exactly one positional argument. Input may be `str` or
-/// `bytes`; parsed JSON values are converted recursively into Monty `Value`s.
-/// Unlike CPython, `NaN`, `Infinity`, and `-Infinity` are always accepted
-/// (there is no `parse_constant` parameter).
-///
-/// `parse_float` and `parse_int` are called with each number's source text, as in
-/// CPython (`json.loads(s, parse_float=Decimal)`). The kwargs `cls`, `object_hook`,
-/// `parse_constant`, and `object_pairs_hook` are unsupported and raise `TypeError`.
+/// `parse_float`, `parse_int`, and `parse_constant` receive the source text of
+/// their respective tokens. `cls`, `object_hook`, and `object_pairs_hook` are
+/// unsupported.
 pub(super) fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let JsonLoadsArgs {
         s,
         parse_float,
         parse_int,
+        parse_constant,
     } = JsonLoadsArgs::from_args(args, vm)?;
-    let hooks = [parse_float, parse_int];
+    let hooks = [parse_float, parse_int, parse_constant];
     defer_drop!(hooks, vm);
     defer_drop_mut!(s, vm);
-    let [parse_float, parse_int] = hooks;
+    let [parse_float, parse_int, parse_constant] = hooks;
     let hooks = NumberHooks {
-        parse_float: (!matches!(parse_float, Value::None)).then_some(parse_float),
-        parse_int: (!matches!(parse_int, Value::None)).then_some(parse_int),
+        float: (!matches!(parse_float, Value::None)).then_some(parse_float),
+        int: (!matches!(parse_int, Value::None)).then_some(parse_int),
+        constant: (!matches!(parse_constant, Value::None)).then_some(parse_constant),
     };
     parse_json_input(s, &hooks, vm)
 }
 
-/// The `parse_float` / `parse_int` callables `json.loads` converts number tokens with,
-/// in place of `float()` / `int()`.
+/// Callbacks that override the default conversion of JSON numbers and constants.
 #[derive(Default)]
 struct NumberHooks<'a> {
-    parse_float: Option<&'a Value>,
-    parse_int: Option<&'a Value>,
+    float: Option<&'a Value>,
+    int: Option<&'a Value>,
+    constant: Option<&'a Value>,
 }
 
 /// Argument shape for `json.loads(s)`.
@@ -107,9 +104,11 @@ struct JsonLoadsArgs {
     parse_float: Value,
     #[from_args(kw_only, default = Value::None)]
     parse_int: Value,
+    #[from_args(kw_only, default = Value::None)]
+    parse_constant: Value,
 }
 
-/// Implements `json.load(fp)`: `fp.read()`, then [`call_loads`] on the result.
+/// Implements `json.load(fp)`, without the keyword arguments of [`call_loads`].
 ///
 /// An unread `open()` handle suspends for the host's full-file read with
 /// [`PostConversionEffect::JsonLoad`] armed, so the parse runs on resume; a
@@ -282,8 +281,7 @@ fn allocate_cached_string(s: String, cache: &mut JsonStringCache, heap: &HeapRea
 /// Parses a JSON number into the corresponding Monty numeric value.
 ///
 /// Oversized integers that exceed Monty's digit limit are rejected with a `ValueError`.
-/// A `parse_float` / `parse_int` hook receives the token text instead; the
-/// constants `NaN` and `Infinity` always become floats.
+/// A decode hook receives the token text instead.
 fn parse_json_number(
     peek: Peek,
     jiter: &mut Jiter<'_>,
@@ -295,8 +293,14 @@ fn parse_json_number(
     let token = jiter.known_number_bytes(peek)?;
     let is_integer = is_json_integer_token(token);
     let is_constant = matches!(token.first(), Some(b'N' | b'I')) || token.starts_with(b"-I");
-    let hook = if is_integer { hooks.parse_int } else { hooks.parse_float };
-    if let Some(hook) = hook.filter(|_| !is_constant) {
+    let hook = if is_constant {
+        hooks.constant
+    } else if is_integer {
+        hooks.int
+    } else {
+        hooks.float
+    };
+    if let Some(hook) = hook {
         let text = String::from_utf8_lossy(token).into_owned();
         let text = Value::from_str(text, vm.heap);
         return Ok(vm.evaluate_function(hook, ArgValues::One(text))?);

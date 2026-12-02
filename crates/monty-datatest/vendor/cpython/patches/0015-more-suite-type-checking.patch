@@ -49,7 +49,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          for func, data, elem, expected in self.precomputedCases:
              self.assertEqual(func(UserList(data), elem), expected)
-@@ -333,7 +333,7 @@
+@@ -331,7 +331,7 @@
          self.check_vsBuiltinSort(list(), n)
  
      def test_vsBuiltinSort_userlist(self, n=500):

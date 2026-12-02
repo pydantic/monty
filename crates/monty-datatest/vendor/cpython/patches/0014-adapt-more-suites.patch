@@ -68,16 +68,7 @@ Give the bisect and JSON mixins test-only bases for type checking.
              self.assertEqual(func(UserList(data), elem), expected)
  
      def test_negative_lo(self):
-@@ -220,6 +235,8 @@
-                 mod.bisect_right(precomputed_arr, x)
-             )
- 
-+    def test_lookups_with_casefold_key(self):
-+        mod = self.module
-         keyfunc = str.casefold
-         arr = sorted('aBcDeEfgHhiIiij', key=keyfunc)
-         precomputed_arr = list(map(keyfunc, arr))
-@@ -299,18 +316,26 @@
+@@ -299,18 +314,26 @@
  
  #==============================================================================
  
@@ -115,7 +106,7 @@ Give the bisect and JSON mixins test-only bases for type checking.
  
      def test_backcompatibility(self):
          self.assertEqual(self.module.insort, self.module.insort_right)
-@@ -354,7 +379,7 @@
+@@ -354,7 +377,7 @@
      __eq__ = __lt__
      __ne__ = __lt__
  
@@ -124,7 +115,7 @@ Give the bisect and JSON mixins test-only bases for type checking.
      def test_non_sequence(self):
          for f in (self.module.bisect_left, self.module.bisect_right,
                    self.module.insort_left, self.module.insort_right):
-@@ -389,7 +414,7 @@
+@@ -389,7 +412,7 @@
  
  #==============================================================================
  
