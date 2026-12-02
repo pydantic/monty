@@ -12,13 +12,13 @@ use std::{
 use monty::type_check_nesting_exception;
 use monty_fs::{MountMode, MountTable};
 use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
-use monty_types::{SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_file};
+use monty_types::{ModuleStub, SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_file};
 use pyo3::prelude::*;
 use serde::Deserialize;
 
 use crate::{
-    CPYTHON_TEST_LOCK, CpythonWatchdog, Expectation, TestConfig, format_cpython_exception, import_script,
-    run_monty_case, try_run_mounted_test,
+    CPYTHON_TEST_LOCK, CpythonWatchdog, Expectation, TestConfig, ensure_python_modules_imported,
+    format_cpython_exception, import_script, run_monty_case, try_run_mounted_test,
 };
 
 pub(crate) const STDLIB_TESTS_DIR: &str =
@@ -158,6 +158,7 @@ impl Suite {
         run: impl for<'py> FnOnce(Bound<'py, PyModule>, &str, &str) -> PyResult<T>,
     ) -> Result<T, Box<dyn Error>> {
         let path = self.path.to_str().ok_or("non-UTF-8 suite path")?;
+        ensure_python_modules_imported();
         let _lock = CPYTHON_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let watchdog = CpythonWatchdog::arm(&self.module);
         let result = Python::attach(|py| {
@@ -208,12 +209,30 @@ pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     } else {
         suite.module.rsplit_once('.').map(|(package, _)| package)
     };
+    let module_stubs = if suite.file.starts_with("test_json/") {
+        vec![ModuleStub::new(
+            "test.test_json",
+            include_str!("../vendor/cpython/test_json.pyi"),
+        )?]
+    } else {
+        Vec::new()
+    };
+    let context = TypeCheckContext {
+        module_stubs: &module_stubs,
+        ..Default::default()
+    };
     let mut mounts = suite_mounts()?;
     let mut modules = resolve_import_files(
         &source,
         package,
         SUITE_MOUNT,
-        |args| find_module_file(args, |path| mounts.read_module(path)),
+        |args| {
+            if module_stubs.iter().any(|stub| stub.module() == args.module) {
+                None
+            } else {
+                find_module_file(args, |path| mounts.read_module(path))
+            }
+        },
         |file| type_check_nesting_exception(&file.source, &file.path, SOURCE_SCAN_THRESHOLD),
     )?;
     modules.remove(&suite.module);
@@ -222,12 +241,7 @@ pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
         color: false,
         ..Default::default()
     };
-    match checker.run_with_imports(
-        &SourceFile::new(&source, &path),
-        &TypeCheckContext::default(),
-        &modules,
-        config,
-    )? {
+    match checker.run_with_imports(&SourceFile::new(&source, &path), &context, &modules, config)? {
         Some(diagnostics) => {
             eprintln!("Type diagnostics for {}:\n{diagnostics}", suite.file);
             Err("upstream suite did not type-check".into())

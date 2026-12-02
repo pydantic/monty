@@ -2,7 +2,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 
 --- a/test/test_dictcomps.py
 +++ b/test/test_dictcomps.py
-@@ -74,11 +74,11 @@
+@@ -76,11 +76,11 @@
  
      def test_illegal_assignment(self):
          with self.assertRaisesRegex(SyntaxError, "cannot assign"):
@@ -16,15 +16,15 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
                      "exec")
  
      def test_evaluation_order(self):
-@@ -128,7 +128,7 @@
+@@ -130,7 +130,7 @@
          self.assertEqual({i: i*i for i in (*range(4),)}, expected)
  
      def test_exception_locations(self):
 -        import traceback
 +        import traceback  # ty: ignore[import-not-found]
-         from test.support import BrokenIter
  
          # The location of an exception raised from __init__ or
+         # __next__ should should be the iterator expression
 --- a/test/test_keywordonlyarg.py
 +++ b/test/test_keywordonlyarg.py
 @@ -37,7 +37,7 @@
@@ -87,7 +87,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
  
 --- a/test/test_strftime.py
 +++ b/test/test_strftime.py
-@@ -37,7 +37,7 @@
+@@ -38,7 +38,7 @@
          if now[3] < 12: self.ampm='(AM|am)'
          else: self.ampm='(PM|pm)'
  
@@ -96,7 +96,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
              (
                  now.tm_year,  # Year
                  1,  # Month (January)
-@@ -66,7 +66,7 @@
+@@ -67,7 +67,7 @@
          self.now = now
  
      def setUp(self):
@@ -105,24 +105,24 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
          saved_locale = setlocale(LC_TIME)
          setlocale(LC_TIME, 'C')
          self.addCleanup(setlocale, LC_TIME, saved_locale)
-@@ -91,7 +91,7 @@
+@@ -90,7 +90,7 @@
                  self.strftest2(arg)
  
      def strftest1(self, now):
 -        import calendar
 +        import calendar  # ty: ignore[import-not-found]
-         from test import support
  
          if support.verbose:
-@@ -142,7 +142,7 @@
+             print("strftime test for", time.ctime(now))
+@@ -140,7 +140,7 @@
                            % (e[0], e[2], e[1], result))
  
      def strftest2(self, now):
 -        import calendar
 +        import calendar  # ty: ignore[import-not-found]
-         from test import support
  
          nowsecs = str(int(now))[:-1]
+         now = self.now
 --- a/test/test_tomllib/test_error.py
 +++ b/test/test_tomllib/test_error.py
 @@ -41,11 +41,11 @@

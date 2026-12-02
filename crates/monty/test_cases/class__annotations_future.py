@@ -20,6 +20,48 @@ assert C.__annotations__['cv'] == 'ClassVar[int]'
 assert C.__annotations__ is C.__annotations__
 
 
+# === The class body fills its annotation dict in source order ===
+class Deleted:
+    before = dict(__annotations__)
+    (ignored): str
+    x: int
+    saved = __annotations__
+    del __annotations__
+
+
+assert Deleted.before == {}
+assert Deleted.saved == {'x': 'int'}
+assert Deleted.__annotations__ == {}
+
+visited = []
+try:
+
+    class DeletedBeforeStore:
+        del __annotations__
+        reached = visited.append(True)
+        x: int
+except NameError as exc:
+    assert str(exc) == "name '__annotations__' is not defined"
+else:
+    assert False, 'an annotation store must not recreate the deleted binding'
+assert visited == [True]
+
+
+class Rebound:
+    x: int
+    del __annotations__
+    __annotations__ = {'y': 'str'}
+    z: float
+
+
+assert Rebound.__annotations__ == {'y': 'str', 'z': 'float'}
+
+namespace = {'__annotations__': {}}
+exec('class Fallback:\n    x: int\n    del __annotations__\n    y: str', namespace)
+assert namespace['__annotations__'] == {'y': 'str'}
+assert namespace['Fallback'].__annotations__ == {}
+
+
 # === Annotations are normalized, not captured as raw source text ===
 # Both unparse the expression, so spacing and line breaks are discarded.
 class Spacing:

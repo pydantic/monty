@@ -358,31 +358,6 @@ fn split_suffix(name: &str) -> (&str, &str) {
     }
 }
 
-/// Classmethod `Path.cwd()`, also callable through instances: returns the VM's
-/// virtual working directory without a host round-trip.
-///
-/// A pure-Python classmethod in CPython, so its arity errors count `cls`:
-/// one stray positional is `takes 1 positional argument but 2 were given`.
-pub(crate) fn class_cwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    if !matches!(args, ArgValues::Empty) {
-        let (pos, kwargs) = args.into_parts();
-        let given = pos.len();
-        let first_kwarg = kwargs.first_key(vm.heap, vm.interns);
-        pos.drop_with(vm);
-        kwargs.drop_with(vm);
-        // CPython reports a stray keyword before the positional count.
-        return Err(match first_kwarg? {
-            Some(key) => ExcType::type_error_unexpected_keyword("Path.cwd", &key),
-            None => ExcType::type_error(format!(
-                "Path.cwd() takes 1 positional argument but {} were given",
-                given + 1
-            )),
-        });
-    }
-    let path = Path::new(vm.env.cwd.to_string());
-    Ok(Value::allocate(path, vm.heap))
-}
-
 /// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
 #[derive(FromArgs)]
 #[from_args(name = "Path.glob", style = def)]
@@ -639,32 +614,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        // Fast path: interned strings can be matched by ID without string comparison
-        if let Some(ss) = attr.static_string(vm.interns) {
-            if let Some(v) = self.get(vm.heap).getattr_by_static(ss, vm.heap) {
-                return Ok(Some(CallResult::Value(v)));
-            }
-            return Err(ExcType::attribute_error(Type::Path, attr.as_str(vm.interns)));
-        }
-        // Slow path: heap-allocated strings need string comparison
-        let attr_str = attr.as_str(vm.interns);
-        let ss = match attr_str {
-            "anchor" => StaticStrings::Anchor,
-            "drive" => StaticStrings::Drive,
-            "name" => StaticStrings::Name,
-            "parent" => StaticStrings::Parent,
-            "parts" => StaticStrings::Parts,
-            "root" => StaticStrings::Root,
-            "stem" => StaticStrings::Stem,
-            "suffix" => StaticStrings::Suffix,
-            "suffixes" => StaticStrings::Suffixes,
-            _ => return Err(ExcType::attribute_error(Type::Path, attr_str)),
-        };
-        let v = self
-            .get(vm.heap)
-            .getattr_by_static(ss, vm.heap)
-            .expect("matched attribute must produce a value");
-        Ok(Some(CallResult::Value(v)))
+        Ok(attr
+            .static_string(vm.interns)
+            .and_then(|name| self.get(vm.heap).getattr_by_static(name, vm.heap))
+            .map(CallResult::Value))
     }
 }
 
@@ -959,8 +912,25 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         build_path_os_call(StaticStrings::Replace, path, args, vm)
     }
 
+    /// Returns the session's virtual working directory.
     #[pyclassmethod(Cwd)]
     fn cwd(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        class_cwd(vm, args).map(CallResult::Value)
+        if !matches!(args, ArgValues::Empty) {
+            let (pos, kwargs) = args.into_parts();
+            let given = pos.len();
+            let first_kwarg = kwargs.first_key(vm.heap, vm.interns);
+            pos.drop_with(vm);
+            kwargs.drop_with(vm);
+            // CPython reports a stray keyword first and counts the implicit cls in its arity error.
+            return Err(match first_kwarg? {
+                Some(key) => ExcType::type_error_unexpected_keyword("Path.cwd", &key),
+                None => ExcType::type_error(format!(
+                    "Path.cwd() takes 1 positional argument but {} were given",
+                    given + 1
+                )),
+            });
+        }
+        let path = Path::new(vm.env.cwd.to_string());
+        Ok(CallResult::Value(Value::allocate(path, vm.heap)))
     }
 }

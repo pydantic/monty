@@ -752,6 +752,19 @@ fn type_object_missing_attr_uses_type_object_wording() {
 }
 
 #[test]
+fn host_class_type_is_callable() {
+    let mut ex = MontyRun::new(
+        "callable(x)".to_owned(),
+        "test.py",
+        vec!["x".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let result = ex.run_no_limits(vec![host_class_type_input()]).unwrap();
+    assert_eq!(result, MontyObject::bool(true));
+}
+
+#[test]
 fn host_class_type_attr_cycle_is_collected() {
     // Sandbox code can reach a container in a host class type's eager attrs
     // and close a cycle back to the type object. The run must still complete
@@ -1001,8 +1014,14 @@ fn host_class_repr_formats_non_string_attribute_keys() {
 }
 
 #[test]
-fn builtin_method_values_are_not_exposed() {
-    let code = "for owner, name in [(str, 'upper'), (list, 'append'), (tuple, 'count')]:\n    try:\n        getattr(owner, name)\n    except AttributeError:\n        pass\n    else:\n        assert False, 'method unexpectedly exposed as a value'\nTrue";
+fn builtin_method_values_are_exported_as_repr() {
+    let code = "method = getattr(list, 'append')\n(method, type(method))";
     let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
-    assert_eq!(run.run_no_limits(vec![]).unwrap(), MontyObject::bool(true));
+    assert_eq!(
+        run.run_no_limits(vec![]).unwrap(),
+        MontyObject::tuple([
+            MontyObject::repr("<method 'append' of 'list' objects>"),
+            MontyObject::repr("<class 'method_descriptor'>"),
+        ])
+    );
 }

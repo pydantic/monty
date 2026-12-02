@@ -15,7 +15,9 @@ cargo run -p monty-datatest --features cpython-tests -- test_keyword.py --nocapt
 
 CPython discovers and runs the suite with its own `unittest` and resolves `test.support` and fixtures from the prepared tree.
 Monty uses that discovery to select methods, then imports the suite and the patched [`unittest` package](patches/0003-unittest-package.patch) from a read-only mount of `work/generated/Lib`.
-The package is not bundled with the runtime.
+The patched [`test.support` package](patches/0016-test-support.patch) loads portable helpers such as `NEVER_EQ` on
+both interpreters, but does not initialize CPython-only helpers on Monty.
+Neither package is bundled with the runtime.
 It creates a new instance per method, runs `setUp` and `tearDown`, and drains the cleanup stack in LIFO order even after an error.
 The Monty runner stops on the first failing method or subtest.
 It does not implement class or module fixtures, runtime skips, or expected failures.
@@ -31,6 +33,7 @@ Use `--nocapture` to see manifest exclusions and native `unittest` runtime skips
 Each suite's type check runs separately from its runtime tests and fails on any diagnostic, including unused ignores.
 It checks the full suite source, including methods excluded from runtime, using Monty's normal stdlib stubs and resolving file imports from the same read-only `Lib` mount used at runtime.
 The checker reads the patched `unittest` source, which declares `main()` under `TYPE_CHECKING` so the suites' guarded entry points can stay unchanged without exposing a runner in Monty.
+The JSON suites use a [test-only `test.test_json` stub](test_json.pyi) for their helper classes.
 Use rule-specific `# ty: ignore[...]` comments for deliberate runtime probes outside the stubs or for missing APIs in excluded methods.
 Keep those comments in a separate patch, and remove them when the relevant stub changes make them unnecessary.
 
