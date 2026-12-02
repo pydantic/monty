@@ -57,7 +57,7 @@ use crate::{
         str::PyStr,
         tuple::TupleVec,
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{EitherStr, Value},
 };
 
 /// Python named tuple value stored on the heap.
@@ -257,20 +257,12 @@ impl<'h> HeapRead<'h, NamedTuple> {
         self.get(vm.heap).items[index].clone_with_heap(vm)
     }
 
-    /// Clones every item, for the orderings in [`cmp_item_seqs`].
-    ///
-    /// Preflights the slot bytes so an over-budget clone raises a graceful
-    /// `MemoryError` instead of bursting past the allocator's hard limit.
     pub(crate) fn cloned_items<Items: Extend<Value>>(
         &self,
-        vm: &mut VM<'h>,
+        vm: &VM<'h>,
         with_capacity: impl FnOnce(usize) -> Items,
     ) -> RunResult<Items> {
-        let len = self.get(vm.heap).len();
-        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-        let mut items = with_capacity(len);
-        items.extend((0..len).map(|i| self.clone_item(i, vm)));
-        Ok(items)
+        SequenceItems::from_slice(self.get(vm.heap).items()).collect_cloned(vm.heap, with_capacity)
     }
 
     /// Returns a stack-borrowed lending iterator over the named tuple's items,
@@ -1125,22 +1117,12 @@ pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> Ru
     result.unwrap_or_else(|| Ok(CmpOrder::Ordered(a_len.cmp(&b_len))))
 }
 
-/// Clones the items of a tuple-like value (`tuple` or `namedtuple`) into an
-/// owned buffer, incrementing refcounts, or returns `Ok(None)` for anything
-/// else. Preflights the slot bytes like [`HeapRead::cloned_items`].
-///
-/// Shared by named-tuple concatenation (`+`), whose result is always a plain
-/// tuple regardless of which operand is the namedtuple.
+/// Clones the items of a plain or named tuple for concatenation.
 fn cloned_tuple_like_items(value: &Value, vm: &VM<'_>) -> RunResult<Option<TupleVec>> {
-    let Some(items) = value.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) else {
-        return Ok(None);
-    };
-    vm.heap
-        .tracker
-        .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
-    let mut cloned = TupleVec::with_capacity(items.len());
-    cloned.extend(items.cloned(vm.heap));
-    Ok(Some(cloned))
+    let items = value.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id)));
+    items
+        .map(|items| items.collect_cloned(vm.heap, TupleVec::with_capacity))
+        .transpose()
 }
 
 /// Builds the synthesised class docstring, e.g. `Point(x, y)`.
