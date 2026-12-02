@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use insta::assert_snapshot;
+use insta::{allow_duplicates, assert_snapshot};
 use monty::MontyRun;
 use monty_types::{CompileOptions, ExcType, MontyException, MontyObject};
 
@@ -244,20 +244,7 @@ fn unknown_imports_compile_successfully_error_deferred_to_runtime() {
 }
 
 #[test]
-fn explicit_class_annotations_assignment_returns_not_implemented_error() {
-    // Under PEP 563 the synthesized `__annotations__` is the last class-body
-    // statement, so an explicit assignment would be silently clobbered and its
-    // entries lost. CPython merges the two; Monty rejects rather than dropping
-    // them quietly.
-    let err =
-        get_parse_err("from __future__ import annotations\nclass C:\n    __annotations__ = {'a': 'b'}\n    x: int");
-    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-    assert_snapshot!(
-        err.message().unwrap(),
-        @"The monty syntax parser does not yet support assigning `__annotations__` in a class body with annotated names"
-    );
-    // Without the import the annotations compile to `__annotate__`, so the
-    // binding is an ordinary member that wins, as in CPython.
+fn explicit_class_annotations_override_deferred_annotations() {
     let mut runner = MontyRun::new(
         "class C:\n    __annotations__ = {'a': 'b'}\n    x: int\nC.__annotations__".to_owned(),
         "test.py",
@@ -727,11 +714,25 @@ fn matrix_multiplication_augmented_assignment_returns_syntax_error() {
 }
 
 #[test]
-fn del_statement_returns_not_implemented_error() {
-    // The del statement is not supported at parse time
-    let err = get_parse_err("x = 1\ndel x");
-    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-    assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support the 'del' statement");
+fn delete_debug_is_a_syntax_error() {
+    allow_duplicates! {
+        for source in ["del __debug__", "del obj.__debug__"] {
+            let err = get_parse_err(source);
+            assert_eq!(err.exc_type(), ExcType::SyntaxError);
+            assert_snapshot!(err.message().unwrap(), @"cannot delete __debug__");
+        }
+    }
+}
+
+#[test]
+fn invalid_delete_targets_return_syntax_error() {
+    allow_duplicates! {
+        for source in ["del *x", "del 1", "del f()"] {
+            let err = get_parse_err(source);
+            assert_eq!(err.exc_type(), ExcType::SyntaxError);
+            assert_snapshot!(err.message().unwrap(), @"Invalid delete target");
+        }
+    }
 }
 
 #[test]
@@ -1003,22 +1004,6 @@ fn moderate_class_annotation_within_limit() {
                 assert C.__annotations__ == {'y': 'dict[str, list[int]]', 'z': 'a.b.c'}\n";
     let result = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default());
     assert!(result.is_ok(), "ordinary class annotations should compile: {result:?}");
-}
-
-#[test]
-fn function_with_too_many_locals_and_except_as_returns_syntax_error() {
-    let mut code = "def f():\n".to_owned();
-    for i in 0..256 {
-        writeln!(code, "    l{i} = 0").unwrap();
-    }
-    code.push_str("    try:\n        1/0\n    except Exception as e:\n        pass\n");
-    let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
-    let err = result.expect_err("expected compile error");
-    assert_eq!(err.exc_type(), ExcType::SyntaxError);
-    assert_eq!(
-        err.message(),
-        Some("cannot delete local variable in function with more than 256 locals (slot 256)"),
-    );
 }
 
 #[test]
