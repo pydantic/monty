@@ -129,6 +129,26 @@ impl PyAttrs<'_> for FloatMethods {
     }
 }
 
+struct ValueOnly;
+
+#[pyattrs]
+impl PyAttrs<'_> for ValueOnly {
+    type Receiver = ();
+
+    #[pyvalue(Min)]
+    fn minimum(_: &mut VM<'_>) -> Value {
+        Value(-2)
+    }
+}
+
+#[test]
+fn values_do_not_require_a_native_receiver() {
+    let Some(py_attrs::AttrDef::Value(get)) = (ValueOnly::TABLE.lookup)(StaticStrings::Min) else {
+        panic!("value missing");
+    };
+    assert_eq!(get(&mut VM(PhantomData)), Value(-2));
+}
+
 #[test]
 fn explicit_names_and_both_integer_representations() {
     let mut vm = VM(PhantomData);
@@ -180,6 +200,10 @@ fn rejects_invalid_attribute_declarations() {
         ("type Receiver = i32;", "unsupported native receiver type"),
         ("type Receiver = HeapRead;", "expected a heap payload type"),
         ("type Receiver = HeapRead<'h>;", "expected a heap payload type"),
+        (
+            "type Receiver = (); #[pymethod(A)] fn first() {}",
+            "instance methods require a native receiver type",
+        ),
         (
             "type Receiver = bool; const KEY: u8 = 0;",
             "#[pyattrs] supports Receiver and associated functions only",

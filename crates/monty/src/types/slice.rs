@@ -10,6 +10,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use monty_macros::pyattrs;
 use smallvec::smallvec;
 
 use super::{LazyHeapSet, allocate_tuple};
@@ -21,6 +22,7 @@ use crate::{
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
+    py_attrs::PyAttrs,
     types::{PyTrait, Type, TypeRef},
     value::{EitherStr, Value},
 };
@@ -279,28 +281,27 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
             _ => Ok(None),
         }
     }
+}
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
-            Some(StaticStrings::Indices) => {
-                let args = args.reject_kwargs("slice.indices", vm.heap)?;
-                let len_val = args.get_one_arg("slice.indices", vm.heap)?;
-                defer_drop!(len_val, vm);
-                let index = len_val.saturating_index(vm)?;
-                if index < 0 {
-                    return Err(ExcType::value_error("length should not be negative"));
-                }
-                let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
-                let this = self.get(vm.heap);
-                let (start, stop, step) = this.indices(len_usize)?;
-                let tuple = allocate_tuple(
-                    smallvec![Value::Int(start), Value::Int(stop), Value::Int(step)],
-                    vm.heap,
-                );
-                Ok(CallResult::Value(tuple))
-            }
-            _ => Err(ExcType::attribute_error_method(Type::Slice, attr, args, vm)),
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for Slice {
+    type Receiver = HeapObjectRead<'heap, Slice>;
+
+    #[pymethod(Indices)]
+    fn indices_method<'h>(slice: &HeapObjectRead<'h, Slice>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let args = args.reject_kwargs("slice.indices", vm.heap)?;
+        let len_val = args.get_one_arg("slice.indices", vm.heap)?;
+        defer_drop!(len_val, vm);
+        let index = len_val.saturating_index(vm)?;
+        if index < 0 {
+            return Err(ExcType::value_error("length should not be negative"));
         }
+        let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
+        let (start, stop, step) = slice.get(vm.heap).indices(len_usize)?;
+        Ok(allocate_tuple(
+            smallvec![Value::Int(start), Value::Int(stop), Value::Int(step)],
+            vm.heap,
+        ))
     }
 }
 

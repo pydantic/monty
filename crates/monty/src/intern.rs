@@ -1008,6 +1008,8 @@ pub enum StaticStrings {
     Delay,
     /// `delete` parameter of `bytes.translate()`.
     Delete,
+    /// `property.deleter()` method.
+    Deleter,
     /// `delimiter` dialect attribute and `csv` format parameter.
     Delimiter,
     /// `int.denominator` attribute.
@@ -1145,6 +1147,9 @@ pub enum StaticStrings {
     /// `__delattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__delattr__")]
     DunderDelattr,
+    /// Descriptor hook for deleting an attribute.
+    #[strum(serialize = "__delete__")]
+    DunderDelete,
     /// `Context.__delitem__()`.
     #[strum(serialize = "__delitem__")]
     DunderDelitem,
@@ -1242,6 +1247,12 @@ pub enum StaticStrings {
     /// `Decimal.__round__()`.
     #[strum(serialize = "__round__")]
     DunderRound,
+    /// Descriptor hook for assigning an attribute.
+    #[strum(serialize = "__set__")]
+    DunderSet,
+    /// Hook that receives the owning class and attribute name.
+    #[strum(serialize = "__set_name__")]
+    DunderSetName,
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__setattr__")]
     DunderSetattr,
@@ -1828,6 +1839,8 @@ pub enum StaticStrings {
     Getsize,
     /// `random.getstate()` function.
     Getstate,
+    /// `property.getter()` method.
+    Getter,
     /// `StringIO.getvalue()` / `BytesIO.getvalue()` method.
     Getvalue,
     /// `Path.glob()` method — yields a host scan.
@@ -2347,6 +2360,8 @@ pub enum StaticStrings {
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]
     MostCommon,
+    /// `type.mro()` method.
+    Mro,
     /// `mu` parameter of `random.gauss()` and the other normal variates.
     Mu,
     /// `re.MULTILINE` flag
@@ -2835,6 +2850,8 @@ pub enum StaticStrings {
     Setrecursionlimit,
     /// `random.setstate()` function.
     Setstate,
+    /// `property.setter()` method.
+    Setter,
     /// `hashlib.sha1()` function and hash name.
     Sha1,
     /// `hashlib.sha224()` function and hash name.
