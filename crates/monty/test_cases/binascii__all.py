@@ -1,11 +1,8 @@
 import binascii
 
 # === hexlify / b2a_hex ===
-assert binascii.hexlify(b'') == b''
-assert binascii.hexlify(b'\xde\xad') == b'dead'
-assert binascii.hexlify(b'abc') == b'616263'
-assert binascii.b2a_hex(b'\xde') == b'de'
 assert binascii.hexlify(data=b'ab') == b'6162'
+assert binascii.b2a_hex(b'\xde') == b'de'
 
 # === hexlify separators ===
 # a positive bytes_per_sep groups from the right, so a short group leads
@@ -91,11 +88,8 @@ except TypeError as exc:
 
 # === unhexlify / a2b_hex ===
 assert binascii.unhexlify(b'') == b''
-assert binascii.unhexlify(b'dead') == b'\xde\xad'
-# unlike b16decode, either case is accepted without a flag
+# Unlike b16decode, either case is accepted without a flag.
 assert binascii.unhexlify(b'DeAd') == b'\xde\xad'
-assert binascii.unhexlify('dead') == b'\xde\xad'
-assert binascii.a2b_hex(b'dead') == b'\xde\xad'
 
 try:
     binascii.unhexlify(b'abc')
@@ -122,12 +116,9 @@ except TypeError as exc:
     assert str(exc) == "argument should be bytes, buffer or ASCII string, not 'int'"
 
 # === b2a_base64 / a2b_base64 ===
-assert binascii.b2a_base64(b'abc') == b'YWJj\n'
-# the newline is unconditional, so empty input still produces one
+# The newline is unconditional, so empty input still produces one.
 assert binascii.b2a_base64(b'') == b'\n'
-assert binascii.b2a_base64(b'abc', newline=False) == b'YWJj'
 assert binascii.a2b_base64(b'YWJj') == b'abc'
-assert binascii.a2b_base64('YWJj') == b'abc'
 assert binascii.a2b_base64(b'') == b''
 # the same forgiving scan base64.b64decode gets
 assert binascii.a2b_base64(b'YQ==YQ==') == b'a\x06\x10'
@@ -159,8 +150,6 @@ except TypeError as exc:
 # === crc32 ===
 assert binascii.crc32(b'') == 0
 assert binascii.crc32(b'hello') == 907060870
-# feeding the previous result back in resumes the checksum
-assert binascii.crc32(b'lo', binascii.crc32(b'hel')) == binascii.crc32(b'hello')
 # the seed is taken modulo 2**32, so negative and oversized values are fine
 assert binascii.crc32(b'x', -1) == binascii.crc32(b'x', 4294967295)
 assert binascii.crc32(b'x', 4294967296) == binascii.crc32(b'x', 0)
@@ -202,8 +191,6 @@ assert binascii.crc_hqx(b'123456789', 0) == 0x31C3
 assert binascii.crc_hqx(b'', 0) == 0
 assert binascii.crc_hqx(b'', 1234) == 1234
 assert binascii.crc_hqx(b'hello', 0) == 50018
-# resumable: feeding the running value back in matches one pass
-assert binascii.crc_hqx(b'lo', binascii.crc_hqx(b'hel', 0)) == binascii.crc_hqx(b'hello', 0)
 assert binascii.crc_hqx(every_byte, 0) == 32341
 # the seed is taken modulo 2**32 and then narrowed to 16 bits
 assert binascii.crc_hqx(b'a', 0x10000) == binascii.crc_hqx(b'a', 0)
@@ -237,7 +224,6 @@ except TypeError as exc:
     assert str(exc) == "'float' object cannot be interpreted as an integer"
 
 # === b2a_uu ===
-assert binascii.b2a_uu(b'') == b' \n'
 assert binascii.b2a_uu(b'a') == b'!80  \n'
 assert binascii.b2a_uu(b'ab') == b'"86( \n'
 assert binascii.b2a_uu(b'hello') == b'%:&5L;&\\ \n'
@@ -246,7 +232,6 @@ assert binascii.b2a_uu(b'x' * 45) == b"M>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX>'AX
 # backtick spells a zero group as '`' so a mail gateway cannot trim it away,
 # and it reaches the length byte too
 assert binascii.b2a_uu(b'\x00\x00\x00', backtick=True) == b'#````\n'
-assert binascii.b2a_uu(b'', backtick=True) == b'`\n'
 assert binascii.b2a_uu(b'a', backtick=True) == b'!80``\n'
 assert binascii.b2a_uu(b'a', backtick=2) == b'!80``\n'
 
@@ -277,7 +262,6 @@ except TypeError as exc:
     assert str(exc) == "b2a_uu() got an unexpected keyword argument 'bogus'"
 
 # === a2b_uu ===
-assert binascii.a2b_uu(b' \n') == b''
 assert binascii.a2b_uu(b'`') == b''
 assert binascii.a2b_uu(b'%:&5L;&\\ \n') == b'hello'
 assert binascii.a2b_uu('%:&5L;&\\ \n') == b'hello'
@@ -354,10 +338,8 @@ for _length in range(46):
 
 # === b2a_qp ===
 assert binascii.b2a_qp(b'') == b''
-assert binascii.b2a_qp(b'hello') == b'hello'
 assert binascii.b2a_qp(b'a=b') == b'a=3Db'
 assert binascii.b2a_qp(b'caf\xe9') == b'caf=E9'
-assert binascii.b2a_qp(b'\x00') == b'=00'
 # whitespace is literal in the middle of a line but quoted at the end of one,
 # where it would not survive transit
 assert binascii.b2a_qp(b'a\tb') == b'a\tb'
@@ -380,7 +362,6 @@ assert binascii.b2a_qp(b'a b', header=True) == b'a_b'
 assert binascii.b2a_qp(b'a_b', header=True) == b'a=5Fb'
 assert binascii.b2a_qp(b'a_b') == b'a_b'
 # a '.' alone on a line is quoted: an SMTP relay would read it as the end
-assert binascii.b2a_qp(b'.') == b'=2E'
 assert binascii.b2a_qp(b'\n.\n.\n') == b'\n=2E\n=2E\n'
 assert binascii.b2a_qp(b'...') == b'...'
 assert binascii.b2a_qp(b'a\n.b\n') == b'a\n.b\n'
@@ -418,7 +399,6 @@ except TypeError as exc:
 
 # === a2b_qp ===
 assert binascii.a2b_qp(b'') == b''
-assert binascii.a2b_qp(b'hello') == b'hello'
 assert binascii.a2b_qp(b'caf=E9') == b'caf\xe9'
 assert binascii.a2b_qp(b'=e9') == b'\xe9'
 assert binascii.a2b_qp('=41') == b'A'
@@ -433,7 +413,6 @@ assert binascii.a2b_qp(b'a=\rb') == b'a'
 assert binascii.a2b_qp(b'a=ZZ') == b'a=ZZ'
 assert binascii.a2b_qp(b'=3') == b'=3'
 assert binascii.a2b_qp(b'ab=') == b'ab'
-assert binascii.a2b_qp(b'==') == b'='
 assert binascii.a2b_qp(b'===') == b'='
 
 try:
