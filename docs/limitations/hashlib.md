@@ -8,7 +8,6 @@ ordinary session state: a dump taken between `update()` calls restores it mid-st
 - `file_digest()`.
     It reads from a file object in a loop, which a Monty builtin cannot do (see [open.md](open.md)).
 - `scrypt()`.
-- `hmac` is not importable (see [modules.md](modules.md)); `pbkdf2_hmac()` is the only HMAC construction.
 
 ## `algorithms_available` and `new()`
 

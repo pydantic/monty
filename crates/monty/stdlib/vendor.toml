@@ -17,6 +17,7 @@ commit = "b703b2c5e704341d61e367b9b940b77ed11dded0"
 files = [
     "colorsys.py",
     "heapq.py",
+    "hmac.py",
     "io.py",
     "keyword.py",
     "shlex.py",
@@ -40,6 +41,7 @@ suites = [
     "test_fnmatch.py",
     "test_generator_stop.py",
     "test_heapq.py",
+    "test_hmac.py",
     "test_int_literal.py",
     "test_json/test_float.py",
     "test_json/test_indent.py",
