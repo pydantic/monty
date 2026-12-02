@@ -194,6 +194,5 @@ It differs from CPython's:
 including extended slices such as `buffer[::2] = b''`.
 Constructors and mutation methods collect iterables synchronously; suspendable user iteration is not supported.
 Error messages inherited from shared byte algorithms may refer to `bytes` rather than `bytearray`.
-Methods can be called directly, but reading one as a value (`append = buffer.append`) raises `AttributeError`.
 Bytearrays do not expose `__class__`; use `type(buffer)` instead.
 Their `repr` uses the bytes escaping rules, which omit CPython's extra escape for a single quote inside double quotes.

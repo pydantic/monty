@@ -170,5 +170,5 @@ All of them need somewhere safe to run the generated code, and Monty is that pla
 - [Limitations](limitations/index.md): the Python subset, and every known divergence from CPython.
 
 Mutable binary data can use `bytearray` inside the sandbox.
-See the [builtin limitations](../limitations/builtins.md#bytearray) and
-[host conversion rules](../limitations/host-values.md#mutable-byte-buffers).
+See the [builtin limitations](limitations/builtins.md#bytearray) and
+[host conversion rules](limitations/host-values.md#mutable-byte-buffers).

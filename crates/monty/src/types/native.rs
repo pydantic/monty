@@ -1354,7 +1354,11 @@ native_types! {
     StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
     MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
     Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
-    ByteArray("bytearray").builtin().sequence_repeat().ctor(Constructor::Value(ByteArray::init)),
+    ByteArray("bytearray")
+        .attrs(<ByteArray as PyAttrs<'static>>::TABLE)
+        .builtin()
+        .sequence_repeat()
+        .ctor(Constructor::Value(ByteArray::init)),
     ByteArrayIterator("bytearray_iterator").iterator(),
     BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
 }

@@ -33,7 +33,7 @@ from pathlib import Path
 from runpy import run_path
 from typing import cast
 
-from run_stdlib_suite import monty_source
+from vendor_bytearray_tests import bytearray_suite
 from vendor_common import (
     REPO,
     PatchDoesNotApply,
@@ -46,6 +46,7 @@ from vendor_common import (
     make_patch,
     patched_files,
     sync_tree,
+    write,
 )
 
 STDLIB = REPO / 'crates' / 'monty' / 'stdlib'
@@ -56,6 +57,7 @@ TEST_VENDOR = REPO / 'crates' / 'monty-datatest' / 'vendor' / 'cpython'
 TEST_WORK = TEST_VENDOR / 'work'
 TEST_TREE = TEST_WORK / 'generated'
 TEST_PATCHES = TEST_VENDOR / 'patches'
+BYTEARRAY_SUITE = 'test/test_bytearray.py'
 LICENSE = STDLIB / 'LICENSE'
 TABLE = REPO / 'crates' / 'monty' / 'src' / 'modules' / 'vendored' / 'sources.rs'
 TEST_CASES = REPO / 'crates' / 'monty' / 'test_cases'
@@ -98,8 +100,13 @@ def main() -> None:
         else:
             if not (TEST_TREE / 'Lib').is_dir():
                 sys.exit('Run `make prepare-cpython-tests` before editing the generated sources.')
-            with open_test_archive(commit, archive_sha256) as archive:
-                sources = {file: read_archive_source(archive, f'cpython-{commit}/Lib/{file}') for file in test_files}
+            with tarfile.open(test_archive(commit), 'r:gz') as archive:
+                prefix = f'cpython-{commit}/Lib/'
+                sources = {
+                    file: read_archive_source(archive, prefix + file) for file in test_files if file != BYTEARRAY_SUITE
+                }
+                if BYTEARRAY_SUITE in test_files:
+                    sources[BYTEARRAY_SUITE] = bytearray_suite_from_archive(archive, prefix)
             make_patch(args.make_patch, args.reason, sources, TEST_TREE / 'Lib', TEST_PATCHES)
         return
 
@@ -165,6 +172,8 @@ def prepare_tests(commit: str, archive_sha256: str, files: list[str], destinatio
         archive.extractall(tmp, members=members, filter='data')
         source = Path(tmp) / root
         lib = source / 'Lib'
+        if BYTEARRAY_SUITE in files:
+            write(lib / BYTEARRAY_SUITE, bytearray_suite_from_archive(archive, f'{root}/Lib/'))
         patches = sorted(TEST_PATCHES.glob('*.patch'))
         for file in files:
             if not (lib / file).is_file():
@@ -208,6 +217,13 @@ def verify_archive(file: BufferedReader, expected: str) -> None:
     actual = hashlib.file_digest(file, 'sha256').hexdigest()
     if actual != expected:
         sys.exit(f'CPython archive {file.name} has SHA-256 {actual}, expected {expected}.')
+
+
+def bytearray_suite_from_archive(archive: tarfile.TarFile, prefix: str) -> str:
+    return bytearray_suite(
+        read_archive_source(archive, prefix + 'test/test_bytes.py'),
+        read_archive_source(archive, prefix + 'test/string_tests.py'),
+    )
 
 
 def read_archive_source(archive: tarfile.TarFile, name: str) -> str:

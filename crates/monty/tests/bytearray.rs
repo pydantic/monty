@@ -37,7 +37,7 @@ fn bytearray_parity() {
 fn bytearray_snapshot_retains_aliases_and_iterator_position() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
-        "a = bytearray(b'abc')\nb = a\nit = iter(a)\nassert next(it) == 97",
+        "a = bytearray(b'abc')\nb = a\npush = getattr(a, 'append')\nit = iter(a)\nassert next(it) == 97",
         vec![],
         PrintWriter::Stdout,
     )
@@ -48,7 +48,7 @@ fn bytearray_snapshot_retains_aliases_and_iterator_position() {
     };
     restored
         .feed_run(
-            "a[1] = 90\nassert b is a\nassert next(it) == 90\nassert list(it) == [99]\na.append(1)\nassert list(it) == []",
+            "a[1] = 90\nassert b is a\nassert next(it) == 90\nassert list(it) == [99]\npush(1)\nassert b == b'aZc\\x01'\nassert list(it) == []",
             vec![],
             PrintWriter::Stdout,
         )

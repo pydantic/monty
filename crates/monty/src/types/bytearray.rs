@@ -2,6 +2,8 @@
 
 use std::{fmt::Write, iter::successors};
 
+use monty_macros::pyattrs;
+
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues, StrArg},
     bytecode::{CallResult, VM},
@@ -14,13 +16,14 @@ use crate::{
     },
     intern::StaticStrings,
     percent_format::percent_format_bytes,
+    py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::check_repeat_size,
     types::{
         BytesIterator, CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef, bytes::BytesOutput,
         iter::checked_preallocation_hint,
     },
-    value::{EitherStr, Value, eq_bytes},
+    value::{Value, eq_bytes},
 };
 
 /// A bytearray owns its buffer; heap capabilities keep scoped borrows valid across aliases.
@@ -198,7 +201,7 @@ impl HeapItem for ByteArray {
 }
 
 /// Keeps nested native exports active until each call returns or raises.
-pub(super) struct BufferExport<'h>(HeapObjectRead<'h, ByteArray>);
+pub(crate) struct BufferExport<'h>(HeapObjectRead<'h, ByteArray>);
 
 impl<'h> DropWithContext<VM<'h>> for BufferExport<'h> {
     fn drop_with(self, vm: &mut VM<'h>) {
@@ -207,7 +210,7 @@ impl<'h> DropWithContext<VM<'h>> for BufferExport<'h> {
 }
 
 /// Pins mutable buffer storage across callbacks; immutable bytes need no export count.
-pub(super) fn export_buffer<'h>(id: HeapId, vm: &mut VM<'h>) -> Option<BufferExport<'h>> {
+pub(crate) fn export_buffer<'h>(id: HeapId, vm: &mut VM<'h>) -> Option<BufferExport<'h>> {
     let HeapReadOutput::ByteArray(buffer) = vm.heap.read(id) else {
         return None;
     };
@@ -471,13 +474,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         bytes.extend_from_slice(rhs);
         Ok(Some(ByteArray::allocate(bytes, vm)))
     }
+}
 
-    /// Handles mutation and bytearray-specific results; shared byte algorithms handle the rest.
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let Some(method) = attr.static_string(vm.interns) else {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::ByteArray, attr.as_str(vm.interns)));
-        };
+impl<'h> HeapObjectRead<'h, ByteArray> {
+    fn call_method(&mut self, method: StaticStrings, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let name: &'static str = method.into();
 
         match method {
@@ -495,10 +495,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
             }
             StaticStrings::Expandtabs => return expandtabs(self, args, vm).map(CallResult::Value),
             StaticStrings::Translate => return translate(self, args, vm).map(CallResult::Value),
-            StaticStrings::Maketrans => return maketrans(args, vm).map(CallResult::Value),
-            StaticStrings::Fromhex => {
-                return super::bytes::bytes_fromhex(args, BytesOutput::ByteArray, vm).map(CallResult::Value);
-            }
             StaticStrings::Resize => {
                 let value = args.get_one_arg("bytearray.resize", vm.heap)?;
                 defer_drop!(value, vm);
@@ -518,8 +514,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
                 let value = args.get_one_arg(&format!("bytearray.{name}"), vm.heap)?;
                 defer_drop!(value, vm);
                 if method == StaticStrings::Extend {
-                    // Unlike construction, extend does not interpret an integer as a zero-filled size.
-                    if matches!(value.py_value(vm), PyValue::Int(_) | PyValue::Bool(_)) {
+                    if let PyValue::Str(text) = value.py_value(vm) {
+                        if text.as_str(vm).is_empty() {
+                            return Ok(CallResult::Value(Value::None));
+                        }
+                        return Err(ExcType::type_error("expected iterable of integers; got: 'str'"));
+                    }
+                    if !value.py_is_iterable(vm) {
                         return Err(ExcType::type_error(format!(
                             "can't extend bytearray with {}",
                             value.py_type_name(vm)
@@ -787,8 +788,88 @@ fn translate<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &mu
     Ok(ByteArray::allocate(result, vm))
 }
 
+// Each descriptor dispatches with its own name, including when saved as a bound method.
+macro_rules! bytearray_methods {
+    ($($key:ident),+ $(,)?) => {
+        #[pyattrs]
+        impl<'h> PyAttrs<'h> for ByteArray {
+            type Receiver = HeapObjectRead<'h, ByteArray>;
+
+            $(
+                #[expect(non_snake_case, reason = "generated handlers take their names from StaticStrings")]
+                #[pymethod($key)]
+                fn $key<'h>(this: &mut HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+                    this.call_method(StaticStrings::$key, args, vm)
+                }
+            )*
+
+            #[pyclassmethod(Fromhex)]
+            fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+                super::bytes::bytes_fromhex(args, BytesOutput::ByteArray, vm).map(CallResult::Value)
+            }
+
+            #[pyclassmethod(Maketrans)]
+            fn class_maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+                maketrans(args, vm).map(CallResult::Value)
+            }
+        }
+    };
+}
+
+bytearray_methods!(
+    Append,
+    Capitalize,
+    Center,
+    Clear,
+    Copy,
+    Count,
+    Decode,
+    Endswith,
+    Expandtabs,
+    Extend,
+    Find,
+    Hex,
+    Index,
+    Insert,
+    Isalnum,
+    Isalpha,
+    Isascii,
+    Isdigit,
+    Islower,
+    Isspace,
+    Istitle,
+    Isupper,
+    Join,
+    Ljust,
+    Lower,
+    Lstrip,
+    Partition,
+    Pop,
+    Remove,
+    Removeprefix,
+    Removesuffix,
+    Replace,
+    Resize,
+    Reverse,
+    Rfind,
+    Rindex,
+    Rjust,
+    Rpartition,
+    Rsplit,
+    Rstrip,
+    Split,
+    Splitlines,
+    Startswith,
+    Strip,
+    Swapcase,
+    Title,
+    Translate,
+    Upper,
+    Zfill,
+);
+
 /// Builds an immutable 256-byte translation table, leaving unlisted byte values unchanged.
-pub(crate) fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let (from, to) = args.get_two_args("maketrans", vm.heap)?;
     defer_drop!(from, vm);
     defer_drop!(to, vm);

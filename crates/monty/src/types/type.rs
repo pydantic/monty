@@ -152,15 +152,6 @@ impl Type {
     /// Class methods receive this class. Other attributes are read and then called.
     /// Generic classes also support a direct call to `__class_getitem__`.
     pub(crate) fn call_on_class(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        if self == Self::ByteArray {
-            if attr.static_string(vm.interns) == Some(StaticStrings::Maketrans) {
-                return super::bytearray::maketrans(args, vm).map(CallResult::Value);
-            }
-            if attr.static_string(vm.interns) == Some(StaticStrings::Fromhex) {
-                return super::bytes::bytes_fromhex(args, super::bytes::BytesOutput::ByteArray, vm)
-                    .map(CallResult::Value);
-            }
-        }
         match self.lookup_attr(attr, vm.interns) {
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);

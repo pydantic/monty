@@ -15,6 +15,10 @@ To run a single suite, run `make prepare-cpython-tests` first, then use:
 cargo run -p monty-datatest --features cpython-tests -- test_keyword.py --nocapture
 ```
 
+The bytearray suite draws its methods from CPython's `test_bytes.py` and `string_tests.py`.
+`scripts/vendor_bytearray_tests.py` selects bytearray cases and their shared helpers from the pinned sources.
+The test patches adapt individual assertions that depend on features such as `memoryview` or private C test modules.
+
 ## Discovery and exclusions
 
 CPython discovers and runs the suite with its own `unittest` and resolves `test.support` and fixtures from the prepared tree.
@@ -31,7 +35,8 @@ The runner does not implement class or module fixtures, `skipTest()`, or expecte
 
 [`skips.toml`](skips.toml) affects Monty only.
 Under `[suites."<file>".exclude]`, list exact `unittest` IDs with reasons.
-Patch import-time blockers so every enabled suite loads and runs at least one method on Monty.
+If the file cannot even load in Monty, use `skip = "<reason>"` under `[suites."<file>"]` instead of listing methods.
+Set `batch_size` under the suite to limit how many methods share a Monty run and its watchdog.
 Stale IDs and enabled suites with no runnable methods are errors.
 Use `--nocapture` to see manifest exclusions and skipped tests on both interpreters.
 

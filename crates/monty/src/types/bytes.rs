@@ -782,8 +782,6 @@ pub(crate) fn call_bytes_method_impl<'h>(
         }
         // Hex method
         StaticStrings::Hex => bytes_hex(bytes, args, vm),
-        // fromhex is a classmethod but also accessible on instances
-        StaticStrings::Fromhex => bytes_fromhex(args, output, vm),
         _ => {
             args.drop_with(vm.heap);
             Err(ExcType::attribute_error(Type::Bytes, method.into()))
@@ -2382,9 +2380,18 @@ fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<c
     defer_drop!(sep, vm);
     defer_drop!(bytes_per_sep, vm);
 
+    let bytes_per_sep = match bytes_per_sep {
+        None => 1,
+        Some(bps_value) => {
+            // CPython parses `bytes_per_sep` with the `i` format (C int), so values outside
+            // c_int range raise OverflowError before any computation happens.
+            let raw = bps_value.as_int(vm)?;
+            c_int::try_from(raw).map_err(|_| ExcType::overflow_c_int())?.into()
+        }
+    };
+
     let Some(sep_value) = sep else {
-        // CPython treats absent `sep` as "no separator", regardless of `bytes_per_sep`.
-        return Ok((None, 1));
+        return Ok((None, bytes_per_sep));
     };
 
     let sep_char = match sep_value.py_value(vm) {
@@ -2407,33 +2414,11 @@ fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<c
         _ => return Err(ExcType::type_error("sep must be str or bytes")),
     };
 
-    let bytes_per_sep = match bytes_per_sep {
-        None => 1,
-        Some(bps_value) => {
-            // CPython parses `bytes_per_sep` with the `i` format (C int), so values outside
-            // c_int range raise OverflowError before any computation happens.
-            let raw = bps_value.as_int(vm)?;
-            c_int::try_from(raw).map_err(|_| ExcType::overflow_c_int())?.into()
-        }
-    };
-
     Ok((Some(sep_char), bytes_per_sep))
 }
 
-/// `bytes.hex([sep[, bytes_per_sep]])` — CPython accepts `sep` and
-/// `bytes_per_sep` as positional-or-keyword, but Monty has not threaded
-/// kwarg dispatch through to the type-checking body yet.
-/// `kwargs_not_supported_yet` rejects any kwarg with
-/// `NotImplementedError: bytes.hex() does not yet support keyword
-/// arguments` (replacing the previous `TypeError: bytes.hex() takes no
-/// keyword arguments` from `into_pos_only`) while the macro takes over
-/// arity validation, upgrading the too-many-args wording from
-/// `bytes.hex expected at most 2 arguments, got N` to CPython's
-/// `bytes.hex() takes at most 2 arguments (N given)`. Fields become real
-/// kwargs and the flag goes away when the kwarg dispatch is plumbed
-/// through.
 #[derive(FromArgs)]
-#[from_args(name = "bytes.hex", style = c_named, at_most_total, kwargs_not_supported_yet)]
+#[from_args(name = "bytes.hex", style = c_named, at_most_total)]
 struct BytesHexArgs {
     #[from_args(default)]
     sep: Option<Value>,

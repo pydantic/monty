@@ -220,11 +220,25 @@ fn bytearray_construction_and_buffers() {
     let code = r"
 from typing import assert_type
 from pathlib import Path
+import base64
+import binascii
+import hashlib
+import random
 
 data = bytearray()
 data = bytearray(b'abc')
 data = bytearray([97, 98])
 data = bytearray('abc', 'utf-8')
+data = bytearray(source=b'abc')
+assert_type(data < bytearray(), bool)
+assert_type(data.center(4, bytearray(b' ')), bytearray)
+assert_type(base64.b64encode(data), bytes)
+assert_type(base64.b64decode(data), bytes)
+assert_type(binascii.hexlify(data), bytes)
+digest = hashlib.sha256(data)
+digest.update(data)
+random.Random(data).seed(data)
+random.seed(data)
 data[0] = 120
 data[1:] = b'yz'
 data += b'!'
@@ -237,6 +251,8 @@ with open('/data', 'wb') as f:
     assert_type(f.write(data), int)
 ";
     assert_eq!(check(code, "bytearray.py"), None);
+    let diagnostics = check("float.fromhex(bytearray(b'1a'))", "bytearray.py").expect("float.fromhex takes str");
+    assert!(diagnostics.contains("invalid-argument-type"), "{diagnostics}");
 }
 
 #[test]
