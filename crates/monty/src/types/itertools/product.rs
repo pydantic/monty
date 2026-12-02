@@ -120,6 +120,8 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     Some(allocate_tuple(items, vm.heap))
 }
 
+/// Advances a two-wide iterator and clones the selected items from its pools.
+/// The caller checks the result width, which counts repeated slots.
 pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<[Value; 2]> {
     let ItertoolsIter::Product(source) = iter.get_mut(vm.heap) else {
         unreachable!("dispatched on Kind::Product");
@@ -135,6 +137,7 @@ pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'
     let [first, second] = *indices;
     Some([
         source.pools[0][first].clone_with_heap(vm.heap),
+        // product(pool, repeat=2) draws both items from the same pool.
         source.pools[1 % width][second].clone_with_heap(vm.heap),
     ])
 }

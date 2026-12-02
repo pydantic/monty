@@ -1786,6 +1786,7 @@ impl<'h> VM<'h> {
                     };
                     let stack_base = self.stack.len();
                     let mut iterator = PyValue::from_heap(heap_id, self.heap);
+                    // An immediate two-target unpack consumes the pair before Python can observe a tuple.
                     let pair = match &iterator {
                         PyValue::DictItemIterator(dict) if self.can_unpack_next_pair(countdown) => {
                             Some(dict.next_pair(self))
@@ -1795,8 +1796,10 @@ impl<'h> VM<'h> {
                     };
                     let result = match pair {
                         Some(Ok(Some([left, right]))) => {
+                            // Match UnpackSequence: the first target takes the top slot.
                             self.push(right);
                             self.push(left);
+                            // Skip the opcode and its operand, charging one instruction.
                             self.current_frame.ip += 2;
                             countdown -= 1;
                             continue;
@@ -2562,9 +2565,10 @@ impl<'h> VM<'h> {
         self.stack.push(value);
     }
 
+    /// Checks whether `ForIter` can consume the following `UnpackSequence 2`.
+    /// Ordinary dispatch runs a due checkpoint or preflights stack growth.
     fn can_unpack_next_pair(&self, countdown: u8) -> bool {
         let ip = self.current_frame.ip;
-        // Use ordinary dispatch when the next instruction must poll or grow the stack.
         countdown > 0
             && self.stack.capacity() - self.stack.len() >= 2
             && self.current_frame.bytecode.get(ip..ip + 2) == Some(&[Opcode::UnpackSequence as u8, 2])

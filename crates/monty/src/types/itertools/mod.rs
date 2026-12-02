@@ -294,7 +294,9 @@ impl ItertoolsIter {
 }
 
 impl<'h> HeapReadMut<'h, ItertoolsIter> {
+    /// Advances a supported iterator and returns the two owned values for unpacking.
     /// Outer `None` leaves the iterator untouched for ordinary dispatch.
+    /// `Some(Ok(None))` means the iterator is exhausted.
     pub(crate) fn next_direct_pair(&self, vm: &mut VM<'h>) -> Option<RunResult<Option<[Value; 2]>>> {
         match self.get(vm.heap) {
             ItertoolsIter::Product(source) if source.has_pair_width() => Some(Ok(product::next_pair(self, vm))),

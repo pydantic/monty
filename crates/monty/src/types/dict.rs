@@ -1984,6 +1984,8 @@ impl_dict_iterator!(
 );
 
 impl<'h> HeapReadMut<'h, DictItemIterator> {
+    /// Advances the cursor and returns owned copies of the key and value.
+    /// Both tuple-producing and unpacking callers use the same mutation checks.
     pub(crate) fn next_pair(&self, vm: &mut VM<'h>) -> RunResult<Option<[Value; 2]>> {
         let (cursor, pair) = {
             let state = self.get(vm.heap);

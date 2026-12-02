@@ -133,6 +133,8 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     Some(gather(&combinations.pool, &combinations.indices, vm.heap))
 }
 
+/// Advances a two-wide iterator and clones the selected items from its pool.
+/// The caller checks the width before advancing so other arities can use ordinary iteration.
 pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<[Value; 2]> {
     let ItertoolsIter::Combinations(source) = iter.get_mut(vm.heap) else {
         unreachable!("dispatched on Kind::Combinations");

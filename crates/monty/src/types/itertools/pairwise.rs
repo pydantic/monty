@@ -59,6 +59,7 @@ impl Pairwise {
     }
 }
 
+/// Materializes a tuple for callers that consume the pair as one Python value.
 pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     Ok(next_pair(iter, vm)?.map(|pair| allocate_tuple(pair.into_iter().collect(), vm.heap)))
 }
@@ -112,8 +113,7 @@ pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'
         .expect("previous was primed above")
         .clone_with_heap(vm.heap);
 
-    // Guarded rather than deferred: `first` is yielded on success,
-    // and released on both the exhausted and the raising path.
+    // Keep `first` alive across the pull and transfer it only if the second item arrives.
     let mut first_guard = DropGuard::new(first, vm);
     let (_, this) = first_guard.as_parts_mut();
     let Some(second) = drive_source(iter, this)? else {
