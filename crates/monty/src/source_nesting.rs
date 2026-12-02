@@ -14,10 +14,11 @@
 
 use std::{cell::RefCell, mem};
 
+use monty_types::{ResourceError, ResourceTracker};
 use ruff_python_ast::{
     AtomicNodeIndex, Expr, ExprEllipsisLiteral, Mod, Pattern, PatternMatchStar, Stmt, StmtPass, StringFlags,
     StringLiteral,
-    token::TokenKind,
+    token::{Token, TokenKind},
     visitor::{
         Visitor,
         transformer::{self, Transformer},
@@ -227,6 +228,55 @@ impl Transformer for Dismantler {
 /// since the type checker parses a forward-reference annotation's contents.
 pub(crate) fn nesting_bound_exceeded(source: &str, mode: Mode, limit: u16) -> Option<TextRange> {
     nesting_bound_exceeded_within(source, mode, u32::from(limit), 0)
+}
+
+/// Checks parser nesting and estimates temporary memory for a runtime literal.
+pub(crate) fn scan_literal_expression(
+    source: &str,
+    limit: u16,
+    tracker: &ResourceTracker,
+) -> Result<Option<TextRange>, ResourceError> {
+    // Allow room for AST nodes, tokens, diagnostics, and buffer growth.
+    const BYTES_PER_TOKEN: usize = 4 * (size_of::<Expr>() + size_of::<Token>());
+
+    let memory_limited = tracker.max_memory().is_some();
+    if !memory_limited && source.len() <= usize::from(limit) {
+        return Ok(None);
+    }
+
+    let mut lexer = lex(source, Mode::Expression);
+    let mut scanner = Scanner::new(u32::from(limit));
+    let mut parser_bytes = 0usize;
+    let mut index = 0;
+    loop {
+        let kind = lexer.next_token();
+        if kind == TokenKind::EndOfFile {
+            tracker.check_pending_allocation(parser_bytes)?;
+            return Ok(None);
+        }
+
+        let range = lexer.current_range();
+        if memory_limited {
+            // Reserve for copied or decoded token text without charging skipped whitespace.
+            let text_bytes = if kind == TokenKind::Comment {
+                0
+            } else {
+                range.len().to_usize()
+            };
+            parser_bytes = parser_bytes
+                .saturating_add(BYTES_PER_TOKEN)
+                .saturating_add(text_bytes.saturating_mul(4));
+            if index % ResourceTracker::LOOP_CHECK_INTERVAL == ResourceTracker::LOOP_CHECK_INTERVAL - 1 {
+                tracker.check_pending_allocation(parser_bytes)?;
+            }
+        }
+        tracker.check_time_every(index)?;
+        index += 1;
+
+        if scanner.observe(kind) {
+            return Ok(Some(range));
+        }
+    }
 }
 
 /// How many string literals deep the scan follows before rejecting outright;

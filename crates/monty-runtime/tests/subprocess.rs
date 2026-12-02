@@ -2474,6 +2474,20 @@ fn tomllib_documents_are_refused_before_the_hard_limit() {
     }
 }
 
+/// A wide expression fits as source but its tokens and AST exceed the worker budget.
+#[test]
+fn literal_eval_refuses_wide_input_before_parsing() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+    let setup = "from ast import literal_eval\nsource = '[' + '0,' * 500_000 + ']'\nlen(source)";
+    assert_eq!(child.feed_complete(setup), MontyObject::int(1_000_002));
+
+    let (_, event) = child.feed("literal_eval(source)");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(child.feed_complete("literal_eval('[1, 2]')[1]"), MontyObject::int(2));
+    child.shutdown();
+}
+
 /// A document of many keys or tables fits under these soft limits until one
 /// insertion doubles a table's (or its namespace flags') buffers by more than
 /// the 4 MiB headroom, which only a growth preflight can refuse softly.
