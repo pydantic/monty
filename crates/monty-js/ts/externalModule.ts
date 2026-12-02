@@ -123,6 +123,7 @@ const SANDBOX_MODULES = new Set([
   'base64',
   'binascii',
   'bisect',
+  'builtins',
   'collections',
   'colorsys',
   'copy',
