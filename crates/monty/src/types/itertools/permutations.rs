@@ -5,9 +5,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bytecode::VM,
     heap::{HeapId, HeapReadMut},
-    types::itertools::{
-        ItertoolsIter,
-        combinatoric::{Phase, gather, pool_child_ids, pool_dec_ref_ids},
+    types::{
+        iter::UnpackStep,
+        itertools::{
+            ItertoolsIter,
+            combinatoric::{Phase, gather, pool_child_ids, pool_dec_ref_ids, pool_items},
+        },
     },
     value::Value,
 };
@@ -58,6 +61,10 @@ impl Permutations {
         pool_dec_ref_ids(&mut self.pool, stack);
     }
 
+    pub(super) fn result_width(&self) -> usize {
+        self.r
+    }
+
     /// Moves `indices` to the next permutation, or reports that there is none.
     ///
     /// From the right, each slot's cycle is spent by one; a slot with cycles
@@ -94,10 +101,7 @@ impl Permutations {
 
 /// Steps the indices and gathers the pool items the first `r` select.
 pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<Value> {
-    let ItertoolsIter::Permutations(permutations) = iter.get_mut(vm.heap) else {
-        unreachable!("dispatched on Kind::Permutations")
-    };
-    if !permutations.advance() {
+    if !advance(iter, vm) {
         return None;
     }
     let ItertoolsIter::Permutations(permutations) = iter.get(vm.heap) else {
@@ -108,4 +112,24 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         &permutations.indices[..permutations.r],
         vm.heap,
     ))
+}
+
+/// Pushes the next item's values in reverse order after the caller has checked the result width.
+pub(super) fn next_unpacked<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> UnpackStep {
+    if !advance(iter, vm) {
+        return UnpackStep::Exhausted;
+    }
+    let ItertoolsIter::Permutations(source) = iter.get(vm.heap) else {
+        unreachable!("dispatched on Kind::Permutations")
+    };
+    vm.stack
+        .extend(pool_items(&source.pool, &source.indices[..source.r], vm.heap).rev());
+    UnpackStep::Yielded
+}
+
+fn advance<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> bool {
+    let ItertoolsIter::Permutations(source) = iter.get_mut(vm.heap) else {
+        unreachable!("dispatched on Kind::Permutations")
+    };
+    source.advance()
 }

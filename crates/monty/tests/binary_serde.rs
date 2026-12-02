@@ -492,17 +492,17 @@ ext_fn(0)
 }
 
 #[test]
-fn run_progress_round_trip_during_pair_unpacking_loops() {
+fn run_progress_round_trip_during_native_unpacking_loops() {
     let code = r"
 from itertools import combinations
 
 rows = {'a': [10], 'bb': [20]}
 total = 0
 for key, value in rows.items():
-    for a, b in combinations([1, 2, 4], 2):
+    for a, b, c in combinations([1, 2, 4, 8], 3):
         if total == 0:
-            total = ext_fn(len(key), a, b, value[0])
-        total += len(key) * 100 + a * 10 + b + value[0]
+            total = ext_fn(len(key), a, b, c, value[0])
+        total += len(key) * 1000 + a * 100 + b * 10 + c + value[0]
 total
 ";
     let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
@@ -517,10 +517,10 @@ total
         assert_eq!(call.function_name, "ext_fn");
         assert_eq!(
             call.args.args().collect::<Vec<_>>(),
-            [1, 1, 2, 10].map(MontyObject::int)
+            [1, 1, 2, 4, 10].map(MontyObject::int)
         );
         let resumed = call.resume(MontyObject::int(7), PrintWriter::Stdout).unwrap();
-        assert_eq!(resumed.into_complete().unwrap(), MontyObject::int(1097));
+        assert_eq!(resumed.into_complete().unwrap(), MontyObject::int(13423));
     }
 }
 

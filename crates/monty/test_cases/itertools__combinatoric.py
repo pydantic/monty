@@ -467,8 +467,40 @@ assert [a * 10 + b for a, b in itertools.combinations_with_replacement([1, 2], 2
 assert [a * 10 + b for a, b in itertools.product([1, 2], repeat=2)] == [11, 12, 21, 22]
 assert [a * 10 + b for a, b in itertools.product([1, 2], [])] == []
 
+assert [a for (a,) in itertools.combinations([1, 2], 1)] == [1, 2]
+assert [a * 100 + b * 10 + c for a, b, c in itertools.combinations([1, 2, 3, 4], 3)] == [123, 124, 134, 234]
+assert [a * 100 + b * 10 + c for a, b, c in itertools.product([1, 2], repeat=3)] == [
+    111,
+    112,
+    121,
+    122,
+    211,
+    212,
+    221,
+    222,
+]
+assert [a * 100 + b * 10 + c for a, b, c in itertools.permutations([1, 2, 3], 3)] == [
+    123,
+    132,
+    213,
+    231,
+    312,
+    321,
+]
+
+mismatch = itertools.combinations(range(4), 3)
 try:
-    for a, b in itertools.combinations([1, 2, 3], 3):
+    for a, b in mismatch:
         assert False, 'expected unpacking to fail'
 except ValueError as exc:
     assert str(exc) == 'too many values to unpack (expected 2, got 3)'
+assert next(mismatch) == (0, 1, 3)
+
+# The first iteration needs stack growth. Later rows can use the space it reserved.
+namespace = {'rows': itertools.combinations(range(256), 255), 'seen': []}
+targets = ', '.join(f'v{i}' for i in range(255))
+exec(f'for {targets} in rows:\n    seen.append((v0, v127, v254))', namespace)
+seen = namespace['seen']
+assert len(seen) == 256
+assert seen[:2] == [(0, 127, 254), (0, 127, 255)]
+assert seen[-1] == (1, 128, 255)

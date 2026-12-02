@@ -74,6 +74,7 @@ use crate::{
             apply_buffer_load, apply_buffer_store, apply_file_next, apply_file_seek_end, apply_open_name,
             apply_write_position,
         },
+        iter::UnpackStep,
         random::SEED_BYTES,
     },
     value::{EitherStr, Value},
@@ -1780,28 +1781,16 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, value.into_py_iter(self));
                 }
                 Opcode::ForIter => {
-                    // Fast path: if the next instruction is UnpackSequence 2, supported
-                    // native iterators can yield two values directly. Other consumers get
-                    // the usual item, such as a tuple when the loop binds the pair whole.
+                    // A supported iterator can write directly to the stack when the next
+                    // instruction unpacks the item. A loop that binds the whole item uses py_next.
                     let offset = self.current_frame.fetch_i16();
                     let Value::Ref(heap_id) = *self.peek() else {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
                     let stack_base = self.stack.len();
                     let mut iterator = PyValue::from_heap(heap_id, self.heap);
-                    let pair = match &iterator {
-                        PyValue::DictItemIterator(dict) if self.can_unpack_next_pair(countdown) => {
-                            Some(dict.next_pair(self))
-                        }
-                        PyValue::Itertools(iter) if self.can_unpack_next_pair(countdown) => iter.next_direct_pair(self),
-                        _ => None,
-                    };
-                    let result = match pair {
-                        Some(Ok(Some([left, right]))) => {
-                            // Leave the iterator beneath the values for the next iteration.
-                            // Push right first so the first target takes the top slot.
-                            self.push(right);
-                            self.push(left);
+                    let result = match self.try_next_unpacked(&iterator, countdown) {
+                        Some(Ok(UnpackStep::Yielded)) => {
                             // Skip the opcode and operand. Charge the skipped instruction
                             // to preserve the dispatch checkpoint cadence.
                             self.current_frame.ip += 2;
@@ -1810,7 +1799,7 @@ impl<'h> VM<'h> {
                         }
                         // Exhaustion and errors use ordinary ForIter handling. Keep the
                         // frame IP at UnpackSequence as the base for the loop exit offset.
-                        Some(Ok(None)) => Ok(None),
+                        Some(Ok(UnpackStep::Exhausted)) => Ok(None),
                         Some(Err(error)) => Err(error),
                         // A declined fast path leaves the iterator untouched.
                         None => iterator.py_next(self),
@@ -2571,17 +2560,6 @@ impl<'h> VM<'h> {
     #[inline]
     pub(crate) fn push(&mut self, value: Value) {
         self.stack.push(value);
-    }
-
-    /// Checks whether `ForIter` can consume the following `UnpackSequence 2`.
-    ///
-    /// A zero countdown defers to the next dispatch to run its checkpoint.
-    /// Ordinary unpacking checks the allocation budget when the stack needs to grow.
-    fn can_unpack_next_pair(&self, countdown: u8) -> bool {
-        let ip = self.current_frame.ip;
-        countdown > 0
-            && self.stack.capacity() - self.stack.len() >= 2
-            && self.current_frame.bytecode.get(ip..ip + 2) == Some(&[Opcode::UnpackSequence as u8, 2])
     }
 
     /// Pops a value from the operand stack.

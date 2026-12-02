@@ -62,7 +62,7 @@ use crate::{
     bytecode::{CallResult, VM},
     exception_private::RunResult,
     heap::{HeapId, HeapItem, HeapObjectRead, HeapReadMut},
-    types::{LazyHeapSet, PyTrait, Type, TypeRef},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, iter::UnpackStep},
     value::Value,
 };
 
@@ -294,16 +294,21 @@ impl ItertoolsIter {
 }
 
 impl<'h> HeapReadMut<'h, ItertoolsIter> {
-    /// Advances a supported iterator and returns the two owned values for unpacking.
-    /// Outer `None` leaves the iterator untouched for ordinary dispatch.
-    /// `Some(Ok(None))` means the iterator is exhausted.
-    pub(crate) fn next_direct_pair(&self, vm: &mut VM<'h>) -> Option<RunResult<Option<[Value; 2]>>> {
+    /// Advances an iterator of the requested width. A width mismatch leaves the iterator untouched.
+    pub(crate) fn try_next_unpacked(&self, vm: &mut VM<'h>, width: usize) -> Option<RunResult<UnpackStep>> {
         match self.get(vm.heap) {
-            ItertoolsIter::Product(source) if source.has_pair_width() => Some(Ok(product::next_pair(self, vm))),
-            ItertoolsIter::Combinations(source) if source.has_pair_width() => {
-                Some(Ok(combinations::next_pair(self, vm)))
+            ItertoolsIter::Product(source) if source.result_width() == width => {
+                Some(Ok(product::next_unpacked(self, vm)))
             }
-            ItertoolsIter::Pairwise(_) => Some(pairwise::next_pair(self, vm)),
+            ItertoolsIter::Combinations(source) if source.result_width() == width => {
+                Some(Ok(combinations::next_unpacked(self, vm)))
+            }
+            ItertoolsIter::Permutations(source) if source.result_width() == width => {
+                Some(Ok(permutations::next_unpacked(self, vm)))
+            }
+            ItertoolsIter::Pairwise(_) if width == 2 => {
+                Some(pairwise::next_pair(self, vm).map(|pair| UnpackStep::push_pair(&mut vm.stack, pair)))
+            }
             _ => None,
         }
     }

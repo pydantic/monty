@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    heap::{HeapId, HeapReadMut},
+    heap::{Heap, HeapId, HeapReadMut},
     types::{
         TupleVec, allocate_tuple,
+        iter::UnpackStep,
         itertools::{
             ItertoolsIter,
             combinatoric::{Phase, pool_child_ids, pool_dec_ref_ids},
@@ -66,8 +67,16 @@ impl Product {
         }
     }
 
-    pub(super) fn has_pair_width(&self) -> bool {
-        self.indices.len() == 2
+    pub(super) fn result_width(&self) -> usize {
+        self.indices.len()
+    }
+
+    fn items<'a>(&'a self, heap: &'a Heap) -> impl DoubleEndedIterator<Item = Value> + ExactSizeIterator + 'a {
+        let width = self.pools.len();
+        self.indices
+            .iter()
+            .enumerate()
+            .map(move |(k, &i)| self.pools[k % width][i].clone_with_heap(heap))
     }
 
     /// Moves `indices` to the next element, or reports that there is none.
@@ -101,43 +110,31 @@ impl Product {
 
 /// Steps the indices and gathers one item per slot from its pool.
 pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<Value> {
-    let ItertoolsIter::Product(product) = iter.get_mut(vm.heap) else {
-        unreachable!("dispatched on Kind::Product")
-    };
-    if !product.advance() {
+    if !advance(iter, vm) {
         return None;
     }
     let ItertoolsIter::Product(product) = iter.get(vm.heap) else {
         unreachable!("dispatched on Kind::Product")
     };
-    let width = product.pools.len();
-    let items: TupleVec = product
-        .indices
-        .iter()
-        .enumerate()
-        .map(|(k, &i)| product.pools[k % width][i].clone_with_heap(vm.heap))
-        .collect();
+    let items: TupleVec = product.items(vm.heap).collect();
     Some(allocate_tuple(items, vm.heap))
 }
 
-/// Advances a two-wide iterator and clones the selected items from its pools.
-/// The caller checks the result width, which counts repeated slots.
-pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<[Value; 2]> {
-    let ItertoolsIter::Product(source) = iter.get_mut(vm.heap) else {
-        unreachable!("dispatched on Kind::Product");
-    };
-    if !source.advance() {
-        return None;
+/// Pushes the next item's values in reverse order after the caller has checked the result width.
+pub(super) fn next_unpacked<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> UnpackStep {
+    if !advance(iter, vm) {
+        return UnpackStep::Exhausted;
     }
     let ItertoolsIter::Product(source) = iter.get(vm.heap) else {
-        unreachable!("dispatched on Kind::Product");
+        unreachable!("dispatched on Kind::Product")
     };
-    let indices: &[usize; 2] = source.indices.as_slice().try_into().expect("checked result width");
-    let width = source.pools.len();
-    let [first, second] = *indices;
-    Some([
-        source.pools[0][first].clone_with_heap(vm.heap),
-        // product(pool, repeat=2) draws both items from the same pool.
-        source.pools[1 % width][second].clone_with_heap(vm.heap),
-    ])
+    vm.stack.extend(source.items(vm.heap).rev());
+    UnpackStep::Yielded
+}
+
+fn advance<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> bool {
+    let ItertoolsIter::Product(source) = iter.get_mut(vm.heap) else {
+        unreachable!("dispatched on Kind::Product")
+    };
+    source.advance()
 }

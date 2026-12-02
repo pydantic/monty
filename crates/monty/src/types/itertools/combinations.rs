@@ -9,9 +9,10 @@ use crate::{
     heap::{HeapId, HeapReadMut},
     types::{
         Type,
+        iter::UnpackStep,
         itertools::{
             ItertoolsIter,
-            combinatoric::{Phase, gather, pool_child_ids, pool_dec_ref_ids},
+            combinatoric::{Phase, gather, pool_child_ids, pool_dec_ref_ids, pool_items},
         },
     },
     value::Value,
@@ -78,8 +79,8 @@ impl Combinations {
         pool_dec_ref_ids(&mut self.pool, stack);
     }
 
-    pub(super) fn has_pair_width(&self) -> bool {
-        self.indices.len() == 2
+    pub(super) fn result_width(&self) -> usize {
+        self.indices.len()
     }
 
     /// Moves `indices` to the next combination, or reports that there is none.
@@ -121,10 +122,7 @@ impl Combinations {
 
 /// Steps the indices and gathers the pool items they select.
 pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<Value> {
-    let ItertoolsIter::Combinations(combinations) = iter.get_mut(vm.heap) else {
-        unreachable!("dispatched on Kind::Combinations")
-    };
-    if !combinations.advance() {
+    if !advance(iter, vm) {
         return None;
     }
     let ItertoolsIter::Combinations(combinations) = iter.get(vm.heap) else {
@@ -133,22 +131,22 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     Some(gather(&combinations.pool, &combinations.indices, vm.heap))
 }
 
-/// Advances a two-wide iterator and clones the selected items from its pool.
-/// The caller checks the width before advancing so other arities can use ordinary iteration.
-pub(super) fn next_pair<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<[Value; 2]> {
-    let ItertoolsIter::Combinations(source) = iter.get_mut(vm.heap) else {
-        unreachable!("dispatched on Kind::Combinations");
-    };
-    if !source.advance() {
-        return None;
+/// Pushes the next item's values in reverse order after the caller has checked the result width.
+pub(super) fn next_unpacked<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> UnpackStep {
+    if !advance(iter, vm) {
+        return UnpackStep::Exhausted;
     }
     let ItertoolsIter::Combinations(source) = iter.get(vm.heap) else {
-        unreachable!("dispatched on Kind::Combinations");
+        unreachable!("dispatched on Kind::Combinations")
     };
-    let indices: &[usize; 2] = source.indices.as_slice().try_into().expect("checked result width");
-    let [first, second] = *indices;
-    Some([
-        source.pool[first].clone_with_heap(vm.heap),
-        source.pool[second].clone_with_heap(vm.heap),
-    ])
+    vm.stack
+        .extend(pool_items(&source.pool, &source.indices, vm.heap).rev());
+    UnpackStep::Yielded
+}
+
+fn advance<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> bool {
+    let ItertoolsIter::Combinations(source) = iter.get_mut(vm.heap) else {
+        unreachable!("dispatched on Kind::Combinations")
+    };
+    source.advance()
 }
