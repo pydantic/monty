@@ -38,6 +38,7 @@ assert json.loads('[1, 2.5, {"special": -Infinity}, true, null]', parse_int=str,
     True,
     None,
 ]
+assert json.loads('[1, 2.5, Infinity]', parse_int=0, parse_float=False, parse_constant=0) == [1, 2.5, float('inf')]
 try:
     json.loads('1.5', parse_float=int)
     assert False, 'expected ValueError'
@@ -100,8 +101,8 @@ except TypeError as exc:
     assert str(exc) == 'Object of type set is not JSON serializable'
 
 try:
-    json.loads(1)
-    assert False, 'loads(int) should raise TypeError'
+    json.loads(1, parse_constant=NotImplemented)
+    assert False, 'loads(int) should reject the input before checking the hook'
 except TypeError as exc:
     assert str(exc) == 'the JSON object must be str, bytes or bytearray, not int'
 

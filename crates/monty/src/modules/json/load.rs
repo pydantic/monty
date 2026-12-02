@@ -18,7 +18,7 @@ use crate::{
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
-        Dict, List, LongInt,
+        Dict, List, LongInt, PyTrait,
         file::apply_buffer_store,
         long_int::{check_decimal_digit_count, decimal_digit_count_ascii},
     },
@@ -71,13 +71,14 @@ pub(super) fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let hooks = [parse_float, parse_int, parse_constant];
     defer_drop!(hooks, vm);
     defer_drop_mut!(s, vm);
+    let bytes = json_input_bytes(s, vm)?;
     let [parse_float, parse_int, parse_constant] = hooks;
     let hooks = NumberHooks {
-        float: (!matches!(parse_float, Value::None)).then_some(parse_float),
-        int: (!matches!(parse_int, Value::None)).then_some(parse_int),
-        constant: (!matches!(parse_constant, Value::None)).then_some(parse_constant),
+        float: parse_float.py_bool(vm)?.then_some(parse_float),
+        int: parse_int.py_bool(vm)?.then_some(parse_int),
+        constant: parse_constant.py_bool(vm)?.then_some(parse_constant),
     };
-    parse_json_input(s, &hooks, vm)
+    parse_json_bytes(&bytes, &hooks, vm)
 }
 
 /// Callbacks that override the default conversion of JSON numbers and constants.
@@ -149,7 +150,8 @@ pub(crate) fn apply_json_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -
 /// Parses what `fp.read()` returned, releasing it afterwards.
 fn parse_owned(text: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(text, vm);
-    parse_json_input(text, &NumberHooks::default(), vm)
+    let bytes = json_input_bytes(text, vm)?;
+    parse_json_bytes(&bytes, &NumberHooks::default(), vm)
 }
 
 /// Argument shape for `json.load(fp)`, a pure-Python `def` like [`JsonLoadsArgs`]
@@ -160,12 +162,8 @@ struct JsonLoadArgs {
     fp: Value,
 }
 
-/// Parses a `json.loads()` input value and converts it into a Monty value.
-///
-/// The parser works directly on the underlying byte slice. Decoded strings from
-/// `jiter` are copied into Monty's heap immediately before any further parser
-/// movement so borrowed tape-backed data never escapes.
-fn parse_json_input(value: &Value, hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> RunResult<Value> {
+/// Extracts JSON input bytes, rejecting a leading BOM in `str` input.
+fn json_input_bytes<'a, 'h: 'a>(value: &'a Value, vm: &VM<'h>) -> RunResult<Cow<'a, [u8]>> {
     let (bytes, is_str): (Cow<'_, [u8]>, bool) = match value {
         Value::InternString(string_id) => (Cow::Borrowed(vm.interns.get_str(*string_id).as_bytes()), true),
         Value::InlineString(text) => (Cow::Borrowed(text.as_str().as_bytes()), true),
@@ -177,17 +175,16 @@ fn parse_json_input(value: &Value, hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> 
         },
         _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
     };
-    match bytes.strip_prefix(UTF8_BOM) {
-        // CPython rejects a BOM in `str` input, and decodes `bytes` input as `utf-8-sig`.
-        Some(_) if is_str => Err(ExcType::json_decode_error(
+    if is_str && bytes.starts_with(UTF8_BOM) {
+        Err(ExcType::json_decode_error(
             "Unexpected UTF-8 BOM (decode using utf-8-sig)",
             &bytes,
             1,
             1,
             0,
-        )),
-        Some(rest) => parse_json_bytes(rest, hooks, vm),
-        None => parse_json_bytes(&bytes, hooks, vm),
+        ))
+    } else {
+        Ok(bytes)
     }
 }
 
@@ -203,6 +200,7 @@ const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 /// Syntax errors are wrapped in `json.JSONDecodeError` using the same
 /// line/column/character suffix as CPython.
 fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> RunResult<Value> {
+    let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     let mut jiter = Jiter::new(bytes).with_allow_inf_nan();
     // Take the cache out of the VM so we can pass it alongside &mut VM
     // without conflicting borrows. `mem::take` leaves `Default` in its place.
