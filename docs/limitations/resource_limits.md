@@ -283,10 +283,11 @@ indistinguishable from a stack overflow.
     **not** polled and run to completion however large the input: `in` with an
     integer probe (a single-byte scan) and `split()`/`rsplit()` left to their
     default `sep=None` (whitespace splitting).
-- The `str` case methods (`lower`, `upper`, `casefold`, `capitalize`, `title`,
-    `swapcase`) and `is*()` predicates are **not** polled and run to completion.
-    Their cost is linear in the input, so the overshoot is bounded by the largest
-    string `max_memory` admits.
+- With a duration limit, `str.isascii()` and `bytes.isascii()` poll before each 64 KiB chunk on inputs of at least 64 KiB.
+    A cached string result returns directly.
+- The other `str.is*()` predicates and the case methods (`lower`, `upper`, `casefold`, `capitalize`, `title`, `swapcase`)
+    run to completion between polls.
+    Their cost is linear in the input, so the overshoot is bounded by the largest string `max_memory` admits.
 - `binascii` and `base64` conversions are **not** polled either, for the same
     reason; a large input can overrun the budget into the grace period.
 - `base64.a85decode()` polls the clock every 64th byte that matches no
