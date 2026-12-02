@@ -55,13 +55,8 @@ subclass-first rule for reflected operators and `==` all follow CPython.
 
 ## Inheritance
 
-- **Only classes and `object` can be bases.** Subclassing a native type CPython
-    allows (`int`, `list`, `dict`, `Exception`, `ValueError`, `datetime.date`, a
-    `namedtuple` class, a host class, ...) raises
-    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python and object`.
-    Types CPython refuses (`bool`, `range`, ...) raise CPython's
-    `type 'bool' is not an acceptable base type`. In particular there are no
-    user-defined exception classes yet (see [exceptions.md](exceptions.md)).
+- Classes can inherit from Python classes, `object`, and [exception types](exceptions.md).
+    Subclassing another native type, such as `int` or `list`, raises `TypeError`.
 - **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
     Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
 - **No metaclasses**: `class Foo(metaclass=M)` and `**kwargs` unpacking in a
@@ -438,7 +433,7 @@ every construction request. Divergences:
 
 ## What does NOT exist for user code
 
-- Subclassing native types and exceptions (see "Inheritance" above).
+- Subclassing native types other than exceptions and `object` (see "Inheritance" above).
 - Metaclasses and any other metaclass-driven namespace
     customization.
 - `__slots__`.
@@ -562,7 +557,7 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
     `__doc__` and `__name__` cannot be reassigned on the property object.
 - `classmethod` and `staticmethod` expose `__func__`, `__wrapped__`, and `__name__`, but do not copy
     other function metadata (including `__doc__`) or expose a writable wrapper `__dict__`.
-- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes and `object`.
+- Descriptor types cannot be subclassed (see [Inheritance](#inheritance)).
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.
     Data-descriptor setters in the synthesized dataclass initializer also cannot suspend; see [dataclasses.md](dataclasses.md).

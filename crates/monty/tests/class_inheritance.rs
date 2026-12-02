@@ -108,7 +108,7 @@ assert type(Dynamic()) is Dynamic
 
 #[test]
 fn unsupported_bases_remain_rejected() {
-    run(r"
+    run(r#"
 class Parent:
     pass
 
@@ -121,12 +121,19 @@ for base in [42, int, Parent()]:
         assert False, 'only sandbox-defined classes can be parents'
 
 try:
+    type('Child', (bool,), {})
+except TypeError as exc:
+    assert str(exc) == "type 'bool' is not an acceptable base type"
+else:
+    assert False, 'bool must be rejected as a base'
+
+try:
     type('Child', (Parent, Parent), {})
 except TypeError as exc:
     assert 'duplicate base class' in str(exc)
 else:
     assert False, 'duplicate base class must be rejected'
-");
+"#);
 }
 
 #[test]
@@ -1934,4 +1941,109 @@ Base(*args)
     assert!(result.is_err());
     let exc = result.unwrap_err();
     assert_eq!(exc.exc_type(), ExcType::MemoryError);
+}
+
+#[test]
+fn uncaught_custom_exception_formats_at_the_host_boundary() {
+    let code = r"
+class BadRequest(ValueError):
+    def __str__(self):
+        return f'HTTP {self.args[0]}'
+
+raise BadRequest(404)
+";
+    let err = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run_no_limits(vec![])
+        .unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::ValueError);
+    assert_eq!(err.message(), Some("BadRequest: HTTP 404"));
+}
+
+#[test]
+fn custom_exception_survives_dump_restore() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "class E(Exception): pass\nerror = E(42)\ntry:\n    raise error from ValueError('bad')\nexcept E:\n    pass",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session")
+    };
+    restored.feed_run(
+        "try:\n    raise error\nexcept E as caught:\n    assert caught is error\n    assert caught.args == (42,)\n    assert str(caught.__cause__) == 'bad'",
+        vec![], PrintWriter::Stdout,
+    ).unwrap();
+}
+
+#[test]
+fn custom_exception_chain_attributes_are_read_only() {
+    run(r"
+class Problem(Exception): pass
+exc = Problem()
+for name, value in [('__cause__', ValueError()), ('__context__', ValueError()), ('__suppress_context__', True)]:
+    try:
+        setattr(exc, name, value)
+    except AttributeError:
+        pass
+    else:
+        assert False, name
+assert exc.__cause__ is None
+assert exc.__context__ is None
+assert exc.__suppress_context__ is False
+");
+}
+
+#[test]
+fn uncaught_custom_exception_with_empty_or_failing_message() {
+    for (body, expected) in [
+        ("pass", "Problem"),
+        (
+            "def __str__(self): raise ValueError('formatting failed')",
+            "Problem: <exception str() failed>",
+        ),
+    ] {
+        let code = format!("class Problem(ValueError):\n    {body}\nraise Problem");
+        let err = MontyRun::new(code, "test.py", vec![], CompileOptions::default())
+            .unwrap()
+            .run_no_limits(vec![])
+            .unwrap_err();
+        assert_eq!(err.exc_type(), ExcType::ValueError);
+        assert_eq!(err.message(), Some(expected));
+    }
+}
+
+#[test]
+fn uncaught_custom_exception_formatting_respects_memory_limit() {
+    let code = "class Problem(Exception):\n    def __str__(self): return 'x' * 1_000_000\nraise Problem";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(500_000));
+    let err = run.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+#[test]
+fn refused_custom_exception_reinitialization_keeps_original_args() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "class Problem(Exception): pass\noriginal = []\nexc = Problem(original)\ninit = BaseException.__init__",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    repl.tracker_mut()
+        .tighten_limits(&ResourceLimits::default().max_memory(0));
+    let err = repl
+        .feed_run("init(exc, original, original, original)", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+    repl.feed_run(
+        "assert len(exc.args) == 1 and exc.args[0] is original",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
 }

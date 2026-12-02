@@ -2,14 +2,14 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
+use super::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
-    builtins::Builtins,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, custom},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{
@@ -43,6 +43,19 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
+    #[serde(rename = "N", alias = "E", default, skip_serializing_if = "Option::is_none")]
+    native: NativeStorage,
+}
+
+/// One word per instance, regardless of the native base's payload size.
+type NativeStorage = Option<Box<NativePayload>>;
+const _: () = assert!(size_of::<NativeStorage>() == size_of::<usize>());
+
+/// Storage contributed by a native base. An ordinary Python class has none.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum NativePayload {
+    Exception(custom::ExceptionSlots),
 }
 
 impl Instance {
@@ -53,6 +66,35 @@ impl Instance {
             class,
             attrs,
             uuid: None,
+            native: None,
+        }
+    }
+
+    pub(crate) fn new_exception(class: HeapId, slots: custom::ExceptionSlots) -> Self {
+        Self {
+            native: Some(Box::new(NativePayload::Exception(slots))),
+            ..Self::new(class, Dict::new())
+        }
+    }
+
+    pub(crate) fn exception(&self) -> Option<&custom::ExceptionSlots> {
+        match self.native.as_deref() {
+            Some(NativePayload::Exception(slots)) => Some(slots),
+            None => None,
+        }
+    }
+
+    pub(crate) fn exception_mut(&mut self) -> Option<&mut custom::ExceptionSlots> {
+        match self.native.as_deref_mut() {
+            Some(NativePayload::Exception(slots)) => Some(slots),
+            None => None,
+        }
+    }
+
+    pub(crate) fn visit_native_children(&self, visit: impl FnMut(HeapId)) {
+        match self.native.as_deref() {
+            Some(NativePayload::Exception(slots)) => slots.fields().filter_map(Value::ref_id).for_each(visit),
+            None => {}
         }
     }
 
@@ -119,8 +161,11 @@ impl<'h> HeapRead<'h, Instance> {
     pub(crate) fn allocate_empty_like(&self, vm: &mut VM<'h>) -> HeapId {
         let class_id = self.get(vm.heap).class();
         vm.heap.inc_ref(class_id);
-        vm.heap
-            .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))))
+        let copy = match self.get(vm.heap).native.as_deref() {
+            Some(NativePayload::Exception(slots)) => Instance::new_exception(class_id, slots.copy_args(vm.heap)),
+            None => Instance::new(class_id, Dict::new()),
+        };
+        vm.heap.allocate(HeapData::Instance(Box::new(copy)))
     }
 }
 
@@ -157,6 +202,33 @@ impl<'h> HeapReadMut<'h, Instance> {
     /// Whatever `set_attr` grows must stay above this line (see
     /// `limitations/classes.md`).
     pub fn set_attr_unchecked(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if let Some(slots) = self.get(vm.heap).exception()
+            && let Some(attr) = name.as_str(vm)
+            && slots.get(attr).is_some()
+            && class_lookup(self.get(vm.heap).class, attr, vm.heap, vm.interns).is_none()
+        {
+            match attr {
+                "args" => {
+                    name.drop_with(vm);
+                    let args = Tuple::init(vm, ArgValues::One(value))?;
+                    let slots = self.get_mut(vm.heap).exception_mut().expect("exception slots");
+                    return Ok(Some(mem::replace(&mut slots.args, args)));
+                }
+                "__context__" | "__cause__" | "__suppress_context__" => {
+                    let err = ExcType::attribute_error_not_writable(
+                        attr,
+                        &TypeRef::Class(self.get(vm.heap).class).name(vm.heap, vm.interns),
+                    );
+                    [value, name].drop_with(vm);
+                    return Err(err);
+                }
+                "value" => {
+                    name.drop_with(vm);
+                    return Ok(self.get_mut(vm.heap).exception_mut().unwrap().stop_value.replace(value));
+                }
+                _ => {}
+            }
+        }
         if name
             .as_either_str(vm.heap)
             .is_some_and(|name| name.as_str(vm.interns) == "__class__")
@@ -168,11 +240,21 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// `obj.__class__ = cls`: every class shares the instance layout, so any
-    /// class is compatible; the instance takes `value`'s reference to it.
+    /// The new class must accept the instance's native layout.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
             Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
+                let old = TypeRef::Class(self.get(vm.heap).class);
+                let new = TypeRef::Class(id);
+                if old.exception_base(vm.heap) != new.exception_base(vm.heap) {
+                    let message = format!(
+                        "__class__ assignment: '{}' object layout differs from '{}'",
+                        new.name(vm.heap, vm.interns),
+                        old.name(vm.heap, vm.interns)
+                    );
+                    value.drop_with(vm);
+                    return Err(ExcType::type_error(message));
+                }
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);
@@ -452,6 +534,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         } else if let Some(s) = instance_call_str_dunder(self_id, "__repr__", vm)? {
             defer_drop!(s, vm);
             Ok(f.write_str(s.as_str(vm).expect("__repr__ result is validated"))?)
+        } else if self.get(vm.heap).exception().is_some() {
+            custom::repr_fmt(self_id, f, vm, heap_ids)
         } else {
             self.py_default_repr_fmt(f, vm)
         }
@@ -531,18 +615,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         // the third slot is always `None` (see limitations/with.md).
         let (typ, val) = match exc {
             Some(exc_id) => {
-                let HeapData::Exception(e) = vm.heap.get(exc_id) else {
-                    // Instances only receive `Some(exc)` from `WithExceptStart`,
-                    // which always passes the in-flight exception object
-                    // (explicit `obj.__exit__(...)` calls go through normal
-                    // method dispatch, never this trait hook).
-                    unreachable!("Instance py_exit called with a non-exception heap id");
-                };
+                let typ = vm.heap.get(exc_id).py_type().to_value(vm.heap);
                 vm.heap.inc_ref(exc_id);
-                (
-                    Value::Builtin(Builtins::Type(Type::from(e.exc_type()))),
-                    Value::Ref(exc_id),
-                )
+                (typ, Value::Ref(exc_id))
             }
             None => (Value::None, Value::None),
         };
@@ -558,6 +633,10 @@ impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
+        match self.native.as_deref_mut() {
+            Some(NativePayload::Exception(slots)) => slots.dec_refs(stack),
+            None => {}
+        }
     }
 }
 
@@ -662,6 +741,9 @@ pub(crate) fn instance_repr(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value
 pub(crate) fn instance_str(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
     match instance_call_str_dunder(self_id, "__str__", vm)? {
         Some(s) => Ok(s),
+        None if let Some(base) = TypeRef::Class(instance_class(self_id, vm)).exception_base(vm.heap) => {
+            custom::str_value(self_id, base, vm)
+        }
         None => instance_repr(self_id, vm),
     }
 }
@@ -1002,7 +1084,7 @@ pub(super) fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -
 /// unbound.
 pub(crate) fn is_method_value(value: &Value, vm: &VM<'_>) -> bool {
     match value {
-        Value::DefFunction(_) => true,
+        Value::DefFunction(_) | Value::Builtin(Builtins::Function(BuiltinsFunctions::ExceptionInit)) => true,
         Value::Ref(id) => is_heap_method(vm.heap.get(*id)),
         _ => false,
     }
@@ -1044,6 +1126,34 @@ mod tests {
 
     use super::*;
     use crate::{bytecode::FrameExit, heap::HeapReader, run::Executor};
+
+    #[test]
+    fn plain_instances_keep_their_dump_encoding() {
+        #[derive(serde::Serialize)]
+        struct PlainInstance {
+            #[serde(rename = "C")]
+            class: HeapId,
+            #[serde(rename = "A")]
+            attrs: Dict,
+            #[serde(rename = "U")]
+            uuid: Option<MontyUuid>,
+        }
+
+        let class = HeapId::from_index(42);
+        let bytes = minicbor_serde::to_vec(PlainInstance {
+            class,
+            attrs: Dict::new(),
+            uuid: None,
+        })
+        .unwrap();
+        let restored: Instance = minicbor_serde::from_slice(&bytes).unwrap();
+        assert_eq!(restored.class(), class);
+        assert!(restored.native.is_none());
+        assert_eq!(
+            minicbor_serde::to_vec(Instance::new(class, Dict::new())).unwrap(),
+            bytes
+        );
+    }
 
     struct FailingWriter;
 

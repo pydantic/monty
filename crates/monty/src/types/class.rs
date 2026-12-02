@@ -14,7 +14,7 @@ use crate::{
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunResult, custom},
     hash::{HashValue, identity_hash},
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
@@ -147,7 +147,7 @@ impl Class {
     }
 
     /// Looks `name` up in this class's namespace, then in each ancestor class's
-    /// in MRO order. Native ancestors carry no namespace, so they are skipped.
+    /// in MRO order, including BaseException's construction methods.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
         self.namespace.get_by_str(name, heap, interns).or_else(|| {
@@ -156,6 +156,7 @@ impl Class {
                     HeapData::Class(class) => class.namespace.get_by_str(name, heap, interns),
                     _ => None,
                 },
+                TypeRef::Native(Type::BaseException) => custom::class_member(name),
                 TypeRef::Native(_) => None,
             })
         })

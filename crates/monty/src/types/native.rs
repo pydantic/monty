@@ -27,7 +27,7 @@ use crate::{
         type_::builtin_type,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
-    exception_private::{ExcType, RunResult, exc_new},
+    exception_private::{ExcType, ExceptionValue, RunResult, exc_new},
     modules::{collections, csv, hashlib, itertools},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
@@ -62,6 +62,8 @@ pub(crate) struct TypeDef {
     pub mro: Option<&'static [Type]>,
     /// Whether CPython allows subclassing (`Py_TPFLAGS_BASETYPE`).
     pub basetype: bool,
+    /// Layout inherited by Python subclasses. `None` disables subclassing in Monty.
+    pub subclass_layout: Option<SubclassLayout>,
     /// Whether subscripting the type builds a `types.GenericAlias` (`list[int]`).
     pub class_getitem: bool,
     /// Whether multiplication can fall back to sequence repetition.
@@ -76,6 +78,14 @@ pub(crate) struct TypeDef {
     pub subtype_call: Option<SubtypeCall>,
     /// The boundary exception type, for exception classes.
     pub exc: Option<ExcType>,
+}
+
+/// Storage inherited from a native base by a Python subclass.
+pub(crate) enum SubclassLayout {
+    /// A Python instance with no native payload.
+    Object,
+    /// BaseException arguments and exception chaining fields.
+    Exception,
 }
 
 /// How calling a native type builds its instance.
@@ -100,6 +110,7 @@ impl TypeDef {
             bases,
             mro: None,
             basetype: false,
+            subclass_layout: None,
             class_getitem: false,
             sequence_repeat: false,
             iterator: false,
@@ -131,6 +142,12 @@ impl TypeDef {
     /// Subclassable, as CPython's `Py_TPFLAGS_BASETYPE` marks it.
     const fn basetype(mut self) -> Self {
         self.basetype = true;
+        self
+    }
+
+    const fn supports_subclassing(mut self, layout: SubclassLayout) -> Self {
+        assert!(self.basetype, "supports_subclassing requires basetype");
+        self.subclass_layout = Some(layout);
         self
     }
 
@@ -181,7 +198,7 @@ impl TypeDef {
         self.exc = Some(exc);
         self.basetype = true;
         self.ctor = Constructor::Typed(exc_new);
-        self
+        self.supports_subclassing(SubclassLayout::Exception)
     }
 }
 
@@ -861,6 +878,7 @@ native_types! {
         .root()
         .builtin()
         .basetype()
+        .supports_subclassing(SubclassLayout::Object)
         .ctor(Constructor::Value(builtin_object)),
     Time("datetime.time")
         .attrs(<super::time::PyTimeImpl as PyAttrs<'static>>::TABLE)
@@ -985,6 +1003,7 @@ native_types! {
         .exc(ExcType::Exception),
     /// The root of every exception class.
     BaseException("BaseException", Object)
+        .attrs(<ExceptionValue as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::BaseException),
     SystemExit("SystemExit", BaseException)
@@ -1227,6 +1246,10 @@ native_types! {
     MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
     Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/native_subclass_layout.rs"]
+mod native_subclass_layout_tests;
 
 #[cfg(test)]
 mod tests {

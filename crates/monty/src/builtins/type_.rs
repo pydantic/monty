@@ -186,8 +186,7 @@ fn create_class(
 
 /// Validates the `bases` tuple of a new class, returning the bases it names.
 ///
-/// Monty classes derive only from other classes and `object`: the native
-/// types CPython lets a class subclass are rejected (see `limitations/classes.md`).
+/// Native bases must allow subclassing in both CPython and Monty.
 fn class_bases(bases: &Value, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
     let Some(tuple) = bases.get_as::<Tuple>(vm.heap) else {
         let got = bases.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
@@ -204,18 +203,17 @@ fn class_bases(bases: &Value, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
         };
         let name = base.dunder_name(vm.heap, vm.interns);
         match base {
-            TypeRef::Native(Type::Object) => {}
             TypeRef::Native(ty) if !ty.def().basetype => {
                 return Err(ExcType::type_error(format!(
                     "type '{}' is not an acceptable base type",
                     ty.name()
                 )));
             }
+            TypeRef::Native(ty) if ty.def().subclass_layout.is_some() => {}
             TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {}
             _ => {
                 return Err(ExcType::type_error(format!(
-                    "Monty does not support subclassing '{name}': classes can only inherit from classes \
-                     defined in Python and object"
+                    "Monty does not support subclassing '{name}'"
                 )));
             }
         }

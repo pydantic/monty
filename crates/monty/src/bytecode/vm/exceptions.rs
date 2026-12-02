@@ -1,21 +1,25 @@
 //! Exception handling helpers for the VM.
 
-use std::fmt::{self, Write};
+use std::{
+    fmt::{self, Write},
+    mem,
+};
 
 use monty_types::ResourceError;
 
 use super::VM;
 use crate::{
-    builtins::Builtins,
+    args::ArgValues,
     bytecode::code::HandlerKind,
     defer_drop,
     exception_private::{
-        ExcType, ExcTypeExt, ExceptionRaise, ExceptionValue, RawStackFrame, RunError, RunResult, SimpleException,
+        CustomRaised, ExcType, ExcTypeExt, ExceptionRaise, ExceptionValue, RawStackFrame, RunError, RunResult,
+        SimpleException,
     },
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{StaticStrings, StringId},
-    types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef},
+    types::{Instance, LazyHeapSet, PyTrait, Tuple, Type, TypeRef},
     value::Value,
 };
 
@@ -132,16 +136,19 @@ impl VM<'_> {
     /// `raise`/`Reraise` paths reuse it as the raised object itself.
     /// The `is_raise` flag indicates if this is from a `raise` statement (hide caret).
     pub(super) fn make_exception(&mut self, exc_value: &Value, is_raise: bool) -> RunError {
-        let simple_exc = match exc_value {
-            // Exception instance on heap
-            value if let Some(exc) = value.get_as::<ExceptionValue>(self.heap) => exc.exception.clone(),
-            // Exception type (e.g., `raise ValueError` instead of `raise ValueError()`)
-            // Instantiate with no message
-            Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
-                SimpleException::new_none(exc_type)
-            }
-            // Invalid exception value
-            _ => SimpleException::new_msg(ExcType::TypeError, "exceptions must derive from BaseException"),
+        let (simple_exc, custom) = if let Some(exc) = exc_value.get_as::<ExceptionValue>(self.heap) {
+            (exc.exception.clone(), None)
+        } else {
+            let ty = exc_value.py_type(self);
+            let base = ty.exception_base(self.heap).expect("raised value is an exception");
+            let name = ty.name(self.heap, self.interns).into_owned();
+            let id = self
+                .heap
+                .boundary_uuid(exc_value.ref_id().expect("custom exception is a heap instance"));
+            (
+                SimpleException::new_none(base.exc_type().expect("exception base")),
+                Some(Box::new(CustomRaised { id, name })),
+            )
         };
 
         let frame = (!self.current_frame_is_frozen()).then(|| {
@@ -155,63 +162,64 @@ impl VM<'_> {
         RunError::Exc(ExceptionRaise {
             exc: simple_exc,
             frame,
+            custom,
             snippet_frame: None,
             hide_caret: false,
         })
     }
 
-    /// Runs `raise exc from cause`.
-    ///
-    /// `exc` is checked first, as in CPython, then `cause` must be `None`, an
-    /// exception or an exception class (instantiated without a message). The
-    /// raised object records the cause and suppresses its context; a bare class
-    /// is instantiated here so there is an object to record it on.
-    pub(super) fn raise_with_cause(&mut self, exc: Value, cause: Value) -> Option<RunError> {
-        let error = self.make_exception(&exc, true);
-        let raised = match self.exception_object(exc) {
+    /// Normalize both operands before unwinding so constructors can raise their own exceptions.
+    pub(super) fn raise(&mut self, exc: Value, cause: Option<Value>) -> Option<RunError> {
+        let raised = match self.exception_object(exc, false) {
             Ok(raised) => raised,
-            Err(other) => {
-                // `error` is the `exceptions must derive from BaseException` TypeError.
-                other.drop_with(self);
+            Err(error) => {
                 cause.drop_with(self);
                 return self.handle_exception_with_value(error, None);
             }
         };
-        let cause = match cause {
-            Value::None => None,
-            other => match self.exception_object(other) {
-                Ok(cause) => cause.into_ref_id(),
-                Err(other) => {
-                    other.drop_with(self);
-                    raised.drop_with(self);
-                    let error = ExcType::type_error("exception causes must derive from BaseException");
-                    return self.handle_exception_with_value(error, None);
-                }
-            },
-        };
-        let Value::Ref(raised_id) = &raised else {
-            unreachable!("exceptions are heap values")
-        };
-        self.set_exception_cause(*raised_id, cause);
+        if let Some(cause) = cause {
+            let cause = match cause {
+                Value::None => None,
+                value => match self.exception_object(value, true) {
+                    Ok(value) => value.into_ref_id(),
+                    Err(error) => {
+                        raised.drop_with(self);
+                        return self.handle_exception_with_value(error, None);
+                    }
+                },
+            };
+            self.set_exception_cause(raised.ref_id().expect("exception instance"), cause);
+        }
+        let error = self.make_exception(&raised, true);
         self.handle_exception_with_value(error, Some(raised))
     }
 
-    /// The exception object `value` denotes: itself for an exception, a fresh
-    /// instance for an exception class. Anything else comes back as `Err` for the
-    /// caller to release and report.
-    fn exception_object(&mut self, value: Value) -> Result<Value, Value> {
-        match value {
-            Value::Ref(id) if matches!(self.heap.get(id), HeapData::Exception(_)) => Ok(value),
-            Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
-                Ok(self.allocate_exception(exc_type))
+    fn exception_object(&mut self, value: Value, is_cause: bool) -> RunResult<Value> {
+        let instance = match self.exception_class(&value) {
+            Some(TypeRef::Native(ty)) => Value::allocate(
+                ExceptionValue::from(SimpleException::new_none(ty.exc_type().expect("exception type"))),
+                self.heap,
+            ),
+            Some(TypeRef::Class(_)) => {
+                let vm = &mut *self;
+                defer_drop!(value, vm);
+                vm.evaluate_function(value, ArgValues::Empty)?
             }
-            other => Err(other),
+            None => value,
+        };
+        if instance
+            .py_type(self)
+            .is_subclass_of(Type::BaseException.into(), self.heap)
+        {
+            Ok(instance)
+        } else {
+            instance.drop_with(self);
+            Err(ExcType::type_error(if is_cause {
+                "exception causes must derive from BaseException"
+            } else {
+                "exceptions must derive from BaseException"
+            }))
         }
-    }
-
-    /// Allocates `exc_type()` with no message, for `raise ExcType from ...` and its cause.
-    fn allocate_exception(&mut self, exc_type: ExcType) -> Value {
-        Value::allocate(ExceptionValue::from(SimpleException::new_none(exc_type)), self.heap)
     }
 
     /// Stores `cause` (an owned reference) as `__cause__` of the exception `id`,
@@ -219,6 +227,12 @@ impl VM<'_> {
     fn set_exception_cause(&mut self, id: HeapId, cause: Option<HeapId>) {
         let previous = match self.heap.read(id) {
             HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_cause(cause),
+            HeapReadOutput::Instance(instance) => {
+                let slots = instance.get_mut(self.heap).exception_mut().expect("exception slots");
+                slots.suppress_context = true;
+                mem::replace(&mut slots.cause, cause.map_or(Value::None, Value::Ref)).drop_with(self);
+                return;
+            }
             _ => unreachable!("set_exception_cause is only called on exceptions"),
         };
         previous.map(Value::Ref).drop_with(self);
@@ -266,6 +280,7 @@ impl VM<'_> {
     fn exception_context(&self, id: HeapId) -> Option<HeapId> {
         match self.heap.get(id) {
             HeapData::Exception(exc) => exc.context(),
+            HeapData::Instance(instance) => instance.exception().and_then(|s| s.context.ref_id()),
             _ => None,
         }
     }
@@ -275,6 +290,11 @@ impl VM<'_> {
     fn set_exception_context(&mut self, id: HeapId, context: Option<HeapId>) {
         let previous = match self.heap.read(id) {
             HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_context(context),
+            HeapReadOutput::Instance(instance) => {
+                let slots = instance.get_mut(self.heap).exception_mut().expect("exception slots");
+                mem::replace(&mut slots.context, context.map_or(Value::None, Value::Ref)).drop_with(self);
+                return;
+            }
             _ => unreachable!("set_exception_context is only called on exceptions"),
         };
         previous.map(Value::Ref).drop_with(self);
@@ -416,6 +436,7 @@ impl VM<'_> {
             exc: SimpleException::new(ExcType::AssertionError, msg),
             frame,
             snippet_frame: None,
+            custom: None,
             hide_caret: false,
         })
     }
@@ -476,6 +497,7 @@ impl VM<'_> {
             };
             self.create_exception_value(exc)
         };
+        self.propagating_exception.take().drop_with(self);
         if let Err(error) = self.attach_context(&exc_value) {
             exc_value.drop_with(self);
             return ExceptionHandlingResult::Unhandled(self.unwind_for_traceback(error.into()));
@@ -573,8 +595,8 @@ impl VM<'_> {
                 // No more frames - exception is unhandled
                 let is_spawned = this.is_spawned_task();
 
-                // Drop exc_value before potentially switching tasks
-                drop(exc_guard);
+                let (raised, vm) = exc_guard.into_parts();
+                vm.retain_escaping_exception(raised);
 
                 // For spawned tasks, fail the task instead of propagating
                 if is_spawned {
@@ -617,6 +639,8 @@ impl VM<'_> {
                 }
             }
             if should_return {
+                let (raised, vm) = exc_guard.into_parts();
+                vm.retain_escaping_exception(raised);
                 return ExceptionHandlingResult::Unhandled(error);
             }
             // Look up the caller's handler at the faulting call, not its return IP
@@ -625,6 +649,22 @@ impl VM<'_> {
                 this.instruction_ip = offset as usize;
             }
         }
+    }
+
+    /// Own the exception across native calls, whose RunError can be cloned or discarded without a heap.
+    pub(super) fn retain_escaping_exception(&mut self, value: Value) {
+        if value.get_as::<Instance>(self.heap).is_some() {
+            self.propagating_exception.replace(value).drop_with(self);
+        } else {
+            value.drop_with(self);
+        }
+    }
+
+    pub(crate) fn replay_error(&mut self, error: RunError) -> RunError {
+        if let Some(value) = error.custom_value(self.heap) {
+            self.retain_escaping_exception(value);
+        }
+        error
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.
@@ -664,8 +704,8 @@ impl VM<'_> {
     ///
     /// Allocates an Exception on the heap and returns a Value::Ref to it.
     fn create_exception_value(&mut self, exc: &ExceptionRaise) -> Value {
-        let exception = exc.exc.clone();
-        Value::allocate(ExceptionValue::from(exception), self.heap)
+        exc.custom_value(self.heap)
+            .unwrap_or_else(|| Value::allocate(ExceptionValue::from(exc.exc.clone()), self.heap))
     }
 
     /// Wraps an escaping `StopIteration` as a `RuntimeError` (PEP 479).

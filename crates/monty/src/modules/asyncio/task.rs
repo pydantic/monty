@@ -158,7 +158,7 @@ pub(crate) fn task_call_method<'h>(
                     return Err(SimpleException::new_msg(ExcType::InvalidStateError, "Result is not set.").into());
                 }
                 TaskFutureState::Completed(value) => value.clone_with_heap(vm),
-                TaskFutureState::Failed(error) => return Err(error.clone()),
+                TaskFutureState::Failed(error) => return Err(vm.replay_error(error.clone())),
             }
         }
         StaticStrings::Exception => {
@@ -169,6 +169,9 @@ pub(crate) fn task_call_method<'h>(
                 }
                 TaskFutureState::Completed(_) => Value::None,
                 TaskFutureState::Failed(error) => {
+                    if let Some(value) = error.custom_value(vm.heap) {
+                        return Ok(CallResult::Value(value));
+                    }
                     // The cached error and the exception object built from it
                     // are alive together, so preflight both copies and the new
                     // heap entry.

@@ -93,7 +93,9 @@ impl<'h> VM<'h> {
 
                 let poll = match this.heap.read(heap_id) {
                     HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro),
-                    HeapReadOutput::GatherFuture(gather) => this.await_gather_future(gather, awaiter)?,
+                    HeapReadOutput::GatherFuture(gather) => this
+                        .await_gather_future(gather, awaiter)
+                        .map_err(|error| this.replay_error(error))?,
                     HeapReadOutput::ExternalFuture(fut) => {
                         let is_sleep = fut.get(this.heap).is_sleep;
                         match this.await_external_future(&fut, awaiter)? {
@@ -104,7 +106,9 @@ impl<'h> VM<'h> {
                             poll => poll,
                         }
                     }
-                    HeapReadOutput::Task(task) => this.await_task(&task, awaiter)?,
+                    HeapReadOutput::Task(task) => this
+                        .await_task(&task, awaiter)
+                        .map_err(|error| this.replay_error(error))?,
                     HeapReadOutput::WaitFuture(wait) => {
                         if at_await_opcode && this.scheduler.has_ready_tasks() && this.take_wait_turn(&wait)? {
                             // Re-run this `Await` once the ready tasks have stepped.
@@ -406,6 +410,7 @@ impl<'h> VM<'h> {
             let HeapReadOutput::GatherFuture(gather) = self.heap.read(frame.gather) else {
                 panic!("gather commit frame id is not a GatherFuture")
             };
+            gather.get_mut(self.heap).exception = err.custom_value(self.heap);
             gather.get_mut(self.heap).state = GatherState::Failed(err.clone());
             drop(gather);
 
@@ -490,6 +495,9 @@ impl<'h> VM<'h> {
         let HeapReadOutput::Task(task) = self.heap.read(handle) else {
             unreachable!("create_task allocated a non-task handle")
         };
+        if let TaskFutureState::Failed(error) = &state {
+            task.get_mut(self.heap).exception = error.custom_value(self.heap);
+        }
         task.get_mut(self.heap).state = state;
     }
 
@@ -1152,6 +1160,9 @@ impl<'h> VM<'h> {
         let mut next = Some(task_id);
         while let Some(task_id) = next {
             let result = self.scheduler.take_resume_result(task_id);
+            if let Some(value) = self.scheduler.get_task_mut(task_id).resume_exception.take() {
+                self.retain_escaping_exception(value);
+            }
             if self.scheduler.current_task_id() == Some(task_id) {
                 return result.map(|()| true);
             }
@@ -1477,7 +1488,9 @@ impl<'h> VM<'h> {
         if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
             return Vec::new();
         }
+        let exception = error.custom_value(self.heap);
         let task = task.get_mut(self.heap);
+        task.exception = exception;
         task.state = TaskFutureState::Failed(error.clone());
         mem::take(&mut task.awaiters)
     }
@@ -2048,6 +2061,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
         };
 
         // Cache a clone so re-awaits replay the same exception.
+        self.get_mut(heap).exception = error.custom_value(heap);
         self.get_mut(heap).state = GatherState::Failed(error.clone());
 
         // Drop fanned-out result Values that won't reach the waiter. The
