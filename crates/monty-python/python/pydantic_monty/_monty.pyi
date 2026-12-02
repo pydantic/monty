@@ -1765,7 +1765,7 @@ class FutureSnapshot:
 
 @final
 class AsyncFunctionSnapshot:
-    """Async sibling of `FunctionSnapshot`. A resume claims it when the coroutine starts."""
+    """Async sibling of `FunctionSnapshot`; a resume claims it when the coroutine starts."""
 
     @property
     def allow_eager_await(self) -> bool:
@@ -1804,7 +1804,7 @@ class AsyncFunctionSnapshot:
 
 @final
 class AsyncNameLookupSnapshot:
-    """Async sibling of `NameLookupSnapshot`. A resume claims it when the coroutine starts."""
+    """Async sibling of `NameLookupSnapshot`; a resume claims it when the coroutine starts."""
 
     @property
     def script_name(self) -> str: ...
@@ -1829,7 +1829,7 @@ class AsyncNameLookupSnapshot:
 
 @final
 class AsyncFutureSnapshot:
-    """Async sibling of `FutureSnapshot`. A resume claims it when the coroutine starts."""
+    """Async sibling of `FutureSnapshot`; a resume claims it when the coroutine starts."""
 
     @property
     def script_name(self) -> str: ...
