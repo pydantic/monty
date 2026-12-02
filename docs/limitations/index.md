@@ -51,7 +51,6 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
     see [modules.md](modules.md#host-modules), which may answer with the module's `.py` file from the working
     directory instead, see [modules from files](modules.md#modules-from-files).
     Modules in a file package can use [relative imports](language.md#imports), such as `from . import sibling`.
-    Static imports from mounts can be [type-checked](../type-checking.md#imports-from-mounted-files).
 - Starred unpacking everywhere CPython allows it
 - Runtime generic aliases (`list[int]`) and `|` unions (`int | None`), see [typing.md](typing.md)
 

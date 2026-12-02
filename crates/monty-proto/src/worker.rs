@@ -848,69 +848,6 @@ impl Worker {
         )))
     }
 
-    /// Records the stubs and resumes preflight; an exception answer ends the feed before execution.
-    fn handle_resume_stubs(&mut self, resume: pb::ResumeCall, sink: &mut dyn EventSink) -> pb::WorkerEvent {
-        if resume.call_id != IMPORT_STUBS_CALL_ID {
-            return protocol_violation(&format!(
-                "ResumeCall call_id {} does not match {IMPORT_STUBS_CALL_ID}",
-                resume.call_id
-            ));
-        }
-        let Some(wire_result) = resume.result else {
-            return protocol_violation("ResumeCall has no result");
-        };
-        let SessionState::AwaitingTypeCheck(_, TypeCheckRequest::Stubs(asked)) = &self.state else {
-            unreachable!("checked by the caller");
-        };
-        let not_handled = matches!(wire_result.kind, Some(pb::ext_function_result::Kind::NotHandled(_)));
-        let result = if not_handled {
-            ExtFunctionResult::NotFound(String::new())
-        } else {
-            match ext_result_from_proto(wire_result, resume.values) {
-                Ok(result) => result,
-                Err(err) => return protocol_violation(&format!("invalid result: {err}")),
-            }
-        };
-        let stubs = match result {
-            ExtFunctionResult::Return(answer) => {
-                let state = self.type_check.as_mut().expect("stub request in a type-checked feed");
-                match import_stub_offers(&answer, asked, &mut state.offered_modules) {
-                    Ok(stubs) => stubs,
-                    Err(message) => return protocol_violation(&message),
-                }
-            }
-            ExtFunctionResult::NotFound(_) => Vec::new(),
-            ExtFunctionResult::Future(_) => {
-                return protocol_violation("import_stubs cannot be answered with a future");
-            }
-            ExtFunctionResult::ModuleFile(_) => {
-                return protocol_violation("import_stubs cannot be answered with a module file");
-            }
-            ExtFunctionResult::Error(exc) => {
-                let SessionState::AwaitingTypeCheck(pending, _) =
-                    mem::replace(&mut self.state, SessionState::Configured(None))
-                else {
-                    unreachable!("checked above");
-                };
-                return self.fail_pending_feed(pending, &exc);
-            }
-        };
-        let SessionState::AwaitingTypeCheck(pending, TypeCheckRequest::Stubs(asked)) =
-            mem::replace(&mut self.state, SessionState::Configured(None))
-        else {
-            unreachable!("checked above");
-        };
-        for stub in stubs {
-            if !self.module_stubs.iter().any(|known| known.module() == stub.module()) {
-                self.module_stubs.push(stub);
-            }
-        }
-        if let Some(state) = &mut self.type_check {
-            state.asked_modules.extend(asked);
-        }
-        self.resolve_type_check_files(pending, sink)
-    }
-
     /// Uses VM-cached sources first, asking the host only for the remaining files.
     fn resolve_type_check_files(&mut self, mut pending: Box<PendingFeed>, sink: &mut dyn EventSink) -> pb::WorkerEvent {
         if let Some(imports) = &mut pending.imports {
@@ -985,11 +922,18 @@ impl Worker {
         self.start_feed(repl, checked, inputs, true, sink)
     }
 
-    /// Accepts a source-only import answer without starting any module code.
-    fn handle_resume_type_check_import(&mut self, resume: pb::ResumeCall, sink: &mut dyn EventSink) -> pb::WorkerEvent {
-        if resume.call_id != TYPE_CHECK_IMPORT_CALL_ID {
+    /// Applies a preflight reply. Malformed replies leave the request pending.
+    fn handle_resume_type_check(&mut self, resume: pb::ResumeCall, sink: &mut dyn EventSink) -> pb::WorkerEvent {
+        let SessionState::AwaitingTypeCheck(pending, request) = &mut self.state else {
+            unreachable!("checked by the caller");
+        };
+        let call_id = match request {
+            TypeCheckRequest::Stubs(_) => IMPORT_STUBS_CALL_ID,
+            TypeCheckRequest::File(_) => TYPE_CHECK_IMPORT_CALL_ID,
+        };
+        if resume.call_id != call_id {
             return protocol_violation(&format!(
-                "ResumeCall call_id {} does not match {TYPE_CHECK_IMPORT_CALL_ID}",
+                "ResumeCall call_id {} does not match {call_id}",
                 resume.call_id
             ));
         }
@@ -1004,34 +948,55 @@ impl Worker {
                 Err(err) => return protocol_violation(&format!("invalid result: {err}")),
             }
         };
-        let SessionState::AwaitingTypeCheck(_, TypeCheckRequest::File(search)) = &self.state else {
-            unreachable!("checked by the caller");
-        };
-        match &result {
-            ExtFunctionResult::ModuleFile(file) if !search.args.candidates().any(|path| path == file.path) => {
-                return protocol_violation("type-check import answered with a path outside its candidates");
+        let failure = match (request, result) {
+            (
+                TypeCheckRequest::Stubs(asked),
+                result @ (ExtFunctionResult::Return(_) | ExtFunctionResult::NotFound(_)),
+            ) => {
+                let state = self.type_check.as_mut().expect("stub request in a type-checked feed");
+                if let ExtFunctionResult::Return(answer) = result {
+                    let stubs = match import_stub_offers(&answer, asked, &mut state.offered_modules) {
+                        Ok(stubs) => stubs,
+                        Err(message) => return protocol_violation(&message),
+                    };
+                    for stub in stubs {
+                        if !self.module_stubs.iter().any(|known| known.module() == stub.module()) {
+                            self.module_stubs.push(stub);
+                        }
+                    }
+                }
+                state.asked_modules.append(asked);
+                None
             }
-            ExtFunctionResult::Future(_) => {
+            (TypeCheckRequest::Stubs(_), ExtFunctionResult::Future(_)) => {
+                return protocol_violation("import_stubs cannot be answered with a future");
+            }
+            (TypeCheckRequest::Stubs(_), ExtFunctionResult::ModuleFile(_)) => {
+                return protocol_violation("import_stubs cannot be answered with a module file");
+            }
+            (TypeCheckRequest::File(search), ExtFunctionResult::ModuleFile(file)) => {
+                if !search.args.candidates().any(|path| path == file.path) {
+                    return protocol_violation("type-check import answered with a path outside its candidates");
+                }
+                let imports = pending.imports.as_mut().expect("file discovery in progress");
+                add_type_check_file(imports, mem::take(&mut search.args.module), file).err()
+            }
+            (TypeCheckRequest::File(_), ExtFunctionResult::Future(_)) => {
                 return protocol_violation("type-check import cannot be answered with a future");
             }
-            _ => {}
-        }
-        let SessionState::AwaitingTypeCheck(mut pending, TypeCheckRequest::File(search)) =
-            mem::replace(&mut self.state, SessionState::Configured(None))
+            (TypeCheckRequest::File(search), ExtFunctionResult::Error(_)) if search.optional => None,
+            (_, ExtFunctionResult::Error(exc)) => Some(exc),
+            (TypeCheckRequest::File(_), ExtFunctionResult::NotFound(_) | ExtFunctionResult::Return(_)) => None,
+        };
+        let SessionState::AwaitingTypeCheck(pending, _) = mem::replace(&mut self.state, SessionState::Configured(None))
         else {
             unreachable!("checked above");
         };
-        match result {
-            ExtFunctionResult::ModuleFile(file) => {
-                let imports = pending.imports.as_mut().expect("file discovery in progress");
-                if let Err(exc) = add_type_check_file(imports, search.args.module, file) {
-                    return self.fail_pending_feed(pending, &exc);
-                }
-            }
-            ExtFunctionResult::Error(exc) if !search.optional => return self.fail_pending_feed(pending, &exc),
-            _ => {}
+        if let Some(exc) = failure {
+            self.fail_pending_feed(pending, &exc)
+        } else {
+            self.resolve_type_check_files(pending, sink)
         }
-        self.resolve_type_check_files(pending, sink)
     }
 
     /// Returns the exception and readies the session after a feed fails before execution.
@@ -1053,14 +1018,8 @@ impl Worker {
     /// Answers a suspended external function or OS call with the client's
     /// result, checking the `call_id` matches, then resumes execution.
     fn handle_resume_call(&mut self, resume: pb::ResumeCall, sink: &mut dyn EventSink) -> pb::WorkerEvent {
-        match &self.state {
-            SessionState::AwaitingTypeCheck(_, TypeCheckRequest::Stubs(_)) => {
-                return self.handle_resume_stubs(resume, sink);
-            }
-            SessionState::AwaitingTypeCheck(_, TypeCheckRequest::File(_)) => {
-                return self.handle_resume_type_check_import(resume, sink);
-            }
-            _ => {}
+        if matches!(self.state, SessionState::AwaitingTypeCheck(..)) {
+            return self.handle_resume_type_check(resume, sink);
         }
         let expected_call_id = match &self.state {
             SessionState::Suspended(progress) => match progress.as_ref() {

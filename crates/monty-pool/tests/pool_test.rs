@@ -513,13 +513,7 @@ async fn a_module_file_in_a_mount_is_imported() {
     let mut asked = Vec::new();
     while matches!(&event, TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_CALL) {
         let args = expect_import_args(event);
-        let mut answer = ResumeValue::NotFound;
-        for path in args.candidates() {
-            if let ModuleRead::Text(source) = session.read_from_mounts(&path).await.unwrap() {
-                answer = ResumeValue::ModuleFile(ModuleFile { path, source });
-                break;
-            }
-        }
+        let answer = read_mounted_import(&mut session, &args).await;
         asked.push((args.module, args.search_path));
         event = session.resume(answer, &mut no_print).await.unwrap();
     }
@@ -627,11 +621,11 @@ async fn mounted_imports_cannot_execute_different_source_than_was_checked() {
             ..
         }
     ));
-    let answer = read_mounted_import(&mut session, event).await;
+    let answer = read_mounted_import(&mut session, &expect_import_args(event)).await;
     let event = session.resume(answer, &mut no_print).await.unwrap();
     assert!(matches!(&event, TurnEvent::OsCall { call_id, .. } if *call_id != TYPE_CHECK_IMPORT_CALL_ID));
     fs::write(&path, "value: str = 'different'\n").unwrap();
-    let answer = read_mounted_import(&mut session, event).await;
+    let answer = read_mounted_import(&mut session, &expect_import_args(event)).await;
     let err = session.resume(answer, &mut no_print).await.unwrap_err();
     let PoolError::Runtime(exc) = err else {
         panic!("expected Runtime, got {err:?}");
@@ -656,7 +650,7 @@ async fn answer_mounted_type_check(
                     executes || *call_id == TYPE_CHECK_IMPORT_CALL_ID,
                     "the rejected feed began executing"
                 );
-                read_mounted_import(session, event).await
+                read_mounted_import(session, &expect_import_args(event)).await
             }
             _ => return Ok(event),
         };
@@ -664,8 +658,8 @@ async fn answer_mounted_type_check(
     }
 }
 
-async fn read_mounted_import(session: &mut Checkout, event: TurnEvent) -> ResumeValue {
-    for path in expect_import_args(event).candidates() {
+async fn read_mounted_import(session: &mut Checkout, import: &ImportArgs) -> ResumeValue {
+    for path in import.candidates() {
         match session.read_from_mounts(&path).await.unwrap() {
             ModuleRead::Text(source) => return ResumeValue::ModuleFile(ModuleFile { path, source }),
             ModuleRead::Error(exc) => return ResumeValue::Error(exc),
