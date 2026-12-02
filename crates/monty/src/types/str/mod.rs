@@ -1527,7 +1527,11 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
 
     #[pymethod(FormatMap)]
     fn format_map(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        str_format_map(s, args, vm)
+        let args = args.reject_kwargs("str.format_map", vm.heap)?;
+        let mapping = args.get_one_arg("str.format_map", vm.heap)?;
+        defer_drop!(mapping, vm);
+        let template = copy_format_template(s.as_str(vm), &vm.heap.tracker)?;
+        str_format_map(&template, mapping, vm)
     }
 
     /// Implements Python's `str.encode(encoding='utf-8', errors='strict')` method.

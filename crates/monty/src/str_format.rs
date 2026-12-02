@@ -10,10 +10,7 @@ use crate::{
     fstring::decimal_digit_value,
     heap::{ContainsHeap, DropGuard, DropWithContext},
     string_builder::StringBuilder,
-    types::{
-        PyTrait,
-        str::{PyStr, copy_format_template},
-    },
+    types::PyTrait,
     value::{EitherStr, Value},
 };
 
@@ -35,15 +32,10 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
 }
 
 /// Renders a runtime format string by indexing `mapping` directly for named fields.
-pub(crate) fn str_format_map<'h>(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let args = args.reject_kwargs("str.format_map", vm.heap)?;
-    let mapping = args.get_one_arg("str.format_map", vm.heap)?;
+pub(crate) fn str_format_map(template: &str, mapping: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     let arguments = FormatArguments::Mapping(mapping);
-    defer_drop!(arguments, vm);
-    let template = copy_format_template(s.as_str(vm), &vm.heap.tracker)?;
-
     let mut numbering = Numbering::default();
-    let rendered = render(&template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
+    let rendered = render(template, &arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
     Ok(Value::from_str(rendered, vm.heap))
 }
 
@@ -57,16 +49,16 @@ struct FormatCallArgs {
     keywords: KwargsValues,
 }
 
-/// Owns call arguments or the `format_map` mapping until rendering and error cleanup have finished.
-enum FormatArguments {
+/// Owns call arguments or borrows the `format_map` mapping until rendering finishes.
+enum FormatArguments<'a> {
     Call {
         positional: Vec<Value>,
         keywords: Vec<(Value, Value)>,
     },
-    Mapping(Value),
+    Mapping(&'a Value),
 }
 
-impl<C: ContainsHeap> DropWithContext<C> for FormatArguments {
+impl<C: ContainsHeap> DropWithContext<C> for FormatArguments<'_> {
     fn drop_with(self, ctx: &mut C) {
         match self {
             Self::Call { positional, keywords } => {
@@ -76,7 +68,7 @@ impl<C: ContainsHeap> DropWithContext<C> for FormatArguments {
                     value.drop_with(ctx);
                 }
             }
-            Self::Mapping(mapping) => mapping.drop_with(ctx),
+            Self::Mapping(_) => {}
         }
     }
 }
@@ -100,7 +92,7 @@ enum NumberingMode {
 /// Renders one format-string level within the recursion and resource limits.
 fn render(
     template: &str,
-    arguments: &FormatArguments,
+    arguments: &FormatArguments<'_>,
     numbering: &mut Numbering,
     recursion_remaining: u8,
     vm: &mut VM<'_>,
@@ -152,7 +144,7 @@ fn render(
 fn render_field(
     template: &str,
     start: usize,
-    arguments: &FormatArguments,
+    arguments: &FormatArguments<'_>,
     numbering: &mut Numbering,
     recursion_remaining: u8,
     vm: &mut VM<'_>,
@@ -281,7 +273,7 @@ fn find_spec_end(template: &str, start: usize, vm: &VM<'_>) -> RunResult<(usize,
 /// Resolves a root argument followed by attribute or item accesses.
 fn resolve_field(
     field: &str,
-    arguments: &FormatArguments,
+    arguments: &FormatArguments<'_>,
     numbering: &mut Numbering,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
@@ -341,7 +333,7 @@ fn resolve_field(
 /// Resolves the root argument and updates the field-numbering mode.
 fn resolve_first(
     field: &str,
-    arguments: &FormatArguments,
+    arguments: &FormatArguments<'_>,
     numbering: &mut Numbering,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
@@ -364,7 +356,7 @@ fn resolve_first(
 }
 
 /// Resolves the next automatic positional field.
-fn resolve_auto(arguments: &FormatArguments, numbering: &mut Numbering, vm: &VM<'_>) -> RunResult<Value> {
+fn resolve_auto(arguments: &FormatArguments<'_>, numbering: &mut Numbering, vm: &VM<'_>) -> RunResult<Value> {
     if matches!(numbering.mode, NumberingMode::Manual) {
         return Err(value_error(
             "cannot switch from manual field specification to automatic field numbering",
@@ -383,7 +375,7 @@ fn resolve_auto(arguments: &FormatArguments, numbering: &mut Numbering, vm: &VM<
 }
 
 /// Clones a positional argument or raises the replacement-index / positional-field error.
-fn resolve_positional(index: usize, arguments: &FormatArguments, vm: &VM<'_>) -> RunResult<Value> {
+fn resolve_positional(index: usize, arguments: &FormatArguments<'_>, vm: &VM<'_>) -> RunResult<Value> {
     let FormatArguments::Call { positional, .. } = arguments else {
         return Err(value_error("Format string contains positional fields"));
     };
@@ -400,7 +392,7 @@ fn resolve_positional(index: usize, arguments: &FormatArguments, vm: &VM<'_>) ->
 }
 
 /// Clones a keyword argument, or looks up `name` in the `format_map` mapping.
-fn resolve_keyword(name: &str, arguments: &FormatArguments, vm: &mut VM<'_>) -> RunResult<Value> {
+fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>) -> RunResult<Value> {
     match arguments {
         FormatArguments::Call { keywords, .. } => {
             for (index, (key, value)) in keywords.iter().enumerate() {
