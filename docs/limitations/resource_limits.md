@@ -286,7 +286,7 @@ indistinguishable from a stack overflow.
 - With a duration limit, `str.isascii()` and `bytes.isascii()` poll before each 64 KiB chunk on inputs of at least 64 KiB.
     A cached string result returns directly.
 - The other `str.is*()` predicates and the case methods (`lower`, `upper`, `casefold`, `capitalize`, `title`, `swapcase`)
-    run to completion between polls.
+    finish their native loops before the interpreter next checks the deadline.
     Their cost is linear in the input, so the overshoot is bounded by the largest string `max_memory` admits.
 - `binascii` and `base64` conversions are **not** polled either, for the same
     reason; a large input can overrun the budget into the grace period.
