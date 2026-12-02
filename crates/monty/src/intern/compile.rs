@@ -6,8 +6,8 @@ use ahash::AHashMap;
 use num_bigint::BigInt;
 
 use super::{
-    BytesId, FILE_SOURCE_ID_BASE, FileSource, InternedString, Interns, LongIntId, SOURCE_ID_BASE, StaticStrings,
-    StringId, next_string_id,
+    BytesId, FILE_SOURCE_ID_BASE, FileSource, InternedString, Interns, LegacyIteratorMode, LongIntId, SOURCE_ID_BASE,
+    StaticStrings, StringId, next_string_id,
 };
 use crate::{function::Function, hash::WithHash};
 
@@ -48,6 +48,10 @@ impl<'i> CompileInterns<'i> {
     pub(crate) fn direct(base: &'i mut Interns) -> Self {
         assert!(!base.compiling.replace(true), "overlapping compilations");
         Self { base, pending: None }
+    }
+
+    pub(crate) fn legacy_iterator_mode(&self) -> Option<LegacyIteratorMode> {
+        self.base.legacy_iterator_mode
     }
 
     /// Publishes an overlay in provisional-ID order; direct compilation is already published.

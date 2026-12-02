@@ -64,9 +64,13 @@ impl ArgValues {
     /// Whether any keyword argument was passed.
     #[must_use]
     pub(crate) fn has_kwargs(&self) -> bool {
+        self.keyword_count() != 0
+    }
+
+    pub(crate) fn keyword_count(&self) -> usize {
         match self {
-            Self::Empty | Self::One(_) | Self::Two(_, _) => false,
-            Self::Kwargs(kwargs) | Self::ArgsKargs { kwargs, .. } => !kwargs.is_empty(),
+            Self::Empty | Self::One(_) | Self::Two(_, _) => 0,
+            Self::Kwargs(kwargs) | Self::ArgsKargs { kwargs, .. } => kwargs.len(),
         }
     }
 

@@ -363,7 +363,7 @@ impl ModuleFunctions {
             Self::OsPath(functions) => os_path::call(vm, functions, args),
             Self::Re(functions) => re::call(vm, functions, args),
             Self::Unicodedata(functions) => unicodedata::call(vm, functions, args).map(CallResult::Value),
-            Self::Itertools(functions) => itertools::call(vm, functions, args).map(CallResult::Value),
+            Self::Itertools(functions) => itertools::call(vm, functions, args),
             Self::Dataclasses(functions) => dataclasses::call(vm, functions, args).map(CallResult::Value),
             Self::Functools(functions) => functools::call(vm, functions, args),
             Self::Base64(functions) => base64::call(vm, functions, args).map(CallResult::Value),

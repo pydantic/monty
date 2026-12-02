@@ -312,6 +312,18 @@ impl<E: TableEntry> PyHashTable<E> {
             .map(|slot| &self.entries[slot]))
     }
 
+    pub(crate) fn reverse_start(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Steps backward through the insertion-order slots, skipping tombstones.
+    pub(crate) fn step_back(&self, before: &mut usize) -> Option<&E> {
+        let start = (*before).min(self.entries.len());
+        let index = self.entries[..start].iter().rposition(E::is_live);
+        *before = index.unwrap_or(0);
+        index.map(|i| &self.entries[i])
+    }
+
     /// The live entry at `slot`, or `None` if the slot is out of range or was
     /// tombstoned by a deletion since the index was taken.
     #[inline]

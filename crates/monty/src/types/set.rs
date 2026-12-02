@@ -833,7 +833,7 @@ impl Set {
     /// Runs synchronously when iteration needs no Python execution or suspension.
     /// `Ok(None)` leaves the source for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
-        if source.py_type(vm).is_sync_iterable() {
+        if vm.interns.legacy_iterator_mode.is_some() || source.py_type(vm).is_sync_iterable() {
             let source = mem::replace(source, Value::Undefined);
             let set = Self::from_iterable(source, vm)?;
             return Ok(Some(Value::allocate(set, vm.heap)));
@@ -1417,7 +1417,7 @@ impl FrozenSet {
         if source.get_as::<Self>(vm.heap).is_some() {
             return Ok(Some(mem::replace(source, Value::Undefined)));
         }
-        if source.py_type(vm).is_sync_iterable() {
+        if vm.interns.legacy_iterator_mode.is_some() || source.py_type(vm).is_sync_iterable() {
             let source = mem::replace(source, Value::Undefined);
             let set = Set::from_iterable(source, vm)?;
             return Ok(Some(Value::allocate(Self::from_set(set), vm.heap)));

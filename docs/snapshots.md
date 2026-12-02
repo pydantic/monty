@@ -17,6 +17,12 @@ matters is in the interpreter's own heap.
 Both come from `dump()` and are opaque bytes.
 Using the wrong loader for a dump's kind raises, and both loaders are valid only on a fresh session, before any feed.
 
+Sessions restored from dump versions 13 through 17 keep their original iterator semantics across subsequent feeds and dumps.
+In those sessions, `zip()`, `enumerate()` and `reversed()` return lists.
+Collection constructors, `iter(callable, sentinel)`, `all()`, `any()`, `sum()`, `min()`, `max()`,
+`sorted()`, and the `itertools` adaptors advance their sources synchronously.
+Versions 13 through 16 also return lists from `map()` and `filter()`.
+
 ## Snapshot trust
 
 Only restore unmodified snapshots from a trusted, compatible Monty producer.
@@ -406,8 +412,6 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     code, cannot be told apart from an `exec()`, and keeps positions that can point a few lines early.
     Otherwise it refuses them as too old, and the session has to be rebuilt by replaying its feeds.
     The same bytes load in-process, in a subprocess and over gRPC.
-- **Restoring a dump does not pin builtin behavior.** For example, `map` and `filter` calls executed after restore now return lazy iterators, even in previously compiled functions.
-    Lists those calls produced before the dump remain lists.
 
 ## Async
 

@@ -363,11 +363,11 @@ fn external_function_in_next_suspends() {
     "#);
 }
 
-/// Iterator acquisition reports both the synchronous consumer and the suspended method in its traceback.
+/// A failed iterator acquisition shows the consumer and the suspended method.
 #[test]
-fn synchronous_sum_acquisition_has_traceback() {
+fn sum_acquisition_has_traceback() {
     let code = "class Iterable:\n    def __iter__(self):\n        return ext_fn()\n\nsum(Iterable())";
-    let mut runner = MontyRun::new(
+    let runner = MontyRun::new(
         code.to_owned(),
         "test.py",
         vec!["ext_fn".to_owned()],
@@ -375,7 +375,18 @@ fn synchronous_sum_acquisition_has_traceback() {
     )
     .unwrap();
     let error = runner
-        .run_no_limits(vec![MontyObject::function("ext_fn", None)])
+        .start(
+            vec![MontyObject::function("ext_fn", None)],
+            ResourceTracker::default(),
+            PrintWriter::Disabled,
+        )
+        .unwrap()
+        .into_function_call()
+        .unwrap()
+        .resume(
+            ExtFunctionResult::Error(MontyException::new(ExcType::ValueError, Some("host failed".to_owned()))),
+            PrintWriter::Disabled,
+        )
         .unwrap_err();
     assert_snapshot!(error, @r#"
     Traceback (most recent call last):
@@ -385,7 +396,7 @@ fn synchronous_sum_acquisition_has_traceback() {
       File "test.py", line 3, in __iter__
         return ext_fn()
                ~~~~~~~~
-    NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
+    ValueError: host failed
     "#);
 }
 
@@ -503,7 +514,9 @@ def key_fn(x):
         return -x
     return 0
 
-sorted([1, 2, 3], key=key_fn)
+items = [1, 2, 3]
+items.sort(key=key_fn)
+items
 ";
     let mut ex = MontyRun::new(
         code.to_owned(),
@@ -533,7 +546,7 @@ def key_fn(x):
     ext_fn()
 
 try:
-    sorted([1, 2], key=key_fn)
+    [1, 2].sort(key=key_fn)
 except NotImplementedError:
     seen.append('caught')
 seen.append('after')
@@ -585,10 +598,9 @@ fn not_implemented_in_list_sort_key_has_traceback() {
     "#);
 }
 
-/// Synchronous adaptor callbacks report a generic error with the consuming expression in the traceback.
-/// `accumulate` needs two items, since the first is yielded untouched.
+/// A failed host callback shows the expression that advances the adaptor.
 #[test]
-fn external_function_as_itertools_callable_raises_not_implemented() {
+fn host_itertools_callbacks_have_traceback() {
     let mut errors = Vec::new();
     for call in [
         "itertools.takewhile(ext_fn, [1])",
@@ -600,9 +612,20 @@ fn external_function_as_itertools_callable_raises_not_implemented() {
     ] {
         let expr = format!("list({call})");
         let code = format!("import itertools\n\n{expr}");
-        let mut ex = MontyRun::new(code, "test.py", vec!["ext_fn".to_owned()], CompileOptions::default()).unwrap();
+        let ex = MontyRun::new(code, "test.py", vec!["ext_fn".to_owned()], CompileOptions::default()).unwrap();
         let err = ex
-            .run_no_limits(vec![MontyObject::function("ext_fn".to_owned(), None)])
+            .start(
+                vec![MontyObject::function("ext_fn", None)],
+                ResourceTracker::default(),
+                PrintWriter::Disabled,
+            )
+            .unwrap()
+            .into_function_call()
+            .unwrap()
+            .resume(
+                ExtFunctionResult::Error(MontyException::new(ExcType::ValueError, Some("host failed".to_owned()))),
+                PrintWriter::Disabled,
+            )
             .unwrap_err();
         errors.push(err.to_string());
     }
@@ -611,37 +634,37 @@ fn external_function_as_itertools_callable_raises_not_implemented() {
       File "test.py", line 3, in <module>
         list(itertools.takewhile(ext_fn, [1]))
         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
+    ValueError: host failed
 
     Traceback (most recent call last):
       File "test.py", line 3, in <module>
         list(itertools.dropwhile(ext_fn, [1]))
         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
+    ValueError: host failed
 
     Traceback (most recent call last):
       File "test.py", line 3, in <module>
         list(itertools.filterfalse(ext_fn, [1]))
         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
+    ValueError: host failed
 
     Traceback (most recent call last):
       File "test.py", line 3, in <module>
         list(itertools.starmap(ext_fn, [(1,)]))
         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
+    ValueError: host failed
 
     Traceback (most recent call last):
       File "test.py", line 3, in <module>
         list(itertools.accumulate([1, 2], ext_fn))
         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
+    ValueError: host failed
 
     Traceback (most recent call last):
       File "test.py", line 3, in <module>
         list(itertools.groupby([1], ext_fn))
         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
+    ValueError: host failed
     "#);
 }
 

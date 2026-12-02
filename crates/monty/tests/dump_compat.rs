@@ -333,6 +333,124 @@ fn older_version_fixtures_load_and_resume() {
     }
 }
 
+#[test]
+fn older_dumps_retain_iterator_semantics_after_redump() {
+    for version in [14, 17] {
+        let bytes = fs::read(fixture_path_for(version)).unwrap();
+        let Session::Suspended(progress) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected a suspended fixture");
+        };
+        let progress = progress
+            .into_function_call()
+            .unwrap()
+            .resume(MontyObject::int(41), PrintWriter::Disabled)
+            .unwrap();
+        let (mut repl, _) = progress.into_complete().unwrap();
+        repl.feed_run(
+            r"
+assert zip([1], [2]) == [(1, 2)]
+assert enumerate(['x']) == [(0, 'x')]
+assert reversed([1, 2]) == [2, 1]
+assert type(zip) is type(len)
+
+def later():
+    return zip([1], [2]), type(reversed)
+
+assert later() == ([(1, 2)], type(len))
+assert eval('enumerate([2])') == [(0, 2)]
+
+from collections import Counter, defaultdict, deque
+
+def items():
+    yield legacy_host()
+
+for collect in (list, tuple, set, frozenset, bytes, dict, deque, Counter, lambda source: defaultdict(None, source)):
+    try:
+        collect(items())
+        assert False, 'expected synchronous collection'
+    except NotImplementedError:
+        pass
+
+from itertools import islice, takewhile
+
+for consume in (all, any, min, max, sum, sorted, lambda source: list(islice(source, 1))):
+    try:
+        consume(items())
+        assert False, 'expected synchronous iteration'
+    except NotImplementedError:
+        pass
+
+for consume in (min, max, sorted):
+    try:
+        consume([1], key=legacy_host)
+        assert False, 'expected synchronous key'
+    except NotImplementedError:
+        pass
+
+try:
+    next(takewhile(legacy_host, [1]))
+    assert False, 'expected synchronous predicate'
+except NotImplementedError:
+    pass
+
+try:
+    next(iter(legacy_host, None))
+    assert False, 'expected synchronous callable iteration'
+except NotImplementedError:
+    pass
+
+if eager_map_filter:
+    assert map(abs, [-1]) == [1]
+    assert map(pow, [2, 3], [3, 2]) == [8, 9]
+    assert filter(None, [0, 1]) == [1]
+    assert type(map) is type(len)
+else:
+    assert type(map(abs, [-1])) is map
+    assert type(filter(None, [0, 1])) is filter
+
+    class Empty:
+        def __iter__(self): return self
+        def __next__(self): raise StopIteration('legacy payload')
+
+    try:
+        next(map(pow, Empty(), [], strict=True))
+        assert False, 'expected StopIteration'
+    except StopIteration as exc:
+        assert str(exc) == 'legacy payload'
+",
+            vec![
+                ("legacy_host".to_owned(), MontyObject::function("legacy_host", None)),
+                ("eager_map_filter".to_owned(), MontyObject::bool(version < 17)),
+            ],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+
+        let progress = repl
+            .feed_start(
+                "legacy_host()\nassert isinstance(map(abs, []), list) == eager_map_filter\nzip([3], [4])",
+                vec![],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        let bytes = dump("fixture.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+        drop(progress.into_repl());
+        let Session::Suspended(progress) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected a suspended re-dump");
+        };
+        let progress = progress
+            .into_function_call()
+            .unwrap()
+            .resume(MontyObject::none(), PrintWriter::Disabled)
+            .unwrap();
+        let (_, value) = progress.into_complete().unwrap();
+        assert_eq!(
+            value,
+            MontyObject::list([MontyObject::tuple([MontyObject::int(3), MontyObject::int(4)])])
+        );
+    }
+}
+
 /// The class definitions in `dataclasses_v13.bin`, kept for reference: the
 /// fixture was written by the 1.1.0 release, before `@dataclass` generated
 /// methods. It must never be regenerated, since this build writes generated

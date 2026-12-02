@@ -1,18 +1,14 @@
-//! Implementation of the reversed() builtin function.
+//! Argument binding for `reversed()`.
 
 use crate::{
     args::{ArgValues, FromArgs},
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::HeapData,
-    types::{List, iter::collect_owned_iterable},
+    types::{List, iter::collect_owned_iterable, map_filter::reverse},
     value::Value,
 };
 
-/// Argument shape for `reversed(sequence, /)` — positional-only, so
-/// `style = unpack` gives CPython's exact-arity wording
-/// (`reversed expected 1 argument, got 2`) and the blanket
-/// `reversed() takes no keyword arguments` rejection.
 #[derive(FromArgs)]
 #[from_args(name = "reversed", style = unpack)]
 struct ReversedArgs {
@@ -20,38 +16,27 @@ struct ReversedArgs {
     sequence: Value,
 }
 
-/// Implementation of the reversed() builtin function.
-///
-/// Returns a list with elements in reverse order.
-/// Note: In Python this returns an iterator, but we return a list for simplicity.
-pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let ReversedArgs { sequence } = ReversedArgs::from_args(args, vm)?;
+    reverse::new(sequence, vm)
+}
+
+/// Reverses a materialized sequence for older sessions.
+pub(crate) fn legacy_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReversedArgs { sequence } = ReversedArgs::from_args(args, vm)?;
 
-    // Being iterable is not enough: CPython needs `__reversed__`, or
-    // `__len__` + `__getitem__`. Check before iterating so unordered and
-    // one-shot iterables are rejected rather than silently reversed.
     if !is_reversible(&sequence, vm) {
         let err = ExcType::type_error_not_reversible(&sequence.py_type_name(vm));
         sequence.drop_with(vm);
         return Err(err);
     }
 
-    // Collect all items
     let mut items: Vec<_> = collect_owned_iterable(sequence, vm)?;
-
-    // Reverse in place
     items.reverse();
 
     Ok(Value::allocate(List::new(items), vm.heap))
 }
 
-/// Whether `reversed()` accepts this value, mirroring CPython's requirement of
-/// `__reversed__` or `__len__` + `__getitem__`.
-///
-/// Deliberately a positive allowlist: a newly iterable type must opt in here
-/// rather than becoming reversible by accident. Sets and iterators are excluded
-/// (no ordering / one-shot), as are user instances — `__reversed__` is not
-/// dispatched, see `limitations/classes.md`.
 fn is_reversible(value: &Value, vm: &VM<'_>) -> bool {
     match value {
         Value::InternString(_) | Value::InlineString(_) | Value::InternBytes(_) => true,

@@ -9,11 +9,22 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bytecode::VM,
+    args::ArgValues,
+    builtins::BuiltinsFunctions,
+    bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{HeapData, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
-    types::itertools::{ItertoolsIter, step::next_source},
+    modules::itertools::can_iterate_inline,
+    types::{
+        Type,
+        itertools::{
+            ItertoolsIter,
+            step::next_source,
+            suspended::{builtin, helper, type_value},
+        },
+    },
     value::Value,
 };
 
@@ -176,6 +187,69 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
             return Ok(None);
         }
     }
+}
+
+pub(crate) const SOURCE: &str = r"
+def __monty_tee(consumer, block, source, next_, store, stop):
+    try:
+        item = next_(source)
+    except stop:
+        raise stop
+    store(block, item)
+    return next_(consumer)
+";
+
+pub(super) fn next_call<'h>(
+    iter: &mut HeapObjectRead<'h, ItertoolsIter>,
+    vm: &mut VM<'h>,
+) -> RunResult<Option<CallResult>> {
+    loop {
+        let (block_id, index) = position(iter, vm);
+        if let Some(item) = read_block(block_id, vm, |block, heap| {
+            block.items.get(index).map(|item| item.clone_with_heap(heap))
+        }) {
+            set_position(iter, block_id, index + 1, vm);
+            return Ok(Some(CallResult::Value(item)));
+        }
+        if index == BLOCK {
+            let next_id = jump(block_id, vm);
+            set_position(iter, next_id, 0, vm);
+            continue;
+        }
+        if vm.frozen_argument_is_active(FrozenFunction::ItertoolsTee, 1, block_id) {
+            return Err(ExcType::tee_reentered());
+        }
+        let source = read_block(block_id, vm, |block, heap| block.source.clone_with_heap(heap));
+        if can_iterate_inline(&source, vm) {
+            source.drop_with(vm);
+            return next(iter, vm).map(|item| item.map(CallResult::Value));
+        }
+        let consumer = iter.clone_value(vm.heap);
+        vm.heap.inc_ref(block_id);
+        return vm
+            .call_frozen_exact(
+                FrozenFunction::ItertoolsTee,
+                [
+                    consumer,
+                    Value::Ref(block_id),
+                    source,
+                    builtin(BuiltinsFunctions::Next),
+                    helper(FrozenFunctions::ItertoolsTeeStore),
+                    type_value(Type::StopIteration),
+                ],
+            )
+            .map(Some);
+    }
+}
+
+pub(crate) fn store(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let (block, item) = args.get_two_args("tee_store", vm.heap)?;
+    defer_drop!(block, vm);
+    let Value::Ref(block_id) = *block else {
+        unreachable!("tee stores items in an owned block")
+    };
+    write_block(block_id, vm, |block| block.items.push(item));
+    Ok(Value::None)
 }
 
 /// A `_tee_dataobject` is not itself iterable; only the `_tee`s that read one

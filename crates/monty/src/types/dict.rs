@@ -773,6 +773,14 @@ impl Dict {
         self.into_iter()
     }
 
+    pub(crate) fn reverse_start(&self) -> usize {
+        self.table.reverse_start()
+    }
+
+    pub(crate) fn step_back(&self, before: &mut usize) -> Option<(&Value, &Value)> {
+        self.table.step_back(before).map(|entry| (&entry.key, &entry.value))
+    }
+
     /// Clones the pair after `cursor`, applying the dict iterator's guards.
     ///
     /// For Rust-side walks that run Python between steps and so cannot hold a
@@ -838,7 +846,7 @@ impl Dict {
     /// Runs synchronously for a dict source, reusing cached hashes.
     /// `Ok(None)` leaves the arguments for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
-        if source.get_as::<Self>(vm.heap).is_some() {
+        if vm.interns.legacy_iterator_mode.is_some() || source.get_as::<Self>(vm.heap).is_some() {
             let source = mem::replace(source, Value::Undefined);
             let extras = mem::replace(extras, KwargsValues::Empty);
             return Self::init_sync(vm, Some(source), extras).map(Some);

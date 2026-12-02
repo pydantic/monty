@@ -4,7 +4,7 @@
 //! functions for executing function calls. The main entry points are the `exec_*`
 //! methods which are called from the VM's main dispatch loop.
 
-use std::mem;
+use std::{iter::once, mem};
 
 use monty_types::{MontyUuid, OsFunctionCall};
 
@@ -834,6 +834,21 @@ impl<'h> VM<'h> {
 
         let coroutine = Coroutine::new(func_id, namespace, None);
         CallResult::Value(Value::allocate(coroutine, self.heap))
+    }
+
+    /// Tests whether a frozen frame holds an object in a particular argument slot.
+    /// The frame owns the reference until it returns, unwinds, or is abandoned.
+    pub(crate) fn frozen_argument_is_active(&self, function: FrozenFunction, slot: usize, object: HeapId) -> bool {
+        let Some(id) = self.interns.frozen_function(function) else {
+            return false;
+        };
+        once(&self.current_frame)
+            .chain(self.suspended_frames.iter())
+            .any(|frame| {
+                frame.function_id == Some(id)
+                    && matches!(self.stack.get(frame.stack_base() + slot), Some(Value::Ref(owner)) if *owner == object)
+            })
+            || self.scheduler.saved_argument_is_active(id, slot, object)
     }
 
     /// Calls an internal function, compiling it on first use.

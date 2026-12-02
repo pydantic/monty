@@ -125,17 +125,16 @@ order and error wording, but with these divergences:
     runs to completion synchronously, so it cannot yield to the host, and an
     external-function `__init__` raises `NotImplementedError` rather than
     suspending.
-- **`__eq__`/`__hash__`/`__index__` cannot suspend**: like `__repr__`/`__str__`
-    they run to completion synchronously, so one that calls an external/OS
-    function raises rather than yielding to the host. An exception raised by
-    `__eq__` terminates the run instead of being catchable by a `try` around the
-    comparison.
+- `__eq__`, `__hash__` and most invocations of `__index__` run synchronously.
+    `enumerate()` can suspend in the `__index__` method of its `start` argument.
+    A `try` around a comparison cannot catch an exception raised by `__eq__`.
 - **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
     `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
     `__trunc__`, binary numeric dunders (including reflected forms), and `__getitem__`, `__setitem__` and `__delitem__`
     run synchronously.
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
+    The `reversed()` fallback can also suspend in `__len__` and `__getitem__`.
 - **Ordering dunders are still not dispatched**; see the entry above.
     Instances are always truthy (no `__bool__`/`__len__` dispatch).
 - **Python-defined bound methods compare and hash by identity**: each `obj.method` access
@@ -453,7 +452,11 @@ every construction request. Divergences:
     Every decorator in a stack reports that same location; only the callee frame
     identifies which one raised.
 - Dunder protocols not dispatched for user-defined instances include `__new__`, `__ne__`, ordering comparisons,
-    `__bool__`, `__len__`, `__complex__`, `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
+    `__complex__`, `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
+    `len(obj)` raises `TypeError` for a user instance even if its class defines `__len__`.
+    `all()`, `any()`, `filter()`, `sorted(reverse=...)`, and the `itertools` predicate and selector adaptors can
+    suspend when testing truth through `__bool__` or `__len__`. Conditions in ordinary Python code still treat
+    user instances as truthy.
     Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder,
     except `@=`, which is rejected at compile time.
     `__ne__` is always the negation of `__eq__`, so a custom `__ne__` is ignored.
@@ -478,19 +481,13 @@ every construction request. Divergences:
     indexing is unaffected: `[1, 2, 3][10**30]` raises `IndexError` as CPython
     does.
 - `__contains__` cannot suspend on an external or OS call; it raises `NotImplementedError` inside the method.
-    `__iter__` and `__next__` have the same restriction in synchronous native iterator consumers such as `sorted()`.
+    `__iter__` and `__next__` have the same restriction in synchronous native iterator consumers such as `str.join()`.
     These methods can suspend in collection constructors, `for` loops, comprehensions, direct `iter()` and `next()` calls,
-    and `functools.reduce()`.
+    and iteration consumers such as `functools.reduce()` and `sorted()`.
     See [iter.md](iter.md) for other iteration restrictions.
-    Two related protocols are still not dispatched:
-    - the legacy `__getitem__`-only fallback: CPython iterates a class defining
-        `__getitem__` but not `__iter__` from index 0 until `IndexError`, while
-        Monty reports it as not iterable. (`monty -t` accepts `iter(obj)` for
-        such a class, so this fails only at runtime, see [iter.md](iter.md).)
-    - `__reversed__`, so `reversed(obj)` on any user instance raises
-        `TypeError: '{cls}' object is not reversible`. That matches CPython for a
-        class defining neither `__reversed__` nor `__len__` + `__getitem__`, and
-        diverges for one that does.
+- **Forward iteration requires `__iter__`.** CPython can also iterate a class with only `__getitem__`, starting at
+    index 0 and stopping on `IndexError`.
+    `monty -t` accepts `iter(obj)` for such a class, which raises `TypeError` at runtime.
 - `__next__` is looked up on the class only, never the instance `__dict__`.
 - **A `__contains__` returning a user instance is always `True`.** The result is
     coerced by Monty's truthiness, which reports every instance as truthy (see

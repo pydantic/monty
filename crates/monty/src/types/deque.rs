@@ -246,7 +246,7 @@ impl Deque {
     ///
     /// Buffers all items before applying `maxlen`.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, maxlen: Option<usize>) -> RunResult<Option<Value>> {
-        if source.py_type(vm).is_sync_iterable() {
+        if vm.interns.legacy_iterator_mode.is_some() || source.py_type(vm).is_sync_iterable() {
             let source = mem::replace(source, Value::Undefined);
             let items = collect_owned_iterable(source, vm)?;
             let (deque, evicted) = Self::new(items, maxlen);

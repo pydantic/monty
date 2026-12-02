@@ -18,7 +18,7 @@ use smallvec::SmallVec;
 use timsort::{SortAborted, sort_short, timsort};
 
 use crate::{
-    args::{ArgValues, FromArgs, LaxBool},
+    args::{ArgValues, FromArgs},
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{RunError, RunResult},
@@ -30,16 +30,14 @@ use crate::{
 /// Argument shape for `list.sort(*, key=None, reverse=False)` and, by
 /// extension, the kwargs accepted by the `sorted()` builtin. Both fields
 /// are keyword-only (CPython rejects positional `key`/`reverse`). `key` is
-/// held as a raw `Option<Value>` so callers can normalise `key=None` to
-/// "no key"; `reverse` uses [`LaxBool`] to match CPython's `bool()`-style
-/// truth test (so `reverse=[]` is `False`, not a `TypeError`).
+/// read before evaluating the truth of `reverse`.
 #[derive(FromArgs)]
 #[from_args(name = "sort")]
 struct ListSortArgs {
-    #[from_args(kw_only, default)]
-    key: Option<Value>,
-    #[from_args(kw_only, default = LaxBool::new(false))]
-    reverse: LaxBool,
+    #[from_args(kw_only, default = Value::None)]
+    key: Value,
+    #[from_args(kw_only, default = Value::Bool(false))]
+    reverse: Value,
 }
 
 /// Parses `key`/`reverse` kwargs and sorts `items` in place. The single
@@ -48,16 +46,16 @@ struct ListSortArgs {
 /// read `sort() got an unexpected keyword argument 'X'` (matching
 /// CPython, whose `sorted` delegates to `list.sort` internally).
 pub fn parse_and_sort(items: &mut [Value], args: ArgValues, vm: &mut VM<'_>) -> RunResult<()> {
+    let (key, reverse) = parse_args(args, vm)?;
+    defer_drop!(key, vm);
+    defer_drop!(reverse, vm);
+    let key = (!matches!(key, Value::None)).then_some(key);
+    sort_values(items, key, reverse.py_bool(vm)?, vm)
+}
+
+pub(crate) fn parse_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let ListSortArgs { key, reverse } = ListSortArgs::from_args(args, vm)?;
-    let key_fn = match key {
-        Some(v) if matches!(v, Value::None) => {
-            v.drop_with(vm);
-            None
-        }
-        other => other,
-    };
-    defer_drop!(key_fn, vm);
-    sort_values(items, key_fn.as_ref(), reverse.bool(), vm)
+    Ok((key, reverse))
 }
 
 /// Sorts `values` in place, ordering by `key_fn(value)` when given, else by the values themselves.
@@ -75,10 +73,7 @@ pub fn sort_values(values: &mut [Value], key_fn: Option<&Value>, reverse: bool, 
             let item = item.clone_with_heap(vm);
             keys.push(vm.evaluate_function(f, ArgValues::One(item))?);
         }
-        let mut indices = identity_permutation(values.len());
-        let result = sort_indices(&mut indices, keys, reverse, vm);
-        apply_permutation(values, &mut indices);
-        result
+        sort_precomputed(values, keys, reverse, vm)
     } else if let Some(order) = TotalOrder::of(values, vm) {
         let vm: &VM<'_> = vm;
         with_reversal(values, reverse, |values| {
@@ -98,6 +93,13 @@ pub fn sort_values(values: &mut [Value], key_fn: Option<&Value>, reverse: bool, 
         apply_permutation(values, &mut indices);
         result
     }
+}
+
+pub(crate) fn sort_precomputed(values: &mut [Value], keys: &[Value], reverse: bool, vm: &mut VM<'_>) -> RunResult<()> {
+    let mut indices = identity_permutation(values.len());
+    let result = sort_indices(&mut indices, keys, reverse, vm);
+    apply_permutation(values, &mut indices);
+    result
 }
 
 /// Stably sorts `indices` so that `values[indices[0]], values[indices[1]], ...` ascend under Python's `<`.

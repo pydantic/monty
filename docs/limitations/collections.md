@@ -29,15 +29,6 @@ too, rather than something that type-checks and then fails at runtime.
 - **Returned to the host as a plain `list`**, so the `maxlen` bound and the
     deque-ness are lost; sending it back yields a `list`. (Same as
     defaultdict/Counter, which arrive as plain dicts.)
-- **Mutation during iteration is not detected through `enumerate`/`zip`/`reversed`**:
-    those are eager (see [builtins.md](builtins.md)), so
-    the deque is fully read before the loop body runs. `for x in d` and explicit
-    `iter()`/`next()` detect it exactly as CPython does.
-- **Extending from an eager builtin loses the partial result when it raises.**
-    `extend`/`extendleft`/`+=` append each item as the source yields it, so an
-    iterator raising part-way leaves the earlier items in place, as in CPython.
-    But `zip` and `enumerate` are eager (see [builtins.md](builtins.md)), so `d += enumerate(xs)` with a raising
-    source raises before the extend begins and appends nothing, where CPython appends whatever was yielded first.
 
 Subclassing (`class Q(deque)`) raises `TypeError`: Monty only supports inheriting from Python-defined classes
 and `object` (see [classes.md](classes.md#inheritance)).

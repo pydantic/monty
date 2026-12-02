@@ -4,28 +4,51 @@ use smallvec::smallvec;
 
 use crate::{
     args::ArgValues,
-    bytecode::VM,
+    builtins::Builtins,
+    bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext},
-    types::{List, allocate_tuple},
+    modules::ModuleFunctions,
+    types::{Instance, List, Type, allocate_tuple, instance::validate_int_dunder_result, map_filter::MapFilter},
     value::Value,
 };
 
-/// Implementation of the enumerate() builtin function.
-///
-/// Returns a list of (index, value) tuples.
-/// Note: In Python this returns an iterator, but we return a list for simplicity.
-pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (iterable, start) = extract_enumerate_args(args, vm)?;
-    // Guard `start` before building the iterator: a non-iterable `iterable`
-    // errors out of `py_iter`, and a heap-backed start must not leak.
+    let start = start.unwrap_or(Value::Int(0));
+    if start.get_as::<Instance>(vm.heap).is_some() {
+        return vm.call_frozen_exact(
+            FrozenFunction::EnumerateInit,
+            [
+                iterable,
+                start,
+                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EnumerateIndex)),
+                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EnumerateValidateIndex)),
+                Value::Builtin(Builtins::Type(Type::Iterator)),
+                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BuildEnumerate)),
+            ],
+        );
+    }
+    let mut iterable = DropGuard::new(iterable, vm);
+    let index = {
+        let vm = iterable.ctx();
+        defer_drop!(start, vm);
+        start.py_index(vm)?
+    };
+    let (iterable, vm) = iterable.into_parts();
+    MapFilter::new_enumerate(index, iterable, vm)
+}
+
+/// Materializes an i64-indexed list for older sessions.
+pub(crate) fn legacy_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let (iterable, start) = extract_enumerate_args(args, vm)?;
     defer_drop!(start, vm);
     let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
 
-    // Get start index (default 0)
     let mut index: i64 = match start {
         Some(Value::Int(n)) => *n,
         Some(Value::Bool(b)) => i64::from(*b),
@@ -45,14 +68,33 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (result, vm) = result_guard.as_parts_mut();
 
     while let Some(item) = iter.py_next(vm)? {
-        // Create tuple (index, item)
         let tuple_val = allocate_tuple(smallvec![Value::Int(index), item], vm.heap);
         result.push(tuple_val);
-        index += 1;
+        index = index.wrapping_add(1);
     }
 
     let (result, vm) = result_guard.into_parts();
     Ok(Value::allocate(List::new(result), vm.heap))
+}
+
+pub(crate) const ENUMERATE_INIT_SOURCE: &str = r"
+def __monty_enumerate_init(iterable, start, index, validate, iter_, build):
+    start = validate(index(start))
+    return build(start, iter_(iterable))
+";
+
+pub(crate) fn call_index(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let start = args.get_one_arg("enumerate_index", vm.heap)?;
+    defer_drop!(start, vm);
+    let instance = start
+        .read_as::<Instance>(vm.heap)
+        .expect("enumerate retains the index provider");
+    instance.call_index(vm)
+}
+
+pub(crate) fn validate_index(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let result = args.get_one_arg("enumerate_validate_index", vm.heap)?;
+    validate_int_dunder_result(result, "__index__", vm)
 }
 
 /// Extracts `enumerate(iterable, start=0)` arguments, faithfully mirroring

@@ -100,6 +100,10 @@ impl List {
         SequenceItems::from_slice(&self.items)
     }
 
+    pub(crate) fn take_items(&mut self) -> Vec<Value> {
+        mem::take(&mut self.items)
+    }
+
     pub(crate) fn swap(&mut self, i: usize, j: usize) {
         self.items.swap(i, j);
     }
@@ -330,7 +334,7 @@ impl List {
     /// Runs synchronously when iteration needs no Python execution or suspension.
     /// `Ok(None)` leaves the source for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
-        if source.py_type(vm).is_sync_iterable() {
+        if vm.interns.legacy_iterator_mode.is_some() || source.py_type(vm).is_sync_iterable() {
             let source = mem::replace(source, Value::Undefined);
             return Self::init_sync(vm, source).map(Some);
         }
@@ -1299,7 +1303,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         // when we're done. Done *before* parsing args so the reentrancy guard is
         // in place if parsing somehow allocates or drops user values that run
         // arbitrary code.
-        let items = mem::take(&mut list.get_mut(vm.heap).items);
+        let items = list.get_mut(vm.heap).take_items();
         defer_drop_mut!(items, vm);
 
         let sort_result = parse_and_sort(items, args, vm);

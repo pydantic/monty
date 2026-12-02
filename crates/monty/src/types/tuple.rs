@@ -152,7 +152,7 @@ impl Tuple {
         if source.get_as::<Self>(vm.heap).is_some() {
             return Ok(Some(mem::replace(source, Value::Undefined)));
         }
-        if source.py_type(vm).is_sync_iterable() {
+        if vm.interns.legacy_iterator_mode.is_some() || source.py_type(vm).is_sync_iterable() {
             let source = mem::replace(source, Value::Undefined);
             let items = collect_owned_iterable(source, vm)?;
             return Ok(Some(allocate_tuple(items, vm.heap)));
