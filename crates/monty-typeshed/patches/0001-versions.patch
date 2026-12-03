@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,349 +1,55 @@
+@@ -1,349 +1,56 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -327,7 +327,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -timeit: 3.0-
 -tkinter: 3.0-
 -tkinter.tix: 3.0-3.12
--token: 3.0-
+ token: 3.0-
 -tokenize: 3.0-
  tomllib: 3.11-
 -trace: 3.0-
