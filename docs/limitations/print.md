@@ -39,27 +39,16 @@ Output to an `io.StringIO` stays in the stream.
 
 ## Chunk boundaries
 
-Chunk boundaries carry no meaning. The worker holds output in a buffer and
-sends it when the buffer reaches roughly 8 KiB or its oldest byte has waited
-out the flush interval (5 ms by default), so:
+Chunk boundaries carry no meaning.
+Streaming workers send output when the buffer reaches roughly 8 KiB or its oldest byte has waited out the flush interval (5 ms by default).
 
 - One `print()` can arrive in several callbacks, and several `print()` calls
     can arrive in one. A chunk does not correspond to a call, a line, or an
     argument.
-- Output that is printed and then followed by silence is released by the
-    interpreter's periodic checkpoint, so it does not wait for the next
-    `print()`.
-- That checkpoint sits in the bytecode dispatch loop, so it only fires between
-    instructions. One long native operation — a large `sort`, a regex scan,
-    `json.dumps` over a big structure — holds whatever was buffered for as long
-    as it runs, however short the interval. This is the one case where the
-    interval does not bound the wait. The output is late, never dropped: the
-    buffer is still drained before the next host call and at the end of the
-    turn, so a host that needs liveness here can set the interval to 0 and get a
-    callback as each line is written.
-- Both streams share that one buffer, so output alternating between them is
-    batched like any other; the callback is still called once per run, so a
-    chunk never mixes the two.
+- On a streaming worker, output can arrive without another `print()` call, but a long operation such as a sort
+    can delay it beyond the flush interval.
+    Set the interval to `0` to receive each completed line as it is written.
+- A chunk never mixes stdout and stderr.
 - Ordering is exact, between the streams as well, and the buffer is always
     drained before a host call or the end of a run, so output cannot arrive
     after the event it preceded.
@@ -98,32 +87,17 @@ Check out a fresh session before running more code.
 `CollectString` and `CollectStreams` (Rust `PrintWriter` variants and the
 matching `pydantic_monty` collectors) accumulate print output in **host-side**
 buffers. That growth is **not** covered by `ResourceLimits.max_memory`
-(heap-only, and in the pool only on the worker).
+(in the pool, that limit applies only to the worker).
 
 - Default cap: **10 MiB** (`DEFAULT_MAX_PRINT_COLLECT_BYTES`).
-- Exceeding the cap fails with `memory limit exceeded: {used} bytes > {limit} bytes` (same wording as heap
-    `ResourceError::Memory`), but *what raises* and
-    *who can catch it* differ by host:
-    - **In-process Rust** (`PrintWriter::CollectString`/`CollectStreams`): the
-        error is raised inside the VM as an ordinary `MemoryError`, so sandboxed
-        code **can** catch it with `except MemoryError`. Unlike a real resource
-        limit it is a catchable `RunError::Exc`, not `UncatchableExc`.
-    - **Pool hosts** (`pydantic_monty`, `@pydantic/monty`): the cap is enforced
-        in the client as print events arrive, so it fails the protocol *turn*
-        rather than raising into the VM. Sandboxed code cannot catch it, and the
-        host sees `MontyRuntimeError` whose inner exception is `MemoryError`
-        (`exc.exception()` in Python, `err.exception.typeName` in JS). The JS
-        check is its own TypeScript implementation
-        (`crates/monty-js/ts/print.ts`), not the Rust `PrintWriter`.
+- Exceeding the cap fails with `memory limit exceeded: {used} bytes > {limit} bytes`.
+    - **In-process Rust**: sandboxed code can catch the `MemoryError`.
+    - **Pool hosts** (`pydantic_monty`, `@pydantic/monty`): sandboxed code cannot catch the error.
+        The host sees `MontyRuntimeError` with an inner `MemoryError` (`exc.exception()` in Python,
+        `err.exception.typeName` in JS).
 - Pass `max_bytes=None` to disable the cap (trusted hosts only).
-- Every `CollectStreams` also charges a fixed **64 bytes** per retained entry
-    toward the cap, since a retained entry costs vector and `String` bookkeeping
-    that is not text: without it, output alternating between the streams would
-    hold roughly 64x the host memory the cap accounts for. So the cap bounds
-    entries as well as payload, and a run collects less text than `max_bytes`
-    suggests — a fragment per entry caps out at `max_bytes / 65` of them.
-    Rust `PrintWriter::CollectStreams` merges consecutive same-stream fragments,
-    so an ordinary `print()` pays the overhead once.
+- `CollectStreams` charges **64 bytes** per retained entry in addition to the text.
+    Rust `PrintWriter::CollectStreams` merges consecutive same-stream fragments.
 - Entries follow the chunk boundaries above, not `print()` calls: several
     prints usually collect into one entry. Set `print_flush_interval=0` to get
     one entry per completed line.
@@ -135,5 +109,3 @@ buffers. That growth is **not** covered by `ResourceLimits.max_memory`
     rather than Python tuples. The cap is a **logical UTF-8 charge**, not a hard
     V8/host-RSS bound: JS stores strings as UTF-16, so host RSS can exceed the
     stated cap.
-- `Stdout` / `Disabled` / `Callback` are unchanged; `Callback` hosts can
-    already self-limit by returning an error.
