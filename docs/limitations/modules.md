@@ -60,6 +60,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `textwrap`      | [vendored](#vendored-cpython-modules) |
 | `this`          | [vendored](#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                    |
+| `token`         | [vendored](#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)              |
 | `typing`        | [typing.md](typing.md)                |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)      |
@@ -107,7 +108,7 @@ typeshed's `abc` declarations.
 ## Vendored CPython modules
 
 `colorsys`, `heapq`, `html` (with `html.entities`, `html.parser` and their helper `_markupbase`), `io`, `keyword`,
-`shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/` source, copied from the release pinned in
+`shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own `Lib/` source, copied from the release pinned in
 `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
 They differ from CPython's modules in how they are loaded:
 
