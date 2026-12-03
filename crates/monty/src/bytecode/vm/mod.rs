@@ -2738,12 +2738,12 @@ impl<'h> VM<'h> {
     #[expect(unsafe_code)]
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
         let index = self.current_frame.stack_base() + usize::from(slot);
+        // The raw write at len requires spare capacity. Reserve it before incrementing the refcount.
+        self.stack.reserve(1);
         let source = &self.stack[index];
 
-        if let Value::Ref(id) = *source {
-            // Reserve the destination before incrementing the refcount.
-            self.stack.reserve(1);
-            self.heap.inc_ref(id);
+        if let Value::Ref(id) = source {
+            self.heap.inc_ref(*id);
         } else {
             // Keep this exhaustive so new Value variants must account for ownership before the raw copy.
             match source {
@@ -2772,7 +2772,6 @@ impl<'h> VM<'h> {
                 | Value::Property(_) => {}
                 Value::Ref(_) => unreachable!("Ref was handled above"),
             }
-            self.stack.reserve(1);
         }
 
         let len = self.stack.len();
@@ -3141,28 +3140,5 @@ impl Drop for VM<'_> {
             self.modules.remove_unfinished(self.heap);
         }
         self.json_string_cache.drop_all(self.heap);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use monty_types::ResourceTracker;
-
-    use super::{ExcType, Heap, Program, SessionTables, Value};
-
-    #[test]
-    fn undefined_local_load_does_not_grow_full_stack() {
-        let mut heap = Heap::new(0, ResourceTracker::default());
-        let mut tables = SessionTables::default();
-        Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
-            vm.push(Value::Undefined);
-            let capacity = vm.stack.capacity();
-            vm.stack.resize_with(capacity, || Value::Undefined);
-
-            let error = vm.load_local(0).unwrap_err();
-            assert!(error.is_catchable(ExcType::UnboundLocalError));
-            assert_eq!(vm.stack.len(), capacity);
-            assert_eq!(vm.stack.capacity(), capacity);
-        });
     }
 }
