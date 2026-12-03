@@ -1,9 +1,8 @@
-use monty_types::{PrintWriter, ResourceTracker};
+use monty_types::ResourceTracker;
 
 use super::*;
 use crate::{
-    bytecode::VM,
-    heap::{Heap, HeapReader},
+    heap::Heap,
     run::{Program, SessionTables},
     types::PyTrait,
     value::Value,
@@ -79,12 +78,11 @@ fn uncached_interned_character_lengths_are_recounted() {
         tables.interns.strings.push(entry);
         id
     });
-    HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-        let vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+    program.with_test_vm(&mut heap, &mut tables, |vm| {
         for (text, id) in texts.into_iter().zip(ids) {
             assert_eq!(vm.interns.known_str_char_len(id), None);
             assert_eq!(vm.interns.str_is_ascii(id), text.is_ascii());
-            assert_eq!(Value::InternString(id).py_len(&vm).unwrap(), Some(text.chars().count()));
+            assert_eq!(Value::InternString(id).py_len(vm).unwrap(), Some(text.chars().count()));
         }
     });
 }
