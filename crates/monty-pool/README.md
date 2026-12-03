@@ -268,7 +268,7 @@ feature, workers contain no telemetry recorder or telemetry hot path.
 
 ### Trace context
 
-The session span is a child of the span in `CheckoutOptions::telemetry`, the one current at checkout.
+When `CheckoutOptions::telemetry` supplies a parent span, the session span is its child.
 A feed, restore, or dump started with `TurnOptions::traceparent` is a child of the span it names.
 The checkout supplies the fallback parent. Resume calls extend the existing run and suspension spans.
 A feed parented that way carries the session span's ID as `checkout_span_id`, when the session span's exported ID
