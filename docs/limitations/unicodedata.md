@@ -19,7 +19,7 @@ Accessing these names raises `AttributeError`.
 
 - **Unicode version skew**: `unidata_version` reports `"16.0.0"` as in CPython 3.14.
     `category()` uses Unicode 16, `name()` and `lookup()` use Unicode 17, and `combining()`, `normalize()` and
-    `is_normalized()` use Unicode 18.
+    `is_normalized()` use Unicode 17.
     Results can differ for code points whose data changed between those versions.
 - `lookup` resolves character names and some aliases, but named sequences that
     CPython accepts (e.g. `"KEYCAP NUMBER SIGN"`) raise `KeyError`.

@@ -40,7 +40,7 @@ Output to an `io.StringIO` stays in the stream.
 ## Chunk boundaries
 
 Chunk boundaries carry no meaning.
-Streaming workers send output when the buffer reaches roughly 8 KiB or the flush interval (5 ms by default) elapses.
+Streaming workers send output when the buffer reaches roughly 8 KiB or its oldest byte has waited out the flush interval (5 ms by default).
 
 - One `print()` can arrive in several callbacks, and several `print()` calls
     can arrive in one. A chunk does not correspond to a call, a line, or an
