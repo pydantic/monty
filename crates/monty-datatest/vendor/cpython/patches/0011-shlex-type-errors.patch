@@ -2,6 +2,15 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
 
 --- a/test/test_shlex.py
 +++ b/test/test_shlex.py
+@@ -3,7 +3,7 @@
+ import os
+ import shlex
+ import unittest
+-from test.support import cpython_only
++from test.support import cpython_only  # ty: ignore[import-not-found]
+ 
+ 
+ # The original test data set was from shellwords, by Hartmut Goebel.
 @@ -169,7 +169,7 @@
  
      def testSplitNone(self):

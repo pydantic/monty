@@ -1,0 +1,941 @@
+Adapt the next CPython suites to Monty.
+
+Defer CPython-only imports and split portable checks from probes
+requiring unsupported APIs or CPython-only fixtures.
+
+--- a/test/support/__init__.py
++++ b/test/support/__init__.py
+@@ -627,9 +627,13 @@
+ is_wasm32 = is_emscripten or is_wasi
+ 
+ def skip_emscripten_stack_overflow():
++    if sys.platform == 'monty':
++        return _id
+     return unittest.skipIf(is_emscripten, "Exhausts stack on Emscripten")
+ 
+ def skip_wasi_stack_overflow():
++    if sys.platform == 'monty':
++        return _id
+     return unittest.skipIf(is_wasi, "Exhausts stack on WASI")
+ 
+ is_apple_mobile = sys.platform in {"ios", "tvos", "watchos"}
+@@ -1206,6 +1210,9 @@
+     -M) runs in a subprocess, so that the memory it uses and the address space
+     it fragments are released when it ends.  A dummy run stays in the process.
+     """
++    if sys.platform == 'monty':
++        return _id  # The Monty runner excludes big-memory methods.
++
+     def decorator(f):
+         from test.support import isolation
+ 
+@@ -1290,6 +1297,8 @@
+     """
+     Decorator for tests only applicable on CPython.
+     """
++    if sys.platform == 'monty':
++        return test  # The Monty runner excludes implementation-specific methods.
+     return impl_detail(cpython=True)(test)
+ 
+ def impl_detail(msg=None, **guards):
+@@ -2803,6 +2812,8 @@
+ 
+     Prefer run_with_limited_c_stack() for tests recursing to a fixed depth.
+     """
++    if sys.platform == 'monty':
++        return _id
+     return unittest.skipIf(
+         _has_huge_c_stack(depth),
+         f"the C stack is large enough for {depth} recursive calls")
+--- a/test/test_base64.py
++++ b/test/test_base64.py
+@@ -2,16 +2,19 @@
+ import base64
+ import binascii
+ import os
+-from array import array
++import sys
+ from test.support import cpython_only
+-from test.support import os_helper
+-from test.support import script_helper
+-from test.support.import_helper import ensure_lazy_imports
++
++if sys.platform != 'monty':
++    from array import array
++    from test.support import os_helper, script_helper
+ 
+ 
+ class LazyImportTest(unittest.TestCase):
+     @cpython_only
+     def test_lazy_import(self):
++        from test.support.import_helper import ensure_lazy_imports
++
+         ensure_lazy_imports("base64", {"re", "getopt"})
+ 
+ 
+@@ -21,6 +24,8 @@
+     def check_type_errors(self, f):
+         self.assertRaises(TypeError, f, "")
+         self.assertRaises(TypeError, f, [])
++
++    def check_buffer_type_errors(self, f):
+         multidimensional = memoryview(b"1234").cast('B', (2, 2))
+         self.assertRaises(TypeError, f, multidimensional)
+         int_data = memoryview(b"1234").cast('I')
+@@ -41,11 +46,14 @@
+            b"Y3ODkhQCMwXiYqKCk7Ojw+LC4gW117fQ==\n")
+         eq(base64.encodebytes(b"Aladdin:open sesame"),
+                               b"QWxhZGRpbjpvcGVuIHNlc2FtZQ==\n")
+-        # Non-bytes
++        self.check_type_errors(base64.encodebytes)
++
++    def test_encodebytes_buffers(self):
++        eq = self.assertEqual
+         eq(base64.encodebytes(bytearray(b'abc')), b'YWJj\n')
+         eq(base64.encodebytes(memoryview(b'abc')), b'YWJj\n')
+         eq(base64.encodebytes(array('B', b'abc')), b'YWJj\n')
+-        self.check_type_errors(base64.encodebytes)
++        self.check_buffer_type_errors(base64.encodebytes)
+ 
+     def test_decodebytes(self):
+         eq = self.assertEqual
+@@ -62,11 +70,14 @@
+         eq(base64.decodebytes(b''), b'')
+         eq(base64.decodebytes(b"QWxhZGRpbjpvcGVuIHNlc2FtZQ==\n"),
+                               b"Aladdin:open sesame")
+-        # Non-bytes
++        self.check_type_errors(base64.decodebytes)
++
++    def test_decodebytes_buffers(self):
++        eq = self.assertEqual
+         eq(base64.decodebytes(bytearray(b'YWJj\n')), b'abc')
+         eq(base64.decodebytes(memoryview(b'YWJj\n')), b'abc')
+         eq(base64.decodebytes(array('B', b'YWJj\n')), b'abc')
+-        self.check_type_errors(base64.decodebytes)
++        self.check_buffer_type_errors(base64.decodebytes)
+ 
+     def test_encode(self):
+         eq = self.assertEqual
+@@ -151,14 +162,6 @@
+            b"Y3ODkhQCMwXiYqKCk7Ojw+LC4gW117fQ==")
+         # Test with arbitrary alternative characters
+         eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=b'*$'), b'01a*b$cd')
+-        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=bytearray(b'*$')),
+-           b'01a*b$cd')
+-        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=memoryview(b'*$')),
+-           b'01a*b$cd')
+-        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=array('B', b'*$')),
+-           b'01a*b$cd')
+-        # Non-bytes
+-        self.check_other_types(base64.b64encode, b'abcd', b'YWJjZA==')
+         self.check_encode_type_errors(base64.b64encode)
+         self.assertRaises(TypeError, base64.b64encode, b"", altchars="*$")
+         # Test standard alphabet
+@@ -173,16 +176,24 @@
+            b"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNE"
+            b"RUZHSElKS0xNTk9QUVJTVFVWV1hZWjAxMjM0NT"
+            b"Y3ODkhQCMwXiYqKCk7Ojw+LC4gW117fQ==")
+-        # Non-bytes
+-        self.check_other_types(base64.standard_b64encode,
+-                               b'abcd', b'YWJjZA==')
+         self.check_encode_type_errors(base64.standard_b64encode)
+         # Test with 'URL safe' alternative characters
+         eq(base64.urlsafe_b64encode(b'\xd3V\xbeo\xf7\x1d'), b'01a-b_cd')
+-        # Non-bytes
++        self.check_encode_type_errors(base64.urlsafe_b64encode)
++
++    def test_b64encode_buffers(self):
++        eq = self.assertEqual
++        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=bytearray(b'*$')),
++           b'01a*b$cd')
++        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=memoryview(b'*$')),
++           b'01a*b$cd')
++        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=array('B', b'*$')),
++           b'01a*b$cd')
++        self.check_other_types(base64.b64encode, b'abcd', b'YWJjZA==')
++        self.check_other_types(base64.standard_b64encode,
++                               b'abcd', b'YWJjZA==')
+         self.check_other_types(base64.urlsafe_b64encode,
+                                b'\xd3V\xbeo\xf7\x1d', b'01a-b_cd')
+-        self.check_encode_type_errors(base64.urlsafe_b64encode)
+ 
+     def test_b64decode(self):
+         eq = self.assertEqual
+@@ -204,16 +215,12 @@
+         for data, res in tests.items():
+             eq(base64.b64decode(data), res)
+             eq(base64.b64decode(data.decode('ascii')), res)
+-        # Non-bytes
+-        self.check_other_types(base64.b64decode, b"YWJj", b"abc")
+         self.check_decode_type_errors(base64.b64decode)
+ 
+         # Test standard alphabet
+         for data, res in tests.items():
+             eq(base64.standard_b64decode(data), res)
+             eq(base64.standard_b64decode(data.decode('ascii')), res)
+-        # Non-bytes
+-        self.check_other_types(base64.standard_b64decode, b"YWJj", b"abc")
+         self.check_decode_type_errors(base64.standard_b64decode)
+ 
+         # Test with 'URL safe' alternative characters
+@@ -223,10 +230,13 @@
+         for data, res in tests_urlsafe.items():
+             eq(base64.urlsafe_b64decode(data), res)
+             eq(base64.urlsafe_b64decode(data.decode('ascii')), res)
+-        # Non-bytes
++        self.check_decode_type_errors(base64.urlsafe_b64decode)
++
++    def test_b64decode_buffers(self):
++        self.check_other_types(base64.b64decode, b"YWJj", b"abc")
++        self.check_other_types(base64.standard_b64decode, b"YWJj", b"abc")
+         self.check_other_types(base64.urlsafe_b64decode, b'01a-b_cd',
+                                b'\xd3V\xbeo\xf7\x1d')
+-        self.check_decode_type_errors(base64.urlsafe_b64decode)
+ 
+     def test_b64decode_altchars(self):
+         # Test with arbitrary alternative characters
+@@ -290,9 +300,10 @@
+         eq(base64.b32encode(b'abc'), b'MFRGG===')
+         eq(base64.b32encode(b'abcd'), b'MFRGGZA=')
+         eq(base64.b32encode(b'abcde'), b'MFRGGZDF')
+-        # Non-bytes
++        self.check_encode_type_errors(base64.b32encode)
++
++    def test_b32encode_buffers(self):
+         self.check_other_types(base64.b32encode, b'abcd', b'MFRGGZA=')
+-        self.check_encode_type_errors(base64.b32encode)
+ 
+     def test_b32decode(self):
+         eq = self.assertEqual
+@@ -307,9 +318,10 @@
+         for data, res in tests.items():
+             eq(base64.b32decode(data), res)
+             eq(base64.b32decode(data.decode('ascii')), res)
+-        # Non-bytes
++        self.check_decode_type_errors(base64.b32decode)
++
++    def test_b32decode_buffers(self):
+         self.check_other_types(base64.b32decode, b'MFRGG===', b"abc")
+-        self.check_decode_type_errors(base64.b32decode)
+ 
+     def test_b32decode_casefold(self):
+         eq = self.assertEqual
+@@ -452,10 +464,11 @@
+         eq = self.assertEqual
+         eq(base64.b16encode(b'\x01\x02\xab\xcd\xef'), b'0102ABCDEF')
+         eq(base64.b16encode(b'\x00'), b'00')
+-        # Non-bytes
++        self.check_encode_type_errors(base64.b16encode)
++
++    def test_b16encode_buffers(self):
+         self.check_other_types(base64.b16encode, b'\x01\x02\xab\xcd\xef',
+                                b'0102ABCDEF')
+-        self.check_encode_type_errors(base64.b16encode)
+ 
+     def test_b16decode(self):
+         eq = self.assertEqual
+@@ -469,20 +482,22 @@
+         # Case fold
+         eq(base64.b16decode(b'0102abcdef', True), b'\x01\x02\xab\xcd\xef')
+         eq(base64.b16decode('0102abcdef', True), b'\x01\x02\xab\xcd\xef')
+-        # Non-bytes
++        self.check_decode_type_errors(base64.b16decode)
++        # Non-alphabet characters
++        self.assertRaises(binascii.Error, base64.b16decode, '0102AG')
++        # Incorrect "padding"
++        self.assertRaises(binascii.Error, base64.b16decode, '010')
++
++    def test_b16decode_buffers(self):
++        eq = self.assertEqual
+         self.check_other_types(base64.b16decode, b"0102ABCDEF",
+                                b'\x01\x02\xab\xcd\xef')
+-        self.check_decode_type_errors(base64.b16decode)
+         eq(base64.b16decode(bytearray(b"0102abcdef"), True),
+            b'\x01\x02\xab\xcd\xef')
+         eq(base64.b16decode(memoryview(b"0102abcdef"), True),
+            b'\x01\x02\xab\xcd\xef')
+         eq(base64.b16decode(array('B', b"0102abcdef"), True),
+            b'\x01\x02\xab\xcd\xef')
+-        # Non-alphabet characters
+-        self.assertRaises(binascii.Error, base64.b16decode, '0102AG')
+-        # Incorrect "padding"
+-        self.assertRaises(binascii.Error, base64.b16decode, '010')
+ 
+     def test_a85encode(self):
+         eq = self.assertEqual
+@@ -517,9 +532,6 @@
+             eq(base64.a85encode(data, adobe=False), res, data)
+             eq(base64.a85encode(data, adobe=True), b'<~' + res + b'~>', data)
+ 
+-        self.check_other_types(base64.a85encode, b"www.python.org",
+-                               b'GB\\6`E-ZP=Df.1GEb>')
+-
+         self.assertRaises(TypeError, base64.a85encode, "")
+ 
+         eq(base64.a85encode(b"www.python.org", wrapcol=7, adobe=False),
+@@ -533,6 +545,10 @@
+         eq(base64.a85encode(b' '*7, foldspaces=True, adobe=False), b'y+<Vd')
+         eq(base64.a85encode(b' '*6, foldspaces=True, adobe=False), b'y+<U')
+         eq(base64.a85encode(b' '*5, foldspaces=True, adobe=False), b'y+9')
++
++    def test_a85encode_buffers(self):
++        self.check_other_types(base64.a85encode, b"www.python.org",
++                               b'GB\\6`E-ZP=Df.1GEb>')
+ 
+     def test_b85encode(self):
+         eq = self.assertEqual
+@@ -565,6 +581,7 @@
+         for data, res in tests.items():
+             eq(base64.b85encode(data), res)
+ 
++    def test_b85encode_buffers(self):
+         self.check_other_types(base64.b85encode, b"www.python.org",
+                                b'cXxL#aCvlSZ*DGca%T')
+ 
+@@ -599,6 +616,7 @@
+         for data, res in tests.items():
+             eq(base64.z85encode(data), res)
+ 
++    def test_z85encode_buffers(self):
+         self.check_other_types(base64.z85encode, b"www.python.org",
+                                b'CxXl-AcVLsz/dgCA+t')
+ 
+@@ -645,6 +663,7 @@
+         eq(base64.a85decode(b'y+9', foldspaces=True, adobe=False), b' '*5)
+         eq(base64.a85decode(b'aaaaay', foldspaces=True), b'\xc9\x80\x0b@    ')
+ 
++    def test_a85decode_buffers(self):
+         self.check_other_types(base64.a85decode, b'GB\\6`E-ZP=Df.1GEb>',
+                                b"www.python.org")
+ 
+@@ -680,6 +699,8 @@
+             eq(base64.b85decode(data), res)
+             eq(base64.b85decode(data.decode("ascii")), res)
+ 
++
++    def test_b85decode_buffers(self):
+         self.check_other_types(base64.b85decode, b'cXxL#aCvlSZ*DGca%T',
+                                b"www.python.org")
+ 
+@@ -715,6 +736,8 @@
+             eq(base64.z85decode(data), res)
+             eq(base64.z85decode(data.decode("ascii")), res)
+ 
++
++    def test_z85decode_buffers(self):
+         self.check_other_types(base64.z85decode, b'CxXl-AcVLsz/dgCA+t',
+                                b'www.python.org')
+ 
+--- a/test/test_binascii.py
++++ b/test/test_binascii.py
+@@ -2,10 +2,18 @@
+ 
+ import unittest
+ import binascii
+-import array
+ import re
++import sys
+ from test.support import bigmemtest, _1G, _4G
+-from test.support.hypothesis_helper import hypothesis
++
++if sys.platform != 'monty':
++    from test.support.hypothesis_helper import hypothesis
++
++
++def given(get_decorator):
++    if sys.platform == 'monty':
++        return lambda test: test
++    return get_decorator()
+ 
+ 
+ # Note: "*_hex" functions are aliases for "(un)hexlify"
+@@ -20,10 +28,8 @@
+ 
+     type2test = bytes
+     # Create binary test data
+-    rawdata = b"The quick brown fox jumps over the lazy dog.\r\n"
+-    # Be slow so we don't depend on other modules
+-    rawdata += bytes(range(256))
+-    rawdata += b"\r\nHello world.\n"
++    rawdata = (b"The quick brown fox jumps over the lazy dog.\r\n"
++               + bytes(range(256)) + b"\r\nHello world.\n")
+ 
+     def setUp(self):
+         self.data = self.type2test(self.rawdata)
+@@ -261,10 +267,10 @@
+         with self.assertRaises(TypeError):
+             binascii.b2a_uu(b"", True)
+ 
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         binary=hypothesis.strategies.binary(max_size=45),
+         backtick=hypothesis.strategies.booleans(),
+-    )
++    ))
+     def test_b2a_roundtrip(self, binary, backtick):
+         converted = binascii.b2a_uu(self.type2test(binary), backtick=backtick)
+         restored = binascii.a2b_uu(self.type2test(converted))
+@@ -307,7 +313,7 @@
+         self.assertEqual(binascii.hexlify(self.type2test(s)), t)
+         self.assertEqual(binascii.unhexlify(self.type2test(t)), u)
+ 
+-    @hypothesis.given(binary=hypothesis.strategies.binary())
++    @given(lambda: hypothesis.given(binary=hypothesis.strategies.binary()))
+     def test_hex_roundtrip(self, binary):
+         converted = binascii.hexlify(self.type2test(binary))
+         restored = binascii.unhexlify(self.type2test(converted))
+@@ -427,12 +433,12 @@
+         self.assertEqual(b2a_qp(type2test(b'a.\n')), b'a.\n')
+         self.assertEqual(b2a_qp(type2test(b'.a')[:-1]), b'=2E')
+ 
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         binary=hypothesis.strategies.binary(),
+         quotetabs=hypothesis.strategies.booleans(),
+         istext=hypothesis.strategies.booleans(),
+         header=hypothesis.strategies.booleans(),
+-    )
++    ))
+     def test_b2a_qp_a2b_qp_round_trip(self, binary, quotetabs, istext, header):
+         converted = binascii.b2a_qp(
+             self.type2test(binary),
+@@ -500,10 +506,10 @@
+         self.assertEqual(binascii.b2a_base64(b, newline=False),
+                          b'aGVsbG8=')
+ 
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         binary=hypothesis.strategies.binary(),
+         newline=hypothesis.strategies.booleans(),
+-    )
++    ))
+     def test_base64_roundtrip(self, binary, newline):
+         converted = binascii.b2a_base64(self.type2test(binary), newline=newline)
+         restored = binascii.a2b_base64(self.type2test(converted))
+@@ -516,17 +522,21 @@
+             binascii.b2a_hex(noncontig_writable)
+ 
+ 
+-class ArrayBinASCIITest(BinASCIITest):
+-    def type2test(self, s):
+-        return array.array('B', list(s))
+-
+-
+-class BytearrayBinASCIITest(BinASCIITest):
+-    type2test = bytearray
+-
+-
+-class MemoryviewBinASCIITest(BinASCIITest):
+-    type2test = memoryview
++if sys.platform != 'monty':
++    import array
++
++    class ArrayBinASCIITest(BinASCIITest):
++        def type2test(self, s):
++            return array.array('B', list(s))
++
++
++    class BytearrayBinASCIITest(BinASCIITest):
++        type2test = bytearray
++
++
++    class MemoryviewBinASCIITest(BinASCIITest):
++        type2test = memoryview
++
+ 
+ class ChecksumBigBufferTestCase(unittest.TestCase):
+     """bpo-38256 - check that inputs >=4 GiB are handled correctly."""
+--- a/test/test_bool.py
++++ b/test/test_bool.py
+@@ -1,7 +1,6 @@
+ # Test properties of bool promised by PEP 285
+ 
+ import unittest
+-from test.support import os_helper
+ 
+ import os
+ 
+@@ -58,22 +57,6 @@
+         self.assertEqual(-True, -1)
+         self.assertEqual(abs(True), 1)
+         self.assertIsNot(abs(True), True)
+-        with self.assertWarns(DeprecationWarning):
+-            # We need to put the bool in a variable, because the constant
+-            # ~False is evaluated at compile time due to constant folding;
+-            # consequently the DeprecationWarning would be issued during
+-            # module loading and not during test execution.
+-            false = False
+-            self.assertEqual(~false, -1)
+-        with self.assertWarns(DeprecationWarning):
+-            # also check that the warning is issued in case of constant
+-            # folding at compile time
+-            self.assertEqual(eval("~False"), -1)
+-        with self.assertWarns(DeprecationWarning):
+-            true = True
+-            self.assertEqual(~true, -2)
+-        with self.assertWarns(DeprecationWarning):
+-            self.assertEqual(eval("~True"), -2)
+ 
+         self.assertEqual(False+2, 2)
+         self.assertEqual(True+2, 3)
+@@ -168,6 +151,24 @@
+ 
+         self.assertIs(not True, False)
+         self.assertIs(not False, True)
++
++    def test_invert_warnings(self):
++        with self.assertWarns(DeprecationWarning):
++            # We need to put the bool in a variable, because the constant
++            # ~False is evaluated at compile time due to constant folding;
++            # consequently the DeprecationWarning would be issued during
++            # module loading and not during test execution.
++            false = False
++            self.assertEqual(~false, -1)
++        with self.assertWarns(DeprecationWarning):
++            # also check that the warning is issued in case of constant
++            # folding at compile time
++            self.assertEqual(eval("~False"), -1)
++        with self.assertWarns(DeprecationWarning):
++            true = True
++            self.assertEqual(~true, -2)
++        with self.assertWarns(DeprecationWarning):
++            self.assertEqual(eval("~True"), -2)
+ 
+     def test_convert(self):
+         self.assertRaises(TypeError, bool, 42, 42)
+@@ -253,6 +254,8 @@
+         self.assertIs(True ^ True, False)
+ 
+     def test_fileclosed(self):
++        from test.support import os_helper
++
+         try:
+             with open(os_helper.TESTFN, "w", encoding="utf-8") as f:
+                 self.assertIs(f.closed, False)
+--- a/test/test_copy.py
++++ b/test/test_copy.py
+@@ -1,17 +1,19 @@
+ """Unit tests for the copy module."""
+ 
+ import copy
+-import copyreg
+-import weakref
+-import abc
+-from operator import le, lt, ge, gt, eq, ne, attrgetter
+-
++import sys
+ import unittest
+ from test import support
+ 
+-order_comparisons = le, lt, ge, gt
+-equality_comparisons = eq, ne
+-comparisons = order_comparisons + equality_comparisons
++if sys.platform != 'monty':
++    import abc
++    import copyreg
++    import weakref
++    from operator import le, lt, ge, gt, eq, ne, attrgetter
++
++    order_comparisons = le, lt, ge, gt
++    equality_comparisons = eq, ne
++    comparisons = order_comparisons + equality_comparisons
+ 
+ class TestCopy(unittest.TestCase):
+ 
+@@ -99,16 +101,20 @@
+     def test_copy_atomic(self):
+         class NewStyle:
+             pass
+-        def f():
+-            pass
+-        class WithMetaclass(metaclass=abc.ABCMeta):
+-            pass
+         tests = [None, ..., NotImplemented,
+                  42, 2**100, 3.14, True, False, 1j,
+-                 "hello", "hello\u1234", f.__code__,
++                 "hello", "hello\u1234",
+                  b"world", bytes(range(256)), range(10), slice(1, 10, 2),
+-                 NewStyle, max, WithMetaclass, property()]
++                 NewStyle, max, property()]
+         for x in tests:
++            self.assertIs(copy.copy(x), x)
++
++    def test_copy_code_and_metaclass(self):
++        def f():
++            pass
++        ns = {'abc': abc}
++        exec('class WithMetaclass(metaclass=abc.ABCMeta):\n    pass', ns)
++        for x in [f.__code__, ns['WithMetaclass']]:
+             self.assertIs(copy.copy(x), x)
+ 
+     def test_copy_list(self):
+@@ -293,8 +299,9 @@
+         # type.
+         class Meta(type):
+             pass
+-        class C(metaclass=Meta):
+-            pass
++        ns = {'Meta': Meta}
++        exec('class C(metaclass=Meta):\n    pass', ns)
++        C = ns['C']
+         self.assertEqual(copy.deepcopy(C), C)
+ 
+     def test_deepcopy_deepcopy(self):
+--- a/test/test_defaultdict.py
++++ b/test/test_defaultdict.py
+@@ -1,7 +1,6 @@
+ """Unit tests for collections.defaultdict."""
+ 
+ import copy
+-import pickle
+ import unittest
+ 
+ from collections import defaultdict
+@@ -144,6 +143,8 @@
+         self.assertRaises(TypeError, defaultdict, {})
+ 
+     def test_pickling(self):
++        import pickle
++
+         d = defaultdict(int)
+         d[1]
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+--- a/test/test_json/test_decode.py
++++ b/test/test_json/test_decode.py
+@@ -1,12 +1,17 @@
+ import decimal
+-import unittest.mock
+ from io import StringIO
+-from collections import OrderedDict
++from typing import TYPE_CHECKING
+ from test.test_json import PyTest, CTest
+ from test import support
+ 
+ 
+-class TestDecode:
++if TYPE_CHECKING:
++    from test.test_json import _JSONTestCase
++else:
++    _JSONTestCase = object
++
++
++class TestDecode(_JSONTestCase):
+     def test_decimal(self):
+         rval = self.loads('1.1', parse_float=decimal.Decimal)
+         self.assertIsInstance(rval, decimal.Decimal)
+@@ -69,6 +74,8 @@
+ 
+ 
+     def test_object_pairs_hook(self):
++        from collections import OrderedDict
++
+         s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
+         p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
+              ("qrt", 5), ("pad", 6), ("hoy", 7)]
+@@ -156,6 +163,8 @@
+                 self.loads('1' * (maxdigits + 1))
+ 
+     def test_explicit_cls_skips_json_decoder_default(self):
++        import unittest.mock
++
+         class CustomDecoder:
+             pass
+ 
+--- a/test/test_json/test_dump.py
++++ b/test/test_json/test_dump.py
+@@ -1,9 +1,16 @@
+ from io import StringIO
++from typing import TYPE_CHECKING
+ from test.test_json import PyTest, CTest
+ 
+ from test.support import bigmemtest, _1G
+ 
+-class TestDump:
++if TYPE_CHECKING:
++    from test.test_json import _JSONTestCase
++else:
++    _JSONTestCase = object
++
++
++class TestDump(_JSONTestCase):
+     def test_dump(self):
+         sio = StringIO()
+         self.json.dump({}, sio)
+--- a/test/test_json/test_unicode.py
++++ b/test/test_json/test_unicode.py
+@@ -1,9 +1,14 @@
+-import codecs
+-from collections import OrderedDict
++from typing import TYPE_CHECKING
+ from test.test_json import PyTest, CTest
+ 
+ 
+-class TestUnicode:
++if TYPE_CHECKING:
++    from test.test_json import _JSONTestCase
++else:
++    _JSONTestCase = object
++
++
++class TestUnicode(_JSONTestCase):
+     # test_encoding1 and test_encoding2 from 2.x are irrelevant (only str
+     # is supported as input, not bytes).
+ 
+@@ -99,6 +104,8 @@
+         self.assertRaises(TypeError, self.dumps, [b"hi"])
+ 
+     def test_bytes_decode(self):
++        import codecs
++
+         for encoding, bom in [
+                 ('utf-8', codecs.BOM_UTF8),
+                 ('utf-16be', codecs.BOM_UTF16_BE),
+@@ -126,6 +133,8 @@
+         self.assertEqual(self.loads(b'57'), 57)
+ 
+     def test_object_pairs_hook_with_unicode(self):
++        from collections import OrderedDict
++
+         s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
+         p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
+              ("qrt", 5), ("pad", 6), ("hoy", 7)]
+--- a/test/test_range.py
++++ b/test/test_range.py
+@@ -2,7 +2,6 @@
+ 
+ import unittest
+ import sys
+-import pickle
+ import itertools
+ from test.support import ALWAYS_EQ
+ 
+@@ -249,8 +248,6 @@
+         self.assertRaises(TypeError, range)
+         self.assertRaises(TypeError, range, 1, 2, 3, 4)
+         self.assertRaises(ValueError, range, 1, 2, 0)
+-        a = int(10 * sys.maxsize)
+-        self.assertRaises(ValueError, range, a, a + 1, int(0))
+         self.assertRaises(TypeError, range, 1., 1., 1.)
+         self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)
+         self.assertRaises(TypeError, range, 0, "spam")
+@@ -269,6 +266,10 @@
+         self.assertRaises(TypeError, range, 0.0, 0.0, 1)
+         self.assertRaises(TypeError, range, 0.0, 0.0, 1.0)
+ 
++    def test_invalid_invocation_large_operand(self):
++        a = int(10 * sys.maxsize)
++        self.assertRaises(ValueError, range, a, a + 1, int(0))
++
+     def test_index(self):
+         u = range(2)
+         self.assertEqual(u.index(0), 0)
+@@ -280,6 +281,19 @@
+         self.assertEqual(u.index(0), 2)
+         self.assertRaises(TypeError, u.index)
+ 
++        a = range(-2, 3)
++        self.assertEqual(a.index(0), 2)
++        self.assertEqual(range(1, 10, 3).index(4), 1)
++        self.assertEqual(range(1, -10, -3).index(-5), 2)
++
++    def test_index_large_operands(self):
++        self.assertEqual(range(10**20).index(1), 1)
++        self.assertEqual(range(10**20).index(10**20 - 1), 10**20 - 1)
++
++        self.assertRaises(ValueError, range(1, 2**100, 2).index, 2**87)
++        self.assertEqual(range(1, 2**100, 2).index(2**87+1), 2**86)
++
++    def test_index_user_equality(self):
+         class BadExc(Exception):
+             pass
+ 
+@@ -291,17 +305,6 @@
+ 
+         a = range(4)
+         self.assertRaises(BadExc, a.index, BadCmp())
+-
+-        a = range(-2, 3)
+-        self.assertEqual(a.index(0), 2)
+-        self.assertEqual(range(1, 10, 3).index(4), 1)
+-        self.assertEqual(range(1, -10, -3).index(-5), 2)
+-
+-        self.assertEqual(range(10**20).index(1), 1)
+-        self.assertEqual(range(10**20).index(10**20 - 1), 10**20 - 1)
+-
+-        self.assertRaises(ValueError, range(1, 2**100, 2).index, 2**87)
+-        self.assertEqual(range(1, 2**100, 2).index(2**87+1), 2**86)
+ 
+         self.assertEqual(range(10).index(ALWAYS_EQ), 0)
+ 
+@@ -348,15 +351,18 @@
+         self.assertEqual(range(3).count(3), 0)
+         self.assertIs(type(range(3).count(-1)), int)
+         self.assertIs(type(range(3).count(1)), int)
++        self.assertEqual(range(3).index(1), 1)
++
++    def test_count_large_operands(self):
+         self.assertEqual(range(10**20).count(1), 1)
+         self.assertEqual(range(10**20).count(10**20), 0)
+-        self.assertEqual(range(3).index(1), 1)
+         self.assertEqual(range(1, 2**100, 2).count(2**87), 0)
+         self.assertEqual(range(1, 2**100, 2).count(2**87+1), 1)
+ 
++        self.assertEqual(len(range(sys.maxsize, sys.maxsize+10)), 10)
++
++    def test_count_user_equality(self):
+         self.assertEqual(range(10).count(ALWAYS_EQ), 10)
+-
+-        self.assertEqual(len(range(sys.maxsize, sys.maxsize+10)), 10)
+ 
+     def test_repr(self):
+         self.assertEqual(repr(range(1)), 'range(0, 1)')
+@@ -364,6 +370,8 @@
+         self.assertEqual(repr(range(1, 2, 3)), 'range(1, 2, 3)')
+ 
+     def test_pickling(self):
++        import pickle
++
+         testcases = [(13,), (0, 11), (-22, 10), (20, 3, -1),
+                      (13, 21, 3), (-2, 2, 2), (2**65, 2**65+2)]
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+@@ -374,6 +382,8 @@
+                                      list(r))
+ 
+     def test_iterator_pickling(self):
++        import pickle
++
+         testcases = [(13,), (0, 11), (-22, 10), (20, 3, -1), (13, 21, 3),
+                      (-2, 2, 2)]
+         for M in 2**31, 2**63:
+@@ -404,6 +414,8 @@
+                     self.assertEqual(list(it), data[1:])
+ 
+     def test_iterator_pickling_overflowing_index(self):
++        import pickle
++
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             with self.subTest(proto=proto):
+                 it = iter(range(2**32 + 2))
+@@ -413,6 +425,8 @@
+                 self.assertEqual(next(it), 2**32 + 1)
+ 
+     def test_exhausted_iterator_pickling(self):
++        import pickle
++
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             r = range(2**65, 2**65+2)
+             i = iter(r)
+@@ -426,6 +440,8 @@
+             self.assertEqual(list(i2), [])
+ 
+     def test_large_exhausted_iterator_pickling(self):
++        import pickle
++
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             r = range(20)
+             i = iter(r)
+@@ -439,6 +455,8 @@
+             self.assertEqual(list(i2), [])
+ 
+     def test_iterator_unpickle_compat(self):
++        import pickle
++
+         testcases = [
+             b'c__builtin__\niter\n(c__builtin__\nxrange\n(I10\nI20\nI2\ntRtRI2\nb.',
+             b'c__builtin__\niter\n(c__builtin__\nxrange\n(K\nK\x14K\x02tRtRK\x02b.',
+@@ -574,25 +592,26 @@
+         long_rangeiter_type = type(iter(range(1 << 1000)))
+         self.assertRaises(TypeError, long_rangeiter_type, 1, 3, 1)
+ 
+-    def test_slice(self):
++    def check_slices(self, r):
+         def check(start, stop, step=None):
+             i = slice(start, stop, step)
+             self.assertEqual(list(r[i]), list(r)[i])
+             self.assertEqual(len(r[i]), len(list(r)[i]))
+-        for r in [range(10),
+-                  range(0),
+-                  range(1, 9, 3),
+-                  range(8, 0, -3),
+-                  range(sys.maxsize+1, sys.maxsize+10),
+-                  ]:
+-            check(0, 2)
+-            check(0, 20)
+-            check(1, 2)
+-            check(20, 30)
+-            check(-30, -20)
+-            check(-1, 100, 2)
+-            check(0, -1)
+-            check(-1, -3, -1)
++        check(0, 2)
++        check(0, 20)
++        check(1, 2)
++        check(20, 30)
++        check(-30, -20)
++        check(-1, 100, 2)
++        check(0, -1)
++        check(-1, -3, -1)
++
++    def test_slice(self):
++        for r in [range(10), range(0), range(1, 9, 3), range(8, 0, -3)]:
++            self.check_slices(r)
++
++    def test_slice_large_operands(self):
++        self.check_slices(range(sys.maxsize+1, sys.maxsize+10))
+ 
+     def test_contains(self):
+         r = range(10)
+@@ -629,13 +648,12 @@
+         self.assertNotIn("", r)
+ 
+     def test_reverse_iteration(self):
+-        for r in [range(10),
+-                  range(0),
+-                  range(1, 9, 3),
+-                  range(8, 0, -3),
+-                  range(sys.maxsize+1, sys.maxsize+10),
+-                  ]:
++        for r in [range(10), range(0), range(1, 9, 3), range(8, 0, -3)]:
+             self.assertEqual(list(reversed(r)), list(r)[::-1])
++
++    def test_reverse_iteration_large_operands(self):
++        r = range(sys.maxsize+1, sys.maxsize+10)
++        self.assertEqual(list(reversed(r)), list(r)[::-1])
+ 
+     def test_issue11845(self):
+         r = range(*slice(1, 18, 2).indices(20))
+@@ -674,6 +692,17 @@
+         self.assertIs(() == range(0), False)
+         self.assertIs(range(2) == [0, 1], False)
+ 
++        # Order comparisons are not implemented for ranges.
++        with self.assertRaises(TypeError):
++            range(0) < range(0)
++        with self.assertRaises(TypeError):
++            range(0) > range(0)
++        with self.assertRaises(TypeError):
++            range(0) <= range(0)
++        with self.assertRaises(TypeError):
++            range(0) >= range(0)
++
++    def test_comparison_large_operands(self):
+         # Huge integers aren't a problem.
+         self.assertEqual(range(0, 2**100 - 1, 2),
+                          range(0, 2**100, 2))
+@@ -688,16 +717,6 @@
+         self.assertNotEqual(range(2**200, 2**201, 2**100),
+                             range(2**200, 2**201 + 1, 2**100))
+ 
+-        # Order comparisons are not implemented for ranges.
+-        with self.assertRaises(TypeError):
+-            range(0) < range(0)
+-        with self.assertRaises(TypeError):
+-            range(0) > range(0)
+-        with self.assertRaises(TypeError):
+-            range(0) <= range(0)
+-        with self.assertRaises(TypeError):
+-            range(0) >= range(0)
+-
+ 
+     def test_attributes(self):
+         # test the start, stop and step attributes of range objects
