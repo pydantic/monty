@@ -7,6 +7,21 @@ use crate::{
     value::{VALUE_SIZE, Value},
 };
 
+/// Polls before each chunk of an ASCII scan of at least 64 KiB.
+pub(crate) fn check_ascii<E>(bytes: &[u8], check_time: impl Fn() -> Result<(), E>) -> Result<bool, E> {
+    const CHUNK: usize = 64 * 1024;
+    if bytes.len() < CHUNK {
+        return Ok(bytes.is_ascii());
+    }
+    for chunk in bytes.chunks(CHUNK) {
+        check_time()?;
+        if !chunk.is_ascii() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Pre-checks that an operation producing `item_len * count` bytes won't exceed resource limits.
 ///
 /// Used for sequence repeats (`'x' * 999_999_999`), padding operations
