@@ -37,7 +37,8 @@ These raise `NameError`:
     even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
 - **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
-    `tuple`, `str`, `bytes`, `range` and dict key and item views, where CPython defines it too; use `item in x`.
+    `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
+    defines it too; use `item in x`.
 - **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
     (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
