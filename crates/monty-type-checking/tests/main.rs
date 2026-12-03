@@ -148,25 +148,25 @@ async def main() -> None:
 asyncio.run(main(), debug=True)
 ";
     assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @"
-    unsupported.py:11:31: error[import-not-found] Module `typing_extensions` has no member `type_repr`
+    unsupported.py:11:31: error[missing-module-member] Module `typing_extensions` has no member `type_repr`
     unsupported.py:21:21: error[subclass-of-final-class] Class `CustomDialect` cannot inherit from final class `Dialect`
     unsupported.py:22:24: error[subclass-of-final-class] Class `CustomDictReader` cannot inherit from final class `DictReader`
     unsupported.py:23:24: error[subclass-of-final-class] Class `CustomDictWriter` cannot inherit from final class `DictWriter`
-    unsupported.py:25:1: error[unresolved-attribute] Module `csv` has no member `Reader`
-    unsupported.py:26:1: error[unresolved-attribute] Module `csv` has no member `Writer`
-    unsupported.py:27:1: error[unresolved-attribute] Module `functools` has no member `_lru_cache_wrapper`
-    unsupported.py:28:1: error[unresolved-attribute] Module `functools` has no member `_CacheInfo`
-    unsupported.py:29:1: error[unresolved-attribute] Module `hashlib` has no member `HASH`
-    unsupported.py:30:1: error[unresolved-attribute] Module `hashlib` has no member `HASHXOF`
+    unsupported.py:25:1: error[missing-attribute] Module `csv` has no member `Reader`
+    unsupported.py:26:1: error[missing-attribute] Module `csv` has no member `Writer`
+    unsupported.py:27:1: error[missing-attribute] Module `functools` has no member `_lru_cache_wrapper`
+    unsupported.py:28:1: error[missing-attribute] Module `functools` has no member `_CacheInfo`
+    unsupported.py:29:1: error[missing-attribute] Module `hashlib` has no member `HASH`
+    unsupported.py:30:1: error[missing-attribute] Module `hashlib` has no member `HASHXOF`
     unsupported.py:31:1: error[missing-argument] No argument provided for required parameter `_unavailable` of constructor `_tee.__new__`
-    unsupported.py:32:1: error[unresolved-attribute] Object of type `date` has no attribute `timetuple`
-    unsupported.py:33:1: error[unresolved-attribute] Object of type `datetime` has no attribute `utctimetuple`
+    unsupported.py:32:1: error[missing-attribute] Object of type `date` has no attribute `timetuple`
+    unsupported.py:33:1: error[missing-attribute] Object of type `datetime` has no attribute `utctimetuple`
     unsupported.py:34:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
-    unsupported.py:35:1: error[unresolved-attribute] Module `io` has no member `IOBase`
-    unsupported.py:36:1: error[unresolved-attribute] Module `io` has no member `TextIOBase`
-    unsupported.py:37:1: error[unresolved-attribute] Module `io` has no member `FileIO`
-    unsupported.py:38:1: error[unresolved-attribute] Module `io` has no member `IncrementalNewlineDecoder`
-    unsupported.py:39:1: error[unresolved-attribute] Module `io` has no member `Reader`
+    unsupported.py:35:1: error[missing-attribute] Module `io` has no member `IOBase`
+    unsupported.py:36:1: error[missing-attribute] Module `io` has no member `TextIOBase`
+    unsupported.py:37:1: error[missing-attribute] Module `io` has no member `FileIO`
+    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
+    unsupported.py:39:1: error[missing-attribute] Module `io` has no member `Reader`
     unsupported.py:42:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
     unsupported.py:43:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
     unsupported.py:45:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
@@ -466,7 +466,7 @@ bad = change.field_diffs
         .unwrap()
         .expect("attribute access on a TypedDict must be a type error")
         .to_string();
-    assert_snapshot!(diagnostics, @"main.py:3:7: error[unresolved-attribute] Object of type `Change` has no attribute `field_diffs`");
+    assert_snapshot!(diagnostics, @"main.py:3:7: error[missing-attribute] Object of type `Change` has no attribute `field_diffs`");
 }
 
 /// The narrowed `collections` stub must expose exactly what Monty implements at
@@ -485,33 +485,33 @@ fn collections_implemented_names_type_check() {
 #[test]
 fn collections_unimplemented_names_are_unresolved() {
     let code = "from collections import OrderedDict, ChainMap, UserDict, UserList, UserString\n";
-    let diagnostics = check(code, "main.py").expect("expected import-not-found errors");
+    let diagnostics = check(code, "main.py").expect("expected missing-module-member errors");
     assert_snapshot!(diagnostics, @"
-    error[import-not-found]: Module `collections` has no member `OrderedDict`
+    error[missing-module-member]: Module `collections` has no member `OrderedDict`
      --> main.py:1:25
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                         ^^^^^^^^^^^
 
-    error[import-not-found]: Module `collections` has no member `ChainMap`
+    error[missing-module-member]: Module `collections` has no member `ChainMap`
      --> main.py:1:38
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                      ^^^^^^^^
 
-    error[import-not-found]: Module `collections` has no member `UserDict`
+    error[missing-module-member]: Module `collections` has no member `UserDict`
      --> main.py:1:48
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                                ^^^^^^^^
 
-    error[import-not-found]: Module `collections` has no member `UserList`
+    error[missing-module-member]: Module `collections` has no member `UserList`
      --> main.py:1:58
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                                          ^^^^^^^^
 
-    error[import-not-found]: Module `collections` has no member `UserString`
+    error[missing-module-member]: Module `collections` has no member `UserString`
      --> main.py:1:68
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
@@ -727,7 +727,7 @@ fn dotted_module_stubs_form_a_package() {
     let wrong = render_with(&mut checker, "from pkg.tools import add\nadd('x', 2)\n", &context);
     assert_snapshot!(wrong.unwrap(), @r#"main.py:2:5: error[invalid-argument-type] Argument to function `add` is incorrect: Expected `int`, found `Literal["x"]`"#);
     let unresolved = render_with(&mut checker, "from pkg import add\n", &context);
-    assert_snapshot!(unresolved.unwrap(), @"main.py:1:17: error[import-not-found] Module `pkg` has no member `add`");
+    assert_snapshot!(unresolved.unwrap(), @"main.py:1:17: error[missing-module-member] Module `pkg` has no member `add`");
 }
 
 /// Host stubs must not shadow the checker's vendored typeshed definitions.
@@ -770,7 +770,7 @@ insort([1, 2], 2)
 #[test]
 fn bisect_does_not_declare_runtime_all_metadata() {
     let diagnostics = check_concise("import bisect\nbisect.__all__", "main.py").expect("__all__ is absent at runtime");
-    assert_snapshot!(diagnostics, @"main.py:2:1: error[unresolved-attribute] Module `bisect` has no member `__all__`");
+    assert_snapshot!(diagnostics, @"main.py:2:1: error[missing-attribute] Module `bisect` has no member `__all__`");
 }
 
 #[test]

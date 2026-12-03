@@ -38,6 +38,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `fnmatch`       | [fnmatch.md](fnmatch.md)              |
 | `functools`     | [functools.md](functools.md)          |
 | `hashlib`       | [hashlib.md](hashlib.md)              |
+| `heapq`         | [vendored](#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                        |
 | `itertools`     | [itertools.md](itertools.md)          |
 | `json`          | [json.md](json.md)                    |
@@ -74,7 +75,7 @@ production sandboxes never see it.
 Common modules that are *not* importable in Monty (non-exhaustive):
 `abc`, `argparse`, `array`, `contextlib`,
 `ctypes`, `enum`, `fractions`,
-`heapq`, `hmac`, `http`, `inspect`,
+`hmac`, `http`, `inspect`,
 `logging`, `multiprocessing`, `operator`, `pickle`, `queue`,
 `socket`, `string`, `struct`, `subprocess`, `tempfile`, `threading`,
 `traceback`, `unittest`, `urllib`, `uuid`, `warnings`, `weakref`,
@@ -103,9 +104,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `quopri`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied
-from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
-they use do.
+`colorsys`, `heapq`, `io`, `keyword`, `quopri`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own
+`Lib/*.py`, copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the
+language features they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -148,6 +149,21 @@ suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
 Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`
 or a comprehension (bare `shlex.shlex(f)` defaults to `posix=False`, `whitespace_split=False` and `commenters='#'`).
 
+`heapq` always uses the pure-Python definitions; CPython replaces them with its `_heapq` C accelerator.
+The type checker resolves `_heapq` for the `heapq` stub, but the runtime reserves the name: `import _heapq` raises
+`ModuleNotFoundError` without consulting the host.
+The stub retains the accelerator's positional-only signatures, so the checker rejects keyword arguments that the
+pure-Python functions accept.
+
+- Its functions are Python functions with Python's argument errors and `repr()`, and accept keyword arguments:
+    `heapq.heappush(heap=h, item=1)` works where CPython raises `TypeError: _heapq.heappush() takes no keyword arguments`.
+- The heap is not checked to be a `list`: a tuple raises `AttributeError: 'tuple' object has no attribute 'append'`
+    from `heappush` (CPython: `TypeError: heappush() argument 1 must be list, not tuple`), and any mutable sequence works.
+- Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
+
+`heapq` is also patched because Monty's native iterators have no `__next__` attribute:
+`merge` keeps each input's iterator in its heap entry and calls `next()` on it where CPython binds `it.__next__`.
+The only visible difference is that `merge` ignores a `__next__` assigned on an iterator instance, which CPython calls.
 `quopri.main()`, the `python -m quopri` command line, imports `getopt`, which Monty does not provide, so it raises
 `ModuleNotFoundError` unless the host supplies a `getopt` module.
 

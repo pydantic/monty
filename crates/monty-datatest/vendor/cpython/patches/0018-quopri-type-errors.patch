@@ -9,20 +9,20 @@ Type-check test_quopri against the stdlib stubs: typeshed omits the binascii hel
 -        if quopri.b2a_qp is not None or quopri.a2b_qp is not None:
 -            oldencode = quopri.b2a_qp
 -            olddecode = quopri.a2b_qp
-+        if quopri.b2a_qp is not None or quopri.a2b_qp is not None:  # ty: ignore[unresolved-attribute]
-+            oldencode = quopri.b2a_qp  # ty: ignore[unresolved-attribute]
-+            olddecode = quopri.a2b_qp  # ty: ignore[unresolved-attribute]
++        if quopri.b2a_qp is not None or quopri.a2b_qp is not None:  # ty: ignore[missing-attribute]
++            oldencode = quopri.b2a_qp  # ty: ignore[missing-attribute]
++            olddecode = quopri.a2b_qp  # ty: ignore[missing-attribute]
              try:
 -                quopri.b2a_qp = None
 -                quopri.a2b_qp = None
-+                quopri.b2a_qp = None  # ty: ignore[unresolved-attribute]
-+                quopri.a2b_qp = None  # ty: ignore[unresolved-attribute]
++                quopri.b2a_qp = None  # ty: ignore[missing-attribute]
++                quopri.a2b_qp = None  # ty: ignore[missing-attribute]
                  testfunc(self)
              finally:
 -                quopri.b2a_qp = oldencode
 -                quopri.a2b_qp = olddecode
-+                quopri.b2a_qp = oldencode  # ty: ignore[unresolved-attribute]
-+                quopri.a2b_qp = olddecode  # ty: ignore[unresolved-attribute]
++                quopri.b2a_qp = oldencode  # ty: ignore[missing-attribute]
++                quopri.a2b_qp = olddecode  # ty: ignore[missing-attribute]
      if sys.platform != 'monty':  # Monty functions have no __name__
          newtest.__name__ = testfunc.__name__
      return newtest

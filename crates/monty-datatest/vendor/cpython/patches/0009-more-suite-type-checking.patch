@@ -114,7 +114,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
  import sys
  import re
 -from test import support
-+from test import support  # ty: ignore[import-not-found]
++from test import support  # ty: ignore[missing-module-member]
  import time
  import unittest
 @@ -38,7 +38,7 @@
@@ -122,7 +122,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
          else: self.ampm='(PM|pm)'
  
 -        jan1 = time.struct_time(
-+        jan1 = time.struct_time(  # ty: ignore[unresolved-attribute]
++        jan1 = time.struct_time(  # ty: ignore[missing-attribute]
              (
                  now.tm_year,  # Year
                  1,  # Month (January)
@@ -163,7 +163,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
  import unittest
  
 -from . import burntsushi, tomllib
-+from . import burntsushi  # ty: ignore[import-not-found]
++from . import burntsushi  # ty: ignore[missing-module-member]
  
  
  class MissingFile:
@@ -208,7 +208,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
              ("one", "two", 3, "four", "five"),
          ]:
 -            with self.assertWarns(DeprecationWarning):
-+            with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-attribute, unresolved-reference]
++            with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
                  e = tomllib.TOMLDecodeError(*args)  # type: ignore[arg-type]
              self.assertEqual(e.args, args)
  
@@ -221,11 +221,11 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 -        self.assertEqual(e.pos, pos)
 -        self.assertEqual(e.lineno, 3)
 -        self.assertEqual(e.colno, 2)
-+        self.assertEqual(e.msg, msg)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.doc, doc)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.pos, pos)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.lineno, 3)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.colno, 2)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(e.msg, msg)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.doc, doc)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.pos, pos)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.lineno, 3)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.colno, 2)  # ty: ignore[missing-attribute]
 --- a/test/test_unicode_identifiers.py
 +++ b/test/test_unicode_identifiers.py
 @@ -15,11 +15,11 @@
