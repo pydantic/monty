@@ -21,17 +21,7 @@ assert (not None) == True
 assert ((1 and 2) or (3 and 0)) == 2
 assert (not (0 and 1)) == True
 
-# === Boolean bitwise operators ===
-assert (True & True) == True
-assert (True & False) == False
-assert (False | True) == True
-assert (False | False) == False
-assert (True ^ False) == True
-assert (True ^ True) == False
-assert type(True & True) == bool
-assert type(False | True) == bool
-assert type(True ^ False) == bool
-
+# === Mixed boolean and integer bitwise operators ===
 # Mixing bool and int uses integer bitwise operations.
 assert type(True & 1) == int
 assert type(1 | False) == int

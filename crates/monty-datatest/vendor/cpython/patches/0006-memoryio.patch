@@ -2,7 +2,6 @@ Let test_memoryio load and run on Monty with the same calls and assertions.
 Use placeholders for the CPython-only test.support helpers on Monty, and use native io in place of _pyio.
 The affected tests are excluded in skips.toml.
 Import gc, pickle and weakref in the methods that use them.
-Monty does not parse `del x` or generators: release local references with `x = None` and use an equivalent iterator class in test_writelines_error.
 Use factory methods for the pickle tests because Monty cannot subclass native IO types.
 On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes it.
 
@@ -36,26 +35,6 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
  class IntLike:
      def __init__(self, num):
-@@ -120,9 +127,16 @@
- 
-     def test_writelines_error(self):
-         memio = self.ioclass()
--        def error_gen():
--            yield self.buftype('spam')
--            raise KeyboardInterrupt
-+        buftype = self.buftype
-+        class error_gen:
-+            sent = False
-+            def __iter__(self):
-+                return self
-+            def __next__(self):
-+                if self.sent:
-+                    raise KeyboardInterrupt
-+                self.sent = True
-+                return buftype('spam')
- 
-         self.assertRaises(KeyboardInterrupt, memio.writelines, error_gen())
- 
 @@ -423,6 +437,7 @@
  
          # We only support pickle protocol 2 and onward since we use extended
@@ -64,15 +43,6 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
          for proto in range(2, pickle.HIGHEST_PROTOCOL + 1):
              for obj in (memio, submemio):
                  obj2 = pickle.loads(pickle.dumps(obj, protocol=proto))
-@@ -465,7 +480,7 @@
-         self.assertEqual(memio.getvalue(), b"123abc7890")
-         # After the buffer gets released, we can resize and close the BytesIO
-         # again
--        del buf
-+        buf = None
-         support.gc_collect()
-         memio.truncate()
-         memio.close()
 @@ -486,6 +501,9 @@
          memio.write(b'x')
  
@@ -83,19 +53,6 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
          memio = self.ioclass(b"1234567890")
          buf = memio.getbuffer()
          memiowr = weakref.ref(memio)
-@@ -495,9 +513,9 @@
-         a.append(a)
-         # The Python implementation emits an unraisable exception.
-         with support.catch_unraisable_exception():
--            del memio
--        del buf
--        del a
-+            memio = None
-+        buf = None
-+        a = None
-         # The C implementation emits an unraisable exception.
-         with support.catch_unraisable_exception():
-             gc.collect()
 @@ -849,11 +867,9 @@
      UnsupportedOperation = pyio.UnsupportedOperation
      EOF = ""
