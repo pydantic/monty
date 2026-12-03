@@ -18,15 +18,17 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, Heap},
-    intern::{Interns, StaticStrings},
+    intern::StaticStrings,
     modules::collections,
     py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple, bytes::bytes_repr,
-        long_int::INT_MAX_STR_DIGITS, str::StringRepr,
+        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple,
+        bytes::bytes_repr,
+        long_int::INT_MAX_STR_DIGITS,
+        str::{PyStr, StringRepr},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 impl Type {
@@ -107,8 +109,8 @@ impl Type {
 
     /// Returns the first definition in the MRO and the native namespace that owns it.
     /// The owner validates descriptors; class methods bind to the accessing class.
-    pub(crate) fn lookup_attr(self, attr: &EitherStr, interns: &Interns) -> Option<(Self, AttrDef)> {
-        self.lookup_static_attr(attr.static_string(interns)?)
+    pub(crate) fn lookup_attr<'h>(self, attr: &PyStr<'h>, vm: &VM<'h>) -> Option<(Self, AttrDef)> {
+        self.lookup_static_attr(attr.static_string(vm)?)
     }
 
     pub(crate) fn lookup_static_attr(self, name: StaticStrings) -> Option<(Self, AttrDef)> {
@@ -120,11 +122,11 @@ impl Type {
     pub(crate) fn call_attr<'h>(
         self,
         obj: &mut PyValue<'h>,
-        attr: &EitherStr,
+        attr: &PyStr<'h>,
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        match self.lookup_attr(attr, vm.interns) {
+        match self.lookup_attr(attr, vm) {
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
@@ -139,8 +141,8 @@ impl Type {
     /// Instance methods take the receiver from the first positional argument.
     /// Class methods receive this class. Other attributes are read and then called.
     /// Generic classes also support a direct call to `__class_getitem__`.
-    pub(crate) fn call_on_class(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        match self.lookup_attr(attr, vm.interns) {
+    pub(crate) fn call_on_class<'h>(self, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        match self.lookup_attr(attr, vm) {
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
             }
@@ -152,7 +154,7 @@ impl Type {
             }
             _ => {}
         }
-        if self.has_class_getitem() && attr.static_string(vm.interns) == Some(StaticStrings::ClassGetitem) {
+        if self.has_class_getitem() && attr.static_string(vm) == Some(StaticStrings::ClassGetitem) {
             // `list.__class_getitem__(int)` is `list[int]`; the error names the
             // bare type as CPython does (`deque.__class_getitem__()`).
             let name = format!("{}.__class_getitem__", self.dunder_name());
@@ -170,9 +172,9 @@ impl Type {
     /// Resolves an attribute read on a type object itself — `list.__name__`,
     /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
     /// there is no such member so the caller raises [`Self::attribute_error`].
-    pub(crate) fn class_getattr(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
+    pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
         let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
-        Some(match attr.as_str(vm.interns) {
+        Some(match attr.as_str(vm) {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
@@ -197,8 +199,8 @@ impl Type {
     ///
     /// Every lookup allocates a fresh object, so `date.min is date.min` is
     /// `False` where CPython caches (see limitations/datetime.md).
-    pub(crate) fn class_constant(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-        match self.lookup_attr(attr, vm.interns) {
+    pub(crate) fn class_constant<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
+        match self.lookup_attr(attr, vm) {
             Some((_, AttrDef::Value(get))) => Some(get(vm)),
             _ => None,
         }
@@ -208,8 +210,8 @@ impl Type {
     ///
     /// CPython names the class rather than the metaclass here:
     /// `type object 'list' has no attribute 'nonexistent'`.
-    pub(crate) fn attribute_error(self, attr: &EitherStr, vm: &VM<'_>) -> RunError {
-        ExcType::attribute_error_type(self.name(), attr.as_str(vm.interns))
+    pub(crate) fn attribute_error<'h>(self, attr: &PyStr<'h>, vm: &VM<'h>) -> RunError {
+        ExcType::attribute_error_type(self.name(), attr.as_str(vm))
     }
 
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).

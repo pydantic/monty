@@ -60,6 +60,7 @@ files = [
     "textwrap.pyi",
     "this.pyi",
     "time.pyi",
+    "token.pyi",
     "tomllib.pyi",
     "types.pyi",
     "typing.pyi",
