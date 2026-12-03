@@ -175,10 +175,10 @@ assert list(Differ()._qformat('\tabcDefghiJkl\n', '\tabcdefGhijkl\n', '  ^ ^  ^ 
     '? \t ^ ^  ^\n',
 ]
 
-diff = list(ndiff('one\ntwo\nthree\n'.splitlines(keepends=True), 'ore\ntree\nemu\n'.splitlines(keepends=True)))
-assert ''.join(diff) == '- one\n?  ^\n+ ore\n?  ^\n- two\n- three\n?  -\n+ tree\n+ emu\n'
+diff = list(ndiff('one\ntwo\nthree\n'.splitlines(keepends=True), 'ode\ntree\nemu\n'.splitlines(keepends=True)))
+assert ''.join(diff) == '- one\n?  ^\n+ ode\n?  ^\n- two\n- three\n?  -\n+ tree\n+ emu\n'
 assert ''.join(restore(diff, 1)) == 'one\ntwo\nthree\n'
-assert ''.join(restore(diff, 2)) == 'ore\ntree\nemu\n'
+assert ''.join(restore(diff, 2)) == 'ode\ntree\nemu\n'
 try:
     list(restore(diff, 3))
     assert False, 'expected ValueError'
@@ -243,6 +243,8 @@ assert list(difflib.diff_bytes(unified_diff, [b'a\n', b'b\n'], [b'a\n', b'c\n'],
 
 # === HtmlDiff ===
 # intraline changes, tab expansion and wrapping
+# anchor ids count tables made in the process, and CPython's harness shares one process across tests
+HtmlDiff._default_prefix = 0
 html = HtmlDiff(tabsize=4, wrapcolumn=10)
 table = html.make_table(
     ['same\n', 'a\tline that changes here\n', 'gone\n'],
