@@ -43,7 +43,7 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
 +++ b/test/test_sort.py
 @@ -1,4 +1,4 @@
 -from test import support
-+from test import support  # ty: ignore[import-not-found]
++from test import support  # ty: ignore[missing-module-member]
  import random
  import unittest
  
@@ -52,7 +52,7 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
      orig = raw[:]   # save input in case of error
      if compare:
 -        from functools import cmp_to_key
-+        from functools import cmp_to_key  # ty: ignore[import-not-found]
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
          raw.sort(key=cmp_to_key(compare))
      else:
          raw.sort()
@@ -61,7 +61,7 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
  class TestBase(unittest.TestCase):
      def testStressfully(self):
 -        from functools import cmp_to_key
-+        from functools import cmp_to_key  # ty: ignore[import-not-found]
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
          # Try a variety of sizes at and around powers of 2, and at powers of 10.
          sizes = [0]
          for power in range(1, 10):
@@ -87,7 +87,7 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
  
      def test_undetected_mutation(self):
 -        from functools import cmp_to_key
-+        from functools import cmp_to_key  # ty: ignore[import-not-found]
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
          # Python 2.4a1 did not always detect mutation
          memorywaster = []
          for i in range(20):
@@ -96,7 +96,7 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
  
      def test_decorated(self):
 -        from functools import cmp_to_key
-+        from functools import cmp_to_key  # ty: ignore[import-not-found]
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
          data = 'The quick Brown fox Jumped over The lazy Dog'.split()
          copy = data[:]
          random.shuffle(data)
@@ -123,7 +123,7 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
  
      def test_reverse_stability(self):
 -        from functools import cmp_to_key
-+        from functools import cmp_to_key  # ty: ignore[import-not-found]
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
          data = [(random.randrange(100), i) for i in range(200)]
          copy1 = data[:]
          copy2 = data[:]
@@ -141,7 +141,7 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
  
      def test_unsafe_object_compare(self):
 -        from functools import cmp_to_key
-+        from functools import cmp_to_key  # ty: ignore[import-not-found]
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
  
          # This test is by ppperry. It ensures that unsafe_object_compare is
          # verifying ms->key_richcompare == tp->richcompare before comparing.

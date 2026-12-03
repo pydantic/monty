@@ -6,8 +6,8 @@
     "@pydantic/monty": "file:../../crates/monty-js"
   },
   "devDependencies": {
-    "@types/node": "^25.0.9",
-    "typescript": "^5.9.2"
+    "@types/node": "^26.6.10",
+    "typescript": "^7.0.2"
   },
   "prettier": {
     "printWidth": 120,

@@ -1,0 +1,83 @@
+Let test_heapq load and run on Monty with the same calls and assertions.
+On Monty (`sys.platform == "monty"`), which cannot load test.support, doctest or operator and whose unittest has no skip decorators, `c_heapq` is `None` (Monty has no `_heapq`, so skips.toml excludes the C classes), `skipUnless` is a no-op and `itemgetter` is a local equivalent; skips.toml also excludes the tests that need more.
+The merge doctests that `load_tests` adds are dropped: the Monty runner needs module-level TestCases.
+Monty does not parse chained class-variable assignment, so `CmpErr` assigns its comparison aliases one per line.
+
+--- a/test/test_heapq.py
++++ b/test/test_heapq.py
+@@ -1,15 +1,30 @@
+ """Unittests for heapq."""
+ 
+ import random
++import sys
+ import unittest
+-import doctest
+-
+-from test.support import import_helper
+-from unittest import TestCase, skipUnless
+-from operator import itemgetter
+-
+-py_heapq = import_helper.import_fresh_module('heapq', blocked=['_heapq'])
+-c_heapq = import_helper.import_fresh_module('heapq', fresh=['_heapq'])
++
++from unittest import TestCase
++
++if sys.platform == 'monty':
++    # Monty cannot load test.support, doctest or operator, and its unittest has no skip decorators.
++    # Monty has no _heapq; skips.toml excludes the C classes.
++    import heapq as py_heapq
++    c_heapq = None
++
++    def skipUnless(condition, reason):
++        return lambda test: test
++
++    def itemgetter(*items):
++        if len(items) == 1:
++            return lambda obj: obj[items[0]]
++        return lambda obj: tuple(obj[i] for i in items)
++else:
++    from unittest import skipUnless
++    from operator import itemgetter
++    from test.support import import_helper
++    py_heapq = import_helper.import_fresh_module('heapq', blocked=['_heapq'])
++    c_heapq = import_helper.import_fresh_module('heapq', fresh=['_heapq'])
+ 
+ # _heapq.nlargest/nsmallest are saved in heapq._nlargest/_smallest when
+ # _heapq is imported, so check them there
+@@ -27,23 +42,6 @@
+         for fname in func_names:
+             self.assertEqual(getattr(c_heapq, fname).__module__, '_heapq', fname)
+ 
+-
+-def load_tests(loader, tests, ignore):
+-    # The 'merge' function has examples in its docstring which we should test
+-    # with 'doctest'.
+-    #
+-    # However, doctest can't easily find all docstrings in the module (loading
+-    # it through import_fresh_module seems to confuse it), so we specifically
+-    # create a finder which returns the doctests from the merge method.
+-
+-    class HeapqMergeDocTestFinder:
+-        def find(self, *args, **kwargs):
+-            dtf = doctest.DocTestFinder()
+-            return dtf.find(py_heapq.merge)
+-
+-    tests.addTests(doctest.DocTestSuite(py_heapq,
+-                                        test_finder=HeapqMergeDocTestFinder()))
+-    return tests
+ 
+ class TestHeap:
+ 
+@@ -423,7 +421,11 @@
+     "Dummy element that always raises an error during comparison"
+     def __eq__(self, other):
+         raise ZeroDivisionError
+-    __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __eq__
++    __ne__ = __eq__
++    __lt__ = __eq__
++    __le__ = __eq__
++    __gt__ = __eq__
++    __ge__ = __eq__
+ 
+ def R(seqn):
+     'Regular generator'

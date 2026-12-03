@@ -261,7 +261,7 @@ fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// directory, held by the VM so no host round-trip is needed.
 fn getcwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     args.check_zero_args("getcwd", vm.heap)?;
-    Ok(CallResult::Value(Value::from_str(&*vm.env.cwd, vm.heap)))
+    Ok(CallResult::Value(Value::from_str(vm.cwd.as_ref(), vm.heap)))
 }
 
 /// Implementation of `os.getcwdb()`: the working directory as bytes.
@@ -270,7 +270,7 @@ fn getcwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// filesystem encoding involved.
 fn getcwdb(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     args.check_zero_args("getcwdb", vm.heap)?;
-    let bytes = Bytes::new(vm.env.cwd.as_bytes().to_vec());
+    let bytes = Bytes::new(vm.cwd.as_bytes().to_vec());
     Ok(CallResult::Value(Value::allocate(bytes, vm.heap)))
 }
 
@@ -301,7 +301,7 @@ fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         return Err(ExcType::value_error("chdir: embedded null character in path"));
     }
     // Keep every component until the host validates the target; normalize on success.
-    let path = posix_join(&vm.env.cwd, &spelled);
+    let path = posix_join(vm.cwd, &spelled);
     Ok(CallResult::OsCallWithEffect {
         call: OsFunctionCall::Stat(MontyPath::new(path.clone())),
         effect: PreConversionEffect::Chdir {
@@ -322,10 +322,11 @@ fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// than as a shared helper.
 fn getenv(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (key_value, default_value) = args.get_one_two_args("os.getenv", vm.heap)?;
-    if let Some(key) = key_value.as_either_str(vm.heap) {
+    if let Some(key) = key_value.as_str(vm) {
+        let key = key.to_owned();
         key_value.drop_with(vm.heap);
         Ok(CallResult::OsCall(OsFunctionCall::Getenv(GetenvArgs {
-            key: key.into_string(vm.interns),
+            key,
             default: MontyObject::export(default_value.unwrap_or(Value::None), vm)?,
         })))
     } else {

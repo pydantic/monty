@@ -5,7 +5,7 @@ mod heap_str;
 mod inline_str;
 mod iterator;
 
-use std::{fmt::Write, iter, mem, str};
+use std::{fmt::Write, iter, mem, str, str::FromStr};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
@@ -29,7 +29,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, hash_python_str},
-    heap::{DropGuard, DropWithContext, Heap, HeapObjectRead},
+    heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
     intern::{Interns, StaticStrings, StringId},
     percent_format::percent_format,
@@ -105,6 +105,45 @@ impl<'h> PyStr<'h> {
             Value::InlineString(text) => Some(Self::Inline(*text)),
             Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
             _ => None,
+        }
+    }
+
+    /// Retains the string for storage beyond this scoped view.
+    pub(crate) fn clone_value(&self, heap: &HeapReader<'h>) -> Value {
+        match self {
+            Self::Interned(id) => Value::InternString(*id),
+            Self::Inline(text) => Value::InlineString(*text),
+            Self::Heap(value) => value.clone_value(heap),
+        }
+    }
+
+    /// Resolves a computed attribute name against existing interned names, without inserting it.
+    #[must_use]
+    pub(crate) fn resolve_interned(self, vm: &VM<'h>) -> Self {
+        if !matches!(self, Self::Interned(_))
+            && let Some(id) = vm.interns.get_string_id_by_name(self.as_str(vm))
+        {
+            Self::Interned(id)
+        } else {
+            self
+        }
+    }
+
+    /// Matches a parameter name, retaining the fast path for two interned strings.
+    pub(crate) fn matches(&self, target: StringId, vm: &VM<'h>) -> bool {
+        match self {
+            Self::Interned(id) => *id == target,
+            Self::Inline(text) => text.as_bytes() == vm.interns.get_str(target).as_bytes(),
+            Self::Heap(_) => self.as_str(vm) == vm.interns.get_str(target),
+        }
+    }
+
+    /// Recognizes builtin names without allocating or growing the interner.
+    pub(crate) fn static_string(&self, vm: &VM<'h>) -> Option<StaticStrings> {
+        match self {
+            Self::Interned(id) => vm.interns.static_string(*id),
+            Self::Inline(text) => StaticStrings::from_str(text.as_str()).ok(),
+            Self::Heap(_) => StaticStrings::from_str(self.as_str(vm)).ok(),
         }
     }
 
@@ -297,11 +336,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(match self {
-            Self::Interned(id) => Value::InternString(*id),
-            Self::Inline(text) => Value::InlineString(*text),
-            Self::Heap(heap_string) => heap_string.clone_value(vm.heap),
-        })
+        Ok(self.clone_value(vm.heap))
     }
 
     fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
@@ -2082,13 +2117,9 @@ pub(crate) fn str_contains(container_str: &str, item: &Value, heap: &Heap, inter
 mod tests {
     use std::{cell::Cell, time::Duration};
 
-    use monty_types::PrintWriter;
-
     use super::*;
     use crate::{
         defer_drop_mut,
-        heap::HeapReader,
-        py_value::PyValue,
         run::{Program, SessionTables},
         types::List,
     };
@@ -2104,8 +2135,7 @@ mod tests {
             texts.iter().map(|text| interns.intern(text)).collect()
         };
 
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             for (text, id) in texts.into_iter().zip(ids) {
                 let values = vec![
                     Value::InternString(id),
@@ -2160,21 +2190,24 @@ mod tests {
     #[test]
     fn string_fragments_across_storage_boundary() {
         let mut heap = Heap::new(16, ResourceTracker::default());
-        let interns = Interns::default();
-        for (fragments, expected) in [
-            (["abcdefghijklm", "é", "", ""], "abcdefghijklmé"),
-            (["abcdefghijklm", "é", "x", ""], "abcdefghijklméx"),
-            (["abcdefghijklmnop", "é", "x", "y"], "abcdefghijklmnopéxy"),
-        ] {
-            let mut fragments = fragments.into_iter();
-            let value = Value::from_str_fragments(&mut fragments, None, &heap).unwrap();
-            assert_eq!(
-                matches!(value, Value::InlineString(_)),
-                expected.len() <= InlineStr::CAPACITY
-            );
-            assert_eq!(value.as_either_str(&heap).unwrap().as_str(&interns), expected);
-            value.drop_with(&mut heap);
-        }
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            for (fragments, expected) in [
+                (["abcdefghijklm", "é", "", ""], "abcdefghijklmé"),
+                (["abcdefghijklm", "é", "x", ""], "abcdefghijklméx"),
+                (["abcdefghijklmnop", "é", "x", "y"], "abcdefghijklmnopéxy"),
+            ] {
+                let mut fragments = fragments.into_iter();
+                let value = Value::from_str_fragments(&mut fragments, None, vm.heap).unwrap();
+                defer_drop!(value, vm);
+                assert_eq!(
+                    matches!(value, Value::InlineString(_)),
+                    expected.len() <= InlineStr::CAPACITY
+                );
+                assert_eq!(value.as_str(vm).unwrap(), expected);
+            }
+        });
     }
 
     #[test]
@@ -2182,8 +2215,7 @@ mod tests {
         let mut heap = Heap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             for (left, right, expected) in [
                 ("ab", "cd", "abcd"),
                 ("é", "ab", "éab"),
@@ -2216,8 +2248,7 @@ mod tests {
         let mut heap = Heap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let value = allocate_string_on_heap("a".repeat(128 * 1024), vm.heap);
             defer_drop!(value, vm);
             let text = PyStr::from_value(value, vm).unwrap();
@@ -2236,8 +2267,7 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap);
             defer_drop!(value, vm);
             let text = PyStr::from_value(value, vm).unwrap();
@@ -2261,8 +2291,7 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
             defer_drop!(value, vm);
             let text = PyStr::from_value(value, vm).unwrap();
@@ -2293,8 +2322,7 @@ mod tests {
         let mut heap = Heap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             for known in [false, true] {
                 let value = allocate_string_on_heap("é".repeat(16), vm.heap);
                 defer_drop!(value, vm);
@@ -2388,8 +2416,7 @@ mod tests {
             texts.iter().map(|text| interns.intern(text)).collect()
         };
 
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let values: Vec<_> = texts
                 .iter()
                 .zip(ids)
@@ -2443,8 +2470,7 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
 
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let values = vec![
                 Value::InternString(StringId::from_ascii(b'a')),
                 Value::from_str("abcdefghijklmno", vm.heap),

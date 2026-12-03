@@ -96,6 +96,28 @@ assert super(Left).__self__ is None
 assert super(Left, None).__self_class__ is None
 
 
+# === Heap-backed names and dynamically created classes ===
+base_name = ''.join(['DynamicSuper', 'BaseClass'])
+child_name = ''.join(['DynamicSuper', 'ChildClass'])
+attribute_name = ''.join(['dynamic_super', '_attribute_name'])
+DynamicBase = type(base_name, (), {attribute_name: 41})
+DynamicChild = type(child_name, (DynamicBase,), {})
+dynamic_instance = DynamicChild()
+dynamic_proxy = super(DynamicChild, dynamic_instance)
+assert getattr(dynamic_proxy, attribute_name) == 41
+assert dynamic_proxy.__thisclass__.__name__ is child_name
+assert dynamic_proxy.__self_class__.__name__ is child_name
+assert DynamicChild.__bases__[0].__name__ is base_name
+setattr(dynamic_instance, attribute_name, 99)
+assert getattr(dynamic_proxy, attribute_name) == 41
+setattr(DynamicBase, attribute_name, 42)
+assert getattr(dynamic_proxy, attribute_name) == 42
+
+method_name = ''.join(['__init', '_subclass__'])
+saved_hook = getattr(super(defaultdict, defaultdict), method_name)
+assert saved_hook() is None
+
+
 # === Native methods use the defining type's implementation ===
 dt = datetime(2026, 8, 24, 12, 34)
 assert super(datetime, dt).isoformat() == '2026-08-24'
