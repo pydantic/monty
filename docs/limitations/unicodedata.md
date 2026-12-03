@@ -13,18 +13,14 @@ match CPython 3.14 apart from the notes below.
 
 `decimal`, `digit`, `numeric` (numeric-value tables), `bidirectional`,
 `east_asian_width`, `mirrored`, `decomposition`, and the `ucd_3_2_0` object.
-These need Unicode property data the backing crates do not carry; accessing
-them raises `AttributeError`.
+Accessing these names raises `AttributeError`.
 
 ## Behavioural notes
 
-- **Unicode version skew**: `unidata_version` reports `"16.0.0"` to match
-    CPython 3.14, but the backing crates carry independent data tables whose
-    Unicode versions may differ from each other and from 16.0 (e.g.
-    `unicode-normalization` currently ships Unicode 17.0 tables). Results for
-    code points assigned, renamed, or recategorised across those versions may
-    therefore diverge from CPython. Long-established code points (ASCII, common
-    Latin/Greek, CJK) are unaffected.
+- **Unicode version skew**: `unidata_version` reports `"16.0.0"` as in CPython 3.14.
+    `category()` uses Unicode 16, `name()` and `lookup()` use Unicode 17, and `combining()`, `normalize()` and
+    `is_normalized()` use Unicode 17.
+    Results can differ for code points whose data changed between those versions.
 - `lookup` resolves character names and some aliases, but named sequences that
     CPython accepts (e.g. `"KEYCAP NUMBER SIGN"`) raise `KeyError`.
 - `lookup` requires a `str` argument; CPython also accepts `bytes`. A non-`str`
