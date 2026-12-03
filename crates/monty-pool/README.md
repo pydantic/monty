@@ -275,6 +275,10 @@ A feed parented that way carries the session span's ID as `checkout_span_id`, wh
 is known (see `TelemetryAdapter::exported_span_context` below).
 A remote stream's `traceparent` metadata still names the checkout-time span.
 
+With an in-process Logfire recorder, `TelemetryContext::for_logfire(...).with_root()` starts the recorded session
+span in a new trace even when a host span is current. Use `with_parent(...)` to continue a caller's trace.
+Snapshot API spans prefer the explicit turn parent, then the current host span, then the checkout's context.
+
 The request the pool sends names the recorder's own span for the turn (the feed's, or a restore's `load`) when
 there is one, else the caller's `TurnOptions::traceparent`, so a server that records the session nests its spans under the right one.
 A foreign SDK assigns its own span IDs, so an adapter reports them through `TelemetryAdapter::exported_span_context`;
@@ -287,8 +291,6 @@ each `StreamedCall`.
 child of the peer's, or without a recorder the peer's span as a remote context.
 `telemetry::remote_suspension` reads the peer's span from either, for a host that cannot resolve the recorded span
 (one recording logs without a tracer).
-With an in-process Logfire recorder, `TelemetryContext::for_logfire(...).with_root()` starts a new session trace
-even when a span is current. Use `with_parent(...)` when the session should continue a caller's trace.
 
 A pool recording without a `TelemetryAdapter` (`TelemetryContext::for_logfire`) sets the field on the events it
 returns, `Checkout::turn_raw`'s included, which is how a server built on the pool names its spans to its clients.
