@@ -4173,8 +4173,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
         self.get(vm.heap).class.borrow()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
+    fn py_len(&self, _vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(None)
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
