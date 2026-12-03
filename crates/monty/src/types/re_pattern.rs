@@ -76,9 +76,9 @@ pub(crate) struct RePattern {
     /// alternations — e.g. `fullmatch('a|ab', 'ab')` must match `ab`, not fail
     /// because the engine found `a` first.
     compiled_fullmatch: OnceCell<Regex>,
-    /// Lazy retry for a non-empty match at the same position after an empty match.
-    compiled_nonempty: OnceCell<NonemptyRegex>,
-    /// The `delegate_size_limit` is also applied to lazy variants kept in the cache.
+    /// Lazy non-empty retry for a standalone pattern; `None` keeps it local to each scan.
+    compiled_nonempty: Option<OnceCell<Option<Rc<Regex>>>>,
+    /// The `delegate_size_limit` also applies to the lazy anchored variants.
     /// `None` uses the engine's default limit. Restored patterns use that default.
     delegate_size_limit: Option<usize>,
 }
@@ -87,16 +87,6 @@ impl PartialEq for RePattern {
     fn eq(&self, other: &Self) -> bool {
         self.pattern == other.pattern && self.flags == other.flags
     }
-}
-
-/// Whether an empty-match retry can reuse a compiled regex across scans.
-#[derive(Debug, Clone)]
-enum NonemptyRegex {
-    Ready(Rc<Regex>),
-    /// The pattern can only match empty.
-    NeverMatches,
-    /// The retry exceeded the cache's compile limit.
-    ScanLocal,
 }
 
 /// Failure of [`RePattern::compile_bounded`], separating "valid pattern whose
@@ -124,10 +114,8 @@ impl RePattern {
         Self::compile_inner(pattern, &source, flags, None).map_err(ExcType::re_pattern_error)
     }
 
-    /// As [`RePattern::compile`], but caps the compiled size of the delegated regex
-    /// (`RegexBuilder::delegate_size_limit`) so the `re` module's pattern cache can
-    /// retain entries with a hard per-entry memory ceiling. The limit is retained
-    /// and applied to all lazily compiled variants kept in the cache.
+    /// Compiles a module-cache entry with an approximate size limit per delegated
+    /// regex. The anchored variants inherit the limit; empty-match retries are scan-local.
     pub(crate) fn compile_bounded(
         pattern: ReText,
         flags: u16,
@@ -141,6 +129,14 @@ impl RePattern {
                 BoundedCompileError::Invalid(ExcType::re_pattern_error(err))
             }
         })
+    }
+
+    /// Copies a module-cache entry into a standalone Python pattern with its own retry cache.
+    pub(crate) fn clone_for_python(&self) -> Self {
+        Self {
+            compiled_nonempty: Some(OnceCell::new()),
+            ..self.clone()
+        }
     }
 
     /// True when this was compiled from exactly `(pattern, flags)`.
@@ -168,7 +164,7 @@ impl RePattern {
             compiled,
             compiled_match: OnceCell::new(),
             compiled_fullmatch: OnceCell::new(),
-            compiled_nonempty: OnceCell::new(),
+            compiled_nonempty: delegate_size_limit.is_none().then(OnceCell::new),
             delegate_size_limit,
         })
     }
@@ -477,46 +473,29 @@ impl RePattern {
         })
     }
 
-    /// Retries that cannot be retained under the cache's limit are only kept for this scan.
+    /// Standalone patterns retain their retry across scans; module-cache entries do not.
     fn nonempty_regex(&self) -> RunResult<Option<Rc<Regex>>> {
-        let cached = self.compiled_nonempty.get();
-        match cached {
-            Some(NonemptyRegex::Ready(regex)) => return Ok(Some(Rc::clone(regex))),
-            Some(NonemptyRegex::NeverMatches) => return Ok(None),
-            _ => {}
+        let cache = self.compiled_nonempty.as_ref();
+        if let Some(regex) = cache.and_then(OnceCell::get) {
+            return Ok(regex.clone());
         }
-        let source = re_syntax::translate(self.pattern.as_input(), self.flags)?;
-        if cached.is_none() {
-            match self.compile_nonempty(&source, self.delegate_size_limit) {
-                Ok(regex) => {
-                    let regex = regex.map(Rc::new);
-                    self.compiled_nonempty.get_or_init(|| {
-                        regex.as_ref().map_or(NonemptyRegex::NeverMatches, |regex| {
-                            NonemptyRegex::Ready(Rc::clone(regex))
-                        })
-                    });
-                    return Ok(regex);
-                }
-                Err(err) if self.delegate_size_limit.is_some() && is_size_limit_error(&err) => {
-                    self.compiled_nonempty.get_or_init(|| NonemptyRegex::ScanLocal);
-                }
-                Err(err) => return Err(ExcType::re_pattern_error(err)),
-            }
+        let regex = self.compile_nonempty()?.map(Rc::new);
+        if let Some(cache) = cache {
+            cache.get_or_init(|| regex.clone());
         }
-        self.compile_nonempty(&source, None)
-            .map(|regex| regex.map(Rc::new))
-            .map_err(ExcType::re_pattern_error)
+        Ok(regex)
     }
 
     /// A pattern that can only match empty needs no retry engine.
-    fn compile_nonempty(&self, source: &str, limit: Option<usize>) -> Result<Option<Regex>, RegexError> {
-        match regex_builder(source, self.flags, limit, self.pattern.is_bytes())
+    fn compile_nonempty(&self) -> RunResult<Option<Regex>> {
+        let source = re_syntax::translate(self.pattern.as_input(), self.flags)?;
+        match regex_builder(&source, self.flags, None, self.pattern.is_bytes())
             .find_not_empty(true)
             .build()
         {
             Ok(regex) => Ok(Some(regex)),
             Err(RegexError::CompileError(err)) if matches!(*err, CompileError::PatternCanNeverMatch) => Ok(None),
-            Err(err) => Err(err),
+            Err(err) => Err(ExcType::re_pattern_error(err)),
         }
     }
 }
@@ -907,3 +886,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         pattern.finditer(arg, pattern.method_subject(arg, vm)?, vm.heap)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/re_pattern.rs"]
+mod tests;

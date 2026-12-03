@@ -110,20 +110,20 @@ assert re.findall('a{5000}', 'a' * 5000) == ['a' * 5000], 'oversize pattern find
 #[test]
 fn inline_capture_does_not_need_a_copy_budget() {
     for (pattern, subject, inline) in [
-        ("'.*'", "'abcdefghijklmno'", true),
-        ("'.*'", "'é' * 8", false),
-        ("b'.*'", "b'abcdefghijklmno'", false),
+        ("'.*'", r"'abcdefghijklmno\n'", true),
+        ("'.*'", r"'é' * 8 + '\n'", false),
+        ("b'.*'", r"b'abcdefghijklmno\n'", false),
     ] {
         let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
         repl.feed_run(
-            &format!("import re\nsubject = {subject}\nm = re.match({pattern}, subject)"),
+            &format!("import re\nsubject = {subject}\nm = re.match({pattern}, subject)\nexpected = subject[:-1]"),
             vec![],
             PrintWriter::Disabled,
         )
         .unwrap();
 
         *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(14));
-        let result = repl.feed_run("m.group() == subject", vec![], PrintWriter::Disabled);
+        let result = repl.feed_run("m.group() == expected", vec![], PrintWriter::Disabled);
         if inline {
             assert_eq!(result.unwrap(), MontyObject::bool(true), "{subject}");
         } else {

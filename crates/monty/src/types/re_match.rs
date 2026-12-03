@@ -21,8 +21,8 @@ use crate::{
 
 /// A regex match result, storing captured groups and positions.
 ///
-/// The subject (`.string`) is shared across matches. Captures are copied only when
-/// requested as Python values.
+/// The subject (`.string`) is shared across matches. Partial captures are copied
+/// only when requested as Python values.
 ///
 /// The `.re` attribute (reference back to the pattern) is intentionally omitted
 /// to avoid circular references between Match and Pattern objects.
@@ -152,6 +152,15 @@ impl ReMatch {
         position_i64(char_offset)
     }
 
+    /// A capture spanning the entire subject can return the original immutable value.
+    fn capture_value(&self, subject: ReInput<'_>, (start, end): (usize, usize), heap: &Heap) -> RunResult<Value> {
+        if start == 0 && end == subject.len() {
+            Ok(self.subject.clone_with_heap(heap))
+        } else {
+            subject.slice(start, end).to_value(heap)
+        }
+    }
+
     /// Returns the match for a given group number.
     ///
     /// Group 0 is the full match, groups 1..N are capture groups.
@@ -167,7 +176,7 @@ impl ReMatch {
                 .ok_or_else(ExcType::re_match_group_index_error)?,
         };
         match span {
-            Some((start, end)) => self.subject_input(vm).slice(start, end).to_value(vm.heap),
+            Some(span) => self.capture_value(self.subject_input(vm), span, vm.heap),
             None => Ok(Value::None),
         }
     }
@@ -200,7 +209,7 @@ impl<'h> HeapRead<'h, ReMatch> {
         for (name, idx) in &this.named_groups {
             let group = idx.checked_sub(1).and_then(|index| this.group_spans.get(index));
             let value = match group {
-                Some(Some((start, end))) => subject.slice(*start, *end).to_value(vm.heap)?,
+                Some(Some(span)) => this.capture_value(subject, *span, vm.heap)?,
                 _ => default.clone_with_heap(vm),
             };
             let key = Value::from_str(name.as_str(), vm.heap);
@@ -219,7 +228,7 @@ impl<'h> HeapRead<'h, ReMatch> {
         let subject = this.subject_input(vm);
         for &span in &this.group_spans {
             elements.push(match span {
-                Some((start, end)) => subject.slice(start, end).to_value(vm.heap)?,
+                Some(span) => this.capture_value(subject, span, vm.heap)?,
                 None => Value::None,
             });
         }

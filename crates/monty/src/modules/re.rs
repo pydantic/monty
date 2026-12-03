@@ -208,9 +208,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: ReFunctions, args: ArgValues) -> R
 fn call_compile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReCompileArgs { pattern, flags } = ReCompileArgs::from_args(args, vm)?;
     match resolve_pattern(pattern, flags, vm)? {
-        // Clone out of the shared cache entry: the returned `re.Pattern` is the
-        // user's own object, independent of the cache.
-        ResolvedPattern::Cached(compiled) => Ok(Value::allocate((*compiled).clone(), vm.heap)),
+        ResolvedPattern::Cached(compiled) => Ok(Value::allocate(compiled.clone_for_python(), vm.heap)),
         // Ownership of the extracted value transfers straight to the caller,
         // so the refcount taken at argument extraction is the caller's.
         ResolvedPattern::Heap(value) => Ok(value),
@@ -564,29 +562,20 @@ impl<C: ContainsHeap> DropWithContext<C> for ResolvedPattern {
 /// hash hit rechecks via [`RePattern::is_compiled_from`] instead of a second copy.
 type ReCacheEntry = Option<(u64, Rc<RePattern>)>;
 
-/// Slot count of [`RePatternCache`] — power of two so the index modulo is a mask;
-/// 256 (vs CPython's 512 `re._MAXCACHE`) to halve the untracked worst-case retained
-/// memory of `CACHE_CAPACITY × (CACHED_SIZE_LIMIT + CACHED_PATTERN_LIMIT)`.
+/// Number of cache slots. A power of two lets the hash modulo compile to a mask.
 const CACHE_CAPACITY: usize = 256;
 
-/// `delegate_size_limit` for compiles retained in the cache. The cache is invisible
-/// to the resource tracker, so this caps retained *compiled* size at
-/// ~`CACHE_CAPACITY × CACHED_SIZE_LIMIT`. Patterns compiling bigger still work —
-/// recompiled per call at default limits, never retained.
+/// Approximate compile-size limit per delegated regex in a retained engine, not
+/// a total per entry. Search, match and fullmatch engines can each have multiple delegates.
 const CACHED_SIZE_LIMIT: usize = 64 * 1024;
 
-/// Longest *source* pattern retained — the text-side counterpart of
-/// [`CACHED_SIZE_LIMIT`], and small because an entry holds the text once per
-/// `fancy_regex` engine it compiles. Source length says nothing about compiled size
-/// (`(?x)a#…` comments compile to nothing), so without it a run could pin
-/// `CACHE_CAPACITY` huge patterns under its own memory limit; longer ones stay uncached.
+/// Maximum cached source length. Each compiled variant retains its own pattern text.
 const CACHED_PATTERN_LIMIT: usize = 4 * 1024;
 
 /// Per-run cache of compiled patterns for module-level `re.*` calls, keyed on
-/// `(pattern, flags)` — so `re.split(r'\s+', text)` in a loop compiles once. Mirrors
-/// CPython's `re._cache`; not snapshotted (rebuilt on demand). Direct-mapped with
-/// 5-slot linear probing and LRU-on-collision (jiter's `py_string_cache` design),
-/// bounding retained memory by [`CACHED_SIZE_LIMIT`] and [`CACHED_PATTERN_LIMIT`].
+/// `(pattern, flags)`. A non-empty retry after an empty match stays local to the scan.
+/// The cache uses 5-slot linear probing, evicts the home slot when the probe is full,
+/// and is not snapshotted.
 ///
 /// The backing store is allocated lazily on first use: every VM builds a
 /// `RePatternCache` but few touch `re`, and zeroing it eagerly measurably regressed
@@ -635,10 +624,8 @@ impl RePatternCache {
             }
         }
 
-        // Miss: compile size-bounded so a retained entry can never pin a huge
-        // compiled regex. A valid pattern that compiles past the cap is
-        // recompiled at default limits and returned uncached — it still works,
-        // just recompiled per call.
+        // A pattern that exceeds the delegate limit still works at the engine's defaults,
+        // but it does not enter the cache.
         let compiled = match RePattern::compile_bounded(pattern.clone(), flags, CACHED_SIZE_LIMIT) {
             Ok(compiled) => compiled,
             Err(BoundedCompileError::TooBig) => {

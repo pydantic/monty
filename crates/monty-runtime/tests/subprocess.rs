@@ -1725,11 +1725,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         // The match fits, but materializing a capture would copy too much of the subject.
         (
-            "import re\nm = re.fullmatch(b'.*', b'x' * (13 * 1024 * 1024))\nm.group()",
+            "import re\nm = re.match(b'.*x', b'xy' * (13 * 512 * 1024))\nm.group()",
             24 * 1024 * 1024,
         ),
         (
-            "import re\nm = re.fullmatch('.*', 'x' * (13 * 1024 * 1024))\nm[0]",
+            "import re\nm = re.match('.*x', 'xy' * (13 * 512 * 1024))\nm[0]",
             24 * 1024 * 1024,
         ),
         (
@@ -1904,7 +1904,7 @@ asyncio.run(main())";
     child.shutdown();
 }
 
-/// Overlapping captures do not copy their subject when the match is built.
+/// Building overlapping captures and accessing a whole-subject capture do not copy the subject.
 #[test]
 fn regex_matches_store_spans_without_copying_the_subject() {
     const LEN: i64 = 13 * 1024 * 1024;
@@ -1912,8 +1912,8 @@ fn regex_matches_store_spans_without_copying_the_subject() {
     child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
     child.feed_complete(&format!("import re\ns = b'x' * {LEN}"));
     assert_eq!(
-        child.feed_complete("re.fullmatch(b'((((.*))))', s).end(4)"),
-        MontyObject::int(LEN),
+        child.feed_complete("re.fullmatch(b'((((.*))))', s).group(4) is s"),
+        MontyObject::bool(true),
     );
     assert_eq!(
         child.feed_complete("re.finditer(b'((.+))', s)[0].end(2)"),

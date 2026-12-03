@@ -9,6 +9,16 @@ assert m is not None
 assert m.string == 'say hello'
 assert m.string is subject
 
+# === Captures of the entire subject ===
+for subject, pattern in [('é' * 32, '(?P<whole>.+)'), (b'\xff' * 32, b'(?P<whole>.+)')]:
+    m = re.fullmatch(pattern, subject)
+    assert m is not None
+    assert m.group() is subject
+    assert m[0] is subject
+    assert m.group('whole') is subject
+    assert m.groups()[0] is subject
+    assert m.groupdict()['whole'] is subject
+
 # === Match truthiness ===
 m = re.search(r'\d+', '123')
 assert m
