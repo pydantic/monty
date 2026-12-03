@@ -37,23 +37,20 @@ Annotations follow CPython 3.14 (PEP 649): an annotated `def` or class body comp
 `__annotate__(format)` function, `__annotations__` is evaluated from it on first access, and under
 `from __future__ import annotations` the stored values are strings instead (see
 [language.md](language.md#__future__-imports)).
-A class keeps the function in its namespace as `__annotate_func__` and the evaluated dict as `__annotations_cache__`,
-the keys CPython uses; a namespace handed to `type()` may hold an `__annotate__` or an `__annotations__` of its own.
 Divergences:
 
 - **`f.__annotations__` is recomputed on every access.**
-    A function has no `__dict__` to cache it in, so `f.__annotations__ is f.__annotations__` is `False`, a change to
-    the dict is lost, an annotation with a side effect runs again, and `f.__annotations__ = {...}` raises
-    `AttributeError`. A class evaluates once and caches, as in CPython.
+    `f.__annotations__ is f.__annotations__` is `False`, changes to the dict are lost, and any side effects run again.
+    Assigning `f.__annotations__` raises `AttributeError`.
 - **`hasattr()` and `getattr()` with a default evaluate `__annotations__` synchronously**, so an
     `AttributeError` an annotation raises can answer `False` or the default as in CPython; an annotation that calls
     an external function raises `NotImplementedError` there, where CPython evaluates it, and a lazy host attribute
     reads as undefined (see [classes.md](classes.md#host-class-instances-classinstance-wrapper)).
     `obj.__annotations__` and `getattr()` without a default can suspend for the host.
-- **`C.__annotate__` raises `AttributeError`.**
-    The function only resolves class-body names when run under the class namespace, which `C.__annotations__` and
-    [`get_annotations`](annotationlib.md#get_annotations) do, so it is not exposed on the class. `f.__annotate__` is
-    exposed on functions.
+- **Monty does not expose a class's generated annotation function as `C.__annotate__`.**
+    The attribute is `None` unless supplied explicitly, for example in the namespace passed to `type()`.
+    That namespace can also supply `__annotations__` directly.
+    Read annotations via `C.__annotations__` or [`annotationlib.get_annotations()`](annotationlib.md#get_annotations).
 - **Enclosing-function locals are not visible.**
     An annotation resolves names through the class namespace (a class body's own annotations) and the module globals,
     so `def outer(): T = int; def f(x: T): ...` raises `NameError` on `f.__annotations__` where CPython captures `T`,
