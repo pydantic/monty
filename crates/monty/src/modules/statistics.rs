@@ -180,6 +180,7 @@ fn weighted_fmean(data: Value, weights: Value, vm: &mut VM<'_>) -> RunResult<Val
         Ok(num) => num,
         // CPython turns any `ValueError` from `sumprod` into this message, not only the length check.
         Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::ValueError) => {
+            vm.discard_carried_exception(&raise);
             return Err(ExcType::statistics_error("data and weights must be the same length"));
         }
         Err(err) => return Err(err),

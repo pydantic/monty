@@ -369,7 +369,11 @@ impl VM<'_> {
     fn assert_failure(&mut self, detail: RunResult<Option<String>>) -> RunError {
         match detail {
             Ok(Some(detail)) => self.assertion_error(Some(format!("assert {detail}"))),
-            Ok(None) | Err(RunError::Exc(_)) => self.assertion_error(None),
+            Ok(None) => self.assertion_error(None),
+            Err(RunError::Exc(exc)) => {
+                self.discard_carried_exception(&exc);
+                self.assertion_error(None)
+            }
             Err(e) => e,
         }
     }
@@ -386,7 +390,10 @@ impl VM<'_> {
         // the message itself fails to stringify.
         let detail = match this.assert_detail(cmp_op) {
             Ok(detail) => detail,
-            Err(RunError::Exc(_)) => None,
+            Err(RunError::Exc(exc)) => {
+                this.discard_carried_exception(&exc);
+                None
+            }
             Err(e) => return e,
         };
         let msg = match assert_msg_str(msg_value, this) {
@@ -394,7 +401,10 @@ impl VM<'_> {
             // show only the detail — avoids a stray leading `\n` before `assert`.
             Ok(msg) if msg.is_empty() => None,
             Ok(msg) => Some(msg),
-            Err(RunError::Exc(_)) => None,
+            Err(RunError::Exc(exc)) => {
+                this.discard_carried_exception(&exc);
+                None
+            }
             Err(e) => return e,
         };
         let full = match (msg, detail) {
@@ -676,16 +686,6 @@ impl VM<'_> {
             if should_return {
                 let (exc_value, this) = exc_guard.into_parts();
                 if let RunError::Exc(exc) = &mut error {
-                    if let Value::Ref(id) = exc_value {
-                        match this.exception_to_simple_exception(id) {
-                            Ok(Some(simple)) => exc.exc = simple,
-                            Ok(None) => {}
-                            Err(terminal) => {
-                                exc_value.drop_with(this);
-                                return ExceptionHandlingResult::Unhandled(terminal);
-                            }
-                        }
-                    }
                     exc.carried_id = Some(this.set_carried_exception(exc_value));
                 } else {
                     exc_value.drop_with(this);
@@ -698,6 +698,29 @@ impl VM<'_> {
                 this.instruction_ip = offset as usize;
             }
         }
+    }
+
+    /// Materializes `SimpleException` from a carried exception instance if present,
+    /// releasing the carried heap reference.
+    ///
+    /// Used by Rust callers that inspect or format `exc.exc` directly instead of
+    /// returning the `RunError` to Python.
+    pub(crate) fn resolve_carried_simple_exception(&mut self, exc: &mut ExceptionRaise) -> RunResult<()> {
+        let this = self;
+        let Some(carried_id) = exc.carried_id.take() else {
+            return Ok(());
+        };
+        let Some(exc_value) = this.take_carried_exception(carried_id) else {
+            return Ok(());
+        };
+        defer_drop!(exc_value, this);
+        if let Value::Ref(id) = exc_value {
+            let id = *id;
+            if let Some(simple) = this.exception_to_simple_exception(id)? {
+                exc.exc = simple;
+            }
+        }
+        Ok(())
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.

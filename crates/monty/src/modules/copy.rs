@@ -510,7 +510,7 @@ pub(crate) struct Memo {
 impl Memo {
     /// `None` allocates a fresh dict; a caller's dict is adopted, so they see
     /// what the pass recorded.
-    fn new(memo: Value, vm: &mut VM<'_>) -> RunResult<Self> {
+    pub(crate) fn new(memo: Value, vm: &mut VM<'_>) -> RunResult<Self> {
         let dict = match memo {
             Value::None => Value::allocate(Dict::new(), vm.heap),
             Value::Ref(id) if matches!(vm.heap.read(id), HeapReadOutput::Dict(_)) => memo,

@@ -969,9 +969,9 @@ p = functools.partial(len, Mutator())
 fn system_exit_code_after_args_access() {
     let code = "
 se_new_single = SystemExit.__new__(SystemExit, 5)
-assert se_new_single.code == 5
+assert se_new_single.code is None
 assert se_new_single.args == (5,)
-assert se_new_single.code == 5
+assert se_new_single.code is None
 
 se_new_empty = SystemExit.__new__(SystemExit)
 assert se_new_empty.code is None
@@ -979,9 +979,14 @@ assert se_new_empty.args == ()
 assert se_new_empty.code is None
 
 se_new_multi = SystemExit.__new__(SystemExit, 1, 2)
-assert se_new_multi.code == (1, 2)
+assert se_new_multi.code is None
 assert se_new_multi.args == (1, 2)
-assert se_new_multi.code == (1, 2)
+assert se_new_multi.code is None
+
+se_init = SystemExit(5)
+assert se_init.code == 5
+assert se_init.args == (5,)
+assert se_init.code == 5
 ";
     let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     ex.run_no_limits(vec![]).unwrap();

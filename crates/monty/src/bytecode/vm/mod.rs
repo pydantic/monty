@@ -52,7 +52,7 @@ use crate::{
         op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
     },
     defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
@@ -1746,7 +1746,12 @@ impl<'h> VM<'h> {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
                         Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),
                         Err(error) if !error.is_stop_iteration() => catch!(self, error),
-                        Ok(None) | Err(_) => {
+                        Ok(None) => {
+                            self.pop().drop_with(self);
+                            jump_relative!(self.current_frame.ip, offset);
+                        }
+                        Err(error) => {
+                            self.discard_carried_error(&error);
                             self.pop().drop_with(self);
                             jump_relative!(self.current_frame.ip, offset);
                         }
@@ -2419,6 +2424,7 @@ impl<'h> VM<'h> {
                 // Resume on attempting to unlink missing file with unlink(missing_ok=True)
                 PendingEffect::Pre(PreConversionEffect::Unlink { missing_ok: true }) if matches!(&error, RunError::Exc(raise) if raise.exc.exc_type() == ExcType::FileNotFoundError) =>
                 {
+                    self.discard_carried_error(&error);
                     self.push(Value::None);
                     return self.run_external();
                 }
@@ -2676,6 +2682,24 @@ impl<'h> VM<'h> {
             self.carried_exception.take().map(|(_, val)| val)
         } else {
             None
+        }
+    }
+
+    /// Drops any carried exception associated with `exc` so swallowed errors do
+    /// not stay pinned on the VM mid-turn.
+    pub(crate) fn discard_carried_exception(&mut self, exc: &ExceptionRaise) {
+        if let Some(id) = exc.carried_id
+            && let Some(val) = self.take_carried_exception(id)
+        {
+            val.drop_with(self.heap);
+        }
+    }
+
+    /// Drops any carried exception associated with `error` when a `RunError` is swallowed.
+    pub(crate) fn discard_carried_error(&mut self, error: &RunError) {
+        match error {
+            RunError::Exc(exc) | RunError::UncatchableExc(exc) => self.discard_carried_exception(exc),
+            RunError::Internal(_) => {}
         }
     }
 

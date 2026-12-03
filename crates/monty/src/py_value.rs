@@ -291,7 +291,10 @@ impl<'h> PyValue<'h> {
             Err(error) => Err(error),
         };
         match result {
-            Err(error) if error.is_stop_iteration() => Ok(None),
+            Err(error) if error.is_stop_iteration() => {
+                vm.discard_carried_error(&error);
+                Ok(None)
+            }
             result => result.map(Some),
         }
     }

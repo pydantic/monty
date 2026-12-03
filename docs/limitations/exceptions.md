@@ -105,3 +105,11 @@ Monty never emits CPython's `Did you mean: '...'?` suggestions on
 `NameError`/`AttributeError`. This divergence is invisible to the test
 suite: `scripts/run_traceback.py` strips the suggestions from CPython's output
 before comparison, so traceback tests cannot catch it.
+
+## `asyncio.Task` exceptions
+
+When a spawned `asyncio.Task` fails, its stored failure is reduced to the
+built-in type, string message, and basic fields (`SimpleException`). Reading
+`task.exception()` or `await task` rebuilds a fresh exception instance from that
+summary, so custom instance attributes, non-string `args`, and exception chains
+(`__cause__` / `__context__`) on the original exception are not preserved.

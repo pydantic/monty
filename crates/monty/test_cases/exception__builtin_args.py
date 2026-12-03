@@ -138,12 +138,14 @@ try:
 except NameError as exc:
     assert exc.name == '_undefined_var_for_test'
 
+
 def _unbound_test():
     try:
         return _local_x
     except UnboundLocalError as exc:
         assert exc.name is None
     _local_x = 1
+
 
 _unbound_test()
 
@@ -154,9 +156,9 @@ except ModuleNotFoundError as exc:
     assert exc.path is None
 
 try:
-    from math import _nonexistent_attr_for_test  # pyright: ignore[reportAttributeAccessIssue]
+    from sys import _nonexistent_attr_for_test  # pyright: ignore[reportAttributeAccessIssue]
 except ImportError as exc:
-    assert exc.name == 'math'
+    assert exc.name == 'sys'
     assert exc.path is None
 
 # Calling instance.__init__

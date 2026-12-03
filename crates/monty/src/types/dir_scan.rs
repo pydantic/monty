@@ -725,7 +725,10 @@ impl ScanEffect {
                     return Err(SimpleException::new_msg(ExcType::RuntimeError, message).into());
                 }
             },
-            Err(RunError::Exc(raise)) => Err(raise.exc),
+            Err(RunError::Exc(mut raise)) => {
+                vm.resolve_carried_simple_exception(&mut raise)?;
+                Err(raise.exc)
+            }
             Err(other) => {
                 self.release(vm.heap);
                 return Err(other);

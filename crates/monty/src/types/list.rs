@@ -138,6 +138,7 @@ impl<'h> HeapReadMut<'h, List> {
                 let iterator = match value.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
                     Ok(it) => it,
                     Err(RunError::Exc(raise)) if raise.exc.exc_type() == ExcType::TypeError => {
+                        vm.discard_carried_exception(&raise);
                         return Err(ExcType::type_error("must assign iterable to extended slice"));
                     }
                     Err(err) => return Err(err),
