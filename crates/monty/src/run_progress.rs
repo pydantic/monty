@@ -570,10 +570,8 @@ fn import_from_error(err: RunError, name: &str, vm: &mut VM<'_>) -> RunError {
         return err;
     }
     if let Some(module) = vm.suspended_import_from() {
-        err.drop_with(vm);
         ExcType::cannot_import_name(name, vm.interns.get_str(module), None)
     } else if let Some(path) = vm.suspended_submodule() {
-        err.drop_with(vm);
         ExcType::module_not_found_error(vm.interns.get_str(path), None)
     } else {
         err

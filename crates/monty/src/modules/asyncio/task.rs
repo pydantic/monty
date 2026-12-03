@@ -274,14 +274,9 @@ fn exception_value_allocation_size(error: &RunError) -> usize {
 /// surface as a `RuntimeError` carrying the internal message.
 fn exception_value(error: &RunError, vm: &mut VM<'_>) -> Value {
     let exception = match error {
-        RunError::Exc(raise) | RunError::UncatchableExc(raise) => {
-            if let Some(inst) = &raise.instance {
-                return inst.clone_with_heap(vm.heap);
-            }
-            PyException::from_simple_exception(&raise.exc)
-        }
+        RunError::Exc(raise) | RunError::UncatchableExc(raise) => PyException::from_simple_exception(&raise.exc, vm),
         RunError::Internal(message) => {
-            PyException::from_simple_exception(&SimpleException::new_msg(ExcType::RuntimeError, message))
+            PyException::from_simple_exception(&SimpleException::new_msg(ExcType::RuntimeError, message), vm)
         }
     };
     Value::allocate(exception, vm.heap)

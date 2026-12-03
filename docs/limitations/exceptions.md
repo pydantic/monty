@@ -42,7 +42,7 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 ## Constructor and attribute divergences
 
 Sandbox-side instances of `OSError` (`errno`, `strerror`, `filename`), `SyntaxError` (`msg`, `filename`, `lineno`, `offset`, `text`), `UnicodeDecodeError`/`UnicodeEncodeError` (`encoding`, `object`, `start`, `end`, `reason`), and `JSONDecodeError`/`TOMLDecodeError` (`msg`, `doc`, `pos`, `lineno`, `colno`) do not validate CPython's specific constructor signatures or expose those per-type attributes inside the sandbox.
-VM-raised `AttributeError`, `NameError`, `UnboundLocalError`, `ImportError`, and `ModuleNotFoundError` leave `.name`, `.obj`, and `.path` as `None` rather than populating the offending symbol or module name.
+VM-raised `AttributeError` leaves `.name` and `.obj` as `None`, and VM-raised `ImportError` / `ModuleNotFoundError` leave `.path` as `None` (though `.name` is populated).
 
 `KeyError` carries the missing key's `str()` text rather than the key itself, so `str(exc)` and `repr(exc)` quote non-string keys: `{}[1]` gives `KeyError('1')` where CPython gives `KeyError(1)`, and a `bytes` key gives `KeyError("b'a'")`.
 The key's `__str__` runs when the `KeyError` is raised, which CPython never does.
@@ -51,10 +51,6 @@ An exception from it is replaced by the type name (`KeyError('<K>')`), but a res
 `repr(exc)` uses the generic args form; VM-raised `UnicodeDecodeError` and `UnicodeEncodeError` therefore differ from CPython's five-field repr, while missing-key `KeyError` and dotted exception classes have the divergences described above.
 
 The dotted exception classes — `json.JSONDecodeError`, `tomllib.TOMLDecodeError`, `re.PatternError`, `binascii.Error`, `binascii.Incomplete`, `_csv.Error`, `statistics.StatisticsError`, `asyncio.exceptions.InvalidStateError` — repr under their qualified name: `binascii.Error('bad')` where CPython gives `Error('bad')`.
-
-An exception rebuilt from a copy loses its chain: one that escapes a nested synchronous call (a `sorted()` key, `json.dumps(default=...)`, a `__repr__`, a generator driven by `list()`) reaches the outer handler with `__cause__` reset to `None`, `__suppress_context__` to `False`, and `__context__` set to the exception the *caller* was handling, if any, rather than the one the callee was handling.
-
-A chain that forms a cycle (`raise e from e`) is only reclaimed when the session ends, since exceptions are not cycle-collected.
 
 **Not implemented:** `__traceback__`, `__notes__`, `add_note()`.
 A traceback printed for an exception with a `__cause__` or `__context__` shows that exception alone: CPython's chained output (`The above exception was the direct cause of the following exception:`) is not produced, inside the sandbox or at the host boundary.

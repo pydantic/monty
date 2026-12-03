@@ -132,6 +132,33 @@ assert ule.args == ('local not bound',)
 ule_default = UnboundLocalError()
 assert ule_default.name is None
 
+# VM-raised NameError / ImportError .name
+try:
+    _undefined_var_for_test  # pyright: ignore[reportUndefinedVariable]
+except NameError as exc:
+    assert exc.name == '_undefined_var_for_test'
+
+def _unbound_test():
+    try:
+        return _local_x
+    except UnboundLocalError as exc:
+        assert exc.name is None
+    _local_x = 1
+
+_unbound_test()
+
+try:
+    import _nonexistent_mod_for_test  # pyright: ignore[reportMissingImports]
+except ModuleNotFoundError as exc:
+    assert exc.name == '_nonexistent_mod_for_test'
+    assert exc.path is None
+
+try:
+    from math import _nonexistent_attr_for_test  # pyright: ignore[reportAttributeAccessIssue]
+except ImportError as exc:
+    assert exc.name == 'math'
+    assert exc.path is None
+
 # Calling instance.__init__
 e_reinit = ValueError('first')
 e_reinit.__init__('second', 'third')

@@ -412,10 +412,7 @@ impl GraphExporter {
                             self.error = Some(err);
                             None
                         }
-                        Err(RunError::Exc(exc)) => {
-                            exc.drop_with(vm);
-                            Some("<exception str() failed>".to_owned())
-                        }
+                        Err(RunError::Exc(_)) => Some("<exception str() failed>".to_owned()),
                     }
                 };
                 args.drop_with(vm);
@@ -558,9 +555,7 @@ impl GraphExporter {
                 }
                 Err(RunError::Exc(exc)) => {
                     let ty = value.py_type_name(vm);
-                    let repr = format!("<{ty} object, error on repr(): {}>", exc.exc);
-                    exc.drop_with(vm);
-                    MontyNode::Repr(repr)
+                    MontyNode::Repr(format!("<{ty} object, error on repr(): {}>", exc.exc))
                 }
             }
         }
@@ -1088,7 +1083,7 @@ fn import_node(
             }
         }
         MontyNode::Exception { exc_type, arg } => {
-            let exc = PyException::from_simple_exception(&SimpleException::new(exc_type, arg));
+            let exc = PyException::from_simple_exception(&SimpleException::new(exc_type, arg), vm);
             Ok(Value::allocate(exc, vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object

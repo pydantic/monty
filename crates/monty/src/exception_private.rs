@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     fmt::{self, Display, Write},
     mem,
+    num::NonZeroU64,
 };
 
 use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
@@ -11,7 +12,7 @@ use crate::{
     args::ArgValues,
     builtins::{Builtins, BuiltinsFunctions, base_exception::init_exception_instance},
     bytecode::{CallResult, VM},
-    defer_drop,
+    defer_drop, defer_drop_mut,
     fstring::{FormatError, ascii_escape},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadOutput,
@@ -24,6 +25,7 @@ use crate::{
         BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, TupleVec, Type, TypeRef, allocate_tuple,
         dict::DictEntry,
         hash_table::{PyHashTable, TableCursor, TableSource},
+        instance::{call_class_member, class_lookup},
         iter::collect_owned_iterable,
         long_int::INT_MAX_STR_DIGITS,
         str::{StringRepr, string_repr_fmt},
@@ -68,7 +70,7 @@ pub(crate) trait ExcTypeExt: Sized {
         );
         RunError::Exc(ExceptionRaise {
             exc,
-            instance: None,
+            carried_id: None,
             frame: None,
             snippet_frame: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
@@ -101,7 +103,7 @@ pub(crate) trait ExcTypeExt: Sized {
         );
         RunError::Exc(ExceptionRaise {
             exc,
-            instance: None,
+            carried_id: None,
             frame: None,
             snippet_frame: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
@@ -140,7 +142,7 @@ pub(crate) trait ExcTypeExt: Sized {
         let exc = SimpleException::new_msg(ExcType::AttributeError, msg);
         RunError::Exc(ExceptionRaise {
             exc,
-            instance: None,
+            carried_id: None,
             frame: None,
             snippet_frame: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
@@ -389,10 +391,7 @@ pub(crate) trait ExcTypeExt: Sized {
                 SimpleException::new_msg(ExcType::KeyError, key_str).into()
             }
             Err(err @ RunError::UncatchableExc(_)) => err,
-            Err(err) => {
-                err.drop_with(vm);
-                SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into()
-            }
+            Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into(),
         }
     }
 
@@ -1887,6 +1886,7 @@ pub(crate) trait ExcTypeExt: Sized {
             ExcType::NameError,
             format!("cannot access free variable '{name}' where it is not associated with a value in enclosing scope"),
         )
+        .with_name(name)
     }
 
     /// Creates a NameError for accessing an undefined variable.
@@ -1899,7 +1899,7 @@ pub(crate) trait ExcTypeExt: Sized {
         if matches!(name, "asyncio" | "sys" | "typing" | "types" | "re" | "json") {
             write!(&mut msg, ". Did you forget to import '{name}'?").unwrap();
         }
-        SimpleException::new_msg(ExcType::NameError, msg)
+        SimpleException::new_msg(ExcType::NameError, msg).with_name(name)
     }
 
     /// Creates an UnboundLocalError for accessing a local variable before assignment.
@@ -1923,10 +1923,10 @@ pub(crate) trait ExcTypeExt: Sized {
             Some(parent) => format!("{}; '{parent}' is not a package", no_module_named(module_name)),
             None => no_module_named(module_name),
         };
-        let exc = SimpleException::new_msg(ExcType::ModuleNotFoundError, msg);
+        let exc = SimpleException::new_msg(ExcType::ModuleNotFoundError, msg).with_name(module_name);
         RunError::Exc(ExceptionRaise {
             exc,
-            instance: None,
+            carried_id: None,
             frame: None,
             snippet_frame: None,
             hide_caret: true, // CPython doesn't show carets for module not found errors
@@ -1999,7 +1999,13 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn cannot_import_name(name: &str, module_name: &str, origin: Option<&str>) -> RunError {
         let origin = origin.unwrap_or("unknown location");
-        import_error_without_caret(format!("cannot import name '{name}' from '{module_name}' ({origin})"))
+        without_caret(
+            SimpleException::new_msg(
+                ExcType::ImportError,
+                format!("cannot import name '{name}' from '{module_name}' ({origin})"),
+            )
+            .with_name(module_name),
+        )
     }
 
     /// The `RuntimeError` for a host answering anything but an `import` call
@@ -2017,10 +2023,16 @@ pub(crate) trait ExcTypeExt: Sized {
     /// still running, CPython's hint at a circular import.
     #[must_use]
     fn cannot_import_name_partial(name: &str, module_name: &str, origin: &str) -> RunError {
-        import_error_without_caret(format!(
-            "cannot import name '{name}' from partially initialized module '{module_name}' \
-             (most likely due to a circular import) ({origin})"
-        ))
+        without_caret(
+            SimpleException::new_msg(
+                ExcType::ImportError,
+                format!(
+                    "cannot import name '{name}' from partially initialized module '{module_name}' \
+                     (most likely due to a circular import) ({origin})"
+                ),
+            )
+            .with_name(module_name),
+        )
     }
 
     /// The `ImportError` for a relative import in a module with no `__package__`,
@@ -3158,13 +3170,20 @@ pub(crate) struct SimpleException {
     /// through catch/re-raise so it reaches the public `MontyException` when
     /// the exception escapes the sandbox.
     data: ExcData,
+    /// Offending name or module name for VM-raised `NameError` / `ImportError`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[expect(
+        clippy::box_collection,
+        reason = "thin pointer keeps RunError wrappers under the result_large_err limit"
+    )]
+    pub(crate) name: Option<Box<String>>,
 }
 
 /// An exception's `__cause__`, `__context__` and `__suppress_context__`.
 ///
 /// Both references are owned by the heap-resident exception and released by its
 /// `py_dec_ref_ids`.
-#[derive(Debug, Default, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExceptionChain {
     /// Owned: set by `raise ... from`.
     pub(crate) cause: Option<HeapId>,
@@ -3185,6 +3204,7 @@ impl From<MontyException> for SimpleException {
             exc_type: exc.exc_type(),
             data: exc.take_data(),
             arg: exc.into_message(),
+            name: None,
         }
     }
 }
@@ -3197,6 +3217,7 @@ impl SimpleException {
             exc_type,
             arg,
             data: ExcData::None,
+            name: None,
         }
     }
 
@@ -3207,6 +3228,7 @@ impl SimpleException {
             exc_type,
             arg: Some(arg.to_string()),
             data: ExcData::None,
+            name: None,
         }
     }
 
@@ -3217,6 +3239,7 @@ impl SimpleException {
             exc_type,
             arg: None,
             data: ExcData::None,
+            name: None,
         }
     }
 
@@ -3224,6 +3247,13 @@ impl SimpleException {
     #[must_use]
     pub fn with_data(mut self, data: ExcData) -> Self {
         self.data = data;
+        self
+    }
+
+    /// Attaches the offending name or module name for `NameError` / `ImportError`.
+    #[must_use]
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = Some(Box::new(name.to_owned()));
         self
     }
 
@@ -3336,10 +3366,7 @@ impl ExceptionArgs {
                             Ok(s_val.as_str(vm).map(ToOwned::to_owned))
                         }
                         Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
-                        Err(RunError::Exc(exc)) => {
-                            exc.drop_with(vm);
-                            Ok(Some("<exception str() failed>".to_owned()))
-                        }
+                        Err(RunError::Exc(_)) => Ok(Some("<exception str() failed>".to_owned())),
                     }
                 }
             }
@@ -3371,10 +3398,7 @@ impl ExceptionArgs {
                                     Ok(s_val.as_str(vm).map(ToOwned::to_owned))
                                 }
                                 Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
-                                Err(RunError::Exc(exc)) => {
-                                    exc.drop_with(vm);
-                                    Ok(Some("<exception str() failed>".to_owned()))
-                                }
+                                Err(RunError::Exc(_)) => Ok(Some("<exception str() failed>".to_owned())),
                             }
                         }
                     }
@@ -3388,10 +3412,7 @@ impl ExceptionArgs {
                                 Ok(s_val.as_str(vm).map(ToOwned::to_owned))
                             }
                             Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
-                            Err(RunError::Exc(exc)) => {
-                                exc.drop_with(vm);
-                                Ok(Some("<exception str() failed>".to_owned()))
-                            }
+                            Err(RunError::Exc(_)) => Ok(Some("<exception str() failed>".to_owned())),
                         }
                     }
                 }
@@ -3414,7 +3435,7 @@ impl<C: ContainsHeap> DropWithContext<C> for ExceptionArgs {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(from = "DumpedPyException")]
 pub(crate) struct PyException {
-    /// `Native(ty)` for built-in exceptions, `Class(id)` for user subclasses (Stage 2B). Owned.
+    /// `Native(ty)` for built-in exceptions, `Class(id)` for user subclasses. Owned.
     #[serde(rename = "C")]
     pub(crate) class: OwnedTypeRef,
     /// Nearest built-in exception type; authoritative for `except` fast paths and the host.
@@ -3508,7 +3529,14 @@ impl PyException {
 
     /// Constructs an exception from a `SimpleException`.
     #[must_use]
-    pub(crate) fn from_simple_exception(exc: &SimpleException) -> Self {
+    pub(crate) fn from_simple_exception(exc: &SimpleException, vm: &mut VM<'_>) -> Self {
+        let attrs = exc.name.as_deref().map(|name| {
+            let mut dict = Dict::new();
+            let key = Value::from_str("name", vm.heap);
+            let val = Value::from_str(name.as_str(), vm.heap);
+            let _ = dict.set(key, val, vm);
+            dict
+        });
         Self {
             class: OwnedTypeRef::Native(Type::from(exc.exc_type)),
             exc_type: exc.exc_type,
@@ -3518,7 +3546,7 @@ impl PyException {
             },
             data: exc.data.clone(),
             chain: None,
-            attrs: None,
+            attrs,
         }
     }
 
@@ -3533,13 +3561,15 @@ impl PyException {
         args.drop_with(vm);
         let arg = match res {
             Ok(s) => s,
-            Err(RunError::Exc(exc)) => {
-                exc.drop_with(vm);
-                Some("<exception str() failed>".to_owned())
-            }
+            Err(RunError::Exc(_)) => Some("<exception str() failed>".to_owned()),
             Err(terminal) => return Err(terminal),
         };
-        Ok(SimpleException { exc_type, arg, data })
+        Ok(SimpleException {
+            exc_type,
+            arg,
+            data,
+            name: None,
+        })
     }
 
     #[must_use]
@@ -3672,12 +3702,6 @@ impl PyException {
     }
 }
 
-impl<'h> HeapRead<'h, PyException> {
-    pub(crate) fn py_type(&self, vm: &VM<'h>) -> TypeRef {
-        self.get(vm.heap).class.borrow()
-    }
-}
-
 struct ExceptionAttrsSource<'a, 'h>(&'a HeapObjectRead<'h, PyException>);
 
 impl<'h> TableSource<'h> for ExceptionAttrsSource<'_, 'h> {
@@ -3711,8 +3735,8 @@ impl<'h> HeapObjectRead<'h, PyException> {
         })
     }
 
-    /// Computes `str(exc)`.
-    pub fn py_str(&self, vm: &mut VM<'h>) -> RunResult<String> {
+    /// Computes `str(exc)` as a Rust `String`.
+    fn format_str(&self, vm: &mut VM<'h>) -> RunResult<String> {
         let (exc_type, args_copy) = {
             let exc = self.get(vm.heap);
             (exc.exc_type, exc.args.clone_with_heap(vm.heap))
@@ -3801,7 +3825,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
     }
 
     /// Formats `repr(exc)` into a writer.
-    pub fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+    fn repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         vm.heap.tracker.check_memory_time()?;
         let (type_name, args_copy) = {
             let exc = self.get(vm.heap);
@@ -3880,7 +3904,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
     }
 
     /// Gets an attribute from this exception.
-    pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<CallResult> {
+    fn getattr_inner(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<CallResult> {
         let name = attr.static_string(vm.interns);
         let name_str = attr.as_str(vm.interns);
         let exc = self.get(vm.heap);
@@ -3989,7 +4013,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
     }
 
     /// Sets an attribute on this exception.
-    pub fn set_attr(&self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn set_attr_inner(&self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let name_str = name.as_str(vm.interns);
         if name_str == "args" {
             let items: TupleVec = collect_owned_iterable(value, vm)?;
@@ -4080,6 +4104,65 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 old.drop_with(vm);
             }
             Ok(())
+        }
+    }
+}
+
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).class.borrow()
+    }
+
+    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
+        None
+    }
+
+    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(None)
+    }
+
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        self.repr_fmt(f, vm, heap_ids)
+    }
+
+    fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        let s = self.format_str(vm)?;
+        Ok(Value::from_str(s, vm.heap))
+    }
+
+    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(self.getattr_inner(attr, vm))
+    }
+
+    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        self.set_attr_inner(name, value, vm)
+    }
+
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+        let attr_str = attr.as_str(vm.interns);
+        if let OwnedTypeRef::Class(class_id) = self.get(vm.heap).class()
+            && let Some(member) =
+                class_lookup(class_id, attr_str, vm.heap, vm.interns).map(|v| v.clone_with_heap(vm.heap))
+        {
+            defer_drop!(member, vm);
+            return call_class_member(class_id, self.id(), attr_str, member, args, vm);
+        }
+        if attr_str == "__init__" {
+            let (pos_vec, kwargs) = args.into_vec_parts();
+            init_exception_instance(self.id(), pos_vec, kwargs, vm)?;
+            Ok(CallResult::Value(Value::None))
+        } else if let Some(callable) = self
+            .get(vm.heap)
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.get_by_str(attr_str, vm.heap, vm.interns))
+        {
+            let callable = callable.clone_with_heap(vm.heap);
+            defer_drop_mut!(callable, vm);
+            callable.py_call(args, vm)
+        } else {
+            args.drop_with(vm);
+            Err(ExcType::attribute_error(self.py_type_name(vm), attr_str))
         }
     }
 }
@@ -4227,17 +4310,16 @@ fn chained_value(id: Option<HeapId>, vm: &VM<'_>) -> Value {
 
 /// A raised exception with optional stack frame for traceback.
 ///
-/// `instance` is set only while an exception that already lives on the heap
-/// crosses a synchronous Rust boundary (a nested `evaluate_function` call
-/// returning `Err`). The VM takes it back in `handle_exception_step`, so an
-/// `ExceptionRaise` stored anywhere (`CaughtException::Frozen`, task and future
-/// state, snapshots) always has `instance: None`.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+/// `carried_id` is set only while a live heap exception crosses a synchronous
+/// Rust boundary (a nested `evaluate_function` call returning `Err`); the `Value`
+/// itself stays on [`VM`](crate::bytecode::VM) so dropping `ExceptionRaise`
+/// without `drop_with` cannot leak.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExceptionRaise {
     pub exc: SimpleException,
-    /// Owned reference to the live exception object, released with `drop_with`.
+    /// Token identifying the live exception `Value` held on the [`VM`](crate::bytecode::VM).
     #[serde(skip)]
-    pub(crate) instance: Option<Box<Value>>,
+    pub(crate) carried_id: Option<NonZeroU64>,
     /// Innermost executed frame, with callers linked as parents.
     pub frame: Option<RawStackFrame>,
     /// Resolved innermost location of a rejected snippet, independent of its discarded intern IDs.
@@ -4254,7 +4336,7 @@ impl From<SimpleException> for ExceptionRaise {
     fn from(exc: SimpleException) -> Self {
         Self {
             exc,
-            instance: None,
+            carried_id: None,
             frame: None,
             snippet_frame: None,
             hide_caret: false,
@@ -4266,7 +4348,7 @@ impl From<MontyException> for ExceptionRaise {
     fn from(exc: MontyException) -> Self {
         Self {
             exc: exc.into(),
-            instance: None,
+            carried_id: None,
             frame: None,
             snippet_frame: None,
             hide_caret: false,
@@ -4275,14 +4357,6 @@ impl From<MontyException> for ExceptionRaise {
 }
 
 impl ExceptionRaise {
-    pub(crate) fn take_instance(&mut self) -> Option<Value> {
-        self.instance.take().map(|boxed| *boxed)
-    }
-
-    pub(crate) fn set_instance(&mut self, instance: Value) {
-        self.instance = Some(Box::new(instance));
-    }
-
     /// Heap bytes a clone allocates for the message, structured payload, and frames.
     fn clone_allocation_size(&self) -> usize {
         self.exc
@@ -4450,32 +4524,6 @@ impl RawStackFrame {
     }
 }
 
-/// Copies never own the instance: a stored or re-raised copy must not become a
-/// second, uncounted owner.
-impl Clone for ExceptionRaise {
-    fn clone(&self) -> Self {
-        debug_assert!(
-            self.instance.is_none(),
-            "cloned an ExceptionRaise that owns its instance"
-        );
-        Self {
-            exc: self.exc.clone(),
-            instance: None,
-            frame: self.frame.clone(),
-            snippet_frame: self.snippet_frame.clone(),
-            hide_caret: self.hide_caret,
-        }
-    }
-}
-
-impl<C: ContainsHeap> DropWithContext<C> for ExceptionRaise {
-    fn drop_with(mut self, ctx: &mut C) {
-        if let Some(val) = self.instance.take() {
-            val.drop_with(ctx);
-        }
-    }
-}
-
 /// Runtime error types that can occur during execution.
 ///
 /// Three variants:
@@ -4497,15 +4545,6 @@ pub(crate) enum RunError {
     ///
     /// Displays a normal traceback but bypasses `try`/`except` blocks.
     UncatchableExc(ExceptionRaise),
-}
-
-impl<C: ContainsHeap> DropWithContext<C> for RunError {
-    fn drop_with(self, ctx: &mut C) {
-        match self {
-            Self::Exc(exc) | Self::UncatchableExc(exc) => exc.drop_with(ctx),
-            Self::Internal(_) => {}
-        }
-    }
 }
 
 impl From<ExceptionRaise> for RunError {
@@ -4623,7 +4662,7 @@ fn import_error_without_caret(msg: String) -> RunError {
 fn without_caret(exc: SimpleException) -> RunError {
     RunError::Exc(ExceptionRaise {
         exc,
-        instance: None,
+        carried_id: None,
         frame: None,
         snippet_frame: None,
         hide_caret: true,

@@ -4304,7 +4304,7 @@ impl CompileError {
         let (exc_type, msg, frame) = self.into_parts(path, source);
         RunError::Exc(ExceptionRaise {
             exc: SimpleException::new_msg(exc_type, msg),
-            instance: None,
+            carried_id: None,
             frame: None,
             snippet_frame: Some(Box::new(frame)),
             hide_caret: true,
@@ -4438,7 +4438,7 @@ mod tests {
         let run_err = err.into_file_run_error("foo.py", "x = 1");
         match run_err {
             RunError::Exc(raise) => {
-                assert!(raise.instance.is_none());
+                assert!(raise.carried_id.is_none());
                 assert!(raise.frame.is_none());
                 assert!(raise.snippet_frame.is_some());
             }

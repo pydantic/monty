@@ -14,9 +14,9 @@ use crate::{
     annotations,
     args::ArgValues,
     asyncio::TaskFutureState,
-    builtins::{Builtins, base_exception::init_exception_instance},
+    builtins::Builtins,
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     expressions::CmpOperator,
     fstring::FormatFloat,
@@ -28,10 +28,9 @@ use crate::{
     modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
-        GenericAlias, LazyHeapSet, LongInt, OwnedTypeRef, Property, PyTrait, Type, TypeRef, Union, allocate_tuple,
+        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union, allocate_tuple,
         bytes::PyBytes,
         file::unloaded_iteration_error,
-        instance::{call_member_bound, class_lookup, implicit_receiver},
         long_int::{PyInt, arithmetic::float_binary, int_from_bytes},
         numeric::{round_digits, round_float},
         py_trait::PyObjectIdentity,
@@ -223,6 +222,7 @@ macro_rules! forward_py_value {
             Self::TimeDelta($value) => $body,
             Self::TimeZone($value) => $body,
             Self::Closure($value) => $body,
+            Self::Exception($value) => $body,
             Self::FunctionDefaults($value) => $body,
             Self::ExtFunction($value) => $body,
             Self::Decimal($value) => $body,
@@ -291,10 +291,7 @@ impl<'h> PyValue<'h> {
             Err(error) => Err(error),
         };
         match result {
-            Err(error) if error.is_stop_iteration() => {
-                error.drop_with(vm);
-                Ok(None)
-            }
+            Err(error) if error.is_stop_iteration() => Ok(None),
             result => result.map(Some),
         }
     }
@@ -342,36 +339,6 @@ impl<'h> PyValue<'h> {
         args: ArgValues,
     ) -> RunResult<CallResult> {
         forward_py_value!(self, |value| value.py_call_attr(vm, attr, args), {
-            Self::Exception(value) => {
-                let attr_str = attr.as_str(vm.interns);
-                if let OwnedTypeRef::Class(class_id) = value.get(vm.heap).class()
-                    && let Some(member) = class_lookup(class_id, attr_str, vm.heap, vm.interns)
-                        .map(|v| v.clone_with_heap(vm.heap))
-                {
-                    defer_drop!(member, vm);
-                    return match implicit_receiver(attr_str, value.id(), class_id) {
-                        Some(receiver) => call_member_bound(member, receiver, args, vm),
-                        None => vm.call_function(member, args),
-                    };
-                }
-                if attr_str == "__init__" {
-                    let (pos_vec, kwargs) = args.into_vec_parts();
-                    init_exception_instance(value.id(), pos_vec, kwargs, vm)?;
-                    Ok(CallResult::Value(Value::None))
-                } else if let Some(callable) = value
-                    .get(vm.heap)
-                    .attrs
-                    .as_ref()
-                    .and_then(|attrs| attrs.get_by_str(attr_str, vm.heap, vm.interns))
-                {
-                    let callable = callable.clone_with_heap(vm.heap);
-                    defer_drop_mut!(callable, vm);
-                    callable.py_call(args, vm)
-                } else {
-                    args.drop_with(vm);
-                    Err(ExcType::attribute_error(self.py_type_name(vm), attr_str))
-                }
-            }
             Self::Module(value) => value.py_call_attr(vm, attr, args),
             Self::Task(value) => task_call_method(value, attr, args, vm),
             Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
@@ -461,7 +428,6 @@ impl<'h> PyValue<'h> {
             Self::Marker(value) => Ok(value.py_repr_fmt(f)?),
             Self::Property(value) => Ok(write!(f, "<property {value:?}>")?),
             Self::Cell(cell) => Ok(write!(f, "<cell: {} object>", cell.get(vm.heap).0.py_type_name(vm))?),
-            Self::Exception(e) => e.py_repr_fmt(f, vm, heap_ids),
             Self::Module(m) => Ok(f.write_str(&m.get(vm.heap).repr(vm.interns))?),
             Self::Coroutine(coro) => {
                 let func = vm.interns.get_function(coro.get(vm.heap).func_id);
@@ -597,9 +563,6 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         if let Self::Module(module) = self {
             return module.py_set_attr(name, value, vm);
         }
-        if let Self::Exception(exception) = self {
-            return exception.set_attr(name, value, vm);
-        }
         forward_py_value!(
             self,
             |item| item.py_set_attr(name, value, vm),
@@ -621,7 +584,6 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             else {
                 match self {
                     Self::Module(m) => Ok(m.py_getattr(attr, vm)),
-                    Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
                     _ => Ok(None),
                 }
             }
@@ -676,7 +638,6 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Marker(value) => value.py_type().into(),
             Self::Property(_) => Type::Property.into(),
             Self::Cell(_) => Type::Cell.into(),
-            Self::Exception(e) => e.py_type(vm),
             Self::Module(_) => Type::Module.into(),
             Self::Coroutine(_) | Self::GatherFuture(_) | Self::ExternalFuture(_) => Type::Coroutine.into(),
             Self::Task(_) => Type::Task.into(),
@@ -729,13 +690,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        forward_py_value!(self, |value| value.py_str(vm), {
-            Self::Exception(value) => {
-                let s = value.py_str(vm)?;
-                Ok(Value::from_str(s, vm.heap))
-            }
-            _ => self.py_repr(vm),
-        })
+        forward_py_value!(self, |value| value.py_str(vm), else self.py_repr(vm))
     }
 
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {

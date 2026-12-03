@@ -998,6 +998,21 @@ pub(crate) fn call_member_bound(
     }
 }
 
+/// Calls a member looked up on `class_id` with implicit method/descriptor binding for `self_id`.
+pub(crate) fn call_class_member(
+    class_id: HeapId,
+    self_id: HeapId,
+    attr: &str,
+    member: &Value,
+    args: ArgValues,
+    vm: &mut VM<'_>,
+) -> RunResult<CallResult> {
+    match implicit_receiver(attr, self_id, class_id) {
+        Some(receiver) => call_member_bound(member, receiver, args, vm),
+        None => vm.call_function(member, args),
+    }
+}
+
 /// What a function found on an instance's class binds to: the instance, except
 /// for the implicit staticmethod `__new__` (nothing) and the implicit
 /// classmethod `__init_subclass__` (the class).

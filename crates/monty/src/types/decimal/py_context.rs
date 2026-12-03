@@ -701,10 +701,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
             HeapData::Dict(_) => match signal_dict_arg(other, vm) {
                 Ok(set) => set,
                 Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => return Err(err),
-                Err(err) => {
-                    err.drop_with(vm);
-                    return Ok(Some(false));
-                }
+                Err(_) => return Ok(Some(false)),
             },
             _ => return Ok(None),
         };
