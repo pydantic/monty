@@ -82,9 +82,11 @@ These raise `NameError`:
     is snapshotted before the operation begins, so mutating that one is never
     observed at all — `s | t` and `t.update(s)` see all of `s`'s original
     elements even when `__eq__` clears `s` partway through, where CPython's
-    merge stops early. With `s`'s own `__eq__` clearing `s` on a match, `s.isdisjoint(t)` returns `False` in Monty
-    and `True` in CPython.
+    merge stops early.
+    With `s`'s own `__eq__` clearing `s` on a match, `s.isdisjoint(t)` returns `False` in Monty and `True` in CPython.
     In-place `|=`, `-=`, `^=`, and `&=` ignore changes that `__eq__` makes to their right operand.
+    The same applies to `difference_update()`, `intersection_update()`, `symmetric_difference_update()`, and `update()`
+    for `set` or `frozenset` arguments.
 - **Dict-view set operators re-hash the view's own keys** — `d.keys() - s`, `|`, `^` and their reflected forms call
     `__hash__` on each key; CPython usually does not. If `__hash__` or a colliding `__eq__` resizes the dict, Monty
     raises `RuntimeError: dictionary changed size during iteration` even in cases where CPython completes, such as

@@ -13,8 +13,6 @@ If a replacement field needs a host operation, such as
 `NotImplementedError: str.format attribute access cannot suspend` instead of
 returning the attribute as CPython does.
 
-`str.format_map()` is not implemented and raises `AttributeError`.
-
 ## Printf-style `%` formatting
 
 `str % args` and `bytes % args` implement CPython's printf-style directives:
