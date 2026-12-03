@@ -20,21 +20,23 @@
 pub(crate) mod counter;
 pub(crate) mod defaultdict;
 
-use std::iter::once;
+use std::{iter::once, mem};
 
 use ruff_python_stdlib::keyword::is_keyword;
 
 use self::counter::counter_update;
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, KwargsValues},
     builtins::Builtins,
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::FrozenFunction,
     heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
     types::{
         Dict, Module, NamedTupleClass, PyTrait, Type,
+        dict::DictInitArgs,
         iter::collect_owned_iterable,
         str::{StringRepr, str_isidentifier},
     },
@@ -89,14 +91,12 @@ pub(super) fn call(vm: &mut VM<'_>, function: CollectionsFunctions, args: ArgVal
 ///
 /// Reached via [`Type::call`](crate::types::Type::call) — `collections.Counter`
 /// is exposed as the type object, so `type(c) is Counter` holds.
-pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (mut pos, kwargs) = args.into_parts();
     let total = pos.len();
-    let source = (total > 0).then(|| pos.next().expect("len checked"));
 
     // Counter accepts at most one positional (the iterable/mapping).
     if total > 1 {
-        source.drop_with(vm);
         pos.drop_with(vm);
         kwargs.drop_with(vm);
         return Err(ExcType::type_error_too_many_positional_range(
@@ -108,6 +108,44 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
         ));
     }
 
+    // Counter() or Counter(None), with optional keyword counts
+    let source = match pos.next() {
+        None | Some(Value::None) => return counter_init_sync(vm, None, kwargs).map(CallResult::Value),
+        Some(source) => source,
+    };
+
+    let mut inputs = DropGuard::new((source, kwargs), vm);
+    let ((source, kwargs), vm) = inputs.as_parts_mut();
+
+    // Synchronous path
+    if let Some(value) = try_counter_init_sync(vm, source, kwargs)? {
+        return Ok(CallResult::Value(value));
+    }
+
+    // Suspendable path
+    // Count each item before advancing the iterator again.
+    let extras = Dict::init_sync(vm, None, mem::replace(kwargs, KwargsValues::Empty))?;
+    let ((source, _), vm) = inputs.into_parts();
+    vm.call_frozen_exact(
+        FrozenFunction::Counter,
+        [source, extras, Value::Builtin(Builtins::Type(Type::Counter))],
+    )
+}
+
+/// Runs synchronously in these cases. `Ok(None)` leaves the arguments for the fallback.
+///
+/// - A dict of counts.
+/// - An iterable that needs no Python execution or suspension.
+fn try_counter_init_sync(vm: &mut VM<'_>, source: &mut Value, kwargs: &mut KwargsValues) -> RunResult<Option<Value>> {
+    if source.py_type(vm).is_sync_iterable() || source.get_as::<Dict>(vm.heap).is_some() {
+        let source = mem::replace(source, Value::Undefined);
+        let kwargs = mem::replace(kwargs, KwargsValues::Empty);
+        return counter_init_sync(vm, Some(source), kwargs).map(Some);
+    }
+    Ok(None)
+}
+
+fn counter_init_sync(vm: &mut VM<'_>, source: Option<Value>, kwargs: KwargsValues) -> RunResult<Value> {
     let mut dict = Dict::new();
     dict.make_counter();
     let mut counter = DropGuard::new(vm.heap.allocate_as(dict), vm);
@@ -123,11 +161,9 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 ///
 /// Reached via [`Type::call`](crate::types::Type::call) — `collections.defaultdict`
 /// is exposed as the type object, so `type(d) is defaultdict` holds.
-pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (mut pos, kwargs) = args.into_parts();
-    let factory_arg = (pos.len() > 0).then(|| pos.next().expect("len checked"));
-
-    let factory = match factory_arg {
+    let factory = match pos.next() {
         None | Some(Value::None) => None,
         Some(value) if value.is_callable(vm) => Some(value),
         Some(value) => {
@@ -138,29 +174,67 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
         }
     };
 
-    // Everything after the factory initialises the dict via the normal `dict`
-    // constructor, so `defaultdict`'s init errors match `dict`'s.
-    let rest: Vec<Value> = pos.collect();
-    let rest_args = if rest.is_empty() && kwargs.is_empty() {
-        ArgValues::Empty
-    } else {
-        ArgValues::ArgsKargs { args: rest, kwargs }
-    };
-    let dict_value = match Dict::init(vm, rest_args) {
-        Ok(value) => value,
-        Err(e) => {
-            if let Some(factory) = factory {
-                factory.drop_with(vm);
-            }
-            return Err(e);
-        }
+    let args = ArgValues::from_parts(pos.collect(), kwargs);
+    let mut factory = DropGuard::new(factory, vm);
+    let DictInitArgs { source, extras } = DictInitArgs::from_args(args, factory.ctx())?;
+    let (factory, vm) = factory.into_parts();
+
+    // defaultdict() with an optional factory and keyword entries
+    let Some(source) = source else {
+        return defaultdict_init_sync(vm, factory, None, extras).map(CallResult::Value);
     };
 
-    let Some(dict) = dict_value.read_as::<Dict>(vm.heap) else {
-        unreachable!("Dict::init returns a dict");
-    };
-    dict.get_mut(vm.heap).make_defaultdict(factory);
-    Ok(dict_value)
+    let mut inputs = DropGuard::new(((source, factory), extras), vm);
+    let (((source, factory), extras), vm) = inputs.as_parts_mut();
+
+    // Synchronous path
+    if let Some(value) = try_defaultdict_init_sync(vm, source, factory, extras)? {
+        return Ok(CallResult::Value(value));
+    }
+
+    // Suspendable path
+    // Build the dict before attaching the factory.
+    let extras = Dict::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
+    let (((source, factory), _), vm) = inputs.into_parts();
+    vm.call_frozen_exact(
+        FrozenFunction::DefaultDict,
+        [
+            source,
+            factory.unwrap_or(Value::None),
+            extras,
+            Value::Builtin(Builtins::Type(Type::Dict)),
+            Value::Builtin(Builtins::Type(Type::DefaultDict)),
+        ],
+    )
+}
+
+/// Runs synchronously for a dict source, attaching the factory after copying.
+/// `Ok(None)` leaves the arguments for the fallback.
+fn try_defaultdict_init_sync(
+    vm: &mut VM<'_>,
+    source: &mut Value,
+    factory: &mut Option<Value>,
+    extras: &mut KwargsValues,
+) -> RunResult<Option<Value>> {
+    if source.get_as::<Dict>(vm.heap).is_some() {
+        let source = mem::replace(source, Value::Undefined);
+        let extras = mem::replace(extras, KwargsValues::Empty);
+        return defaultdict_init_sync(vm, factory.take(), Some(source), extras).map(Some);
+    }
+    Ok(None)
+}
+
+fn defaultdict_init_sync(
+    vm: &mut VM<'_>,
+    factory: Option<Value>,
+    source: Option<Value>,
+    extras: KwargsValues,
+) -> RunResult<Value> {
+    let mut factory = DropGuard::new(factory, vm);
+    let mut dict = Dict::build_sync(factory.ctx(), source, extras)?;
+    let (factory, vm) = factory.into_parts();
+    dict.make_defaultdict(factory);
+    Ok(Value::allocate(dict, vm.heap))
 }
 
 /// Arguments for `collections.namedtuple`.

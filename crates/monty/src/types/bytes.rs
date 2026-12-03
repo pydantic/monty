@@ -1,4 +1,4 @@
-use std::{array, cell::Cell, ffi::c_int, fmt::Write, ops, str};
+use std::{array, cell::Cell, ffi::c_int, fmt::Write, mem, ops, str};
 
 use memchr::memmem::{Finder, FinderRev};
 use monty_macros::pyattrs;
@@ -76,10 +76,12 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::types::Slice;
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    frozen::FrozenFunction,
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView, heap_read_ref_as_field},
     identity::Identity,
@@ -170,46 +172,95 @@ impl Bytes {
     ///   like CPython, a str source *requires* an encoding
     /// - `bytes(bytes)` returns the existing bytes object
     /// - `bytes(iterable)` builds bytes from an iterable of integers in `0..256`
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let BytesInitArgs {
             source,
             encoding,
             errors,
         } = BytesInitArgs::from_args(args, vm)?;
-        defer_drop!(source, vm);
         defer_drop!(encoding, vm);
         defer_drop!(errors, vm);
 
-        let new_data = match (source.as_ref().map(|v| v.py_value(vm)), encoding, errors) {
-            (None, None, None) => Vec::new(),
-            (Some(PyValue::Str(s)), Some(encoding), errors) => {
-                let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
+        // bytes() with no source
+        let Some(source) = source else {
+            if encoding.is_some() {
+                return Err(ExcType::type_error_encoding_without_string());
+            }
+            if errors.is_some() {
+                return Err(ExcType::type_error_errors_without_string());
+            }
+            return Ok(CallResult::Value(Value::allocate(Self::new(Vec::new()), vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source, encoding.as_ref(), errors.as_ref())? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(
+            FrozenFunction::Bytes,
+            [
+                source,
+                Value::Builtin(Builtins::Type(Type::Iterator)),
+                Value::Builtin(Builtins::Type(Type::BytesIo)),
+                Value::Builtin(Builtins::Type(Type::Bytes)),
+                Value::Builtin(Builtins::Type(Type::TypeError)),
+                Value::Builtin(Builtins::Type(Type::Type)),
+                Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+                Value::Builtin(Builtins::Type(Type::StopIteration)),
+            ],
+        )
+    }
+
+    /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
+    ///
+    /// - Existing bytes, returned as-is.
+    /// - Text with an encoding.
+    /// - A size from an integer or `__index__`.
+    /// - An iterable that needs no Python execution or suspension.
+    /// - Invalid encoding arguments or non-iterable input.
+    fn try_init_sync(
+        vm: &mut VM<'_>,
+        source: &mut Value,
+        encoding: Option<&StrArg>,
+        errors: Option<&StrArg>,
+    ) -> RunResult<Option<Value>> {
+        match (source.py_value(vm), encoding, errors) {
+            (PyValue::Str(s), Some(encoding), errors) => {
+                let errors = errors.map_or("strict", |e| e.as_str(vm));
                 let encoding = encoding.as_str(vm);
                 let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-                codec.encode(s.as_str(vm), errors, &vm.heap.tracker)?
+                let data = codec.encode(s.as_str(vm), errors, &vm.heap.tracker)?;
+                return Ok(Some(Value::allocate(Self::new(data), vm.heap)));
             }
-            (Some(PyValue::Bytes(_)), None, None) => return Ok(source.as_ref().unwrap().clone_with_heap(vm.heap)),
-            (Some(PyValue::Str(_)), None, _) => return Err(ExcType::type_error_string_without_encoding()),
+            (PyValue::Bytes(_), None, None) => return Ok(Some(mem::replace(source, Value::Undefined))),
+            (PyValue::Str(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
-            (Some(py_val), None, None) => {
-                drop(py_val);
-                let source_val = source.as_ref().unwrap();
-                if let Some(data) = try_bytes_from_size(source_val, vm)? {
-                    data
-                } else {
-                    let iterator = match source_val.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-                        Ok(iter) => iter,
-                        Err(e) if e.is_catchable(ExcType::TypeError) => {
-                            return Err(ExcType::type_error_bytes_init(&source_val.py_type_name(vm)));
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    collect_bytes_from_iterator(iterator, vm)?
-                }
-            }
-        };
-        Ok(Value::allocate(Self::new(new_data), vm.heap))
+            (_, None, None) => {}
+        }
+
+        if let Some(data) = try_bytes_from_size(source, vm)? {
+            return Ok(Some(Value::allocate(Self::new(data), vm.heap)));
+        }
+        if source.py_type(vm).is_sync_iterable() {
+            return Self::init_sync(vm, source).map(Some);
+        }
+        if !source.py_is_iterable(vm) {
+            return Err(ExcType::type_error_bytes_init(&source.py_type_name(vm)));
+        }
+        Ok(None)
+    }
+
+    fn init_sync(vm: &mut VM<'_>, source: &Value) -> RunResult<Value> {
+        let iterator = source.py_iter(vm)?.require_synchronous(vm)?;
+        let data = collect_bytes_from_iterator(iterator, vm)?;
+        Ok(Value::allocate(Self::new(data), vm.heap))
     }
 }
 

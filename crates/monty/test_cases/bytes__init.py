@@ -152,6 +152,13 @@ check_exc(lambda: bytes(None), TypeError, "cannot convert 'NoneType' object to b
 check_exc(lambda: bytes(PlainObj()), TypeError, "cannot convert 'PlainObj' object to bytes")
 
 
+class DisabledIter:
+    __iter__ = None
+
+
+check_exc(lambda: bytes(DisabledIter()), TypeError, "cannot convert 'DisabledIter' object to bytes")
+
+
 class BadIter:
     def __iter__(self):
         return 42

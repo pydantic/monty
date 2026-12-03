@@ -22,7 +22,9 @@ These names are absent from the module namespace rather than stubbed, so they ar
 
 ## Behavioural divergences
 
-- Native iterator adaptors used by `reduce()` retain their [synchronous callback restrictions](iter.md).
+- `reduce()` can suspend while advancing `map()` and `filter()`.
+    An adaptor such as `itertools.starmap()` still runs its callback synchronously when used with `reduce()`.
+    See [iterator suspension](iter.md#suspension).
 
 - **Calling a `partial` charges the native re-entry budget.** A partial stored as a class attribute binds as a bound
     method whose `__func__` is another partial, so a chain of them nests on the interpreter's own call stack without
