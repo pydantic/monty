@@ -28,7 +28,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
     `__contains__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`, `__floor__`/`__ceil__`/`__trunc__`,
     `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`/`~`, binary arithmetic and reflected operators,
-    class variables, multiple inheritance, and `super()` including the zero-argument form
+    class variables, nested classes, multiple inheritance, and `super()` including the zero-argument form
     (see [classes.md](classes.md#inheritance))
 - `@dataclass`, with the `eq=` and `frozen=` options only (every other option raises `NotImplementedError`),
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
@@ -42,7 +42,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - Binary write/update files (`open(path, 'w+b')`); other update modes remain unsupported.
     See [open.md](open.md) for file buffering and method limitations.
 - `match` statements with every PEP 634 pattern kind and guards, see [match.md](match.md)
-- f-strings (including the `=` debug form), `str.format()` and `format()`, with `!r` / `!s` / `!a` conversions,
+- f-strings (including the `=` debug form), `str.format()`, `str.format_map()` and `format()`, with `!r` / `!s` / `!a` conversions,
     format specs and nested replacement fields
 - `async` / `await`, and `asyncio.run` / `asyncio.gather` / `asyncio.create_task` / `asyncio.wait` /
     `asyncio.sleep`
@@ -67,9 +67,6 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 - User-defined exception classes, and subclasses of other native types.
     Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
-- Function attributes.
-    `fn.__name__`, `fn.__doc__` and friends raise `AttributeError`, and new attributes cannot be set — so
-    `functools.wraps`-style metadata copying and registries keyed on `fn.__name__` have no equivalent.
 - `compile`, `globals` and `__import__` — all raise `NameError`.
     `eval` and `exec` exist (source text only), and so does `locals()`; see [eval_exec.md](eval_exec.md).
 - Third-party packages.
@@ -98,6 +95,7 @@ The following modules are present:
 | `fnmatch`       | [fnmatch.md](fnmatch.md)                          |
 | `functools`     | [functools.md](functools.md)                      |
 | `hashlib`       | [hashlib.md](hashlib.md)                          |
+| `heapq`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                                    |
 | `itertools`     | [itertools.md](itertools.md)                      |
 | `json`          | [json.md](json.md)                                |
@@ -116,12 +114,13 @@ The following modules are present:
 | `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `this`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                                |
+| `token`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
+`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as

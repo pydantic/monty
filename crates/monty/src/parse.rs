@@ -28,7 +28,6 @@ use crate::{
     source_nesting::{ast_depth_exceeded, ast_too_deep, nesting_bound_exceeded, parse_shallow},
     stringize::stringize_annotation,
     types::long_int::{INT_MAX_STR_DIGITS, bigint_cmp_f64, check_bigint_str_digits_limit},
-    value::EitherStr,
 };
 
 /// Maximum nesting depth for AST structures during parsing.
@@ -816,7 +815,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         ..
                     }) => Ok(Node::AttrOpAssign {
                         object: self.parse_expression(*object)?,
-                        attr: EitherStr::Interned(self.interner.intern(attr.id())),
+                        attr: self.interner.intern(attr.id()),
                         op,
                         value,
                         target_position: self.convert_range(range),
@@ -1362,9 +1361,10 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// CPython's class-body code object): the class statements are collected in
     /// source order into a [`RawFunctionDef`] that, when prepared and compiled,
     /// runs in its own scope and returns the namespace `Dict` that
-    /// `type(name, bases, dict, **kw)` turns into the class. Methods become nested `FunctionDef`s; class variables become `Assign`s with arbitrary
-    /// expressions (`name = <expr>` / `name: T = <expr>`). Every member name is
-    /// collected during preparation for namespace assembly.
+    /// `type(name, bases, dict, **kw)` turns into the class. Methods become nested
+    /// `FunctionDef`s, nested classes become `ClassDef`s, and class variables become
+    /// `Assign`s with arbitrary expressions (`name = <expr>` / `name: T = <expr>`).
+    /// Every member name is collected during preparation for namespace assembly.
     ///
     /// `pass` and `...` are ignored; a leading docstring becomes a `__doc__`
     /// member, and annotated names the class's `__annotate__` function. Class
@@ -1448,6 +1448,26 @@ impl<'a, 'i> Parser<'a, 'i> {
                         def: method,
                         decorators,
                     });
+                }
+                Stmt::ClassDef(inner_class) => {
+                    // Decorators, bases, and keyword arguments run in the enclosing
+                    // class-body scope; a walrus there would bind an outer class member.
+                    for decorator in &inner_class.decorator_list {
+                        self.reject_class_body_walrus(&decorator.expression)?;
+                    }
+                    if let Some(arguments) = &inner_class.arguments {
+                        for base_expr in &arguments.args {
+                            self.reject_class_body_walrus(base_expr)?;
+                        }
+                        for keyword in &arguments.keywords {
+                            self.reject_class_body_walrus(&keyword.value)?;
+                        }
+                    }
+                    let inner_range = inner_class.range;
+                    self.decr_depth_remaining(|| inner_range)?;
+                    let parsed = self.parse_class_def(inner_class);
+                    self.depth_remaining += 1;
+                    body.push(parsed?);
                 }
                 // `name = <expr>` — a class-level variable.
                 Stmt::Assign(ast::StmtAssign {
@@ -1759,7 +1779,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }),
             AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. }) => Ok(AssignTarget::Attr {
                 object: self.parse_expression(*value)?,
-                attr: EitherStr::Interned(self.interner.intern(attr.id())),
+                attr: self.interner.intern(attr.id()),
                 target_position: self.convert_range(range),
             }),
             AstExpr::Tuple(ast::ExprTuple { elts, range, .. }) | AstExpr::List(ast::ExprList { elts, range, .. }) => {
@@ -2138,7 +2158,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                             position,
                             Expr::AttrCall {
                                 object,
-                                attr: EitherStr::Interned(self.interner.intern(attr.id())),
+                                attr: self.interner.intern(attr.id()),
                                 args: Box::new(args),
                             },
                         ))
@@ -2214,7 +2234,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     position,
                     Expr::AttrGet {
                         object,
-                        attr: EitherStr::Interned(self.interner.intern(attr.id())),
+                        attr: self.interner.intern(attr.id()),
                     },
                 ))
             }
@@ -2562,7 +2582,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
             AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. }) => Ok(UnpackTarget::Attr {
                 object: Box::new(self.parse_expression(*value)?),
-                attr: EitherStr::Interned(self.interner.intern(attr.id())),
+                attr: self.interner.intern(attr.id()),
                 position: self.convert_range(range),
             }),
             AstExpr::Subscript(ast::ExprSubscript {

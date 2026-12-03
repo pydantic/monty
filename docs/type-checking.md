@@ -272,9 +272,8 @@ the flag is `--type-check-format`.
 - **Code compiled at runtime is not checked.** `eval()` and `exec()` compile their source strings inside the sandbox,
     where no checker runs.
     See [`limitations/eval_exec.md`](limitations/eval_exec.md).
-- **Passing the type check does not mean the code runs.** Parser-rejected constructs (`del`, async generators) are not
-    modelled.
-    Modules the stubs need, such as `abc`, `io` and `collections.abc`, resolve during checking, then raise
+- **Passing the type check does not mean the code runs.**
+    Modules the stubs need, such as `abc` and `collections.abc`, resolve during checking, then raise
     `ModuleNotFoundError` at runtime.
     Other stub dependencies are omitted, so types imported from them can resolve to `Unknown`.
     See [`limitations/modules.md`](limitations/modules.md).

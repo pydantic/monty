@@ -755,6 +755,8 @@ pub enum StaticStrings {
     BuiltinModuleNames,
     /// `sys.byteorder` attribute.
     Byteorder,
+    /// `bytes` parameter of `int.from_bytes()`.
+    Bytes,
     /// `io.BytesIO` in-memory binary stream.
     #[strum(serialize = "BytesIO")]
     BytesIo,
@@ -1045,6 +1047,8 @@ pub enum StaticStrings {
     DictWriter,
     /// `set.difference()` method.
     Difference,
+    /// `set.difference_update()` method.
+    DifferenceUpdate,
     /// `sys.float_info.dig` field.
     Dig,
     /// `digest()` method of a hash object.
@@ -1733,6 +1737,8 @@ pub enum StaticStrings {
     /// The `annotationlib.Format` class.
     #[strum(serialize = "Format")]
     FormatClass,
+    /// `str.format_map()` method.
+    FormatMap,
     /// `annotationlib.ForwardRef`, also exported by `typing`.
     #[strum(serialize = "ForwardRef")]
     ForwardRef,
@@ -1743,6 +1749,8 @@ pub enum StaticStrings {
     Fp,
     /// `math.frexp()` function.
     Frexp,
+    /// `int.from_bytes()` classmethod.
+    FromBytes,
     /// `Decimal.from_float()`.
     FromFloat,
     /// `chain.from_iterable` — the one attribute an `itertools` type carries.
@@ -1955,6 +1963,8 @@ pub enum StaticStrings {
     Interactive,
     /// `set.intersection()` method.
     Intersection,
+    /// `set.intersection_update()` method.
+    IntersectionUpdate,
     /// `decimal.InvalidContext` condition.
     #[strum(serialize = "InvalidContext")]
     InvalidContext,
@@ -2497,6 +2507,8 @@ pub enum StaticStrings {
     Parents,
     /// `random.paretovariate()` function.
     Paretovariate,
+    /// Kwarg name `parse_constant` — `json.loads()`.
+    ParseConstant,
     /// Kwarg name `parse_float` — `json.loads()`.
     ParseFloat,
     /// Kwarg name `parse_int` — `json.loads()`.
@@ -2885,6 +2897,8 @@ pub enum StaticStrings {
     Sigma,
     /// `DecimalTuple.sign` field.
     Sign,
+    /// `signed` parameter of `int.to_bytes()` / `int.from_bytes()`.
+    Signed,
     /// `math.sin()` function.
     Sin,
     /// `math.sinh()` function.
@@ -3027,6 +3041,8 @@ pub enum StaticStrings {
     Swapcase,
     /// `set.symmetric_difference()` method.
     SymmetricDifference,
+    /// `set.symmetric_difference_update()` method.
+    SymmetricDifferenceUpdate,
     /// Module name for `import sys`.
     Sys,
     /// Named-tuple type name of `sys.flags`.
@@ -3121,6 +3137,8 @@ pub enum StaticStrings {
     TmYear,
     /// `struct_time.tm_zone` field.
     TmZone,
+    /// `int.to_bytes()` method.
+    ToBytes,
     /// `Decimal.to_eng_string()` / `Context.to_eng_string()`.
     ToEngString,
     /// `Decimal.to_integral()` / `Context.to_integral()`.
@@ -3426,13 +3444,8 @@ impl InternedString {
         self.text.value().as_ref()
     }
 
-    /// Recounts when the code-point count does not fit the cache.
-    #[inline]
-    fn char_len(&self) -> usize {
-        self.char_len.map_or_else(
-            || bytecount::num_chars(self.as_str().as_bytes()),
-            |len| len.get() as usize,
-        )
+    fn known_char_len(&self) -> Option<usize> {
+        self.char_len.map(|len| len.get() as usize)
     }
 
     /// Returns the cached Python hash.
@@ -3857,16 +3870,18 @@ impl Interns {
     /// Compares character and byte lengths, using the cached count when available.
     #[inline]
     pub fn str_is_ascii(&self, id: StringId) -> bool {
-        self.str_char_len(id) == self.get_str(id).len()
+        let text = self.get_str(id);
+        self.known_str_char_len(id)
+            .map_or_else(|| text.is_ascii(), |len| len == text.len())
     }
 
-    /// Returns the Unicode code-point count, recounting when it does not fit the cache.
+    /// Returns the Unicode code-point count when cached.
     #[inline]
-    pub fn str_char_len(&self, id: StringId) -> usize {
+    pub fn known_str_char_len(&self, id: StringId) -> Option<usize> {
         if id.index() < RESERVED_STRS.len() {
-            RESERVED_STRS[id.index()].len()
+            Some(RESERVED_STRS[id.index()].len())
         } else {
-            self.strings[id.index() - INTERN_STRING_ID_OFFSET].char_len()
+            self.strings[id.index() - INTERN_STRING_ID_OFFSET].known_char_len()
         }
     }
 

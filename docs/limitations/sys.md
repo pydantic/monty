@@ -76,9 +76,7 @@ access raises `AttributeError`.
 `getsizeof`, `getrefcount`, `intern`, `displayhook`, `excepthook`,
 `settrace`, `setprofile`, `__stdout__`, `_getframe`, `audit`.
 
-`int_info` and `thread_info` describe CPython's own C implementation — its
-bignum digit layout and its thread library — neither of which Monty shares, so
-they raise `AttributeError` rather than reporting fabricated values.
+`int_info` and `thread_info` also raise `AttributeError`.
 
 `ps1` and `ps2` are absent, so `hasattr(sys, 'ps1')` correctly reports that the
 sandbox is not an interactive prompt.

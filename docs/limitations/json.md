@@ -14,12 +14,11 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
 - Accepts `str` or `bytes` as input.
     `bytes` are always decoded as UTF-8 (a leading BOM is skipped, as CPython's `utf-8-sig` does):
     CPython also detects UTF-16 and UTF-32 input, which Monty rejects with `json.JSONDecodeError`.
-- `parse_float` and `parse_int` are the only keyword arguments accepted (`parse_float=Decimal` works).
-    Passing any of `cls`, `object_hook`, `parse_constant`, or `object_pairs_hook` raises
+- `parse_float`, `parse_int`, and `parse_constant` are the only keyword arguments accepted.
+    The callbacks are called synchronously and cannot perform host I/O or call external functions (see [classes.md](classes.md)).
+    Callable instances are always truthy in Monty, so their `__bool__` or `__len__` cannot select the default parser.
+    Passing `cls`, `object_hook`, or `object_pairs_hook` raises
     `TypeError: JSONDecoder.__init__() got an unexpected keyword argument '...'`.
-    CPython accepts all four and uses this message only for a keyword the decoder does not know.
-- `NaN`, `Infinity`, `-Infinity` are *always* accepted, with no toggle to
-    reject them.
 - Nesting depth is capped at 200 levels; deeper inputs raise
     `json.JSONDecodeError`.
 - JSON integers that would exceed Monty's BigInt digit limit are rejected
@@ -28,8 +27,8 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
 
 ## `json.load(fp)`
 
-`json.load(fp)` is `json.loads(fp.read())`, but accepts no keyword arguments at all:
-`parse_float` and `parse_int` raise the same `TypeError` as the other keywords.
+`json.load(fp)` is `json.loads(fp.read())`, but accepts no keyword arguments other than `fp`.
+`parse_float`, `parse_int`, and `parse_constant` are only supported by `loads`.
 A file from `open()` or `Path.open()` is read to EOF through the file's
 own buffering, so `load` suspends to the host only when the buffer has not
 been loaded yet by a read, `seek()` or iteration step (see [open.md](open.md)).
@@ -113,8 +112,6 @@ distinguishes what was expected at that point (`Expecting value`,
 Inside the sandbox the exception is message-only: the `msg`, `doc`, `pos`,
 `lineno` and `colno` attributes CPython sets are not available. When a
 sandbox `JSONDecodeError` surfaces to the host (e.g. via `pydantic_monty`),
-it is rebuilt as a real `json.JSONDecodeError` with all five attributes from
-a structured payload attached at raise time, except that documents larger
-than 64 KiB are not carried, in which case `doc` is `''`. A `JSONDecodeError`
-raised manually inside the sandbox has no payload and surfaces as a plain
-`ValueError` carrying the message.
+it is rebuilt as a real `json.JSONDecodeError` with all five attributes, except that `doc` is `''` for documents
+larger than 64 KiB. A `JSONDecodeError` raised manually inside the sandbox surfaces as a plain `ValueError` carrying
+its message.

@@ -38,6 +38,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `fnmatch`       | [fnmatch.md](fnmatch.md)              |
 | `functools`     | [functools.md](functools.md)          |
 | `hashlib`       | [hashlib.md](hashlib.md)              |
+| `heapq`         | [vendored](#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                        |
 | `itertools`     | [itertools.md](itertools.md)          |
 | `json`          | [json.md](json.md)                    |
@@ -56,6 +57,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `textwrap`      | [vendored](#vendored-cpython-modules) |
 | `this`          | [vendored](#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                    |
+| `token`         | [vendored](#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)              |
 | `typing`        | [typing.md](typing.md)                |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)      |
@@ -73,7 +75,7 @@ production sandboxes never see it.
 Common modules that are *not* importable in Monty (non-exhaustive):
 `abc`, `argparse`, `array`, `contextlib`,
 `ctypes`, `enum`, `fractions`,
-`heapq`, `hmac`, `http`, `inspect`,
+`hmac`, `http`, `inspect`,
 `logging`, `multiprocessing`, `operator`, `pickle`, `queue`,
 `socket`, `string`, `struct`, `subprocess`, `tempfile`, `threading`,
 `traceback`, `unittest`, `urllib`, `uuid`, `warnings`, `weakref`,
@@ -82,15 +84,6 @@ Common modules that are *not* importable in Monty (non-exhaustive):
 `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` are
 excluded because they would breach the sandbox. Others (`enum`, `operator`)
 are unimplemented and may appear over time.
-
-Some available modules cover only part of their CPython surface: `functools`
-implements only `reduce`, `partial`, `lru_cache`, and `cache`, `copy` only `copy()` and `deepcopy()`,
-`time` everything but `tzset` and the `clock_*` family, `hashlib` everything but `file_digest()` and `scrypt()`,
-`io` the in-memory streams, `open()` and its constants but not the ABCs or `FileIO` (see [io.md](io.md)),
-and `collections` only the four types above; `tomllib` all three of its names, with the argument and exception differences listed in [tomllib.md](tomllib.md).
-The absent names are missing from
-the module namespace rather than stubbed, so they fail type checking as well as
-raising `AttributeError` at runtime; see each module's page for the specifics.
 
 ## Modules the type checker resolves but the runtime does not
 
@@ -102,8 +95,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied from the
-release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
+`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own `Lib/*.py`,
+copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
+they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -145,6 +139,22 @@ Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase
 suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
 Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`
 or a comprehension (bare `shlex.shlex(f)` defaults to `posix=False`, `whitespace_split=False` and `commenters='#'`).
+
+`heapq` always uses the pure-Python definitions; CPython replaces them with its `_heapq` C accelerator.
+The type checker resolves `_heapq` for the `heapq` stub, but the runtime reserves the name: `import _heapq` raises
+`ModuleNotFoundError` without consulting the host.
+The stub retains the accelerator's positional-only signatures, so the checker rejects keyword arguments that the
+pure-Python functions accept.
+
+- Its functions are Python functions with Python's argument errors and `repr()`, and accept keyword arguments:
+    `heapq.heappush(heap=h, item=1)` works where CPython raises `TypeError: _heapq.heappush() takes no keyword arguments`.
+
+- The heap is not checked to be a `list`: a tuple raises `AttributeError: 'tuple' object has no attribute 'append'`
+    from `heappush` (CPython: `TypeError: heappush() argument 1 must be list, not tuple`), and any mutable sequence works.
+
+- Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
+
+- `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
 
 ## Star imports
 
