@@ -133,7 +133,11 @@ fn fmean(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let FmeanArgs { data, weights } = FmeanArgs::from_args(args, vm)?;
     if matches!(weights, Value::None) {
         // CPython divides `fsum(data)` by `len(data)` when there is one, and otherwise counts the items.
-        let (data, n) = if let Some(n) = data.py_len(vm) {
+        let mut pending = DropGuard::new(data, vm);
+        let (data, vm) = pending.as_parts_mut();
+        let len = data.py_len(vm)?;
+        let (data, vm) = pending.into_parts();
+        let (data, n) = if let Some(n) = len {
             (data, n)
         } else {
             let items: Vec<Value> = collect_owned_iterable(data, vm)?;
