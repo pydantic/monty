@@ -164,6 +164,18 @@ assert getattr(f_all, '__kwdefaults__') == {'e': 5, 'f': 6}
 assert getattr(f_none, '__defaults__') is None
 assert getattr(f_none, '__kwdefaults__') is None
 
+# === Computed names across function representations ===
+defaults_attr = ''.join(['__de', 'faults__'])
+kwdefaults_attr = ''.join(['__kw', 'defaults__'])
+assert getattr(f_none, defaults_attr) is None
+assert getattr(f_mut, defaults_attr)[0] is shared_list
+assert getattr(f_mut, kwdefaults_attr)['b'] is shared_dict
+assert getattr(cl, defaults_attr) == (10,)
+assert getattr(cl, kwdefaults_attr) == {'round_to': 2}
+assert getattr(C().m, defaults_attr) == (1,)
+assert getattr(C().cm, kwdefaults_attr) == {'b': 20}
+assert getattr(ns['e_def'], defaults_attr) == (7,)
+
 
 # Builtin functions do not have __defaults__ or __kwdefaults__
 for attr in ('__defaults__', '__kwdefaults__'):

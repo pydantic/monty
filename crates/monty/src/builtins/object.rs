@@ -15,8 +15,11 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
-    types::{BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, r#type::bind_init_subclass},
-    value::{EitherStr, Value},
+    types::{
+        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, str::PyStr,
+        r#type::bind_init_subclass,
+    },
+    value::Value,
 };
 
 /// An `object()` instance stores only its heap identity.
@@ -61,9 +64,9 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
 }
 
 impl<'h> HeapObjectRead<'h, Object> {
-    fn get_attr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<Value> {
+    fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
         let class = Value::Builtin(Builtins::Type(Type::Object));
-        if attr.as_str(vm.interns) == "__class__" {
+        if attr.as_str(vm) == "__class__" {
             return Some(class);
         }
 
@@ -96,17 +99,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
         Ok(matches!(other, Value::Ref(id) if *id == self.id()).then_some(true))
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(self.get_attr(attr, vm).map(CallResult::Value))
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         if let Some(value) = self.get_attr(attr, vm) {
             defer_drop!(value, vm);
             vm.call_function(value, args)
         } else {
             args.drop_with(vm);
-            Err(ExcType::attribute_error("object", attr.as_str(vm.interns)))
+            Err(ExcType::attribute_error("object", attr.as_str(vm)))
         }
     }
 }
