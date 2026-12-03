@@ -19,7 +19,7 @@ use super::{
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    codecs::Codec,
+    codecs::{Codec, max_decoded_len},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
@@ -449,7 +449,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TextWrapper> {
                 let (_, vm) = pos.as_parts_mut();
                 self.ensure_open(vm)?;
                 self.flush_buffer(vm)?;
-                self.get_mut(vm.heap).ahead = None;
+                // CPython keeps the decoded text it holds, whether or not the truncate succeeds.
                 let (pos, vm) = pos.into_parts();
                 let buffer = self.get(vm.heap).buffer.clone_with_heap(vm.heap);
                 defer_drop!(buffer, vm);
@@ -572,7 +572,8 @@ impl<'h> HeapObjectRead<'h, TextWrapper> {
             PyValue::Bytes(bytes) => {
                 // The copy and its decoded text are live together; preflight both.
                 let len = bytes.as_slice(vm).len();
-                vm.heap.tracker.check_allocation(len.saturating_mul(2))?;
+                let decoded = max_decoded_len(len, &self.get(vm.heap).errors);
+                vm.heap.tracker.check_allocation(len.saturating_add(decoded))?;
                 bytes.as_slice(vm).to_vec()
             }
             PyValue::None if read_all => {

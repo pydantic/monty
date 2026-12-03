@@ -6,6 +6,7 @@
 //! module, so the only decoder accepted is `None` and the input must already be
 //! `str` (see `limitations/io.md`).
 
+use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
 use super::newline::{SeenNewlines, translate_newlines};
@@ -15,8 +16,9 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap::{HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
+    py_attrs::PyAttrs,
     py_value::PyValue,
     types::{PyTrait, Type, TypeRef, bytes::allocate_bytes, str::PyStr, tuple::allocate_tuple},
     value::{EitherStr, Value},
@@ -132,58 +134,68 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NewlineDecoder> {
         Ok((attr.static_string(vm.interns) == Some(StaticStrings::Newlines))
             .then(|| CallResult::Value(self.get(vm.heap).seen.to_value(vm.heap))))
     }
+}
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let value = match attr.static_string(vm.interns) {
-            Some(StaticStrings::Decode) => {
-                let DecodeArgs { input, is_final } = DecodeArgs::from_args(args, vm)?;
-                defer_drop!(input, vm);
-                defer_drop!(is_final, vm);
-                let is_final = is_final.py_bool(vm)?;
-                let Some(text) = PyStr::from_value(input, vm) else {
-                    return Err(ExcType::type_error(format!(
-                        "decoder should return a string result, not '{}'",
-                        input.py_type_name(vm)
-                    )));
-                };
-                // The copy, the joined text and its translation are live together.
-                let len = text.as_str(vm).len();
-                vm.heap.tracker.check_allocation(len.saturating_mul(3))?;
-                let text = text.as_str(vm).to_owned();
-                let output = self.get_mut(vm.heap).decode(&text, is_final);
-                Value::from_str(output, vm.heap)
-            }
-            Some(StaticStrings::Getstate) => {
-                args.check_zero_args("IncrementalNewlineDecoder.getstate", vm.heap)?;
-                let flag = Value::Int(i64::from(self.get(vm.heap).pending_cr));
-                allocate_tuple(
-                    [allocate_bytes(Vec::new(), vm.heap), flag].into_iter().collect(),
-                    vm.heap,
-                )
-            }
-            Some(StaticStrings::Setstate) => {
-                let state = args.get_one_arg("IncrementalNewlineDecoder.setstate", vm.heap)?;
-                defer_drop!(state, vm);
-                let pending_cr = state_flag(state, vm)?;
-                self.get_mut(vm.heap).pending_cr = pending_cr;
-                Value::None
-            }
-            Some(StaticStrings::Reset) => {
-                args.check_zero_args("IncrementalNewlineDecoder.reset", vm.heap)?;
-                let decoder = self.get_mut(vm.heap);
-                decoder.pending_cr = false;
-                decoder.seen = SeenNewlines::default();
-                Value::None
-            }
-            _ => {
-                args.drop_with(vm);
-                return Err(ExcType::attribute_error(
-                    Type::IncrementalNewlineDecoder,
-                    attr.as_str(vm.interns),
-                ));
-            }
+pub(crate) struct PyNewlineDecoderImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyNewlineDecoderImpl {
+    type Receiver = HeapObjectRead<'heap, NewlineDecoder>;
+
+    #[pymethod(Decode)]
+    fn decode<'h>(this: &mut HeapObjectRead<'h, NewlineDecoder>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let DecodeArgs { input, is_final } = DecodeArgs::from_args(args, vm)?;
+        defer_drop!(input, vm);
+        defer_drop!(is_final, vm);
+        let is_final = is_final.py_bool(vm)?;
+        let Some(text) = PyStr::from_value(input, vm) else {
+            return Err(ExcType::type_error(format!(
+                "decoder should return a string result, not '{}'",
+                input.py_type_name(vm)
+            )));
         };
-        Ok(CallResult::Value(value))
+        // The copy, the joined text and its translation are live together.
+        let len = text.as_str(vm).len();
+        vm.heap.tracker.check_allocation(len.saturating_mul(3))?;
+        let text = text.as_str(vm).to_owned();
+        let output = this.get_mut(vm.heap).decode(&text, is_final);
+        Ok(Value::from_str(output, vm.heap))
+    }
+
+    #[pymethod(Getstate)]
+    fn getstate<'h>(
+        this: &mut HeapObjectRead<'h, NewlineDecoder>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        args.check_zero_args("IncrementalNewlineDecoder.getstate", vm.heap)?;
+        let flag = Value::Int(i64::from(this.get(vm.heap).pending_cr));
+        Ok(allocate_tuple(
+            [allocate_bytes(Vec::new(), vm.heap), flag].into_iter().collect(),
+            vm.heap,
+        ))
+    }
+
+    #[pymethod(Setstate)]
+    fn setstate<'h>(
+        this: &mut HeapObjectRead<'h, NewlineDecoder>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let state = args.get_one_arg("IncrementalNewlineDecoder.setstate", vm.heap)?;
+        defer_drop!(state, vm);
+        let pending_cr = state_flag(state, vm)?;
+        this.get_mut(vm.heap).pending_cr = pending_cr;
+        Ok(Value::None)
+    }
+
+    #[pymethod(Reset)]
+    fn reset<'h>(this: &mut HeapObjectRead<'h, NewlineDecoder>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("IncrementalNewlineDecoder.reset", vm.heap)?;
+        let decoder = this.get_mut(vm.heap);
+        decoder.pending_cr = false;
+        decoder.seen = SeenNewlines::default();
+        Ok(Value::None)
     }
 }
 

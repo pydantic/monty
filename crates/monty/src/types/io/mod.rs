@@ -23,7 +23,7 @@ use std::fmt::Write;
 pub(crate) use buffered::Buffered;
 pub(crate) use bytes_io::{BytesIo, PyBytesIoImpl};
 pub(crate) use newline::{Newline, translate_newlines};
-pub(crate) use newline_decoder::NewlineDecoder;
+pub(crate) use newline_decoder::{NewlineDecoder, PyNewlineDecoderImpl};
 pub(crate) use string_io::{PyStringIoImpl, StringIo};
 pub(crate) use text_wrapper::TextWrapper;
 

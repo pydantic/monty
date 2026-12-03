@@ -1088,6 +1088,20 @@ fn json_large_indent_preserves_the_worker() {
     }
 }
 
+/// Reading many short lines copies only each line, so ordinary `readlines()` fits a modest budget.
+#[test]
+fn io_wrapper_readlines_fit_a_modest_budget() {
+    for code in [
+        "import _io\nlen(_io.BufferedReader(_io.BytesIO(b'abcdefghijk\\n' * 3000)).readlines())",
+        "import _io\nlen(_io.TextIOWrapper(_io.BytesIO(b'abcdefghijk\\n' * 3000)).readlines())",
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+        assert_eq!(child.feed_complete(code), MontyObject::int(3000), "{code}");
+        child.shutdown();
+    }
+}
+
 /// Crossing the interpreter's soft limit raises an ordinary session error
 /// rather than killing the worker, and unwinding releases the incomplete result.
 #[test]
@@ -1595,7 +1609,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import _io\n_io.BufferedReader(_io.BytesIO(b'\\n' * 100_000)).readlines()",
-            1_154_876,
+            1_057_967,
         ),
         // A wrapper's reads and writes copy, translate and code their text; the copies are preflighted.
         (
@@ -1620,6 +1634,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         (
             "import _io\n_io.TextIOWrapper(_io.BytesIO(), errors='x' * 600_000)",
             1_246_074,
+        ),
+        // `backslashreplace` writes four bytes per undecodable byte, so the decoded text is preflighted at that size.
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO(b'\\xff' * 150_000), errors='backslashreplace').read(1)",
+            1_105_126,
         ),
         // `newline='\r\n'` doubles a run of newlines before it is encoded.
         (

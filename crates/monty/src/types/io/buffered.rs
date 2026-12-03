@@ -76,12 +76,84 @@ pub(crate) struct Buffered {
     /// A pair's writer. Owned; `None` for the other kinds.
     writer: Value,
     /// Bytes read from `raw` but not yet returned, for `peek()` and `readline()`.
-    #[serde(with = "serde_bytes")]
-    ahead: Vec<u8>,
+    ahead: ReadAhead,
     /// The chunk size for `peek()`, `read1()` and `readline()` reads.
     buffer_size: usize,
     /// Set by `detach()`.
     detached: bool,
+}
+
+/// Bytes read from the raw stream but not yet returned.
+///
+/// The first `pos` bytes of `buf` are consumed, so taking a line copies only that line
+/// rather than the bytes after it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ReadAhead {
+    #[serde(with = "serde_bytes")]
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl ReadAhead {
+    fn bytes(&self) -> &[u8] {
+        &self.buf[self.pos..]
+    }
+
+    fn len(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.pos = 0;
+    }
+
+    /// Consumes the first `n` held bytes, or all of them for `None`. Only a partial take
+    /// copies (see [`Self::copy_len`]); taking everything hands over the buffer.
+    fn take(&mut self, n: Option<usize>) -> Vec<u8> {
+        match n {
+            Some(n) if n < self.len() => {
+                let out = self.bytes()[..n].to_vec();
+                self.pos += n;
+                out
+            }
+            _ if self.pos == 0 => mem::take(&mut self.buf),
+            _ => {
+                let out = self.bytes().to_vec();
+                self.clear();
+                out
+            }
+        }
+    }
+
+    /// The bytes [`Self::take`] copies for `n`, to preflight before taking them.
+    fn copy_len(&self, n: Option<usize>) -> usize {
+        match n {
+            Some(n) if n < self.len() => n,
+            _ if self.pos == 0 => 0,
+            _ => self.len(),
+        }
+    }
+
+    /// The allocation `extend` may need for `extra` more bytes.
+    fn growth(&self, extra: usize) -> usize {
+        buffer_growth(self.len() + extra, self.buf.capacity())
+    }
+
+    /// Appends `chunk`, first dropping the consumed bytes.
+    fn extend(&mut self, chunk: Vec<u8>) {
+        self.buf.drain(..self.pos);
+        self.pos = 0;
+        if self.buf.is_empty() {
+            self.buf = chunk;
+        } else {
+            self.buf.extend(chunk);
+        }
+    }
 }
 
 /// `BufferedReader(raw, buffer_size=DEFAULT_BUFFER_SIZE)`; one struct per class so arity errors name it.
@@ -160,7 +232,7 @@ impl Buffered {
             kind,
             raw,
             writer,
-            ahead: Vec::new(),
+            ahead: ReadAhead::default(),
             buffer_size,
             detached: false,
         };
@@ -329,7 +401,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
                 if !kind.reads() {
                     return Err(ExcType::unsupported_operation(name));
                 }
-                self.ensure_open(vm, "read of closed file")?;
+                self.ensure_readable(vm, "read of closed file")?;
                 let data = if method == StaticStrings::Read {
                     match size {
                         Some(size) if size < -1 => {
@@ -349,13 +421,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
                 if let Some(size) = size {
                     size.as_int(vm)?;
                 }
-                self.ensure_open(vm, "peek of closed file")?;
+                self.ensure_readable(vm, "peek of closed file")?;
                 if self.get(vm.heap).ahead.is_empty() {
                     let chunk = self.read_raw(Some(self.get(vm.heap).buffer_size), vm)?;
-                    self.get_mut(vm.heap).ahead = chunk;
+                    self.get_mut(vm.heap).ahead.extend(chunk);
                 }
                 vm.heap.tracker.check_allocation(self.get(vm.heap).ahead.len())?;
-                allocate_bytes(self.get(vm.heap).ahead.clone(), vm.heap)
+                allocate_bytes(self.get(vm.heap).ahead.bytes().to_vec(), vm.heap)
             }
             Some(StaticStrings::Readline) => {
                 let size = args.reject_kwargs(&format!("{class}.readline"), vm.heap)?;
@@ -462,6 +534,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Buffered> {
                     return Err(ExcType::unsupported_operation("truncate"));
                 }
                 self.flush(vm)?;
+                self.rewind(vm)?;
                 let pos = match pos.take() {
                     Some(pos) if !matches!(pos, Value::None) => pos,
                     other => {
@@ -526,6 +599,19 @@ impl<'h> HeapObjectRead<'h, Buffered> {
         }
     }
 
+    /// Like [`Self::ensure_open`], but a pair's reads check its reader, which stays usable
+    /// after its writer is closed.
+    fn ensure_readable(&self, vm: &mut VM<'h>, message: &str) -> RunResult<()> {
+        self.ensure_attached(vm)?;
+        let raw = self.get(vm.heap).raw.clone_with_heap(vm.heap);
+        defer_drop!(raw, vm);
+        if stream_closed(raw, vm)? {
+            Err(ExcType::value_error(message))
+        } else {
+            Ok(())
+        }
+    }
+
     /// `raw.closed` (a pair's writer's), as CPython reads it.
     fn is_closed(&self, vm: &mut VM<'h>) -> RunResult<bool> {
         self.ensure_attached(vm)?;
@@ -537,9 +623,7 @@ impl<'h> HeapObjectRead<'h, Buffered> {
         };
         let target = target.clone_with_heap(vm.heap);
         defer_drop!(target, vm);
-        let closed = get_attr(target, StaticStrings::Closed, vm)?;
-        defer_drop!(closed, vm);
-        closed.py_bool(vm)
+        stream_closed(target, vm)
     }
 
     /// `readable()` / `writable()` / `seekable()`: fixed for a reader's writes and
@@ -582,8 +666,7 @@ impl<'h> HeapObjectRead<'h, Buffered> {
 
     /// `read(size)`: the held bytes, then raw reads until `size` bytes or the end.
     fn read(&self, size: Option<usize>, vm: &mut VM<'h>) -> RunResult<Vec<u8>> {
-        self.preflight_split(size, vm)?;
-        let mut out = mem::take(&mut self.get_mut(vm.heap).ahead);
+        let mut out = self.take_held(size, vm)?;
         match size {
             None => {
                 let chunk = self.read_raw(None, vm)?;
@@ -593,9 +676,6 @@ impl<'h> HeapObjectRead<'h, Buffered> {
                 out.extend(chunk);
             }
             Some(size) => {
-                if out.len() > size {
-                    self.get_mut(vm.heap).ahead = out.split_off(size);
-                }
                 // Each raw read runs no bytecode of this loop's own, so poll the limits here.
                 let mut reads = 0;
                 while out.len() < size {
@@ -625,25 +705,16 @@ impl<'h> HeapObjectRead<'h, Buffered> {
             let chunk_size = size.unwrap_or(stream.buffer_size);
             return self.read_raw(Some(chunk_size), vm);
         }
-        self.preflight_split(size, vm)?;
-        let stream = self.get_mut(vm.heap);
-        let mut out = mem::take(&mut stream.ahead);
-        if let Some(size) = size
-            && out.len() > size
-        {
-            stream.ahead = out.split_off(size);
-        }
-        Ok(out)
+        self.take_held(size, vm)
     }
 
-    /// Preflights the tail a read of `size` splits off the held bytes, before they
-    /// are taken, so a refused split leaves them in place.
-    fn preflight_split(&self, size: Option<usize>, vm: &VM<'h>) -> RunResult<()> {
-        let held = self.get(vm.heap).ahead.len();
-        match size {
-            Some(size) if held > size => Ok(vm.heap.tracker.check_allocation(held - size)?),
-            _ => Ok(()),
-        }
+    /// Takes up to `size` held bytes (all for `None`), preflighting any copy first so a
+    /// refused one leaves them in place.
+    fn take_held(&self, size: Option<usize>, vm: &mut VM<'h>) -> RunResult<Vec<u8>> {
+        vm.heap
+            .tracker
+            .check_allocation(self.get(vm.heap).ahead.copy_len(size))?;
+        Ok(self.get_mut(vm.heap).ahead.take(size))
     }
 
     /// The next `\n`-terminated line, cut to `limit` bytes, reading chunks as needed.
@@ -652,7 +723,7 @@ impl<'h> HeapObjectRead<'h, Buffered> {
             self.ensure_attached(vm)?;
             return Err(ExcType::unsupported_operation("read"));
         }
-        self.ensure_open(vm, "readline of closed file")?;
+        self.ensure_readable(vm, "readline of closed file")?;
         // Bytes of `ahead` already searched for `\n`, so each chunk is scanned once.
         let mut scanned = 0;
         let mut chunks = 0;
@@ -663,7 +734,7 @@ impl<'h> HeapObjectRead<'h, Buffered> {
             let stream = self.get_mut(vm.heap);
             // A raw `read()` can re-enter this stream and drain `ahead`.
             scanned = scanned.min(stream.ahead.len());
-            let end = stream.ahead[scanned..]
+            let end = stream.ahead.bytes()[scanned..]
                 .iter()
                 .position(|&b| b == b'\n')
                 .map(|i| scanned + i + 1);
@@ -674,17 +745,15 @@ impl<'h> HeapObjectRead<'h, Buffered> {
                 (None, Some(limit)) if stream.ahead.len() >= limit => Some(limit),
                 (None, _) => None,
             };
-            if let Some(cut) = cut {
-                let rest = stream.ahead.split_off(cut);
-                return Ok(mem::replace(&mut stream.ahead, rest));
+            if cut.is_some() {
+                return self.take_held(cut, vm);
             }
             let chunk_size = stream.buffer_size;
             let chunk = self.read_raw(Some(chunk_size), vm)?;
             if chunk.is_empty() {
-                return Ok(mem::take(&mut self.get_mut(vm.heap).ahead));
+                return self.take_held(None, vm);
             }
-            let ahead = &self.get(vm.heap).ahead;
-            let growth = buffer_growth(ahead.len() + chunk.len(), ahead.capacity());
+            let growth = self.get(vm.heap).ahead.growth(chunk.len());
             vm.heap.tracker.check_allocation(growth)?;
             self.get_mut(vm.heap).ahead.extend(chunk);
         }
@@ -728,22 +797,9 @@ impl<'h> HeapObjectRead<'h, Buffered> {
     /// Writes `data` straight to the raw stream (a pair's writer), first moving
     /// a random-access raw stream back over any bytes held for reading.
     fn write(&self, data: Vec<u8>, vm: &mut VM<'h>) -> RunResult<Value> {
+        self.rewind(vm)?;
         let stream = self.get(vm.heap);
-        let (kind, held) = (stream.kind, stream.ahead.len());
-        if kind == BufferedKind::Random && held > 0 {
-            let raw = self.get(vm.heap).raw.clone_with_heap(vm.heap);
-            defer_drop!(raw, vm);
-            let back = -i64::try_from(held).unwrap_or(i64::MAX);
-            let moved = call_method(
-                raw,
-                StaticStrings::Seek,
-                ArgValues::Two(Value::Int(back), Value::Int(1)),
-                vm,
-            )?;
-            moved.drop_with(vm);
-            self.get_mut(vm.heap).ahead.clear();
-        }
-        let stream = self.get(vm.heap);
+        let kind = stream.kind;
         let target = if kind == BufferedKind::RwPair {
             &stream.writer
         } else {
@@ -756,6 +812,27 @@ impl<'h> HeapObjectRead<'h, Buffered> {
         let result = call_method(target, StaticStrings::Write, ArgValues::One(chunk), vm)?;
         result.drop_with(vm);
         Ok(written)
+    }
+
+    /// Moves a random-access raw stream back over the bytes held for reading and drops them,
+    /// so the raw position is this stream's own before a write or truncate.
+    fn rewind(&self, vm: &mut VM<'h>) -> RunResult<()> {
+        let stream = self.get(vm.heap);
+        let held = stream.ahead.len();
+        if stream.kind == BufferedKind::Random && held > 0 {
+            let raw = stream.raw.clone_with_heap(vm.heap);
+            defer_drop!(raw, vm);
+            let back = -i64::try_from(held).unwrap_or(i64::MAX);
+            let moved = call_method(
+                raw,
+                StaticStrings::Seek,
+                ArgValues::Two(Value::Int(back), Value::Int(1)),
+                vm,
+            )?;
+            moved.drop_with(vm);
+            self.get_mut(vm.heap).ahead.clear();
+        }
+        Ok(())
     }
 
     /// `flush()`: a writer refuses once closed, then flushes its raw stream; a
@@ -789,10 +866,12 @@ impl<'h> HeapObjectRead<'h, Buffered> {
     /// stream (a pair closes its writer, then its reader).
     fn close(&self, vm: &mut VM<'h>) -> RunResult<()> {
         self.ensure_attached(vm)?;
-        if self.is_closed(vm)? {
+        let closed = self.is_closed(vm)?;
+        // A pair whose writer was closed directly still closes its reader.
+        if closed && self.get(vm.heap).kind != BufferedKind::RwPair {
             return Ok(());
         }
-        let flushed = if self.get(vm.heap).kind.writes() {
+        let flushed = if self.get(vm.heap).kind.writes() && !closed {
             self.flush(vm)
         } else {
             Ok(())
@@ -831,4 +910,11 @@ impl<'h> HeapObjectRead<'h, Buffered> {
 /// `OSError: Raw stream returned invalid position -1`, for a negative `tell()`.
 fn raw_position_error(pos: i64) -> RunError {
     SimpleException::new_msg(ExcType::OSError, format!("Raw stream returned invalid position {pos}")).into()
+}
+
+/// `stream.closed`, read as a bool.
+fn stream_closed(stream: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
+    let closed = get_attr(stream, StaticStrings::Closed, vm)?;
+    defer_drop!(closed, vm);
+    closed.py_bool(vm)
 }

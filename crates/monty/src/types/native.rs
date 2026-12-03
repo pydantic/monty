@@ -774,7 +774,8 @@ native_types! {
     /// `io.IncrementalNewlineDecoder`, universal-newline translation of decoded text.
     IncrementalNewlineDecoder("_io.IncrementalNewlineDecoder")
         .basetype()
-        .ctor(Constructor::Value(NewlineDecoder::init)),
+        .ctor(Constructor::Value(NewlineDecoder::init))
+        .attrs(<super::io::PyNewlineDecoderImpl as PyAttrs<'static>>::TABLE),
     /// typing module special forms (Any, Optional, Union, etc.) - displays as "typing._SpecialForm"
     SpecialForm("typing._SpecialForm"),
     /// A filesystem path from `pathlib.Path` - displays as "PosixPath"

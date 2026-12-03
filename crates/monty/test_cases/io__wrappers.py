@@ -139,6 +139,15 @@ w.seek(2)
 assert w.truncate() == 2
 w.flush()
 assert b.getvalue() == b'ab'
+# A truncate keeps the decoded text not yet returned, whether or not it succeeds.
+w = TextIOWrapper(BytesIO(b'abcdef'), encoding='utf-8')
+assert w.read(1) == 'a'
+check(ValueError, 'negative size value -1', lambda: w.truncate(-1))
+assert w.read() == 'bcdef'
+w = TextIOWrapper(BufferedRandom(BytesIO(b'abcdef')), encoding='utf-8')
+assert w.read(1) == 'a'
+assert w.truncate() == 6
+assert w.read() == 'bcdef'
 
 # === TextIOWrapper: attributes ===
 b = BytesIO()
@@ -393,6 +402,19 @@ x = BufferedRandom(b)
 x.write(b'abcdef')
 assert x.truncate(2) == 2
 assert b.getvalue() == b'ab'
+# A truncate first moves the raw stream back over the bytes held for `peek()`.
+x = BufferedRandom(BytesIO(b'abcdef'))
+x.peek(1)
+assert x.read(1) == b'a'
+assert x.truncate(3) == 3
+assert x.tell() == 1
+assert x.read() == b'bc'
+# Many short lines read from one held chunk.
+lines = BufferedReader(BytesIO(b'ab\n' * 3000)).readlines()
+assert (len(lines), lines[0], lines[-1]) == (3000, b'ab\n', b'ab\n')
+r = BufferedReader(BytesIO(b'abcdef'))
+assert r.peek(1)[:1] == b'a'
+assert (r.read(1), r.read(2), r.peek(1)[:1], r.read()) == (b'a', b'bc', b'd', b'def')
 
 # === buffered reads past the held bytes ===
 r = BufferedReader(BytesIO(b'abcdef'))
@@ -489,6 +511,22 @@ assert b.getvalue() == b'out'
 assert (p.readable(), p.writable(), p.seekable(), p.closed) == (True, True, False, False)
 assert p.close() is None
 assert (a.closed, b.closed) == (True, True)
+# The reader stays usable after the writer is closed directly, and `close()` still closes it.
+a, b = BytesIO(b'xyz'), BytesIO()
+p = BufferedRWPair(a, b)
+b.close()
+assert p.closed is True
+assert p.read(1) == b'x'
+assert p.peek(1)[:1] == b'y'
+assert p.readline() == b'yz'
+assert p.close() is None
+assert a.closed is True
+check(ValueError, 'read of closed file', lambda: p.read(1))
+a, b = BytesIO(b'xyz'), BytesIO()
+p = BufferedRWPair(a, b)
+a.close()
+check(ValueError, 'read of closed file', lambda: p.read(1))
+assert p.write(b'w') == 1
 
 
 # A pair still closes its reader when closing its writer fails.
@@ -581,6 +619,13 @@ r = BufferedReader(BytesIO(b'xyz'))
 read = r.read
 assert read(1) == b'x'
 assert BufferedReader.read(r, 1) == b'y'
+d = io.IncrementalNewlineDecoder(None, True)
+decode = d.decode
+assert decode('a\r\nb') == 'a\nb'
+assert io.IncrementalNewlineDecoder.decode(d, 'x\r') == 'x'
+assert d.getstate() == (b'', 1)
+d.reset()
+assert io.IncrementalNewlineDecoder.getstate(d) == (b'', 0)
 check(
     TypeError,
     "descriptor 'read' for '_io.TextIOWrapper' objects doesn't apply to a '_io.StringIO' object",
