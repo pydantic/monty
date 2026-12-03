@@ -1516,8 +1516,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             16_044_991,
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
-        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 3_298_319),
-        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 4_837_165),
+        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_718_261),
+        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_597_165),
         // A split's piece buffer is grown under the same checks as `re.split`'s.
         ("('ab,' * 100_000).split(',')", 1_393_248),
         ("('ab,' * 100_000).rsplit(',')", 1_393_249),
@@ -1723,29 +1723,21 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import re\nre.split(b'((.*))', b'x' * (10 * 1024 * 1024))",
             24 * 1024 * 1024,
         ),
+        // The match fits, but materializing a capture would copy too much of the subject.
         (
-            "import re\nre.finditer(b'((.*))', b'x' * (8 * 1024 * 1024))",
+            "import re\nm = re.fullmatch(b'.*', b'x' * (13 * 1024 * 1024))\nm.group()",
             24 * 1024 * 1024,
         ),
         (
-            "import re\nre.fullmatch(b'((((.*))))', b'x' * (8 * 1024 * 1024))",
-            24 * 1024 * 1024,
-        ),
-        // The subject and captures fit, but making another copy does not.
-        (
-            "import re\nm = re.fullmatch(b'.*', b'x' * (11 * 1024 * 1024))\nm.group()",
+            "import re\nm = re.fullmatch('.*', 'x' * (13 * 1024 * 1024))\nm[0]",
             24 * 1024 * 1024,
         ),
         (
-            "import re\nm = re.fullmatch('.*', 'x' * (11 * 1024 * 1024))\nm[0]",
+            "import re\nm = re.fullmatch(b'(x{16})(.*)', b'x' * (13 * 1024 * 1024))\nm.groups()",
             24 * 1024 * 1024,
         ),
         (
-            "import re\nm = re.fullmatch(b'(x{16})(.*)', b'x' * (15 * 512 * 1024))\nm.groups()",
-            24 * 1024 * 1024,
-        ),
-        (
-            "import re\nm = re.fullmatch(b'(?P<small>x{16})(?P<large>.*)', b'x' * (15 * 512 * 1024))\nm.groupdict()",
+            "import re\nm = re.fullmatch(b'(?P<small>x{16})(?P<large>.*)', b'x' * (13 * 1024 * 1024))\nm.groupdict()",
             24 * 1024 * 1024,
         ),
         (
@@ -1908,6 +1900,24 @@ asyncio.run(main())";
     assert_eq!(
         child.feed_complete("import re\nlen(re.finditer('(?P<x>)', 'a' * 60_000))"),
         MontyObject::int(60_001),
+    );
+    child.shutdown();
+}
+
+/// Overlapping captures do not copy their subject when the match is built.
+#[test]
+fn regex_matches_store_spans_without_copying_the_subject() {
+    const LEN: i64 = 13 * 1024 * 1024;
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    child.feed_complete(&format!("import re\ns = b'x' * {LEN}"));
+    assert_eq!(
+        child.feed_complete("re.fullmatch(b'((((.*))))', s).end(4)"),
+        MontyObject::int(LEN),
+    );
+    assert_eq!(
+        child.feed_complete("re.finditer(b'((.+))', s)[0].end(2)"),
+        MontyObject::int(LEN),
     );
     child.shutdown();
 }

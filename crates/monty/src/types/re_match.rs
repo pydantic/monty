@@ -1,12 +1,6 @@
 //! Regex match result type for the `re` module.
 //!
-//! `ReMatch` represents the result of a successful regex match operation.
-//! It stores the matched text, capture groups, and their positions, providing
-//! Python-compatible access via `.group()`, `.groups()`, `.start()`, `.end()`,
-//! and `.span()` methods.
-//!
-//! The captures are owned copies, but the subject (`.string`) is shared
-//! across every match from one `finditer` call.
+//! Match objects keep capture spans into the original, immutable subject.
 
 use std::{cell::OnceCell, cmp::Ordering, fmt::Write};
 
@@ -21,20 +15,14 @@ use crate::{
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{
-        Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
-        re_text::{ReInput, ReText},
-    },
+    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple, re_text::ReInput},
     value::{EitherStr, Value},
 };
 
 /// A regex match result, storing captured groups and positions.
 ///
-/// Created by `re.match()`, `re.search()`, `re.fullmatch()`, and their
-/// `Pattern` method equivalents. The captured substrings are owned copies, but
-/// the subject (`.string`) is a refcounted heap reference (`subject`) shared
-/// across every match from one call rather than copied per match — so
-/// `py_dec_ref_ids` must release it, and its memory is tracked once.
+/// The subject (`.string`) is shared across matches. Captures are copied only when
+/// requested as Python values.
 ///
 /// The `.re` attribute (reference back to the pattern) is intentionally omitted
 /// to avoid circular references between Match and Pattern objects.
@@ -53,14 +41,11 @@ use crate::{
 /// up via the `named_groups` mapping.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ReMatch {
-    /// The full matched text (equivalent to `group(0)`).
-    full_match: ReText,
-    /// Start byte position of the full match in the input string.
+    // Older dumps also store `full_match` and `groups`; the subject and spans suffice.
+    /// Start byte position of the full match in the subject.
     start: usize,
-    /// End byte position of the full match in the input string.
+    /// End byte position of the full match in the subject.
     end: usize,
-    /// Captures (index 0 = group 1). `None` for unmatched optional groups.
-    groups: Vec<Option<ReText>>,
     /// Span byte positions per captured group (index 0 = group 1). `None` for unmatched optional groups.
     group_spans: Vec<Option<(usize, usize)>>,
     /// Named groups: maps group name → 1-based group index.
@@ -82,12 +67,8 @@ impl ReMatch {
     /// Creates a `ReMatch` from the byte spans of one match: `spans[0]` is the full
     /// match, then one entry per capture group (`None` if it took no part).
     ///
-    /// Taking spans rather than `fancy_regex::Captures` lets `finditer` hold a flat,
-    /// fixed-size span buffer while it scans. `subject` is the `Value` behind `text`
-    /// (the caller clones it per match); `regex`
-    /// supplies named-group mappings.
+    /// The caller transfers one owned reference to `subject`; `regex` supplies the named groups.
     pub fn from_spans(
-        text: ReInput<'_>,
         spans: &[Option<(usize, usize)>],
         subject: Value,
         byte_offsets: bool,
@@ -95,10 +76,6 @@ impl ReMatch {
     ) -> Self {
         let (start, end) = spans[0].expect("group 0 always exists on a successful match");
         let group_spans = spans[1..].to_vec();
-        let groups = group_spans
-            .iter()
-            .map(|span| span.map(|(s, e)| text.capture(s, e)))
-            .collect();
 
         // Extract named group name→index mappings from the regex, sized exactly as
         // `estimated_size` charges: `filter_map` would `collect` into at least 4 slots.
@@ -111,10 +88,8 @@ impl ReMatch {
         );
 
         Self {
-            full_match: text.capture(start, end),
             start,
             end,
-            groups,
             group_spans,
             named_groups,
             subject,
@@ -125,12 +100,12 @@ impl ReMatch {
 
     /// Estimates the bytes [`from_spans`](Self::from_spans) allocates for one match
     /// with `group_count` groups and `names_len` bytes of group names over `name_count`
-    /// names, excluding its heap slot and the matched text it copies.
+    /// names, excluding its heap slot.
     ///
     /// `finditer` sums this over every match to preflight the pass that builds them.
     pub fn estimated_size(group_count: usize, name_count: usize, names_len: usize) -> usize {
         size_of::<Self>()
-            + group_count * (size_of::<Option<ReText>>() + size_of::<Option<(usize, usize)>>())
+            + group_count * size_of::<Option<(usize, usize)>>()
             + name_count * size_of::<(String, usize)>()
             + names_len
     }
@@ -139,6 +114,10 @@ impl ReMatch {
     /// walkers in `heap.rs` follow and release the shared subject reference.
     pub(crate) fn subject_ref(&self) -> &Value {
         &self.subject
+    }
+
+    fn subject_input<'a>(&'a self, vm: &'a VM<'_>) -> ReInput<'a> {
+        ReInput::from_value(&self.subject, vm).expect("match subject is str or bytes")
     }
 
     /// The `(start, end)` char offsets of the full match — what `.start()`,
@@ -178,20 +157,18 @@ impl ReMatch {
     /// Group 0 is the full match, groups 1..N are capture groups.
     /// Returns `Value::None` for unmatched optional groups.
     /// Raises `IndexError` for invalid group numbers.
-    fn get_group(&self, n: i64, heap: &Heap) -> RunResult<Value> {
-        match n.cmp(&0) {
-            Ordering::Equal => self.full_match.to_value(heap),
-            Ordering::Less => Err(ExcType::re_match_group_index_error()),
-            Ordering::Greater => {
-                let idx = group_index(n);
-                if idx >= self.groups.len() {
-                    return Err(ExcType::re_match_group_index_error());
-                }
-                match &self.groups[idx] {
-                    Some(s) => s.to_value(heap),
-                    None => Ok(Value::None),
-                }
-            }
+    fn get_group(&self, n: i64, vm: &VM<'_>) -> RunResult<Value> {
+        let span = match n.cmp(&0) {
+            Ordering::Equal => Some((self.start, self.end)),
+            Ordering::Less => return Err(ExcType::re_match_group_index_error()),
+            Ordering::Greater => *self
+                .group_spans
+                .get(group_index(n))
+                .ok_or_else(ExcType::re_match_group_index_error)?,
+        };
+        match span {
+            Some((start, end)) => self.subject_input(vm).slice(start, end).to_value(vm.heap),
+            None => Ok(Value::None),
         }
     }
 
@@ -199,11 +176,11 @@ impl ReMatch {
     ///
     /// Looks up the group name in `named_groups` and delegates to `get_group`.
     /// Raises `IndexError` if the name is not found.
-    fn get_group_by_name(&self, name: &str, heap: &Heap) -> RunResult<Value> {
+    fn get_group_by_name(&self, name: &str, vm: &VM<'_>) -> RunResult<Value> {
         for (group_name, idx) in &self.named_groups {
             if group_name == name {
                 #[expect(clippy::cast_possible_wrap, reason = "group indices are always small")]
-                return self.get_group(*idx as i64, heap);
+                return self.get_group(*idx as i64, vm);
             }
         }
         Err(ExcType::re_match_group_index_error())
@@ -219,10 +196,11 @@ impl<'h> HeapRead<'h, ReMatch> {
         let mut pairs_guard = DropGuard::new(Vec::with_capacity(self.get(vm.heap).named_groups.len()), vm);
         let (pairs, vm) = pairs_guard.as_parts_mut();
         let this = self.get(vm.heap);
+        let subject = this.subject_input(vm);
         for (name, idx) in &this.named_groups {
-            let group = idx.checked_sub(1).and_then(|index| this.groups.get(index));
+            let group = idx.checked_sub(1).and_then(|index| this.group_spans.get(index));
             let value = match group {
-                Some(Some(s)) => s.to_value(vm.heap)?,
+                Some(Some((start, end))) => subject.slice(*start, *end).to_value(vm.heap)?,
                 _ => default.clone_with_heap(vm),
             };
             let key = Value::from_str(name.as_str(), vm.heap);
@@ -237,9 +215,11 @@ impl<'h> HeapRead<'h, ReMatch> {
     fn get_groups(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let mut elements_guard = DropGuard::new(smallvec![], vm);
         let (elements, vm) = elements_guard.as_parts_mut();
-        for group in &self.get(vm.heap).groups {
-            elements.push(match group {
-                Some(s) => s.to_value(vm.heap)?,
+        let this = self.get(vm.heap);
+        let subject = this.subject_input(vm);
+        for &span in &this.group_spans {
+            elements.push(match span {
+                Some((start, end)) => subject.slice(start, end).to_value(vm.heap)?,
                 None => Value::None,
             });
         }
@@ -333,7 +313,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
         let m = self.get(vm.heap);
         let (start, end) = m.char_span(vm);
         write!(f, "<re.Match object; span=({start}, {end}), match=")?;
-        m.full_match.repr_fmt(f)?;
+        m.subject_input(vm).slice(m.start, m.end).repr_fmt(f)?;
         Ok(f.write_char('>')?)
     }
 
@@ -351,10 +331,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         match key {
-            Value::Int(n) => self.get(vm.heap).get_group(*n, vm.heap),
-            Value::Bool(b) => self.get(vm.heap).get_group(i64::from(*b), vm.heap),
+            Value::Int(n) => self.get(vm.heap).get_group(*n, vm),
+            Value::Bool(b) => self.get(vm.heap).get_group(i64::from(*b), vm),
             _ => match key.as_str(vm) {
-                Some(name) => self.get(vm.heap).get_group_by_name(name, vm.heap),
+                Some(name) => self.get(vm.heap).get_group_by_name(name, vm),
                 None => Err(ExcType::re_match_group_index_error()),
             },
         }
@@ -377,10 +357,10 @@ impl HeapItem for ReMatch {
 /// Resolves a single group argument — integer, bool, or string (named group).
 fn resolve_group_arg(m: &ReMatch, val: &Value, vm: &VM<'_>) -> RunResult<Value> {
     match val {
-        Value::Int(n) => m.get_group(*n, vm.heap),
-        Value::Bool(b) => m.get_group(i64::from(*b), vm.heap),
+        Value::Int(n) => m.get_group(*n, vm),
+        Value::Bool(b) => m.get_group(i64::from(*b), vm),
         _ => match val.as_str(vm) {
-            Some(name) => m.get_group_by_name(name, vm.heap),
+            Some(name) => m.get_group_by_name(name, vm),
             None => Err(ExcType::re_match_group_index_error()),
         },
     }
@@ -457,7 +437,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
     #[pymethod(Group)]
     fn group<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         match args {
-            ArgValues::Empty => m.get(vm.heap).get_group(0, vm.heap),
+            ArgValues::Empty => m.get(vm.heap).get_group(0, vm),
             ArgValues::One(v) => {
                 let result = resolve_group_arg(m.get(vm.heap), &v, vm);
                 v.drop_with(vm);

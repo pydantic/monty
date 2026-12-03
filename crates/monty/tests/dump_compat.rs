@@ -820,6 +820,7 @@ pattern = re.compile(b'(?P<high>\xff)(!)?')
 subject = bytes([97, 255])
 match = pattern.search(subject)
 valid_utf8 = re.compile(b'(ab)').match(b'ab')
+lookahead = re.search(r'(?=(?P<suffix>é))', 'aé')
 ",
         vec![],
         PrintWriter::Stdout,
@@ -839,6 +840,10 @@ assert match.group() == b'\xff'
 assert match.groupdict() == {'high': b'\xff'}
 assert match.span() == (1, 2)
 assert valid_utf8.groups() == (b'ab',)
+assert lookahead.group() == ''
+assert lookahead.group('suffix') == 'é'
+assert lookahead.span() == (1, 1)
+assert lookahead.span(1) == (1, 2)
 ",
             vec![],
             PrintWriter::Stdout,

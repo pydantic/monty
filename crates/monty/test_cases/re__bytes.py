@@ -33,7 +33,8 @@ for matches in (re.finditer(pattern, subject), pattern.finditer(subject)):
     assert found[2].span(2) == (4, 5)
 
 # After an empty match, a non-empty alternative can still match at the same byte offset.
-assert [m.span() for m in re.finditer(b'|.', b'\xff\x80')] == [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2)]
+for _ in range(2):
+    assert [m.span() for m in re.finditer(b'|.', b'\xff\x80')] == [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2)]
 assert [m.span() for m in re.finditer(rb'\b|\w+', b'a::bc')] == [(0, 0), (0, 1), (1, 1), (3, 3), (3, 5), (5, 5)]
 
 # === sub ===
@@ -80,11 +81,16 @@ try:
     assert False, 'expected TypeError for mixed replacement'
 except TypeError as exc:
     assert str(exc) == 'sequence item 1: expected a bytes-like object, str found'
-try:
-    re.sub(b'a', r'\g<0>', b'a')
-    assert False, 'expected TypeError for mixed template'
-except TypeError as exc:
-    assert str(exc) == 'sequence item 1: expected str instance, bytes found'
+for pattern, template, index in [
+    (b'a', r'\g<0>', 1),
+    (b'(x)?(a)', r'\1\2', 1),
+    (b'(x)?(a)', r'\1-\2', 2),
+]:
+    try:
+        re.sub(pattern, template, b'a')
+        assert False, 'expected TypeError for mixed template'
+    except TypeError as exc:
+        assert str(exc) == f'sequence item {index}: expected str instance, bytes found'
 
 # === escape ===
 # From CPython Lib/test/test_re.py::ReTests.test_re_escape_bytes and test_re_escape_non_ascii_bytes.

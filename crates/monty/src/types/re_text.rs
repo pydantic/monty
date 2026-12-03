@@ -1,4 +1,4 @@
-//! Text and byte strings used as regex sources and captures.
+//! Text and byte strings used as regex patterns, subjects and replacements.
 
 use std::fmt::{self, Write};
 
@@ -34,22 +34,6 @@ impl ReText {
 
     pub(crate) fn is_bytes(&self) -> bool {
         matches!(self, Self::Bytes(_))
-    }
-
-    /// Copies this text into a Python value, preflighting any heap buffer.
-    pub(crate) fn to_value(&self, heap: &Heap) -> RunResult<Value> {
-        let input = self.as_input();
-        if input.is_bytes() || input.len() > InlineStr::CAPACITY {
-            heap.tracker.check_allocation(input.len())?;
-        }
-        Ok(input.copy_value(heap))
-    }
-
-    pub(crate) fn repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
-        match self {
-            Self::Str(s) => string_repr_fmt(s, f),
-            Self::Bytes(b) => bytes_repr_fmt(b, f),
-        }
     }
 }
 
@@ -92,10 +76,18 @@ impl<'a> ReInput<'a> {
         }
     }
 
-    pub(crate) fn capture(self, start: usize, end: usize) -> ReText {
-        match self.slice(start, end) {
-            Self::Str(s) => ReText::Str(s.to_owned()),
-            Self::Bytes(b) => ReText::Bytes(b.to_vec()),
+    /// Copies this slice into a Python value, preflighting any heap buffer.
+    pub(crate) fn to_value(self, heap: &Heap) -> RunResult<Value> {
+        if self.is_bytes() || self.len() > InlineStr::CAPACITY {
+            heap.tracker.check_allocation(self.len())?;
+        }
+        Ok(self.copy_value(heap))
+    }
+
+    pub(crate) fn repr_fmt(self, f: &mut impl Write) -> fmt::Result {
+        match self {
+            Self::Str(s) => string_repr_fmt(s, f),
+            Self::Bytes(b) => bytes_repr_fmt(b, f),
         }
     }
 

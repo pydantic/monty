@@ -12,7 +12,7 @@
 //! Custom serde serializes only the pattern source and flags, recompiling the regex
 //! on deserialization. This supports Monty's snapshot/restore feature.
 
-use std::{cell::OnceCell, cmp::Ordering, fmt::Write, iter};
+use std::{cell::OnceCell, cmp::Ordering, fmt::Write, iter, rc::Rc};
 
 use fancy_regex::{BytesMode, Captures, CompileError, Error as RegexError, Input, Regex, RegexBuilder, RegexInput};
 use monty_macros::pyattrs;
@@ -76,11 +76,10 @@ pub(crate) struct RePattern {
     /// alternations — e.g. `fullmatch('a|ab', 'ab')` must match `ab`, not fail
     /// because the engine found `a` first.
     compiled_fullmatch: OnceCell<Regex>,
-    /// The `delegate_size_limit` the plain regex was compiled with, forwarded to
-    /// the anchored variants above so a *cached* entry's total retained compiled
-    /// size stays bounded (the anchors add only O(1) bytes, so a pattern that fit
-    /// unanchored still fits anchored). `None` = the engine's default limit. Not
-    /// serialized — restored patterns recompile at the default limit.
+    /// Lazy retry for a non-empty match at the same position after an empty match.
+    compiled_nonempty: OnceCell<NonemptyRegex>,
+    /// The `delegate_size_limit` is also applied to lazy variants kept in the cache.
+    /// `None` uses the engine's default limit. Restored patterns use that default.
     delegate_size_limit: Option<usize>,
 }
 
@@ -88,6 +87,16 @@ impl PartialEq for RePattern {
     fn eq(&self, other: &Self) -> bool {
         self.pattern == other.pattern && self.flags == other.flags
     }
+}
+
+/// Whether an empty-match retry can reuse a compiled regex across scans.
+#[derive(Debug, Clone)]
+enum NonemptyRegex {
+    Ready(Rc<Regex>),
+    /// The pattern can only match empty.
+    NeverMatches,
+    /// The retry exceeded the cache's compile limit.
+    ScanLocal,
 }
 
 /// Failure of [`RePattern::compile_bounded`], separating "valid pattern whose
@@ -118,8 +127,7 @@ impl RePattern {
     /// As [`RePattern::compile`], but caps the compiled size of the delegated regex
     /// (`RegexBuilder::delegate_size_limit`) so the `re` module's pattern cache can
     /// retain entries with a hard per-entry memory ceiling. The limit is retained
-    /// and applied to the lazily-compiled anchored `match`/`fullmatch` variants
-    /// too, so a cached entry cannot pin large regexes via `.match()`/`.fullmatch()`.
+    /// and applied to all lazily compiled variants kept in the cache.
     pub(crate) fn compile_bounded(
         pattern: ReText,
         flags: u16,
@@ -160,6 +168,7 @@ impl RePattern {
             compiled,
             compiled_match: OnceCell::new(),
             compiled_fullmatch: OnceCell::new(),
+            compiled_nonempty: OnceCell::new(),
             delegate_size_limit,
         })
     }
@@ -228,25 +237,12 @@ impl RePattern {
             return Ok(Value::None);
         };
         let spans: SmallVec<[Option<Span>; 8]> = captures.iter().collect();
-        // Overlapping captures can copy the same bytes more than once.
-        let captured_len = spans
-            .iter()
-            .flatten()
-            .fold(0usize, |total, (start, end)| total.saturating_add(end - start));
-        heap.tracker.check_allocation(captured_len)?;
-        Ok(self.build_match(text, &spans, subject, text.byte_offsets(), heap))
+        Ok(self.build_match(&spans, subject, text.byte_offsets(), heap))
     }
 
     /// Builds a match from spans and keeps its original subject alive by refcount.
-    fn build_match(
-        &self,
-        text: ReInput<'_>,
-        spans: &[Option<(usize, usize)>],
-        subject: &Value,
-        byte_offsets: bool,
-        heap: &Heap,
-    ) -> Value {
-        let m = ReMatch::from_spans(text, spans, subject.clone_with_heap(heap), byte_offsets, &self.compiled);
+    fn build_match(&self, spans: &[Option<Span>], subject: &Value, byte_offsets: bool, heap: &Heap) -> Value {
+        let m = ReMatch::from_spans(spans, subject.clone_with_heap(heap), byte_offsets, &self.compiled);
         Value::allocate(m, heap)
     }
 
@@ -399,19 +395,13 @@ impl RePattern {
     pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
         let stride = self.compiled.captures_len();
         let mut spans = Vec::new();
-        let mut text_len = 0usize;
         for (count, caps) in self.captures(&text).enumerate() {
             let caps = caps?;
             heap.tracker.check_time_every(count)?;
             heap.tracker
                 .check_growth(spans.len() + stride - 1, spans.capacity(), size_of::<Option<Span>>())?;
             spans.reserve(stride);
-            for span in caps.iter() {
-                if let Some((start, end)) = span {
-                    text_len = text_len.saturating_add(end - start);
-                }
-                spans.push(span);
-            }
+            spans.extend(caps.iter());
         }
 
         let count = spans.len() / stride;
@@ -421,13 +411,12 @@ impl RePattern {
             .flatten()
             .fold((0, 0), |(count, len), name| (count + 1, len + name.len()));
         let per_match = VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len);
-        heap.tracker
-            .check_allocation(count.saturating_mul(per_match).saturating_add(text_len))?;
+        heap.tracker.check_allocation(count.saturating_mul(per_match))?;
         // Every match shares one refcounted subject reference, not a copy each.
         let byte_offsets = text.byte_offsets();
         let results = spans
             .chunks_exact(stride)
-            .map(|spans| self.build_match(text, spans, subject, byte_offsets, heap))
+            .map(|spans| self.build_match(spans, subject, byte_offsets, heap))
             .collect();
         Ok(Value::allocate(List::new(results), heap))
     }
@@ -462,7 +451,7 @@ impl RePattern {
                         }
                         after_empty = false;
                         if nonempty.is_none() {
-                            nonempty = Some(self.compile_nonempty()?);
+                            nonempty = Some(self.nonempty_regex()?);
                         }
                         if let Some(Some(regex)) = &nonempty
                             && let Some(found) =
@@ -488,16 +477,46 @@ impl RePattern {
         })
     }
 
-    /// The retry variant is local to one scan and only compiled on the first empty match.
-    fn compile_nonempty(&self) -> RunResult<Option<Regex>> {
+    /// Retries that cannot be retained under the cache's limit are only kept for this scan.
+    fn nonempty_regex(&self) -> RunResult<Option<Rc<Regex>>> {
+        let cached = self.compiled_nonempty.get();
+        match cached {
+            Some(NonemptyRegex::Ready(regex)) => return Ok(Some(Rc::clone(regex))),
+            Some(NonemptyRegex::NeverMatches) => return Ok(None),
+            _ => {}
+        }
         let source = re_syntax::translate(self.pattern.as_input(), self.flags)?;
-        let compiled = regex_builder(&source, self.flags, None, self.pattern.is_bytes())
+        if cached.is_none() {
+            match self.compile_nonempty(&source, self.delegate_size_limit) {
+                Ok(regex) => {
+                    let regex = regex.map(Rc::new);
+                    self.compiled_nonempty.get_or_init(|| {
+                        regex.as_ref().map_or(NonemptyRegex::NeverMatches, |regex| {
+                            NonemptyRegex::Ready(Rc::clone(regex))
+                        })
+                    });
+                    return Ok(regex);
+                }
+                Err(err) if self.delegate_size_limit.is_some() && is_size_limit_error(&err) => {
+                    self.compiled_nonempty.get_or_init(|| NonemptyRegex::ScanLocal);
+                }
+                Err(err) => return Err(ExcType::re_pattern_error(err)),
+            }
+        }
+        self.compile_nonempty(&source, None)
+            .map(|regex| regex.map(Rc::new))
+            .map_err(ExcType::re_pattern_error)
+    }
+
+    /// A pattern that can only match empty needs no retry engine.
+    fn compile_nonempty(&self, source: &str, limit: Option<usize>) -> Result<Option<Regex>, RegexError> {
+        match regex_builder(source, self.flags, limit, self.pattern.is_bytes())
             .find_not_empty(true)
-            .build();
-        match compiled {
+            .build()
+        {
             Ok(regex) => Ok(Some(regex)),
             Err(RegexError::CompileError(err)) if matches!(*err, CompileError::PatternCanNeverMatch) => Ok(None),
-            Err(err) => Err(ExcType::re_pattern_error(err)),
+            Err(err) => Err(err),
         }
     }
 }
@@ -567,7 +586,10 @@ fn append_replacement(
     Ok(output.push_slice(&replacement.literals[start..])?)
 }
 
-/// A mixed template fails its inner join at the first participating capture, before the final join.
+/// A mixed template's inner join starts with a literal (even when empty), then skips
+/// unmatched captures and empty intervening literals, as in [CPython's `expand_template`].
+///
+/// [CPython's `expand_template`]: https://github.com/python/cpython/blob/b703b2c5e704341d61e367b9b940b77ed11dded0/Modules/_sre/sre.c#L3024-L3075
 fn check_mixed_expansion(
     replacement: &Replacement<'_>,
     caps: &ReCaptures<'_>,
@@ -617,7 +639,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let this = self.get(vm.heap);
         write!(f, "re.compile(")?;
-        this.pattern.repr_fmt(f)?;
+        this.pattern.as_input().repr_fmt(f)?;
         if this.flags != 0 {
             let mut flag_parts = SmallVec::<[&'static str; 5]>::new();
             if this.flags & IGNORECASE != 0 {
@@ -643,7 +665,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
     fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match attr.static_string(vm.interns) {
             Some(StaticStrings::PatternAttr) => {
-                let v = self.get(vm.heap).pattern.to_value(vm.heap)?;
+                let v = self.get(vm.heap).pattern.as_input().to_value(vm.heap)?;
                 Ok(Some(CallResult::Value(v)))
             }
             Some(StaticStrings::Flags) => Ok(Some(CallResult::Value(Value::Int(i64::from(self.get(vm.heap).flags))))),
