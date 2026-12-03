@@ -7,7 +7,9 @@
 //! snapshots). The Python-facing `MontyError` class hierarchy stays in
 //! `pydantic-monty` — this module only maps values.
 
-use monty_types::{ExcData, ExcType, JsonErrorData, MontyException, UnicodeErrorObject, unstable::MontyNode};
+use monty_types::{
+    ExcData, ExcType, JsonErrorData, MontyException, SystemExitCode, UnicodeErrorObject, unstable::MontyNode,
+};
 use pyo3::{
     PyTypeCheck, PyTypeInfo,
     exceptions::{self},
@@ -23,12 +25,20 @@ use pyo3::{
 pub fn exc_monty_to_py(py: Python<'_>, mut exc: MontyException) -> PyErr {
     let exc_type = exc.exc_type();
     let exc_data = exc.take_data();
-    let msg = exc.into_message().unwrap_or_default();
+    let message = exc.into_message();
+    let has_message = message.is_some();
+    let msg = message.unwrap_or_default();
 
     match exc_type {
         ExcType::Exception => exceptions::PyException::new_err(msg),
         ExcType::BaseException => exceptions::PyBaseException::new_err(msg),
-        ExcType::SystemExit => exceptions::PySystemExit::new_err(msg),
+        ExcType::SystemExit => match exc_data {
+            ExcData::SystemExit(SystemExitCode::None) => exceptions::PySystemExit::new_err((py.None(),)),
+            ExcData::SystemExit(SystemExitCode::Bool(value)) => exceptions::PySystemExit::new_err(value),
+            ExcData::SystemExit(SystemExitCode::Int(value)) => exceptions::PySystemExit::new_err(value),
+            _ if has_message => exceptions::PySystemExit::new_err(msg),
+            _ => exceptions::PySystemExit::new_err(()),
+        },
         ExcType::KeyboardInterrupt => exceptions::PyKeyboardInterrupt::new_err(msg),
         ExcType::ArithmeticError => exceptions::PyArithmeticError::new_err(msg),
         ExcType::OverflowError => exceptions::PyOverflowError::new_err(msg),

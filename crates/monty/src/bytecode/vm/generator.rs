@@ -556,7 +556,7 @@ impl VM<'_> {
     pub(super) fn end_yield_from_with(&mut self, stop: Value) {
         let result = match &stop {
             Value::Ref(id) => match self.heap.get(*id) {
-                HeapData::Exception(exception) => exception.stop_iteration_value(self),
+                HeapData::Exception(exception) => exception.argument_or_message(self),
                 _ => Value::None,
             },
             _ => Value::None,

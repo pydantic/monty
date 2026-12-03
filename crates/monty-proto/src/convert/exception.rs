@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use monty_types::{
-    CodeLoc, ExcData, ExcType, JsonErrorData, MontyException, SourceRange, StackFrame, UnicodeErrorData,
-    UnicodeErrorObject,
+    CodeLoc, ExcData, ExcType, JsonErrorData, MontyException, SourceRange, StackFrame, SystemExitCode,
+    UnicodeErrorData, UnicodeErrorObject,
 };
 
 use crate::{convert::ProtoConvertError, pb};
@@ -43,7 +43,15 @@ impl TryFrom<pb::RaisedException> for MontyException {
             Some(pb::exc_data::Kind::Json(json)) => {
                 sanitize_json_data(json, message.as_deref()).map_or(ExcData::None, ExcData::Json)
             }
-            None => ExcData::None,
+            Some(pb::exc_data::Kind::SystemExit(data)) if exc_type == ExcType::SystemExit => {
+                let code = match data.code {
+                    None => SystemExitCode::None,
+                    Some(pb::system_exit_data::Code::Boolean(value)) => SystemExitCode::Bool(value),
+                    Some(pb::system_exit_data::Code::Integer(value)) => SystemExitCode::Int(value),
+                };
+                ExcData::SystemExit(code)
+            }
+            Some(pb::exc_data::Kind::SystemExit(_)) | None => ExcData::None,
         };
         Ok(Self::with_traceback(exc_type, message, traceback).with_data(data))
     }
@@ -87,6 +95,16 @@ fn pb_exc_data(data: &ExcData) -> Option<pb::ExcData> {
         ExcData::Json(json) => Some(pb::ExcData {
             kind: Some(pb::exc_data::Kind::Json(pb::JsonErrorData::from(json.as_ref()))),
         }),
+        ExcData::SystemExit(code) => {
+            let code = match code {
+                SystemExitCode::None => None,
+                SystemExitCode::Bool(value) => Some(pb::system_exit_data::Code::Boolean(*value)),
+                SystemExitCode::Int(value) => Some(pb::system_exit_data::Code::Integer(*value)),
+            };
+            Some(pb::ExcData {
+                kind: Some(pb::exc_data::Kind::SystemExit(pb::SystemExitData { code })),
+            })
+        }
     }
 }
 

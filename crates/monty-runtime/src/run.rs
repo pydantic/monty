@@ -8,8 +8,8 @@
 #[cfg(feature = "telemetry")]
 use std::env;
 use std::{
-    fmt, fs, io,
-    process::ExitCode,
+    fmt, fs,
+    io::{self, Write},
     thread,
     time::{Duration, Instant},
 };
@@ -27,9 +27,10 @@ use monty::{
 use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
 use monty_type_checking::{SourceFile, TypeChecker};
 use monty_types::{
-    CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, MontyException, MontyObject,
-    NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits, ResourceTracker, SOURCE_SCAN_THRESHOLD,
-    SleepMode, TypeCheckingConfig, find_module_file, memory_limit_with_headroom, validate_cwd,
+    CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcData, ExcType, ExtFunctionResult, MontyException,
+    MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits, ResourceTracker,
+    SOURCE_SCAN_THRESHOLD, SleepMode, SystemExitCode, TypeCheckingConfig, find_module_file, memory_limit_with_headroom,
+    validate_cwd,
 };
 use rustyline::{DefaultEditor, error::ReadlineError};
 #[cfg(feature = "telemetry")]
@@ -52,18 +53,18 @@ const EXT_FUNCTIONS: bool = false;
 /// Runs the CLI inside a `run monty` span, having configured the exporter.
 /// Split from [`run_cli`] so the whole stack compiles away without the feature.
 #[cfg(feature = "telemetry")]
-pub(crate) fn run(cli: Cli) -> ExitCode {
+pub(crate) fn run(cli: Cli) -> i32 {
     let logfire = match configure_logfire() {
         Ok(logfire) => logfire,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: failed to configure telemetry: {err}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let run_span = logfire.as_ref().map(|_| logfire::span!("run monty", success = Empty,));
     let exit_code = run_cli(cli);
     if let Some(run_span) = run_span {
-        run_span.record("success", exit_code == ExitCode::SUCCESS);
+        run_span.record("success", exit_code == 0);
     }
     exit_code
 }
@@ -71,7 +72,7 @@ pub(crate) fn run(cli: Cli) -> ExitCode {
 /// Runs the CLI with no telemetry linked in — the default build, where
 /// `LOGFIRE_TOKEN` is ignored rather than diagnosed.
 #[cfg(not(feature = "telemetry"))]
-pub(crate) fn run(cli: Cli) -> ExitCode {
+pub(crate) fn run(cli: Cli) -> i32 {
     run_cli(cli)
 }
 
@@ -94,7 +95,7 @@ fn configure_logfire() -> Result<Option<logfire::ShutdownGuard>, logfire::Config
 }
 
 /// Dispatches a parsed standalone CLI invocation.
-fn run_cli(cli: Cli) -> ExitCode {
+fn run_cli(cli: Cli) -> i32 {
     // `Some` enables the check and carries how its diagnostics are rendered.
     let type_check = cli.type_check.then(|| TypeCheckingConfig {
         format: cli.type_check_format.unwrap_or_default(),
@@ -105,7 +106,7 @@ fn run_cli(cli: Cli) -> ExitCode {
         Ok(limits) => limits,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let hard_memory_limit = memory_limit_with_headroom(limits.max_memory, type_check.is_some());
@@ -117,14 +118,14 @@ fn run_cli(cli: Cli) -> ExitCode {
         Ok(None) => (None, None),
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let max_sleep = match cli.max_sleep() {
         Ok(max_sleep) => max_sleep,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let host = HostOs {
@@ -136,14 +137,14 @@ fn run_cli(cli: Cli) -> ExitCode {
         Ok(cwd) => cwd,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
 
     if let Some(cmd) = cli.command {
         if cli.file.is_some() {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: cannot specify both -c and a file");
-            return ExitCode::FAILURE;
+            return 1;
         }
         return if cli.interactive {
             dispatch_repl("<string>", &cmd, limits, host, &cwd)
@@ -157,7 +158,7 @@ fn run_cli(cli: Cli) -> ExitCode {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-                return ExitCode::FAILURE;
+                return 1;
             }
         };
         return if cli.interactive {
@@ -187,12 +188,12 @@ fn dispatch_script(
     limits: ResourceLimits,
     host: HostOs,
     cwd: &str,
-) -> ExitCode {
+) -> i32 {
     run_script(file_path, code, type_check, ResourceTracker::new(limits), host, cwd)
 }
 
 /// REPL analog of [`dispatch_script`].
-fn dispatch_repl(file_path: &str, code: &str, limits: ResourceLimits, host: HostOs, cwd: &str) -> ExitCode {
+fn dispatch_repl(file_path: &str, code: &str, limits: ResourceLimits, host: HostOs, cwd: &str) -> i32 {
     run_repl(file_path, code, ResourceTracker::new(limits), host, cwd)
 }
 
@@ -203,8 +204,7 @@ fn dispatch_repl(file_path: &str, code: &str, limits: ResourceLimits, host: Host
 /// execution or through the suspendable progress loop when mounts or external
 /// functions are enabled.
 ///
-/// Returns `ExitCode::SUCCESS` for successful execution and
-/// `ExitCode::FAILURE` for parse/type/runtime failures.
+/// An uncaught `SystemExit` supplies the process status.
 fn run_script(
     file_path: &str,
     code: String,
@@ -212,12 +212,12 @@ fn run_script(
     tracker: ResourceTracker,
     mut host: HostOs,
     cwd: &str,
-) -> ExitCode {
+) -> i32 {
     // ty recurses through the AST unguarded, so a source nested too deeply is rejected before it.
     if let Some(config) = type_check {
         if let Err(err) = type_check_nesting_exception(&code, file_path, SOURCE_SCAN_THRESHOLD) {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}:\n{err}");
-            return ExitCode::FAILURE;
+            return 1;
         }
         let start = Instant::now();
         let mut checker = TypeChecker::default();
@@ -243,65 +243,72 @@ fn run_script(
         Ok(ex) => ex.with_os_policy(host.os_policy()),
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}:\n{err}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     runner.set_cwd(cwd);
 
-    // Use the start() + loop path when mounts are configured or external functions
-    // are enabled, since we need to intercept OsCalls.
-    if EXT_FUNCTIONS || host.suspends() {
-        let start = Instant::now();
-        let progress = match runner.start(inputs, tracker, PrintWriter::Stdout) {
-            Ok(p) => p,
-            Err(err) => {
-                let elapsed = start.elapsed();
-                eprintln!(
-                    "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}error{BOLD_RED:#}: {err}",
-                    FormattedDuration(elapsed)
-                );
-                return ExitCode::FAILURE;
-            }
-        };
-
-        let mut suspensions = SuspensionBudget::from_progress(&progress);
-        match run_until_complete(progress, &mut host, &mut suspensions) {
-            Ok(value) => {
-                let elapsed = start.elapsed();
-                eprintln!(
-                    "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {value}",
-                    FormattedDuration(elapsed)
-                );
-                ExitCode::SUCCESS
-            }
-            Err(err) => {
-                let elapsed = start.elapsed();
-                eprintln!(
-                    "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}error{BOLD_RED:#}: {err}",
-                    FormattedDuration(elapsed)
-                );
-                ExitCode::FAILURE
-            }
-        }
+    let start = Instant::now();
+    let result = if EXT_FUNCTIONS || host.suspends() {
+        runner
+            .start(inputs, tracker, PrintWriter::Stdout)
+            .map_err(CliError::Python)
+            .and_then(|progress| {
+                let mut suspensions = SuspensionBudget::from_progress(&progress);
+                run_until_complete(progress, &mut host, &mut suspensions)
+            })
     } else {
-        let start = Instant::now();
-        let value = match runner.run(inputs, tracker, PrintWriter::Stdout) {
-            Ok(p) => p,
-            Err(err) => {
-                let elapsed = start.elapsed();
-                eprintln!(
-                    "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}error{BOLD_RED:#}: {err}",
-                    FormattedDuration(elapsed)
-                );
-                return ExitCode::FAILURE;
-            }
-        };
-        let elapsed = start.elapsed();
-        eprintln!(
-            "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {value}",
-            FormattedDuration(elapsed)
-        );
-        ExitCode::SUCCESS
+        runner
+            .run(inputs, tracker, PrintWriter::Stdout)
+            .map_err(CliError::Python)
+    };
+    let elapsed = FormattedDuration(start.elapsed());
+    match result {
+        Ok(value) => {
+            eprintln!("{DIM}{elapsed}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {value}");
+            0
+        }
+        Err(err) => err.report_system_exit().unwrap_or_else(|| {
+            eprintln!("{DIM}{elapsed}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}error{BOLD_RED:#}: {err}");
+            1
+        }),
+    }
+}
+
+enum CliError {
+    Python(MontyException),
+    Host(String),
+}
+
+impl CliError {
+    fn report_system_exit(&self) -> Option<i32> {
+        let Self::Python(err) = self else { return None };
+        if err.exc_type() != ExcType::SystemExit {
+            return None;
+        }
+        let _ = io::stdout().flush();
+        Some(match err.data() {
+            ExcData::SystemExit(SystemExitCode::None) => 0,
+            ExcData::SystemExit(SystemExitCode::Bool(value)) => i32::from(*value),
+            #[expect(clippy::cast_possible_truncation)]
+            ExcData::SystemExit(SystemExitCode::Int(value)) => *value as i32,
+            _ => match err.message() {
+                Some(message) => {
+                    let _ = writeln!(io::stderr().lock(), "{message}");
+                    1
+                }
+                None => 0,
+            },
+        })
+    }
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Python(err) => fmt::Display::fmt(err, f),
+            Self::Host(err) => f.write_str(err),
+        }
     }
 }
 
@@ -313,16 +320,15 @@ fn run_script(
 /// - `❯ ` for a new statement
 /// - `… ` for continuation lines
 ///
-/// Returns `ExitCode::SUCCESS` on EOF or `exit`, and `ExitCode::FAILURE` on
-/// initialization or I/O errors.
-fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: HostOs, cwd: &str) -> ExitCode {
+/// With `-i`, a startup exception is printed before entering the prompt.
+fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: HostOs, cwd: &str) -> i32 {
     let mut suspensions = SuspensionBudget::new(&tracker);
     let mut repl = MontyRepl::new(file_path, tracker, CompileOptions::default()).with_os_policy(host.os_policy());
     repl.set_cwd(cwd);
     let mut repl = Some(repl);
 
     if !code.is_empty() {
-        execute_repl_snippet(&mut repl, code, &mut host, &mut suspensions);
+        execute_repl_snippet(&mut repl, code, &mut host, &mut suspensions, true);
     }
 
     eprintln!("Monty v{} REPL. Type `exit` to exit.", env!("CARGO_PKG_VERSION"));
@@ -331,7 +337,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         Ok(rl) => rl,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#} initializing editor: {err}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
 
@@ -355,7 +361,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
 
         let line = match rl.readline(prompt) {
             Ok(line) => line,
-            Err(ReadlineError::Eof) => return ExitCode::SUCCESS,
+            Err(ReadlineError::Eof) => return 0,
             Err(ReadlineError::Interrupted) => {
                 // Ctrl-C: discard pending input and start fresh
                 pending_snippet.clear();
@@ -364,7 +370,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             }
             Err(err) => {
                 eprintln!("{BOLD_RED}error{BOLD_RED:#} reading input: {err}");
-                return ExitCode::FAILURE;
+                return 1;
             }
         };
 
@@ -373,7 +379,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             continue;
         }
         if continuation_mode == ReplContinuationMode::Complete && snippet == "exit" {
-            return ExitCode::SUCCESS;
+            return 0;
         }
 
         pending_snippet.push_str(snippet);
@@ -381,7 +387,10 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
 
         if continuation_mode == ReplContinuationMode::IncompleteBlock && snippet.is_empty() {
             let _ = rl.add_history_entry(pending_snippet.trim_end());
-            execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
+            if let Some(status) = execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions, false)
+            {
+                return status;
+            }
             pending_snippet.clear();
             continuation_mode = ReplContinuationMode::Complete;
             continue;
@@ -394,7 +403,11 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
                     continue;
                 }
                 let _ = rl.add_history_entry(pending_snippet.trim_end());
-                execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
+                if let Some(status) =
+                    execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions, false)
+                {
+                    return status;
+                }
                 pending_snippet.clear();
                 continuation_mode = ReplContinuationMode::Complete;
             }
@@ -420,53 +433,49 @@ fn execute_repl_snippet(
     snippet: &str,
     host: &mut HostOs,
     suspensions: &mut SuspensionBudget,
-) {
+    inspect: bool,
+) -> Option<i32> {
     let r = repl.take().expect("repl must be present");
-
-    if host.suspends() {
+    let (returned_repl, result) = if host.suspends() {
         match execute_repl_with_mounts(r, snippet, host, suspensions) {
-            Ok((returned_repl, output)) => {
-                if output != MontyObject::none() {
-                    println!("{output}");
-                }
-                *repl = Some(returned_repl);
-            }
-            Err((returned_repl, err)) => {
-                eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-                *repl = Some(returned_repl);
-            }
+            Ok((repl, output)) => (repl, Ok(output)),
+            Err((repl, err)) => (repl, Err(err)),
         }
     } else {
-        // No mounts — use the simple feed_run path (takes &mut self).
         let mut r = r;
-        match r.feed_run(snippet, vec![], PrintWriter::Stdout) {
-            Ok(output) => {
-                if output != MontyObject::none() {
-                    println!("{output}");
-                }
+        let result = r
+            .feed_run(snippet, vec![], PrintWriter::Stdout)
+            .map_err(CliError::Python);
+        (r, result)
+    };
+    *repl = Some(returned_repl);
+
+    match result {
+        Ok(output) if output != MontyObject::none() => println!("{output}"),
+        Ok(_) => {}
+        Err(err) => {
+            if !inspect && let Some(status) = err.report_system_exit() {
+                return Some(status);
             }
-            Err(err) => {
-                eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            }
+            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
         }
-        *repl = Some(r);
     }
+    None
 }
 
 /// Runs a REPL snippet with mount support via the `feed_start` + progress loop path.
 ///
-/// Returns `Ok((repl, value))` on success, or `Err((repl, message))` on failure.
-/// The repl is always returned so the caller can continue the session.
+/// Returns the session even when the snippet raises.
 #[expect(clippy::result_large_err)]
 fn execute_repl_with_mounts(
     r: MontyRepl,
     snippet: &str,
     host: &mut HostOs,
     suspensions: &mut SuspensionBudget,
-) -> Result<(MontyRepl, MontyObject), (MontyRepl, String)> {
+) -> Result<(MontyRepl, MontyObject), (MontyRepl, CliError)> {
     let mut progress = match r.feed_start(snippet, vec![], PrintWriter::Stdout) {
         Ok(p) => p,
-        Err(err) => return Err((err.repl, format!("{}", err.error))),
+        Err(err) => return Err((err.repl, CliError::Python(err.error))),
     };
 
     loop {
@@ -483,7 +492,7 @@ fn execute_repl_with_mounts(
             };
             match outcome {
                 Ok(p) => progress = p,
-                Err(err) => return Err((err.repl, format!("{}", err.error))),
+                Err(err) => return Err((err.repl, CliError::Python(err.error))),
             }
             continue;
         }
@@ -496,21 +505,24 @@ fn execute_repl_with_mounts(
                 };
                 match outcome {
                     Ok(p) => progress = p,
-                    Err(err) => return Err((err.repl, format!("{}", err.error))),
+                    Err(err) => return Err((err.repl, CliError::Python(err.error))),
                 }
             }
             ReplProgress::FunctionCall(call) => {
                 return Err((
                     call.into_repl(),
-                    "external function calls not supported in CLI".to_owned(),
+                    CliError::Host("external function calls not supported in CLI".to_owned()),
                 ));
             }
             ReplProgress::NameLookup(lookup) => match lookup.resume(NameLookupResult::Undefined, PrintWriter::Stdout) {
                 Ok(p) => progress = p,
-                Err(err) => return Err((err.repl, format!("{}", err.error))),
+                Err(err) => return Err((err.repl, CliError::Python(err.error))),
             },
             ReplProgress::ResolveFutures(state) => {
-                return Err((state.into_repl(), "async futures not supported in CLI".to_owned()));
+                return Err((
+                    state.into_repl(),
+                    CliError::Host("async futures not supported in CLI".to_owned()),
+                ));
             }
         }
     }
@@ -529,7 +541,7 @@ fn run_until_complete(
     mut progress: RunProgress,
     host: &mut HostOs,
     suspensions: &mut SuspensionBudget,
-) -> Result<MontyObject, String> {
+) -> Result<MontyObject, CliError> {
     loop {
         // The CLI, as host, enforces `--max-suspensions`.
         if !matches!(progress, RunProgress::Complete(_))
@@ -542,22 +554,22 @@ fn run_until_complete(
                 RunProgress::ResolveFutures(state) => state.abort(exc, PrintWriter::Stdout),
                 RunProgress::Complete(_) => unreachable!("only suspensions are counted"),
             }
-            .map_err(|err| format!("{err}"))?;
+            .map_err(CliError::Python)?;
             continue;
         }
         match progress {
             RunProgress::Complete(value) => return Ok(value),
             RunProgress::FunctionCall(call) => {
-                let return_value = resolve_external_call(&call.function_name, &call.args)?;
+                let return_value = resolve_external_call(&call.function_name, &call.args).map_err(CliError::Host)?;
                 progress = call
                     .resume(return_value, PrintWriter::Stdout)
-                    .map_err(|err| format!("{err}"))?;
+                    .map_err(CliError::Python)?;
             }
             RunProgress::ResolveFutures(state) => {
-                return Err(format!(
+                return Err(CliError::Host(format!(
                     "async futures not supported in CLI: {:?}",
                     state.pending_call_ids()
-                ));
+                )));
             }
             RunProgress::NameLookup(lookup) => {
                 let result = if lookup.name == "add_ints" {
@@ -565,16 +577,14 @@ fn run_until_complete(
                 } else {
                     NameLookupResult::Undefined
                 };
-                progress = lookup
-                    .resume(result, PrintWriter::Stdout)
-                    .map_err(|err| format!("{err}"))?;
+                progress = lookup.resume(result, PrintWriter::Stdout).map_err(CliError::Python)?;
             }
             RunProgress::OsCall(call) => {
                 let outcome = match host.refuse_sleep(&call.function_call) {
                     Some(exc) => call.abort(exc, PrintWriter::Stdout),
                     None => call.resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
                 };
-                progress = outcome.map_err(|err| format!("{err}"))?;
+                progress = outcome.map_err(CliError::Python)?;
             }
         }
     }

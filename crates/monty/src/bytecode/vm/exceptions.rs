@@ -11,6 +11,7 @@ use crate::{
     defer_drop,
     exception_private::{
         ExcType, ExcTypeExt, ExceptionRaise, ExceptionValue, RawStackFrame, RunError, RunResult, SimpleException,
+        render_system_exit,
     },
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
@@ -572,6 +573,17 @@ impl VM<'_> {
             if this.suspended_frames.is_empty() {
                 // No more frames - exception is unhandled
                 let is_spawned = this.is_spawned_task();
+
+                if let RunError::Exc(raised) = &mut error
+                    && raised.exc.exc_type() == ExcType::SystemExit
+                {
+                    let (value, vm) = exc_guard.as_parts_mut();
+                    match render_system_exit(value, vm) {
+                        Ok(Some(message)) => raised.exc.set_message(message),
+                        Ok(None) => {}
+                        Err(error) => return ExceptionHandlingResult::Unhandled(error),
+                    }
+                }
 
                 // Drop exc_value before potentially switching tasks
                 drop(exc_guard);
