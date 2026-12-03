@@ -2493,6 +2493,8 @@ pub enum StaticStrings {
     Parents,
     /// `random.paretovariate()` function.
     Paretovariate,
+    /// Kwarg name `parse_constant` — `json.loads()`.
+    ParseConstant,
     /// Kwarg name `parse_float` — `json.loads()`.
     ParseFloat,
     /// Kwarg name `parse_int` — `json.loads()`.
