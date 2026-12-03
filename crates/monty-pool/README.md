@@ -287,6 +287,9 @@ each `StreamedCall`.
 child of the peer's, or without a recorder the peer's span as a remote context.
 `telemetry::remote_suspension` reads the peer's span from either, for a host that cannot resolve the recorded span
 (one recording logs without a tracer).
+With an in-process Logfire recorder, `TelemetryContext::for_logfire(...).with_root()` starts a new session trace
+even when a span is current. Use `with_parent(...)` when the session should continue a caller's trace.
+
 A pool recording without a `TelemetryAdapter` (`TelemetryContext::for_logfire`) sets the field on the events it
 returns, `Checkout::turn_raw`'s included, which is how a server built on the pool names its spans to its clients.
 A pool recording through an adapter answers the event itself, so it leaves the peer's value in place.
