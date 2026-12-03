@@ -2735,16 +2735,54 @@ impl<'h> VM<'h> {
     /// Raises `UnboundLocalError` if the slot holds `Undefined` — every reachable
     /// `LoadLocal*` slot is registered as assigned by the compiler, so an undefined
     /// value can only mean access-before-assignment.
+    #[expect(unsafe_code)]
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
-        let index = self.current_frame.stack_base() + slot as usize;
-        if matches!(self.stack[index], Value::Undefined) {
-            let name = self.current_frame.code.local_name(slot);
-            Err(self.unbound_local_error(slot, name))
+        let index = self.current_frame.stack_base() + usize::from(slot);
+        // The raw write at len requires spare capacity. Reserve it before incrementing the refcount.
+        self.stack.reserve(1);
+        let source = &self.stack[index];
+
+        if let Value::Ref(id) = source {
+            self.heap.inc_ref(*id);
         } else {
-            let value = self.stack[index].clone_with_heap(self.heap);
-            self.push(value);
-            Ok(())
+            // Keep this exhaustive so new Value variants must account for ownership before the raw copy.
+            match source {
+                Value::Undefined => {
+                    std::hint::cold_path();
+                    let name = self.current_frame.code.local_name(slot);
+                    return Err(self.unbound_local_error(slot, name));
+                }
+                #[cfg(feature = "memory-model-checks")]
+                Value::Dereferenced => panic!("Cannot copy Dereferenced object"),
+                Value::Ellipsis
+                | Value::NotImplemented
+                | Value::None
+                | Value::Bool(_)
+                | Value::Int(_)
+                | Value::Float(_)
+                | Value::InternString(_)
+                | Value::InlineString(_)
+                | Value::InternBytes(_)
+                | Value::InternLongInt(_)
+                | Value::Builtin(_)
+                | Value::ModuleFunction(_)
+                | Value::NativeMethod(_)
+                | Value::DefFunction(_)
+                | Value::Marker(_)
+                | Value::Property(_) => {}
+                Value::Ref(_) => unreachable!("Ref was handled above"),
+            }
         }
+
+        let len = self.stack.len();
+        let slots = self.stack.as_mut_ptr();
+        // SAFETY: index was bounds-checked above. Reservation guarantees a distinct spare slot
+        // at len. Immediate values hold copyable payloads, and Ref has been counted for the new slot.
+        unsafe {
+            slots.add(index).copy_to_nonoverlapping(slots.add(len), 1);
+            self.stack.set_len(len + 1);
+        }
+        Ok(())
     }
 
     /// Loads a global variable in call context, pushing an external function for undefined names.
