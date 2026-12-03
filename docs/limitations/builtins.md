@@ -111,7 +111,7 @@ These raise `NameError`:
     `s.isdisjoint(t)` is `False` in Monty, which keeps the comparison that
     matched, and `True` in CPython, which restarts the probe and finds the set
     empty.
-    In-place `|=`, `-=`, `^=`, and `&=` also snapshot their right operand before mutation.
+    In-place `|=`, `-=`, `^=`, and `&=` also snapshot their right operand before mutation, as do `difference_update`, `intersection_update`, `symmetric_difference_update`, and `update` for set/frozenset operands.
     Changes to that operand made by user `__eq__` are not observed.
 - **Dict-view set operators re-hash the view's own keys** — `d.keys() - s`,
     `|`, `^` and their reflected forms collect those keys through a
