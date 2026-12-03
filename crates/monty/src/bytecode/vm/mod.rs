@@ -2732,17 +2732,14 @@ impl<'h> VM<'h> {
 
     /// Loads a local variable and pushes it onto the stack.
     ///
-    /// Raises `UnboundLocalError` if the slot holds `Undefined` — every reachable
-    /// `LoadLocal*` slot is registered as assigned by the compiler, so an undefined
-    /// value can only mean access-before-assignment.
+    /// Raises `UnboundLocalError` if the slot holds `Undefined`.
     ///
-    /// Uses `unsafe` to speed-up variable cloning and stack assignment and keep fast-paths.
-    /// Strategy:
-    ///   - Increase stack capacity to ensure the stack does not move in "push()`
-    ///   - Borrow variable from stack
-    ///   - If Value::Ref: increase ref count
-    ///   - Check variable is not undefined
-    ///   - Write value directly as pointer write
+    /// Uses `unsafe` to copy directly into the stack slot and keep the reference fast path.
+    ///
+    /// - Reserve space for the destination.
+    /// - Borrow the local value from the stack.
+    /// - Increment the refcount for `Value::Ref`. The other path checks for `Undefined`.
+    /// - Copy the value into the reserved slot, then increase the stack length.
     #[expect(unsafe_code)]
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
         let index = self.current_frame.stack_base() + usize::from(slot);
@@ -2753,8 +2750,7 @@ impl<'h> VM<'h> {
         if let Value::Ref(id) = source {
             self.heap.inc_ref(*id);
         } else {
-            // Excausitve match  o new Value variants must account for ownership explicitly.
-            // A simpler `if let Value::Undefined` would work just as well.
+            // Keep this exhaustive so new Value variants must account for ownership before the raw copy.
             match source {
                 Value::Undefined => {
                     cold_path();
