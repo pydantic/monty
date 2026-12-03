@@ -400,10 +400,6 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(!self.as_slice(vm).is_empty())))
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         Ok(bytes_repr_fmt(self.as_slice(vm), f)?)
     }
@@ -515,10 +511,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         Ok(CmpOrder::Ordered(self.get(vm.heap).0.cmp(&other.get(vm.heap).0)))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).0.is_empty())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {

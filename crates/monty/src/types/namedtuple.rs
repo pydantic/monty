@@ -540,10 +540,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         Ok(self.hash_or_culprit(vm)?.ok())
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(self.get(vm.heap).len() > 0)))
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         // Check depth limit before recursing
         let Ok(mut guard) = vm.recursion_guard() else {

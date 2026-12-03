@@ -732,12 +732,6 @@ impl Set {
         self.0.len()
     }
 
-    /// Returns true if the set is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// Adds an element to the set, transferring ownership.
     ///
     /// Returns `Ok(true)` if added, `Ok(false)` if already present.
@@ -1210,10 +1204,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Set> {
             .transpose()
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
-    }
-
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         let Some(result) = self.sub_value(other, vm)? else {
             return Ok(None);
@@ -1342,12 +1332,6 @@ impl FrozenSet {
         self.storage.len()
     }
 
-    /// Returns true if the frozenset is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.storage.is_empty()
-    }
-
     /// Returns the internal storage.
     pub(crate) fn storage(&self) -> &SetStorage {
         &self.storage
@@ -1446,10 +1430,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         let hash = HashValue::new(hash);
         frozenset.cached_hash.set(Some(hash));
         Ok(Some(hash))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

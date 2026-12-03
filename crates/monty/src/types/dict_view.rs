@@ -161,12 +161,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(
-            !self.get(vm.heap).dict(vm.heap).is_empty(),
-        )))
-    }
-
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         match other.read_heap(vm) {
             Some(HeapReadOutput::DictKeysView(other)) => {
@@ -350,12 +344,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(
-            !self.get(vm.heap).dict(vm.heap).is_empty(),
-        )))
-    }
-
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         match other.read_heap(vm) {
             Some(HeapReadOutput::DictItemsView(other)) => {
@@ -499,12 +487,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictValuesView> {
         i64::try_from(self.get(vm.heap).dict(vm.heap).len())
             .map(|length| Some(CallResult::Value(Value::Int(length))))
             .map_err(|_| ExcType::overflow_c_ssize_t())
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(
-            !self.get(vm.heap).dict(vm.heap).is_empty(),
-        )))
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {

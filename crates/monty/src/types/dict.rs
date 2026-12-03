@@ -1382,10 +1382,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         }
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
-    }
-
     /// Two Counters compare as multisets; every other pairing defers to `py_cmp`,
     /// which has no dict ordering and so raises `TypeError` — CPython's
     /// `Counter.__lt__` likewise returns `NotImplemented` for a non-Counter,

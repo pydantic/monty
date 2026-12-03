@@ -309,6 +309,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        // A range can be truthy even when its length overflows.
         Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
     }
 

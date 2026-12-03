@@ -487,10 +487,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         self.py_mul_impl(other, vm)
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).items.is_empty())))
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let len = self.get(vm.heap).as_slice().len();
 

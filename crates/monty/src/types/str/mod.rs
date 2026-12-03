@@ -345,6 +345,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        // Emptiness is constant-time even when the Unicode length isn't cached.
         Ok(CallResult::Value(Value::Bool(!self.as_str(vm).is_empty())))
     }
 

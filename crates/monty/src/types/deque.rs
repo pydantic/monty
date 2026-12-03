@@ -421,10 +421,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(self.get(vm.heap).len() > 0)))
-    }
-
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         let idx = self.resolve_index(key, vm)?;
         Ok(self.get(vm.heap).items[idx].clone_with_heap(vm))

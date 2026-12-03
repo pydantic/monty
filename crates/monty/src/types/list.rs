@@ -651,10 +651,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         Ok(Some(self.get(vm.heap).items.len() == other.get(vm.heap).items.len()))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).items.is_empty())))
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         repr_sequence_fmt(
             '[',

@@ -206,9 +206,10 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     }
 
     /// Returns a possibly suspendable truth test, completing with `Value::Bool`.
-    /// Defaults to true; containers implement emptiness and instances implement the length fallback.
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(Value::Bool(true)))
+    /// Defaults to testing the synchronous length, or true if there is no length.
+    /// Types with a suspendable length must override this to resume the truth test.
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(self.py_len_impl_sync(vm)? != Some(0))))
     }
 
     /// Resolves truthiness for native consumers that cannot suspend.
