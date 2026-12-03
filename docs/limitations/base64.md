@@ -15,9 +15,11 @@ The base64, base32, base16, base85 and ascii85 codecs plus the MIME helpers
 
 ## Codec options
 
-- `padded` is supported on the URL-safe Base64 helpers, but not on `b64decode`, `b32encode`, `b32decode`, `b32hexencode` or `b32hexdecode`.
+- `padded` is supported on the URL-safe Base64 helpers, but not on `b64encode`, `b64decode`, `b32encode`, `b32decode`, `b32hexencode` or `b32hexdecode`.
 - `ignorechars` is supported on `a85decode`, but not on the Base64, Base32, Base16, Base85 or Z85 decoders.
-- The `canonical` decoder option and `wrapcol` on the Base32 encoders are not supported.
+- The `canonical` decoder option is not supported.
+- `wrapcol` is supported on `a85encode`, but not on the other encoders.
+- `z85encode` does not accept `pad`.
 
 ## Input types
 
@@ -33,7 +35,7 @@ raise `AttributeError`. They are not documented API.
 
 ## `binascii`
 
-The Base32, Ascii85 and Base85 functions added to `binascii` in CPython 3.15 are not exposed directly.
+The Base32, Ascii85 and Base85 functions and the alphabet constants added to `binascii` in CPython 3.15 are not exposed directly.
 The supported `binascii` functions do not accept the new `alphabet`, `padded`, `wrapcol`, `ignorechars` or `canonical` options.
 Passing `ignorechars=` to `unhexlify()` or `a2b_hex()` raises `NotImplementedError`.
 

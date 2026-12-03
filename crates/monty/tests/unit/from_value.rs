@@ -1,31 +1,82 @@
-use monty_types::{PrintWriter, ResourceTracker};
+use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 
 use super::*;
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, KwargsValues},
     bytecode::VM,
-    heap::{Heap, HeapData, HeapReader},
+    defer_drop,
+    heap::{Heap, HeapData},
     intern::{CompileInterns, Interns},
+    py_attrs::AttrDef,
     run::{Program, SessionTables},
-    types::{Bytes, List, LongInt, NamedTuple},
+    types::{Bytes, List, LongInt, NamedTuple, Type, str::PyStr},
+    value::EitherStr,
 };
 
 fn with_test_vm<R>(f: impl for<'h> FnOnce(&mut VM<'h>) -> R) -> R {
     let mut heap = Heap::new(16, ResourceTracker::default());
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
-    HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-        let mut vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
-        f(&mut vm)
-    })
+    program.with_test_vm(&mut heap, &mut tables, |vm| f(vm))
+}
+
+#[test]
+fn native_attr_lookup_borrows_heap_strings() {
+    with_test_vm(|vm| {
+        let name = Value::from_str("symmetric_difference", vm.heap);
+        defer_drop!(name, vm);
+        let attr = PyStr::from_value(name, vm).unwrap();
+        assert!(matches!(
+            Type::Set.lookup_attr(&attr, vm),
+            Some((Type::Set, AttrDef::Method(_)))
+        ));
+    });
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "heap_keyword", style = def)]
+struct HeapKeywordArgs {
+    #[from_args(pos_only)]
+    as_integer_ratio: Value,
+    #[from_args(varkwargs)]
+    kwargs: KwargsValues,
+}
+
+#[test]
+fn positional_only_name_retains_heap_keyword_identity() {
+    with_test_vm(|vm| {
+        let key = Value::from_str("as_integer_ratio", vm.heap);
+        defer_drop!(key, vm);
+        let key_id = key.ref_id().unwrap();
+        let args = ArgValues::from_parts(
+            vec![Value::Int(1)],
+            KwargsValues::Pairs(vec![(key.clone_with_heap(vm.heap), Value::Int(2))]),
+        );
+        let HeapKeywordArgs {
+            as_integer_ratio,
+            kwargs,
+        } = HeapKeywordArgs::from_args(args, vm).unwrap();
+        let parsed = (as_integer_ratio, kwargs);
+        defer_drop!(parsed, vm);
+        assert!(matches!(parsed.0, Value::Int(1)));
+        let KwargsValues::Pairs(pairs) = &parsed.1 else {
+            panic!("expected retained keyword pairs")
+        };
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0.ref_id(), Some(key_id));
+        assert!(matches!(pairs[0].1, Value::Int(2)));
+    });
 }
 
 #[test]
 fn access_allocated_payload_by_type() {
     with_test_vm(|vm| {
         let bytes = Value::allocate(Bytes::new(vec![1, 2]), vm.heap);
-        let point = Value::allocate(NamedTuple::new("Point".to_owned(), vec![], vec![]), vm.heap);
+        let point = Value::allocate(
+            NamedTuple::new(EitherStr::new("Point", vm.heap), vec![], vec![]),
+            vm.heap,
+        );
 
         assert_eq!(
             bytes.read_as::<Bytes>(vm.heap).unwrap().get(vm.heap).as_slice(),
@@ -35,7 +86,10 @@ fn access_allocated_payload_by_type() {
         assert!(Value::None.read_as::<Bytes>(vm.heap).is_none());
 
         assert_eq!(bytes.get_as::<Bytes>(vm.heap).unwrap().as_slice(), &[1, 2]);
-        assert_eq!(point.get_as::<NamedTuple>(vm.heap).unwrap().name(vm.interns), "Point");
+        assert_eq!(
+            point.get_as::<NamedTuple>(vm.heap).unwrap().name(vm.heap, vm.interns),
+            "Point"
+        );
         assert!(point.get_as::<Bytes>(vm.heap).is_none());
         assert!(Value::None.get_as::<Bytes>(vm.heap).is_none());
 

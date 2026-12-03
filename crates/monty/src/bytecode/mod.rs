@@ -28,8 +28,9 @@ pub(crate) use op::{
     IMPORT_STAR_LOAD, IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode,
 };
 pub(crate) use vm::{
-    CallResult, ContainsVM, FrameGlobals, FrameNamespace, Generator, MissingNames, ModuleCache, PendingImport,
-    PendingLookupEffect, PyGeneratorImpl, RecursionToken, RunReentryGuard, compile_iteration_catcher, unpack_exact,
+    CallResult, ContainsVM, ExecutionState, FrameGlobals, FrameNamespace, Generator, MissingNames, ModuleCache,
+    PendingImport, PendingLookupEffect, PyGeneratorImpl, RecursionToken, RunReentryGuard, SnapshotDumpRef,
+    SuspendedExecution, compile_iteration_catcher, unpack_exact,
 };
 pub use vm::{FrameExit, VM, VMSnapshot};
 

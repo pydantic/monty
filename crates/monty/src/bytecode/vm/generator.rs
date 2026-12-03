@@ -22,11 +22,11 @@ use crate::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
         HeapReader,
     },
-    intern::{FunctionId, Interns},
+    intern::{FunctionId, Interns, StaticStrings},
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity},
-    value::{EitherStr, Value},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
+    value::Value,
 };
 
 /// The bytes of a `Yield` instruction: the opcode and its mode operand.
@@ -496,7 +496,7 @@ impl VM<'_> {
             self.resume_generator(id, sent)
         } else {
             // As in CPython, other delegates receive a sent value through their own `send`.
-            let send = EitherStr::from("send".to_owned());
+            let send = PyStr::Interned(self.interns.intern_static(StaticStrings::Send));
             PyValue::from_heap(id, self.heap)
                 .py_call_attr(self, &send, ArgValues::One(sent))
                 .map(Some)

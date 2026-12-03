@@ -16,27 +16,50 @@ commit = "5e58eaad7c58df58dfa8ea549c87996e01dd1077"
 # Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
 files = [
     "colorsys.py",
+    "heapq.py",
     "io.py",
     "keyword.py",
     "shlex.py",
     "stat.py",
     "textwrap.py",
     "this.py",
+    "token.py",
 ]
 
 # `make test-cpython` prepares all of Lib/test but runs only these suites.
 # `support` lists additional Lib/ paths to extract; list test helper files here if a patch edits them.
 [tests]
 suites = [
+    "test_augassign.py",
+    "test_base64.py",
+    "test_binascii.py",
+    "test_bisect.py",
+    "test_bool.py",
     "test_colorsys.py",
+    "test_contains.py",
+    "test_copy.py",
+    "test_decorators.py",
+    "test_defaultdict.py",
     "test_dictcomps.py",
+    "test_dictviews.py",
     "test_errno.py",
     "test_fnmatch.py",
+    "test_generator_stop.py",
+    "test_heapq.py",
     "test_int_literal.py",
     "test_io/test_memoryio.py",
+    "test_json/test_decode.py",
+    "test_json/test_dump.py",
+    "test_json/test_float.py",
+    "test_json/test_indent.py",
+    "test_json/test_separators.py",
+    "test_json/test_unicode.py",
     "test_keyword.py",
     "test_keywordonlyarg.py",
+    "test_named_expressions.py",
+    "test_positional_only_arg.py",
     "test_pow.py",
+    "test_range.py",
     "test_shlex.py",
     "test_strftime.py",
     "test_super.py",
@@ -47,7 +70,9 @@ suites = [
     "test_unicode_identifiers.py",
 ]
 support = [
+    "test/support/__init__.py",
     "test/test_io/__init__.py",
+    "test/test_json/__init__.py",
     "test/test_tomllib/__init__.py",
     "unittest/__init__.py",
     "unittest/case.py",

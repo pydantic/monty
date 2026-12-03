@@ -3,29 +3,35 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 
 --- a/test/test_dictcomps.py
 +++ b/test/test_dictcomps.py
-@@ -74,11 +74,11 @@
-
+@@ -1,6 +1,6 @@
+ import unittest
+ 
+-from test.support import BrokenIter
++from test.support import BrokenIter  # ty: ignore[import-not-found]
+ 
+ # For scope testing.
+ g = "Global variable"
+@@ -76,11 +76,11 @@
+ 
      def test_illegal_assignment(self):
          with self.assertRaisesRegex(SyntaxError, "cannot assign"):
 -            compile("{x: y for y, x in ((1, 2), (3, 4))} = 5", "<test>",
 +            compile("{x: y for y, x in ((1, 2), (3, 4))} = 5", "<test>",  # ty: ignore[unresolved-reference]
                      "exec")
-
+ 
          with self.assertRaisesRegex(SyntaxError, "illegal expression"):
 -            compile("{x: y for y, x in ((1, 2), (3, 4))} += 5", "<test>",
 +            compile("{x: y for y, x in ((1, 2), (3, 4))} += 5", "<test>",  # ty: ignore[unresolved-reference]
                      "exec")
-
+ 
      def test_evaluation_order(self):
-@@ -128,8 +128,8 @@
+@@ -130,7 +130,7 @@
          self.assertEqual({i: i*i for i in (*range(4),)}, expected)
-
+ 
      def test_exception_locations(self):
 -        import traceback
--        from test.support import BrokenIter
 +        import traceback  # ty: ignore[import-not-found]
-+        from test.support import BrokenIter  # ty: ignore[import-not-found]
-
+ 
          # The location of an exception raised from __init__ or
          # __next__ should be the iterator expression
 --- a/test/test_keywordonlyarg.py
@@ -37,7 +43,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 -            compile(s, "<test>", "single")
 +            compile(s, "<test>", "single")  # ty: ignore[unresolved-reference]
          self.assertRaises(SyntaxError, shouldRaiseSyntaxError, codestr)
-
+ 
      def testSyntaxErrorForFunctionDefinition(self):
 @@ -53,16 +53,16 @@
      def testSyntaxForManyArguments(self):
@@ -49,7 +55,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
          fundef = "def f(*, %s):\n  pass\n" % ', '.join('i%d' % i for i in range(300))
 -        compile(fundef, "<test>", "single")
 +        compile(fundef, "<test>", "single")  # ty: ignore[unresolved-reference]
-
+ 
      def testTooManyPositionalErrorMessage(self):
          def f(a, b=None, *, c=None):
              pass
@@ -61,7 +67,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
          self.assertEqual(str(exc.exception), expected)
 @@ -72,16 +72,16 @@
          self.assertRaisesSyntaxError("f(p, k1=50, *(1,2), k1=100)")
-
+ 
      def testRaiseErrorFuncallWithUnexpectedKeywordArgument(self):
 -        self.assertRaises(TypeError, keywordonly_sum, ())
 -        self.assertRaises(TypeError, keywordonly_nodefaults_sum, ())
@@ -82,12 +88,12 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
          except TypeError:
              pass
 @@ -146,7 +146,7 @@
-
+ 
          self.assertEqual(Example().f(k1=1, k2=2), (1, 2))
          self.assertEqual(Example.f(Example(), k1=1, k2=2), (1, 2))
 -        self.assertRaises(TypeError, Example.f, k1=1, k2=2)
 +        self.assertRaises(TypeError, Example.f, k1=1, k2=2)  # ty: ignore[missing-argument]
-
+ 
      def test_issue13343(self):
          # The Python compiler must scan all symbols of a function to
 @@ -166,11 +166,11 @@
@@ -102,100 +108,98 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 -            g = lambda v=a, x=b, *, y=c, z=d: None
 +            g = lambda v=a, x=b, *, y=c, z=d: None  # ty: ignore[unresolved-reference]
          self.assertEqual(str(err.exception), "name 'b' is not defined")
-
-
+ 
+ 
 --- a/test/test_strftime.py
 +++ b/test/test_strftime.py
-@@ -37,7 +37,7 @@
+@@ -4,7 +4,7 @@
+ 
+ import sys
+ import re
+-from test import support
++from test import support  # ty: ignore[missing-module-member]
+ import time
+ import unittest
+ 
+@@ -38,7 +38,7 @@
          if now[3] < 12: self.ampm='(AM|am)'
          else: self.ampm='(PM|pm)'
-
+ 
 -        jan1 = time.struct_time(
-+        jan1 = time.struct_time(  # ty: ignore[unresolved-attribute]
++        jan1 = time.struct_time(  # ty: ignore[missing-attribute]
              (
                  now.tm_year,  # Year
                  1,  # Month (January)
-@@ -66,13 +66,13 @@
+@@ -67,7 +67,7 @@
          self.now = now
-
+ 
      def setUp(self):
 -        from locale import setlocale, LC_TIME
 +        from locale import setlocale, LC_TIME  # ty: ignore[import-not-found]
          saved_locale = setlocale(LC_TIME)
          setlocale(LC_TIME, 'C')
          self.addCleanup(setlocale, LC_TIME, saved_locale)
-
-     def test_strftime(self):
--        from test import support
-+        from test import support  # ty: ignore[import-not-found]
-
-         now = time.time()
-         self._update_variables(now)
-@@ -91,8 +91,8 @@
+@@ -90,7 +90,7 @@
                  self.strftest2(arg)
-
+ 
      def strftest1(self, now):
 -        import calendar
--        from test import support
 +        import calendar  # ty: ignore[import-not-found]
-+        from test import support  # ty: ignore[import-not-found]
-
+ 
          if support.verbose:
              print("strftime test for", time.ctime(now))
-@@ -142,8 +142,8 @@
+@@ -140,7 +140,7 @@
                            % (e[0], e[2], e[1], result))
-
+ 
      def strftest2(self, now):
 -        import calendar
--        from test import support
 +        import calendar  # ty: ignore[import-not-found]
-+        from test import support  # ty: ignore[import-not-found]
-
+ 
          nowsecs = str(int(now))[:-1]
          now = self.now
 --- a/test/test_tomllib/test_data.py
 +++ b/test/test_tomllib/test_data.py
 @@ -4,9 +4,10 @@
-
+ 
  import json
  from pathlib import Path
 +import tomllib
  import unittest
-
+ 
 -from . import burntsushi, tomllib
-+from . import burntsushi  # ty: ignore[import-not-found]
-
++from . import burntsushi  # ty: ignore[missing-module-member]
+ 
  DATA_DIR = Path(__file__).parent / "data"
-
+ 
 --- a/test/test_tomllib/test_error.py
 +++ b/test/test_tomllib/test_error.py
 @@ -2,9 +2,8 @@
  # SPDX-FileCopyrightText: 2021 Taneli Hukkinen
  # Licensed to PSF under a Contributor Agreement.
-
+ 
 +import tomllib
  import unittest
 -
 -from . import tomllib
-
-
+ 
+ 
  class TestError(unittest.TestCase):
 @@ -41,11 +40,11 @@
-
+ 
      def test_type_error(self):
          with self.assertRaises(TypeError) as exc_info:
 -            tomllib.loads(b"v = 1")  # type: ignore[arg-type]
 +            tomllib.loads(b"v = 1")  # ty: ignore[invalid-argument-type]
          self.assertEqual(str(exc_info.exception), "Expected str object, not 'bytes'")
-
+ 
          with self.assertRaises(TypeError) as exc_info:
 -            tomllib.loads(False)  # type: ignore[arg-type]
 +            tomllib.loads(False)  # ty: ignore[invalid-argument-type]
          self.assertEqual(str(exc_info.exception), "Expected str object, not 'bool'")
-
+ 
      def test_module_name(self):
 @@ -62,7 +61,7 @@
-
+ 
          for invalid_parse_float in (dict_returner, list_returner):
              with self.assertRaises(ValueError) as exc_info:
 -                tomllib.loads("f=0.1", parse_float=invalid_parse_float)
@@ -208,10 +212,10 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
              ("one", "two", 3, "four", "five"),
          ]:
 -            with self.assertWarns(DeprecationWarning):
-+            with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-attribute, unresolved-reference]
++            with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
                  e = tomllib.TOMLDecodeError(*args)  # type: ignore[arg-type]
              self.assertEqual(e.args, args)
-
+ 
 @@ -91,8 +90,8 @@
          e = tomllib.TOMLDecodeError(msg, doc, pos)
          self.assertEqual(e.args, (formatted_msg,))
@@ -221,20 +225,20 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 -        self.assertEqual(e.pos, pos)
 -        self.assertEqual(e.lineno, 3)
 -        self.assertEqual(e.colno, 2)
-+        self.assertEqual(e.msg, msg)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.doc, doc)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.pos, pos)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.lineno, 3)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.colno, 2)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(e.msg, msg)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.doc, doc)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.pos, pos)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.lineno, 3)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.colno, 2)  # ty: ignore[missing-attribute]
 --- a/test/test_unicode_identifiers.py
 +++ b/test/test_unicode_identifiers.py
 @@ -15,11 +15,11 @@
-
+ 
      def test_non_bmp_normalized(self):
          𝔘𝔫𝔦𝔠𝔬𝔡𝔢 = 1
 -        self.assertIn("Unicode", dir())
 +        self.assertIn("Unicode", dir())  # ty: ignore[unresolved-reference]
-
+ 
      def test_invalid(self):
          try:
 -            from test.tokenizedata import badsyntax_3131  # noqa: F401

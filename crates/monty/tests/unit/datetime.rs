@@ -1,9 +1,8 @@
-use monty_types::{PrintWriter, ResourceTracker};
+use monty_types::ResourceTracker;
 
 use super::*;
 use crate::{
     defer_drop_mut,
-    heap::HeapReader,
     run::{Program, SessionTables},
 };
 
@@ -18,8 +17,7 @@ fn tzinfo_from_datetime_dump_without_retained_reference() {
     let mut heap = Heap::new(16, ResourceTracker::default());
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
-    HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-        let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+    program.with_test_vm(&mut heap, &mut tables, |vm| {
         let dt = vm.heap.allocate_as(datetime);
         defer_drop_mut!(dt, vm);
         let tz = dt.read(vm.heap).tzinfo_value(vm);

@@ -135,7 +135,7 @@ def foo() -> int:
     with pytest.raises(MontyTypingError) as exc_info:
         tc_session.feed_run(code)
     assert str(exc_info.value) == snapshot("""\
-error[invalid-return-type]: Return type does not match returned value
+error[invalid-explicit-return]: Return type does not match returned value
  --> main.py:3:12
   |
 2 | def foo() -> int:

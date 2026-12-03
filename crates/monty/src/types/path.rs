@@ -29,9 +29,9 @@ use crate::{
     types::{
         LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
         dir_scan::{glob_call, walk_call},
-        str::StringRepr,
+        str::{PyStr, StringRepr},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Python `pathlib.Path` object representing a filesystem path.
@@ -604,9 +604,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         Ok(f.write_str(&self.get(vm.heap).repr())?)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(attr
-            .static_string(vm.interns)
+            .static_string(vm)
             .and_then(|name| self.get(vm.heap).getattr_by_static(name, vm.heap))
             .map(CallResult::Value))
     }
@@ -915,7 +915,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
                 )),
             });
         }
-        let path = Path::new(vm.env.cwd.to_string());
+        let path = Path::new(vm.cwd.to_string());
         Ok(CallResult::Value(Value::allocate(path, vm.heap)))
     }
 }

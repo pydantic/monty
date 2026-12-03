@@ -1271,7 +1271,7 @@ fn input_type_check<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
 
 /// Checks the length of the encoder's alternate alphabet before it checks the type.
 fn check_altchars_len(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
-    let Some(len) = value.py_len(vm) else {
+    let Some(len) = value.py_len(vm)? else {
         return Err(ExcType::type_error(format!(
             "object of type '{}' has no len()",
             value.py_type_name(vm)

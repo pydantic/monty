@@ -1,5 +1,5 @@
 Adapt test_super to load under Monty while keeping native unittest discovery.
-Remove unsupported metaclass syntax, name deletion, and class-body global/nonlocal.
+Remove unsupported metaclass syntax, class-body global/nonlocal, and the deleted class-cell probe.
 Keep CPython test helpers off the Monty path, running the mixed staticmethod hierarchy once on Monty.
 Use exec for an isolated global shadow and for temporary rebinding in the suite module, without unittest.mock on Monty.
 
@@ -208,16 +208,10 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
      def test_obscure_super_errors(self):
          def f():
              super()
-@@ -297,20 +135,6 @@
-                 super()
-         with self.assertRaisesRegex(RuntimeError, r"no arguments"):
-             C.f()
--
--        def f(x):
--            del x
--            super()
--        with self.assertRaisesRegex(RuntimeError, r"arg\[0\] deleted"):
--            f(None)
+@@ -303,14 +141,6 @@
+             super()
+         with self.assertRaisesRegex(RuntimeError, r"arg\[0\] deleted"):
+             f(None)
 -
 -        class X:
 -            def f(x):
@@ -229,7 +223,7 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
  
      def test_cell_as_self(self):
          class X:
-@@ -353,10 +177,9 @@
+@@ -353,10 +183,9 @@
                      return super().msg
              """,
          )
@@ -243,7 +237,7 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
  
      def test_shadowed_local(self):
          class super:
-@@ -376,8 +199,12 @@
+@@ -376,8 +205,12 @@
              def method(self):
                  return super().msg
  
@@ -257,7 +251,7 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
  
      def test_shadowed_dynamic_two_arg(self):
          call_args = []
-@@ -390,9 +217,13 @@
+@@ -390,9 +223,13 @@
              def method(self):
                  return super(1, 2).msg
  
@@ -272,7 +266,7 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
  
      def test_attribute_error(self):
          class C:
-@@ -455,6 +286,8 @@
+@@ -455,6 +292,8 @@
          self.assertEqual(C().method(), mysuper)
  
      def test_unusual_getattro(self):
@@ -281,7 +275,7 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
          class MyType(type):
              pass
  
-@@ -468,6 +301,8 @@
+@@ -468,6 +307,8 @@
              test("foo1")
  
      def test_reassigned_new(self):
@@ -290,7 +284,7 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
          class A:
              def __new__(cls):
                  pass
-@@ -504,17 +339,22 @@
+@@ -504,17 +345,22 @@
              def some(cls):
                  return super().some(cls)
  
@@ -316,7 +310,7 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
  
          class Foo:
              pass
-@@ -554,6 +394,8 @@
+@@ -554,6 +400,8 @@
              self.assertNotHasAttr(s, '__deepcopy__')
  
      def test_pickling(self):
@@ -325,7 +319,7 @@ Use exec for an isolated global shadow and for temporary rebinding in the suite 
          e = E()
          e.x = 1
          s = super(C, e)
-@@ -610,5 +452,14 @@
+@@ -610,5 +458,14 @@
          self.assertIs(u.__self_class__, E)
  
  

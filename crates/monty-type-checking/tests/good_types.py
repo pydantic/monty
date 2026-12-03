@@ -16,6 +16,7 @@ import shlex
 import statistics
 import sys
 import this
+import token
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -913,3 +914,12 @@ lexer = shlex.shlex('a && b', posix=True, punctuation_chars=True)
 assert_type(lexer.punctuation_chars, str)
 assert_type(lexer.get_token(), str | None)
 assert_type(lexer.error_leader(), str)
+
+# === token ===
+
+assert_type(token.tok_name[token.OP], str)
+assert_type(token.EXACT_TOKEN_TYPES['('], int)
+assert_type(token.ISTERMINAL(token.NAME), bool)
+assert_type(token.ISNONTERMINAL(token.NT_OFFSET), bool)
+assert_type(token.ISEOF(token.ENDMARKER), bool)
+assert_type(token.N_TOKENS, int)
