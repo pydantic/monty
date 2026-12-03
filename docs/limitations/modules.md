@@ -148,7 +148,8 @@ suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
 Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`
 or a comprehension (bare `shlex.shlex(f)` defaults to `posix=False`, `whitespace_split=False` and `commenters='#'`).
 
-`quopri.main()`, the `python -m quopri` command line, raises `ModuleNotFoundError` because Monty has no `getopt`.
+`quopri.main()`, the `python -m quopri` command line, imports `getopt`, which Monty does not provide, so it raises
+`ModuleNotFoundError` unless the host supplies a `getopt` module.
 
 ## Star imports
 
