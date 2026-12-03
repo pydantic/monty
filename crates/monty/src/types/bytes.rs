@@ -590,9 +590,9 @@ const SCAN_CHUNK: usize = 64 * 1024;
 /// Callers must handle the empty needle: it would spin [`count_non_overlapping`].
 /// Repeated scans for the same needle should build one [`Finder`] via
 /// [`finder_for`] and call [`find_with`] instead — see their docstrings.
-fn find_subsequence(haystack: &[u8], needle: &[u8], heap: &HeapReader<'_>) -> Result<Option<usize>, ResourceError> {
+fn find_subsequence(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<Option<usize>, ResourceError> {
     match finder_for(needle, haystack) {
-        Some(finder) => find_with(&finder, haystack, heap),
+        Some(finder) => find_with(&finder, haystack, tracker),
         None => Ok(None),
     }
 }
@@ -626,13 +626,13 @@ fn rfinder_for<'n>(needle: &'n [u8], haystack: &[u8]) -> Option<FinderRev<'n>> {
 /// Takes the [`Finder`] by reference because constructing one runs Two-Way
 /// preprocessing over the needle; callers scanning in a loop (counting,
 /// splitting, replacing) build it once rather than per match.
-fn find_with(finder: &Finder<'_>, haystack: &[u8], heap: &HeapReader<'_>) -> Result<Option<usize>, ResourceError> {
+fn find_with(finder: &Finder<'_>, haystack: &[u8], tracker: &ResourceTracker) -> Result<Option<usize>, ResourceError> {
     let needle_len = finder.needle().len();
     debug_assert!(needle_len > 0, "callers must handle the empty needle");
     let stride = SCAN_CHUNK.max(needle_len);
     let mut start = 0;
     while start < haystack.len() {
-        heap.tracker().check_time()?;
+        tracker.check_time()?;
         let end = start
             .saturating_add(stride + needle_len.saturating_sub(1))
             .min(haystack.len());
@@ -647,9 +647,13 @@ fn find_with(finder: &Finder<'_>, haystack: &[u8], heap: &HeapReader<'_>) -> Res
 /// Finds the last occurrence of `needle` in `haystack`.
 ///
 /// The mirror of [`find_subsequence`]; [`rfind_with`] is the reusable form.
-fn rfind_subsequence(haystack: &[u8], needle: &[u8], heap: &HeapReader<'_>) -> Result<Option<usize>, ResourceError> {
+fn rfind_subsequence(
+    haystack: &[u8],
+    needle: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Option<usize>, ResourceError> {
     match rfinder_for(needle, haystack) {
-        Some(finder) => rfind_with(&finder, haystack, heap),
+        Some(finder) => rfind_with(&finder, haystack, tracker),
         None => Ok(None),
     }
 }
@@ -658,13 +662,17 @@ fn rfind_subsequence(haystack: &[u8], needle: &[u8], heap: &HeapReader<'_>) -> R
 ///
 /// The mirror of [`find_with`], walking chunks from the end; the same
 /// preprocessing-reuse rationale applies.
-fn rfind_with(finder: &FinderRev<'_>, haystack: &[u8], heap: &HeapReader<'_>) -> Result<Option<usize>, ResourceError> {
+fn rfind_with(
+    finder: &FinderRev<'_>,
+    haystack: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Option<usize>, ResourceError> {
     let needle_len = finder.needle().len();
     debug_assert!(needle_len > 0, "callers must handle the empty needle");
     let stride = SCAN_CHUNK.max(needle_len);
     let mut end = haystack.len();
     while end > 0 {
-        heap.tracker().check_time()?;
+        tracker.check_time()?;
         let start = end.saturating_sub(stride + needle_len.saturating_sub(1));
         if let Some(pos) = finder.rfind(&haystack[start..end]) {
             return Ok(Some(start + pos));
@@ -675,13 +683,13 @@ fn rfind_with(finder: &FinderRev<'_>, haystack: &[u8], heap: &HeapReader<'_>) ->
 }
 
 /// Counts non-overlapping occurrences of `needle` in `haystack`.
-fn count_non_overlapping(haystack: &[u8], needle: &[u8], heap: &HeapReader<'_>) -> Result<usize, ResourceError> {
+fn count_non_overlapping(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<usize, ResourceError> {
     let Some(finder) = finder_for(needle, haystack) else {
         return Ok(0);
     };
     let mut count = 0;
     let mut pos = 0;
-    while let Some(found) = find_with(&finder, &haystack[pos..], heap)? {
+    while let Some(found) = find_with(&finder, &haystack[pos..], tracker)? {
         count += 1;
         pos += found + needle.len();
     }
@@ -704,7 +712,7 @@ fn bytes_count<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         // Empty subsequence: count positions between each byte plus 1
         slice.len() + 1
     } else {
-        count_non_overlapping(slice, &sub, vm.heap)?
+        count_non_overlapping(slice, &sub, vm.heap.tracker())?
     };
 
     let count_i64 = i64::try_from(count).expect("count exceeds i64::MAX");
@@ -727,7 +735,7 @@ fn bytes_find<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<
         // Empty subsequence: always found at start position
         Some(0)
     } else {
-        find_subsequence(slice, &sub, vm.heap)?
+        find_subsequence(slice, &sub, vm.heap.tracker())?
     };
 
     let idx = match result {
@@ -753,7 +761,7 @@ fn bytes_index<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         // Empty subsequence: always found at start position
         Some(0)
     } else {
-        find_subsequence(slice, &sub, vm.heap)?
+        find_subsequence(slice, &sub, vm.heap.tracker())?
     };
 
     match result {
@@ -954,7 +962,7 @@ fn bytes_rfind<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         // Empty subsequence: always found at end position
         Some(slice.len())
     } else {
-        rfind_subsequence(slice, &sub, vm.heap)?
+        rfind_subsequence(slice, &sub, vm.heap.tracker())?
     };
 
     let idx = match result {
@@ -979,7 +987,7 @@ fn bytes_rindex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
     let result = if sub.is_empty() {
         Some(slice.len())
     } else {
-        rfind_subsequence(slice, &sub, vm.heap)?
+        rfind_subsequence(slice, &sub, vm.heap.tracker())?
     };
 
     match result {
@@ -1137,10 +1145,10 @@ fn bytes_split<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
                 return Err(ExcType::value_error_empty_separator());
             }
             if maxsplit < 0 {
-                bytes_split_by_seq(bytes, sep, vm.heap)?
+                bytes_split_by_seq(bytes, sep, vm.heap.tracker())?
             } else {
                 let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_splitn_by_seq(bytes, sep, max + 1, vm.heap)?
+                bytes_splitn_by_seq(bytes, sep, max + 1, vm.heap.tracker())?
             }
         }
         None => {
@@ -1186,10 +1194,10 @@ fn bytes_rsplit<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
             }
             if maxsplit < 0 {
                 // From the right even when unlimited: overlapping matches pair up differently.
-                bytes_rsplitn_by_seq(bytes, sep, usize::MAX, vm.heap)?
+                bytes_rsplitn_by_seq(bytes, sep, usize::MAX, vm.heap.tracker())?
             } else {
                 let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_rsplitn_by_seq(bytes, sep, max + 1, vm.heap)?
+                bytes_rsplitn_by_seq(bytes, sep, max + 1, vm.heap.tracker())?
             }
         }
         None => {
@@ -1258,18 +1266,22 @@ struct BytesRsplitArgs {
 }
 
 /// Splits bytes by a separator sequence.
-fn bytes_split_by_seq<'a>(bytes: &'a [u8], sep: &[u8], heap: &HeapReader<'_>) -> Result<Vec<&'a [u8]>, ResourceError> {
+fn bytes_split_by_seq<'a>(
+    bytes: &'a [u8],
+    sep: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Vec<&'a [u8]>, ResourceError> {
     let Some(finder) = finder_for(sep, bytes) else {
         return Ok(vec![bytes]);
     };
     let mut parts = Vec::new();
     let mut start = 0;
 
-    while let Some(pos) = find_with(&finder, &bytes[start..], heap)? {
-        push_checked(&mut parts, &bytes[start..start + pos], heap.tracker())?;
+    while let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
+        push_checked(&mut parts, &bytes[start..start + pos], tracker)?;
         start = start + pos + sep.len();
     }
-    push_checked(&mut parts, &bytes[start..], heap.tracker())?;
+    push_checked(&mut parts, &bytes[start..], tracker)?;
 
     Ok(parts)
 }
@@ -1279,7 +1291,7 @@ fn bytes_splitn_by_seq<'a>(
     bytes: &'a [u8],
     sep: &[u8],
     n: usize,
-    heap: &HeapReader<'_>,
+    tracker: &ResourceTracker,
 ) -> Result<Vec<&'a [u8]>, ResourceError> {
     // `maxsplit=0` (`n == 1`) permits no splits, so return before `finder_for`
     // preprocesses the separator — that runs ahead of any `check_time()`.
@@ -1294,15 +1306,15 @@ fn bytes_splitn_by_seq<'a>(
     let mut count = 0;
 
     while count + 1 < n {
-        if let Some(pos) = find_with(&finder, &bytes[start..], heap)? {
-            push_checked(&mut parts, &bytes[start..start + pos], heap.tracker())?;
+        if let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
+            push_checked(&mut parts, &bytes[start..start + pos], tracker)?;
             start = start + pos + sep.len();
             count += 1;
         } else {
             break;
         }
     }
-    push_checked(&mut parts, &bytes[start..], heap.tracker())?;
+    push_checked(&mut parts, &bytes[start..], tracker)?;
 
     Ok(parts)
 }
@@ -1312,7 +1324,7 @@ fn bytes_rsplitn_by_seq<'a>(
     bytes: &'a [u8],
     sep: &[u8],
     n: usize,
-    heap: &HeapReader<'_>,
+    tracker: &ResourceTracker,
 ) -> Result<Vec<&'a [u8]>, ResourceError> {
     // `maxsplit=0` (`n == 1`) permits no splits, so return before `rfinder_for`
     // preprocesses the separator — that runs ahead of any `check_time()`.
@@ -1327,15 +1339,15 @@ fn bytes_rsplitn_by_seq<'a>(
     let mut count = 0;
 
     while count + 1 < n {
-        if let Some(pos) = rfind_with(&finder, &bytes[..end], heap)? {
-            push_checked(&mut parts, &bytes[pos + sep.len()..end], heap.tracker())?;
+        if let Some(pos) = rfind_with(&finder, &bytes[..end], tracker)? {
+            push_checked(&mut parts, &bytes[pos + sep.len()..end], tracker)?;
             end = pos;
             count += 1;
         } else {
             break;
         }
     }
-    push_checked(&mut parts, &bytes[..end], heap.tracker())?;
+    push_checked(&mut parts, &bytes[..end], tracker)?;
     parts.reverse();
 
     Ok(parts)
@@ -1525,7 +1537,7 @@ fn bytes_partition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mu
     }
 
     let bytes = bytes.get(vm.heap);
-    let (before, sep_found, after) = match find_subsequence(bytes, sep, vm.heap)? {
+    let (before, sep_found, after) = match find_subsequence(bytes, sep, vm.heap.tracker())? {
         Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
         None => (bytes.to_vec(), Vec::new(), Vec::new()),
     };
@@ -1553,7 +1565,7 @@ fn bytes_rpartition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     }
 
     let bytes = bytes.get(vm.heap);
-    let (before, sep_found, after) = match rfind_subsequence(bytes, sep, vm.heap)? {
+    let (before, sep_found, after) = match rfind_subsequence(bytes, sep, vm.heap.tracker())? {
         Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
         None => (Vec::new(), Vec::new(), bytes.to_vec()),
     };
@@ -1579,13 +1591,14 @@ fn bytes_replace<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut 
 
     let bytes = bytes.get(vm.heap);
 
-    check_replace_size(bytes.len(), old.len(), new.len(), count, vm.heap.tracker())?;
+    let tracker = vm.heap.tracker();
+    check_replace_size(bytes.len(), old.len(), new.len(), count, tracker)?;
 
     let result = if count < 0 {
-        bytes_replace_all(bytes, &old, &new, vm.heap)?
+        bytes_replace_all(bytes, &old, &new, tracker)?
     } else {
         let n = usize::try_from(count).unwrap_or(usize::MAX);
-        bytes_replace_n(bytes, &old, &new, n, vm.heap)?
+        bytes_replace_n(bytes, &old, &new, n, tracker)?
     };
 
     Ok(allocate_bytes(result, vm.heap))
@@ -1618,12 +1631,17 @@ struct BytesReplaceArgs {
 ///
 /// Checks the time limits periodically during potentially long replacement
 /// operations on large byte sequences.
-fn bytes_replace_all(bytes: &[u8], old: &[u8], new: &[u8], heap: &HeapReader<'_>) -> Result<Vec<u8>, ResourceError> {
+fn bytes_replace_all(
+    bytes: &[u8],
+    old: &[u8],
+    new: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Vec<u8>, ResourceError> {
     if old.is_empty() {
         // Empty pattern: insert new before each byte and at the end
         let mut result = Vec::with_capacity(bytes.len() + new.len() * (bytes.len() + 1));
         for (i, &b) in bytes.iter().enumerate() {
-            heap.tracker().check_memory_time_every(i)?;
+            tracker.check_memory_time_every(i)?;
             result.extend_from_slice(new);
             result.push(b);
         }
@@ -1633,8 +1651,8 @@ fn bytes_replace_all(bytes: &[u8], old: &[u8], new: &[u8], heap: &HeapReader<'_>
         let mut result = Vec::new();
         let mut start = 0;
         let mut matches = 0usize;
-        while let Some(pos) = find_with(&finder, &bytes[start..], heap)? {
-            heap.tracker().check_memory_time_every(matches)?;
+        while let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
+            tracker.check_memory_time_every(matches)?;
             matches += 1;
             result.extend_from_slice(&bytes[start..start + pos]);
             result.extend_from_slice(new);
@@ -1643,7 +1661,7 @@ fn bytes_replace_all(bytes: &[u8], old: &[u8], new: &[u8], heap: &HeapReader<'_>
         result.extend_from_slice(&bytes[start..]);
         Ok(result)
     } else {
-        replace_nothing(bytes, heap)
+        replace_nothing(bytes, tracker)
     }
 }
 
@@ -1652,8 +1670,8 @@ fn bytes_replace_all(bytes: &[u8], old: &[u8], new: &[u8], heap: &HeapReader<'_>
 /// Polls before copying: the callers reaching here skip the scan loop, and
 /// with it the `check_time()` it would have run first, so without this a
 /// no-match `replace` over a large input would never touch the clock.
-fn replace_nothing(bytes: &[u8], heap: &HeapReader<'_>) -> Result<Vec<u8>, ResourceError> {
-    heap.tracker().check_time()?;
+fn replace_nothing(bytes: &[u8], tracker: &ResourceTracker) -> Result<Vec<u8>, ResourceError> {
+    tracker.check_time()?;
     Ok(bytes.to_vec())
 }
 
@@ -1666,19 +1684,19 @@ fn bytes_replace_n(
     old: &[u8],
     new: &[u8],
     n: usize,
-    heap: &HeapReader<'_>,
+    tracker: &ResourceTracker,
 ) -> Result<Vec<u8>, ResourceError> {
     // `count=0` permits no replacements, so return before `finder_for`
     // preprocesses `old` — that runs ahead of any `check_time()`.
     if n == 0 {
-        return replace_nothing(bytes, heap);
+        return replace_nothing(bytes, tracker);
     }
     if old.is_empty() {
         // Empty pattern: insert new before each byte (up to n times)
         let mut result = Vec::new();
         let mut count = 0;
         for (i, &b) in bytes.iter().enumerate() {
-            heap.tracker().check_memory_time_every(i)?;
+            tracker.check_memory_time_every(i)?;
             if count < n {
                 result.extend_from_slice(new);
                 count += 1;
@@ -1694,8 +1712,8 @@ fn bytes_replace_n(
         let mut start = 0;
         let mut count = 0;
         while count < n {
-            heap.tracker().check_memory_time_every(count)?;
-            if let Some(pos) = find_with(&finder, &bytes[start..], heap)? {
+            tracker.check_memory_time_every(count)?;
+            if let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
                 result.extend_from_slice(&bytes[start..start + pos]);
                 result.extend_from_slice(new);
                 start = start + pos + old.len();
@@ -1707,7 +1725,7 @@ fn bytes_replace_n(
         result.extend_from_slice(&bytes[start..]);
         Ok(result)
     } else {
-        replace_nothing(bytes, heap)
+        replace_nothing(bytes, tracker)
     }
 }
 
@@ -2341,7 +2359,7 @@ pub(crate) fn bytes_contains(container: &[u8], item: &Value, vm: &VM<'_>) -> Run
         Value::InternBytes(_) | Value::Ref(_) => {
             let needle = extract_bytes_only(item, vm)?;
             // An empty needle is in everything, and `find_subsequence` rejects it.
-            return Ok(needle.is_empty() || find_subsequence(container, needle, vm.heap)?.is_some());
+            return Ok(needle.is_empty() || find_subsequence(container, needle, vm.heap.tracker())?.is_some());
         }
         other => {
             return Err(ExcType::type_error(format!(

@@ -692,10 +692,11 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         }
         let table = args.get_one_arg("str.translate", vm.heap)?;
         defer_drop!(table, vm);
-        let text = copy_format_template(s.as_str(vm), vm.heap.tracker())?;
-        let mut out = StringBuilder::with_capacity(text.len(), vm.heap.tracker())?.finish_raw()?;
+        let tracker = vm.heap.tracker();
+        let text = copy_format_template(s.as_str(vm), tracker)?;
+        let mut builder = StringBuilder::with_capacity(text.len(), tracker)?;
         for (i, c) in text.chars().enumerate() {
-            vm.heap.tracker().check_time_every(i)?;
+            tracker.check_time_every(i)?;
             let key = Value::Int(i64::from(u32::from(c)));
             // `None` is a lookup miss, which keeps the character.
             let mapped = match table.py_getitem(&key, vm) {
@@ -704,14 +705,12 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
                 Err(error) => return Err(error),
             };
             defer_drop!(mapped, vm);
-            let mut builder = StringBuilder::from_existing(out, vm.heap.tracker());
             match mapped {
                 Some(mapped) => push_mapped(&mut builder, mapped, vm)?,
                 None => builder.push(c)?,
             }
-            out = builder.finish_raw()?;
         }
-        Ok(Value::from_str(out, vm.heap))
+        builder.finish(vm.heap)
     }
 
     #[pyclassmethod(Maketrans)]
