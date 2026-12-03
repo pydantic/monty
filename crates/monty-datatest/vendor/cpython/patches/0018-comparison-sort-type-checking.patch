@@ -1,0 +1,147 @@
+Declare comparison fixture attributes and suppress deliberate invalid calls and unavailable APIs without changing upstream inputs or assertions. Keep these test-only suppressions separate from runtime setup adaptations.
+
+--- a/test/test_compare.py
++++ b/test/test_compare.py
+@@ -1,6 +1,6 @@
+ """Test equality and order comparisons."""
+ import unittest
+-from test.support import ALWAYS_EQ
++from test.support import ALWAYS_EQ  # ty: ignore[import-not-found]
+ from decimal import Decimal
+ 
+ 
+@@ -133,6 +133,8 @@
+         comparison methods implemented. See assert_total_order().
+         """
+ 
++        x: int
++
+     # Class without any rich comparison methods.
+     class CompNone(CompBase):
+         meth = ()
+@@ -405,7 +407,7 @@
+ 
+     def test_numbers(self):
+         """Compare number types."""
+-        from fractions import Fraction
++        from fractions import Fraction  # ty: ignore[import-not-found]
+ 
+         # Same types.
+         i1 = 1001
+@@ -468,8 +470,8 @@
+         self.assert_total_order(bs1, bs1, 0)
+         self.assert_total_order(bs1, bs2, -1)
+ 
+-        ba1 = bytearray(b'a1')
+-        ba2 = bytearray(b'b2')
++        ba1 = bytearray(b'a1')  # ty: ignore[unresolved-reference]
++        ba2 = bytearray(b'b2')  # ty: ignore[unresolved-reference]
+         self.assert_total_order(ba1, ba1,  0)
+         self.assert_total_order(ba1, ba2, -1)
+ 
+--- a/test/test_sort.py
++++ b/test/test_sort.py
+@@ -1,4 +1,4 @@
+-from test import support
++from test import support  # ty: ignore[missing-module-member]
+ import random
+ import unittest
+ 
+@@ -14,7 +14,7 @@
+ 
+     orig = raw[:]   # save input in case of error
+     if compare:
+-        from functools import cmp_to_key
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
+         raw.sort(key=cmp_to_key(compare))
+     else:
+         raw.sort()
+@@ -41,7 +41,7 @@
+ 
+ class TestBase(unittest.TestCase):
+     def testStressfully(self):
+-        from functools import cmp_to_key
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
+         # Try a variety of sizes at and around powers of 2, and at powers of 10.
+         sizes = [0]
+         for power in range(1, 10):
+@@ -131,7 +131,7 @@
+ 
+     def test_small_stability(self):
+         from itertools import product
+-        from operator import itemgetter
++        from operator import itemgetter  # ty: ignore[import-not-found]
+ 
+         # Exhaustively test stability across all lists of small lengths
+         # and only a few distinct elements.
+@@ -164,14 +164,14 @@
+                 if L and random.random() < 0.75:
+                     L.pop()
+                 else:
+-                    L.append(3)
++                    L.append(3)  # ty: ignore[invalid-argument-type]
+                 return random.random() < 0.5
+ 
+         L = [C() for i in range(50)]
+         self.assertRaises(ValueError, L.sort)
+ 
+     def test_undetected_mutation(self):
+-        from functools import cmp_to_key
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
+         # Python 2.4a1 did not always detect mutation
+         memorywaster = []
+         for i in range(20):
+@@ -193,7 +193,7 @@
+ class TestDecorateSortUndecorate(unittest.TestCase):
+ 
+     def test_decorated(self):
+-        from functools import cmp_to_key
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
+         data = 'The quick Brown fox Jumped over The lazy Dog'.split()
+         copy = data[:]
+         random.shuffle(data)
+@@ -205,7 +205,7 @@
+ 
+     def test_baddecorator(self):
+         data = 'The quick Brown fox Jumped over The lazy Dog'.split()
+-        self.assertRaises(TypeError, data.sort, key=lambda x,y: 0)
++        self.assertRaises(TypeError, data.sort, key=lambda x,y: 0)  # ty: ignore[invalid-argument-type]
+ 
+     def test_stability(self):
+         data = [(random.randrange(100), i) for i in range(200)]
+@@ -251,7 +251,7 @@
+             def __del__(self):
+                 del data[:]
+                 data[:] = list(range(20))
+-        self.assertRaises(RuntimeError, data.sort, key=SortKiller)
++        self.assertRaises(RuntimeError, data.sort, key=SortKiller)  # ty: ignore[invalid-argument-type]
+         ## major honking subtlety: we *can't* do:
+         ##
+         ## self.assertEqual(data, dup)
+@@ -268,7 +268,7 @@
+         self.assertEqual(data, list(range(99,-1,-1)))
+ 
+     def test_reverse_stability(self):
+-        from functools import cmp_to_key
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
+         data = [(random.randrange(100), i) for i in range(200)]
+         copy1 = data[:]
+         copy2 = data[:]
+@@ -319,7 +319,7 @@
+                                [0.0, 'foo'],
+                                [('foo',), 'foo']]
+         for L in heterogeneous_lists:
+-            self.assertRaises(TypeError, L.sort)
++            self.assertRaises(TypeError, L.sort)  # ty: ignore[invalid-argument-type]
+             self.assertRaises(TypeError, [(x,) for x in L].sort)
+             self.assertRaises(TypeError, [((x,),) for x in L].sort)
+ 
+@@ -331,7 +331,7 @@
+             check_against_PyObject_RichCompareBool(self, L)
+ 
+     def test_unsafe_object_compare(self):
+-        from functools import cmp_to_key
++        from functools import cmp_to_key  # ty: ignore[missing-module-member]
+ 
+         # This test is by ppperry. It ensures that unsafe_object_compare is
+         # verifying ms->key_richcompare == tp->richcompare before comparing.

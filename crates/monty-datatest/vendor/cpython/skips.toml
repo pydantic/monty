@@ -152,11 +152,17 @@
 "test.test_bool.BoolTest.test_convert_to_bool" = "Monty coerces non-bool return values from __bool__ and does not allow subclassing int."
 "test.test_bool.BoolTest.test_fileclosed" = "Requires CPython os_helper and a writable fixture directory."
 "test.test_bool.BoolTest.test_from_bytes" = "Monty does not expose bool.from_bytes."
+"test.test_bool.BoolTest.test_interpreter_convert_to_bool_raises" = "Monty does not dispatch __bool__ on comparison results; see limitations/classes.md."
 "test.test_bool.BoolTest.test_invert_warnings" = "Monty does not emit DeprecationWarning for bool inversion."
 "test.test_bool.BoolTest.test_marshal" = "Monty does not provide marshal."
 "test.test_bool.BoolTest.test_operator" = "Monty does not provide operator."
 "test.test_bool.BoolTest.test_pickle" = "Monty does not provide pickle."
 "test.test_bool.BoolTest.test_picklevalues" = "Monty does not provide pickle."
+
+[suites."test_compare.py".exclude]
+"test.test_compare.ComparisonFullTest.test_bytes" = "Monty does not provide bytearray."
+"test.test_compare.ComparisonFullTest.test_numbers" = "Monty does not provide fractions."
+"test.test_compare.ComparisonFullTest.test_str_subclass" = "Monty does not support subclassing str."
 
 [suites."test_contains.py".exclude]
 "test.test_contains.TestContains.test_getitem_fallback" = "Monty does not fall back to a user-defined __getitem__ for membership."
@@ -596,6 +602,17 @@
 "test.test_shlex.ShlexTest.testSourcehookRelativePath" = "Monty does not provide the tempfile module."
 "test.test_shlex.ShlexTest.testSourcehookStripsQuotes" = "Monty does not provide the tempfile module."
 "test.test_shlex.ShlexTest.test_lazy_imports" = "Tests CPython lazy-import internals via test.support.import_helper."
+
+[suites."test_sort.py".exclude]
+"test.test_sort.TestBase.testStressfully" = "Monty does not provide functools.cmp_to_key."
+"test.test_sort.TestBase.test_small_stability" = "Monty does not provide operator.itemgetter."
+"test.test_sort.TestBugs.test_bug453523" = "Sort mutations that leave the live list empty can go undetected; see limitations/builtins.md."
+"test.test_sort.TestBugs.test_undetected_mutation" = "Monty does not provide functools.cmp_to_key."
+"test.test_sort.TestDecorateSortUndecorate.test_decorated" = "Monty does not provide functools.cmp_to_key."
+"test.test_sort.TestDecorateSortUndecorate.test_key_with_mutating_del" = "Monty does not dispatch __del__."
+"test.test_sort.TestDecorateSortUndecorate.test_key_with_mutating_del_and_exception" = "Monty does not dispatch __del__."
+"test.test_sort.TestDecorateSortUndecorate.test_reverse_stability" = "Monty does not provide functools.cmp_to_key."
+"test.test_sort.TestOptimizedCompares.test_unsafe_object_compare" = "Monty does not support subclassing native types or functools.cmp_to_key."
 
 [suites."test_strftime.py".exclude]
 "test.test_strftime.StrftimeTest.test_strftime" = "The locale fixture and calendar module are unavailable in Monty."

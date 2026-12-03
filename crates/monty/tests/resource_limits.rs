@@ -14,6 +14,7 @@ use std::{
 
 #[cfg(any(unix, windows))]
 use cpu_time::ThreadTime;
+use insta::{allow_duplicates, assert_snapshot};
 use monty::{MontyRepl, MontyRun, RunProgress};
 use monty_types::{
     CompileOptions, ExcType, MontyException, MontyObject, NameLookupResult, PrintWriter, PrintWriterCallback,
@@ -427,6 +428,27 @@ x
         exc.message().is_some_and(|m| m.contains("time limit exceeded")),
         "expected time limit error, got: {exc}"
     );
+}
+
+/// Nested one-entry Counters expand comparisons without reaching an iterator's clock poll.
+#[test]
+fn time_limit_covers_recursive_counter_comparisons() {
+    for op in ["==", "!=", "<", "<=", ">", ">="] {
+        let code =
+            format!("from collections import Counter\nc = 1\nfor _ in range(22):\n    c = Counter(x=c)\nc {op} c");
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+        let start = ThreadTime::now();
+        let error = run
+            .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+            .expect_err("recursive Counter comparison must hit the deadline");
+        let elapsed = start.elapsed();
+        assert_eq!(error.exc_type(), ExcType::TimeoutError, "{op}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "{op}: comparison did not stop promptly"
+        );
+    }
 }
 
 /// `DictReader` skips blank rows in a native loop over the source, which must poll the
@@ -2286,6 +2308,32 @@ a < b
 
         let exc = result.expect_err("nested namedtuple ordering should exceed the recursion limit");
         assert_eq!(exc.exc_type(), ExcType::RecursionError, "build: {build}");
+    }
+}
+
+/// Rich-comparison callbacks must charge re-entry before recursively invoking themselves.
+#[test]
+fn recursive_rich_comparisons_are_bounded() {
+    for (method, op) in [
+        ("__eq__", "=="),
+        ("__ne__", "!="),
+        ("__lt__", "<"),
+        ("__le__", "<="),
+        ("__gt__", ">"),
+        ("__ge__", ">="),
+    ] {
+        let code = format!(
+            "class Recursive:\n    def {method}(self, other):\n        return self {op} other\nRecursive() {op} Recursive()"
+        );
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let limits = ResourceLimits::default().max_recursion_depth(10);
+        let exc = run
+            .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+            .unwrap_err();
+        assert_eq!(exc.exc_type(), ExcType::RecursionError, "operator {op}");
+        allow_duplicates! {
+            assert_snapshot!(exc.message().unwrap(), @"maximum recursion depth exceeded");
+        }
     }
 }
 

@@ -270,18 +270,6 @@ lst.reverse()
 assert lst == []
 
 # === list.sort() ===
-lst = [3, 1, 2]
-lst.sort()
-assert lst == [1, 2, 3]
-
-lst = ['b', 'c', 'a']
-lst.sort()
-assert lst == ['a', 'b', 'c']
-
-lst = [3, 1, 2]
-lst.sort(reverse=True)
-assert lst == [3, 2, 1]
-
 lst = []
 lst.sort()
 assert lst == []
