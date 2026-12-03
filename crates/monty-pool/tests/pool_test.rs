@@ -609,6 +609,52 @@ async fn mounted_imports_are_type_checked_before_execution() {
 }
 
 #[tokio::test]
+async fn mounted_source_keeps_typing_only_dependencies_across_feeds_and_dumps() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("helpers.py"),
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from helper_types import Number\ndef twice(x: 'Number') -> 'Number':\n    return x * 2\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("helper_types.py"), "Number = int\n").unwrap();
+    let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = pool.checkout(&type_checked()).await.unwrap();
+    let first = session
+        .feed(
+            "from helpers import twice\ntwice(21)",
+            vec![],
+            mount(),
+            false,
+            &mut no_print,
+        )
+        .await;
+    let event = answer_mounted_type_check(&mut session, first, true).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(42));
+
+    let err = session
+        .feed("twice('x')", vec![], mount(), false, &mut no_print)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PoolError::Typing(_)), "expected Typing, got {err:?}");
+    let dump = session.dump().await.unwrap();
+    session.finish().await.unwrap();
+
+    let mut restored = pool.checkout(&type_checked()).await.unwrap();
+    let (event, _) = restored.restore(dump, vec![], &mut no_print).await.unwrap();
+    assert!(event.is_none());
+    let err = restored
+        .feed("twice('x')", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap_err();
+    let PoolError::Typing(diagnostics) = err else {
+        panic!("expected Typing, got {err:?}");
+    };
+    assert_snapshot!(diagnostics, @r#"main.py:1:7: error[invalid-argument-type] Argument to function `twice` is incorrect: Expected `int`, found `Literal["x"]`"#);
+    restored.finish().await.unwrap();
+}
+
+#[tokio::test]
 async fn mounted_runtime_imports_verify_source_and_preserve_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("helpers.py");

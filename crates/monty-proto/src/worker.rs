@@ -1385,7 +1385,6 @@ impl Worker {
         };
         match result {
             Ok(ReplProgress::Complete { repl, value }) => {
-                self.state = SessionState::Ready(Box::new(repl));
                 if let Some(state) = &mut self.type_check
                     && let Some(snippet) = state.pending_snippet.take()
                 {
@@ -1405,7 +1404,11 @@ impl Worker {
                     state.committed_stubs.push('\n');
                     state.committed_stubs.push_str(&snippet);
                     state.pending_module_files.clear();
+                    state
+                        .cached_type_files
+                        .retain(|name, file| file.is_stub() || repl.cached_module_source(name).is_none());
                 }
+                self.state = SessionState::Ready(Box::new(repl));
                 complete_event(value)
             }
             Ok(ReplProgress::OsCall(mut call)) => {
@@ -1520,25 +1523,26 @@ impl Worker {
     }
 }
 
-/// Retains the files used by mounted stubs, including dependencies imported only for typing.
+/// Retains stubs and sources that may not be loaded by runtime imports.
 fn retain_type_files(state: &mut TypeCheckState) -> Result<(), MontyException> {
     let pending = &state.pending_module_files;
-    if pending.values().any(ModuleFile::is_stub) {
-        let (count, bytes) = state
-            .cached_type_files
-            .iter()
-            .filter(|(name, _)| !pending.contains_key(*name))
-            .chain(pending)
-            .fold((0, 0_usize), |(count, bytes), (_, file)| {
-                (count + 1, bytes.saturating_add(file.source.len()))
-            });
-        if count > MAX_IMPORT_MODULES || bytes > MAX_IMPORT_SOURCE_BYTES {
-            return Err(type_check_import_error(
-                "mounted type file cache exceeds 128 files or 16 MiB of source",
-            ));
-        }
-        state.cached_type_files.extend(pending.clone());
+    if pending.is_empty() {
+        return Ok(());
     }
+    let (count, bytes) = state
+        .cached_type_files
+        .iter()
+        .filter(|(name, _)| !pending.contains_key(*name))
+        .chain(pending)
+        .fold((0, 0_usize), |(count, bytes), (_, file)| {
+            (count + 1, bytes.saturating_add(file.source.len()))
+        });
+    if count > MAX_IMPORT_MODULES || bytes > MAX_IMPORT_SOURCE_BYTES {
+        return Err(type_check_import_error(
+            "mounted type file cache exceeds 128 files or 16 MiB of source",
+        ));
+    }
+    state.cached_type_files.extend(pending.clone());
     Ok(())
 }
 

@@ -109,7 +109,7 @@ pub struct TypeCheckState {
     /// File sources used for the current check, to verify first loads during execution.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_module_files: BTreeMap<String, ModuleFile>,
-    /// Files from checks that used mounted stubs, retained for later inference.
+    /// Mounted stubs and source files retained for later inference.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cached_type_files: BTreeMap<String, ModuleFile>,
 }

@@ -188,7 +188,7 @@ A stub-only module can resolve for type checking but still fail to import at run
 The checker does not report diagnostics for the bodies of imported modules, and host modules take precedence even without stubs.
 
 If the checker uses `.py` source, the first runtime load rejects a different path or source.
-Later checks reuse loaded source and files retained from checks that used mounted stubs, including after restoring a snapshot.
+Later checks reuse loaded source, mounted stubs, and sources read only for type checking, including after restoring a snapshot.
 See [the file-module limitations](limitations/modules.md#modules-from-files) for imports that depend on runtime state.
 
 ## Sessions accumulate
