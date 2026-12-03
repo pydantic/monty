@@ -34,7 +34,7 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
      def hmac_new(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
          """Create a HMAC object via a module-level class constructor."""
 -        return _call_newobj_func(self.hmac.HMAC, key, msg, digestmod)
-+        return _call_newobj_func(self.hmac.HMAC, key, msg, digestmod)  # ty: ignore[unresolved-attribute]
++        return _call_newobj_func(self.hmac.HMAC, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
  
      def hmac_digest(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
          """Call the digest() method on a HMAC object obtained by hmac_new()."""
@@ -43,12 +43,12 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
      def hmac_new(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
          """Create a HMAC object via a module-level function."""
 -        return _call_newobj_func(self.hmac.new, key, msg, digestmod)
-+        return _call_newobj_func(self.hmac.new, key, msg, digestmod)  # ty: ignore[unresolved-attribute]
++        return _call_newobj_func(self.hmac.new, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
  
      def hmac_digest(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
          """One-shot HMAC digest computation."""
 -        return _call_digest_func(self.hmac.digest, key, msg, digestmod)
-+        return _call_digest_func(self.hmac.digest, key, msg, digestmod)  # ty: ignore[unresolved-attribute]
++        return _call_digest_func(self.hmac.digest, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
  
  
  @hashlib_helper.requires_hashlib()
@@ -57,11 +57,11 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
  
      def hmac_new(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
 -        return _call_newobj_func(_hashlib.hmac_new, key, msg, digestmod)
-+        return _call_newobj_func(_hashlib.hmac_new, key, msg, digestmod)  # ty: ignore[unresolved-attribute]
++        return _call_newobj_func(_hashlib.hmac_new, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
  
      def hmac_digest(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
 -        return _call_digest_func(_hashlib.hmac_digest, key, msg, digestmod)
-+        return _call_digest_func(_hashlib.hmac_digest, key, msg, digestmod)  # ty: ignore[unresolved-attribute]
++        return _call_digest_func(_hashlib.hmac_digest, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
  
  
  class ThroughBuiltinAPIMixin(BuiltinModuleMixin, CreatorMixin, DigestMixin):
@@ -90,12 +90,12 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
      @requires_builtin_sha2()
      def test_constructor_with_module(self):
 -        self.do_test_constructor(self.bind_hmac_new(sha2.sha256))
-+        self.do_test_constructor(self.bind_hmac_new(sha2.sha256))  # ty: ignore[unresolved-attribute]
++        self.do_test_constructor(self.bind_hmac_new(sha2.sha256))  # ty: ignore[missing-union-attribute]
  
      @requires_builtin_sha2()
      def test_digest_with_module(self):
 -        digest = self.hmac_digest(self.key, self.msg, sha2.sha256)
-+        digest = self.hmac_digest(self.key, self.msg, sha2.sha256)  # ty: ignore[unresolved-attribute]
++        digest = self.hmac_digest(self.key, self.msg, sha2.sha256)  # ty: ignore[missing-union-attribute]
          self.assertEqual(digest, binascii.unhexlify(self.res))
  
  
@@ -104,12 +104,12 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
      @property
      def obj_type(self):
 -        return _hashlib.HMAC
-+        return _hashlib.HMAC  # ty: ignore[unresolved-attribute]
++        return _hashlib.HMAC  # ty: ignore[missing-union-attribute]
  
      @property
      def exc_type(self):
 -        return _hashlib.UnsupportedDigestmodError
-+        return _hashlib.UnsupportedDigestmodError  # ty: ignore[unresolved-attribute]
++        return _hashlib.UnsupportedDigestmodError  # ty: ignore[missing-union-attribute]
  
      def test_hmac_digest_digestmod_parameter(self):
          for value in [object, 'unknown', 1234, None]:
@@ -127,7 +127,7 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
      def setUpClass(cls):
          super().setUpClass()
 -        cls.hmac_class = _hashlib.HMAC
-+        cls.hmac_class = _hashlib.HMAC  # ty: ignore[unresolved-attribute]
++        cls.hmac_class = _hashlib.HMAC  # ty: ignore[missing-union-attribute]
          cls.digestname = 'sha256'
          cls.digest_size = 32
          cls.block_size = 64
@@ -136,7 +136,7 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
      @property
      def gil_minsize(self):
 -        return sha2._GIL_MINSIZE
-+        return sha2._GIL_MINSIZE  # ty: ignore[unresolved-attribute]
++        return sha2._GIL_MINSIZE  # ty: ignore[missing-union-attribute]
  
  
  @hashlib_helper.requires_openssl_hashdigest('sha256')
@@ -144,12 +144,12 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
  
      def HMAC(self, key, msg=None):
 -        return _hashlib.hmac_new(key, msg, digestmod='sha256')
-+        return _hashlib.hmac_new(key, msg, digestmod='sha256')  # ty: ignore[unresolved-attribute]
++        return _hashlib.hmac_new(key, msg, digestmod='sha256')  # ty: ignore[missing-union-attribute]
  
      @property
      def gil_minsize(self):
 -        return _hashlib._GIL_MINSIZE
-+        return _hashlib._GIL_MINSIZE  # ty: ignore[unresolved-attribute]
++        return _hashlib._GIL_MINSIZE  # ty: ignore[missing-union-attribute]
  
  
  class BuiltinUpdateTestCase(BuiltinModuleMixin,
@@ -158,7 +158,7 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
          # Testing if attributes are of same type.
          h1 = hmac.HMAC.__new__(hmac.HMAC)
 -        h1._init_old(b"key", b"msg", digestmod="sha256")
-+        h1._init_old(b"key", b"msg", digestmod="sha256")  # ty: ignore[unresolved-attribute]
++        h1._init_old(b"key", b"msg", digestmod="sha256")  # ty: ignore[missing-attribute]
          self.assertIsNone(h1._hmac)
          self.assertIsNotNone(h1._inner)
          self.assertIsNotNone(h1._outer)
@@ -167,7 +167,7 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
          # Testing if the copy method created a real copy.
          h1 = hmac.HMAC.__new__(hmac.HMAC)
 -        h1._init_old(b"key", b"msg", digestmod="sha256")
-+        h1._init_old(b"key", b"msg", digestmod="sha256")  # ty: ignore[unresolved-attribute]
++        h1._init_old(b"key", b"msg", digestmod="sha256")  # ty: ignore[missing-attribute]
          h2 = h1.copy()
          # Using id() in case somebody has overridden __eq__/__ne__.
          self.assertNotEqual(id(h1), id(h2))
@@ -211,7 +211,7 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
  
  class HMACCompareDigestTestCase(CompareDigestMixin, unittest.TestCase):
 -    compare_digest = hmac.compare_digest
-+    compare_digest = hmac.compare_digest  # ty: ignore[invalid-method-override]
++    compare_digest = hmac.compare_digest  # ty: ignore[incompatible-method-override]
  
      def test_compare_digest_func(self):
          if openssl_compare_digest is not None:
@@ -220,7 +220,7 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
  
  class OperatorCompareDigestTestCase(CompareDigestMixin, unittest.TestCase):
 -    compare_digest = operator_compare_digest
-+    compare_digest = operator_compare_digest  # ty: ignore[invalid-method-override]
++    compare_digest = operator_compare_digest  # ty: ignore[incompatible-method-override]
  
  
  class PyMiscellaneousTests(unittest.TestCase):
@@ -251,7 +251,7 @@ Type-check test_hmac against the stdlib stubs: suppress the optional accelerator
      def assert_hmac_blake_correctness(self, digest, key, msg, hashfunc):
          self.assertIsInstance(digest, bytes)
 -        expect = hmac._compute_digest_fallback(key, msg, hashfunc)
-+        expect = hmac._compute_digest_fallback(key, msg, hashfunc)  # ty: ignore[unresolved-attribute]
++        expect = hmac._compute_digest_fallback(key, msg, hashfunc)  # ty: ignore[missing-attribute]
          self.assertEqual(digest, expect)
  
      def test_compute_blake2b_32(self):
