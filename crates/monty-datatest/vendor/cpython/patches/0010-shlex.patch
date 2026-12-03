@@ -1,23 +1,17 @@
-Defer imports used only by methods Monty cannot run (string, tempfile, unittest.mock, test.support).
+Defer imports used only by methods Monty cannot run (string, tempfile, unittest.mock, test.support.import_helper).
 
 --- a/test/test_shlex.py
 +++ b/test/test_shlex.py
-@@ -2,12 +2,13 @@
+@@ -2,12 +2,8 @@
  import itertools
  import os
  import shlex
 -import string
 -import tempfile
-+import sys
  import unittest
 -from unittest.mock import patch
--from test.support import cpython_only
+ from test.support import cpython_only
 -from test.support import import_helper
-+if sys.platform == 'monty':
-+    def cpython_only(test):
-+        return test
-+else:
-+    from test.support import cpython_only
  
  
  # The original test data set was from shellwords, by Hartmut Goebel.

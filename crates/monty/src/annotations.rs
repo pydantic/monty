@@ -16,7 +16,7 @@ use crate::{
     heap_data::FunctionDefaults,
     intern::{FunctionId, StaticStrings},
     modules::ModuleFunctions,
-    types::{Dict, dict},
+    types::{Dict, dict, str::PyStr},
     value::Value,
 };
 
@@ -36,14 +36,14 @@ def __monty_class_annotations(cls, annotate, classdict, call_annotate, cache):
 /// `f.__name__`, `f.__qualname__`, `f.__doc__`, `f.__module__`, `f.__annotate__`,
 /// `f.__annotations__`, `f.__defaults__`, and `f.__kwdefaults__` of a `def`,
 /// closure, or function with defaults; `None` for any other name.
-pub(crate) fn function_getattr(
+pub(crate) fn function_getattr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
     defaults: &[Value],
-    attr: &str,
-    vm: &mut VM<'_>,
+    attr: &PyStr<'h>,
+    vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
-    match attr {
+    match attr.as_str(vm) {
         "__name__" | "__qualname__" => {
             let function = vm.interns.get_function(func_id);
             Some(Ok(CallResult::Value(Value::InternString(function.name.name_id))))
@@ -78,13 +78,13 @@ pub(crate) fn function_getattr(
 
 /// Calls a function attribute (`f.__annotate__(format)`, etc.).
 /// `None` for any unknown attribute name.
-pub(crate) fn function_call_attr(
+pub(crate) fn function_call_attr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
     defaults: &[Value],
-    attr: &str,
+    attr: &PyStr<'h>,
     args: ArgValues,
-    vm: &mut VM<'_>,
+    vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
     // The guard releases `args` when there is no attribute or computing it fails.
     let mut args_guard = DropGuard::new(args, vm);

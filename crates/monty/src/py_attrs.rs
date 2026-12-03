@@ -8,8 +8,8 @@ use crate::{
     heap::{DropGuard, DropWithContext},
     intern::{StaticStrings, StringId},
     py_value::PyValue,
-    types::{BoundMethod, PyTrait, Type, TypeRef},
-    value::{EitherStr, Value},
+    types::{BoundMethod, PyTrait, Type, TypeRef, str::PyStr},
+    value::Value,
 };
 
 /// The receiver is the bound class object, including when called through an instance.
@@ -51,12 +51,12 @@ impl NativeMethod {
     /// Calls the method as a function, using the first positional argument as the
     /// receiver for an instance method.
     pub(crate) fn call_unbound(self, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        self.owner.call_on_class(&EitherStr::Interned(self.name), args, vm)
+        self.owner.call_on_class(&PyStr::Interned(self.name), args, vm)
     }
 
     /// Binds an instance after checking that it belongs to the defining type or a subtype.
     pub(crate) fn bind(self, receiver: &Value, vm: &VM<'_>) -> RunResult<Value> {
-        check_receiver(self.owner, &EitherStr::Interned(self.name), receiver, vm)?;
+        check_receiver(self.owner, &PyStr::Interned(self.name), receiver, vm)?;
         Ok(BoundMethod::allocate(
             receiver.clone_with_heap(vm),
             Value::NativeMethod(self),
@@ -109,8 +109,8 @@ impl PyAttrs<'_> for NativeMethod {
 }
 
 /// A class read returns its descriptor or constant. An instance read binds the receiver.
-pub(crate) fn read_member(ty: Type, attr: &EitherStr, instance: Option<&Value>, vm: &mut VM<'_>) -> Option<Value> {
-    let key = attr.static_string(vm.interns)?;
+pub(crate) fn read_member<'h>(ty: Type, attr: &PyStr<'h>, instance: Option<&Value>, vm: &mut VM<'h>) -> Option<Value> {
+    let key = attr.static_string(vm)?;
     let (owner, definition) = ty.lookup_static_attr(key)?;
     let receiver = match definition {
         AttrDef::Value(get) => return instance.is_none().then(|| get(vm)),
@@ -139,12 +139,12 @@ pub(crate) fn native_method_value(owner: Type, key: StaticStrings, receiver: Opt
 /// Calls an instance method through a type, taking the receiver from the first positional argument.
 ///
 /// Validates the receiver against the defining type and adapts supported native subtypes.
-pub(crate) fn call_unbound(
+pub(crate) fn call_unbound<'h>(
     owner: Type,
-    attr: &EitherStr,
+    attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
-    vm: &mut VM<'_>,
+    vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
     let (receiver, args) = match take_receiver(args) {
         Ok(parts) => parts,
@@ -153,7 +153,7 @@ pub(crate) fn call_unbound(
             return Err(ExcType::type_error(format!(
                 "unbound method {}.{}() needs an argument",
                 owner.dunder_name(),
-                attr.as_str(vm.interns),
+                attr.as_str(vm),
             )));
         }
     };
@@ -165,12 +165,12 @@ pub(crate) fn call_unbound(
     call_method(owner, &mut receiver.py_value(vm), attr, call, args, vm)
 }
 
-fn check_receiver(owner: Type, attr: &EitherStr, receiver: &Value, vm: &VM<'_>) -> RunResult<()> {
+fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &Value, vm: &VM<'h>) -> RunResult<()> {
     let receiver_type = receiver.py_type(vm);
     if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
         return Err(ExcType::type_error(format!(
             "descriptor '{}' for '{}' objects doesn't apply to a '{}' object",
-            attr.as_str(vm.interns),
+            attr.as_str(vm),
             owner.name(),
             receiver.py_type_name(vm),
         )));
@@ -182,7 +182,7 @@ fn check_receiver(owner: Type, attr: &EitherStr, receiver: &Value, vm: &VM<'_>) 
 pub(crate) fn call_method<'h>(
     owner: Type,
     receiver: &mut PyValue<'h>,
-    attr: &EitherStr,
+    attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
     vm: &mut VM<'h>,
@@ -198,7 +198,7 @@ pub(crate) fn call_method<'h>(
 
 /// Adapts a base descriptor to a native subtype with a different payload.
 pub(crate) type SubtypeCall =
-    for<'h> fn(&mut PyValue<'h>, &EitherStr, MethodCall, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
+    for<'h> fn(&mut PyValue<'h>, &PyStr<'h>, MethodCall, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 
 /// A table adapter could not project the receiver to its declared native view.
 pub(crate) fn invalid_receiver(name: StaticStrings, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {

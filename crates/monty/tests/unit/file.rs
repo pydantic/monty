@@ -1,9 +1,8 @@
-use monty_types::{PrintWriter, ResourceTracker};
+use monty_types::ResourceTracker;
 
 use super::*;
 use crate::{
     defer_drop_mut,
-    heap::HeapReader,
     intern::CompileInterns,
     run::{Program, SessionTables},
 };
@@ -14,8 +13,7 @@ fn binary_file_reads_interned_bytes_from_buffer() {
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     let id = CompileInterns::direct(&mut tables.interns).intern_bytes(b"\xff\n");
-    HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-        let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+    program.with_test_vm(&mut heap, &mut tables, |vm| {
         let file = vm
             .heap
             .allocate_as(OpenFile::with_state("/data".to_owned(), FileMode::Read(true), 0));

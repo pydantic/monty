@@ -6,7 +6,7 @@ Python.
 
 ## Implemented builtin functions
 
-`abs`, `all`, `any`, `ascii`, `bin`, `chr`, `delattr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
+`abs`, `all`, `any`, `ascii`, `bin`, `callable`, `chr`, `delattr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
 `format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `issubclass`, `iter`, `len`,
 `locals`, `map`, `max`, `min`, `next`, `oct`, `open`, `ord`, `pow`, `print`, `repr`,
 `reversed`, `round`, `setattr`, `sorted`, `sum`, `type`, `zip`.
@@ -27,7 +27,7 @@ These raise `NameError`:
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
 - **Construction / coercion**: `bytearray`, `memoryview`.
-- **Other**: `callable`, `aiter`, `anext`.
+- **Other**: `aiter`, `anext`.
 
 ## Behavioural divergences
 
@@ -108,7 +108,7 @@ These raise `NameError`:
     `s.isdisjoint(t)` is `False` in Monty, which keeps the comparison that
     matched, and `True` in CPython, which restarts the probe and finds the set
     empty.
-    In-place `|=`, `-=`, `^=`, and `&=` also snapshot their right operand before mutation.
+    In-place `|=`, `-=`, `^=`, and `&=` also snapshot their right operand before mutation, as do `difference_update`, `intersection_update`, `symmetric_difference_update`, and `update` for set/frozenset operands.
     Changes to that operand made by user `__eq__` are not observed.
 - **Dict-view set operators re-hash the view's own keys** — `d.keys() - s`,
     `|`, `^` and their reflected forms collect those keys through a
@@ -119,8 +119,9 @@ These raise `NameError`:
     CPython completes, as in `d.keys() - s`; CPython raises too wherever its own
     walk observes the change, as in `s - d.keys()` and `d.items() - s`.
     The operand that is *not* the view is snapshotted before these operators
-    begin, so mutating that one is never observed. Absent mutation every result
-    agrees. `&` and `isdisjoint` walk and probe the same operands as CPython, set-to-set operators do not
+    begin, so mutating that one is never observed. With a `frozenset` on the left and a keys or items view
+    on the right, `-`, `|`, and `^` return a `frozenset` rather than a `set`.
+    `&` and `isdisjoint` walk and probe the same operands as CPython, set-to-set operators do not
     re-hash at all, and dict-view equality (`d.keys() == s`) raises exactly where CPython does.
 - **`enumerate`, `zip` and `reversed` are eager, not lazy** — each returns a `list`, so
     `type(enumerate(x)).__name__` is `'list'` rather than `'enumerate'`.
