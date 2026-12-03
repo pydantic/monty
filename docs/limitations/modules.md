@@ -85,15 +85,6 @@ Common modules that are *not* importable in Monty (non-exhaustive):
 excluded because they would breach the sandbox. Others (`enum`, `operator`)
 are unimplemented and may appear over time.
 
-Some available modules cover only part of their CPython surface: `functools`
-implements only `reduce`, `partial`, `lru_cache`, and `cache`, `copy` only `copy()` and `deepcopy()`,
-`time` everything but `tzset` and the `clock_*` family, `hashlib` everything but `file_digest()` and `scrypt()`,
-`io` the in-memory streams, `open()` and its constants but not the ABCs or `FileIO` (see [io.md](io.md)),
-and `collections` only the four types above; `tomllib` all three of its names, with the argument and exception differences listed in [tomllib.md](tomllib.md).
-The absent names are missing from
-the module namespace rather than stubbed, so they fail type checking as well as
-raising `AttributeError` at runtime; see each module's page for the specifics.
-
 ## Modules the type checker resolves but the runtime does not
 
 `abc`, `enum`, `types`, `typing_extensions`, `_collections_abc` and `_typeshed` support the vendored
@@ -157,13 +148,13 @@ pure-Python functions accept.
 
 - Its functions are Python functions with Python's argument errors and `repr()`, and accept keyword arguments:
     `heapq.heappush(heap=h, item=1)` works where CPython raises `TypeError: _heapq.heappush() takes no keyword arguments`.
+
 - The heap is not checked to be a `list`: a tuple raises `AttributeError: 'tuple' object has no attribute 'append'`
     from `heappush` (CPython: `TypeError: heappush() argument 1 must be list, not tuple`), and any mutable sequence works.
+
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
-`heapq` is also patched because Monty's native iterators have no `__next__` attribute:
-`merge` keeps each input's iterator in its heap entry and calls `next()` on it where CPython binds `it.__next__`.
-The only visible difference is that `merge` ignores a `__next__` assigned on an iterator instance, which CPython calls.
+- `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
 
 ## Star imports
 

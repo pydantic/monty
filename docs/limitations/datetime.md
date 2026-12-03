@@ -181,8 +181,7 @@ The `time` module's wall clocks share the `datetime` source, and its conversion 
 Constructor: `time(hour=0, minute=0, second=0, microsecond=0, tzinfo=None, *, fold=0)`.
 Attributes: `hour`, `minute`, `second`, `microsecond`, `tzinfo`, `fold`.
 Methods: `isoformat(timespec='auto')`, `strftime`, `replace`,
-`utcoffset`, `tzname`, `dst`, `timetuple`.
-`timetuple()` returns an 11-item `struct_time`, as `date.timetuple()` does.
+`utcoffset`, `tzname`, `dst`.
 Class methods: `fromisoformat(time_string)`. `strptime(string, format)`
 — which CPython added in 3.14 — is not implemented and raises `AttributeError`.
 

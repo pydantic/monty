@@ -9,8 +9,6 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     `GeneratorExit` is not an exception class in Monty either (see [exceptions.md](exceptions.md)).
 - `gi_frame`, `gi_code`, `gi_running`, `gi_suspended`, `gi_yieldfrom`, `__name__` and `__qualname__` raise
     `AttributeError`.
-- `send()` and `__next__()` work only as calls: reading `g.send` without calling it raises `AttributeError`, as the
-    dunders of other built-in iterators do (see [iter.md](iter.md)).
 - `repr()` uses the function's name, not its qualified name: `<generator object inner at 0x...>` where CPython gives
     `<generator object outer.<locals>.inner at 0x...>`.
 
@@ -18,8 +16,7 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
 
 - **An unfinished generator never runs its pending `finally` blocks or `with` exits.**
     CPython closes a generator that is garbage collected, raising `GeneratorExit` at the paused `yield`.
-    Monty releases its references without resuming it.
-- **Consumers that advance an iterator in Rust cannot suspend.**
+- **Synchronous consumers cannot suspend inside a generator.**
     `*` unpacking (including `asyncio.gather(*(f(x) for x in xs))`), `list()`, `tuple()`, `sum()`, `sorted()`,
     `str.join()` and the `itertools` adaptors run the generator to completion without returning to the host, so a host
     call in its body raises
@@ -27,13 +24,11 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     where it can be caught.
     Advance the generator with `for`, a list, set or dict comprehension, `next()`, `send()` or `yield from` to allow suspension.
     The same restriction applies to user `__next__` methods; see [iter.md](iter.md).
-- **`yield from` cannot advance a delegate that would suspend outside a Python frame.**
-    A class whose `__next__` is a host function, or a file that has not been read yet, raises
-    `NotImplementedError: yield from: this iterator cannot suspend to the host` inside the delegating generator.
+- **`yield from` cannot delegate to an unread file or to an iterator whose `__next__` is a host function.**
+    These raise `NotImplementedError: yield from: this iterator cannot suspend to the host`.
     A `__next__` written in Python may call host functions.
-- **The `RuntimeError` for a `StopIteration` escaping a generator (PEP 479) loses its exception chain** when a consumer
-    that advances in Rust drove the generator, as for any exception rebuilt after a nested synchronous call (see
-    [exceptions.md](exceptions.md)).
+- **The `RuntimeError` for a `StopIteration` escaping a generator (PEP 479) loses its exception chain**
+    when a synchronous consumer drives the generator (see [exceptions.md](exceptions.md)).
     Under `next()` or `for`, both `__cause__` and `__context__` are the original `StopIteration`.
 - **`StopIteration.value` is lost when the exception is rebuilt from a copy.**
     A `StopIteration` that escapes a nested synchronous call (a `sorted()` key, a `__repr__`, a generator driven by

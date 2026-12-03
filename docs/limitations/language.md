@@ -7,13 +7,7 @@ any code runs.
 
 ## Statements rejected at parse time
 
-- **`class` definitions** — simple classes are supported (instance methods,
-    `__init__`/`__repr__`/`__str__`, class variables of arbitrary expressions).
-    Rejected at parse time: metaclasses (`class Foo(metaclass=M):`), `**kwargs`
-    in a class statement, and class-body statements other than `def`, a simple
-    `name [: T] = <expr>` assignment, `del`, `pass`, or a docstring. Classes can inherit
-    from other classes and `object` but not from native types, and there is no
-    general dunder protocol. See [classes.md](classes.md).
+- **Metaclasses** (`class Foo(metaclass=M):`) and **`**kwargs` in a class statement**. See [classes.md](classes.md).
 - **`async with` statements** — not yet supported.
 - **Async generator functions and expressions** — rejected with `NotImplementedError`.
     See [generators.md](generators.md).
@@ -62,17 +56,14 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
     three are walked before being parsed.
 - A source longer than `CompileOptions::source_scan_threshold` bytes (4 KiB by default) is first scanned token by
     token and rejected with the same `SyntaxError` when its estimated parser nesting exceeds the cap.
-    The scan bounds how much native stack the parser grows on a long source, memory the sandbox allocator does not
-    see; a shorter source cannot nest deeper than its length, so it skips the scan.
 - The scan counts open brackets, indented blocks, prefix operators, `**` right operands, lambda bodies, `else`
     branches, f-string format specs and the `+` and `-` of `case` complex-literal patterns, so one expression holding
     more than 200 of those open at once, with no comma, newline or lower-precedence operator between them, is rejected
     even where CPython would accept it.
     A long literal such as `[-1, -2, ...]` releases the count at every comma.
     A logical line starting with a variable named `case` counts its binary `+` and `-` the same way.
-- The scan also enters string literals, because the type checker parses a forward-reference annotation such as
-    `x: "list[int]"` from the text between the quotes; a string longer than 200 bytes holding more than 200 unbalanced
-    brackets is rejected the same way even when it is plain data.
+- A string literal longer than 200 bytes with more than 200 unbalanced brackets is rejected by the scan even when
+    it is plain data.
 - A source longer than 2,000 bytes whose AST nests more than 2,000 levels deep (300 in debug builds) is rejected with
     the same `SyntaxError` as soon as it is parsed.
     A flat chain such as `1 + 1 + ...` or `a.b.b...` nests one level per link without tripping the scan, and so does
