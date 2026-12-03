@@ -31,6 +31,7 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
     let mut names = HashSet::new();
     let mut entries = Vec::new();
     let mut arms = Vec::new();
+    let mut indices = Vec::new();
 
     for item in &mut input.items {
         match item {
@@ -63,16 +64,13 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
                 let Some((kind, name)) = annotation else {
                     continue;
                 };
-                if method
-                    .attrs
-                    .iter()
-                    .any(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
-                {
+                if method.attrs.iter().any(|attr| attr.path().is_ident("cfg_attr")) {
                     return Err(syn::Error::new_spanned(
                         method,
-                        "conditional Python attributes are not supported",
+                        "use #[cfg] for conditional Python attributes",
                     ));
                 }
+                let cfg: Vec<_> = method.attrs.iter().filter(|attr| attr.path().is_ident("cfg")).collect();
                 if !names.insert(name.to_string()) {
                     return Err(syn::Error::new_spanned(name, "duplicate Python attribute name"));
                 }
@@ -94,9 +92,9 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
                     },
                     Kind::Value => quote!(crate::py_attrs::AttrDef::Value(<#owner>::#handler)),
                 };
-                let index = entries.len();
-                entries.push(quote!((#key, #definition)));
-                arms.push(quote!(#key => Some(Self::TABLE.entries[#index].1)));
+                indices.push(quote!(#(#cfg)* #name));
+                entries.push(quote!(#(#cfg)* (#key, #definition)));
+                arms.push(quote!(#(#cfg)* #key => Some(Self::TABLE.entries[AttrIndex::#name as usize].1)));
             }
             _ => {
                 return Err(syn::Error::new_spanned(
@@ -107,13 +105,19 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
         }
     }
     input.items.retain(|item| matches!(item, ImplItem::Fn(_)));
+    // Cfg-gated enum variants keep lookup indices aligned with the filtered entries.
     table_impl.items.push(syn::parse_quote! {
-        const TABLE: crate::py_attrs::AttrTable = crate::py_attrs::AttrTable {
-            entries: &[#(#entries,)*],
-            lookup: |name| match name {
-                #(#arms,)*
-                _ => None,
-            },
+        const TABLE: crate::py_attrs::AttrTable = {
+            enum AttrIndex {
+                #(#indices,)*
+            }
+            crate::py_attrs::AttrTable {
+                entries: &[#(#entries,)*],
+                lookup: |name| match name {
+                    #(#arms,)*
+                    _ => None,
+                },
+            }
         };
     });
     Ok(quote!(#input #table_impl))
@@ -191,4 +195,53 @@ fn inferred_lifetimes(mut owner: Type) -> Type {
         }
     }
     owner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand;
+
+    #[test]
+    fn rejects_invalid_attribute_declarations() {
+        for (members, expected) in [
+            ("", "declare type Receiver"),
+            ("type Receiver = &bool;", "expected a named receiver type"),
+            ("type Receiver = i32;", "unsupported native receiver type"),
+            ("type Receiver = HeapRead;", "expected a heap payload type"),
+            ("type Receiver = HeapRead<'h>;", "expected a heap payload type"),
+            (
+                "type Receiver = bool; const KEY: u8 = 0;",
+                "#[pyattrs] supports Receiver and associated functions only",
+            ),
+            (
+                "type Receiver = bool; #[pymethod()] fn first() {}",
+                "expected a StaticStrings key",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A, B)] fn first() {}",
+                "expected one StaticStrings key",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] #[pyvalue(B)] fn first() {}",
+                "use one Python attribute annotation per function",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] #[cfg_attr(test, cfg(any()))] fn first() {}",
+                "use #[cfg] for conditional Python attributes",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] fn first() {} #[pyvalue(A)] fn second() {}",
+                "duplicate Python attribute name",
+            ),
+        ] {
+            let input = syn::parse_str(&format!("impl PyAttrs for Methods {{ {members} }}")).unwrap();
+            assert_eq!(expand(input).unwrap_err().to_string(), expected, "{members}");
+        }
+
+        let inherent = syn::parse_quote!(impl Methods {});
+        assert_eq!(
+            expand(inherent).unwrap_err().to_string(),
+            "#[pyattrs] requires a trait implementation"
+        );
+    }
 }

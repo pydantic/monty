@@ -101,8 +101,7 @@ methods and attributes are:
     backing buffer as `read()`.
 - `readline()` — one line from the shared buffer; `''`/`b''` at EOF.
 - `readlines()` — a `list` of all remaining lines.
-- `__iter__()` / `__next__()` — loading an unread file is possible only from `for` loops and `next()`; see the
-    divergences below.
+- `__iter__()` / `__next__()` — iterates the remaining lines. Loading an unread file requires a consumer that can suspend.
 - `tell()` — current position. **Text-mode divergence**: returns a
     char-index, not CPython's opaque byte cookie. Round-trips through
     `seek()` correctly.
@@ -140,22 +139,21 @@ Everything else raises `AttributeError`, including: `truncate()`,
     It can still change the file on storage.
     A subsequent seek from EOF in `wb` refreshes the file length with a host stat call;
     readable files reload their buffer as usual.
-- Synchronous consumers of an unread file (`list(f)`, `enumerate(f)`, `zip(f, …)`, `sorted(f)`, `''.join(f)`, …)
+- Synchronous consumers of an unread file (for example `''.join(f)`)
     cannot issue its host load.
     They raise `NotImplementedError: iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it`
     (`_io.BufferedReader` in binary mode).
     This also applies when they consume the file through `map` or `filter`.
-    Load the buffer first with a read or `seek()`, or use `next()`, a loop or a comprehension.
+    Use `next()`, a `for` loop, a comprehension, or a [collection constructor that accepts lines](iter.md), such as
+    `list(f)`, `tuple(f)`, `set(f)`, `frozenset(f)`, `collections.deque(f)`, or `collections.Counter(f)`.
+    To use a synchronous consumer, load the buffer first with a read or `seek()`.
 - `close()` releases the cached buffer (matching CPython), returning its memory
     when no other value, such as `data = f.read()`, retains it.
 - Reading a closed file always raises `ValueError: I/O operation on closed file.`,
     CPython's text-mode wording; CPython's binary files say `read of closed file`.
 - File I/O is rejected inside callbacks the interpreter evaluates in a
-    synchronous context that cannot suspend to the host — the `key` of
-    `sorted()`/`list.sort()`/`min()`/`max()`, `map` or `filter` callbacks driven by a synchronous consumer
-    (such as `list(map(...))` or `sorted(filter(...))`),
-    `iter(callable, sentinel)`, `defaultdict`'s `default_factory`, and dunder
-    methods that cannot suspend (see [classes.md](classes.md)).
+    synchronous context, including the `key` of `list.sort()`, `map` and `filter` callbacks driven by
+    `str.join()`, `defaultdict`'s `default_factory`, and some [special methods](classes.md).
     The first read that needs the host raises
     `NotImplementedError: OS function 'Path.read_text' cannot suspend in this synchronous context` where CPython
     would simply read.

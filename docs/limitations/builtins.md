@@ -123,16 +123,8 @@ These raise `NameError`:
     on the right, `-`, `|`, and `^` return a `frozenset` rather than a `set`.
     `&` and `isdisjoint` walk and probe the same operands as CPython, set-to-set operators do not
     re-hash at all, and dict-view equality (`d.keys() == s`) raises exactly where CPython does.
-- **`enumerate`, `zip` and `reversed` are eager, not lazy** — each returns a `list`, so
-    `type(enumerate(x)).__name__` is `'list'` rather than `'enumerate'`.
-    The whole result is held in memory, and `enumerate(itertools.count())` never returns until a resource limit trips.
-    Results can be indexed and re-iterated, unlike CPython's iterators.
-    Mutating the source from inside the loop body is not observed, so `dict`, `set` and `collections.deque` do not
-    report mutation during iteration through these builtins.
-    `zip` stops at the shortest input, so pairing an infinite iterable with a finite or empty one stays bounded.
-    See [itertools.md](itertools.md).
-- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `list(map(f, xs))`.
-    Use a comprehension or explicit `next()` when the callback needs to call the host.
+- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `str.join()`.
+    Use `list()`, a comprehension or explicit `next()` when the callback needs to call the host.
     Their iterator attributes have the restrictions listed in [iter.md](iter.md).
 - **Arity-error wording for some str/bytes methods** — a handful of
     keyword-accepting methods (e.g. `str.split`, `str.rsplit` and the `bytes`

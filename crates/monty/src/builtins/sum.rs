@@ -2,14 +2,19 @@
 
 use std::mem;
 
+use smallvec::smallvec;
+
 use crate::{
     args::{ArgValues, FromArgs},
-    bytecode::VM,
+    builtins::{Builtins, BuiltinsFunctions},
+    bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::DropGuard,
+    modules::ModuleFunctions,
     py_value::PyValue,
-    types::{Complex, PyTrait, Type},
+    types::{Complex, PyTrait, Tuple, Type, allocate_tuple},
     value::Value,
 };
 
@@ -31,20 +36,34 @@ struct SumArgs {
 /// Sums the items of an iterable from left to right with an optional start value.
 /// The default start value is 0. Str and bytes start values are explicitly
 /// rejected, pointing at `''.join(seq)` / `b''.join(seq)` instead.
-pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let SumArgs { iterable, start } = SumArgs::from_args(args, vm)?;
+    if vm.interns.legacy_iterator_mode.is_some() || iterable.py_type(vm).is_sync_iterable() {
+        return sum_sync(vm, iterable, start).map(CallResult::Value);
+    }
+    vm.call_frozen_exact(
+        FrozenFunction::Sum,
+        [
+            iterable,
+            start,
+            Value::Builtin(Builtins::Type(Type::Iterator)),
+            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+            Value::Builtin(Builtins::Type(Type::StopIteration)),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SumStart)),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SumPush)),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SumFinish)),
+        ],
+    )
+}
+
+fn sum_sync(vm: &mut VM<'_>, iterable: Value, start: Value) -> RunResult<Value> {
     defer_drop_mut!(start, vm);
 
     let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
 
-    // Reject str/bytes start values - Python explicitly forbids these
-    match start.py_type(vm).native() {
-        Some(Type::Str) => return Err(ExcType::type_error_sum_start("strings", "''")),
-        Some(Type::Bytes) => return Err(ExcType::type_error_sum_start("bytes", "b''")),
-        _ => {}
-    }
+    validate_start(start, vm)?;
     // Take the start value out of its guard (dropping `None` is a no-op).
     let accumulator = mem::replace(start, Value::None);
 
@@ -56,19 +75,109 @@ pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut phase = Phase::start(accumulator, vm);
     while let Some(item) = iter.py_next(vm)? {
         defer_drop!(item, vm);
-        if phase.add(item, vm)? {
-            continue;
-        }
-
-        phase.store(accumulator, vm);
-        let new_value = accumulator.py_add(item, vm)?;
-        let old = mem::replace(accumulator, new_value);
-        old.drop_with(vm);
-        phase = phase.next(item, accumulator, vm);
+        add_item(accumulator, &mut phase, item, vm)?;
     }
     phase.store(accumulator, vm);
 
     Ok(acc_guard.into_inner())
+}
+
+fn validate_start(start: &Value, vm: &VM<'_>) -> RunResult<()> {
+    match start.py_type(vm).native() {
+        Some(Type::Str) => Err(ExcType::type_error_sum_start("strings", "''")),
+        Some(Type::Bytes) => Err(ExcType::type_error_sum_start("bytes", "b''")),
+        _ => Ok(()),
+    }
+}
+
+fn add_item(total: &mut Value, phase: &mut Phase, item: &Value, vm: &mut VM<'_>) -> RunResult<()> {
+    if !phase.add(item, vm)? {
+        phase.store(total, vm);
+        let next = total.py_add(item, vm)?;
+        mem::replace(total, next).drop_with(vm);
+        *phase = phase.next(item, total, vm);
+    }
+    Ok(())
+}
+
+pub(crate) const SOURCE: &str = r"
+def __monty_sum(iterable, start, iter_, next_, stop_iteration, begin, push, finish):
+    iterator = iter_(iterable)
+    state = begin(start)
+    while True:
+        try:
+            item = next_(iterator)
+        except stop_iteration:
+            break
+        state = push(state, item)
+    return finish(state)
+";
+
+/// Packs the native compensated accumulator into ordinary VM values for snapshots.
+fn pack(total: Value, phase: Phase, vm: &VM<'_>) -> Value {
+    let mut fields = smallvec![total];
+    match phase {
+        Phase::Int => fields.push(Value::Int(0)),
+        Phase::Generic => fields.push(Value::Int(1)),
+        Phase::Float(real) => fields.extend([Value::Float(real.hi), Value::Float(real.lo)]),
+        Phase::Complex(real, imag) => fields.extend([
+            Value::Float(real.hi),
+            Value::Float(real.lo),
+            Value::Float(imag.hi),
+            Value::Float(imag.lo),
+        ]),
+    }
+    allocate_tuple(fields, vm.heap)
+}
+
+fn unpack(state: &Value, vm: &VM<'_>) -> (Value, Phase) {
+    let fields = state.get_as::<Tuple>(vm.heap).expect("sum state is a tuple").as_slice();
+    let phase = match &fields[1..] {
+        [Value::Int(0)] => Phase::Int,
+        [Value::Int(1)] => Phase::Generic,
+        [Value::Float(hi), Value::Float(lo)] => Phase::Float(CompensatedSum { hi: *hi, lo: *lo }),
+        [
+            Value::Float(re),
+            Value::Float(re_lo),
+            Value::Float(im),
+            Value::Float(im_lo),
+        ] => Phase::Complex(
+            CompensatedSum { hi: *re, lo: *re_lo },
+            CompensatedSum { hi: *im, lo: *im_lo },
+        ),
+        _ => unreachable!("sum state has a known phase"),
+    };
+    (fields[0].clone_with_heap(vm), phase)
+}
+
+pub(crate) fn start(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let total = args.get_one_arg("sum_start", vm.heap)?;
+    let mut total = DropGuard::new(total, vm);
+    let (value, vm) = total.as_parts();
+    validate_start(value, vm)?;
+    let phase = Phase::start(value, vm);
+    let (value, vm) = total.into_parts();
+    Ok(pack(value, phase, vm))
+}
+
+pub(crate) fn push(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let (state, item) = args.get_two_args("sum_push", vm.heap)?;
+    defer_drop!(state, vm);
+    defer_drop!(item, vm);
+    let (total, mut phase) = unpack(state, vm);
+    let mut total = DropGuard::new(total, vm);
+    let (value, vm) = total.as_parts_mut();
+    add_item(value, &mut phase, item, vm)?;
+    let (total, vm) = total.into_parts();
+    Ok(pack(total, phase, vm))
+}
+
+pub(crate) fn finish(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let state = args.get_one_arg("sum_finish", vm.heap)?;
+    defer_drop!(state, vm);
+    let (mut value, phase) = unpack(state, vm);
+    phase.store(&mut value, vm);
+    Ok(value)
 }
 
 /// CPython's fast paths through `sum()`, in the order it tries them.
@@ -76,6 +185,7 @@ pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The float and complex paths keep a compensated running total instead of
 /// adding item by item, so `sum([0.1] * 10) == 1.0`. Once an item doesn't fit
 /// a path, the total is stored and the sum moves on to a later path for good.
+#[derive(Clone, Copy)]
 enum Phase {
     /// The total is an int and every item so far was an int or bool.
     Int,

@@ -142,9 +142,8 @@ fn drive_source<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> R
         return Ok(None);
     };
     defer_drop!(source, vm);
-    if let Some(item) = next_source(source, vm)? {
-        Ok(Some(item))
-    } else {
+    let result = next_source(source, vm);
+    if !matches!(result, Ok(Some(_))) && (result.is_ok() || vm.interns.legacy_iterator_mode.is_none()) {
         let ItertoolsIter::Pairwise(pairwise) = iter.get_mut(vm.heap) else {
             unreachable!("dispatched on Kind::Pairwise")
         };
@@ -154,6 +153,6 @@ fn drive_source<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> R
         let (source, previous) = (pairwise.source.take(), pairwise.previous.take());
         source.drop_with(vm);
         previous.drop_with(vm);
-        Ok(None)
     }
+    result
 }

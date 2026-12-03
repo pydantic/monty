@@ -142,10 +142,6 @@ Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase
 
 `shlex.shlex()` with `instream=None` (the default) raises `AttributeError` on the first token read because Monty's
 `sys.stdin` is `None` (see [sys.md](sys.md)).
-`shlex.split(f)` and `list(lex)` on an unread file from `open()` raise `NotImplementedError` because `list()` cannot
-suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
-Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`
-or a comprehension (bare `shlex.shlex(f)` defaults to `posix=False`, `whitespace_split=False` and `commenters='#'`).
 
 `heapq` always uses the pure-Python definitions; CPython replaces them with its `_heapq` C accelerator.
 The type checker resolves `_heapq` for the `heapq` stub, but the runtime reserves the name: `import _heapq` raises

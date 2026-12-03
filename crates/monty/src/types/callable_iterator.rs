@@ -1,20 +1,18 @@
 //! The `callable_iterator` produced by the two-argument `iter(callable, sentinel)`.
-//!
-//! Unlike every other iterator, this one re-enters Python on each step, which
-//! drives the two unusual things about it: the heap borrow must be released
-//! before the call (see [`HeapRead::py_next`]), and its two owned refs live in
-//! the iterator itself rather than in a container it points at.
 
 use std::mem;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, FromArgs},
+    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::RunResult,
-    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
+    heap::{DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead},
+    modules::ModuleFunctions,
     types::{PyTrait, Type, TypeRef},
     value::Value,
 };
@@ -83,55 +81,45 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CallableIterator> {
         Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
 
-    /// Calls `callable()` and yields the result unless `sentinel == result`.
-    ///
-    /// The heap borrow is resolved to owned clones and released BEFORE the call:
-    /// `callable` re-enters Python and may reach this same iterator through a
-    /// nested `next()`, which would alias the `UnsafeCell` if a borrow were held
-    /// across it (`iter__reentrant.py` covers exactly that).
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let resolved = {
-            let this = self.get(vm.heap);
-            if this.done {
-                None
-            } else {
-                Some((
-                    this.callable.clone_with_heap(vm.heap),
-                    this.sentinel.clone_with_heap(vm.heap),
-                ))
-            }
-        };
-        let Some((callable, sentinel)) = resolved else {
+        let this = self.get(vm.heap);
+        if this.done {
             return Ok(None);
-        };
-
-        let next = callable_next(callable, sentinel, vm)?;
-        if next.is_none() {
-            // Exhausted. CPython's `calliter_iternext` `Py_CLEAR`s both refs
-            // here, so a spent-but-still-referenced iterator does not pin the
-            // callable's captured state; take them out under the borrow and drop
-            // once it has ended.
-            let (callable, sentinel) = {
-                let this = self.get_mut(vm.heap);
-                this.done = true;
-                (
-                    mem::replace(&mut this.callable, Value::None),
-                    mem::replace(&mut this.sentinel, Value::None),
-                )
-            };
-            callable.drop_with(vm);
-            sentinel.drop_with(vm);
         }
-        Ok(next.map(CallResult::Value))
+        let callable = this.callable.clone_with_heap(vm);
+        let sentinel = this.sentinel.clone_with_heap(vm);
+        if vm.interns.legacy_iterator_mode.is_some() {
+            let item = legacy_next(callable, sentinel, vm)?;
+            if item.is_none() {
+                self.close(vm);
+            }
+            return Ok(item.map(CallResult::Value));
+        }
+        let args = [
+            self.clone_value(vm.heap),
+            callable,
+            sentinel,
+            Value::Builtin(Builtins::Type(Type::StopIteration)),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CallableIterFinish)),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CallableIterCheck)),
+        ];
+        vm.call_frozen_exact(FrozenFunction::CallableIterNext, args).map(Some)
     }
 }
 
-/// Calls `callable()` once, returning `None` when `sentinel == result` or
-/// the call raises `StopIteration`.
-///
-/// Takes both values by ownership: the caller has already cloned them out of the
-/// iterator so that no heap borrow is live across the re-entrant call.
-fn callable_next(callable: Value, sentinel: Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+impl<'h> HeapObjectRead<'h, CallableIterator> {
+    fn close(&self, vm: &mut VM<'h>) {
+        let this = self.get_mut(vm.heap);
+        this.done = true;
+        let refs = (
+            mem::replace(&mut this.callable, Value::None),
+            mem::replace(&mut this.sentinel, Value::None),
+        );
+        refs.drop_with(vm);
+    }
+}
+
+fn legacy_next(callable: Value, sentinel: Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     defer_drop!(callable, vm);
     defer_drop!(sentinel, vm);
     let result = match vm.evaluate_function(callable, ArgValues::Empty) {
@@ -149,5 +137,60 @@ fn callable_next(callable: Value, sentinel: Value, vm: &mut VM<'_>) -> RunResult
         Ok(None)
     } else {
         Ok(Some(result.into_inner()))
+    }
+}
+
+pub(crate) const CALLABLE_ITER_NEXT_SOURCE: &str = r"
+def __monty_callable_iter_next(iterator, callable_, sentinel, stop_iteration, finish, check):
+    try:
+        result = callable_()
+    except stop_iteration:
+        finish(iterator)
+    else:
+        return check(iterator, sentinel, result)
+    raise stop_iteration
+";
+
+pub(crate) fn finish(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let iterator = args.get_one_arg("callable_iter_finish", vm.heap)?;
+    defer_drop!(iterator, vm);
+    close(iterator, vm);
+    Ok(Value::None)
+}
+
+fn close(iterator: &Value, vm: &mut VM<'_>) {
+    let iterator = iterator
+        .read_as::<CallableIterator>(vm.heap)
+        .expect("frame retains its callable iterator");
+    iterator.close(vm);
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "callable_iter_check", style = unpack)]
+struct CheckArgs {
+    #[from_args(pos_only)]
+    iterator: Value,
+    #[from_args(pos_only)]
+    sentinel: Value,
+    #[from_args(pos_only)]
+    result: Value,
+}
+
+pub(crate) fn check(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let CheckArgs {
+        iterator,
+        sentinel,
+        result,
+    } = CheckArgs::from_args(args, vm)?;
+    defer_drop!(iterator, vm);
+    defer_drop!(sentinel, vm);
+    let mut result = DropGuard::new(result, vm);
+    let (value, vm) = result.as_parts_mut();
+    // The sentinel is the left operand, observable with asymmetric equality.
+    if sentinel.py_eq(value, vm)? {
+        close(iterator, vm);
+        Err(ExcType::stop_iteration())
+    } else {
+        Ok(result.into_inner())
     }
 }

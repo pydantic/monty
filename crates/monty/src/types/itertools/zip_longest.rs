@@ -87,7 +87,18 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
             None => None,
             Some(source) => {
                 defer_drop!(source, vm);
-                next_source(source, vm)?
+                match next_source(source, vm) {
+                    Ok(item) => item,
+                    Err(error) => {
+                        if vm.interns.legacy_iterator_mode.is_none() {
+                            let ItertoolsIter::ZipLongest(zip) = iter.get_mut(vm.heap) else {
+                                unreachable!()
+                            };
+                            zip.active = 0;
+                        }
+                        return Err(error);
+                    }
+                }
             }
         };
         if let Some(item) = item {

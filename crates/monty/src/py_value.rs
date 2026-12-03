@@ -272,7 +272,7 @@ impl<'h> PyValue<'h> {
                     | PyValue::DictItemIterator(_)
                     | PyValue::DictValueIterator(_)
                     | PyValue::SetIterator(_)
-            )
+            ) || matches!(source, PyValue::MapFilter(adaptor) if adaptor.get(vm.heap).advances_natively())
         })
     }
 
@@ -475,6 +475,8 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         match self {
             // A user-defined class is an iterator only if it defines `__next__`.
             Self::Instance(inst) => inst.py_is_iterator(vm),
+            // Open files share a type with the stdout and stderr markers.
+            Self::OpenFile(file) if vm.interns.legacy_iterator_mode.is_none() => file.py_is_iterator(vm),
             // Every built-in iterator is identified by its type, so there is no
             // list to keep in step with new iterator types here.
             other => other.py_type(vm).is_iterator(),

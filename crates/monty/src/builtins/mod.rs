@@ -4,7 +4,7 @@
 //! Each builtin function has its own submodule for organization.
 
 mod abs;
-mod all;
+pub(crate) mod all;
 mod any;
 pub(crate) mod ascii;
 mod bin;
@@ -12,7 +12,7 @@ mod callable;
 mod chr;
 mod delattr;
 mod divmod;
-mod enumerate;
+pub(crate) mod enumerate;
 pub(crate) mod eval_exec;
 pub(crate) mod filter;
 mod format;
@@ -27,7 +27,7 @@ pub(crate) mod iter;
 mod len;
 mod locals;
 pub(crate) mod map;
-mod min_max; // min and max share implementation
+pub(crate) mod min_max; // min and max share implementation
 pub(crate) use min_max::candidate_wins;
 pub(crate) mod next;
 pub(crate) mod object;
@@ -38,13 +38,14 @@ mod ord;
 mod pow;
 mod print;
 mod repr;
-mod reversed;
+pub(crate) mod reversed;
 mod round;
 mod setattr;
-mod sorted;
-mod sum;
+pub(crate) mod sorted;
+pub(crate) mod sum;
+pub(crate) mod truth;
 pub(crate) mod type_;
-mod zip;
+pub(crate) mod zip;
 
 use std::{fmt, fmt::Write, str::FromStr};
 
@@ -52,6 +53,7 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     exception_private::{ExcType, RunResult},
+    intern::LegacyIteratorMode,
     types::Type,
     value::Value,
 };
@@ -93,12 +95,29 @@ impl From<DumpedBuiltins> for Builtins {
 impl Builtins {
     /// Resolves builtin names that evaluate directly to singleton values.
     #[must_use]
-    pub fn value_from_name(name: &str) -> Option<Value> {
+    pub fn value_from_name(name: &str, mode: Option<LegacyIteratorMode>) -> Option<Value> {
         match name {
             "Ellipsis" => Some(Value::Ellipsis),
             "NotImplemented" => Some(Value::NotImplemented),
-            _ => name.parse::<Self>().ok().map(Value::Builtin),
+            _ => Self::for_name(name, mode).map(Value::Builtin),
         }
+    }
+
+    pub(crate) fn for_name(name: &str, mode: Option<LegacyIteratorMode>) -> Option<Self> {
+        if let Some(mode) = mode {
+            let function = match name {
+                "enumerate" => Some(BuiltinsFunctions::Enumerate),
+                "reversed" => Some(BuiltinsFunctions::Reversed),
+                "zip" => Some(BuiltinsFunctions::Zip),
+                "map" if mode == LegacyIteratorMode::Eager => Some(BuiltinsFunctions::Map),
+                "filter" if mode == LegacyIteratorMode::Eager => Some(BuiltinsFunctions::Filter),
+                _ => None,
+            };
+            if let Some(function) = function {
+                return Some(Self::Function(function));
+            }
+        }
+        name.parse().ok()
     }
 
     /// Calls this builtin, allowing builtins that need host involvement to yield.
@@ -158,15 +177,22 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
     fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let r = match self {
             Self::Abs => abs::builtin_abs(vm, args),
-            Self::All => all::builtin_all(vm, args),
-            Self::Any => any::builtin_any(vm, args),
+            Self::All => return all::builtin_all(vm, args),
+            Self::Any => return any::builtin_any(vm, args),
             Self::Ascii => ascii::builtin_ascii(vm, args),
             Self::Bin => bin::builtin_bin(vm, args),
             Self::Callable => callable::builtin_callable(vm, args),
             Self::Chr => chr::builtin_chr(vm, args),
             Self::Divmod => divmod::builtin_divmod(vm, args),
-            Self::Enumerate => enumerate::builtin_enumerate(vm, args),
+            Self::Enumerate if vm.interns.legacy_iterator_mode.is_some() => enumerate::legacy_enumerate(vm, args),
+            Self::Enumerate => return enumerate::builtin_enumerate(vm, args),
+            Self::Filter if vm.interns.legacy_iterator_mode == Some(LegacyIteratorMode::Eager) => {
+                filter::legacy_filter(vm, args)
+            }
             Self::Filter => return filter::builtin_filter(vm, args),
+            Self::Map if vm.interns.legacy_iterator_mode == Some(LegacyIteratorMode::Eager) => {
+                map::legacy_map(vm, args)
+            }
             Self::Map => return map::builtin_map(vm, args),
             Self::Format => format::builtin_format(vm, args),
             // `getattr()` / `hasattr()` may suspend a lazy host attribute lookup.
@@ -178,8 +204,8 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Isinstance => isinstance::builtin_isinstance(vm, args),
             Self::Issubclass => issubclass::builtin_issubclass(vm, args),
             Self::Len => len::builtin_len(vm, args),
-            Self::Max => min_max::builtin_max(vm, args),
-            Self::Min => min_max::builtin_min(vm, args),
+            Self::Max => return min_max::builtin_max(vm, args),
+            Self::Min => return min_max::builtin_min(vm, args),
             // `next()` on an unread file yields the read that loads it.
             Self::Next => return next::builtin_next(vm, args),
             Self::Oct => oct::builtin_oct(vm, args),
@@ -189,7 +215,8 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Pow => pow::builtin_pow(vm, args),
             Self::Print => print::builtin_print(vm, args),
             Self::Repr => repr::builtin_repr(vm, args),
-            Self::Reversed => reversed::builtin_reversed(vm, args),
+            Self::Reversed if vm.interns.legacy_iterator_mode.is_some() => reversed::legacy_reversed(vm, args),
+            Self::Reversed => return reversed::builtin_reversed(vm, args),
             Self::Round => round::builtin_round(vm, args),
             Self::Delattr => return delattr::builtin_delattr(vm, args),
             Self::Setattr => return setattr::builtin_setattr(vm, args),
@@ -198,10 +225,11 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::ObjectInit => object::builtin_object_init(vm, args),
             Self::ObjectInitSubclass => object::builtin_object_init_subclass(vm, args),
             Self::TypeMro => type_::builtin_type_mro(vm, args),
-            Self::Sorted => sorted::builtin_sorted(vm, args),
-            Self::Sum => sum::builtin_sum(vm, args),
+            Self::Sorted => return sorted::builtin_sorted(vm, args),
+            Self::Sum => return sum::builtin_sum(vm, args),
             Self::Type => return type_::builtin_type(vm, args),
-            Self::Zip => zip::builtin_zip(vm, args),
+            Self::Zip if vm.interns.legacy_iterator_mode.is_some() => zip::legacy_zip(vm, args),
+            Self::Zip => return zip::builtin_zip(vm, args),
             // `eval()` / `exec()` push the compiled snippet's frame.
             Self::Eval => return eval_exec::builtin_eval(vm, args),
             Self::Exec => return eval_exec::builtin_exec(vm, args),

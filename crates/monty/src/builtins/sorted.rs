@@ -1,13 +1,19 @@
 //! Implementation of the sorted() builtin function.
 
 use crate::{
-    args::ArgValues,
-    bytecode::VM,
+    args::{ArgValues, FromArgs, KwargsValues},
+    builtins::Builtins,
+    bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, Heap},
+    modules::ModuleFunctions,
     resource_checks::check_estimated_size,
-    sorting::parse_and_sort,
-    types::{List, iter::collect_owned_iterable, sequence::SequenceItems},
+    sorting::{parse_and_sort, parse_args, sort_precomputed, sort_values},
+    types::{
+        List, PyTrait, Tuple, TupleVec, Type, allocate_tuple, iter::collect_owned_iterable, sequence::SequenceItems,
+    },
     value::{VALUE_SIZE, Value},
 };
 
@@ -33,7 +39,7 @@ fn clone_items_with_checks(items: SequenceItems<'_>, heap: &Heap) -> Result<Vec<
 /// to [`parse_and_sort`] — the same entry point `list.sort` uses — so
 /// unknown-kwarg errors uniformly read `sort() got an unexpected keyword
 /// argument 'X'` without any wording overrides.
-pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (mut pos_iter, kwargs) = args.into_parts();
     let pos_count = pos_iter.len();
     if pos_count != 1 {
@@ -42,7 +48,28 @@ pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         return Err(ExcType::type_error_expected_exact("sorted", 1, pos_count));
     }
     let iterable = pos_iter.next().expect("checked pos_count == 1");
+    if vm.interns.legacy_iterator_mode.is_some() || kwargs.is_empty() && iterable.py_type(vm).is_sync_iterable() {
+        return sorted_sync(iterable, kwargs, vm).map(CallResult::Value);
+    }
+    let keywords = allocate_tuple(
+        kwargs
+            .into_iter()
+            .flat_map(|(key, value)| [key, value])
+            .collect::<TupleVec>(),
+        vm.heap,
+    );
+    vm.call_frozen_exact(
+        FrozenFunction::Sorted,
+        [
+            iterable,
+            keywords,
+            Value::Builtin(Builtins::Type(Type::List)),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SortedPrepare)),
+        ],
+    )
+}
 
+fn sorted_sync(iterable: Value, kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let items = if let Some(items) = SequenceItems::from_value(&iterable, vm.heap) {
         let res = clone_items_with_checks(items, vm.heap);
         iterable.drop_with(vm);
@@ -76,4 +103,81 @@ pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let (items, vm) = items_guard.into_parts();
     Ok(Value::allocate(List::new(items), vm.heap))
+}
+
+pub(crate) const SOURCE: &str = r"
+def __monty_sorted(iterable, keywords, list_, prepare):
+    return prepare(list_(iterable), keywords)
+";
+
+pub(crate) const KEYS_SOURCE: &str = r"
+def __monty_sorted_keys(items, key, reverse, truth, finish):
+    reverse = truth(reverse)
+    keys = None if key is None else [key(item) for item in items]
+    return finish(items, keys, reverse)
+";
+
+pub(crate) fn prepare(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let (items, keywords) = args.get_two_args("sorted_prepare", vm.heap)?;
+    let mut items = DropGuard::new(items, vm);
+    let parsed = {
+        let vm = items.ctx();
+        defer_drop!(keywords, vm);
+        let fields = keywords
+            .get_as::<Tuple>(vm.heap)
+            .expect("sorted retains keyword pairs")
+            .as_slice();
+        let pairs = fields
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[name, value]| (name.clone_with_heap(vm), value.clone_with_heap(vm)))
+            .collect();
+        parse_args(ArgValues::Kwargs(KwargsValues::Pairs(pairs)), vm)?
+    };
+    let (key, reverse) = parsed;
+    let (items, vm) = items.into_parts();
+    vm.call_frozen_exact(
+        FrozenFunction::SortedKeys,
+        [
+            items,
+            key,
+            reverse,
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::TruthTest)),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SortedFinish)),
+        ],
+    )
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "sorted_finish")]
+struct FinishArgs {
+    #[from_args(pos_only)]
+    items: Value,
+    #[from_args(pos_only)]
+    keys: Value,
+    #[from_args(pos_only)]
+    reverse: bool,
+}
+
+pub(crate) fn finish(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let FinishArgs { items, keys, reverse } = FinishArgs::from_args(args, vm)?;
+    let mut result = DropGuard::new(items, vm);
+    {
+        let (items, vm) = result.as_parts();
+        defer_drop!(keys, vm);
+        let items = items.read_as::<List>(vm.heap).expect("sorted retains a private list");
+        let mut values_guard = DropGuard::new(items.get_mut(vm.heap).take_items(), vm);
+        let (values, vm) = values_guard.as_parts_mut();
+        if let Some(keys) = keys.read_as::<List>(vm.heap) {
+            let keys = keys.get_mut(vm.heap).take_items();
+            defer_drop!(keys, vm);
+            sort_precomputed(values, keys, reverse, vm)?;
+        } else {
+            sort_values(values, None, reverse, vm)?;
+        }
+        let (values, vm) = values_guard.into_parts();
+        *items.get_mut(vm.heap) = List::new(values);
+    }
+    Ok(result.into_inner())
 }

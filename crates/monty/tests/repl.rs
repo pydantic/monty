@@ -3,7 +3,7 @@
 //! The REPL session keeps heap/global namespace state between snippets and executes
 //! only the newly fed snippet each time.
 
-use std::fmt::Write;
+use std::{fmt::Write, iter::once};
 
 use insta::{allow_duplicates, assert_snapshot};
 use monty::{
@@ -1387,6 +1387,336 @@ fn repl_suspendable_adaptor_idle_state_and_defaults() {
     }
 }
 
+/// Restore `zip` between rows and after it has consumed the first item of a row.
+#[test]
+fn repl_suspendable_zip_and_enumerate() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl
+        .feed_start(
+            "pairs = zip([10, 20, 30], enumerate(source, start=9))\nassert source.next_calls == 0",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (repl, _) = resume_iteration_events(progress, [("iter", vec![])]);
+    let repl = round_trip_repl(&repl);
+    let progress = repl.feed_start(
+        "assert next(pairs) == (10, (9, 1))\nassert tuple(pairs) == ((20, (10, 2)), (30, (11, 3)))\nsource.next_calls",
+        vec![],
+        PrintWriter::Disabled,
+    ).unwrap();
+    let (_, value) = resume_iteration_events(progress, [("next", vec![1]), ("next", vec![2]), ("next", vec![3])]);
+    assert_eq!(value, MontyObject::int(3));
+}
+
+#[test]
+fn repl_suspendable_reversed_protocols() {
+    let (repl, _) = init_repl(
+        r"
+class Hook:
+    def __reversed__(self):
+        ext_fn('reversed')
+        return iter([42])
+
+class Sequence:
+    def __len__(self):
+        ext_fn('len')
+        return 3
+
+    def __getitem__(self, index):
+        ext_fn('getitem', index)
+        if index == 1:
+            raise IndexError('early end')
+        return index
+",
+    );
+    let progress = repl.feed_start(
+        "assert list(reversed(Hook())) == [42]\nitems = reversed(Sequence())\nassert list(items) == [2]\nassert next(items, 99) == 99\n42",
+        vec![],
+        PrintWriter::Disabled,
+    ).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("reversed", vec![]),
+            ("len", vec![]),
+            ("getitem", vec![2]),
+            ("getitem", vec![1]),
+        ],
+    );
+    assert_eq!(value, MontyObject::int(42));
+}
+
+#[test]
+fn repl_suspendable_enumerate_index_and_callable_iterator() {
+    let (repl, _) = init_repl(
+        r"
+class Index:
+    def __index__(self):
+        ext_fn('index')
+        return 2**63 - 1
+
+i = 0
+
+def step():
+    global i
+    i += 1
+    ext_fn('step', i)
+    if i == 3:
+        raise StopIteration('finished')
+    return i
+",
+    );
+    let progress = repl.feed_start(
+        "items = enumerate(iter(step, 99), start=Index())\nassert i == 0\nassert list(items) == [(2**63 - 1, 1), (2**63, 2)]\nassert next(items, None) is None\ni",
+        vec![],
+        PrintWriter::Disabled,
+    ).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("index", vec![]),
+            ("step", vec![1]),
+            ("step", vec![2]),
+            ("step", vec![3]),
+        ],
+    );
+    assert_eq!(value, MontyObject::int(3));
+}
+
+#[test]
+fn repl_suspendable_builtin_consumers() {
+    let source = format!("{SUSPENDABLE_ITERATOR}\ndef score(x):\n    ext_fn('key', x)\n    return -x");
+    let iter = ("iter", vec![]);
+    let pull = |n| ("next", vec![n]);
+    let key = |n| ("key", vec![n]);
+    for (expression, expected, events) in [
+        (
+            "all(source)",
+            "True",
+            vec![iter.clone(), pull(1), pull(2), pull(3), pull(4)],
+        ),
+        ("any(source)", "True", vec![iter.clone(), pull(1)]),
+        (
+            "sum(source, 10)",
+            "16",
+            vec![iter.clone(), pull(1), pull(2), pull(3), pull(4)],
+        ),
+        (
+            "sum(map(lambda n: (1e30, 1.0, -1e30)[n - 1], source))",
+            "1.0",
+            vec![iter.clone(), pull(1), pull(2), pull(3), pull(4)],
+        ),
+        (
+            "min(source, key=score)",
+            "3",
+            vec![iter.clone(), pull(1), key(1), pull(2), key(2), pull(3), key(3), pull(4)],
+        ),
+        (
+            "max(source, key=score)",
+            "1",
+            vec![iter.clone(), pull(1), key(1), pull(2), key(2), pull(3), key(3), pull(4)],
+        ),
+        (
+            "sorted(source, key=score)",
+            "[3, 2, 1]",
+            vec![iter, pull(1), pull(2), pull(3), pull(4), key(1), key(2), key(3)],
+        ),
+    ] {
+        let (repl, _) = init_repl(&source);
+        let code = format!("assert {expression} == {expected}\n42");
+        let progress = repl.feed_start(&code, vec![], PrintWriter::Disabled).unwrap();
+        let (_, value) = resume_iteration_events(progress, events);
+        assert_eq!(value, MontyObject::int(42), "{expression}");
+    }
+}
+
+#[test]
+fn repl_suspendable_iterator_truth_tests() {
+    let (repl, _) = init_repl(
+        r"
+import itertools
+
+class Flag:
+    def __bool__(self):
+        ext_fn('bool')
+        return False
+
+class Size:
+    def __len__(self):
+        ext_fn('len')
+        return 2
+",
+    );
+    let progress = repl
+        .feed_start(
+            r"
+assert all([Flag(), Size()]) is False
+assert any([Flag(), Size()]) is True
+assert list(filter(None, [Flag()])) == []
+assert list(itertools.filterfalse(None, [Size(), 1])) == []
+assert list(itertools.compress([1, 2], [Flag(), Size()])) == [2]
+assert sorted([1, 2], reverse=Size()) == [2, 1]
+42
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        ["bool", "bool", "len", "bool", "len", "bool", "len", "len"].map(|slot| (slot, vec![])),
+    );
+    assert_eq!(value, MontyObject::int(42));
+}
+
+#[test]
+fn repl_suspendable_itertools() {
+    let setup = format!(
+        "{SUSPENDABLE_ITERATOR}\nimport itertools as it\n\ndef key(x):\n    ext_fn('key', x)\n    return x // 2\n\ndef predicate(x):\n    ext_fn('pred', x)\n    return x < 2"
+    );
+    let pull = |n| ("next", vec![n]);
+    let tested = |n| ("pred", vec![n]);
+    let keyed = |n| ("key", vec![n]);
+    let complete = vec![pull(1), pull(2), pull(3), pull(4)];
+    for (expression, expected, events) in [
+        ("list(it.pairwise(source))", "[(1, 2), (2, 3)]", complete.clone()),
+        (
+            "list(it.compress(source, [True, False, True]))",
+            "[1, 3]",
+            complete.clone(),
+        ),
+        (
+            "list(it.islice(source, 1, 3))",
+            "[2, 3]",
+            vec![pull(1), pull(2), pull(3)],
+        ),
+        ("list(it.chain([0], source))", "[0, 1, 2, 3]", complete.clone()),
+        (
+            "list(it.chain.from_iterable(map(lambda n: [n], source)))",
+            "[1, 2, 3]",
+            complete.clone(),
+        ),
+        (
+            "list(it.islice(it.cycle(source), 5))",
+            "[1, 2, 3, 1, 2]",
+            complete.clone(),
+        ),
+        (
+            "list(it.takewhile(predicate, source))",
+            "[1]",
+            vec![pull(1), tested(1), pull(2), tested(2)],
+        ),
+        (
+            "list(it.dropwhile(predicate, source))",
+            "[2, 3]",
+            vec![pull(1), tested(1), pull(2), tested(2), pull(3), pull(4)],
+        ),
+        (
+            "list(it.filterfalse(predicate, source))",
+            "[2, 3]",
+            vec![pull(1), tested(1), pull(2), tested(2), pull(3), tested(3), pull(4)],
+        ),
+        (
+            "list(it.starmap(key, map(lambda n: (n,), source)))",
+            "[0, 1, 1]",
+            vec![pull(1), keyed(1), pull(2), keyed(2), pull(3), keyed(3), pull(4)],
+        ),
+        (
+            "list(it.accumulate(source, combine))",
+            "[1, 3, 6]",
+            vec![
+                pull(1),
+                pull(2),
+                ("reduce", vec![1, 2]),
+                pull(3),
+                ("reduce", vec![3, 3]),
+                pull(4),
+            ],
+        ),
+        (
+            "list(it.batched(source, 2))",
+            "[(1, 2), (3,)]",
+            vec![pull(1), pull(2), pull(3), pull(4), pull(5)],
+        ),
+        (
+            "list(it.zip_longest(source, [9]))",
+            "[(1, 9), (2, None), (3, None)]",
+            complete.clone(),
+        ),
+        (
+            "list(it.combinations(source, 2))",
+            "[(1, 2), (1, 3), (2, 3)]",
+            complete.clone(),
+        ),
+        (
+            "list(it.combinations_with_replacement(source, 2))",
+            "[(1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3)]",
+            complete.clone(),
+        ),
+        (
+            "list(it.permutations(source, 1))",
+            "[(1,), (2,), (3,)]",
+            complete.clone(),
+        ),
+        ("list(it.product([0], source))", "[(0, 1), (0, 2), (0, 3)]", complete),
+        (
+            "[(k, list(g)) for k, g in it.groupby(source, key)]",
+            "[(0, [1]), (1, [2, 3])]",
+            vec![
+                pull(1),
+                keyed(1),
+                pull(2),
+                keyed(2),
+                pull(3),
+                keyed(3),
+                pull(4),
+                pull(5),
+            ],
+        ),
+    ] {
+        let (repl, _) = init_repl(&setup);
+        let code = format!("assert {expression} == {expected}\n42");
+        let progress = repl.feed_start(&code, vec![], PrintWriter::Disabled).unwrap();
+        let (_, value) = resume_iteration_events(progress, once(("iter", vec![])).chain(events));
+        assert_eq!(value, MontyObject::int(42), "{expression}");
+    }
+}
+
+#[test]
+fn repl_suspendable_tee_restores_and_releases_in_progress_reads() {
+    let setup = format!("{SUSPENDABLE_ITERATOR}\nimport itertools");
+    let (repl, _) = init_repl(&setup);
+    let progress = repl
+        .feed_start("a, b = itertools.tee(source)", vec![], PrintWriter::Disabled)
+        .unwrap();
+    let (repl, _) = resume_iteration_events(progress, [("iter", vec![]), ("iter", vec![])]);
+    let progress = repl.feed_start("next(a)", vec![], PrintWriter::Disabled).unwrap();
+    let restored = round_trip_progress(&progress);
+    let abandoned = progress.into_repl();
+    let progress = abandoned
+        .feed_start(
+            "assert next(b) == 2\nassert next(a) == 2\n42",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, [("next", vec![2])]);
+    assert_eq!(value, MontyObject::int(42));
+
+    let (repl, value) = resume_iteration_events(restored, [("next", vec![1])]);
+    assert_eq!(value, MontyObject::int(1));
+    let progress = repl
+        .feed_start(
+            "assert next(b) == 1\nassert list(a) == [2, 3]\nassert list(b) == [2, 3]\n42",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, (2..=5).map(|n| ("next", vec![n])));
+    assert_eq!(value, MontyObject::int(42));
+}
+
 /// Errors at every acquisition/advancement/callback suspension unwind pending loop continuations.
 #[test]
 fn repl_suspendable_loop_failure_and_abandonment() {
@@ -1471,22 +1801,32 @@ def transform(x):
     assert_eq!(value, MontyObject::list([MontyObject::int(10), MontyObject::int(20)]));
 }
 
-/// Strict-map probes and a loop's exhaustion path can finish on a host-raised StopIteration.
+/// A strict probe can detect a length mismatch after a host-raised `StopIteration`.
 #[test]
-fn repl_suspendable_strict_map_host_exhaustion() {
-    for (sources, expected_error) in [
-        ("[1], Source()", Some("map() argument 2 is shorter than argument 1")),
-        ("[], Source()", None),
+fn repl_suspendable_strict_adaptor_host_exhaustion() {
+    for (adaptor, sources, expected_error) in [
+        (
+            "map",
+            "pow, [1], Source()",
+            Some("map() argument 2 is shorter than argument 1"),
+        ),
+        ("map", "pow, [], Source()", None),
+        (
+            "zip",
+            "[1], Source()",
+            Some("zip() argument 2 is shorter than argument 1"),
+        ),
+        ("zip", "[], Source()", None),
     ] {
         let (repl, _) = init_repl(
             "class Source:\n    def __iter__(self):\n        return self\n    def __next__(self):\n        return ext_fn()",
         );
         let code = if let Some(message) = expected_error {
             format!(
-                "try:\n    [x for x in map(pow, {sources}, strict=True)]\nexcept ValueError as exc:\n    assert str(exc) == '{message}'\nelse:\n    assert False, 'expected length mismatch'\n42"
+                "try:\n    [x for x in {adaptor}({sources}, strict=True)]\nexcept ValueError as exc:\n    assert str(exc) == '{message}'\nelse:\n    assert False, 'expected length mismatch'\n42"
             )
         } else {
-            format!("assert [x for x in map(pow, {sources}, strict=True)] == []\n42")
+            format!("assert [x for x in {adaptor}({sources}, strict=True)] == []\n42")
         };
         let progress = repl.feed_start(&code, vec![], PrintWriter::Disabled).unwrap();
         let restored = round_trip_progress(&progress);
@@ -1911,7 +2251,7 @@ class Iterator:
 #[test]
 fn repl_native_iteration_needs_no_additional_frame() {
     let (mut repl, _) = init_repl(
-        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(map(abs, [-1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(filter(None, [[], [1]]))) == 1\n    return 42",
+        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    assert next(zip([1], [2]))[0] == 1\n    assert next(enumerate(range(1)))[0] == 0\n    assert list(reversed([1, 2]))[0] == 2\n    return 42",
     );
     *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(1));
     assert_eq!(feed_run_print(&mut repl, "consume()").unwrap(), MontyObject::int(42));
@@ -3559,5 +3899,110 @@ fn resume_pending_in_turn_keeps_the_turn_clock() {
     assert!(
         second < first,
         "a new turn should restart the clock: {second:?} >= {first:?}"
+    );
+}
+
+#[test]
+fn list_iterator_survives_dumps() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl.feed_start("list(source)", vec![], PrintWriter::Disabled).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("iter", vec![]),
+            ("next", vec![1]),
+            ("next", vec![2]),
+            ("next", vec![3]),
+            ("next", vec![4]),
+        ],
+    );
+    assert_eq!(value, MontyObject::list([1, 2, 3].into_iter().map(MontyObject::int)));
+}
+
+#[test]
+fn tuple_iterator_survives_dumps() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl.feed_start("tuple(source)", vec![], PrintWriter::Disabled).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("iter", vec![]),
+            ("next", vec![1]),
+            ("next", vec![2]),
+            ("next", vec![3]),
+            ("next", vec![4]),
+        ],
+    );
+    assert_eq!(value, MontyObject::tuple([1, 2, 3].into_iter().map(MontyObject::int)));
+}
+
+#[test]
+fn collection_constructors_survive_dumps() {
+    for (expression, expected) in [
+        ("set(source)", "{1, 2, 3}"),
+        ("frozenset(source)", "frozenset({1, 2, 3})"),
+        ("bytes(source)", r"b'\x01\x02\x03'"),
+        ("collections.deque(source, 2)", "collections.deque([2, 3], 2)"),
+        ("collections.Counter(source)", "{1: 1, 2: 1, 3: 1}"),
+        ("dict((str(x), x) for x in source)", "{'1': 1, '2': 2, '3': 3}"),
+        (
+            "collections.defaultdict(int, ((str(x), x) for x in source))",
+            "{'1': 1, '2': 2, '3': 3}",
+        ),
+    ] {
+        let setup = format!("import collections\n{SUSPENDABLE_ITERATOR}");
+        let (repl, _) = init_repl(&setup);
+        let progress = repl
+            .feed_start(
+                &format!("result = {expression}\nassert result == {expected}, result"),
+                vec![],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        resume_iteration_events(
+            progress,
+            [
+                ("iter", vec![]),
+                ("next", vec![1]),
+                ("next", vec![2]),
+                ("next", vec![3]),
+                ("next", vec![4]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn native_iterable_sources_need_no_collection_frame() {
+    let (mut repl, _) = init_repl(
+        r"
+import collections
+import io
+import itertools
+mapping = {'a': 1, 'b': 2}
+assert collections.Counter(collections.Counter(a=3))['a'] == 3
+assert collections.Counter(collections.defaultdict(int, a=3))['a'] == 3
+sources = [
+    collections.Counter(mapping),
+    collections.defaultdict(int, mapping),
+    mapping.keys(),
+    mapping.values(),
+    mapping.items(),
+    io.StringIO('a\nb\n'),
+    io.BytesIO(b'a\nb\n'),
+    itertools.combinations('abc', 2),
+    itertools.combinations_with_replacement('ab', 2),
+    itertools.permutations('abc', 2),
+    itertools.product('ab', repeat=2),
+]
+",
+    );
+    assert_eq!(
+        feed_run_print(&mut repl, "[len(list(source)) for source in sources]").unwrap(),
+        MontyObject::list([2, 2, 2, 2, 2, 2, 2, 3, 3, 6, 4].into_iter().map(MontyObject::int))
+    );
+    assert_eq!(
+        to_value(&repl).unwrap()["interns"]["frozen_functions"],
+        serde_json::json!({})
     );
 }

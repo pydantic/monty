@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize, de::Error as _};
 use crate::{
     dump_upgrade,
     heap::Heap,
-    intern::Interns,
+    intern::{Interns, LegacyIteratorMode},
     repl::{MontyRepl, ReplProgress},
     run_progress::RunProgress,
 };
@@ -71,6 +71,8 @@ pub const DUMP_VERSION: u16 = 18;
 /// The oldest dump version this build loads. `Dump::load` runs `dump_upgrade`
 /// over an older dump, rebuilding what the newer versions changed.
 pub const MIN_SUPPORTED_DUMP_VERSION: u16 = 13;
+
+const LEGACY_ITERATOR_BUILTINS_VERSION: u16 = 17;
 
 // The supported range must be non-empty, and must exclude zero
 const _: () = assert!(MIN_SUPPORTED_DUMP_VERSION >= 1);
@@ -189,6 +191,14 @@ impl Dump {
                     && let Some((heap, interns)) = value.state.heap_and_interns()
                 {
                     dump_upgrade::upgrade(version, heap, interns);
+                    if version <= LEGACY_ITERATOR_BUILTINS_VERSION {
+                        let mode = if version == LEGACY_ITERATOR_BUILTINS_VERSION {
+                            LegacyIteratorMode::LazyMapFilter
+                        } else {
+                            LegacyIteratorMode::Eager
+                        };
+                        interns.legacy_iterator_mode = Some(mode);
+                    }
                 }
                 Ok(value)
             } else {
@@ -396,7 +406,7 @@ mod tests {
             .collect();
         assert_eq!(
             variant_name_fingerprint(&type_names),
-            0x844f_7bc0_72e0_ff98,
+            0xfc52_a65c_21f9_8b66,
             "Type variants changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(variant_name_fingerprint(&type_names))
         );
