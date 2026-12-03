@@ -63,7 +63,7 @@ impl VM<'_> {
     ///
     /// Sequences are `list`, `tuple`, namedtuples, `range` and `deque`, never
     /// `str` or `bytes`; mappings are `dict` and its `collections` subclasses.
-    pub(super) fn match_shape(&mut self, length: u16, flags: u8) {
+    pub(super) fn match_shape(&mut self, length: u16, flags: u8) -> RunResult<()> {
         let subject = self.peek();
         let ty = subject.py_type(self).native();
         let shape_ok = if flags & MATCH_SHAPE_MAPPING != 0 {
@@ -75,7 +75,7 @@ impl VM<'_> {
             )
         };
         let matched = shape_ok && {
-            let actual = subject.py_len(self).unwrap_or(0);
+            let actual = subject.py_len(self)?.unwrap_or(0);
             if flags & MATCH_SHAPE_MIN_LEN != 0 {
                 actual >= usize::from(length)
             } else {
@@ -83,6 +83,7 @@ impl VM<'_> {
             }
         };
         self.push(Value::Bool(matched));
+        Ok(())
     }
 
     /// `MatchKeys` (values mode): `[subject, keys] -> [subject, keys, values_or_None, bool]`.
