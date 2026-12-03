@@ -70,12 +70,8 @@ access raises `AttributeError`.
 `getsizeof`, `getrefcount`, `intern`, `displayhook`, `excepthook`,
 `settrace`, `setprofile`, `__stdout__`, `_getframe`, `audit`.
 
-`hash_info`, `int_info` and `thread_info` describe CPython's own C
-implementation — its string and integer hashing, its bignum digit layout, its
-thread library — none of which Monty shares, so they raise `AttributeError`
-rather than reporting fabricated values. In particular `hash_info` cannot be
-used to predict Monty's hashes, which differ from CPython's (see
-[builtins.md](builtins.md)).
+`hash_info`, `int_info` and `thread_info` also raise `AttributeError`.
+Monty's hashes differ from CPython's; see [builtins.md](builtins.md#behavioural-divergences).
 
 `ps1` and `ps2` are absent, so `hasattr(sys, 'ps1')` correctly reports that the
 sandbox is not an interactive prompt.
