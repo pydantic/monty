@@ -1733,6 +1733,8 @@ pub enum StaticStrings {
     /// The `annotationlib.Format` class.
     #[strum(serialize = "Format")]
     FormatClass,
+    /// `str.format_map()` method.
+    FormatMap,
     /// `annotationlib.ForwardRef`, also exported by `typing`.
     #[strum(serialize = "ForwardRef")]
     ForwardRef,
