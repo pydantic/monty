@@ -1,10 +1,10 @@
-Narrow io and _io to Monty's surface: no FileIO, BufferedRWPair, IncrementalNewlineDecoder, io ABCs or Reader/Writer, and no unbuffered open() overload, which Monty refuses.
+Narrow io and _io to Monty's surface: no FileIO, io ABCs or Reader/Writer, IncrementalNewlineDecoder without a wrapped decoder, and no unbuffered open() overload, which Monty refuses.
 
 --- a/_io.pyi
 +++ b/_io.pyi
 @@ -1,9 +1,11 @@
-+# Modified from python/typeshed: Monty's `_io` has no `FileIO`, `BufferedRWPair`,
-+# `IncrementalNewlineDecoder` or `io` ABC bases.
++# Modified from python/typeshed: Monty's `_io` has no `FileIO` or `io` ABC bases, and its
++# `IncrementalNewlineDecoder` takes no wrapped decoder.
 +
  import builtins
 -import codecs
@@ -58,19 +58,21 @@ Narrow io and _io to Monty's surface: no FileIO, BufferedRWPair, IncrementalNewl
      raw: _BufferedReaderStreamT
      if sys.version_info >= (3, 14):
          def __init__(self, raw: _BufferedReaderStreamT, buffer_size: int = 131072) -> None: ...
-@@ -164,39 +151,30 @@
+@@ -164,37 +151,37 @@
      def truncate(self, pos: int | None = None, /) -> int: ...
  
  @disjoint_base
 -class BufferedWriter(BufferedIOBase, _BufferedIOBase, BinaryIO):  # type: ignore[misc]  # incompatible definitions of writelines in the base classes
 -    raw: RawIOBase
+-    if sys.version_info >= (3, 14):
+-        def __init__(self, raw: RawIOBase, buffer_size: int = 131072) -> None: ...
+-    else:
+-        def __init__(self, raw: RawIOBase, buffer_size: int = 8192) -> None: ...
 +class BufferedWriter(_BufferedIOBase, BinaryIO):  # type: ignore[misc]  # incompatible definitions of writelines in the base classes
 +    raw: _RawIOBase
-     if sys.version_info >= (3, 14):
--        def __init__(self, raw: RawIOBase, buffer_size: int = 131072) -> None: ...
++    if sys.version_info >= (3, 14):
 +        def __init__(self, raw: _RawIOBase, buffer_size: int = 131072) -> None: ...
-     else:
--        def __init__(self, raw: RawIOBase, buffer_size: int = 8192) -> None: ...
++    else:
 +        def __init__(self, raw: _RawIOBase, buffer_size: int = 8192) -> None: ...
  
      def write(self, buffer: ReadableBuffer, /) -> int: ...
@@ -83,30 +85,35 @@ Narrow io and _io to Monty's surface: no FileIO, BufferedRWPair, IncrementalNewl
      mode: str
      name: Any
 -    raw: RawIOBase
-+    raw: _RawIOBase
-     if sys.version_info >= (3, 14):
+-    if sys.version_info >= (3, 14):
 -        def __init__(self, raw: RawIOBase, buffer_size: int = 131072) -> None: ...
-+        def __init__(self, raw: _RawIOBase, buffer_size: int = 131072) -> None: ...
-     else:
+-    else:
 -        def __init__(self, raw: RawIOBase, buffer_size: int = 8192) -> None: ...
++    raw: _RawIOBase
++    if sys.version_info >= (3, 14):
++        def __init__(self, raw: _RawIOBase, buffer_size: int = 131072) -> None: ...
++    else:
 +        def __init__(self, raw: _RawIOBase, buffer_size: int = 8192) -> None: ...
  
      def seek(self, target: int, whence: int = 0, /) -> int: ...  # stubtest needs this
      def peek(self, size: int = 0, /) -> bytes: ...
      def truncate(self, pos: int | None = None, /) -> int: ...
--
--@disjoint_base
+ 
+ @disjoint_base
 -class BufferedRWPair(BufferedIOBase, _BufferedIOBase, Generic[_BufferedReaderStreamT]):
 -    if sys.version_info >= (3, 14):
 -        def __init__(self, reader: _BufferedReaderStreamT, writer: RawIOBase, buffer_size: int = 131072, /) -> None: ...
 -    else:
 -        def __init__(self, reader: _BufferedReaderStreamT, writer: RawIOBase, buffer_size: int = 8192, /) -> None: ...
--
--    def peek(self, size: int = 0, /) -> bytes: ...
++class BufferedRWPair(_BufferedIOBase, Generic[_BufferedReaderStreamT]):
++    if sys.version_info >= (3, 14):
++        def __init__(self, reader: _BufferedReaderStreamT, writer: _RawIOBase, buffer_size: int = 131072, /) -> None: ...
++    else:
++        def __init__(self, reader: _BufferedReaderStreamT, writer: _RawIOBase, buffer_size: int = 8192, /) -> None: ...
  
- class _TextIOBase(_IOBase):
-     encoding: str
-@@ -237,7 +215,7 @@
+     def peek(self, size: int = 0, /) -> bytes: ...
+ 
+@@ -237,7 +224,7 @@
  _BufferT_co = TypeVar("_BufferT_co", bound=_WrappedBuffer, default=_WrappedBuffer, covariant=True)
  
  @disjoint_base
@@ -115,7 +122,7 @@ Narrow io and _io to Monty's surface: no FileIO, BufferedRWPair, IncrementalNewl
      def __init__(
          self,
          buffer: _BufferT_co,
-@@ -272,7 +250,7 @@
+@@ -272,7 +259,7 @@
      def truncate(self, pos: int | None = None, /) -> int: ...
  
  @disjoint_base
@@ -124,23 +131,17 @@ Narrow io and _io to Monty's surface: no FileIO, BufferedRWPair, IncrementalNewl
      def __init__(self, initial_value: str | None = "", newline: str | None = "\n") -> None: ...
      # StringIO does not contain a "name" field. This workaround is necessary
      # to allow StringIO sub-classes to add this field, as it is defined
-@@ -284,16 +262,6 @@
-     def seek(self, pos: int, whence: int = 0, /) -> int: ...
-     def truncate(self, pos: int | None = None, /) -> int: ...
+@@ -286,8 +273,8 @@
  
--@disjoint_base
--class IncrementalNewlineDecoder:
+ @disjoint_base
+ class IncrementalNewlineDecoder:
 -    def __init__(self, decoder: codecs.IncrementalDecoder | None, translate: bool, errors: str = "strict") -> None: ...
 -    def decode(self, input: ReadableBuffer | str, final: bool = False) -> str: ...
--    @property
--    def newlines(self) -> str | tuple[str, ...] | None: ...
--    def getstate(self) -> tuple[bytes, int]: ...
--    def reset(self) -> None: ...
--    def setstate(self, state: tuple[bytes, int], /) -> None: ...
--
- if sys.version_info >= (3, 10):
-     @overload
-     def text_encoding(encoding: None, stacklevel: int = 2, /) -> Literal["locale", "utf-8"]: ...
++    def __init__(self, decoder: None, translate: bool, errors: str = "strict") -> None: ...
++    def decode(self, input: str, final: bool = False) -> str: ...
+     @property
+     def newlines(self) -> str | tuple[str, ...] | None: ...
+     def getstate(self) -> tuple[bytes, int]: ...
 --- a/builtins.pyi
 +++ b/builtins.pyi
 @@ -31,7 +31,7 @@
@@ -174,21 +175,19 @@ Narrow io and _io to Monty's surface: no FileIO, BufferedRWPair, IncrementalNewl
  def open(
 --- a/io.pyi
 +++ b/io.pyi
-@@ -1,42 +1,30 @@
+@@ -1,4 +1,5 @@
 -import abc
-+# Modified from python/typeshed: Monty's `io` re-exports its `_io` and has no ABCs or `Reader`/`Writer`.
++# Modified from python/typeshed: Monty's `io` re-exports its `_io` and has no `FileIO`, ABCs or `Reader`/`Writer`.
 +
  import sys
  from _io import (
      DEFAULT_BUFFER_SIZE as DEFAULT_BUFFER_SIZE,
-     BlockingIOError as BlockingIOError,
-     BufferedRandom as BufferedRandom,
-     BufferedReader as BufferedReader,
--    BufferedRWPair as BufferedRWPair,
+@@ -8,35 +9,25 @@
+     BufferedRWPair as BufferedRWPair,
      BufferedWriter as BufferedWriter,
      BytesIO as BytesIO,
 -    FileIO as FileIO,
--    IncrementalNewlineDecoder as IncrementalNewlineDecoder,
+     IncrementalNewlineDecoder as IncrementalNewlineDecoder,
      StringIO as StringIO,
      TextIOWrapper as TextIOWrapper,
 -    _BufferedIOBase,
@@ -214,13 +213,13 @@ Narrow io and _io to Monty's surface: no FileIO, BufferedRWPair, IncrementalNewl
 -    "BufferedIOBase",
      "BufferedReader",
      "BufferedWriter",
--    "BufferedRWPair",
+     "BufferedRWPair",
      "BufferedRandom",
 -    "TextIOBase",
      "TextIOWrapper",
      "UnsupportedOperation",
      "SEEK_SET",
-@@ -44,32 +32,13 @@
+@@ -44,32 +35,13 @@
      "SEEK_END",
  ]
  
@@ -230,11 +229,10 @@ Narrow io and _io to Monty's surface: no FileIO, BufferedRWPair, IncrementalNewl
  if sys.version_info >= (3, 11):
      from _io import text_encoding as text_encoding
  
--    __all__ += ["DEFAULT_BUFFER_SIZE", "IncrementalNewlineDecoder", "text_encoding"]
+     __all__ += ["DEFAULT_BUFFER_SIZE", "IncrementalNewlineDecoder", "text_encoding"]
 -
 -_T_co = TypeVar("_T_co", covariant=True)
 -_T_contra = TypeVar("_T_contra", contravariant=True)
-+    __all__ += ["DEFAULT_BUFFER_SIZE", "text_encoding"]
  
  SEEK_SET: Final = 0
  SEEK_CUR: Final = 1

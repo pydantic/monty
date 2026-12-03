@@ -158,6 +158,12 @@ macro_rules! heap_payloads {
             StringIo(boxed $crate::types::io::StringIo),
             /// An `io.BytesIO` in-memory binary stream.
             BytesIo(boxed $crate::types::io::BytesIo),
+            /// An `io.TextIOWrapper` built over a binary stream.
+            TextWrapper(boxed $crate::types::io::TextWrapper),
+            /// An `io.BufferedReader`, `BufferedWriter`, `BufferedRandom` or `BufferedRWPair`.
+            Buffered(boxed $crate::types::io::Buffered),
+            /// An `io.IncrementalNewlineDecoder`.
+            NewlineDecoder(inline $crate::types::io::NewlineDecoder),
             /// A compiled regular-expression pattern.
             RePattern(boxed $crate::types::RePattern),
             /// A regular-expression match result.
@@ -304,7 +310,9 @@ impl HeapData {
             | Self::Union(_)
             | Self::ForwardRef(_)
             | Self::LruCache(_)
-            | Self::Csv(_) => true,
+            | Self::Csv(_)
+            | Self::TextWrapper(_)
+            | Self::Buffered(_) => true,
             // Leaf types, plus iterators whose heap refs only point at leaves and so
             // cannot close a cycle. Move one up if it gains a container-valued field.
             Self::Str(_)
@@ -322,6 +330,7 @@ impl HeapData {
             | Self::OpenFile(_)
             | Self::StringIo(_)
             | Self::BytesIo(_)
+            | Self::NewlineDecoder(_)
             | Self::RePattern(_)
             | Self::ReMatch(_)
             | Self::ExtFunction(_)
@@ -420,6 +429,9 @@ impl HeapData {
             Self::OpenFile(file) => file.file_type(),
             Self::StringIo(_) => Type::StringIo,
             Self::BytesIo(_) => Type::BytesIo,
+            Self::TextWrapper(_) => Type::TextIOWrapper,
+            Self::Buffered(stream) => stream.py_type(),
+            Self::NewlineDecoder(_) => Type::IncrementalNewlineDecoder,
             Self::RePattern(_) => Type::RePattern,
             Self::ReMatch(_) => Type::ReMatch,
             Self::Date(_) => Type::Date,

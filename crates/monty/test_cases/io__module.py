@@ -5,6 +5,7 @@ import _io
 import csv
 import io
 import json
+import sys
 from io import BytesIO, StringIO
 
 
@@ -76,6 +77,19 @@ with open(root / 'io_bin.bin', 'wb') as f:
     assert type(f) is io.BufferedWriter
 with open(root / 'io_bin.bin', 'w+b') as f:
     assert type(f) is io.BufferedRandom
+# Monty refuses to wrap an `open()` file, whose reads and writes are host calls.
+if sys.platform == 'monty':
+    with open(root / 'io_bin.bin', 'rb') as f:
+        check(
+            NotImplementedError,
+            'BufferedReader() over an open() file is not supported; open the file in the mode you need instead',
+            lambda: io.BufferedReader(f),
+        )
+        check(
+            NotImplementedError,
+            'TextIOWrapper() over an open() file is not supported; open the file in the mode you need instead',
+            lambda: io.TextIOWrapper(f),
+        )
 assert repr(io.TextIOWrapper) == "<class '_io.TextIOWrapper'>"
 assert repr(io.BufferedReader) == "<class '_io.BufferedReader'>"
 assert repr(io.BufferedWriter) == "<class '_io.BufferedWriter'>"

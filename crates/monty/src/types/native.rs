@@ -33,7 +33,7 @@ use crate::{
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
         builtin_descriptor, complex, date, datetime, decimal,
-        io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
+        io::{Buffered, BytesIo, NewlineDecoder, PyBytesIoImpl, PyStringIoImpl, StringIo, TextWrapper},
         long_int, numeric,
         str::PyStr,
         super_::super_new,
@@ -72,7 +72,7 @@ pub(crate) struct TypeDef {
     pub ctor: Constructor,
     /// Attributes defined in this native namespace.
     pub attrs: Option<AttrTable>,
-    /// Calls this type's descriptors on native subtypes with different payloads.
+    /// Calls this type's descriptors on receivers with a different payload (native subtypes, `io` wrappers).
     pub subtype_call: Option<SubtypeCall>,
     /// The boundary exception type, for exception classes.
     pub exc: Option<ExcType>,
@@ -448,6 +448,8 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
+            Self::BufferedRwPair => 174,
+            Self::IncrementalNewlineDecoder => 175,
         }
     }
 
@@ -728,18 +730,35 @@ native_types! {
     /// Coroutine type for async functions and external futures.
     Coroutine("coroutine"),
     Module("module"),
-    /// Marker types like stdout/stderr - displays as "_io.TextIOWrapper"
+    /// Text file object returned by `open()` in text mode, `sys.stdout`/`sys.stderr`'s
+    /// type, or an `io.TextIOWrapper` over a buffer.
     TextIOWrapper("_io.TextIOWrapper")
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
-    /// Binary file object returned by `open(..., "rb")`.
+        .basetype()
+        .ctor(Constructor::Value(TextWrapper::init))
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE)
+        .subtype_call(super::io::call_file_descriptor),
+    /// Binary file object returned by `open(..., "rb")`, or an `io.BufferedReader` over a raw stream.
     BufferedReader("_io.BufferedReader")
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
-    /// Binary file object returned by write-only binary modes.
+        .basetype()
+        .ctor(Constructor::Typed(Buffered::init))
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE)
+        .subtype_call(super::io::call_file_descriptor),
+    /// Binary file object returned by write-only binary modes, or an `io.BufferedWriter`.
     BufferedWriter("_io.BufferedWriter")
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
-    /// Binary file object returned by read/write binary modes.
+        .basetype()
+        .ctor(Constructor::Typed(Buffered::init))
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE)
+        .subtype_call(super::io::call_file_descriptor),
+    /// Binary file object returned by read/write binary modes, or an `io.BufferedRandom`.
     BufferedRandom("_io.BufferedRandom")
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .basetype()
+        .ctor(Constructor::Typed(Buffered::init))
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE)
+        .subtype_call(super::io::call_file_descriptor),
+    /// `io.BufferedRWPair`, a reader and a writer behind one object.
+    BufferedRwPair("_io.BufferedRWPair")
+        .basetype()
+        .ctor(Constructor::Typed(Buffered::init)),
     /// `io.StringIO`, an in-memory text stream.
     StringIo("_io.StringIO")
         .basetype()
@@ -752,6 +771,11 @@ native_types! {
         .iterator()
         .ctor(Constructor::Value(BytesIo::init))
         .attrs(<PyBytesIoImpl as PyAttrs<'static>>::TABLE),
+    /// `io.IncrementalNewlineDecoder`, universal-newline translation of decoded text.
+    IncrementalNewlineDecoder("_io.IncrementalNewlineDecoder")
+        .basetype()
+        .ctor(Constructor::Value(NewlineDecoder::init))
+        .attrs(<super::io::PyNewlineDecoderImpl as PyAttrs<'static>>::TABLE),
     /// typing module special forms (Any, Optional, Union, etc.) - displays as "typing._SpecialForm"
     SpecialForm("typing._SpecialForm"),
     /// A filesystem path from `pathlib.Path` - displays as "PosixPath"

@@ -1000,6 +1000,32 @@ fn os_call_error_resume_carries_exception() {
 // Resource limits
 // =============================================================================
 
+/// The `io` wrappers loop over raw reads in native code; each loop polls the
+/// deadline, since a callback's own bytecode never runs long enough to reach it.
+#[test]
+fn io_wrapper_read_loops_enforce_time_limit() {
+    let reader = "import io\nclass Junk:\n    closed = False\n    def readable(self): return True\n    def writable(self): return False\n    def seekable(self): return False\n    def read(self, size=-1): return b'\\xff'\n";
+    for call in [
+        "io.TextIOWrapper(Junk(), errors='ignore').read(1)",
+        "io.BufferedReader(Junk()).read(10**9)",
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(pb::Configure {
+            script_name: "main.py".to_owned(),
+            limits: Some(pb::ResourceLimits {
+                max_feed_duration_micros: Some(100_000),
+                ..Default::default()
+            }),
+            monty_version: env!("CARGO_PKG_VERSION").to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            ..Default::default()
+        });
+        let (_, event) = child.feed(&format!("{reader}{call}"));
+        assert_eq!(expect_error(event).exc_type, "TimeoutError", "{call}");
+        child.shutdown();
+    }
+}
+
 #[test]
 fn worker_enforces_time_limit() {
     let mut child = ChildProc::spawn();
@@ -1058,6 +1084,20 @@ fn json_large_indent_preserves_the_worker() {
             child.feed_complete("json.dumps([1], indent=2)"),
             MontyObject::string("[\n  1\n]"),
         );
+        child.shutdown();
+    }
+}
+
+/// Reading many short lines copies only each line, so ordinary `readlines()` fits a modest budget.
+#[test]
+fn io_wrapper_readlines_fit_a_modest_budget() {
+    for code in [
+        "import _io\nlen(_io.BufferedReader(_io.BytesIO(b'abcdefghijk\\n' * 3000)).readlines())",
+        "import _io\nlen(_io.TextIOWrapper(_io.BytesIO(b'abcdefghijk\\n' * 3000)).readlines())",
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+        assert_eq!(child.feed_complete(code), MontyObject::int(3000), "{code}");
         child.shutdown();
     }
 }
@@ -1562,6 +1602,53 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // `readlines` grows its list under the same checks as `splitlines`.
         ("import _io\n_io.StringIO('\\n' * 100_000).readlines()", 1_194_779),
         ("import _io\n_io.BytesIO(b'\\n' * 100_000).readlines()", 1_065_226),
+        // The wrappers' `readlines` read lines from a native stream with no bytecode between them.
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO(b'\\n' * 100_000)).readlines()",
+            1_303_587,
+        ),
+        (
+            "import _io\n_io.BufferedReader(_io.BytesIO(b'\\n' * 100_000)).readlines()",
+            1_057_967,
+        ),
+        // A wrapper's reads and writes copy, translate and code their text; the copies are preflighted.
+        (
+            "import _io\nt = _io.TextIOWrapper(_io.BytesIO(b'x' * 300_000))\nt.read()",
+            1_254_747,
+        ),
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO()).write('x' * 300_000)",
+            1_546_444,
+        ),
+        // A buffered `read(n)` accumulates raw chunks; the result's growth is preflighted.
+        (
+            "import _io\nclass R:\n    def readable(self): return True\n    closed = False\n    def read(self, n): return b'x' * 50_000\n_io.BufferedReader(R()).read(2_000_000)",
+            1_709_252,
+        ),
+        // A read served from the read-ahead preflights the text it copies out.
+        (
+            "import _io\nw = _io.TextIOWrapper(_io.BytesIO(b'x' * 150_000))\nw.read(1)\npad = 'y' * 400_000\nw.read(149_999)",
+            1_055_686,
+        ),
+        // The constructor copies its `encoding` and `errors` strings.
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO(), errors='x' * 600_000)",
+            1_246_074,
+        ),
+        // `backslashreplace` writes four bytes per undecodable byte, so the decoded text is preflighted at that size.
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO(b'\\xff' * 150_000), errors='backslashreplace').read(1)",
+            1_105_126,
+        ),
+        // `newline='\r\n'` doubles a run of newlines before it is encoded.
+        (
+            "import _io\n_io.TextIOWrapper(_io.BytesIO(), newline='\\r\\n').write('\\n' * 200_000)",
+            1_446_829,
+        ),
+        (
+            "import _io\nd = _io.IncrementalNewlineDecoder(None, True)\nd.decode('x' * 300_000)",
+            1_246_345,
+        ),
         // A write past the end of an io stream pads the gap, which is preflighted.
         (
             "import _io\ns = _io.StringIO()\ns.seek(10_000_000)\ns.write('x')",
@@ -2800,6 +2887,11 @@ fn closed_bytes_io_write_reports_closure_before_memory() {
     let mut child = ChildProc::spawn();
     child.create_repl_with(configure_with_max_memory(1024 * 1024));
     let (_, event) = child.feed("import io\nb = io.BytesIO()\nb.close()\nb.write(b'x' * 600_000)");
+    let error = expect_error(event);
+    assert_eq!(error.exc_type, "ValueError");
+    assert_eq!(error.message.as_deref(), Some("I/O operation on closed file."));
+    // `TextIOWrapper.write` likewise checks the stream before preflighting its copies.
+    let (_, event) = child.feed("w = io.TextIOWrapper(io.BytesIO())\nw.close()\nw.write('x' * 300_000)");
     let error = expect_error(event);
     assert_eq!(error.exc_type, "ValueError");
     assert_eq!(error.message.as_deref(), Some("I/O operation on closed file."));

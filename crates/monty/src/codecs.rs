@@ -136,6 +136,17 @@ impl Codec {
     }
 }
 
+/// The most UTF-8 bytes decoding `len` bytes of UTF-8 or ASCII with `errors` can produce:
+/// `replace` and the surrogate handlers write up to 3 bytes per bad byte, `backslashreplace` 4 (`\xNN`).
+pub(crate) fn max_decoded_len(len: usize, errors: &str) -> usize {
+    let per_byte = match errors {
+        "strict" | "ignore" => 1,
+        "replace" | "surrogateescape" | "surrogatepass" => 3,
+        _ => 4,
+    };
+    len.saturating_mul(per_byte)
+}
+
 /// Normalizes an encoding name for lookup, mirroring the combination of
 /// CPython's C-level lower-casing and `encodings.normalize_encoding`:
 /// ASCII-lowercase; collapse each run of non-alphanumeric characters to a

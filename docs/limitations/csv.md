@@ -46,7 +46,9 @@ from the notes below.
     calls `write()` once per row, so a row that fails to format leaves the file untouched instead of partly
     written.
     `DictWriter.writerows()` on a file flattens every dict before writing for the same reason.
-    An `io.StringIO` is written once per row, as in CPython.
+    A text `io` stream (`StringIO` or `TextIOWrapper`) is written once per row, as in CPython.
+    A binary one (`BytesIO` or a buffered stream) raises `TypeError: a bytes-like object is required, not 'str'` on
+    the first row, as in CPython.
     Any other target (an object with a `write()` method) is called once per row as the rows arrive, but
     synchronously: a `write()` that reaches an external function or host call raises `NotImplementedError`
     (see [classes.md](classes.md) for this restriction).

@@ -145,8 +145,9 @@ impl CallResult {
         }
     }
 
-    /// Runs under the caller's native re-entry reservation when a frame needs execution.
-    fn finish_synchronously(self, vm: &mut VM<'_>) -> RunResult<Value> {
+    /// Like [`require_synchronous`](Self::require_synchronous), for a caller that
+    /// already holds a native re-entry level (see [`VM::enter_run_reentry`]).
+    pub(crate) fn finish_synchronously(self, vm: &mut VM<'_>) -> RunResult<Value> {
         match self {
             Self::Value(value) => Ok(value),
             // With no host to answer, `hasattr` and `getattr` see an undefined attribute.

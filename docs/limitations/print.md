@@ -3,7 +3,7 @@
 Output to `sys.stdout` or `sys.stderr` goes to the host via a print callback (`vm.print_writer`). The
 host decides where it ends up; there is no real `sys.stdout` or `sys.stderr`
 underneath (see [sys.md](sys.md)).
-Output to an `io.StringIO` stays in the stream.
+Output to an `io` stream stays in the stream.
 
 ## Supported keyword arguments
 
@@ -14,11 +14,12 @@ Output to an `io.StringIO` stays in the stream.
 
 ## Rejected / ignored
 
-- `file=...` — only `None` (stdout), `sys.stdout`, `sys.stderr` and an `io.StringIO` or `io.BytesIO` are accepted.
+- `file=...` — only `None` (stdout), `sys.stdout`, `sys.stderr` and an `io` stream (`StringIO`, `BytesIO`,
+    `TextIOWrapper` or a buffered stream) are accepted.
     `sys.stdout` and `sys.stderr` are opaque markers matched by identity (see [sys.md](sys.md)).
     A `BytesIO` raises CPython's `TypeError: a bytes-like object is required, not 'str'` from its `write()`.
     Anything else raises
-    `TypeError: "print() 'file' argument must be sys.stdout, sys.stderr, io.StringIO or io.BytesIO, not {type}"`,
+    `TypeError: "print() 'file' argument must be sys.stdout, sys.stderr or an io stream, not {type}"`,
     including an `open()` file and an object defining `write()`, both of which CPython would write to.
     CPython instead raises `AttributeError: '{type}' object has no attribute 'write'`
     for an object without one.

@@ -472,7 +472,7 @@ fn initial_payload(initial_bytes: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
 }
 
 /// A copy of a `bytes` value's data, or CPython's bytes-like `TypeError`.
-fn bytes_payload(value: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
+pub(super) fn bytes_payload(value: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
     match value.py_value(vm) {
         PyValue::Bytes(bytes) => copy_payload(bytes.as_slice(vm), vm),
         _ => Err(ExcType::type_error_bytes_like_required(&value.py_type_name(vm))),

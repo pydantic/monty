@@ -178,7 +178,7 @@ fn check_receiver(owner: Type, attr: &EitherStr, receiver: &Value, vm: &VM<'_>) 
     Ok(())
 }
 
-/// Calls a native descriptor, using its base's adapter when the receiver has another layout.
+/// Calls a native descriptor through its type's adapter, which handles receivers with another payload.
 pub(crate) fn call_method<'h>(
     owner: Type,
     receiver: &mut PyValue<'h>,
@@ -187,16 +187,14 @@ pub(crate) fn call_method<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    if let Some(adapt) = owner.def().subtype_call
-        && receiver.py_type(vm) != owner
-    {
+    if let Some(adapt) = owner.def().subtype_call {
         adapt(receiver, attr, call, args, vm)
     } else {
         call(receiver, args, vm)
     }
 }
 
-/// Adapts a base descriptor to a native subtype with a different payload.
+/// Adapts a type's descriptors to receivers with a different payload, passing the rest to `call`.
 pub(crate) type SubtypeCall =
     for<'h> fn(&mut PyValue<'h>, &EitherStr, MethodCall, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 
