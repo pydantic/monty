@@ -22,7 +22,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | Module          | See                                   |
 | --------------- | ------------------------------------- |
 | `_io`           | [io.md](io.md)                        |
-| `_operator`     | [vendored](#vendored-cpython-modules) |
+| `_operator`     | [hmac](#vendored-cpython-modules)     |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
@@ -166,8 +166,8 @@ pure-Python functions accept.
 `merge` keeps each input's iterator in its heap entry and calls `next()` on it where CPython binds `it.__next__`.
 The only visible difference is that `merge` ignores a `__next__` assigned on an iterator instance, which CPython calls.
 
-`hmac` always computes HMACs in Python over `hashlib`'s hash objects, as CPython does when it has neither OpenSSL nor
-HACL\*.
+`hmac` always computes HMACs in Python, as CPython does when it has neither OpenSSL nor HACL\*: a digest named by a
+string or a `hashlib` constructor uses `hashlib`'s hash objects, and any other `digestmod` uses the objects it creates.
 The runtime reserves `_hashlib` and `_hmac`, so importing either raises `ModuleNotFoundError` without consulting the
 host.
 

@@ -148,6 +148,12 @@ assert compare_digest('abc', 'abc') is True
 assert compare_digest('abc', 'abd') is False
 assert compare_digest('abc', 'abcd') is False
 assert compare_digest(h1.digest(), h1.copy().digest()) is True
+# operands spanning several time-poll chunks
+big = b'x' * 200_000
+assert compare_digest(big, b'x' * 200_000) is True
+assert compare_digest(big, b'x' * 199_999 + b'y') is False
+assert compare_digest(big, big + b'x') is False
+assert compare_digest('a' * 200_000, 'a' * 200_000) is True
 
 for a, b, message in [
     ('abc', b'abc', "a bytes-like object is required, not 'str'"),

@@ -3,6 +3,8 @@
 
 use std::hint::black_box;
 
+use monty_types::ResourceTracker;
+
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
@@ -58,7 +60,7 @@ fn compare_digest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(b, vm);
     let equal = if let (Some(a), Some(b)) = (a.as_str(vm), b.as_str(vm)) {
         if a.is_ascii() && b.is_ascii() {
-            Ok(timing_safe_eq(a.as_bytes(), b.as_bytes()))
+            timing_safe_eq(a.as_bytes(), b.as_bytes(), &vm.heap.tracker)
         } else {
             Err(ExcType::type_error(
                 "comparing strings with non-ASCII characters is not supported",
@@ -72,17 +74,27 @@ fn compare_digest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             b.py_type_name(vm)
         )))
     } else {
-        Ok(timing_safe_eq(a.try_as_bytes(vm)?, b.try_as_bytes(vm)?))
+        timing_safe_eq(a.try_as_bytes(vm)?, b.try_as_bytes(vm)?, &vm.heap.tracker)
     };
     equal.map(Value::Bool)
 }
 
+/// Bytes compared between `check_time()` polls.
+const POLL_CHUNK: usize = 64 * 1024;
+
 /// CPython's `_tscmp`: when the lengths differ, compares `b` with itself so the loop still runs
 /// over `b`'s length, and the result is false.
-fn timing_safe_eq(a: &[u8], b: &[u8]) -> bool {
+///
+/// Polls the time limit every [`POLL_CHUNK`] bytes; the poll points depend only on `b`'s length.
+fn timing_safe_eq(a: &[u8], b: &[u8], tracker: &ResourceTracker) -> RunResult<bool> {
     let (left, mut result) = if a.len() == b.len() { (a, 0) } else { (b, 1) };
-    for (x, y) in left.iter().zip(b) {
-        result |= black_box(x ^ y);
+    for (i, (left, right)) in left.chunks(POLL_CHUNK).zip(b.chunks(POLL_CHUNK)).enumerate() {
+        if i > 0 {
+            tracker.check_time()?;
+        }
+        for (x, y) in left.iter().zip(right) {
+            result |= black_box(x ^ y);
+        }
     }
-    result == 0
+    Ok(result == 0)
 }
