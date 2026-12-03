@@ -99,7 +99,7 @@ def index(a):
     res = a.__index__()
     if not isinstance(res, int):
         raise TypeError('__index__ returned non-int (type %s)' % type(res).__name__)
-    return res
+    return int(res)
 
 def inv(a):
     "Same as ~a."

@@ -76,13 +76,13 @@ Common modules that are *not* importable in Monty (non-exhaustive):
 `abc`, `argparse`, `array`, `contextlib`,
 `ctypes`, `enum`, `fractions`,
 `hmac`, `http`, `inspect`,
-`logging`, `multiprocessing`, `operator`, `pickle`, `queue`,
+`logging`, `multiprocessing`, `pickle`, `queue`,
 `socket`, `string`, `struct`, `subprocess`, `tempfile`, `threading`,
 `traceback`, `unittest`, `urllib`, `uuid`, `warnings`, `weakref`,
 `zipfile`, `zlib`.
 
 `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` are
-excluded because they would breach the sandbox. Others (`enum`, `operator`)
+excluded because they would breach the sandbox. Others (`enum`, `string`)
 are unimplemented and may appear over time.
 
 Some available modules cover only part of their CPython surface: `functools`
@@ -173,7 +173,7 @@ raises `ModuleNotFoundError` without consulting the host.
     errors: `operator.add(1)` raises `TypeError: add() missing 1 required positional argument: 'b'` (CPython:
     `add expected 2 arguments, got 1`).
     `repr(operator.add)` is `<function add at 0x...>`, and `operator.invert is operator.inv`.
-    They also accept keyword arguments: `operator.add(a=1, b=2)` returns `3` (CPython:
+    The functions also accept keyword arguments: `operator.add(a=1, b=2)` returns `3` (CPython:
     `TypeError: _operator.add() takes no keyword arguments`).
 - `operator.concat()` and `operator.iconcat()` check only the left operand is a sequence: with a class defining
     `__getitem__` and `__add__`, `operator.concat(Seq(), 1)` calls `__add__` (CPython:
@@ -192,7 +192,8 @@ raises `ModuleNotFoundError` without consulting the host.
 Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
 as attributes:
 
-- `operator.index()` returns `int(a)` for an `int` or `bool` rather than calling `a.__index__()`.
+- `operator.index()` returns `int(a)` for an `int` or `bool` rather than calling `a.__index__()`, and converts a
+    `bool` returned by `__index__` to `int` without CPython's `DeprecationWarning`.
 - `operator.concat()` and `operator.iconcat()` accept `str`, `bytes`, `list`, `tuple` and classes defining
     `__getitem__`.
     Other native sequences are rejected: `operator.concat(deque([1]), deque([2]))` raises

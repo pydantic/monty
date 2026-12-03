@@ -277,9 +277,10 @@ another order (`Counter(a=x, b=x, c=x).most_common(2)` is
 
 ## Augmented assignment errors
 
-A failed augmented assignment other than `+=` names the binary operator in its `TypeError`, whatever the operand
-types: `x = None; x -= None` raises `unsupported operand type(s) for -: 'NoneType' and 'NoneType'` (CPython:
+A failed augmented assignment other than `+=` names the binary operator in its `TypeError`:
+`x = None; x -= None` raises `unsupported operand type(s) for -: 'NoneType' and 'NoneType'` (CPython:
 `for -=:`), and `x **= None` says `for ** or pow():` (CPython: `for **=:`).
+A failed sequence repeat such as `x = [1]; x *= None` names no operator and matches CPython's message.
 The in-place functions of `operator` (`operator.isub()`, `operator.imatmul()`, ...) give the same messages.
 
 ## What *does* work

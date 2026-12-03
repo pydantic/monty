@@ -115,6 +115,16 @@ class Idx:
 assert operator.index(Idx()) == 3
 
 
+class BoolIdx:
+    def __index__(self):
+        return True
+
+
+# a `bool` from `__index__` comes back as an `int` (CPython also warns)
+assert type(operator.index(BoolIdx())) is int
+assert operator.index(BoolIdx()) == 1
+
+
 class BadIdx:
     def __index__(self):
         return 2.5

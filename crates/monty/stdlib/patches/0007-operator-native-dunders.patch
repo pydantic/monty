@@ -1,7 +1,8 @@
 operator: accept native ints in `index` and native sequences in `concat` and `iconcat`.
 Monty's native types do not expose dunder methods as attributes, so `(1).__index__` and `hasattr([], '__getitem__')`
 fail. `index` returns `int(a)` for an `int` or `bool`, as C's `_operator.index` does, and checks that `__index__`
-returned an `int` with C's message. The concatenation check also accepts `str`, `bytes`, `list` and `tuple`.
+returned an `int` with C's message, converting a `bool` result to `int` as C does. The concatenation check also
+accepts `str`, `bytes`, `list` and `tuple`.
 TODO: drop once native types expose `__index__` and `__getitem__`.
 
 --- a/operator.py
@@ -16,7 +17,7 @@ TODO: drop once native types expose `__index__` and `__getitem__`.
 +    res = a.__index__()
 +    if not isinstance(res, int):
 +        raise TypeError('__index__ returned non-int (type %s)' % type(res).__name__)
-+    return res
++    return int(res)
  
  def inv(a):
      "Same as ~a."
