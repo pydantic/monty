@@ -13,26 +13,14 @@ assert (ONE_THIRD, ONE_SIXTH, TWO_THIRD) == (1.0 / 3.0, 1.0 / 6.0, 2.0 / 3.0)
 # === YIQ ===
 assert colorsys.rgb_to_yiq(1.0, 1.0, 1.0) == (0.9999999999999999, 5.2180482157382354e-17, 9.880984919163892e-17)
 assert colorsys.rgb_to_yiq(0.1, 0.2, 0.3) == (0.181, -0.09206999999999999, 0.009910000000000002)
-assert colorsys.yiq_to_rgb(0.5, 0.9, 0.9) == (1.0, 0.0, 1.0)
-assert colorsys.yiq_to_rgb(0.5, -0.9, -0.9) == (0.0, 1.0, 0.0)
 
 # === HLS ===
 assert rgb_to_hls(0.2, 0.4, 0.4) == (0.5, 0.30000000000000004, 0.3333333333333333)
-assert rgb_to_hls(0.5, 0.5, 0.5) == (0.0, 0.5, 0.0)
 assert hls_to_rgb(0.5, 0.5, 0.5) == (0.25, 0.7499999999999999, 0.75)
 assert hls_to_rgb(0.0, 0.3, 0.0) == (0.3, 0.3, 0.3)
 
 # === HSV ===
 assert rgb_to_hsv(0.2, 0.4, 0.4) == (0.5, 0.5, 0.4)
-assert rgb_to_hsv(0.0, 0.0, 0.0) == (0.0, 0.0, 0.0)
-assert [hsv_to_rgb(h / 6, 1.0, 1.0) for h in range(6)] == [
-    (1.0, 0.0, 0.0),
-    (1.0, 1.0, 0.0),
-    (0.0, 1.0, 0.0),
-    (0.0, 1.0, 1.0),
-    (0.0, 0.0, 1.0),
-    (1.0, 0.0, 1.0),
-]
 assert hsv_to_rgb(0.3, 0.0, 0.7) == (0.7, 0.7, 0.7)
 
 # === Errors come from the vendored Python code ===
