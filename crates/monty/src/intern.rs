@@ -2491,6 +2491,8 @@ pub enum StaticStrings {
     Parents,
     /// `random.paretovariate()` function.
     Paretovariate,
+    /// Kwarg name `parse_constant` — `json.loads()`.
+    ParseConstant,
     /// Kwarg name `parse_float` — `json.loads()`.
     ParseFloat,
     /// Kwarg name `parse_int` — `json.loads()`.
@@ -3414,13 +3416,8 @@ impl InternedString {
         self.text.value().as_ref()
     }
 
-    /// Recounts when the code-point count does not fit the cache.
-    #[inline]
-    fn char_len(&self) -> usize {
-        self.char_len.map_or_else(
-            || bytecount::num_chars(self.as_str().as_bytes()),
-            |len| len.get() as usize,
-        )
+    fn known_char_len(&self) -> Option<usize> {
+        self.char_len.map(|len| len.get() as usize)
     }
 
     /// Returns the cached Python hash.
@@ -3845,16 +3842,18 @@ impl Interns {
     /// Compares character and byte lengths, using the cached count when available.
     #[inline]
     pub fn str_is_ascii(&self, id: StringId) -> bool {
-        self.str_char_len(id) == self.get_str(id).len()
+        let text = self.get_str(id);
+        self.known_str_char_len(id)
+            .map_or_else(|| text.is_ascii(), |len| len == text.len())
     }
 
-    /// Returns the Unicode code-point count, recounting when it does not fit the cache.
+    /// Returns the Unicode code-point count when cached.
     #[inline]
-    pub fn str_char_len(&self, id: StringId) -> usize {
+    pub fn known_str_char_len(&self, id: StringId) -> Option<usize> {
         if id.index() < RESERVED_STRS.len() {
-            RESERVED_STRS[id.index()].len()
+            Some(RESERVED_STRS[id.index()].len())
         } else {
-            self.strings[id.index() - INTERN_STRING_ID_OFFSET].char_len()
+            self.strings[id.index() - INTERN_STRING_ID_OFFSET].known_char_len()
         }
     }
 

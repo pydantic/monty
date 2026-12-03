@@ -248,6 +248,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "textwrap",
     "this",
     "time",
+    "token",
     "tomllib",
     "typing",
     "unicodedata",

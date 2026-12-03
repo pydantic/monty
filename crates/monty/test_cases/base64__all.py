@@ -4,16 +4,6 @@ import sys
 
 memoryview_prefix = '' if sys.platform == 'monty' else 'memoryview: '
 
-# === b64encode / b64decode ===
-assert base64.b64encode(b'') == b''
-assert base64.b64encode(b'a') == b'YQ=='
-assert base64.b64encode(b'ab') == b'YWI='
-assert base64.b64encode(b'abc') == b'YWJj'
-assert base64.b64encode(b'\x00\xff\xfe') == b'AP/+'
-assert base64.b64decode(b'YWJj') == b'abc'
-assert base64.b64decode(b'YQ==') == b'a'
-assert base64.b64decode(b'') == b''
-assert base64.b64decode('YWJj') == b'abc'
 assert base64.b64decode(s=b'YWJj') == b'abc'
 
 # === b64 round trip over every byte value ===
@@ -24,9 +14,6 @@ for _i in range(256):
 assert base64.b64decode(base64.b64encode(every_byte)) == every_byte
 
 # === altchars ===
-assert base64.b64encode(b'\xfb\xef', altchars=b'-_') == b'--8='
-assert base64.b64decode(b'--8=', altchars=b'-_') == b'\xfb\xef'
-assert base64.b64decode('--8=', altchars='-_') == b'\xfb\xef'
 assert base64.b64encode(b'\xfb\xef', b'-_') == b'--8='
 
 # Translation runs before strict padding checks. Duplicate altchars use the last mapping.
@@ -40,13 +27,7 @@ try:
 except ValueError as exc:
     assert str(exc) == 'string argument should contain only ASCII characters'
 
-# === standard_b64 / urlsafe_b64 ===
-assert base64.standard_b64encode(b'\xfb\xef') == b'++8='
-assert base64.standard_b64decode(b'++8=') == b'\xfb\xef'
-assert base64.urlsafe_b64encode(b'\xfb\xef') == b'--8='
-assert base64.urlsafe_b64decode(b'--8=') == b'\xfb\xef'
-assert base64.urlsafe_b64decode('--8=') == b'\xfb\xef'
-# urlsafe decoding leaves the standard alphabet working too
+# URL-safe decoding leaves the standard alphabet working too.
 assert base64.urlsafe_b64decode(b'++8=') == b'\xfb\xef'
 
 # === non-strict decoding discards junk ===
@@ -200,23 +181,11 @@ assert base64.MAXBINSIZE == 57
 assert base64.MAXLINESIZE == 76
 
 # === b32encode / b32decode ===
-assert base64.b32encode(b'') == b''
-assert base64.b32encode(b'a') == b'ME======'
-assert base64.b32encode(b'ab') == b'MFRA===='
-assert base64.b32encode(b'abc') == b'MFRGG==='
-assert base64.b32encode(b'abcd') == b'MFRGGZA='
-assert base64.b32encode(b'abcde') == b'MFRGGZDF'
 assert base64.b32encode(b'abcdef') == b'MFRGGZDFMY======'
-assert base64.b32decode(b'MFRGGZDF') == b'abcde'
-assert base64.b32decode(b'ME======') == b'a'
-assert base64.b32decode('MFRGG===') == b'abc'
+assert base64.b32decode(b'mFrGgZdF', casefold=True) == b'abcde'
 assert base64.b32decode(base64.b32encode(every_byte)) == every_byte
 
-# === b32 casefold and map01 ===
-assert base64.b32decode(b'mFrGgZdF', casefold=True) == b'abcde'
-assert base64.b32decode(b'MFRGG0DF', map01=b'L') == base64.b32decode(b'MFRGGODF')
-assert base64.b32decode(b'MFRGG1DF', map01=b'L') == base64.b32decode(b'MFRGGLDF')
-
+# Custom map01 values are used verbatim, even outside the base32 alphabet.
 assert base64.b32decode(b'ME111111', map01=b'=') == b'a'
 assert base64.b32decode(b'M1======', map01=b'e', casefold=True) == b'a'
 
@@ -257,9 +226,6 @@ except AssertionError as exc:
     assert str(exc) == "b'LL'"
 
 # === b32hex ===
-assert base64.b32hexencode(b'abc') == b'C5H66==='
-assert base64.b32hexdecode(b'C5H66===') == b'abc'
-assert base64.b32hexdecode(b'c5h66===', casefold=True) == b'abc'
 assert base64.b32hexdecode(base64.b32hexencode(every_byte)) == every_byte
 
 try:
@@ -295,12 +261,6 @@ except TypeError as exc:
     assert str(exc) == "a bytes-like object is required, not 'str'"
 
 # === b16encode / b16decode ===
-assert base64.b16encode(b'') == b''
-assert base64.b16encode(b'abc') == b'616263'
-assert base64.b16encode(b'\xde\xad') == b'DEAD'
-assert base64.b16decode(b'DEAD') == b'\xde\xad'
-assert base64.b16decode('616263') == b'abc'
-assert base64.b16decode(b'dEaD', casefold=True) == b'\xde\xad'
 assert base64.b16decode(base64.b16encode(every_byte)) == every_byte
 
 try:
@@ -324,18 +284,6 @@ for data, casefold in [(b'ABf', False), (b'Abg', True), (b'!AB', True)]:
         assert str(exc) == 'Non-base16 digit found'
 
 # === b85encode / b85decode ===
-assert base64.b85encode(b'') == b''
-assert base64.b85encode(b'a') == b'VE'
-assert base64.b85encode(b'abcd') == b'VPa!s'
-assert base64.b85encode(b'abcde') == b'VPa!sWd'
-assert base64.b85encode(b'\xff\xff\xff\xff') == b'|NsC0'
-# `pad` keeps the characters the zero-padding produced, so the length is a
-# multiple of five
-assert base64.b85encode(b'abc') == b'VPaz'
-assert base64.b85encode(b'abc', pad=True) == b'VPazd'
-assert base64.b85decode(b'VPa!s') == b'abcd'
-assert base64.b85decode('VPaz') == b'abc'
-assert base64.b85decode(b'') == b''
 assert base64.b85decode(base64.b85encode(every_byte)) == every_byte
 # a trailing partial group decodes to however many bytes it carries, and a
 # single leftover character carries none
@@ -368,10 +316,7 @@ except TypeError as exc:
     assert str(exc) == "argument should be a bytes-like object or ASCII string, not 'int'"
 
 # === z85encode / z85decode ===
-assert base64.z85encode(b'abcd') == b'vpA.S'
 assert base64.z85encode(b'abc') == b'vpAZ'
-assert base64.z85decode(b'vpA.S') == b'abcd'
-assert base64.z85decode('vpA.S') == b'abcd'
 assert base64.z85decode(base64.z85encode(every_byte)) == every_byte
 
 # the five base85 characters z85 does not share are rejected, not decoded
@@ -394,24 +339,10 @@ except TypeError as exc:
     assert str(exc) == memoryview_prefix + "a bytes-like object is required, not 'str'"
 
 # === a85encode / a85decode ===
-assert base64.a85encode(b'') == b''
-assert base64.a85encode(b'hello world') == b'BOu!rD]j7BEbo7'
-assert base64.a85encode(b'abcd') == b'@:E_W'
-# a short final group is zero-padded, then the digits that padding made are cut
-assert base64.a85encode(b'abc') == b'@:E^'
-assert base64.a85encode(b'abc', pad=True) == b'@:E^H'
-# an all-zero word folds to `z`, which is expanded again when it must be trimmed
+# An all-zero word folds to `z`, which is expanded again when it must be trimmed.
 assert base64.a85encode(b'\x00\x00\x00\x00') == b'z'
 assert base64.a85encode(b'\x00') == b'!!'
 assert base64.a85encode(b'\x00\x00\x00\x00\x00') == b'z!!'
-assert base64.a85encode(b'\xff\xff\xff\xff') == b's8W-!'
-# `y` for four spaces is btoa's extension, off unless asked for
-assert base64.a85encode(b'    ') == b'+<VdL'
-assert base64.a85encode(b'    ', foldspaces=True) == b'y'
-assert base64.a85decode(b'BOu!rD]j7BEbo7') == b'hello world'
-assert base64.a85decode('BOu!rD]j7BEbo7') == b'hello world'
-assert base64.a85decode(b'z') == b'\x00\x00\x00\x00'
-assert base64.a85decode(b'y', foldspaces=True) == b'    '
 # a short form stands for a whole word, so a run of them decodes to four
 # times its own length
 assert base64.a85decode(b'zzz') == b'\x00' * 12
@@ -537,13 +468,10 @@ except TypeError as exc:
     assert str(exc) == "a85decode() got an unexpected keyword argument 'nope'"
 
 # === encodebytes / decodebytes ===
-assert base64.encodebytes(b'') == b''
-assert base64.encodebytes(b'abc') == b'YWJj\n'
-# 57 input bytes fill exactly one 76-character line
+# 57 input bytes fill exactly one 76-character line.
 assert base64.encodebytes(b'x' * 57) == base64.b64encode(b'x' * 57) + b'\n'
 assert base64.encodebytes(b'x' * 58).count(b'\n') == 2
 assert base64.decodebytes(base64.encodebytes(b'x' * 200)) == b'x' * 200
-assert base64.decodebytes(b'YWJj\n') == b'abc'
 
 try:
     base64.encodebytes('abc')

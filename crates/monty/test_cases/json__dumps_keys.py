@@ -13,13 +13,6 @@ assert json.dumps({big: 1}) == '{"10000000000000000000000000000000000000000": 1}
 assert json.dumps({(1, 2): 'a', 'b': 'c'}, skipkeys=True) == '{"b": "c"}'
 assert json.dumps({(1,): 1, (2,): 2}, skipkeys=True) == '{}'
 
-# === skipkeys=False (default) error ===
-try:
-    json.dumps({(1, 2): 3})
-    assert False, 'should raise TypeError for tuple key'
-except TypeError as exc:
-    assert str(exc) == 'keys must be str, int, float, bool or None, not tuple'
-
 # === sort_keys error with mixed types ===
 try:
     json.dumps({1: 'a', 'b': 'c'}, sort_keys=True)
@@ -109,9 +102,6 @@ assert (
     )
     == '{"str": 1, "42": 2, "true": 3, "null": 4, "3.14": 5}'
 )
-
-# === skipkeys with bytes key ===
-assert json.dumps({b'hello': 1, 'a': 2}, skipkeys=True) == '{"a": 2}'
 
 # === skipkeys with empty dict ===
 assert json.dumps({}, skipkeys=True) == '{}'

@@ -74,7 +74,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
 @@ -481,7 +492,7 @@
          # After the buffer gets released, we can resize and close the BytesIO
          # again
-         buf = None
+         del buf
 -        support.gc_collect()
 +        support.gc_collect()  # ty: ignore[missing-attribute]
          memio.truncate()
@@ -109,9 +109,9 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          # The Python implementation emits an unraisable exception.
 -        with support.catch_unraisable_exception():
 +        with support.catch_unraisable_exception():  # ty: ignore[missing-attribute]
-             memio = None
-         buf = None
-         a = None
+             del memio
+         del buf
+         del a
          # The C implementation emits an unraisable exception.
 -        with support.catch_unraisable_exception():
 +        with support.catch_unraisable_exception():  # ty: ignore[missing-attribute]

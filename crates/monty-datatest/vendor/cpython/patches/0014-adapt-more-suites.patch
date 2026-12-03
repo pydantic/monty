@@ -1,6 +1,6 @@
 Defer CPython-only setup and isolate unsupported probes without changing the assertions.
-Keep matrix operators in an exec string so the rest of test_augassign can load, and use pop for the fixture deletion
-in test_dictviews. Give the bisect and JSON mixins test-only bases for type checking.
+Keep matrix operators in an exec string so the rest of test_augassign can load.
+Give the bisect and JSON mixins test-only bases for type checking.
 
 --- a/test/test_augassign.py
 +++ b/test/test_augassign.py
@@ -68,16 +68,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
              self.assertEqual(func(UserList(data), elem), expected)
  
      def test_negative_lo(self):
-@@ -220,6 +235,8 @@
-                 mod.bisect_right(precomputed_arr, x)
-             )
- 
-+    def test_lookups_with_casefold_key(self):
-+        mod = self.module
-         keyfunc = str.casefold
-         arr = sorted('aBcDeEfgHhiIiij', key=keyfunc)
-         precomputed_arr = list(map(keyfunc, arr))
-@@ -299,18 +316,26 @@
+@@ -299,18 +314,26 @@
  
  #==============================================================================
  
@@ -115,7 +106,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
  
      def test_backcompatibility(self):
          self.assertEqual(self.module.insort, self.module.insort_right)
-@@ -354,7 +379,7 @@
+@@ -354,7 +377,7 @@
      __eq__ = __lt__
      __ne__ = __lt__
  
@@ -124,7 +115,7 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
      def test_non_sequence(self):
          for f in (self.module.bisect_left, self.module.bisect_right,
                    self.module.insort_left, self.module.insort_right):
-@@ -389,7 +414,7 @@
+@@ -389,7 +412,7 @@
  
  #==============================================================================
  
@@ -159,32 +150,6 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
  
      def test_builtin_sequence_types(self):
          # a collection of tests on builtin sequence types
-@@ -69,18 +71,23 @@
- 
-         self.assertNotIn(Deviant1(), Deviant1.aList)
- 
--    def test_nonreflexive(self):
-+    def check_nonreflexive(self, *constructors):
-         # containment and equality tests involving elements that are
-         # not necessarily equal to themselves
- 
-         values = float('nan'), 1, None, 'abc', NEVER_EQ
--        constructors = list, tuple, dict.fromkeys, set, frozenset, deque
-         for constructor in constructors:
-             container = constructor(values)
-             for elem in container:
-                 self.assertIn(elem, container)
-             self.assertTrue(container == constructor(values))
-             self.assertTrue(container == container)
-+
-+    def test_nonreflexive(self):
-+        self.check_nonreflexive(list, tuple, set, frozenset, deque)
-+
-+    def test_nonreflexive_dict(self):
-+        self.check_nonreflexive(dict.fromkeys)
- 
-     def test_block_fallback(self):
-         # blocking fallback with __contains__ = None
 --- a/test/test_decorators.py
 +++ b/test/test_decorators.py
 @@ -17,20 +17,13 @@
@@ -251,15 +216,6 @@ in test_dictviews. Give the bisect and JSON mixins test-only bases for type chec
  
  class DictSetTest(unittest.TestCase):
  
-@@ -36,7 +44,7 @@
-         self.assertEqual(d.keys(), d.keys())
-         e = {1: 11, "a": "def"}
-         self.assertEqual(d.keys(), e.keys())
--        del e["a"]
-+        e.pop("a")
-         self.assertNotEqual(d.keys(), e.keys())
- 
-     def test_dict_items(self):
 @@ -96,10 +104,6 @@
          d3 = {'d': 4, 'e': 5}
          d4 = {'d': 4}
