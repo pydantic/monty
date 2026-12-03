@@ -7,8 +7,9 @@ These limitations also apply to `pathlib.Path.open()`; see [Path.open()](#pathop
 
 ## No live host file descriptors
 
-Monty does not keep a file descriptor open between host calls. Other processes can observe partial writes,
-and a later operation can fail if the file was removed or its permissions changed after `open()` succeeded.
+Monty does not keep a file descriptor open between host calls.
+Other processes can observe partial writes, and changes to the file can affect later operations.
+A later operation can fail if the file was removed or its permissions changed after `open()` succeeded.
 
 ## Mode strings
 
@@ -161,11 +162,6 @@ Everything else raises `AttributeError`, including: `truncate()`,
     on `'r'` files, etc.) inherits from both `OSError` and `ValueError` for
     catch purposes, so `except OSError:` and `except ValueError:` both work as
     in CPython.
-- No host file descriptor is held between calls (see "Design note: no
-    live host file descriptors" above). The user-visible consequence is
-    that external processes can observe partial state between writes, and
-    Monty offers no protection against the underlying file being changed
-    or removed between calls.
 
 ## Open-time effects
 

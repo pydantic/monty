@@ -47,8 +47,10 @@ Divergences:
     an external function raises `NotImplementedError` there, where CPython evaluates it, and a lazy host attribute
     reads as undefined (see [classes.md](classes.md#host-class-instances-classinstance-wrapper)).
     `obj.__annotations__` and `getattr()` without a default can suspend for the host.
-- **`C.__annotate__` raises `AttributeError`.** Use `C.__annotations__` or
-    [`annotationlib.get_annotations()`](annotationlib.md#get_annotations).
+- **Monty does not expose a class's generated annotation function as `C.__annotate__`.**
+    The attribute is `None` unless supplied explicitly, for example in the namespace passed to `type()`.
+    That namespace can also supply `__annotations__` directly.
+    Read annotations via `C.__annotations__` or [`annotationlib.get_annotations()`](annotationlib.md#get_annotations).
 - **Enclosing-function locals are not visible.**
     An annotation resolves names through the class namespace (a class body's own annotations) and the module globals,
     so `def outer(): T = int; def f(x: T): ...` raises `NameError` on `f.__annotations__` where CPython captures `T`,

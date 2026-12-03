@@ -480,12 +480,9 @@ every construction request. Divergences:
     `@dataclass(frozen=True)` instance, which it writes to and `obj.x = v`
     refuses — the same escape hatch CPython's generated `__init__` uses. On a
     class object it does not write at all, where `Foo.x = v` sets a class member.
-- Introspection attributes other than `__name__`, `__qualname__`, `__module__`, `__doc__`, `__annotations__`
-    and `obj.__class__`: `Foo.__dict__`, `obj.__dict__`,
-    `Foo.__annotate__` of a compiled class
-    (a `type()` namespace may bind its own; see [typing.md](typing.md#annotations)), and explicit
-    `obj.__repr__()` / `obj.__str__()` calls when the class defines none, all
-    raise `AttributeError`.
+- `Foo.__dict__` and `obj.__dict__` raise `AttributeError`, as do explicit `obj.__repr__()` and `obj.__str__()`
+    calls when the class does not define those methods.
+    See [typing.md](typing.md#annotations) for `Foo.__annotate__`.
 - Class-body statements other than a `def`, a nested `class`, a simple
     `name [: T] = <expr>` variable assignment, `del`, `pass`, `...`, or a docstring,
     e.g. `if`/`for`/`while` in the class body, or tuple/multiple assignment

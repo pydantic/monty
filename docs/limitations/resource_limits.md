@@ -11,8 +11,10 @@ The duration limits start when the VM executes, so parsing, preparation, and
 bytecode compilation do not consume them. In workers, allocations retained by
 compiled code do count toward `max_memory`; transient compilation allocations
 are released before execution reaches its first memory checkpoint.
-Compilation has separate limits on [source nesting](language.md#source-nesting-depth), pattern size,
-comprehensions, and `finally` blocks. Code that needs more than 1,024 copies of `finally` bodies raises
+Compilation caps distinct names per scope, explicit call arguments, and unpacking targets per level.
+It also limits [source nesting](language.md#source-nesting-depth), [pattern size](match.md#parse-time-checks),
+comprehensions, and `finally` blocks.
+Code that needs more than 1,024 copies of `finally` bodies raises
 `SyntaxError`; CPython has no equivalent limit.
 Isolate compilation when accepting untrusted source, as the subprocess and WebAssembly runtimes do.
 
@@ -181,8 +183,8 @@ raises a catchable `MemoryError` in-process and carries on.
 - `monty-pool` enforces it for `pydantic_monty`, the JavaScript napi pool and
     monty-server. The wasm worker pool and CLI also enforce it. A direct host
     must count suspensions and call `abort` itself.
-- The first suspension over budget is not delivered to the host. It raises an uncatchable
-    `RuntimeError: suspension limit N exceeded`, with a traceback at the suspension point.
+- The pool aborts the first suspension over budget before it reaches the caller, returning an uncatchable
+    `RuntimeError: suspension limit N exceeded` with a traceback at the suspension point.
 - The count persists for the checkout. Once spent, every later feed ends on
     its first suspension. Non-suspending feeds still run, the heap stays
     consistent, and the session can still be dumped.

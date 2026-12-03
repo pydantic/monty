@@ -72,7 +72,8 @@ These raise `NameError`:
     CPython may call it when copying a dict after deletions; the call can raise or change which keys survive.
 - **Dict/set lookups under a mutating `__eq__`** can repeat comparisons with other keys more often than CPython if
     `__eq__` moves the entry being compared. Adding colliding keys alone does not repeat comparisons in Monty.
-    If `__eq__` adds a colliding key on every comparison, the lookup does not finish unless a limit stops it.
+    If `__eq__` adds a colliding key on every comparison, the lookup does not finish on its own.
+    Monty raises `TimeoutError` if it hits a duration limit.
 - **Set algebra under a mutating `__eq__`** — `-`, `&`, `^`, in-place intersection (`&=`), and their method
     forms walk one of the two sets while user `__eq__` code can run. Monty
     raises `RuntimeError: Set changed size during iteration` if that code adds

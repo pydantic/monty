@@ -39,15 +39,15 @@ Output to an `io.StringIO` stays in the stream.
 
 ## Chunk boundaries
 
-Chunk boundaries carry no meaning. The worker holds output in a buffer and
-sends it when the buffer reaches roughly 8 KiB or its oldest byte has waited
-out the flush interval (5 ms by default), so:
+Chunk boundaries carry no meaning.
+Streaming workers send output when the buffer reaches roughly 8 KiB or the flush interval (5 ms by default) elapses.
 
 - One `print()` can arrive in several callbacks, and several `print()` calls
     can arrive in one. A chunk does not correspond to a call, a line, or an
     argument.
-- Output can arrive without another `print()` call, but a long operation such as a sort can delay it beyond the
-    flush interval. Set the interval to 0 to receive each completed line as it is written.
+- On a streaming worker, output can arrive without another `print()` call, but a long operation such as a sort
+    can delay it beyond the flush interval.
+    Set the interval to `0` to receive each completed line as it is written.
 - A chunk never mixes stdout and stderr.
 - Ordering is exact, between the streams as well, and the buffer is always
     drained before a host call or the end of a run, so output cannot arrive
