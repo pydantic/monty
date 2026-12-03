@@ -34,10 +34,10 @@ use crate::{
         LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, allocate_tuple,
         re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
-        str::InlineStr,
+        str::{InlineStr, PyStr},
         tuple::TupleVec,
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
 };
 
 type Span = (usize, usize);
@@ -662,8 +662,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
         Ok(write!(f, ")")?)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        match attr.static_string(vm.interns) {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        match attr.static_string(vm) {
             Some(StaticStrings::PatternAttr) => {
                 let v = self.get(vm.heap).pattern.as_input().to_value(vm.heap)?;
                 Ok(Some(CallResult::Value(v)))

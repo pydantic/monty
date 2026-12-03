@@ -258,7 +258,7 @@ fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<
 }
 
 /// Drains an owned Python iterator of byte values (integers in 0..=255) into a `Vec<u8>`.
-fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
+pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     defer_drop!(iterator, vm);
     let mut iterator = iterator.read(vm);
     let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, &vm.heap.tracker)?;
@@ -394,8 +394,8 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
         }
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.as_slice(vm).len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.as_slice(vm).len()))
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
@@ -482,8 +482,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
         Ok(CallResult::Value(BytesIterator::from_heap(self.id(), vm)))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).0.len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).0.len()))
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {

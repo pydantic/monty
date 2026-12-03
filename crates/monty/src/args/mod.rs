@@ -4,6 +4,7 @@ mod from_value;
 
 use std::{mem, slice, vec::IntoIter};
 
+use ahash::AHashSet;
 pub(crate) use bind_native::{Bound, ErrorFamily, Param, ParamKind, ParamSpec, bind};
 pub(crate) use bind_python::Signature;
 pub(crate) use from_value::{ArgErrCtx, FromValue, FromValueFail, LaxBool, StrArg};
@@ -22,7 +23,7 @@ use crate::{
     object_bridge::{CallArgsExt, GraphExporter},
     parse::ParseError,
     types::{Dict, dict::DictIntoIter},
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Type for method call arguments.
@@ -446,7 +447,7 @@ impl KwargsValues {
     /// The value passed under `name`, if any; a non-string key (only possible via `**`
     /// unpacking) never matches.
     pub(crate) fn get(&self, name: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
-        let is_name = |key: &Value| key.as_either_str(heap).is_some_and(|key| key.as_str(interns) == name);
+        let is_name = |key: &Value| key.as_str_heap(heap, interns).is_some_and(|key| key == name);
         match self {
             Self::Empty => None,
             Self::Inline(kvs) => kvs
@@ -465,7 +466,7 @@ impl KwargsValues {
         let key = match self {
             Self::Empty => return Ok(None),
             Self::Inline(kvs) => {
-                return Ok(kvs.first().map(|(id, _)| EitherStr::Interned(*id).into_string(interns)));
+                return Ok(kvs.first().map(|(id, _)| interns.get_str(*id).to_owned()));
             }
             Self::Pairs(kvs) => kvs.first().map(|(key, _)| key),
             Self::Dict(dict) => dict.iter().next().map(|(key, _)| key),
@@ -473,8 +474,8 @@ impl KwargsValues {
         match key {
             None => Ok(None),
             Some(key) => key
-                .as_either_str(heap)
-                .map(|key| Some(key.into_string(interns)))
+                .as_str_heap(heap, interns)
+                .map(|key| Some(key.to_owned()))
                 .ok_or_else(ExcType::type_error_kwargs_nonstring_key),
         }
     }
@@ -579,6 +580,33 @@ impl Iterator for KwargsValuesIter {
 }
 
 impl ExactSizeIterator for KwargsValuesIter {}
+
+impl KwargsValuesIter {
+    /// Finds positional-only conflicts at the first unmatched keyword, as CPython's `def` binder does.
+    /// Keys already consumed matched valid parameters, so only this key and the remaining keys matter.
+    fn positional_only_error<'a>(
+        &self,
+        func: &str,
+        first: &str,
+        pos_only: impl Iterator<Item = &'a str>,
+        vm: &VM<'_>,
+    ) -> Option<RunError> {
+        let mut pos_only = pos_only.peekable();
+        pos_only.peek()?;
+
+        let mut keywords = AHashSet::new();
+        match self {
+            Self::Empty => {}
+            Self::Inline(iter) => keywords.extend(iter.as_slice().iter().map(|(id, _)| vm.interns.get_str(*id))),
+            Self::Pairs(iter) => keywords.extend(iter.as_slice().iter().filter_map(|(key, _)| key.as_str(vm))),
+            Self::Dict(iter) => keywords.extend(iter.remaining_keys().filter_map(|key| key.as_str(vm))),
+        }
+        let conflicts: Vec<_> = pos_only
+            .filter(|&name| name == first || keywords.contains(name))
+            .collect();
+        (!conflicts.is_empty()).then(|| ExcType::type_error_positional_only(func, &conflicts.join(", ")))
+    }
+}
 
 impl<C: ContainsHeap> DropWithContext<C> for KwargsValuesIter {
     fn drop_with(self, heap: &mut C) {

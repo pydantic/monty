@@ -1,0 +1,431 @@
+Defer CPython-only setup and isolate unsupported probes without changing the assertions.
+Keep matrix operators in an exec string so the rest of test_augassign can load.
+Give the bisect and JSON mixins test-only bases for type checking.
+
+--- a/test/test_augassign.py
++++ b/test/test_augassign.py
+@@ -240,9 +240,9 @@
+         1 * x
+         x *= 1
+ 
+-        x @ 1
+-        1 @ x
+-        x @= 1
++        ns = {'x': x}
++        exec('x @ 1\n1 @ x\nx @= 1', ns)
++        x = ns['x']
+ 
+         x / 1
+         1 / x
+--- a/test/test_bisect.py
++++ b/test/test_bisect.py
+@@ -1,11 +1,21 @@
+ import sys
+ import unittest
+-from test.support import import_helper
+-from collections import UserList
+-
+-
+-py_bisect = import_helper.import_fresh_module('bisect', blocked=['_bisect'])
+-c_bisect = import_helper.import_fresh_module('bisect', fresh=['_bisect'])
++from typing import TYPE_CHECKING, Any
++
++if TYPE_CHECKING:
++    class _BisectTestCase(unittest.TestCase):
++        module: Any
++else:
++    _BisectTestCase = object
++
++if sys.platform == 'monty':
++    import bisect as c_bisect
++    py_bisect = c_bisect
++else:
++    from test.support import import_helper
++
++    py_bisect = import_helper.import_fresh_module('bisect', blocked=['_bisect'])
++    c_bisect = import_helper.import_fresh_module('bisect', fresh=['_bisect'])
+ 
+ class Range(object):
+     """A trivial range()-like object that has an insert() method."""
+@@ -29,7 +39,7 @@
+         self.last_insert = idx, item
+ 
+ 
+-class TestBisect:
++class TestBisect(_BisectTestCase):
+     def setUp(self):
+         self.precomputedCases = [
+             (self.module.bisect_right, [], 1, 0),
+@@ -116,6 +126,11 @@
+     def test_precomputed(self):
+         for func, data, elem, expected in self.precomputedCases:
+             self.assertEqual(func(data, elem), expected)
++
++    def test_precomputed_userlist(self):
++        from collections import UserList
++
++        for func, data, elem, expected in self.precomputedCases:
+             self.assertEqual(func(UserList(data), elem), expected)
+ 
+     def test_negative_lo(self):
+@@ -299,18 +314,26 @@
+ 
+ #==============================================================================
+ 
+-class TestInsort:
++class TestInsort(_BisectTestCase):
++    def check_vsBuiltinSort(self, insorted, n):
++        from random import choice
++
++        for i in range(n):
++            digit = choice("0123456789")
++            if digit in "02468":
++                f = self.module.insort_left
++            else:
++                f = self.module.insort_right
++            f(insorted, digit)
++        self.assertEqual(sorted(insorted), insorted)
++
+     def test_vsBuiltinSort(self, n=500):
+-        from random import choice
+-        for insorted in (list(), UserList()):
+-            for i in range(n):
+-                digit = choice("0123456789")
+-                if digit in "02468":
+-                    f = self.module.insort_left
+-                else:
+-                    f = self.module.insort_right
+-                f(insorted, digit)
+-            self.assertEqual(sorted(insorted), insorted)
++        self.check_vsBuiltinSort(list(), n)
++
++    def test_vsBuiltinSort_userlist(self, n=500):
++        from collections import UserList
++
++        self.check_vsBuiltinSort(UserList(), n)
+ 
+     def test_backcompatibility(self):
+         self.assertEqual(self.module.insort, self.module.insort_right)
+@@ -354,7 +377,7 @@
+     __eq__ = __lt__
+     __ne__ = __lt__
+ 
+-class TestErrorHandling:
++class TestErrorHandling(_BisectTestCase):
+     def test_non_sequence(self):
+         for f in (self.module.bisect_left, self.module.bisect_right,
+                   self.module.insort_left, self.module.insort_right):
+@@ -389,7 +412,7 @@
+ 
+ #==============================================================================
+ 
+-class TestDocExample:
++class TestDocExample(_BisectTestCase):
+     def test_grades(self):
+         def grade(score):
+             i = self.module.bisect([60, 70, 80, 90], score)
+--- a/test/test_contains.py
++++ b/test/test_contains.py
+@@ -19,11 +19,8 @@
+     def test_common_tests(self):
+         a = base_set(1)
+         b = myset(1)
+-        c = seq(1)
+         self.assertIn(1, b)
+         self.assertNotIn(0, b)
+-        self.assertIn(1, c)
+-        self.assertNotIn(0, c)
+         msg = "argument of type 'base_set' is not a container or iterable"
+         with self.assertRaisesRegex(TypeError, msg):
+             1 in a
+@@ -38,6 +35,11 @@
+         self.assertIn('', 'abc')
+ 
+         self.assertRaises(TypeError, lambda: None in 'abc')
++
++    def test_getitem_fallback(self):
++        c = seq(1)
++        self.assertIn(1, c)
++        self.assertNotIn(0, c)
+ 
+     def test_builtin_sequence_types(self):
+         # a collection of tests on builtin sequence types
+--- a/test/test_decorators.py
++++ b/test/test_decorators.py
+@@ -17,20 +17,13 @@
+ 
+ # -----------------------------------------------
+ 
+-class DbcheckError (Exception):
+-    def __init__(self, exprstr, func, args, kwds):
+-        # A real version of this would set attributes here
+-        Exception.__init__(self, "dbcheck %r failed (func=%s args=%s kwds=%s)" %
+-                           (exprstr, func, args, kwds))
+-
+-
+-def dbcheck(exprstr, globals=None, locals=None):
++def dbcheck(exprstr, error_type, globals=None, locals=None):
+     "Decorator to implement debugging assertions"
+     def decorate(func):
+         expr = compile(exprstr, "dbcheck-%s" % func.__name__, "eval")
+         def check(*args, **kwds):
+             if not eval(expr, globals, locals):
+-                raise DbcheckError(exprstr, func, args, kwds)
++                raise error_type(exprstr, func, args, kwds)
+             return func(*args, **kwds)
+         return check
+     return decorate
+@@ -139,7 +132,13 @@
+         self.assertEqual(f3.dbval, ((1, 2), {}))
+ 
+     def test_dbcheck(self):
+-        @dbcheck('args[1] is not None')
++        class DbcheckError (Exception):
++            def __init__(self, exprstr, func, args, kwds):
++                # A real version of this would set attributes here
++                Exception.__init__(self, "dbcheck %r failed (func=%s args=%s kwds=%s)" %
++                                   (exprstr, func, args, kwds))
++
++        @dbcheck('args[1] is not None', DbcheckError)
+         def f(a, b):
+             return a + b
+         self.assertEqual(f(1, 2), 3)
+--- a/test/test_dictviews.py
++++ b/test/test_dictviews.py
+@@ -1,10 +1,18 @@
+-import collections.abc
+ import copy
+-import pickle
++import sys
+ import unittest
+-from test.support import (skip_emscripten_stack_overflow,
+-                          skip_wasi_stack_overflow, run_with_limited_c_stack,
+-                          exceeds_recursion_limit)
++from test.support import exceeds_recursion_limit
++
++if sys.platform != 'monty':
++    from test.support import (skip_emscripten_stack_overflow,
++                              skip_wasi_stack_overflow, run_with_limited_c_stack)
++
++    def limit_repr_stack(method):
++        return run_with_limited_c_stack()(
++            skip_wasi_stack_overflow()(skip_emscripten_stack_overflow()(method)))
++else:
++    def limit_repr_stack(method):
++        return method
+ 
+ class DictSetTest(unittest.TestCase):
+ 
+@@ -96,10 +104,6 @@
+         d3 = {'d': 4, 'e': 5}
+         d4 = {'d': 4}
+ 
+-        class CustomSet(set):
+-            def intersection(self, other):
+-                return CustomSet(super().intersection(other))
+-
+         self.assertEqual(d1.keys() & d1.keys(), {'a', 'b'})
+         self.assertEqual(d1.keys() & d2.keys(), {'b'})
+         self.assertEqual(d1.keys() & d3.keys(), set())
+@@ -112,7 +116,6 @@
+         self.assertEqual(d4.keys() & set(d3.keys()), {'d'})
+         self.assertIsInstance(d4.keys() & frozenset(d3.keys()), set)
+         self.assertIsInstance(frozenset(d3.keys()) & d4.keys(), set)
+-        self.assertIs(type(d4.keys() & CustomSet(d3.keys())), set)
+         self.assertIs(type(d1.keys() & []), set)
+         self.assertIs(type([] & d1.keys()), set)
+ 
+@@ -160,6 +163,16 @@
+         self.assertTrue(de.keys().isdisjoint(de.keys()))
+         self.assertTrue(de.keys().isdisjoint([1]))
+ 
++    def test_keys_intersection_with_set_subclass(self):
++        d3 = {'d': 4, 'e': 5}
++        d4 = {'d': 4}
++
++        class CustomSet(set):
++            def intersection(self, other):
++                return CustomSet(super().intersection(other))
++
++        self.assertIs(type(d4.keys() & CustomSet(d3.keys())), set)
++
+     def test_items_set_operations(self):
+         d1 = {'a': 1, 'b': 2}
+         d2 = {'a': 2, 'b': 2}
+@@ -279,10 +292,8 @@
+         # Again.
+         self.assertIsInstance(r, str)
+ 
+-    @run_with_limited_c_stack()
+-    @skip_wasi_stack_overflow()
+-    @skip_emscripten_stack_overflow()
++    @limit_repr_stack
+     def test_deeply_nested_repr(self):
+         d = {}
+         for i in range(exceeds_recursion_limit()):
+             d = {42: d.values()}
+@@ -321,6 +332,8 @@
+             v2 in d.values()
+ 
+     def test_pickle(self):
++        import pickle
++
+         d = {1: 10, "a": "ABC"}
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             self.assertRaises((TypeError, pickle.PicklingError),
+@@ -331,6 +344,8 @@
+                 pickle.dumps, d.items(), proto)
+ 
+     def test_abc_registry(self):
++        import collections.abc
++
+         d = dict(a=1)
+ 
+         self.assertIsInstance(d.keys(), collections.abc.KeysView)
+--- a/test/test_json/__init__.py
++++ b/test/test_json/__init__.py
+@@ -1,17 +1,24 @@
+ import os
+ import json
+-import doctest
++import sys
+ import unittest
+ 
+ from test import support
+-from test.support import import_helper
++
++if sys.platform == 'monty':
++    cjson = pyjson = json
+ 
++    def requires_cjson(cls):
++        return cls
++else:
++    from test.support import import_helper
+ 
+-# import json with and without accelerations
+-cjson = import_helper.import_fresh_module('json', fresh=['_json'])
+-pyjson = import_helper.import_fresh_module('json', blocked=['_json'])
+-# JSONDecodeError is cached inside the _json module
+-cjson.JSONDecodeError = cjson.decoder.JSONDecodeError = json.JSONDecodeError
++    # import json with and without accelerations
++    cjson = import_helper.import_fresh_module('json', fresh=['_json'])
++    pyjson = import_helper.import_fresh_module('json', blocked=['_json'])
++    # JSONDecodeError is cached inside the _json module
++    cjson.JSONDecodeError = cjson.decoder.JSONDecodeError = json.JSONDecodeError
++    requires_cjson = unittest.skipUnless(cjson, 'requires _json')
+ 
+ # create two base classes that will be used by the other tests
+ class PyTest(unittest.TestCase):
+@@ -20,13 +27,12 @@
+     dumps = staticmethod(pyjson.dumps)
+     JSONDecodeError = staticmethod(pyjson.JSONDecodeError)
+ 
+-@unittest.skipUnless(cjson, 'requires _json')
++@requires_cjson
+ class CTest(unittest.TestCase):
+-    if cjson is not None:
+-        json = cjson
+-        loads = staticmethod(cjson.loads)
+-        dumps = staticmethod(cjson.dumps)
+-        JSONDecodeError = staticmethod(cjson.JSONDecodeError)
++    json = cjson
++    loads = staticmethod(cjson.loads)
++    dumps = staticmethod(cjson.dumps)
++    JSONDecodeError = staticmethod(cjson.JSONDecodeError)
+ 
+ # test PyTest and CTest checking if the functions come from the right module
+ class TestPyTest(PyTest):
+@@ -48,6 +54,8 @@
+ 
+ 
+ def load_tests(loader, _, pattern):
++    import doctest
++
+     suite = unittest.TestSuite()
+     for mod in (json, json.encoder, json.decoder):
+         suite.addTest(doctest.DocTestSuite(mod))
+--- a/test/test_json/test_float.py
++++ b/test/test_json/test_float.py
+@@ -1,8 +1,14 @@
+ import math
++from typing import TYPE_CHECKING
+ from test.test_json import PyTest, CTest
+ 
++if TYPE_CHECKING:
++    from test.test_json import _JSONTestCase
++else:
++    _JSONTestCase = object
+ 
+-class TestFloat:
++
++class TestFloat(_JSONTestCase):
+     def test_floats(self):
+         for num in [1617161771.7650001, math.pi, math.pi**100, math.pi**-100, 3.1]:
+             self.assertEqual(float(self.dumps(num)), num)
+--- a/test/test_json/test_indent.py
++++ b/test/test_json/test_indent.py
+@@ -1,9 +1,15 @@
+ import textwrap
+ from io import StringIO
++from typing import TYPE_CHECKING
+ from test.test_json import PyTest, CTest
+ 
++if TYPE_CHECKING:
++    from test.test_json import _JSONTestCase
++else:
++    _JSONTestCase = object
+ 
+-class TestIndent:
++
++class TestIndent(_JSONTestCase):
+     def test_indent(self):
+         h = [['blorpie'], ['whoops'], [], 'd-shtaeou', 'd-nthiouh', 'i-vhbjkhnth',
+              {'nifty': 87}, {'field': 'yes', 'morefield': False} ]
+--- a/test/test_json/test_separators.py
++++ b/test/test_json/test_separators.py
+@@ -1,8 +1,14 @@
+ import textwrap
++from typing import TYPE_CHECKING
+ from test.test_json import PyTest, CTest
+ 
++if TYPE_CHECKING:
++    from test.test_json import _JSONTestCase
++else:
++    _JSONTestCase = object
+ 
+-class TestSeparators:
++
++class TestSeparators(_JSONTestCase):
+     def test_separators(self):
+         h = [['blorpie'], ['whoops'], [], 'd-shtaeou', 'd-nthiouh', 'i-vhbjkhnth',
+              {'nifty': 87}, {'field': 'yes', 'morefield': False} ]
+--- a/test/test_positional_only_arg.py
++++ b/test/test_positional_only_arg.py
+@@ -1,8 +1,5 @@
+ """Unit tests for the positional only argument syntax specified in PEP 570."""
+ 
+-import dis
+-import pickle
+-import types
+ import unittest
+ 
+ from test.support import check_syntax_error
+@@ -356,6 +353,8 @@
+         compile(fundef, "<test>", "single")
+ 
+     def test_serialization(self):
++        import pickle
++
+         pickled_posonly = pickle.dumps(global_pos_only_f)
+         pickled_optional = pickle.dumps(global_pos_only_and_normal)
+         pickled_defaults = pickle.dumps(global_pos_only_defaults)
+@@ -435,6 +434,9 @@
+         self.assertEqual(C().method(), sentinel)
+ 
+     def test_annotations_constant_fold(self):
++        import dis
++        import types
++
+         def g():
+             def f(x: not (int is int), /): ...
+ 

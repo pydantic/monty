@@ -15,8 +15,8 @@ use crate::{
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple, re_text::ReInput},
-    value::{EitherStr, Value},
+    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple, re_text::ReInput, str::PyStr},
+    value::Value,
 };
 
 /// A regex match result, storing captured groups and positions.
@@ -317,8 +317,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
         Ok(f.write_char('>')?)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        match attr.static_string(vm.interns) {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        match attr.static_string(vm) {
             Some(StaticStrings::StringAttr) => {
                 // Hand back the same subject object (CPython's `m.string is s`),
                 // bumping its refcount rather than allocating a fresh copy.

@@ -1,0 +1,14 @@
+token: build tok_name from locals() instead of globals(), which Monty does not provide yet; at module scope both name the module namespace, so tok_name is unchanged.
+TODO: drop this patch once the globals() builtin (#1484) lands.
+
+--- a/token.py
++++ b/token.py
+@@ -79,7 +79,7 @@
+ NT_OFFSET = 256
+ 
+ tok_name = {value: name
+-            for name, value in globals().items()
++            for name, value in locals().items()
+             if isinstance(value, int) and not name.startswith('_')}
+ __all__.extend(tok_name.values())
+ 
