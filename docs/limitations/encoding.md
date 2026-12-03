@@ -54,8 +54,8 @@ exposed to sandboxed code, and the in-sandbox constructor accepts only a
 single message argument.
 
 **On the Python host**, `.exception()` on a codec error raised out of the sandbox returns a `UnicodeDecodeError`
-or `UnicodeEncodeError` with all five CPython attributes. The host instead sees a plain `ValueError` with the
-formatted message if:
+or `UnicodeEncodeError` with all five CPython attributes.
+The host instead sees a plain `ValueError` with the formatted message if:
 
 - the failing object is larger than 64 KiB;
 - the exception was raised manually inside the sandbox, e.g. `raise UnicodeDecodeError('msg')`;

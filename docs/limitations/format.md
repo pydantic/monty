@@ -67,8 +67,8 @@ does.
 
 ## `repr` of non-printable Unicode
 
-Monty and CPython can disagree on whether `repr()` escapes a code point whose Unicode category differs between
-versions; see [Unicode version skew](unicodedata.md#behavioural-notes).
+Monty and CPython can disagree on which code points `repr()` escapes.
+This can happen when a code point's category differs between [Unicode versions](unicodedata.md#behavioural-notes).
 
 ## Width / precision bounds
 
