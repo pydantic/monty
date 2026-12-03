@@ -42,7 +42,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - Binary write/update files (`open(path, 'w+b')`); other update modes remain unsupported.
     See [open.md](open.md) for file buffering and method limitations.
 - `match` statements with every PEP 634 pattern kind and guards, see [match.md](match.md)
-- f-strings (including the `=` debug form), `str.format()` and `format()`, with `!r` / `!s` / `!a` conversions,
+- f-strings (including the `=` debug form), `str.format()`, `str.format_map()` and `format()`, with `!r` / `!s` / `!a` conversions,
     format specs and nested replacement fields
 - `async` / `await`, and `asyncio.run` / `asyncio.gather` / `asyncio.create_task` / `asyncio.wait` /
     `asyncio.sleep`
@@ -67,9 +67,6 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 - User-defined exception classes, and subclasses of other native types.
     Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
-- Function attributes.
-    `fn.__name__`, `fn.__doc__` and friends raise `AttributeError`, and new attributes cannot be set — so
-    `functools.wraps`-style metadata copying and registries keyed on `fn.__name__` have no equivalent.
 - `compile`, `globals` and `__import__` — all raise `NameError`.
     `eval` and `exec` exist (source text only), and so does `locals()`; see [eval_exec.md](eval_exec.md).
 - Third-party packages.
