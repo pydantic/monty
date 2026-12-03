@@ -23,6 +23,7 @@ files = [
     "stat.py",
     "textwrap.py",
     "this.py",
+    "token.py",
 ]
 
 # `make test-cpython` prepares all of Lib/test but runs only these suites.
