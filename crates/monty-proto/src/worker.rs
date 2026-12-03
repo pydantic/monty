@@ -1090,14 +1090,15 @@ impl Worker {
             ReplProgress::FunctionCall(call) => call.resume(result, PrintWriter::Callback(&mut print)),
             ReplProgress::OsCall(call) => {
                 if let OsFunctionCall::Import(import) = &call.function_call
-                    && let Some(expected) = self
-                        .type_check
-                        .as_ref()
-                        .and_then(|state| state.pending_module_files.get(&import.module))
+                    && let Some(state) = &mut self.type_check
+                    && let Some(expected) = state
+                        .pending_module_files
+                        .get(&import.module)
                         .filter(|file| !file.is_stub())
                     && !matches!(result, ExtFunctionResult::Error(_) | ExtFunctionResult::NotFound(_))
                     && !matches!(&result, ExtFunctionResult::ModuleFile(file) if file == expected)
                 {
+                    state.cached_type_files.remove(&import.module);
                     let exc =
                         type_check_import_error(format!("module '{}' changed after type checking", import.module));
                     call.abort(exc, PrintWriter::Callback(&mut print))

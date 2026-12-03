@@ -616,7 +616,8 @@ async fn mounted_source_keeps_typing_only_dependencies_across_feeds_and_dumps() 
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from helper_types import Number\ndef twice(x: 'Number') -> 'Number':\n    return x * 2\n",
     )
     .unwrap();
-    fs::write(dir.path().join("helper_types.py"), "Number = int\n").unwrap();
+    let helper_types = dir.path().join("helper_types.py");
+    fs::write(&helper_types, "Number = int\nmarker = 1\n").unwrap();
     let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
     let pool = Pool::new(config()).await.unwrap();
     let mut session = pool.checkout(&type_checked()).await.unwrap();
@@ -633,7 +634,7 @@ async fn mounted_source_keeps_typing_only_dependencies_across_feeds_and_dumps() 
     assert_eq!(expect_complete(event), MontyObject::int(42));
 
     let err = session
-        .feed("twice('x')", vec![], mount(), false, &mut no_print)
+        .feed("twice('x')", vec![], vec![], false, &mut no_print)
         .await
         .unwrap_err();
     assert!(matches!(err, PoolError::Typing(_)), "expected Typing, got {err:?}");
@@ -651,6 +652,20 @@ async fn mounted_source_keeps_typing_only_dependencies_across_feeds_and_dumps() 
         panic!("expected Typing, got {err:?}");
     };
     assert_snapshot!(diagnostics, @r#"main.py:1:7: error[invalid-argument-type] Argument to function `twice` is incorrect: Expected `int`, found `Literal["x"]`"#);
+
+    fs::write(&helper_types, "Number = int\nmarker = 2\n").unwrap();
+    let code = "import helper_types\nhelper_types.marker";
+    let first = restored.feed(code, vec![], mount(), false, &mut no_print).await;
+    let err = answer_mounted_type_check(&mut restored, first, true).await.unwrap_err();
+    let PoolError::Runtime(exc) = err else {
+        panic!("expected Runtime, got {err:?}");
+    };
+    assert_eq!(exc.exc_type(), ExcType::RuntimeError);
+    assert_eq!(exc.message(), Some("module 'helper_types' changed after type checking"));
+
+    let first = restored.feed(code, vec![], mount(), false, &mut no_print).await;
+    let event = answer_mounted_type_check(&mut restored, first, true).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(2));
     restored.finish().await.unwrap();
 }
 
