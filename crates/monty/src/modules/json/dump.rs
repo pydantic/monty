@@ -291,7 +291,7 @@ fn is_container(value: &Value, vm: &VM<'_>) -> bool {
 /// surfaces in the error. `kwarg_error_name` overrides the function name used
 /// in the unexpected-keyword message without affecting other error paths.
 /// Every field is a raw `Value` so the encoder can apply its own truth-test
-/// (`py_bool`) or shape coercion (`parse_indent_value` /
+/// (`py_bool_sync`) or shape coercion (`parse_indent_value` /
 /// `parse_separators_value`) on the way through.
 #[derive(FromArgs)]
 #[from_args(name = "dumps", style = def, kwarg_error_name = "JSONEncoder.__init__")]
@@ -339,7 +339,7 @@ struct JsonDumpArgs {
 /// Sets `bit` in `flags` when `value` is truthy, clearing it otherwise. Used by the json.dumps kwarg pipeline so each
 /// boolean-style flag is handled with a single line.
 fn apply_bool_flag(flags: u8, bit: u8, value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
-    if value.py_bool(vm)? {
+    if value.py_bool_sync(vm)? {
         Ok(flags | bit)
     } else {
         Ok(flags & !bit)

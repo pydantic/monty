@@ -26,10 +26,10 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - `object()` and `object.__new__(object)` for creating sentinels
 - Decorators on functions and classes
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
-    `__contains__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`, `__floor__`/`__ceil__`/`__trunc__`,
-    `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`/`~`, binary arithmetic and reflected operators,
-    class variables, nested classes, multiple inheritance, and `super()` including the zero-argument form
-    (see [classes.md](classes.md#inheritance))
+    `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`,
+    `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`/`~`,
+    binary arithmetic and reflected operators, class variables, nested classes, multiple inheritance, and `super()`
+    including the zero-argument form (see [classes.md](classes.md#inheritance))
 - `@dataclass`, with the `eq=` and `frozen=` options only (every other option raises `NotImplementedError`),
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
@@ -151,11 +151,10 @@ Each links to the page that owns it, which is where the full account lives:
     ([iter.md](iter.md)).
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine: no `bytes` patterns, and some error messages
     differ ([re.md](re.md)).
-- **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise
-    `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
+- **Only the class dunders listed above are dispatched.** Ordering operations ignore `__lt__` and related hooks,
+    raising `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
     (`@=` is rejected at compile time).
-    `__bool__` and the `__getattr__` family are ignored silently, so an instance is always truthy
-    ([classes.md](classes.md)).
+    The `__getattr__` family is ignored silently ([classes.md](classes.md)).
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,
     `create_task`, `wait`, `sleep`, `Task`, `InvalidStateError` and the three `wait` constants; everything else
     does not exist ([asyncio.md](asyncio.md)).

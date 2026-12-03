@@ -348,7 +348,7 @@ fn set_bool(value: Option<Value>, default: bool, vm: &mut VM<'_>) -> RunResult<b
     let Some(value) = value else {
         return Ok(default);
     };
-    let result = value.py_bool(vm);
+    let result = value.py_bool_sync(vm);
     value.drop_with(vm);
     result
 }

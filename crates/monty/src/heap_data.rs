@@ -590,10 +590,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
     }
 
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let func_id = self.get(vm.heap).func_id;
         Ok(vm.interns.get_function(func_id).py_repr_fmt(f, vm.interns, 0)?)
@@ -640,10 +636,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
-    }
-
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {

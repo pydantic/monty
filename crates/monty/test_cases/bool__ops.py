@@ -1,4 +1,26 @@
 import itertools
+from collections import deque, namedtuple
+
+# === Truth from a native length, without a __bool__ attribute ===
+Empty = namedtuple('Empty', '')
+Point = namedtuple('Point', 'x')
+for empty, full in [
+    ([], [1]),
+    ((), (1,)),
+    ({}, {'x': 1}),
+    (set(), {1}),
+    (frozenset(), frozenset({1})),
+    (deque(), deque([1])),
+    (Empty(), Point(1)),
+    ({}.keys(), {'x': 1}.keys()),
+    ({}.items(), {'x': 1}.items()),
+    ({}.values(), {'x': 1}.values()),
+    (b'', b'x'),
+    (bytes(0), bytes(20)),
+]:
+    assert bool(empty) is False
+    assert bool(full) is True
+    assert hasattr(full, '__bool__') is False
 
 # === Boolean 'and' operator ===
 # returns first falsy value, or last value if all truthy

@@ -18,6 +18,7 @@ use crate::{
     name_map::NameMap,
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
+    truthiness,
     types::{descriptor, forward_ref, generic_alias, iter, lru_cache, map_filter},
 };
 
@@ -88,6 +89,15 @@ pub(crate) enum FrozenFunction {
     /// Resolve and validate descriptor-backed class pattern names.
     #[serde(rename = "descriptors.match_class")]
     DescriptorMatchClass,
+    /// Validate a user length after both length and index hooks return.
+    #[serde(rename = "builtins.len")]
+    Len,
+    /// Call a suspendable protocol helper and validate its result.
+    #[serde(rename = "builtins.call_and_validate")]
+    CallAndValidate,
+    /// Negate a suspendable truth test.
+    #[serde(rename = "builtins.not")]
+    Not,
 }
 
 impl FrozenFunction {
@@ -117,6 +127,9 @@ impl FrozenFunction {
             Self::Iter => iter::ITER_SOURCE,
             Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
+            Self::Len => truthiness::LEN_SOURCE,
+            Self::CallAndValidate => truthiness::CALL_AND_VALIDATE_SOURCE,
+            Self::Not => truthiness::NOT_SOURCE,
             Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,
             Self::ForwardRefEvaluate => forward_ref::EVALUATE_SOURCE,
             Self::ClassAnnotations => annotations::CLASS_ANNOTATIONS_SOURCE,
@@ -159,7 +172,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x4e3d_0cad_4a9e_408f)]
+#[monty_macros::explicit_discriminants(checksum = 0x4d3b_657f_2fd0_a2bf)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -197,6 +210,24 @@ pub(crate) enum FrozenFunctions {
     MatchClassNames = 15,
     /// Run __init_subclass__ after descriptor name hooks.
     InitSubclass = 16,
+    /// Complete a length protocol, including index coercion and validation.
+    Len = 17,
+    /// Complete truth testing, including validation or a length fallback.
+    Bool = 18,
+    /// Complete and validate an index conversion without narrowing its magnitude.
+    Index = 19,
+    /// Call a class-only `__len__` without validating its result yet.
+    GetLen = 20,
+    /// Call a class-only `__bool__` without validating its result yet.
+    GetBool = 21,
+    /// Call a class-only `__index__` without validating its result yet.
+    GetIndex = 22,
+    /// Check a coerced length's sign and range.
+    ValidateLength = 23,
+    /// Require a boolean result from `__bool__`.
+    ValidateBool = 24,
+    /// Require an integer result from `__index__`.
+    ValidateIndex = 25,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -217,6 +248,15 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         FrozenFunctions::Store => lru_cache::call_store(args, vm).map(CallResult::Value),
         FrozenFunctions::TypeRepr => typing::call_type_repr(args, vm).map(CallResult::Value),
         FrozenFunctions::ValidateIterator => iter::call_validate_iterator(args, vm).map(CallResult::Value),
+        FrozenFunctions::Len
+        | FrozenFunctions::Bool
+        | FrozenFunctions::Index
+        | FrozenFunctions::GetLen
+        | FrozenFunctions::GetBool
+        | FrozenFunctions::GetIndex
+        | FrozenFunctions::ValidateLength
+        | FrozenFunctions::ValidateBool
+        | FrozenFunctions::ValidateIndex => truthiness::call_helper(function, args, vm),
         FrozenFunctions::BuildMap => map_filter::build_map(args, vm).map(CallResult::Value),
         FrozenFunctions::BuildFilter => map_filter::build_filter(args, vm).map(CallResult::Value),
         FrozenFunctions::EndForIter => vm.end_for_iter(args),

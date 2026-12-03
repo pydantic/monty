@@ -237,7 +237,7 @@ fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<
         Value::Int(n) => *n,
         Value::Bool(b) => i64::from(*b),
         _ => {
-            let index = match source.py_index_impl(vm) {
+            let index = match source.py_index_impl_sync(vm) {
                 Ok(Some(index)) => index,
                 Ok(None) => return Ok(None),
                 Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
@@ -267,7 +267,7 @@ pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> R
     while let Some(item) = iterator.py_next(vm)? {
         let byte = {
             defer_drop!(item, vm);
-            let index_val = item.py_index(vm)?;
+            let index_val = item.py_index_sync(vm)?;
             defer_drop!(index_val, vm);
             match index_val {
                 Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range())?,
@@ -394,12 +394,10 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
         }
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.as_slice(vm).len()))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.as_slice(vm).is_empty())
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.as_slice(vm).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -482,8 +480,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
         Ok(CallResult::Value(BytesIterator::from_heap(self.id(), vm)))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).0.len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).0.len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -511,10 +511,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         Ok(CmpOrder::Ordered(self.get(vm.heap).0.cmp(&other.get(vm.heap).0)))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).0.is_empty())
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -1489,7 +1485,7 @@ fn parse_bytes_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bo
     let result = match keepends {
         None => false,
         Some(v) => {
-            let result = v.py_bool(vm);
+            let result = v.py_bool_sync(vm);
             v.drop_with(vm.heap);
             result?
         }
@@ -1499,7 +1495,7 @@ fn parse_bytes_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bo
 
 /// Argument shape for `bytes.splitlines(keepends=False)`. CPython evaluates
 /// `keepends` for truthiness rather than strict-typing, so the field stays as
-/// a raw `Value` for `py_bool` to inspect.
+/// a raw `Value` for `py_bool_sync` to inspect.
 #[derive(FromArgs)]
 #[from_args(name = "splitlines")]
 struct BytesSplitlinesArgs {

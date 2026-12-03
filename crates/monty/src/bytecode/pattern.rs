@@ -97,7 +97,7 @@ impl<'a> Compiler<'a, '_> {
             }
             if let Some(guard) = &case.guard {
                 self.compile_expr(guard)?;
-                let label = self.code.emit_jump(Opcode::JumpIfFalse)?;
+                let label = self.code.emit_truth_jump(Opcode::JumpIfFalse)?;
                 pc.fail_at(0, label);
             }
             if !is_last_tested {
@@ -116,7 +116,7 @@ impl<'a> Compiler<'a, '_> {
             self.code.set_location(case.position, None);
             if let Some(guard) = &case.guard {
                 self.compile_expr(guard)?;
-                end_jumps.push(self.code.emit_jump(Opcode::JumpIfFalse)?);
+                end_jumps.push(self.code.emit_truth_jump(Opcode::JumpIfFalse)?);
             }
             self.compile_block(&case.body)?;
         }

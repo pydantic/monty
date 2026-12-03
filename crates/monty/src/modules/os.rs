@@ -803,7 +803,7 @@ pub(crate) fn check_mode(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
             // Big ints (`LongInt`) are outside i64, so far outside C int.
             TypeRef::Native(Type::Int) => Err(ExcType::overflow_c_int()),
             other => {
-                if let Some(index) = value.py_index_impl(vm)? {
+                if let Some(index) = value.py_index_impl_sync(vm)? {
                     defer_drop!(index, vm);
                     check_mode(index, vm)
                 } else {

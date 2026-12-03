@@ -175,11 +175,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
         Ok(None)
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Host class instances are always truthy (like Python objects)
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         // All eager attrs are shown, in order.
         let name = self.get(vm.heap).name(vm.heap, vm.interns).to_owned();
@@ -522,10 +517,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         let mut hasher = DefaultHasher::new();
         self.get(vm.heap).type_id.hash(&mut hasher);
         Ok(Some(HashValue::new(hasher.finish())))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {

@@ -475,11 +475,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
         Ok(CmpOrder::Ordered(a_micros.cmp(&b_micros)))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Every `time` is truthy, midnight included; only `timedelta(0)` is falsy.
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let t = self.get(vm.heap);
         // CPython drops trailing zero `second`/`microsecond`, but always prints

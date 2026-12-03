@@ -532,8 +532,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         Type::List.into()
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).items.len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).items.len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
@@ -647,10 +649,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         // `__eq__` can leave them different lengths, which CPython reports as
         // not equal.
         Ok(Some(self.get(vm.heap).items.len() == other.get(vm.heap).items.len()))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).items.is_empty())
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {

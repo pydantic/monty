@@ -215,7 +215,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         Some(decode_chars::<2>(altchars, vm)?)
     };
-    let strict = validate.py_bool(vm)?;
+    let strict = validate.py_bool_sync(vm)?;
     let decoded = b64_decode(input.as_slice(vm), strict, alt)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
@@ -281,7 +281,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         Some(decode_chars::<1>(map01, vm)?[0])
     };
-    let fold = casefold.py_bool(vm)?;
+    let fold = casefold.py_bool_sync(vm)?;
     let decoded = b32_decode(input.as_slice(vm), B32_ALPHABET, fold, map01)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
@@ -305,7 +305,7 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if !input.as_slice(vm).len().is_multiple_of(8) {
         return Err(incorrect_padding());
     }
-    let fold = casefold.py_bool(vm)?;
+    let fold = casefold.py_bool_sync(vm)?;
     let decoded = b32_decode(input.as_slice(vm), B32HEX_ALPHABET, fold, None)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
@@ -326,7 +326,7 @@ fn call_b16decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(casefold, vm);
 
     let input = DecoderInput::new(s, vm)?;
-    let fold = casefold.py_bool(vm)?;
+    let fold = casefold.py_bool_sync(vm)?;
     let decoded = b16_decode(input.as_slice(vm), fold)?;
     Ok(allocate_bytes(decoded, vm.heap))
 }
@@ -372,7 +372,7 @@ fn call_b85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(b, vm);
     defer_drop!(pad, vm);
 
-    let pad = pad.py_bool(vm)?;
+    let pad = pad.py_bool_sync(vm)?;
     let encoded = b85_encode(b.try_as_bytes(vm)?, B85_ALPHABET, pad, &vm.heap.tracker)?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
@@ -425,9 +425,9 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     // Coerce the input before testing flags. CPython only tests `pad` for a partial group.
     let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
-    let fold = foldspaces.py_bool(vm)?;
-    let keep_padding = input.as_slice(vm).len() % 4 != 0 && pad.py_bool(vm)?;
-    let adobe = adobe.py_bool(vm)?;
+    let fold = foldspaces.py_bool_sync(vm)?;
+    let keep_padding = input.as_slice(vm).len() % 4 != 0 && pad.py_bool_sync(vm)?;
+    let adobe = adobe.py_bool_sync(vm)?;
     let framing = if adobe {
         A85_ADOBE_START.len() + A85_ADOBE_END.len()
     } else {
@@ -440,7 +440,7 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     // CPython only consults the width when it is truthy, and wraps the framed
     // result — so the opening marker counts towards the first line.
-    if wrapcol.py_bool(vm)? {
+    if wrapcol.py_bool_sync(vm)? {
         let width = a85_wrapcol(wrapcol, if adobe { 2 } else { 1 }, vm)?;
         encoded = a85_wrap(&encoded, width, adobe, &vm.heap.tracker)?;
     }
@@ -468,9 +468,9 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(ignorechars, vm);
 
     let input = DecoderInput::new(b, vm)?;
-    let adobe = adobe.py_bool(vm)?;
+    let adobe = adobe.py_bool_sync(vm)?;
     let body = a85_body_range(input.as_slice(vm), adobe)?;
-    let fold = foldspaces.py_bool(vm)?;
+    let fold = foldspaces.py_bool_sync(vm)?;
     let data = &input.as_slice(vm)[body];
     let capacity = a85_decoded_size(data, fold);
     let input_copy_size = if ignorechars.is_some() { data.len() } else { 0 };
@@ -1283,14 +1283,8 @@ fn input_type_check<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
 }
 
 /// Reproduces `assert len(value) == expected, repr(value)` on a raw argument.
-fn assert_len(value: &Value, expected: usize, vm: &mut VM<'_>) -> RunResult<()> {
-    let Some(len) = value.py_len(vm)? else {
-        return Err(ExcType::type_error(format!(
-            "object of type '{}' has no len()",
-            value.py_type_name(vm)
-        )));
-    };
-    if len == expected {
+fn assert_len(value: &Value, expected: i64, vm: &mut VM<'_>) -> RunResult<()> {
+    if value.py_len_sync(vm)? == expected {
         Ok(())
     } else {
         Err(assertion_error(value, vm)?)

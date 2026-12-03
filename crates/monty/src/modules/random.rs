@@ -575,12 +575,12 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     defer_drop!(stop, vm);
     defer_drop!(step, vm);
 
-    let istart = start.py_index(vm)?;
+    let istart = start.py_index_sync(vm)?;
     defer_drop!(istart, vm);
     let istop = if matches!(stop, Value::None) {
         None
     } else {
-        Some(stop.py_index(vm)?)
+        Some(stop.py_index_sync(vm)?)
     };
     defer_drop!(istop, vm);
     let istep = match (istop, step) {
@@ -588,7 +588,7 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
         (None, Some(step)) if !matches!(step, Value::Int(1)) => {
             return Err(ExcType::type_error("Missing a non-None stop argument"));
         }
-        (Some(_), Some(step)) => step.py_index(vm)?,
+        (Some(_), Some(step)) => step.py_index_sync(vm)?,
         _ => Value::Int(1),
     };
     defer_drop!(istep, vm);
@@ -1081,17 +1081,9 @@ fn is_sequence(ty: Type) -> bool {
     )
 }
 
-/// `len(value)`, with `len()`'s own `TypeError` for unsized values and its
-/// `OverflowError` for a `range` longer than `ssize_t`.
-fn len_of(value: &Value, vm: &VM<'_>) -> RunResult<usize> {
-    let len = value
-        .py_len(vm)?
-        .ok_or_else(|| ExcType::type_error(format!("object of type '{}' has no len()", value.py_type_name(vm))))?;
-    if i64::try_from(len).is_ok() {
-        Ok(len)
-    } else {
-        Err(ExcType::overflow_c_ssize_t())
-    }
+/// Python length narrowed to the indexing width used by the sampling algorithms.
+fn len_of(value: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
+    usize::try_from(value.py_len_sync(vm)?).map_err(|_| ExcType::overflow_c_ssize_t())
 }
 
 /// A `randbelow` result, which always fits the `i64` length it was drawn below.

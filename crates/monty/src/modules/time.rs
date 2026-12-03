@@ -358,7 +358,7 @@ fn index_seconds(index: &Value, vm: &VM<'_>) -> f64 {
 fn sleep_seconds(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
     match value {
         Value::Float(f) => Ok(*f),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 let seconds = index_seconds(&index, vm);
                 index.drop_with(vm);

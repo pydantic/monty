@@ -448,7 +448,7 @@ fn get_type_hints(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let format = HintFormat::parse(format, true, vm)?;
     let globalns = namespace_dict(globalns, "get_type_hints", "globalns", vm)?;
     let localns = namespace_dict(localns, "get_type_hints", "localns", vm)?;
-    let include_extras = include_extras.py_bool(vm)?;
+    let include_extras = include_extras.py_bool_sync(vm)?;
     collect_hints(
         obj,
         &HintsRequest {
@@ -810,7 +810,7 @@ fn class_attr_is_true(class_id: HeapId, name: &str, vm: &mut VM<'_>) -> RunResul
     };
     let value = value.clone_with_heap(vm.heap);
     defer_drop!(value, vm);
-    value.py_bool(vm)
+    value.py_bool_sync(vm)
 }
 
 /// The `ValueError` for a class whose `__annotations__` is bound to a non-dict.

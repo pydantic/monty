@@ -151,7 +151,7 @@ fn dataclass_decorator(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (values, vm) = guard.as_parts();
     let mut truthy = [false; 10];
     for (slot, flag) in truthy.iter_mut().zip(&values[1..]) {
-        *slot = flag.py_bool(vm)?;
+        *slot = flag.py_bool_sync(vm)?;
     }
     let [
         init,

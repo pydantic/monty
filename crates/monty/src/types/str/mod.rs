@@ -335,12 +335,15 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
         Ok(self.clone_value(vm.heap))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        self.checked_char_len(vm).map(Some)
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.checked_char_len(vm)?)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.as_str(vm).is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        // Emptiness is constant-time even when the Unicode length isn't cached.
+        Ok(CallResult::Value(Value::Bool(!self.as_str(vm).is_empty())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -2158,7 +2161,10 @@ mod tests {
                     if let PyStr::Heap(heap_string) = &string {
                         assert_eq!(heap_string.get(vm.heap).cached_hash.get(), expected_hash);
                         let mut read = crate::py_value::PyValue::from(vm.heap.read(heap_string.id()));
-                        assert_eq!(read.py_len(vm).unwrap(), Some(text.chars().count()));
+                        assert_eq!(
+                            read.py_len_impl_sync(vm).unwrap(),
+                            Some(i64::try_from(text.chars().count()).unwrap())
+                        );
                         assert_eq!(read.py_hash(vm).unwrap(), expected_hash);
                         assert_eq!(read.py_eq_impl(value, vm).unwrap(), Some(true));
                         assert!(!read.py_iadd_impl(&Value::Int(1), vm).unwrap());
@@ -2240,7 +2246,10 @@ mod tests {
                 defer_drop!(result, vm);
                 assert_eq!(result.as_str(vm), Some(expected));
                 let text = PyStr::from_value(result, vm).unwrap();
-                assert_eq!(text.py_len(vm).unwrap(), Some(expected.chars().count()));
+                assert_eq!(
+                    text.py_len_impl_sync(vm).unwrap(),
+                    Some(i64::try_from(expected.chars().count()).unwrap())
+                );
                 assert_eq!(text.is_ascii(vm), expected.is_ascii());
                 assert_eq!(matches!(result, Value::InlineString(_)), expected.len() <= 15);
 

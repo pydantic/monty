@@ -434,7 +434,8 @@ impl<'h> HeapRead<'h, SetStorage> {
             Some(view @ (HeapReadOutput::DictKeysView(_) | HeapReadOutput::DictItemsView(_))) => {
                 let view = PyValue::from(view);
                 let lhs_len = self.get(vm.heap).len();
-                let rhs_len = view.py_len(vm)?.expect("dict views have a length");
+                let rhs_len = usize::try_from(view.py_len_impl_sync(vm)?.expect("dict views have a length"))
+                    .expect("dict view length fits usize");
                 let possible = match op {
                     CmpOperator::Lt => lhs_len < rhs_len,
                     CmpOperator::LtE => lhs_len <= rhs_len,
@@ -763,12 +764,6 @@ impl Set {
     #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
-    }
-
-    /// Returns true if the set is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 
     /// Adds an element to the set, transferring ownership.
@@ -1266,8 +1261,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Set> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1284,10 +1281,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Set> {
             .and_then(HeapReadOutput::set_storage)
             .map(|other| self.storage().eq(&other, vm))
             .transpose()
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -1418,12 +1411,6 @@ impl FrozenSet {
         self.storage.len()
     }
 
-    /// Returns true if the frozenset is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.storage.is_empty()
-    }
-
     /// Returns the internal storage.
     pub(crate) fn storage(&self) -> &SetStorage {
         &self.storage
@@ -1480,8 +1467,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1520,10 +1509,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         let hash = HashValue::new(hash);
         frozenset.cached_hash.set(Some(hash));
         Ok(Some(hash))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

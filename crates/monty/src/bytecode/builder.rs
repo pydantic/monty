@@ -171,6 +171,20 @@ impl CodeBuilder {
         )
     }
 
+    /// Truth-tests before branching so the conversion can suspend.
+    pub fn emit_truth_jump(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        self.emit(Opcode::ToBool)?;
+        self.emit_jump(op)
+    }
+
+    /// Preserves the original operand on the jump path, dropping it on fall-through.
+    pub fn emit_truth_jump_or_pop(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        self.emit(Opcode::Dup)?;
+        let jump = self.emit_truth_jump(op)?;
+        self.emit(Opcode::Pop)?;
+        Ok(jump)
+    }
+
     /// Emits a forward jump instruction, returning a label to patch later.
     ///
     /// After `Jump` the tracker transitions to dead (it's unconditional).

@@ -605,7 +605,7 @@ native_types! {
     NoneType("NoneType"),
     Bool("bool", Int)
         .builtin()
-        .ctor(Constructor::Value(bool_init)),
+        .ctor(Constructor::Call(bool_init)),
     Int("int")
         .builtin()
         .basetype()

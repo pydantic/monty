@@ -773,7 +773,7 @@ fn integer_operand(value: &Value, conversion: u8, vm: &mut VM<'_>) -> RunResult<
         _ if decimal && let Some(int) = value.py_int_impl(vm)? => Ok(int),
         _ => {
             let requirement = if decimal { "a real number" } else { "an integer" };
-            value.py_index_impl(vm)?.ok_or_else(|| {
+            value.py_index_impl_sync(vm)?.ok_or_else(|| {
                 ExcType::type_error(format!(
                     "%{} format: {requirement} is required, not {}",
                     char::from(conversion),
@@ -906,7 +906,7 @@ fn float_operand<T: Target>(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
             // `__float__` first (`Decimal`), then `__index__`, as `PyFloat_AsDouble` does.
             if let Some(f) = value.py_float_impl(vm)? {
                 Ok(f)
-            } else if let Some(index) = value.py_index_impl(vm)? {
+            } else if let Some(index) = value.py_index_impl_sync(vm)? {
                 defer_drop!(index, vm);
                 float_operand::<T>(index, vm)
             } else {
@@ -933,7 +933,7 @@ fn char_text(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
                 ))),
             }
         }
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 char_text(index, vm)
@@ -971,7 +971,7 @@ fn byte_char(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
         }
         PyValue::Bool(value) => Ok(u8::from(value)),
         PyValue::Bytes(value) => single_byte(value.as_slice(vm)),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 byte_char(index, vm)

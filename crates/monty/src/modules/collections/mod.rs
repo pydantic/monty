@@ -209,7 +209,7 @@ fn namedtuple(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(type_name, vm);
 
     // CPython tests `if rename:`, so any truthy value enables it — not just `True`.
-    let rename = rename.py_bool(vm)?;
+    let rename = rename.py_bool_sync(vm)?;
     let mut names_guard = DropGuard::new(parse_field_names(field_names, vm)?, vm);
     let (names, vm) = names_guard.as_parts_mut();
     if rename {

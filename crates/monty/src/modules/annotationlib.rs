@@ -112,7 +112,7 @@ fn get_annotations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     defer_drop!(eval_str, vm);
     defer_drop!(format, vm);
 
-    let eval_str = eval_str.py_bool(vm)?;
+    let eval_str = eval_str.py_bool_sync(vm)?;
     if eval_str && format_code(format) != Some(1) {
         return Err(ExcType::value_error(
             "eval_str=True is only supported with format=Format.VALUE",

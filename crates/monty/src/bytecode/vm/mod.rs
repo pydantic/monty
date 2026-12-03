@@ -49,9 +49,9 @@ use crate::{
     builtins::Builtins,
     bytecode::{
         code::{Code, LocationEntry},
-        op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
+        op::{ASSERT_CHECKED, IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
     },
-    defer_drop_mut,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
     heap_data::{CellValue, Closure, FunctionDefaults},
@@ -1492,24 +1492,32 @@ impl<'h> VM<'h> {
                 Opcode::BinaryMatMul => try_catch!(self, self.binary_matmul()),
                 // Comparison Operations
                 Opcode::CompareEq => try_catch!(self, self.compare_eq()),
-                Opcode::CompareNe => try_catch!(self, self.compare_ne()),
+                Opcode::CompareNe => handle_call_result!(self, self.compare_ne()),
                 Opcode::CompareLt => try_catch!(self, self.compare_lt()),
                 Opcode::CompareLe => try_catch!(self, self.compare_le()),
                 Opcode::CompareGt => try_catch!(self, self.compare_gt()),
                 Opcode::CompareGe => try_catch!(self, self.compare_ge()),
                 Opcode::CompareIs => try_catch!(self, self.compare_is()),
                 Opcode::CompareIsNot => try_catch!(self, self.compare_is_not()),
-                Opcode::CompareIn => try_catch!(self, self.compare_in()),
-                Opcode::CompareNotIn => try_catch!(self, self.compare_not_in()),
+                Opcode::CompareIn => handle_call_result!(self, self.compare_membership(false)),
+                Opcode::CompareNotIn => handle_call_result!(self, self.compare_membership(true)),
                 // Unary Operations
-                Opcode::UnaryNot => {
+                Opcode::ToBool => {
                     let value = self.pop();
                     let result = value.py_bool(self);
                     value.drop_with(self);
-                    match result {
-                        Ok(value) => self.push(Value::Bool(!value)),
-                        Err(error) => catch!(self, error),
-                    }
+                    handle_call_result!(self, result);
+                }
+                Opcode::UnaryNot => {
+                    let value = match self.peek_truth_sync() {
+                        Ok(value) => value,
+                        Err(error) => {
+                            catch!(self, error);
+                            continue;
+                        }
+                    };
+                    self.pop().drop_with(self);
+                    self.push(Value::Bool(!value));
                 }
                 Opcode::UnaryNeg => try_catch!(self, self.unary_neg()),
                 Opcode::UnaryPos => try_catch!(self, self.unary_pos()),
@@ -1661,56 +1669,19 @@ impl<'h> VM<'h> {
                     let offset = self.current_frame.fetch_i16();
                     jump_relative!(self.current_frame.ip, offset);
                 }
-                Opcode::JumpIfTrue => {
+                Opcode::JumpIfTrue | Opcode::JumpIfFalse | Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop => {
                     let offset = self.current_frame.fetch_i16();
-                    let cond = self.pop();
-                    let result = cond.py_bool(self);
-                    cond.drop_with(self);
-                    match result {
-                        Ok(true) => jump_relative!(self.current_frame.ip, offset),
-                        Ok(false) => {}
+                    match self.peek_truth_sync() {
+                        Ok(truth) => {
+                            let jump = truth == matches!(opcode, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
+                            if !jump || matches!(opcode, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
+                                self.pop().drop_with(self);
+                            }
+                            if jump {
+                                jump_relative!(self.current_frame.ip, offset);
+                            }
+                        }
                         Err(error) => catch!(self, error),
-                    }
-                }
-                Opcode::JumpIfFalse => {
-                    let offset = self.current_frame.fetch_i16();
-                    let cond = self.pop();
-                    let result = cond.py_bool(self);
-                    cond.drop_with(self);
-                    match result {
-                        Ok(false) => jump_relative!(self.current_frame.ip, offset),
-                        Ok(true) => {}
-                        Err(error) => catch!(self, error),
-                    }
-                }
-                Opcode::JumpIfTrueOrPop => {
-                    let offset = self.current_frame.fetch_i16();
-                    let value = self.pop();
-                    match value.py_bool(self) {
-                        Ok(true) => {
-                            self.push(value);
-                            jump_relative!(self.current_frame.ip, offset);
-                        }
-                        Ok(false) => value.drop_with(self),
-                        Err(error) => {
-                            value.drop_with(self);
-                            catch!(self, error);
-                        }
-                    }
-                }
-                Opcode::JumpIfFalseOrPop => {
-                    let offset = self.current_frame.fetch_i16();
-                    let value = self.pop();
-                    match value.py_bool(self) {
-                        Ok(true) => value.drop_with(self),
-                        Ok(false) => {
-                            self.push(value);
-                            jump_relative!(self.current_frame.ip, offset);
-                        }
-                        Err(error) => {
-                            value.drop_with(self);
-                            catch!(self, error);
-                        }
                     }
                 }
                 // Iteration - route through exception handling
@@ -1895,10 +1866,13 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::Assert => {
-                    match decode_assert_flags(self.current_frame.fetch_u8()).expect("invalid assert flags in bytecode")
-                    {
-                        Some(op) => try_catch!(self, self.assert_cmp(op)),
-                        None => try_catch!(self, self.assert_test()),
+                    let flags = self.current_frame.fetch_u8();
+                    let cmp_op =
+                        decode_assert_flags(flags & !ASSERT_CHECKED).expect("invalid assert flags in bytecode");
+                    if flags & ASSERT_CHECKED == 0 {
+                        try_catch!(self, self.assert_legacy(cmp_op));
+                    } else {
+                        try_catch!(self, self.assert_test(cmp_op));
                     }
                 }
                 Opcode::AssertFailed => {
@@ -2485,6 +2459,28 @@ impl<'h> VM<'h> {
     #[inline]
     pub(super) fn pop(&mut self) -> Value {
         self.stack.pop().expect("stack underflow")
+    }
+
+    /// Old bytecode may pass unconverted operands to a branch or unary negation.
+    #[inline]
+    fn peek_truth_sync(&mut self) -> RunResult<bool> {
+        if let Value::Bool(value) = self.peek() {
+            Ok(*value)
+        } else {
+            let this = self;
+            let value = this.peek().clone_with_heap(this.heap);
+            defer_drop!(value, this);
+            value.py_bool_sync(this)
+        }
+    }
+
+    /// Consumes a boolean already validated by conversion or a builtin predicate.
+    #[inline]
+    pub(super) fn pop_bool(&mut self) -> bool {
+        let Value::Bool(value) = self.pop() else {
+            unreachable!("expected a validated boolean on the stack")
+        };
+        value
     }
 
     /// Peeks at the top of the operand stack without removing it.

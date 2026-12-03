@@ -177,7 +177,7 @@ fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     // Resolved before encoding so the newline is reserved with the rest, which
     // is also where CPython's Argument Clinic `p` converter reads it.
-    let newline = newline.py_bool(vm)?;
+    let newline = newline.py_bool_sync(vm)?;
     let mut encoded = b64_encode_reserving(data.try_as_bytes(vm)?, usize::from(newline), &vm.heap.tracker)?;
     if newline {
         encoded.push(b'\n');
@@ -192,7 +192,7 @@ fn call_a2b_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(strict_mode, vm);
 
-    let strict = strict_mode.py_bool(vm)?;
+    let strict = strict_mode.py_bool_sync(vm)?;
     let decoded = b64_decode(
         decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
         strict,
@@ -239,7 +239,7 @@ fn call_b2a_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(backtick, vm);
 
-    let backtick = backtick.py_bool(vm)?;
+    let backtick = backtick.py_bool_sync(vm)?;
     let encoded = uu_encode(data.try_as_bytes(vm)?, backtick)?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
@@ -274,9 +274,9 @@ fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(header, vm);
 
     let options = QpOptions {
-        quotetabs: quotetabs.py_bool(vm)?,
-        istext: istext.py_bool(vm)?,
-        header: header.py_bool(vm)?,
+        quotetabs: quotetabs.py_bool_sync(vm)?,
+        istext: istext.py_bool_sync(vm)?,
+        header: header.py_bool_sync(vm)?,
     };
     let encoded = qp_encode(data.try_as_bytes(vm)?, options, &vm.heap.tracker)?;
     Ok(allocate_bytes(encoded, vm.heap))
@@ -289,7 +289,7 @@ fn call_a2b_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(header, vm);
 
-    let header = header.py_bool(vm)?;
+    let header = header.py_bool_sync(vm)?;
     let decoded = qp_decode(
         decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
         header,
@@ -486,13 +486,11 @@ fn hex_digit(byte: u8) -> Option<u8> {
 /// `ValueError` — "sep must be str or bytes." only applies to a sized object
 /// of length one. `None` is not "no separator": omitting `sep` leaves it
 /// unset, so an explicit `None` fails the length check as any other object.
-fn hex_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<Option<u8>> {
+fn hex_separator(sep: Option<&Value>, vm: &mut VM<'_>) -> RunResult<Option<u8>> {
     let Some(sep) = sep else {
         return Ok(None);
     };
-    let length = sep
-        .py_len(vm)?
-        .ok_or_else(|| ExcType::type_error(format!("object of type '{}' has no len()", sep.py_type_name(vm))))?;
+    let length = sep.py_len_sync(vm)?;
 
     if length != 1 {
         Err(value_error("sep must be length 1."))

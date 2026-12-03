@@ -74,9 +74,9 @@ pub(super) fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let bytes = json_input_bytes(s, vm)?;
     let [parse_float, parse_int, parse_constant] = hooks;
     let hooks = NumberHooks {
-        float: parse_float.py_bool(vm)?.then_some(parse_float),
-        int: parse_int.py_bool(vm)?.then_some(parse_int),
-        constant: parse_constant.py_bool(vm)?.then_some(parse_constant),
+        float: parse_float.py_bool_sync(vm)?.then_some(parse_float),
+        int: parse_int.py_bool_sync(vm)?.then_some(parse_int),
+        constant: parse_constant.py_bool_sync(vm)?.then_some(parse_constant),
     };
     parse_json_bytes(&bytes, &hooks, vm)
 }
