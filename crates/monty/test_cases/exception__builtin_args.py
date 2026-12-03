@@ -134,7 +134,7 @@ assert ule_default.name is None
 
 # VM-raised NameError / ImportError .name
 try:
-    _undefined_var_for_test  # pyright: ignore[reportUndefinedVariable]
+    _undefined_var_for_test
 except NameError as exc:
     assert exc.name == '_undefined_var_for_test'
 
@@ -150,13 +150,13 @@ def _unbound_test():
 _unbound_test()
 
 try:
-    import _nonexistent_mod_for_test  # pyright: ignore[reportMissingImports]
+    import _nonexistent_mod_for_test
 except ModuleNotFoundError as exc:
     assert exc.name == '_nonexistent_mod_for_test'
     assert exc.path is None
 
 try:
-    from sys import _nonexistent_attr_for_test  # pyright: ignore[reportAttributeAccessIssue]
+    from sys import _nonexistent_attr_for_test
 except ImportError as exc:
     assert exc.name == 'sys'
     assert exc.path is None

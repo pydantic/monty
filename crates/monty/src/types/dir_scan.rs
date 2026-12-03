@@ -726,7 +726,10 @@ impl ScanEffect {
                 }
             },
             Err(RunError::Exc(mut raise)) => {
-                vm.resolve_carried_simple_exception(&mut raise)?;
+                if let Err(err) = vm.resolve_carried_simple_exception(&mut raise) {
+                    self.release(vm.heap);
+                    return Err(err);
+                }
                 Err(raise.exc)
             }
             Err(other) => {

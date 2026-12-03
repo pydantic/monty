@@ -557,7 +557,10 @@ impl GraphExporter {
                     MontyNode::Repr(format!("<{ty} object, error on repr(): {msg}>"))
                 }
                 Err(RunError::Exc(mut exc)) => {
-                    let _ = vm.resolve_carried_simple_exception(&mut exc);
+                    if let Err(err) = vm.resolve_carried_simple_exception(&mut exc) {
+                        self.error = Some(err);
+                        return MontyNode::Repr(String::new());
+                    }
                     let ty = value.py_type_name(vm);
                     MontyNode::Repr(format!("<{ty} object, error on repr(): {}>", exc.exc))
                 }

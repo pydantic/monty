@@ -3,7 +3,8 @@ use std::mem;
 use insta::assert_snapshot;
 use monty::{Dump, MontyRun, RunProgress, Session, SessionRef, dump};
 use monty_types::{
-    CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyUuid, PrintWriter, ResourceTracker,
+    CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyUuid, PrintWriter, ResourceLimits,
+    ResourceTracker,
     unstable::{self, ClassEq, ClassHash, MontyNode},
 };
 
@@ -990,4 +991,25 @@ assert se_init.code == 5
 ";
     let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     ex.run_no_limits(vec![]).unwrap();
+}
+
+#[test]
+fn export_preserves_terminal_error_from_carried_exception_repr() {
+    let code = "
+import functools
+
+class Arg:
+    def __str__(self):
+        return 'x' * 2_000_000
+
+class Obj:
+    def __repr__(self):
+        raise ValueError(Arg())
+
+functools.partial(len, Obj())
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(100_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Disabled).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
 }
