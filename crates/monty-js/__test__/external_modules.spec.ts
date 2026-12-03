@@ -365,6 +365,7 @@ test('an invalid module name is refused when a call reaches it', async () => {
     ['errno', 'TypeError: externalModules.errno is provided by the sandbox and cannot be replaced'],
     ['heapq', 'TypeError: externalModules.heapq is provided by the sandbox and cannot be replaced'],
     ['_heapq', 'TypeError: externalModules._heapq is provided by the sandbox and cannot be replaced'],
+    ['token', 'TypeError: externalModules.token is provided by the sandbox and cannot be replaced'],
     ['operator', 'TypeError: externalModules.operator is provided by the sandbox and cannot be replaced'],
     ['_operator', 'TypeError: externalModules._operator is provided by the sandbox and cannot be replaced'],
   ]

@@ -43,6 +43,8 @@ def pos_only_and_kwargs(positional_parameter, /, **kwargs):
 
 name = ''.join(['positional_', 'parameter'])
 assert pos_only_and_kwargs(1, **{name: 2}) == (1, {'positional_parameter': 2})
+_, forwarded_kwargs = pos_only_and_kwargs(1, **{name: 2})
+assert next(iter(forwarded_kwargs)) is name
 try:
     pos_only_and_kwargs(**{name: 2})
     assert False, 'expected TypeError for the missing positional argument'
