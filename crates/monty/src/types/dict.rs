@@ -1363,8 +1363,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).len()))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {

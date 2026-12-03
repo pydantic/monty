@@ -114,12 +114,9 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         self.py_type(vm).name(vm.heap, vm.interns)
     }
 
-    /// Returns the number of elements in this container.
-    ///
-    /// For interns, returns the number of Unicode codepoints (characters), matching Python.
-    /// Returns `None` if the type doesn't support `len()`.
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
+    /// Returns the length, or `Ok(None)` for types without `len()`.
+    fn py_len(&self, _vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(None)
     }
 
     /// Computes the hash for this Python value, used for dict and set keys.
@@ -200,7 +197,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Container types should typically report `false` when empty. Truth
     /// testing may raise, notably for Python 3.14's `NotImplemented` singleton.
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(self.py_len(vm) != Some(0))
+        Ok(self.py_len(vm)? != Some(0))
     }
 
     /// Writes Python's identity-bearing default object representation.
