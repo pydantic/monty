@@ -12,7 +12,7 @@ use crate::{
     args::ArgValues,
     builtins::{Builtins, BuiltinsFunctions, base_exception::init_exception_instance},
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
+    defer_drop,
     fstring::{FormatError, ascii_escape},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadOutput,
@@ -4201,8 +4201,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
             .and_then(|attrs| attrs.get_by_str(attr_str, vm.heap, vm.interns))
         {
             let callable = callable.clone_with_heap(vm.heap);
-            defer_drop_mut!(callable, vm);
-            return callable.py_call(args, vm);
+            defer_drop!(callable, vm);
+            return vm.call_function(callable, args);
         }
         if let OwnedTypeRef::Class(class_id) = self.get(vm.heap).class()
             && let Some(member) =
@@ -4805,6 +4805,46 @@ mod tests {
                     panic!("expected Exception");
                 };
                 assert_eq!(copied_exc.class(), OwnedTypeRef::Class(class_id));
+            },
+        );
+        state.clear_heap_values(&mut heap);
+    }
+
+    #[test]
+    fn getattr_and_call_attr_on_class_backed_exception() {
+        let mut executor = Executor::new("pass".to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
+        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut state = executor.execution_state();
+
+        HeapReader::with(
+            &mut heap,
+            &mut (&mut executor, &mut state),
+            |reader, (executor, state)| {
+                let vm = &mut VM::new(
+                    state,
+                    &mut executor.tables,
+                    &executor.program,
+                    reader,
+                    PrintWriter::Disabled,
+                );
+                let mut ns = Dict::new();
+                let key = Value::from_str("kind", vm.heap);
+                let val = Value::from_str("custom", vm.heap);
+                ns.set(key, val, vm).unwrap();
+                let class = Class::new(EitherStr::Heap("CustomExc".to_owned()), ns, vm.heap);
+                let class_id = vm.heap.allocate(HeapData::Class(Box::new(class)));
+                let exc = PyException::from_parts(
+                    OwnedTypeRef::Class(class_id),
+                    ExcType::ValueError,
+                    ExceptionArgs::OneStr("boom".to_owned()),
+                );
+                let exc_val = Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc))));
+                defer_drop!(exc_val, vm);
+
+                let attr = EitherStr::Heap("kind".to_owned());
+                let got = exc_val.py_getattr(&attr, vm).unwrap().require_synchronous(vm).unwrap();
+                defer_drop!(got, vm);
+                assert_eq!(got.as_str(vm), Some("custom"));
             },
         );
         state.clear_heap_values(&mut heap);
