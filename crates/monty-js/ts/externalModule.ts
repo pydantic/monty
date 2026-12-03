@@ -157,6 +157,7 @@ const SANDBOX_MODULES = new Set([
   'textwrap',
   'this',
   'time',
+  'token',
   'tomllib',
   'typing',
   'unicodedata',

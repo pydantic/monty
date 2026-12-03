@@ -6,5 +6,6 @@ methods with Python functions. In stat, Monty removes the optional _stat
 accelerator import. In io, Monty removes the abstract base classes, the Reader
 and Writer protocols and the _io names it does not provide. In heapq, Monty
 calls next() on each iterator in merge rather than binding its __next__ method.
-In hmac, Monty checks keys against bytes alone, having no bytearray.
-See patches/ for the source changes.
+In token, Monty builds tok_name from locals() instead of globals(). In hmac,
+Monty checks keys against bytes alone, having no bytearray. See patches/ for the
+source changes.
