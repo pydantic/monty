@@ -17,7 +17,7 @@ for fn, args in [
         pass
 
 try:
-    ValueError(**{1: 'a'})  # pyright: ignore[reportArgumentType]
+    ValueError(**{1: 'a'})
     assert False
 except TypeError:
     pass
@@ -75,7 +75,7 @@ assert e_set_args.args == (2, 3)
 e_set_args.args = (x for x in range(2))
 assert e_set_args.args == (0, 1)
 try:
-    e_set_args.args = 123  # pyright: ignore[reportAttributeAccessIssue]
+    e_set_args.args = 123
     assert False
 except TypeError:
     pass
@@ -106,7 +106,7 @@ e_attr = ValueError('attr')
 e_attr.fn = lambda x: x + 1
 assert e_attr.fn(2) == 3
 try:
-    e_attr.missing_method()  # pyright: ignore[reportAttributeAccessIssue]
+    e_attr.missing_method()
     assert False
 except AttributeError:
     pass
@@ -114,7 +114,7 @@ except AttributeError:
 # === Equality & len ===
 assert (ValueError('a') == ValueError('a')) is False
 try:
-    len(ValueError('a'))  # pyright: ignore[reportArgumentType]
+    len(ValueError('a'))
     assert False
 except TypeError:
     pass
@@ -134,6 +134,7 @@ assert e_shallow is not e_src
 assert e_shallow.args == e_src.args
 assert e_shallow.args[0] is e_src.args[0]
 assert e_shallow.custom == [4, 5]
+assert e_shallow.custom is e_src.custom
 assert e_shallow.__cause__ is None
 
 e_deep = copy.deepcopy(e_src)
@@ -158,11 +159,11 @@ except json.JSONDecodeError as je:
 
 try:
     b'\xff'.decode('utf-8')
-except UnicodeDecodeError as ue:
-    ue_copy = copy.copy(ue)
-    ue_deep = copy.deepcopy(ue)
-    assert ue_copy.args == ue.args
-    assert ue_deep.args == ue.args
+except UnicodeDecodeError as unicode_err:
+    unicode_copy = copy.copy(unicode_err)
+    unicode_deep = copy.deepcopy(unicode_err)
+    assert unicode_copy.args == unicode_err.args
+    assert unicode_deep.args == unicode_err.args
 
 
 # === Exception swallowing sites with carried exception instances ===
@@ -243,9 +244,9 @@ async def check_task_exc():
         assert False
     except ValueError as e:
         assert str(e) == 'task boom'
-    te = t.exception()
-    assert isinstance(te, ValueError)
-    assert str(te) == 'task boom'
+    task_exc = t.exception()
+    assert isinstance(task_exc, ValueError)
+    assert str(task_exc) == 'task boom'
 
 
 asyncio.run(check_task_exc())
