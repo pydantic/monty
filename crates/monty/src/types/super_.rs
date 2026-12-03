@@ -16,8 +16,9 @@ use crate::{
     types::{
         BoundMethod, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
         instance::{is_method_value, namespace_member},
+        str::PyStr,
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// A proxy that starts lookup after `start` in the receiver type's MRO.
@@ -142,8 +143,8 @@ enum Member {
 
 impl<'h> HeapRead<'h, Super> {
     /// Looks up a member directly on each class after `start`, bypassing instance attributes.
-    fn lookup_member(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<Member> {
-        let name = attr.as_str(vm.interns);
+    fn lookup_member(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Member> {
+        let name = attr.as_str(vm);
         // CPython always reads the proxy's own `__class__`, not the receiver's.
         if name == "__class__" {
             return Some(Member::Value(TypeRef::Native(Type::Super).to_value(vm.heap)));
@@ -160,11 +161,14 @@ impl<'h> HeapRead<'h, Super> {
                         }
                     }
                     TypeRef::Native(ty) => {
-                        if let (Some(key), Some(attrs)) = (attr.static_string(vm.interns), ty.def().attrs)
+                        if let (Some(key), Some(attrs)) = (attr.static_string(vm), ty.def().attrs)
                             && let Some(definition) = (attrs.lookup)(key)
                         {
                             return Some(match definition {
-                                AttrDef::Value(get) => self.bind_value(get(vm), name, receiver_type, vm),
+                                AttrDef::Value(get) => {
+                                    let value = get(vm);
+                                    self.bind_value(value, attr.as_str(vm), receiver_type, vm)
+                                }
                                 AttrDef::Method(call) => Member::Method(ty, key, call, receiver_type),
                                 AttrDef::ClassMethod(call) => Member::ClassMethod(ty, key, call, receiver_type),
                             });
@@ -217,7 +221,7 @@ impl<'h> HeapRead<'h, Super> {
     }
 
     /// Reads a selected value, running descriptor getters when required.
-    fn getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match self.lookup_member(attr, vm) {
             Some(Member::Value(value)) => Ok(Some(CallResult::Value(value))),
             Some(Member::Descriptor(member, instance, owner)) => {
@@ -249,7 +253,7 @@ impl<'h> HeapRead<'h, Super> {
 impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
     #[inline(never)]
     fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let attr = EitherStr::Interned(vm.interns.intern_static(StaticStrings::DunderDeepcopy));
+        let attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::DunderDeepcopy));
         let hook = match self
             .getattr(&attr, vm)
             .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
@@ -288,10 +292,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
         Type::Super.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
@@ -312,11 +312,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
         Ok(())
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         self.getattr(attr, vm)
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         match self.lookup_member(attr, vm) {
             Some(Member::Value(value)) => {
                 defer_drop!(value, vm);
@@ -337,7 +337,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
             Some(Member::ClassMethod(_, _, call, receiver_type)) => call(receiver_type, args, vm),
             None => {
                 args.drop_with(vm);
-                Err(ExcType::attribute_error("super", attr.as_str(vm.interns)))
+                Err(ExcType::attribute_error("super", attr.as_str(vm)))
             }
         }
     }
