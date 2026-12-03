@@ -256,9 +256,9 @@ fn class_like_mro(data: &HeapData) -> &[TypeRef] {
 /// The name of a class-like heap object.
 fn class_like_name<'i>(id: HeapId, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
     match heap.get(id) {
-        HeapData::Class(class) => class.name().to_cow(interns),
-        HeapData::NamedTupleClass(class) => class.name_either().to_cow(interns),
-        HeapData::HostClassType(class) => class.name_either().to_cow(interns),
+        HeapData::Class(class) => class.name().to_cow(heap, interns),
+        HeapData::NamedTupleClass(class) => class.name_either().to_cow(heap, interns),
+        HeapData::HostClassType(class) => class.name_either().to_cow(heap, interns),
         _ => unreachable!("TypeRef::Class names a class object"),
     }
 }
@@ -326,7 +326,7 @@ mod tests {
         let owned_native = native.to_owned_ref(&heap);
         assert_eq!(owned_native, OwnedTypeRef::Native(Type::Int));
 
-        let class = Class::new(EitherStr::Heap("Foo".to_string()), Dict::new(), &heap);
+        let class = Class::new(EitherStr::new("Foo", &heap), Dict::new(), &heap);
         let class_id = heap.allocate(HeapData::Class(Box::new(class)));
         let class_ref = TypeRef::Class(class_id);
         let owned_class = class_ref.to_owned_ref(&heap);
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn test_owned_type_ref_clone_with_heap() {
         let mut heap = Heap::new(16, ResourceTracker::default());
-        let class = Class::new(EitherStr::Heap("Bar".to_string()), Dict::new(), &heap);
+        let class = Class::new(EitherStr::new("Bar", &heap), Dict::new(), &heap);
         let class_id = heap.allocate(HeapData::Class(Box::new(class)));
         let owned_class = OwnedTypeRef::Class(class_id);
         let cloned_owned = owned_class.clone_with_heap(&heap);

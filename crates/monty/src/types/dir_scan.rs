@@ -34,9 +34,11 @@ use crate::{
     os_dispatch::value_as_path_str,
     py_attrs::PyAttrs,
     types::{
-        LazyHeapSet, List, Path, PyTrait, Type, TypeRef, allocate_tuple, list::ListIterator, str::string_repr_fmt,
+        LazyHeapSet, List, Path, PyTrait, Type, TypeRef, allocate_tuple,
+        list::ListIterator,
+        str::{PyStr, string_repr_fmt},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// The heap payload for every object a directory scan produces.
@@ -264,8 +266,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
         }
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let value = match (self.get(vm.heap), attr.static_string(vm.interns)) {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let value = match (self.get(vm.heap), attr.static_string(vm)) {
             (DirScan::Entry(entry), Some(StaticStrings::Name)) => Value::from_str(entry.name.as_str(), vm.heap),
             (DirScan::Entry(entry), Some(StaticStrings::Path)) => Value::from_str(entry.path.as_str(), vm.heap),
             _ => return Ok(None),
@@ -273,19 +275,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
         Ok(Some(CallResult::Value(value)))
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
         let readonly = matches!(self.get(vm.heap), DirScan::Entry(_))
-            && matches!(
-                name.static_string(vm.interns),
-                Some(StaticStrings::Name | StaticStrings::Path)
-            );
+            && matches!(name.static_string(vm), Some(StaticStrings::Name | StaticStrings::Path));
         if readonly {
             Err(ExcType::attribute_error_readonly())
         } else {
             Err(ExcType::attribute_error_no_setattr(
                 &self.py_type_name(vm),
-                name.as_str(vm.interns),
+                name.as_str(vm),
             ))
         }
     }

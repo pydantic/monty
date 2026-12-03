@@ -80,7 +80,7 @@ use crate::{
         },
         random::SEED_BYTES,
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Result of executing Await opcode.
@@ -194,8 +194,8 @@ pub enum FrameExit {
     /// with the result. The `call_id` allows the host to use async resolution
     /// by calling `run_pending()` instead of `run(result)`.
     ExternalCall {
-        /// Name of the external function to call (interned or heap-owned).
-        function_name: EitherStr,
+        /// Name of the external function to call, ready to cross to the host.
+        function_name: String,
         /// Arguments for the external function (includes both positional and keyword args).
         args: ArgValues,
         /// Unique ID for this call, used for async correlation.
@@ -238,7 +238,7 @@ pub enum FrameExit {
     /// result. The receiver is NOT included in `args`.
     MethodCall {
         /// Method name (e.g. "distance", or "__call__" for construction).
-        method_name: EitherStr,
+        method_name: String,
         /// Arguments for the call (the receiver is not among them).
         args: ArgValues,
         /// Unique ID for this call, used for async correlation.
@@ -256,7 +256,7 @@ pub enum FrameExit {
     /// `AttributeError` naming `class_name` unless `effect` says otherwise.
     AttrLookup {
         /// The attribute name being looked up.
-        name: EitherStr,
+        name: String,
         /// Class name for the AttributeError message.
         class_name: String,
         /// Uuid of the object whose attribute is read.
@@ -2662,6 +2662,10 @@ impl<'h> VM<'h> {
     /// Stores a live exception `Value` while unwinding across a synchronous Rust
     /// boundary, dropping any previous unclaimed value and returning a token.
     pub(crate) fn set_carried_exception(&mut self, value: Value) -> NonZeroU64 {
+        debug_assert!(
+            self.carried_exception.is_none(),
+            "carried exception slot occupied without discard_carried_*"
+        );
         if let Some((_, old)) = self.carried_exception.take() {
             old.drop_with(self.heap);
         }

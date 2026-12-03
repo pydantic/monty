@@ -54,7 +54,7 @@ pub(crate) fn init_exception_instance(
             let name = match e.class {
                 OwnedTypeRef::Native(ty) => ty.name().to_owned(),
                 OwnedTypeRef::Class(id) => match vm.heap.get(id) {
-                    HeapData::Class(c) => c.name().as_str(vm.interns).to_owned(),
+                    HeapData::Class(c) => c.name().as_str(vm.heap, vm.interns).to_owned(),
                     _ => "Exception".to_owned(),
                 },
             };
@@ -75,7 +75,7 @@ pub(crate) fn init_exception_instance(
     let mut path_val: Option<Value> = None;
 
     while let Some((key, val)) = iter.next() {
-        let Some(s) = key.as_either_str(vm.heap) else {
+        let Some(s) = key.clone_either_str(vm.heap) else {
             key.drop_with(vm);
             val.drop_with(vm);
             iter.drop_with(vm);
@@ -91,7 +91,7 @@ pub(crate) fn init_exception_instance(
             }
             return Err(ExcType::type_error("keywords must be strings"));
         };
-        let key_str = s.as_str(vm.interns).to_owned();
+        let key_str = s.as_str(vm.heap, vm.interns).to_owned();
         key.drop_with(vm);
 
         if (is_attr_err || is_name_err || is_import_err) && key_str == "name" {

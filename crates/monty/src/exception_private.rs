@@ -28,9 +28,9 @@ use crate::{
         instance::{call_class_member, class_lookup, implicit_receiver, is_method_value},
         iter::collect_owned_iterable,
         long_int::INT_MAX_STR_DIGITS,
-        str::{StringRepr, string_repr_fmt},
+        str::{PyStr, StringRepr, string_repr_fmt},
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
 };
 
 /// Result type alias for operations that can produce a runtime error.
@@ -85,9 +85,14 @@ pub(crate) trait ExcTypeExt: Sized {
     /// a `py_call_attr` fall-through leaks a reference per call — something
     /// sandboxed code can repeat in a loop.
     #[must_use]
-    fn attribute_error_method(type_name: impl Display, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunError {
+    fn attribute_error_method<'h>(
+        type_name: impl Display,
+        attr: &PyStr<'h>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunError {
         args.drop_with(vm);
-        Self::attribute_error(type_name, attr.as_str(vm.interns))
+        Self::attribute_error(type_name, attr.as_str(vm))
     }
 
     /// Creates an AttributeError for a missing attribute on a class object.
@@ -3861,7 +3866,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
             let name = match exc.class {
                 OwnedTypeRef::Native(ty) => ty.name().to_owned(),
                 OwnedTypeRef::Class(id) => match vm.heap.get(id) {
-                    HeapData::Class(c) => c.name().as_str(vm.interns).to_owned(),
+                    HeapData::Class(c) => c.name().as_str(vm.heap, vm.interns).to_owned(),
                     _ => "Exception".to_owned(),
                 },
             };
@@ -3933,9 +3938,9 @@ impl<'h> HeapObjectRead<'h, PyException> {
     }
 
     /// Gets an attribute from this exception.
-    fn getattr_inner(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<CallResult> {
-        let name = attr.static_string(vm.interns);
-        let name_str = attr.as_str(vm.interns);
+    fn getattr_inner(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
+        let name = attr.static_string(vm);
+        let name_str = attr.as_str(vm);
         let exc = self.get(vm.heap);
         let exc_type = exc.exc_type;
         match name {
@@ -4068,8 +4073,8 @@ impl<'h> HeapObjectRead<'h, PyException> {
     }
 
     /// Sets an attribute on this exception.
-    fn set_attr_inner(&self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        let name_str = name.as_str(vm.interns);
+    fn set_attr_inner(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        let name_str = name.as_str(vm);
         if name_str == "args" {
             let items: TupleVec = collect_owned_iterable(value, vm)?;
             let tuple_val = allocate_tuple(items, vm.heap);
@@ -4138,7 +4143,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 "__class__ assignment only supported for mutable types or ModuleType subclasses",
             ))
         } else {
-            let key = name.as_value(vm.heap);
+            let key = Value::from_str(name_str, vm.heap);
             let mut attrs = {
                 let exc = self.get_mut(vm.heap);
                 exc.attrs.take().unwrap_or_default()
@@ -4184,21 +4189,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
         self.py_str_value(vm)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(self.getattr_inner(attr, vm))
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         self.set_attr_inner(name, value, vm)
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let attr_str = attr.as_str(vm.interns);
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        let attr_str = attr.as_str(vm).to_owned();
         if let Some(callable) = self
             .get(vm.heap)
             .attrs
             .as_ref()
-            .and_then(|attrs| attrs.get_by_str(attr_str, vm.heap, vm.interns))
+            .and_then(|attrs| attrs.get_by_str(&attr_str, vm.heap, vm.interns))
         {
             let callable = callable.clone_with_heap(vm.heap);
             defer_drop!(callable, vm);
@@ -4206,10 +4211,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
         }
         if let OwnedTypeRef::Class(class_id) = self.get(vm.heap).class()
             && let Some(member) =
-                class_lookup(class_id, attr_str, vm.heap, vm.interns).map(|v| v.clone_with_heap(vm.heap))
+                class_lookup(class_id, &attr_str, vm.heap, vm.interns).map(|v| v.clone_with_heap(vm.heap))
         {
             defer_drop!(member, vm);
-            return call_class_member(class_id, self.id(), attr_str, member, args, vm);
+            return call_class_member(class_id, self.id(), &attr_str, member, args, vm);
         }
         if attr_str == "__init__" {
             let (pos_vec, kwargs) = args.into_vec_parts();
@@ -4217,7 +4222,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
             Ok(CallResult::Value(Value::None))
         } else {
             args.drop_with(vm);
-            Err(ExcType::attribute_error(self.py_type_name(vm), attr_str))
+            Err(ExcType::attribute_error(self.py_type_name(vm), &attr_str))
         }
     }
 }
@@ -4765,6 +4770,7 @@ mod tests {
         modules::copy::Memo,
         run::{CompileOptions, Executor},
         types::Class,
+        value::EitherStr,
     };
 
     #[test]
@@ -4784,7 +4790,7 @@ mod tests {
                     reader,
                     PrintWriter::Disabled,
                 );
-                let class = Class::new(EitherStr::Heap("CustomExc".to_owned()), Dict::new(), vm.heap);
+                let class = Class::new(EitherStr::new("CustomExc", vm.heap), Dict::new(), vm.heap);
                 let class_id = vm.heap.allocate(HeapData::Class(Box::new(class)));
                 let exc = PyException::from_parts(
                     OwnedTypeRef::Class(class_id),
@@ -4831,7 +4837,7 @@ mod tests {
                 let key = Value::from_str("kind", vm.heap);
                 let val = Value::from_str("custom", vm.heap);
                 ns.set(key, val, vm).unwrap();
-                let class = Class::new(EitherStr::Heap("CustomExc".to_owned()), ns, vm.heap);
+                let class = Class::new(EitherStr::new("CustomExc", vm.heap), ns, vm.heap);
                 let class_id = vm.heap.allocate(HeapData::Class(Box::new(class)));
                 let exc = PyException::from_parts(
                     OwnedTypeRef::Class(class_id),
@@ -4841,7 +4847,9 @@ mod tests {
                 let exc_val = Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc))));
                 defer_drop!(exc_val, vm);
 
-                let attr = EitherStr::Heap("kind".to_owned());
+                let attr_val = Value::from_str("kind", vm.heap);
+                defer_drop!(attr_val, vm);
+                let attr = PyStr::from_value(attr_val, vm).unwrap();
                 let got = exc_val.py_getattr(&attr, vm).unwrap().require_synchronous(vm).unwrap();
                 defer_drop!(got, vm);
                 assert_eq!(got.as_str(vm), Some("custom"));

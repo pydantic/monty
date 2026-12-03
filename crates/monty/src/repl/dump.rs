@@ -33,6 +33,7 @@ pub(super) struct DumpedRepl {
     modules: ModuleCache,
     #[serde(default)]
     future_annotations: bool,
+    #[serde(deserialize_with = "crate::dump_upgrade::names::deserialize_heap")]
     heap: Heap,
     globals: Vec<Value>,
 }
