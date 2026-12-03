@@ -2297,8 +2297,7 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap);
             defer_drop!(value, vm);
             let args = ArgValues::One(value.clone_with_heap(vm.heap));
