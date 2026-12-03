@@ -158,9 +158,8 @@ pub(crate) fn from_components(
 /// Allocates a naive `datetime` from already-in-range components.
 ///
 /// For the `datetime.min` / `datetime.max` class constants; anything derived
-/// from user input must go through [`from_components`] to be validated. Takes
-/// `&mut Heap`, unlike its siblings, because that shared path may allocate a
-/// timezone.
+/// from user input must go through [`from_components`] to be validated.
+/// The mutable [`HeapReader`] is required by that constructor's timezone handling.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn allocate_naive(
     year: i32,

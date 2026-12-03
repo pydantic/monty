@@ -403,12 +403,8 @@ Changes to this module require careful review of the safety invariants documente
 #### Reading and mutating heap data
 
 ```rust
-// Scoped heap access.
-// The second argument allows for extra data to be
-// passed into the closure, will be rebranded as
-// `&'a mut ...` to match the `'a` lifetime of the
-// `HeapRead` handle, so the closure can have additional
-// context while still having the `for <'a>` safety guarantee.
+// The third argument passes extra data to the closure, reborrowed as `&'a mut ...`
+// for the same scope as the branded heap reader.
 HeapReader::with(heap, tracker, &mut (), |heap, ()| {
     let output = heap.read(some_id);  // returns HeapReadOutput<'a>
     match output {
