@@ -13,7 +13,7 @@ use crate::{
         PyTrait,
         long_int::{bigint_cmp_f64, bigint_cmp_i64, i64_cmp_f64},
     },
-    value::Value,
+    value::{Value, eq_bytes, eq_str},
 };
 
 /// The six rich comparisons, excluding identity and membership operations.
@@ -207,19 +207,27 @@ impl Number<'_> {
 
 /// Compares a string against either its interned or heap representation.
 pub(crate) fn compare_str(s: &str, other: &Value, op: RichCompareOp, vm: &VM<'_>) -> Value {
-    match other {
-        Value::InternString(id) => op.apply(Some(s.cmp(vm.interns.get_str(*id)))),
-        Value::InlineString(text) => op.apply(Some(s.cmp(text.as_str()))),
-        Value::Ref(id) if let HeapData::Str(other) = vm.heap.get(*id) => op.apply(Some(s.cmp(other.as_str()))),
-        _ => Value::NotImplemented,
+    if op.is_equality() {
+        op.equality_result(eq_str(s, other, vm))
+    } else {
+        match other {
+            Value::InternString(id) => op.apply(Some(s.cmp(vm.interns.get_str(*id)))),
+            Value::InlineString(text) => op.apply(Some(s.cmp(text.as_str()))),
+            Value::Ref(id) if let HeapData::Str(other) = vm.heap.get(*id) => op.apply(Some(s.cmp(other.as_str()))),
+            _ => Value::NotImplemented,
+        }
     }
 }
 
 /// Compares bytes against either their interned or heap representation.
 pub(crate) fn compare_bytes(b: &[u8], other: &Value, op: RichCompareOp, vm: &VM<'_>) -> Value {
-    match other {
-        Value::InternBytes(id) => op.apply(Some(b.cmp(vm.interns.get_bytes(*id)))),
-        Value::Ref(id) if let HeapData::Bytes(other) = vm.heap.get(*id) => op.apply(Some(b.cmp(other.as_slice()))),
-        _ => Value::NotImplemented,
+    if op.is_equality() {
+        op.equality_result(eq_bytes(b, other, vm))
+    } else {
+        match other {
+            Value::InternBytes(id) => op.apply(Some(b.cmp(vm.interns.get_bytes(*id)))),
+            Value::Ref(id) if let HeapData::Bytes(other) = vm.heap.get(*id) => op.apply(Some(b.cmp(other.as_slice()))),
+            _ => Value::NotImplemented,
+        }
     }
 }

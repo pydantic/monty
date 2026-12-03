@@ -44,6 +44,10 @@ assert rich != rich
 assert (rich < rich < rich) is results[1]
 assert (rich <= rich >= rich) is None
 
+for value in ['a', 'abcdefghijklmnop', 'a' * 32, b'a', b'abcdefghijklmnop', b'a' * 32]:
+    assert (value == rich) is results[0]
+    assert (value != rich) is results[5]
+
 Point = namedtuple('Point', ['x'])
 wrappers = (list, tuple, lambda items: Point(items[0]))
 for wrap in (*wrappers, deque):

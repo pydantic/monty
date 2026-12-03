@@ -53,6 +53,24 @@ assert 0 != None
 assert [] != 'list'
 assert {} != 0
 
+# === String and bytes equality with long common prefixes ===
+for prefix in ['a' * 65_536, b'a' * 65_536]:
+    longer = prefix + prefix[:1]
+    assert (prefix == longer) is False
+    assert (longer == prefix) is False
+    assert (prefix != longer) is True
+    assert (longer != prefix) is True
+    assert prefix < longer
+    assert longer > prefix
+
+for left, right in [
+    ('abcdefghijklmnop', ''.join(['abcdefgh', 'ijklmnop'])),
+    (b'abcdefghijklmnop', b''.join([b'abcdefgh', b'ijklmnop'])),
+    (b'abcdefghijklmnop', b'abcdefghijklmnop'),
+]:
+    assert (left == right) is True
+    assert (left != right) is False
+
 # === LongInt cross-type comparisons ===
 big = 2**100
 big2 = 2**100

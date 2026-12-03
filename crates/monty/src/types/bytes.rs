@@ -395,7 +395,11 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(compare_bytes(self.as_slice(vm), other, op, vm))
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else {
+            Ok(compare_bytes(self.as_slice(vm), other, op, vm))
+        }
     }
 
     fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {

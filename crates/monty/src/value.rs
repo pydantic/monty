@@ -337,6 +337,9 @@ impl<'h> PyTrait<'h> for Value {
             Self::Int(i) => Ok(Number::Int(*i).richcompare(other, op, vm)),
             Self::Float(f) => Ok(Number::Float(*f).richcompare(other, op, vm)),
             Self::InternLongInt(id) => Ok(Number::BigInt(vm.interns.get_long_int(*id)).richcompare(other, op, vm)),
+            Self::InternString(_) | Self::InlineString(_) | Self::InternBytes(_) if op.is_equality() => {
+                Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+            }
             Self::InternString(id) => Ok(compare_str(vm.interns.get_str(*id), other, op, vm)),
             Self::InlineString(text) => Ok(compare_str(text.as_str(), other, op, vm)),
             Self::InternBytes(id) => Ok(compare_bytes(vm.interns.get_bytes(*id), other, op, vm)),
