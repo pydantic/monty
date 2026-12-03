@@ -2336,20 +2336,18 @@ fn timeout_in_native_filter_loops() {
     }
 }
 
-/// Test that `a85decode` respects the time limit when `ignorechars` is large.
-///
-/// Every byte that is no Ascii85 digit reaches `x in ignorechars`, a linear
-/// scan for `bytes`, so the decode is quadratic in the two lengths while
-/// allocating nothing — a deadline problem no allocation preflight would catch.
-/// The lengths are set so that running to completion takes far longer than the
-/// promptness bound: without a poll in the loop the builtin returns to the VM's
-/// checkpoint only after tens of seconds.
+/// Ignoring Ascii85 bytes must not scan the full ignore list for each byte.
 #[test]
-fn timeout_in_a85decode_ignorechars() {
-    assert_timeout_in_builtin(
-        "import base64\ndata = b'\\0' * 1000000\nignore = b'\\xff' * 1000000 + b'\\0'\nbase64.a85decode(data, ignorechars=ignore)",
-        "a85decode with large ignorechars",
-    );
+fn a85decode_ignorechars_is_linear() {
+    let code = "import base64\ndata = b'\\0' * 1000000\nignore = b'\\xff' * 1000000 + b'\\0'\nbase64.a85decode(data, ignorechars=ignore)";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_secs(2));
+    let start = ThreadTime::now();
+    let result = ex
+        .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+        .unwrap();
+    assert_eq!(result, MontyObject::bytes(vec![]));
+    assert!(start.elapsed() < Duration::from_secs(2));
 }
 
 /// A refused unpacked call must release the kwargs it never passed on.

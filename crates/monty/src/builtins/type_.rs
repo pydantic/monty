@@ -101,7 +101,12 @@ fn create_class(
 
     let Some(source) = namespace.get_as::<Dict>(vm.heap) else {
         let got = namespace.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
-        return Err(ExcType::type_error_bad_arg_pos("type.__new__", 3, "dict", got));
+        return Err(ExcType::type_error_bad_arg_pos(
+            "type.__new__",
+            3,
+            "dict or frozendict",
+            got,
+        ));
     };
 
     // Monty divergence: CPython only emits a `RuntimeWarning` for non-string

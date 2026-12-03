@@ -7,7 +7,7 @@ use std::{mem, slice, vec::IntoIter};
 use ahash::AHashSet;
 pub(crate) use bind_native::{Bound, ErrorFamily, Param, ParamKind, ParamSpec, bind};
 pub(crate) use bind_python::Signature;
-pub(crate) use from_value::{ArgErrCtx, FromValue, FromValueFail, LaxBool, StrArg};
+pub(crate) use from_value::{ArgErrCtx, CInt, FromValue, FromValueFail, LaxBool, StrArg};
 pub(crate) use monty_macros::FromArgs;
 use monty_types::{
     CallArgs,

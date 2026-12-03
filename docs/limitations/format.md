@@ -1,6 +1,6 @@
 # String formatting
 
-Monty implements CPython 3.14's format mini-language for f-string
+Monty implements CPython's format mini-language for f-string
 interpolations, `str.format()` replacement fields and the `format()`
 builtin. `str.format()` supports
 positional and keyword fields, automatic and manual numbering, attribute and

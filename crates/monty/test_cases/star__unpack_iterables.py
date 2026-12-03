@@ -22,7 +22,7 @@ assert (*range(3),) == (0, 1, 2)
 
 # a namedtuple unpacks as the tuple it subclasses (only major/minor are
 # compared — Monty and CPython differ on the micro version)
-assert [*sys.version_info][:2] == [3, 14]
+assert [*sys.version_info][:2] == [3, 15]
 assert len([*sys.version_info]) == 5
 
 # === collections types ===

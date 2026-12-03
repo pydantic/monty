@@ -1,7 +1,7 @@
 """
 Generate `crates/monty-type-checking/src/warm_up.py`, the snippet `TypeChecker::warm_up` checks.
 
-It references every public name the vendored `builtins.pyi` defines for Python 3.14, every public method of the core
+It references every public name the vendored `builtins.pyi` defines for Python 3.15, every public method of the core
 builtin types (including those inherited from `typing`'s ABCs), and a few operators, so a warmed checker has already
 resolved them.
 Reading the stub rather than CPython keeps the snippet in step with what Monty's checker knows.
@@ -15,7 +15,7 @@ ROOT = Path(__file__).parent.parent
 STDLIB = ROOT / 'crates' / 'monty-typeshed' / 'vendor' / 'typeshed' / 'stdlib'
 OUT = ROOT / 'crates' / 'monty-type-checking' / 'src' / 'warm_up.py'
 
-PYTHON_VERSION = (3, 14)
+PYTHON_VERSION = (3, 15)
 # types whose methods ordinary code calls most
 METHOD_TYPES = (
     'str',

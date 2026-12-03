@@ -11,7 +11,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
  
  # The original test data set was from shellwords, by Hartmut Goebel.
-@@ -169,7 +169,7 @@
+@@ -164,7 +164,7 @@
  
      def testSplitNone(self):
          with self.assertRaises(ValueError):
@@ -20,7 +20,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
      def testSplitPosix(self):
          """Test data splitting with posix parser"""
-@@ -270,7 +270,7 @@
+@@ -265,7 +265,7 @@
                  t = s.get_token()
                  if t == s.eof:
                      break
@@ -29,7 +29,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
                      tt = 'c'
                  else:
                      tt = 'a'
-@@ -329,14 +329,14 @@
+@@ -324,14 +324,14 @@
          self.assertEqual(list(s), ref)
  
      def testQuote(self):
@@ -46,7 +46,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
          self.assertEqual(shlex.quote(safeunquoted), safeunquoted)
          self.assertEqual(shlex.quote('test file name'), "'test file name'")
          for u in unsafe:
-@@ -345,8 +345,8 @@
+@@ -340,8 +340,8 @@
          for u in unsafe:
              self.assertEqual(shlex.quote("test%s'name'" % u),
                               "'test%s'\"'\"'name'\"'\"''" % u)
@@ -57,7 +57,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
      def testJoin(self):
          for split_command, command in [
-@@ -372,7 +372,7 @@
+@@ -367,7 +367,7 @@
          shlex_instance = shlex.shlex(punctuation_chars=punctuation_chars)
          self.assertEqual(shlex_instance.punctuation_chars, punctuation_chars)
          with self.assertRaises(AttributeError):
@@ -66,7 +66,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
      def testLinenoAfterNewLine(self):
          s = shlex.shlex("line 1\nline 2")
-@@ -398,7 +398,7 @@
+@@ -393,7 +393,7 @@
          self.assertListEqual(list(s), ["last", "first"])
  
      def testPushTokenDebug(self):
@@ -75,7 +75,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("")
          s.debug = 1
-@@ -418,7 +418,7 @@
+@@ -413,7 +413,7 @@
          self.assertListEqual(list(s), ["hello", "world"])
  
      def testPushSourceStreamDebug(self):
@@ -84,7 +84,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("")
          stream = io.StringIO("hello")
-@@ -429,7 +429,7 @@
+@@ -424,7 +424,7 @@
  
      def testPushSourceNewfile(self):
          """shlex.push_source sets infile to newfile; pop_source restores the original on exhaustion."""
@@ -93,7 +93,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          original_file = "original.sh"
          new_file = "new.sh"
-@@ -445,7 +445,7 @@
+@@ -440,7 +440,7 @@
  
      def testPopSourceDebug(self):
          """pop_source emits debug output when debug is set."""
@@ -102,7 +102,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("b")
          original_stream = s.instream
-@@ -480,35 +480,35 @@
+@@ -475,35 +475,35 @@
              list(s)
  
      def testSourcehookStripsQuotes(self):
@@ -144,7 +144,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
              stream.close()
              self.assertEqual(newfile, fpath)
  
-@@ -520,11 +520,11 @@
+@@ -515,11 +515,11 @@
          """
          s = shlex.shlex("trigger filename remaining")
          s.source = "trigger"
@@ -158,7 +158,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("")
          s.push_token("hello")
-@@ -535,7 +535,7 @@
+@@ -530,7 +530,7 @@
          mock_print.assert_called_once_with("shlex: popping token 'hello'")
  
      def testDebugWhitespaceInWhitespaceState(self):
@@ -167,7 +167,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex(" a")
          s.debug = 2
-@@ -544,7 +544,7 @@
+@@ -539,7 +539,7 @@
          mock_print.assert_any_call("shlex: I see whitespace in whitespace state")
  
      def testDebugWhitespaceInWordState(self):
@@ -176,7 +176,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("a b")
          s.debug = 2
-@@ -553,7 +553,7 @@
+@@ -548,7 +548,7 @@
          mock_print.assert_any_call("shlex: I see whitespace in word state")
  
      def testDebugPunctuationInWordState(self):
@@ -185,7 +185,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("a(")
          s.debug = 2
-@@ -562,7 +562,7 @@
+@@ -557,7 +557,7 @@
          mock_print.assert_any_call("shlex: I see punctuation in word state")
  
      def testDebugRawToken(self):
@@ -194,7 +194,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("hello")
          s.debug = 2
-@@ -571,7 +571,7 @@
+@@ -566,7 +566,7 @@
          mock_print.assert_any_call("shlex: raw token='hello'")
  
      def testDebugEOFInQuote(self):
@@ -203,7 +203,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex('"oops', posix=True)
          s.debug = 2
-@@ -582,7 +582,7 @@
+@@ -577,7 +577,7 @@
          self.assertTrue(any("EOF in quotes" in m for m in msgs))
  
      def testDebugEOFInEscape(self):
@@ -212,7 +212,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("oops\\", posix=True)
          s.debug = 2
-@@ -593,7 +593,7 @@
+@@ -588,7 +588,7 @@
          self.assertTrue(any("EOF in escape" in m for m in msgs))
  
      def testDebugStateTrace(self):
@@ -221,7 +221,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("a")
          s.debug = 3
-@@ -603,14 +603,14 @@
+@@ -598,14 +598,14 @@
  
      @cpython_only
      def test_lazy_imports(self):

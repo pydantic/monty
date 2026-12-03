@@ -3,12 +3,14 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 
 --- a/test/test_dictcomps.py
 +++ b/test/test_dictcomps.py
-@@ -1,4 +1,4 @@
+@@ -1,6 +1,6 @@
  import unittest
-
+ 
 -from test.support import BrokenIter
 +from test.support import BrokenIter  # ty: ignore[import-not-found]
-
+ 
+ # For scope testing.
+ g = "Global variable"
 @@ -76,11 +76,11 @@
  
      def test_illegal_assignment(self):
@@ -31,7 +33,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 +        import traceback  # ty: ignore[import-not-found]
  
          # The location of an exception raised from __init__ or
-         # __next__ should should be the iterator expression
+         # __next__ should be the iterator expression
 --- a/test/test_keywordonlyarg.py
 +++ b/test/test_keywordonlyarg.py
 @@ -37,7 +37,7 @@
@@ -110,13 +112,15 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
  
 --- a/test/test_strftime.py
 +++ b/test/test_strftime.py
-@@ -5,5 +5,5 @@
+@@ -4,7 +4,7 @@
+ 
  import sys
  import re
 -from test import support
 +from test import support  # ty: ignore[missing-module-member]
  import time
  import unittest
+ 
 @@ -38,7 +38,7 @@
          if now[3] < 12: self.ampm='(AM|am)'
          else: self.ampm='(PM|pm)'
@@ -165,8 +169,8 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 -from . import burntsushi, tomllib
 +from . import burntsushi  # ty: ignore[missing-module-member]
  
+ DATA_DIR = Path(__file__).parent / "data"
  
- class MissingFile:
 --- a/test/test_tomllib/test_error.py
 +++ b/test/test_tomllib/test_error.py
 @@ -2,9 +2,8 @@

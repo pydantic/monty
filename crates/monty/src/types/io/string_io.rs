@@ -10,7 +10,7 @@
 //! `newline=None` stores `\r\n` and `\r` as `\n`, `'\r'` / `'\r\n'` store
 //! `\n` as that terminator.
 
-use std::{fmt::Write, iter, ops::Range};
+use std::{ffi::c_long, fmt::Write, iter, ops::Range};
 
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
@@ -625,13 +625,26 @@ impl<'h> HeapObjectRead<'h, StringIo> {
 
     /// `truncate(size=None, /)`: `None` truncates at the position.
     fn truncate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let size = args.reject_kwargs("StringIO.truncate", vm.heap)?;
-        let size = optional_size(size.get_zero_one_arg("truncate", vm.heap)?, vm)?;
+        let size = args
+            .reject_kwargs("StringIO.truncate", vm.heap)?
+            .get_zero_one_arg("truncate", vm.heap)?;
+        defer_drop!(size, vm);
+        ensure_open(self.get(vm.heap))?;
+        let size = match size {
+            None | Some(Value::None) => None,
+            Some(size) => {
+                let size = size.as_int_with_overflow(vm, ExcType::overflow_c_long)?;
+                if !(i128::from(c_long::MIN)..=i128::from(c_long::MAX)).contains(&i128::from(size)) {
+                    return Err(ExcType::overflow_c_long());
+                }
+                Some(size)
+            }
+        };
         let stream = self.get_mut(vm.heap);
         ensure_open(stream)?;
         let size = match size {
             None => stream.pos,
-            Some(size) if size < 0 => return Err(ExcType::value_error(format!("Negative size value {size}"))),
+            Some(size) if size < 0 => return Err(ExcType::value_error(format!("negative pos value {size}"))),
             Some(size) => stream_position(size)?,
         };
         stream.truncate(size);

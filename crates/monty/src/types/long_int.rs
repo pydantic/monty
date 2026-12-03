@@ -245,19 +245,13 @@ impl<'h> PyInt<'h> {
     /// Implements `int.to_bytes(length=1, byteorder='big', *, signed=False)`.
     pub(crate) fn to_bytes(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let IntToBytesArgs {
-            length: SsizeArg(raw_len),
+            length: ByteLength(length),
             byteorder,
             signed,
         } = IntToBytesArgs::from_args(args, vm)?;
         defer_drop!(byteorder, vm);
         let signed = signed.bool();
-
-        // CPython checks `byteorder` before `length < 0`.
         let order = parse_byteorder(byteorder.as_ref(), vm)?;
-
-        let Ok(length) = usize::try_from(raw_len) else {
-            return Err(ExcType::value_error("length argument must be non-negative"));
-        };
 
         let is_neg = self.with_value(vm, |v| v < 0, BigInt::is_negative);
         if !signed && is_neg {
@@ -768,11 +762,23 @@ impl FromValue for SsizeArg {
     }
 }
 
+/// Nonnegative `Py_ssize_t` length for `int.to_bytes()`.
+struct ByteLength(usize);
+
+impl FromValue for ByteLength {
+    fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        let SsizeArg(length) = SsizeArg::from_value(value, vm)?;
+        usize::try_from(length)
+            .map(Self)
+            .map_err(|_| FromValueFail::Raise(ExcType::value_error("length cannot be negative")))
+    }
+}
+
 #[derive(FromArgs)]
 #[from_args(name = "to_bytes", style = c_named, at_most_total, bad_arg_named)]
 struct IntToBytesArgs {
-    #[from_args(default = SsizeArg(1))]
-    length: SsizeArg,
+    #[from_args(default = ByteLength(1))]
+    length: ByteLength,
     #[from_args(default)]
     byteorder: Option<StrArg>,
     #[from_args(kw_only, default = LaxBool::new(false))]

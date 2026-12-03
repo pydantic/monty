@@ -26,11 +26,13 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `bytearray`, `memoryview`.
+- **Construction / coercion**: `bytearray`, `frozendict`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
 
 ## Behavioural divergences
 
+- **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
+    CPython 3.15's specialized `str` and `bytes` repetition sometimes reports `Python int too large to convert to C ssize_t` instead.
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
     when reading `__class__`. Use `type(x)`.
 - **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,

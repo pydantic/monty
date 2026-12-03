@@ -660,8 +660,7 @@ fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Argument Clinic with both parameters keyword-capable, so `c_named` (see
 /// [`AccumulateArgs`]), and `at_most_total` because a stray keyword reports
 /// `takes at most 2 arguments (3 given)`. `r` stays a raw `Value`: its
-/// `Py_ssize_t` conversion runs in the body, ahead of the pool being collected
-/// and before the sign check, as the clinic converter and body order them.
+/// `Py_ssize_t` conversion and sign check both run before collecting the pool.
 macro_rules! iterable_and_r_args {
     ($struct_name:ident, $py_name:literal) => {
         #[derive(FromArgs)]
@@ -690,13 +689,10 @@ fn call_combinations_with_replacement(vm: &mut VM<'_>, args: ArgValues) -> RunRe
     build_combinations(iterable, r, true, vm)
 }
 
-/// Collects the pool and builds either `combinations` flavour.
-///
-/// `r` is converted before the pool is collected, but its sign is checked
-/// after: `combinations(5, -1)` reports the non-iterable, `combinations(5, 'x')`
-/// the bad `r`.
+/// Builds either `combinations` flavour, validating `r` before consuming the iterable.
 fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<'_>) -> RunResult<Value> {
-    let converted = ssize_arg(&r, vm);
+    let converted =
+        ssize_arg(&r, vm).and_then(|r| usize::try_from(r).map_err(|_| ExcType::value_error("r cannot be negative")));
     r.drop_with(vm);
     let r = match converted {
         Ok(r) => r,
@@ -708,7 +704,6 @@ fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<
     let pool: Vec<Value> = collect_owned_iterable(iterable, vm)?;
     let mut pool_guard = DropGuard::new(pool, vm);
     let (pool, vm) = pool_guard.as_parts_mut();
-    let r = usize::try_from(r).map_err(|_| ExcType::combinatoric_negative_r())?;
     // Without replacement `r` past the pool yields nothing and allocates
     // nothing; with it `r` is unbounded, so the index vector and the result
     // tuples it sizes are preflighted (`combinations_with_replacement('a', 10**9)`).

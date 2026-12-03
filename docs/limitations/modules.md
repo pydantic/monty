@@ -104,7 +104,7 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own `Lib/*.py`,
+`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.15's own `Lib/*.py`,
 copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
 they use do.
 They differ from CPython's modules in how they are loaded:
