@@ -5,7 +5,7 @@ use monty_types::{ResourceError, ResourceTracker};
 
 use super::{PyTrait, iter::checked_preallocation_hint};
 use crate::{
-    args::ArgValues,
+    args::{ArgPosIter, ArgValues},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -263,6 +263,40 @@ impl<'h> HeapRead<'h, SetStorage> {
         defer_drop!(other_storage, vm);
         let other_storage = vm.heap.protect(other_storage);
         self.algebra(&other_storage, op, vm)
+    }
+
+    /// Applies method-form algebra over `*others` left to right; with none, CPython returns a copy.
+    ///
+    /// As in CPython, union and difference then update the first result in place
+    /// rather than copying it for each later argument, so `set().union(*many)` stays linear.
+    fn algebra_from_values(&self, others: ArgPosIter, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<SetStorage> {
+        defer_drop_mut!(others, vm);
+        let first = match others.next() {
+            Some(first) => self.algebra_from_value(first, op, vm)?,
+            None => self.copy(vm)?,
+        };
+        let mut result_guard = DropGuard::new(first, vm);
+        for other in others.by_ref() {
+            let (result, vm) = result_guard.as_parts_mut();
+            let Set(other_storage) = Set::from_iterable_as(other, op.hash_role(), vm)?;
+            defer_drop!(other_storage, vm);
+            let other_storage = vm.heap.protect(other_storage);
+            if matches!(op, SetAlgebra::Union | SetAlgebra::Difference) {
+                let iter = other_storage.iter(vm)?;
+                defer_drop_mut!(iter, vm);
+                while let Some((value, hash)) = iter.next_entry(vm)? {
+                    if matches!(op, SetAlgebra::Union) {
+                        result.add_with_hash(value.clone_with_heap(vm.heap), hash, vm)?;
+                    } else {
+                        vm.heap.protect_mut(&mut *result).remove_with_hash(value, hash, vm)?;
+                    }
+                }
+            } else {
+                let next = vm.heap.protect(&*result).algebra(&other_storage, op, vm)?;
+                mem::replace(result, next).drop_with(vm);
+            }
+        }
+        Ok(result_guard.into_inner())
     }
 
     /// Compares owned snapshots so equality callbacks cannot invalidate either operand's storage.
@@ -904,7 +938,35 @@ fn copy_storage_from_set(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Set
 }
 
 impl<'h> HeapObjectRead<'h, Set> {
-    /// Mutates for sets/frozensets; dict views and other operands use binary/reflected fallback.
+    /// Applies algebra against prepared storage while preserving this set's identity.
+    fn inplace_algebra_storage(
+        &self,
+        storage: &HeapRead<'h, SetStorage>,
+        op: SetAlgebra,
+        vm: &mut VM<'h>,
+    ) -> RunResult<()> {
+        if matches!(op, SetAlgebra::Intersection) {
+            // Intersection builds a separate table; swap storage so aliases keep the receiver.
+            let result = self.storage().intersection(storage, vm)?;
+            let old = mem::replace(&mut self.get_mut(vm.heap).0, result);
+            old.drop_with(vm);
+        } else {
+            // These operators mutate incrementally, retaining earlier updates if a comparison raises.
+            let iter = storage.iter(vm)?;
+            defer_drop_mut!(iter, vm);
+            while let Some((value, hash)) = iter.next_entry(vm)? {
+                let removed =
+                    !matches!(op, SetAlgebra::Union) && self.storage_mut().remove_with_hash(value, hash, vm)?;
+                if matches!(op, SetAlgebra::Union) || matches!(op, SetAlgebra::SymmetricDifference) && !removed {
+                    self.add_with_hash(value.clone_with_heap(vm.heap), hash, vm)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Mutates for sets/frozensets; operators use binary/reflected fallback for other operands,
+    /// while `*_update` methods fall back to iterating them.
     /// Snapshots distinct right operands and reuses cached hashes during mutation.
     fn inplace_algebra(&self, other: &Value, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<bool> {
         let Some(id) = other.ref_id() else {
@@ -925,25 +987,42 @@ impl<'h> HeapObjectRead<'h, Set> {
         defer_drop!(storage, vm);
         // Equality callbacks may clear the source and collect cycles; keep snapshot members rooted.
         let storage = vm.heap.protect(storage);
-
-        if matches!(op, SetAlgebra::Intersection) {
-            // Intersection builds a separate table; swap storage so aliases keep the receiver.
-            let result = self.storage().intersection(&storage, vm)?;
-            let old = mem::replace(&mut self.get_mut(vm.heap).0, result);
-            old.drop_with(vm);
-        } else {
-            // These operators mutate incrementally, retaining earlier updates if a comparison raises.
-            let iter = storage.iter(vm)?;
-            defer_drop_mut!(iter, vm);
-            while let Some((value, hash)) = iter.next_entry(vm)? {
-                let removed =
-                    !matches!(op, SetAlgebra::Union) && self.storage_mut().remove_with_hash(value, hash, vm)?;
-                if matches!(op, SetAlgebra::Union) || matches!(op, SetAlgebra::SymmetricDifference) && !removed {
-                    self.add_with_hash(value.clone_with_heap(vm.heap), hash, vm)?;
-                }
-            }
-        }
+        self.inplace_algebra_storage(&storage, op, vm)?;
         Ok(true)
+    }
+
+    /// Removes every member yielded by one argument, retaining earlier removals on error.
+    fn difference_update_one(&self, other: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        let mut guard = DropGuard::new(other, vm);
+        let (other, vm) = guard.as_parts_mut();
+        if self.inplace_algebra(other, SetAlgebra::Difference, vm)? {
+            return Ok(());
+        }
+
+        let (other, vm) = guard.into_parts();
+        let iter = other.into_py_iter(vm)?.require_synchronous(vm)?;
+        defer_drop!(iter, vm);
+        let mut iter = iter.read(vm);
+        while let Some(item) = iter.py_next(vm)? {
+            defer_drop!(item, vm);
+            self.storage_mut().discard(item, vm)?;
+        }
+        Ok(())
+    }
+
+    /// Toggles the members of one iterable after deduplicating it into temporary storage.
+    fn symmetric_difference_update_one(&self, other: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        let mut guard = DropGuard::new(other, vm);
+        let (other, vm) = guard.as_parts_mut();
+        if self.inplace_algebra(other, SetAlgebra::SymmetricDifference, vm)? {
+            return Ok(());
+        }
+
+        let (other, vm) = guard.into_parts();
+        let Set(storage) = Set::from_iterable(other, vm)?;
+        defer_drop!(storage, vm);
+        let storage = vm.heap.protect(storage);
+        self.inplace_algebra_storage(&storage, SetAlgebra::SymmetricDifference, vm)
     }
 }
 
@@ -1040,14 +1119,14 @@ impl<'h> HeapRead<'h, Set> {
     /// `self.intersection(other)` for an owned iterable `other`, hashing its
     /// items bare as CPython's `set.intersection` does. Used by dict views.
     pub(crate) fn intersection_with(&self, other: Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        self.set_algebra(other, SetAlgebra::Intersection, vm)
+        self.set_algebra(ArgPosIter::One(other), SetAlgebra::Intersection, vm)
     }
 
     /// Wraps shared storage algebra as a mutable set; method forms accept any iterable.
     // Keep result allocation out of native method dispatch's stack frame.
     #[inline(never)]
-    fn set_algebra(&self, other: Value, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<Value> {
-        let result = self.storage().algebra_from_value(other, op, vm)?;
+    fn set_algebra(&self, others: ArgPosIter, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<Value> {
+        let result = self.storage().algebra_from_values(others, op, vm)?;
         Ok(Value::allocate(Set(result), vm.heap))
     }
 }
@@ -1146,8 +1225,8 @@ impl<'h> HeapRead<'h, FrozenSet> {
     /// Set algebra operations for frozenset via HeapRead.
     // Keep result allocation out of native method dispatch's stack frame.
     #[inline(never)]
-    fn set_algebra(&self, other: Value, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<Value> {
-        let result = self.storage().algebra_from_value(other, op, vm)?;
+    fn set_algebra(&self, others: ArgPosIter, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<Value> {
+        let result = self.storage().algebra_from_values(others, op, vm)?;
         Ok(Value::allocate(FrozenSet::wrap(result), vm.heap))
     }
     fn storage(&self) -> BorrowedHeapRead<'_, 'h, SetStorage> {
@@ -1712,8 +1791,8 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
     #[pymethod(Union)]
     fn union<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("frozenset.union", vm.heap)?;
-        this.set_algebra(other, SetAlgebra::Union, vm)
+        let others = args.into_pos_only("frozenset.union", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Union, vm)
     }
 
     #[pymethod(Intersection)]
@@ -1722,14 +1801,14 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        let other = args.get_one_arg("frozenset.intersection", vm.heap)?;
-        this.set_algebra(other, SetAlgebra::Intersection, vm)
+        let others = args.into_pos_only("frozenset.intersection", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Intersection, vm)
     }
 
     #[pymethod(Difference)]
     fn difference<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("frozenset.difference", vm.heap)?;
-        this.set_algebra(other, SetAlgebra::Difference, vm)
+        let others = args.into_pos_only("frozenset.difference", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Difference, vm)
     }
 
     #[pymethod(SymmetricDifference)]
@@ -1739,7 +1818,7 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
         let other = args.get_one_arg("frozenset.symmetric_difference", vm.heap)?;
-        this.set_algebra(other, SetAlgebra::SymmetricDifference, vm)
+        this.set_algebra(ArgPosIter::One(other), SetAlgebra::SymmetricDifference, vm)
     }
 
     #[pymethod(Issubset)]
@@ -1828,27 +1907,30 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Update)]
     fn update<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("set.update", vm.heap)?;
-        this.hr_update(other, vm)?;
+        let others = args.into_pos_only("set.update", vm.heap)?;
+        defer_drop_mut!(others, vm);
+        for other in others.by_ref() {
+            this.hr_update(other, vm)?;
+        }
         Ok(Value::None)
     }
 
     #[pymethod(Union)]
     fn union<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("set.union", vm.heap)?;
-        this.set_algebra(other, SetAlgebra::Union, vm)
+        let others = args.into_pos_only("set.union", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Union, vm)
     }
 
     #[pymethod(Intersection)]
     fn intersection<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("set.intersection", vm.heap)?;
-        this.set_algebra(other, SetAlgebra::Intersection, vm)
+        let others = args.into_pos_only("set.intersection", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Intersection, vm)
     }
 
     #[pymethod(Difference)]
     fn difference<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("set.difference", vm.heap)?;
-        this.set_algebra(other, SetAlgebra::Difference, vm)
+        let others = args.into_pos_only("set.difference", vm.heap)?;
+        this.set_algebra(others, SetAlgebra::Difference, vm)
     }
 
     #[pymethod(SymmetricDifference)]
@@ -1858,7 +1940,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
         let other = args.get_one_arg("set.symmetric_difference", vm.heap)?;
-        this.set_algebra(other, SetAlgebra::SymmetricDifference, vm)
+        this.set_algebra(ArgPosIter::One(other), SetAlgebra::SymmetricDifference, vm)
     }
 
     #[pymethod(Issubset)]
@@ -1892,5 +1974,66 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
             SetComparison::Disjoint,
             vm,
         )?))
+    }
+
+    /// Removes all elements found in each positional iterable.
+    #[pymethod(DifferenceUpdate)]
+    fn difference_update<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let others = args.into_pos_only("set.difference_update", vm.heap)?;
+        defer_drop_mut!(others, vm);
+        for other in others {
+            this.difference_update_one(other, vm)?;
+        }
+        Ok(Value::None)
+    }
+
+    /// Keeps only elements found in every positional iterable.
+    #[pymethod(IntersectionUpdate)]
+    fn intersection_update<'h>(
+        this: &mut HeapObjectRead<'h, Set>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let others = args.into_pos_only("set.intersection_update", vm.heap)?;
+        defer_drop_mut!(others, vm);
+        // With no operands there is nothing to intersect, so skip copying the receiver.
+        if others.len() == 0 {
+            return Ok(Value::None);
+        }
+        let result = this.storage().copy(vm)?;
+        let mut result_guard = DropGuard::new(result, vm);
+        for other in others {
+            if other.ref_id() == Some(this.id()) {
+                other.drop_with(result_guard.ctx());
+                continue;
+            }
+            let result = {
+                let (running, vm) = result_guard.as_parts();
+                vm.heap
+                    .protect(running)
+                    .algebra_from_value(other, SetAlgebra::Intersection, vm)?
+            };
+            let (running, vm) = result_guard.as_parts_mut();
+            let old = mem::replace(running, result);
+            old.drop_with(vm);
+        }
+        let (result, vm) = result_guard.into_parts();
+        let old = mem::replace(&mut this.get_mut(vm.heap).0, result);
+        old.drop_with(vm);
+        Ok(Value::None)
+    }
+
+    /// Toggles elements found in the positional iterable.
+    #[pymethod(SymmetricDifferenceUpdate)]
+    fn symmetric_difference_update<'h>(
+        this: &mut HeapObjectRead<'h, Set>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let other = args
+            .reject_kwargs("set.symmetric_difference_update", vm.heap)?
+            .get_one_arg("set.symmetric_difference_update", vm.heap)?;
+        this.symmetric_difference_update_one(other, vm)?;
+        Ok(Value::None)
     }
 }
