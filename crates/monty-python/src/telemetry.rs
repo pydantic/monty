@@ -10,14 +10,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use monty_pool::telemetry::{
-    Measurement, MetricKind, MetricValue, Metrics, TelemetryAdapter, TelemetryAdapterHandle, TelemetryContext,
-    configure_telemetry_adapter_with_host_metrics,
+use monty_pool::{
+    Traceparent, TurnOptions,
+    telemetry::{
+        Measurement, MetricKind, MetricValue, Metrics, TelemetryAdapter, TelemetryAdapterHandle, TelemetryContext,
+        configure_telemetry_adapter_with_host_metrics, remote_suspension,
+    },
 };
 use opentelemetry::{
     Array, Context, KeyValue, Value,
     logs::AnyValue,
-    trace::{SpanId, Status, TraceContextExt, TraceId},
+    trace::{SpanContext, SpanId, Status, TraceContextExt, TraceFlags, TraceId},
 };
 use opentelemetry_sdk::{logs::SdkLogRecord, trace::SpanData};
 use pyo3::{
@@ -73,6 +76,8 @@ struct SpanKey {
 struct SpanState {
     span: Py<PyAny>,
     context: Py<PyAny>,
+    /// What the host SDK exported the span as, read when it started; `None` if unreadable.
+    exported: Option<SpanContext>,
     root: SpanKey,
     initial_attributes: HashMap<String, Value>,
 }
@@ -132,16 +137,36 @@ pub(crate) fn install_telemetry(
         .map_err(|_| PyRuntimeError::new_err("Monty telemetry is already configured"))
 }
 
-/// Resolves a native callback parent to the span created by the host tracer.
+/// Resolves a native callback parent to a host span, set as current in the returned context.
 pub(crate) fn callback_context(py: Python<'_>, context: &Context) -> Option<Py<PyAny>> {
-    let bridge = &BRIDGE.get()?.bridge;
     let span = callback_span(py, context)?;
-    let parent = bridge.helpers.set_span_in_context.bind(py).call1((&span,)).ok()?;
+    let parent = py
+        .import("opentelemetry.trace")
+        .ok()?
+        .call_method1("set_span_in_context", (&span,))
+        .ok()?;
     py.import("opentelemetry.context")
         .ok()?
         .call_method1("set_value", (CALLBACK_SPAN_KEY, span, parent))
         .ok()
         .map(Bound::unbind)
+}
+
+/// The caller's current span for a turn-starting call, read on the caller's task.
+///
+/// Needs only `opentelemetry-api`: nothing is captured when it is not
+/// installed or no span is current. The module is read from `sys.modules`,
+/// since no span is current before it is imported and a failed import is slow.
+pub(crate) fn capture_turn_options(py: Python<'_>) -> TurnOptions {
+    let traceparent = (|| {
+        let modules = py.import("sys").ok()?.getattr("modules").ok()?;
+        let trace = modules.get_item("opentelemetry.trace").ok()?;
+        let span = trace.call_method0("get_current_span").ok()?;
+        let (trace_id, span_id, trace_flags) = span_ids(&span).ok()?;
+        // an invalid span has zero IDs, which `Traceparent::new` rejects
+        Traceparent::new(trace_id, span_id, trace_flags)
+    })();
+    TurnOptions::default().with_traceparent(traceparent)
 }
 
 /// Captures feed/load context without requiring OpenTelemetry for ordinary execution.
@@ -183,16 +208,49 @@ pub(crate) fn snapshot_trace_context(
     Ok(context.unwrap_or(base))
 }
 
-/// Resolves the Rust span key to the host SDK's span, whose IDs may differ.
+/// Resolves the Rust span key to the host SDK's span, whose IDs may differ;
+/// a remote span, which a server named, becomes a non-recording host span.
 fn callback_span(py: Python<'_>, context: &Context) -> Option<Py<PyAny>> {
-    let bridge = &BRIDGE.get()?.bridge;
     let span = context.span();
     let span = span.span_context();
     let key = SpanKey {
         trace_id: span.trace_id(),
         span_id: span.span_id(),
     };
-    lock(&bridge.spans).get(&key).map(|state| state.span.clone_ref(py))
+    let recorded = BRIDGE.get().and_then(|installed| {
+        lock(&installed.bridge.spans)
+            .get(&key)
+            .map(|state| state.span.clone_ref(py))
+    });
+    // without a tracer (or with spans disabled) the recorded span has no host span
+    recorded.or_else(|| remote_span(py, remote_suspension(context)?))
+}
+
+/// A non-recording host span for the remote span `traceparent` names, needing only `opentelemetry-api`.
+fn remote_span(py: Python<'_>, traceparent: Traceparent) -> Option<Py<PyAny>> {
+    let trace = py.import("opentelemetry.trace").ok()?;
+    let flags = trace.getattr("TraceFlags").ok()?.call1((traceparent.flags(),)).ok()?;
+    let context = trace
+        .getattr("SpanContext")
+        .ok()?
+        .call1((traceparent.trace_id(), traceparent.span_id(), true, flags))
+        .ok()?;
+    trace
+        .getattr("NonRecordingSpan")
+        .ok()?
+        .call1((context,))
+        .ok()
+        .map(Bound::unbind)
+}
+
+/// The trace ID, span ID and flags of a Python span.
+fn span_ids(span: &Bound<'_, PyAny>) -> PyResult<(u128, u64, u8)> {
+    let context = span.call_method0("get_span_context")?;
+    Ok((
+        context.getattr("trace_id")?.extract()?,
+        context.getattr("span_id")?.extract()?,
+        context.getattr("trace_flags")?.extract()?,
+    ))
 }
 
 /// The pool metrics handle when a meter was installed.
@@ -252,8 +310,16 @@ impl TelemetryAdapter for PythonBridge {
         self.start_span_callback(data, parent.span().span_context().is_remote())
     }
 
+    fn exported_span_context(&self, span: &SpanContext) -> Option<SpanContext> {
+        let key = SpanKey {
+            trace_id: span.trace_id(),
+            span_id: span.span_id(),
+        };
+        lock(&self.spans).get(&key)?.exported.clone()
+    }
+
     fn end_span(&self, data: &SpanData) -> bool {
-        if self.tracer.is_none() {
+        if self.tracer.is_none() || self.spans_disabled.load(Ordering::Acquire) {
             return true;
         }
         self.call_spans(|py| {
@@ -287,10 +353,13 @@ impl TelemetryAdapter for PythonBridge {
     }
 
     fn emit_log(&self, parent_span_id: SpanId, record: &SdkLogRecord) -> bool {
+        if self.logs_disabled.load(Ordering::Acquire) {
+            return true;
+        }
         let Some(logger) = &self.logger else {
             return true;
         };
-        Python::attach(|py| {
+        Python::try_attach(|py| {
             if self.logs_disabled.load(Ordering::Acquire) {
                 return true;
             }
@@ -345,6 +414,7 @@ impl TelemetryAdapter for PythonBridge {
             }
             true
         })
+        .unwrap_or(true)
     }
 
     fn disable_root(&self, trace_id: TraceId, root_span_id: SpanId) {
@@ -431,6 +501,9 @@ impl PythonBridge {
         let Some(tracer) = &self.tracer else {
             return true;
         };
+        if self.spans_disabled.load(Ordering::Acquire) {
+            return self.logs_enabled();
+        }
         self.call_spans(|py| {
             let key = SpanKey {
                 trace_id: data.span_context.trace_id(),
@@ -459,6 +532,16 @@ impl PythonBridge {
                 .bind(py)
                 .call1((&span, parent_context))?
                 .unbind();
+            // read here, under the GIL already held, so lookups never need it
+            let exported = span_ids(&span).ok().map(|(trace_id, span_id, trace_flags)| {
+                SpanContext::new(
+                    trace_id.into(),
+                    span_id.into(),
+                    TraceFlags::new(trace_flags),
+                    false,
+                    data.span_context.trace_state().clone(),
+                )
+            });
             let initial_attributes = data
                 .attributes
                 .iter()
@@ -473,6 +556,7 @@ impl PythonBridge {
                     SpanState {
                         span: span.unbind(),
                         context,
+                        exported,
                         root,
                         initial_attributes,
                     },
@@ -519,7 +603,10 @@ impl PythonBridge {
 
     /// Invokes the tracer without allowing failures to affect Monty or logging.
     fn call_spans(&self, f: impl FnOnce(Python<'_>) -> PyResult<bool>) -> Option<bool> {
-        Python::attach(|py| {
+        if self.spans_disabled.load(Ordering::Acquire) {
+            return None;
+        }
+        Python::try_attach(|py| {
             if self.spans_disabled.load(Ordering::Acquire) {
                 return None;
             }
@@ -532,6 +619,7 @@ impl PythonBridge {
                 }
             }
         })
+        .flatten()
     }
 
     fn logs_enabled(&self) -> bool {

@@ -132,6 +132,7 @@ assert 10000000000000000000000000000000000000000 <= 1000000000000000000000000000
 assert 10000000000000000000000000000000000000000 == 10000000000000000000000000000000000000000
 assert 10**40 == 10000000000000000000000000000000000000000
 assert 10000000000000000000000000000000000000000 == 10**40
+assert LITERAL_BIG - 1 < LITERAL_BIG < LITERAL_BIG + 1
 assert 1267650600228229401496703205376 == 2.0**100
 assert 2.0**100 == 1267650600228229401496703205376
 assert 10000000000000000000000000000000000000000 != 10000000000000000000000000000000000000001
@@ -349,6 +350,27 @@ assert pow_result == pow_2_100
 pow_bigger_2 = bigger * bigger
 pow_result2 = pow(bigger, 2)
 assert pow_result2 == pow_bigger_2
+
+# === Modular powers ===
+assert pow(3, -1, 11) == 4
+assert pow(-3, -1, 11) == 7
+assert pow(3, -2, -11) == -6
+assert pow(0, -1, 1) == 0
+assert pow(0, -1, -1) == 0
+assert pow(0, 0, -11) == -10
+assert pow(True, True, 11) == 1
+assert type(pow(True, True, True)) is int
+
+assert pow(MIN_I64, 2, MAX_I64) == 1
+assert pow(MAX_I64 - 1, 2, MIN_I64) == MIN_I64 + 4
+assert pow(3, -1, MIN_I64) == MIN_I64 + (MAX_I64 + 2) // 3
+assert pow(3, MIN_I64, 11) == 9
+assert pow(2, MAX_I64, 5) == 3
+
+assert pow(pow_2_100, -1, pow_2_100 + 1) == pow_2_100
+assert pow(3, -pow_2_100, 11) == 4
+assert pow(MAX_I64, 2, bigger) == 1
+
 assert bigger**-bigger == 0.0
 assert bigger ** (-bigger - 1) == 0.0
 assert (-1) ** bigger == 1

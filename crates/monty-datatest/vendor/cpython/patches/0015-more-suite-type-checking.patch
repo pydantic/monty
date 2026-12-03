@@ -1,0 +1,541 @@
+Ignore specific diagnostics from CPython-only features, deliberate runtime probes and stub limitations.
+
+--- a/test/test_augassign.py
++++ b/test/test_augassign.py
+@@ -19,7 +19,7 @@
+         self.assertEqual(x, 3.0)
+ 
+     def test_with_unpacking(self):
+-        self.assertRaises(SyntaxError, compile, "x, b += 3", "<test>", "exec")
++        self.assertRaises(SyntaxError, compile, "x, b += 3", "<test>", "exec")  # ty: ignore[unresolved-reference]
+ 
+     def testInList(self):
+         x = [2]
+@@ -32,7 +32,7 @@
+         x[0] &= 2
+         x[0] |= 5
+         x[0] ^= 1
+-        x[0] /= 2
++        x[0] /= 2  # ty: ignore[invalid-assignment]
+         self.assertEqual(x[0], 3.0)
+ 
+     def testInDict(self):
+@@ -46,7 +46,7 @@
+         x[0] &= 2
+         x[0] |= 5
+         x[0] ^= 1
+-        x[0] /= 2
++        x[0] /= 2  # ty: ignore[invalid-assignment]
+         self.assertEqual(x[0], 3.0)
+ 
+     def testSequences(self):
+@@ -112,7 +112,7 @@
+ 
+         x = aug_test4(4)
+         with self.assertRaises(TypeError):
+-            x += 10
++            x += 10  # ty: ignore[unsupported-operator]
+ 
+ 
+     def testCustomMethods2(test_self):
+--- a/test/test_bisect.py
++++ b/test/test_bisect.py
+@@ -128,7 +128,7 @@
+             self.assertEqual(func(data, elem), expected)
+ 
+     def test_precomputed_userlist(self):
+-        from collections import UserList
++        from collections import UserList  # ty: ignore[missing-module-member]
+ 
+         for func, data, elem, expected in self.precomputedCases:
+             self.assertEqual(func(UserList(data), elem), expected)
+@@ -331,7 +331,7 @@
+         self.check_vsBuiltinSort(list(), n)
+ 
+     def test_vsBuiltinSort_userlist(self, n=500):
+-        from collections import UserList
++        from collections import UserList  # ty: ignore[missing-module-member]
+ 
+         self.check_vsBuiltinSort(UserList(), n)
+ 
+--- a/test/test_contains.py
++++ b/test/test_contains.py
+@@ -1,4 +1,4 @@
+ from collections import deque
+ import unittest
+-from test.support import NEVER_EQ
++from test.support import NEVER_EQ  # ty: ignore[import-not-found]
+
+@@ -23,9 +23,9 @@
+         self.assertNotIn(0, b)
+         msg = "argument of type 'base_set' is not a container or iterable"
+         with self.assertRaisesRegex(TypeError, msg):
+-            1 in a
++            1 in a  # ty: ignore[unsupported-operator]
+         with self.assertRaisesRegex(TypeError, msg):
+-            1 not in a
++            1 not in a  # ty: ignore[unsupported-operator]
+ 
+         # test char in string
+         self.assertIn('c', 'abc')
+@@ -34,7 +34,7 @@
+         self.assertIn('', '')
+         self.assertIn('', 'abc')
+ 
+-        self.assertRaises(TypeError, lambda: None in 'abc')
++        self.assertRaises(TypeError, lambda: None in 'abc')  # ty: ignore[unsupported-operator]
+ 
+     def test_getitem_fallback(self):
+         c = seq(1)
+@@ -113,7 +113,7 @@
+         bc = BlockContains()
+         self.assertFalse(0 in c)
+         self.assertFalse(0 in list(bc))
+-        self.assertRaises(TypeError, lambda: 0 in bc)
++        self.assertRaises(TypeError, lambda: 0 in bc)  # ty: ignore[unsupported-operator]
+ 
+ if __name__ == '__main__':
+     unittest.main()
+--- a/test/test_decorators.py
++++ b/test/test_decorators.py
+@@ -20,7 +20,7 @@
+ def dbcheck(exprstr, error_type, globals=None, locals=None):
+     "Decorator to implement debugging assertions"
+     def decorate(func):
+-        expr = compile(exprstr, "dbcheck-%s" % func.__name__, "eval")
++        expr = compile(exprstr, "dbcheck-%s" % func.__name__, "eval")  # ty: ignore[unresolved-reference]
+         def check(*args, **kwds):
+             if not eval(expr, globals, locals):
+                 raise error_type(exprstr, func, args, kwds)
+@@ -175,13 +175,15 @@
+ 
+         # Test SyntaxErrors:
+         for stmt in ("x,", "x, y", "x = y", "pass", "import sys"):
+-            compile(stmt, "test", "exec")  # Sanity check.
++            # Sanity check.
++            compile(stmt, "test", "exec")  # ty: ignore[unresolved-reference]
+             with self.assertRaises(SyntaxError):
+-                compile(f"@{stmt}\ndef f(): pass", "test", "exec")
++                compile(f"@{stmt}\ndef f(): pass", "test", "exec")  # ty: ignore[unresolved-reference]
+ 
+         # Test TypeErrors that used to be SyntaxErrors:
+         for expr in ("1.+2j", "[1, 2][-1]", "(1, 2)", "True", "...", "None"):
+-            compile(expr, "test", "eval")  # Sanity check.
++            # Sanity check.
++            compile(expr, "test", "eval")  # ty: ignore[unresolved-reference]
+             with self.assertRaises(TypeError):
+                 exec(f"@{expr}\ndef f(): pass")
+ 
+@@ -194,7 +196,7 @@
+                            ("nullval.attr", AttributeError),
+                            ("unimp", NotImplementedError)]:
+             codestr = "@%s\ndef f(): pass\nassert f() is None" % expr
+-            code = compile(codestr, "test", "exec")
++            code = compile(codestr, "test", "exec")  # ty: ignore[unresolved-reference]
+             self.assertRaises(exc, eval, code, context)
+ 
+     def test_expressions(self):
+@@ -202,7 +204,7 @@
+             "(x,)", "(x, y)", "x := y", "(x := y)", "x @y", "(x @ y)", "x[0]",
+             "w[x].y.z", "w + x - (y + z)", "x(y)()(z)", "[w, x, y][z]", "x.y",
+         ):
+-            compile(f"@{expr}\ndef f(): pass", "test", "exec")
++            compile(f"@{expr}\ndef f(): pass", "test", "exec")  # ty: ignore[unresolved-reference]
+ 
+     def test_double(self):
+         class C(object):
+@@ -309,7 +311,7 @@
+             return x
+         @plain
+         class C(object): pass
+-        self.assertEqual(C.extra, 'Hello')
++        self.assertEqual(C.extra, 'Hello')  # ty: ignore[missing-attribute]
+ 
+     def test_double(self):
+         def ten(x):
+@@ -322,7 +324,7 @@
+         @add_five
+         @ten
+         class C(object): pass
+-        self.assertEqual(C.extra, 15)
++        self.assertEqual(C.extra, 15)  # ty: ignore[missing-attribute]
+ 
+     def test_order(self):
+         def applied_first(x):
+@@ -334,7 +336,7 @@
+         @applied_second
+         @applied_first
+         class C(object): pass
+-        self.assertEqual(C.extra, 'second')
++        self.assertEqual(C.extra, 'second')  # ty: ignore[missing-attribute]
+ 
+ if __name__ == "__main__":
+     unittest.main()
+--- a/test/test_dictviews.py
++++ b/test/test_dictviews.py
+@@ -2,4 +2,4 @@
+ import sys
+ import unittest
+-from test.support import exceeds_recursion_limit
++from test.support import exceeds_recursion_limit  # ty: ignore[import-not-found]
+
+@@ -19,13 +19,13 @@
+     def test_constructors_not_callable(self):
+         kt = type({}.keys())
+         self.assertRaises(TypeError, kt, {})
+-        self.assertRaises(TypeError, kt)
++        self.assertRaises(TypeError, kt)  # ty: ignore[missing-argument]
+         it = type({}.items())
+         self.assertRaises(TypeError, it, {})
+-        self.assertRaises(TypeError, it)
++        self.assertRaises(TypeError, it)  # ty: ignore[missing-argument]
+         vt = type({}.values())
+         self.assertRaises(TypeError, vt, {})
+-        self.assertRaises(TypeError, vt)
++        self.assertRaises(TypeError, vt)  # ty: ignore[missing-argument]
+ 
+     def test_dict_keys(self):
+         d = {1: 10, "a": "ABC"}
+@@ -168,8 +168,8 @@
+         d4 = {'d': 4}
+ 
+         class CustomSet(set):
+-            def intersection(self, other):
++            def intersection(self, other):  # ty: ignore[incompatible-method-override]
+                 return CustomSet(super().intersection(other))
+ 
+         self.assertIs(type(d4.keys() & CustomSet(d3.keys())), set)
+ 
+@@ -234,10 +234,10 @@
+         self.assertFalse(d1.items().isdisjoint(d2.items()))
+         self.assertFalse(d1.items().isdisjoint(list(d2.items())))
+         self.assertFalse(d1.items().isdisjoint(set(d2.items())))
+-        self.assertTrue(d1.items().isdisjoint({'x', 'y', 'z'}))
+-        self.assertTrue(d1.items().isdisjoint(['x', 'y', 'z']))
+-        self.assertTrue(d1.items().isdisjoint(set(['x', 'y', 'z'])))
+-        self.assertTrue(d1.items().isdisjoint(set(['x', 'y'])))
++        self.assertTrue(d1.items().isdisjoint({'x', 'y', 'z'}))  # ty: ignore[invalid-argument-type]
++        self.assertTrue(d1.items().isdisjoint(['x', 'y', 'z']))  # ty: ignore[invalid-argument-type]
++        self.assertTrue(d1.items().isdisjoint(set(['x', 'y', 'z'])))  # ty: ignore[invalid-argument-type]
++        self.assertTrue(d1.items().isdisjoint(set(['x', 'y'])))  # ty: ignore[invalid-argument-type]
+         self.assertTrue(d1.items().isdisjoint({}))
+         self.assertTrue(d1.items().isdisjoint(d3.items()))
+ 
+@@ -245,7 +245,7 @@
+         self.assertTrue(de.items().isdisjoint(set()))
+         self.assertTrue(de.items().isdisjoint([]))
+         self.assertTrue(de.items().isdisjoint(de.items()))
+-        self.assertTrue(de.items().isdisjoint([1]))
++        self.assertTrue(de.items().isdisjoint([1]))  # ty: ignore[invalid-argument-type]
+ 
+     def test_set_operations_with_iterator(self):
+         origin = {1: 2, 3: 4}
+@@ -262,22 +262,22 @@
+ 
+     def test_set_operations_with_noniterable(self):
+         with self.assertRaises(TypeError):
+-            {}.keys() & 1
+-        with self.assertRaises(TypeError):
+-            {}.keys() | 1
+-        with self.assertRaises(TypeError):
+-            {}.keys() ^ 1
+-        with self.assertRaises(TypeError):
+-            {}.keys() - 1
+-
+-        with self.assertRaises(TypeError):
+-            {}.items() & 1
+-        with self.assertRaises(TypeError):
+-            {}.items() | 1
+-        with self.assertRaises(TypeError):
+-            {}.items() ^ 1
+-        with self.assertRaises(TypeError):
+-            {}.items() - 1
++            {}.keys() & 1  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            {}.keys() | 1  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            {}.keys() ^ 1  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            {}.keys() - 1  # ty: ignore[unsupported-operator]
++
++        with self.assertRaises(TypeError):
++            {}.items() & 1  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            {}.items() | 1  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            {}.items() ^ 1  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            {}.items() - 1  # ty: ignore[unsupported-operator]
+ 
+     def test_recursive_repr(self):
+         d = {}
+@@ -332,7 +332,7 @@
+             v2 in d.values()
+ 
+     def test_pickle(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         d = {1: 10, "a": "ABC"}
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+--- a/test/test_generator_stop.py
++++ b/test/test_generator_stop.py
+@@ -1,4 +1,4 @@
+-from __future__ import generator_stop
++from __future__ import generator_stop  # ty: ignore[import-not-found]
+ 
+ import unittest
+ 
+--- a/test/test_json/test_separators.py
++++ b/test/test_json/test_separators.py
+@@ -47,9 +47,9 @@
+ 
+     def test_illegal_separators(self):
+         h = {1: 2, 3: 4}
+-        self.assertRaises(TypeError, self.dumps, h, separators=(b', ', ': '))
+-        self.assertRaises(TypeError, self.dumps, h, separators=(', ', b': '))
+-        self.assertRaises(TypeError, self.dumps, h, separators=(b', ', b': '))
++        self.assertRaises(TypeError, self.dumps, h, separators=(b', ', ': '))  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, self.dumps, h, separators=(', ', b': '))  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, self.dumps, h, separators=(b', ', b': '))  # ty: ignore[invalid-argument-type]
+ 
+ 
+ class TestPySeparators(TestSeparators, PyTest): pass
+--- a/test/test_positional_only_arg.py
++++ b/test/test_positional_only_arg.py
+@@ -3,4 +3,4 @@
+ import unittest
+
+-from test.support import check_syntax_error
++from test.support import check_syntax_error  # ty: ignore[import-not-found]
+
+@@ -18,6 +18,6 @@
+ 
+     def assertRaisesSyntaxError(self, codestr, regex="invalid syntax"):
+         with self.assertRaisesRegex(SyntaxError, regex):
+-            compile(codestr + "\n", "<test>", "single")
++            compile(codestr + "\n", "<test>", "single")  # ty: ignore[unresolved-reference]
+ 
+     def test_invalid_syntax_errors(self):
+@@ -71,11 +71,11 @@
+         self.assertEqual(f(1, 2, 3), 6)
+         self.assertEqual(f(1, 2, c=3), 6)
+         with self.assertRaisesRegex(TypeError, r"f\(\) got some positional-only arguments passed as keyword arguments: 'b'"):
+-            f(1, b=2, c=3)
++            f(1, b=2, c=3)  # ty: ignore[positional-only-parameter-as-kwarg]
+ 
+         self.assertEqual(f(1, 2), 103)
+         with self.assertRaisesRegex(TypeError, r"f\(\) got some positional-only arguments passed as keyword arguments: 'b'"):
+-            f(1, b=2)
++            f(1, b=2)  # ty: ignore[positional-only-parameter-as-kwarg]
+         self.assertEqual(f(1, c=2), 13)
+ 
+         def f(a=1, b=10, /, c=100):
+@@ -84,17 +84,17 @@
+         self.assertEqual(f(1, 2, 3), 6)
+         self.assertEqual(f(1, 2, c=3), 6)
+         with self.assertRaisesRegex(TypeError, r"f\(\) got some positional-only arguments passed as keyword arguments: 'b'"):
+-            f(1, b=2, c=3)
++            f(1, b=2, c=3)  # ty: ignore[positional-only-parameter-as-kwarg]
+ 
+         self.assertEqual(f(1, 2), 103)
+         with self.assertRaisesRegex(TypeError, r"f\(\) got some positional-only arguments passed as keyword arguments: 'b'"):
+-            f(1, b=2)
++            f(1, b=2)  # ty: ignore[positional-only-parameter-as-kwarg]
+         self.assertEqual(f(1, c=2), 13)
+ 
+     def test_syntax_for_many_positional_only(self):
+         # more than 255 positional only arguments, should compile ok
+         fundef = "def f(%s, /):\n  pass\n" % ', '.join('i%d' % i for i in range(300))
+-        compile(fundef, "<test>", "single")
++        compile(fundef, "<test>", "single")  # ty: ignore[unresolved-reference]
+ 
+     def test_pos_only_definition(self):
+         def f(a, b, c, /, d, e=1, *, f, g=2):
+@@ -122,83 +122,83 @@
+             pass
+         expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'a'"
+         with self.assertRaisesRegex(TypeError, expected):
+-            f(a=1)
++            f(a=1)  # ty: ignore[positional-only-parameter-as-kwarg]
+ 
+         def f(a, /, b):
+             pass
+         expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'a'"
+         with self.assertRaisesRegex(TypeError, expected):
+-            f(a=1, b=2)
++            f(a=1, b=2)  # ty: ignore[positional-only-parameter-as-kwarg]
+ 
+         def f(a, b, /):
+             pass
+         expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'a, b'"
+         with self.assertRaisesRegex(TypeError, expected):
+-            f(a=1, b=2)
++            f(a=1, b=2)  # ty: ignore[positional-only-parameter-as-kwarg]
+ 
+     def test_positional_only_and_arg_invalid_calls(self):
+         def f(a, b, /, c):
+             pass
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 1 required positional argument: 'c'"):
+-            f(1, 2)
++            f(1, 2)  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 2 required positional arguments: 'b' and 'c'"):
+-            f(1)
++            f(1)  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 3 required positional arguments: 'a', 'b', and 'c'"):
+-            f()
++            f()  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) takes 3 positional arguments but 4 were given"):
+-            f(1, 2, 3, 4)
++            f(1, 2, 3, 4)  # ty: ignore[too-many-positional-arguments]
+ 
+     def test_positional_only_and_optional_arg_invalid_calls(self):
+         def f(a, b, /, c=3):
+             pass
+         f(1, 2)  # does not raise
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 1 required positional argument: 'b'"):
+-            f(1)
++            f(1)  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 2 required positional arguments: 'a' and 'b'"):
+-            f()
++            f()  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) takes from 2 to 3 positional arguments but 4 were given"):
+-            f(1, 2, 3, 4)
++            f(1, 2, 3, 4)  # ty: ignore[too-many-positional-arguments]
+ 
+     def test_positional_only_and_kwonlyargs_invalid_calls(self):
+         def f(a, b, /, c, *, d, e):
+             pass
+         f(1, 2, 3, d=1, e=2)  # does not raise
+         with self.assertRaisesRegex(TypeError, r"missing 1 required keyword-only argument: 'd'"):
+-            f(1, 2, 3, e=2)
++            f(1, 2, 3, e=2)  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"missing 2 required keyword-only arguments: 'd' and 'e'"):
+-            f(1, 2, 3)
++            f(1, 2, 3)  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 1 required positional argument: 'c'"):
+-            f(1, 2)
++            f(1, 2)  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 2 required positional arguments: 'b' and 'c'"):
+-            f(1)
++            f(1)  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r" missing 3 required positional arguments: 'a', 'b', and 'c'"):
+-            f()
++            f()  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) takes 3 positional arguments but 6 positional arguments "
+                                                r"\(and 2 keyword-only arguments\) were given"):
+-            f(1, 2, 3, 4, 5, 6, d=7, e=8)
++            f(1, 2, 3, 4, 5, 6, d=7, e=8)  # ty: ignore[too-many-positional-arguments]
+         with self.assertRaisesRegex(TypeError, r"f\(\) got an unexpected keyword argument 'f'"):
+-            f(1, 2, 3, d=1, e=4, f=56)
++            f(1, 2, 3, d=1, e=4, f=56)  # ty: ignore[unknown-argument]
+ 
+     def test_positional_only_invalid_calls(self):
+         def f(a, b, /):
+             pass
+         f(1, 2)  # does not raise
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 1 required positional argument: 'b'"):
+-            f(1)
++            f(1)  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 2 required positional arguments: 'a' and 'b'"):
+-            f()
++            f()  # ty: ignore[missing-argument]
+         with self.assertRaisesRegex(TypeError, r"f\(\) takes 2 positional arguments but 3 were given"):
+-            f(1, 2, 3)
++            f(1, 2, 3)  # ty: ignore[too-many-positional-arguments]
+ 
+     def test_positional_only_with_optional_invalid_calls(self):
+         def f(a, b=2, /):
+             pass
+         f(1)  # does not raise
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 1 required positional argument: 'a'"):
+-            f()
++            f()  # ty: ignore[missing-argument]
+ 
+         with self.assertRaisesRegex(TypeError, r"f\(\) takes from 1 to 2 positional arguments but 3 were given"):
+-            f(1, 2, 3)
++            f(1, 2, 3)  # ty: ignore[too-many-positional-arguments]
+ 
+     def test_no_standard_args_usage(self):
+         def f(a, b, /, *, c):
+@@ -206,7 +206,7 @@
+ 
+         f(1, 2, c=3)
+         with self.assertRaises(TypeError):
+-            f(1, b=2, c=3)
++            f(1, b=2, c=3)  # ty: ignore[positional-only-parameter-as-kwarg]
+ 
+     def test_change_default_pos_only(self):
+         def f(a, b=2, /, c=3):
+@@ -258,14 +258,14 @@
+ 
+         self.assertEqual(Example().f(1, 2), (1, 2))
+         self.assertEqual(Example.f(Example(), 1, 2), (1, 2))
+-        self.assertRaises(TypeError, Example.f, 1, 2)
++        self.assertRaises(TypeError, Example.f, 1, 2)  # ty: ignore[invalid-argument-type, missing-argument]
+         expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'b'"
+         with self.assertRaisesRegex(TypeError, expected):
+-            Example().f(1, b=2)
++            Example().f(1, b=2)  # ty: ignore[positional-only-parameter-as-kwarg]
+ 
+     def test_module_function(self):
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 2 required positional arguments: 'a' and 'b'"):
+-            global_pos_only_f()
++            global_pos_only_f()  # ty: ignore[missing-argument]
+ 
+ 
+     def test_closures(self):
+@@ -328,7 +328,7 @@
+         self.assertEqual(f(42, something=42), (42, {'something': 42}))
+ 
+         with self.assertRaisesRegex(TypeError, r"f\(\) missing 1 required positional argument: 'something'"):
+-            f(something=42)
++            f(something=42)  # ty: ignore[missing-argument]
+ 
+         self.assertEqual(f(42), (42, {}))
+ 
+@@ -350,10 +350,10 @@
+     def test_too_many_arguments(self):
+         # more than 255 positional-only arguments, should compile ok
+         fundef = "def f(%s, /):\n  pass\n" % ', '.join('i%d' % i for i in range(300))
+-        compile(fundef, "<test>", "single")
++        compile(fundef, "<test>", "single")  # ty: ignore[unresolved-reference]
+ 
+     def test_serialization(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         pickled_posonly = pickle.dumps(global_pos_only_f)
+         pickled_optional = pickle.dumps(global_pos_only_and_normal)
+@@ -387,7 +387,7 @@
+             return a, b
+ 
+         with self.assertRaisesRegex(TypeError, r"f\(\) got some positional-only arguments passed as keyword arguments: 'a'"):
+-            f(a=1, b=2)
++            f(a=1, b=2)  # ty: ignore[positional-only-parameter-as-kwarg, unused-awaitable]
+ 
+         def _check_call(*args, **kwargs):
+             try:
+@@ -408,7 +408,7 @@
+             yield a, b
+ 
+         with self.assertRaisesRegex(TypeError, r"f\(\) got some positional-only arguments passed as keyword arguments: 'a'"):
+-            f(a=1, b=2)
++            f(a=1, b=2)  # ty: ignore[positional-only-parameter-as-kwarg]
+ 
+         gen = f(1, 2)
+         self.assertEqual(next(gen), (1, 2))
+@@ -434,11 +434,11 @@
+         self.assertEqual(C().method(), sentinel)
+ 
+     def test_annotations_constant_fold(self):
+-        import dis
++        import dis  # ty: ignore[import-not-found]
+         import types
+ 
+         def g():
+-            def f(x: not (int is int), /): ...
++            def f(x: not (int is int), /): ...  # ty: ignore[invalid-type-form]
+ 
+         # without constant folding we end up with
+         # COMPARE_OP(is), IS_OP (0)

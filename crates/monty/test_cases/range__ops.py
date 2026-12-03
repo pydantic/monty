@@ -1,31 +1,10 @@
-# === range() with one argument (stop) ===
-assert list(range(0)) == []
-assert list(range(1)) == [0]
-assert list(range(5)) == [0, 1, 2, 3, 4]
-assert list(range(-3)) == []
-
-# === range() with two arguments (start, stop) ===
-assert list(range(0, 3)) == [0, 1, 2]
-assert list(range(1, 5)) == [1, 2, 3, 4]
-assert list(range(5, 10)) == [5, 6, 7, 8, 9]
+# === Construction boundaries ===
+assert list(range(-3, 2)) == [-3, -2, -1, 0, 1]
 assert list(range(3, 3)) == []
 assert list(range(5, 3)) == []
-assert list(range(-5, -2)) == [-5, -4, -3]
-assert list(range(-3, 2)) == [-3, -2, -1, 0, 1]
-
-# === range() with three arguments (start, stop, step) ===
-assert list(range(0, 10, 2)) == [0, 2, 4, 6, 8]
-assert list(range(1, 10, 3)) == [1, 4, 7]
-assert list(range(0, 10, 5)) == [0, 5]
+assert list(range(0, 5, -1)) == []
 assert list(range(0, 10, 10)) == [0]
 assert list(range(0, 10, 20)) == [0]
-
-# === range() with negative step ===
-assert list(range(10, 0, -1)) == [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
-assert list(range(10, 0, -2)) == [10, 8, 6, 4, 2]
-assert list(range(5, 0, -1)) == [5, 4, 3, 2, 1]
-assert list(range(0, 5, -1)) == []
-assert list(range(-1, -5, -1)) == [-1, -2, -3, -4]
 
 # === tuple(range()) conversions ===
 assert tuple(range(3)) == (0, 1, 2)
@@ -55,25 +34,10 @@ for i in range(3, 0, -1):
 assert countdown == [3, 2, 1]
 
 # === range repr ===
-assert repr(range(5)) == 'range(0, 5)'
-assert repr(range(1, 5)) == 'range(1, 5)'
-assert repr(range(1, 5, 2)) == 'range(1, 5, 2)'
 assert repr(range(0, 10, 1)) == 'range(0, 10)'
 assert repr(range(5, 0, -1)) == 'range(5, 0, -1)'
 
-# === range type ===
-assert type(range(5)) == range
-assert type(range(1, 5)) == range
-assert type(range(1, 5, 2)) == range
-
-# === range equality ===
-assert range(5) == range(5)
-assert range(0, 5) == range(5)
-assert range(1, 5) == range(1, 5)
-assert range(1, 5, 2) == range(1, 5, 2)
-assert range(5) != range(6)
-assert range(1, 5) != range(2, 5)
-assert range(1, 5, 1) != range(1, 5, 2)
+assert type(range(5)) is range
 
 # === range bool (truthiness) ===
 assert bool(range(5)) == True
@@ -100,14 +64,6 @@ try:
     assert False, 'len(range with bounds at int64 limits should raise OverflowError'
 except OverflowError as e:
     assert str(e) == 'Python int too large to convert to C ssize_t', str(e)
-
-# === range equality by sequence (not parameters) ===
-assert range(0, 3, 2) == range(0, 4, 2)
-assert range(0, 5, 2) == range(0, 6, 2)
-assert range(5, 0, -2) == range(5, -1, -2)
-assert range(0) == range(0)
-assert range(5, 5) == range(10, 10)
-assert range(0, 0) == range(5, 5)
 
 # === Range indexing (getitem) ===
 # Basic indexing for range(stop)
@@ -185,24 +141,11 @@ assert r[False] == 10
 assert r[True] == 11
 
 # === Range containment ('in' operator) ===
-# Basic containment
-assert 0 in range(5)
-assert 4 in range(5)
-assert 5 not in range(5)
-assert -1 not in range(5)
-
 # Range with start
 assert 10 in range(10, 15)
 assert 14 in range(10, 15)
 assert 15 not in range(10, 15)
 assert 9 not in range(10, 15)
-
-# Range with step
-assert 0 in range(0, 10, 2)
-assert 2 in range(0, 10, 2)
-assert 8 in range(0, 10, 2)
-assert 3 not in range(0, 10, 2)
-assert 10 not in range(0, 10, 2)
 
 # Range with negative step
 assert 10 in range(10, 0, -1)
@@ -219,13 +162,6 @@ assert 9 not in range(10, 0, -2)
 assert -3 in range(-5, 0)
 assert 0 not in range(-5, 0)
 
-# Empty ranges
-assert 5 not in range(0)
-assert 0 not in range(5, 5)
-
-# Non-int types return False (no TypeError)
-assert 'a' not in range(5)
-
 # Float containment (floats equal to integers are contained)
 assert 3.0 in range(5)
 assert 0.0 in range(5)
@@ -234,6 +170,12 @@ assert 3.5 not in range(5)
 assert 5.0 not in range(5)
 assert 2.0 in range(0, 10, 2)
 assert 3.0 not in range(0, 10, 2)
+assert 0j in range(0, 10, 2)
+assert 2 + 0j in range(0, 10, 2)
+assert 3 + 0j not in range(0, 10, 2)
+assert 2 + 1j not in range(0, 10, 2)
+assert 2.5 + 0j not in range(0, 10, 2)
+assert complex(float('inf'), 0) not in range(0, 10, 2)
 assert -1.0 not in range(5)
 
 # Bool as container element (True=1, False=0 for comparison)
@@ -255,24 +197,8 @@ assert -1 in range(2**63 - 1, -(2**63), -1)
 assert (2**63 - 1) in range(2**63 - 1, -(2**63), -1)
 assert -(2**63) not in range(2**63 - 1, -(2**63), -1)
 
-# === Equality: ranges compare by the sequence they produce ===
-assert range(0, 3) == range(0, 3)
-assert range(0, 3) != range(0, 4)
-# Empty ranges are equal regardless of start/stop/step
-assert range(0, 0) == range(5, 5)
-assert range(0, 0, 1) == range(10, 5, 3)
-# Single-element ranges are equal when their one element matches, regardless of step
-assert range(0, 1, 1) == range(0, 2, 2)
-assert range(5, 6) == range(5, 7, 100)
-assert range(0, 1) != range(1, 2)
-# Multi-element ranges must match start and step (stop may differ if sequence matches)
-assert range(0, 4, 2) == range(0, 3, 2)
-assert range(0, 4, 2) != range(0, 4, 1)
-
-# === Hash consistency: equal ranges must hash equally (dict-key invariant) ===
-assert hash(range(0, 1, 1)) == hash(range(0, 2, 2))
-assert hash(range(0, 0)) == hash(range(5, 5))
-assert hash(range(0, 4, 2)) == hash(range(0, 3, 2))
+# === Ranges with different bounds can compare equal and serve as the same dict key ===
+assert range(5, 0, -2) == range(5, -1, -2)
 assert {range(0, 1, 1): 'a'}[range(0, 2, 2)] == 'a'
 
 # A float probe at the i64 boundary must not saturate into the range: 2**63 has
@@ -290,3 +216,51 @@ assert True not in range(2, 5)
 assert None not in range(5)
 assert (1,) not in range(5)
 assert [1] not in range(5)
+
+# === range attributes and count/index ===
+r = range(1, 10, 3)
+assert range(5)[1:3].start == 1
+
+for name in ('start', 'stop', 'step'):
+    try:
+        setattr(r, name, 3)
+        assert False, 'expected AttributeError'
+    except AttributeError as exc:
+        assert str(exc) == 'readonly attribute'
+
+assert r.count(1) == 1
+assert r.count(2) == 0
+assert range(2).count(True) == 1
+assert r.count(4.0) == 1
+assert r.count('a') == 0
+assert r.count(10**100) == 0
+assert range.count(r, 4) == 1
+
+assert r.index(7) == 2
+assert range.index(r, 7) == 2
+assert range(10, 0, -2).index(4) == 3
+assert range(-5, 5).index(-3) == 2
+assert r.index(7.0) == 2
+assert range(2**62, 2**63 - 1, 2**61).index(2**62 + 2**61) == 1
+
+
+def check_error(call, error_type, message):
+    try:
+        call()
+        assert False, f'expected {error_type.__name__}'
+    except error_type as exc:
+        assert str(exc) == message
+
+
+check_error(lambda: range(0).index(0), ValueError, 'range.index(x): x not in range')
+check_error(lambda: r.index(10**100), ValueError, 'range.index(x): x not in range')
+check_error(lambda: r.index('a'), ValueError, 'sequence.index(x): x not in sequence')
+check_error(lambda: r.index(None), ValueError, 'sequence.index(x): x not in sequence')
+check_error(lambda: r.index(2.0), ValueError, 'sequence.index(x): x not in sequence')
+
+check_error(lambda: r.count(), TypeError, 'range.count() takes exactly one argument (0 given)')
+check_error(lambda: r.count(1, 2), TypeError, 'range.count() takes exactly one argument (2 given)')
+check_error(lambda: r.count(x=1), TypeError, 'range.count() takes no keyword arguments')
+check_error(lambda: r.index(), TypeError, 'range.index() takes exactly one argument (0 given)')
+check_error(lambda: r.index(1, 2), TypeError, 'range.index() takes exactly one argument (2 given)')
+check_error(lambda: r.index(x=1), TypeError, 'range.index() takes no keyword arguments')

@@ -46,6 +46,134 @@ result = add(1, 2)
 }
 
 #[test]
+fn narrowed_stdlib_stubs_accept_supported_calls() {
+    let code = r"
+import asyncio
+import csv
+import functools
+import hashlib
+import itertools
+import random
+import sys
+import time
+import tomllib
+from typing import Any, Literal, assert_type
+
+assert_type(sys.platform, Literal['monty'])
+assert_type(time.localtime()[0], int)
+assert_type(time.localtime()[10], str | None)
+assert_type(random.choices([1, 2], cum_weights=(float(i) for i in [1, 2])), list[int])
+assert_type(tomllib.load(open('config.toml', 'rb')), dict[str, Any])
+assert_type(csv.reader(['a,b']).dialect.delimiter, str)
+assert_type(hashlib.sha256().copy().digest(), bytes)
+assert_type(hashlib.shake_128().hexdigest(3), str)
+
+@functools.cache
+def identity(n: int) -> int:
+    return n
+
+assert_type(identity.cache_info().hits, int)
+assert_type(identity(3), int)
+
+for _, group in itertools.groupby([1, 2]):
+    assert isinstance(group, itertools._grouper)
+    assert_type(next(group), int)
+assert isinstance(itertools.tee([1, 2])[0], itertools._tee)
+assert isinstance(None, itertools._tee_dataobject) is False
+
+async def main() -> int:
+    task = asyncio.create_task(asyncio.sleep(0, int('1')))
+    done, pending = await asyncio.wait({task}, return_when=asyncio.ALL_COMPLETED)
+    assert_type(next(iter(done)).result(), int)
+    result = await asyncio.gather(task, asyncio.sleep(0, int('2')))
+    assert_type(result, list[int])
+    result.append(3)
+    try:
+        return task.result()
+    except asyncio.InvalidStateError:
+        return 0
+
+assert_type(asyncio.run(main()), int)
+";
+    let diagnostics = check_concise(code, "supported.py");
+    assert_eq!(diagnostics, None);
+}
+
+#[test]
+fn narrowed_stdlib_stubs_reject_unsupported_calls() {
+    let code = r"
+import asyncio
+import csv
+import datetime
+import functools
+import hashlib
+import io
+import itertools
+import tomllib
+from typing import Generator
+from typing_extensions import type_repr
+
+class CustomAwaitable:
+    def __await__(self) -> Generator[None, None, int]:
+        raise ValueError()
+
+class CustomReader:
+    def read(self, length: int = -1, /) -> bytes:
+        return b'x = 1'
+
+class CustomDialect(csv.Dialect): ...
+class CustomDictReader(csv.DictReader[str]): ...
+class CustomDictWriter(csv.DictWriter[str]): ...
+
+csv.Reader
+csv.Writer
+functools._lru_cache_wrapper
+functools._CacheInfo
+hashlib.HASH
+hashlib.HASHXOF
+itertools._tee()
+datetime.date(2026, 1, 1).timetuple()
+datetime.datetime(2026, 1, 1).utctimetuple()
+tomllib.load(CustomReader())
+io.IOBase
+io.TextIOBase
+io.FileIO
+io.IncrementalNewlineDecoder
+io.Reader
+
+async def main() -> None:
+    await asyncio.gather(CustomAwaitable())
+    await asyncio.gather(return_exceptions=False)
+
+asyncio.run(main(), debug=True)
+";
+    assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @"
+    unsupported.py:11:31: error[missing-module-member] Module `typing_extensions` has no member `type_repr`
+    unsupported.py:21:21: error[subclass-of-final-class] Class `CustomDialect` cannot inherit from final class `Dialect`
+    unsupported.py:22:24: error[subclass-of-final-class] Class `CustomDictReader` cannot inherit from final class `DictReader`
+    unsupported.py:23:24: error[subclass-of-final-class] Class `CustomDictWriter` cannot inherit from final class `DictWriter`
+    unsupported.py:25:1: error[missing-attribute] Module `csv` has no member `Reader`
+    unsupported.py:26:1: error[missing-attribute] Module `csv` has no member `Writer`
+    unsupported.py:27:1: error[missing-attribute] Module `functools` has no member `_lru_cache_wrapper`
+    unsupported.py:28:1: error[missing-attribute] Module `functools` has no member `_CacheInfo`
+    unsupported.py:29:1: error[missing-attribute] Module `hashlib` has no member `HASH`
+    unsupported.py:30:1: error[missing-attribute] Module `hashlib` has no member `HASHXOF`
+    unsupported.py:31:1: error[missing-argument] No argument provided for required parameter `_unavailable` of constructor `_tee.__new__`
+    unsupported.py:32:1: error[missing-attribute] Object of type `date` has no attribute `timetuple`
+    unsupported.py:33:1: error[missing-attribute] Object of type `datetime` has no attribute `utctimetuple`
+    unsupported.py:34:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
+    unsupported.py:35:1: error[missing-attribute] Module `io` has no member `IOBase`
+    unsupported.py:36:1: error[missing-attribute] Module `io` has no member `TextIOBase`
+    unsupported.py:37:1: error[missing-attribute] Module `io` has no member `FileIO`
+    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
+    unsupported.py:39:1: error[missing-attribute] Module `io` has no member `Reader`
+    unsupported.py:42:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
+    unsupported.py:43:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
+    unsupported.py:45:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
+    ");
+}
+
+#[test]
 fn type_checking_error() {
     let code = "\
 def add(x: int, y: int) -> int:
@@ -225,6 +353,21 @@ fn same_path_rerun_does_not_see_previous_source() {
     assert_snapshot!(second, @"main.py:1:10: error[unresolved-reference] Name `GOOD` used when not defined");
 }
 
+/// The warm-up snippet must stay clean against the stubs, and leave later checks
+/// reporting exactly what a fresh checker reports.
+#[test]
+fn warm_up_leaves_diagnostics_unchanged() {
+    let mut checker = TypeChecker::default();
+    checker.warm_up().unwrap();
+
+    let code = include_str!("bad_types.py");
+    let warm = checker
+        .run(&SourceFile::new(code, "bad_types.py"), None, concise())
+        .unwrap()
+        .map(|diagnostics| diagnostics.to_string());
+    assert_eq!(warm, check_concise(code, "bad_types.py"));
+}
+
 /// Security-critical: checkers hold no shared state, so concurrent sessions
 /// (workers in one process, or just several threads) must never observe each
 /// other's files. Guards against a process-wide cache creeping back in.
@@ -323,7 +466,7 @@ bad = change.field_diffs
         .unwrap()
         .expect("attribute access on a TypedDict must be a type error")
         .to_string();
-    assert_snapshot!(diagnostics, @"main.py:3:7: error[unresolved-attribute] Object of type `Change` has no attribute `field_diffs`");
+    assert_snapshot!(diagnostics, @"main.py:3:7: error[missing-attribute] Object of type `Change` has no attribute `field_diffs`");
 }
 
 /// The narrowed `collections` stub must expose exactly what Monty implements at
@@ -342,33 +485,33 @@ fn collections_implemented_names_type_check() {
 #[test]
 fn collections_unimplemented_names_are_unresolved() {
     let code = "from collections import OrderedDict, ChainMap, UserDict, UserList, UserString\n";
-    let diagnostics = check(code, "main.py").expect("expected import-not-found errors");
+    let diagnostics = check(code, "main.py").expect("expected missing-module-member errors");
     assert_snapshot!(diagnostics, @"
-    error[import-not-found]: Module `collections` has no member `OrderedDict`
+    error[missing-module-member]: Module `collections` has no member `OrderedDict`
      --> main.py:1:25
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                         ^^^^^^^^^^^
 
-    error[import-not-found]: Module `collections` has no member `ChainMap`
+    error[missing-module-member]: Module `collections` has no member `ChainMap`
      --> main.py:1:38
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                      ^^^^^^^^
 
-    error[import-not-found]: Module `collections` has no member `UserDict`
+    error[missing-module-member]: Module `collections` has no member `UserDict`
      --> main.py:1:48
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                                ^^^^^^^^
 
-    error[import-not-found]: Module `collections` has no member `UserList`
+    error[missing-module-member]: Module `collections` has no member `UserList`
      --> main.py:1:58
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
       |                                                          ^^^^^^^^
 
-    error[import-not-found]: Module `collections` has no member `UserString`
+    error[missing-module-member]: Module `collections` has no member `UserString`
      --> main.py:1:68
       |
     1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
@@ -584,7 +727,7 @@ fn dotted_module_stubs_form_a_package() {
     let wrong = render_with(&mut checker, "from pkg.tools import add\nadd('x', 2)\n", &context);
     assert_snapshot!(wrong.unwrap(), @r#"main.py:2:5: error[invalid-argument-type] Argument to function `add` is incorrect: Expected `int`, found `Literal["x"]`"#);
     let unresolved = render_with(&mut checker, "from pkg import add\n", &context);
-    assert_snapshot!(unresolved.unwrap(), @"main.py:1:17: error[import-not-found] Module `pkg` has no member `add`");
+    assert_snapshot!(unresolved.unwrap(), @"main.py:1:17: error[missing-module-member] Module `pkg` has no member `add`");
 }
 
 /// Host stubs must not shadow the checker's vendored typeshed definitions.
@@ -627,5 +770,20 @@ insort([1, 2], 2)
 #[test]
 fn bisect_does_not_declare_runtime_all_metadata() {
     let diagnostics = check_concise("import bisect\nbisect.__all__", "main.py").expect("__all__ is absent at runtime");
-    assert_snapshot!(diagnostics, @"main.py:2:1: error[unresolved-attribute] Module `bisect` has no member `__all__`");
+    assert_snapshot!(diagnostics, @"main.py:2:1: error[missing-attribute] Module `bisect` has no member `__all__`");
+}
+
+#[test]
+fn errno_constants_and_reverse_lookup_type_check() {
+    let code = r"
+from collections.abc import Mapping
+from errno import EACCES, EHWPOISON, errorcode
+from typing import assert_type
+
+assert_type(EHWPOISON, int)
+assert_type(errorcode, Mapping[int, str])
+assert_type(errorcode[EACCES], str)
+assert_type(errorcode.get(EACCES), str | None)
+";
+    assert_eq!(check_concise(code, "main.py"), None);
 }

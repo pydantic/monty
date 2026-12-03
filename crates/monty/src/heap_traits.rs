@@ -7,7 +7,7 @@ use std::{
 use smallvec::SmallVec;
 
 use crate::{
-    heap::{Heap, HeapId},
+    heap::{Heap, HeapId, HeapReader},
     value::Value,
 };
 
@@ -33,14 +33,17 @@ pub(crate) trait ContainsHeap {
 
     /// Decrements an owned reference through the context's active heap reader.
     fn dec_ref(&mut self, id: HeapId);
+
+    /// Uses the branded reader to update heap payloads during cleanup.
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R;
 }
 
 /// Cleanup for types holding heap (and possibly VM-side) references that must be
 /// released explicitly — Rust's `Drop` cannot, since it has no heap access.
 ///
-/// `C` is whatever cleanup context the caller has on hand: a
-/// [`HeapReader`](crate::heap::HeapReader), the [`VM`](crate::bytecode::VM), or the
-/// json `Encoder`. The bound on each impl states the capability the value needs:
+/// `C` is the cleanup context the caller has on hand: a
+/// [`TrackedHeap`](crate::heap::TrackedHeap), [`HeapReader`], [`VM`](crate::bytecode::VM),
+/// or json `Encoder`. The bound on each impl states the capability the value needs:
 /// heap-only values bound `C` by [`ContainsHeap`] (satisfied by all of those),
 /// while values holding a [`RecursionToken`](crate::bytecode::RecursionToken) bound
 /// `C` by [`ContainsVM`](crate::bytecode::ContainsVM) (satisfied only by `VM` /
@@ -130,7 +133,7 @@ impl<C, U: DropWithContext<C>, V: DropWithContext<C>> DropWithContext<C> for (U,
 /// or any other branch. This eliminates the need to manually insert `drop_with`
 /// calls in every branch.
 ///
-/// `C` is the cleanup context (`HeapReader` / `VM` / `Encoder`); it is *not*
+/// `C` is the cleanup context (`TrackedHeap` / `HeapReader` / `VM` / `Encoder`); it is *not*
 /// bounded here, so a single guard type serves both heap-only values and
 /// recursion-token holders — the `V: DropWithContext<C>` bound is what constrains the
 /// pairing, exactly as on a bare `drop_with` call.

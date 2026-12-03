@@ -79,6 +79,18 @@ impl TypeRef {
         }
     }
 
+    /// Takes an owned reference for storage in a heap object.
+    #[must_use]
+    pub(crate) fn to_owned_ref(self, heap: &Heap) -> OwnedTypeRef {
+        match self {
+            Self::Native(ty) => OwnedTypeRef::Native(ty),
+            Self::Class(id) => {
+                heap.inc_ref(id);
+                OwnedTypeRef::Class(id)
+            }
+        }
+    }
+
     /// The Python-visible name: CPython's `tp_name` for a native type, the class
     /// name otherwise. Borrows only `interns`, so it outlives heap mutation.
     #[must_use]
@@ -174,8 +186,7 @@ impl FusedIterator for TypeMro<'_> {}
 
 /// A type reference that owns its class reference, for storing in heap objects.
 ///
-/// `Class.bases` holds these; the owner pushes the id from `py_dec_ref_ids`
-/// and the cycle collector reaches it through `for_each_child_id`.
+/// The owner releases the class id in `py_dec_ref_ids` and exposes it to the cycle collector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum OwnedTypeRef {
     /// A Rust-defined type, which needs no reference.
@@ -232,9 +243,9 @@ fn class_like_mro(data: &HeapData) -> &[TypeRef] {
 /// The name of a class-like heap object.
 fn class_like_name<'i>(id: HeapId, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
     match heap.get(id) {
-        HeapData::Class(class) => class.name().to_cow(interns),
-        HeapData::NamedTupleClass(class) => class.name_either().to_cow(interns),
-        HeapData::HostClassType(class) => class.name_either().to_cow(interns),
+        HeapData::Class(class) => class.name().to_cow(heap, interns),
+        HeapData::NamedTupleClass(class) => class.name_either().to_cow(heap, interns),
+        HeapData::HostClassType(class) => class.name_either().to_cow(heap, interns),
         _ => unreachable!("TypeRef::Class names a class object"),
     }
 }

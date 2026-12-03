@@ -2,16 +2,17 @@ use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
 
 use ahash::AHashSet;
 
-use super::{TypeRef, allocate_string};
+use super::{Type, TypeRef};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
     hash::HashValue,
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
     identity::Identity,
-    value::{EitherStr, Value},
+    types::str::PyStr,
+    value::Value,
 };
 
 /// Outcome of an ordering comparison ([`PyTrait::py_cmp`] / [`Value::py_cmp`]).
@@ -42,14 +43,8 @@ pub(crate) enum CmpOrder {
 }
 
 impl CmpOrder {
-    /// Maps an `Option<Ordering>` from a numeric comparison helper, where `None`
-    /// can *only* mean a `NaN` operand (`f64::partial_cmp`, `i64_cmp_f64`,
-    /// `bigint_cmp_f64`, and `LongInt::partial_cmp_f64` all return `None`
-    /// exclusively for `NaN`). `None` therefore becomes [`Unordered`], never
-    /// [`Incomparable`].
-    ///
-    /// [`Unordered`]: Self::Unordered
-    /// [`Incomparable`]: Self::Incomparable
+    /// Numeric comparisons such as [`bigint_cmp_f64`](super::long_int::bigint_cmp_f64)
+    /// return `None` for NaN. Map that case to [`Self::Unordered`].
     pub(crate) fn from_numeric(ordering: Option<Ordering>) -> Self {
         match ordering {
             Some(ordering) => Self::Ordered(ordering),
@@ -123,7 +118,9 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// For interns, returns the number of Unicode codepoints (characters), matching Python.
     /// Returns `None` if the type doesn't support `len()`.
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize>;
+    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
+        None
+    }
 
     /// Computes the hash for this Python value, used for dict and set keys.
     ///
@@ -241,7 +238,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// TODO: the intermediate `String` here is *not* tracked, so recursive
     /// `repr()` of nested containers can amplify into a multi-gigabyte
-    /// host-side buffer before `allocate_string` consults the tracker.
+    /// host-side buffer before `Value::from_str` consults the tracker.
     /// `StringBuilder` is the canonical fix: now that `py_repr` returns a
     /// `Value`, the builder can be `finish`ed here (outside the recursion),
     /// but `py_repr_fmt` still borrows `&mut vm` while writing, so plugging it
@@ -253,7 +250,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         let mut s = String::new();
         let mut heap_ids = LazyHeapSet::default();
         self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-        Ok(allocate_string(s, vm.heap))
+        Ok(Value::from_str(s, vm.heap))
     }
 
     /// Returns the Python `str()` string for this value.
@@ -560,14 +557,14 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// - `Ok(CallResult::External { .. })` - Method needs external function call
     /// - `Ok(CallResult::MethodCall { .. })` - Host-class method call; VM yields to host
     /// - `Err(e)` - Method call failed with error
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         // `py_call_attr` takes ownership of the argument bundle. Implementations that
         // do not recognize the attribute still need to release those values before
         // reporting `AttributeError`, otherwise method calls on unsupported types leak
         // references on the error path (caught by `memory-model-checks`).
 
         args.drop_with(vm);
-        Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm.interns)))
+        Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))
     }
 
     /// Whether this type implements the context-manager protocol.
@@ -667,14 +664,39 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         .into())
     }
 
+    /// Python subscript deletion, consuming `key` on both success and error.
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        key.drop_with(vm);
+        Err(self.unsupported_delitem(vm))
+    }
+
+    /// Uses CPython's contracted error message for the matching types.
+    fn unsupported_delitem(&self, vm: &VM<'h>) -> RunError {
+        let ty = self.py_type(vm);
+        let contracted = matches!(
+            ty.native(),
+            Some(
+                Type::Str
+                    | Type::Bytes
+                    | Type::Range
+                    | Type::Set
+                    | Type::FrozenSet
+                    | Type::DictKeys
+                    | Type::DictItems
+                    | Type::DictValues
+            )
+        ) || ty.is_subclass_of(Type::Tuple.into(), vm.heap);
+        ExcType::type_error_not_sub_deletion(&self.py_type_name(vm), contracted)
+    }
+
     /// Python attribute assignment, consuming `value` on both success and error.
     ///
     /// The default rejects assignment. Mutable attribute-bearing types override
     /// this method and are responsible for releasing any replaced value.
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
         let type_name = self.py_type_name(vm);
-        Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm.interns)))
+        Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
     }
 
     /// Python attribute get operation (`__getattr__`), e.g., `obj.attr`.
@@ -693,7 +715,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// Default implementation returns `Ok(None)`, indicating the type doesn't support
     /// attribute access and a generic `AttributeError` should be raised by the caller.
-    fn py_getattr(&self, _attr: &EitherStr, _vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, _attr: &PyStr<'h>, _vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(None)
     }
 
@@ -728,9 +750,10 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
     }
 
-    /// Advances an iterator synchronously for Rust consumers.
-    /// Public `next()` dispatches user methods separately so they can suspend.
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    /// Advances once. Native exhaustion returns `None`; a call may instead raise `StopIteration`.
+    /// VM callers dispatch the returned call. Synchronous consumers use [`ValueRead::py_next`](crate::value::ValueRead::py_next)
+    /// or [`PyValue::next_sync`](crate::py_value::PyValue::next_sync) to finish it and translate exhaustion to `None`.
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Err(ExcType::type_error_not_iterator(&self.py_type_name(vm)))
     }
 }

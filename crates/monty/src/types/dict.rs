@@ -5,6 +5,7 @@ use std::{
     mem, ptr, vec,
 };
 
+use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
 use smallvec::smallvec;
 
@@ -32,6 +33,7 @@ use crate::{
         },
         copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
     },
+    py_attrs::PyAttrs,
     types::{
         Type, TypeRef,
         hash_table::{
@@ -39,8 +41,9 @@ use crate::{
             TableWalk,
         },
         key_hash::dict_key_hash,
+        str::PyStr,
     },
-    value::{EitherStr, VALUE_SIZE, Value, eq_bigint, eq_bytes, eq_f64, eq_i64, eq_str},
+    value::{VALUE_SIZE, Value, eq_bigint, eq_bytes, eq_f64, eq_i64, eq_str},
 };
 
 /// Python dict type preserving insertion order.
@@ -272,10 +275,8 @@ impl Dict {
     /// Clones this dict's kind for a derived dict, taking a counted reference to
     /// a `defaultdict` factory.
     ///
-    /// Exhaustive over [`DictKind`] on purpose: every operation that builds a
-    /// *new* dict from an existing one (`copy`, and any future `|` / slice-like
-    /// derivation) must carry the tag across, and a hand-written `if
-    /// is_defaultdict()` chain silently degrades a `Counter` to a plain dict.
+    /// Subtype-preserving operations must handle every kind; a hand-written
+    /// `is_defaultdict()` check would silently degrade a `Counter` to a plain dict.
     #[must_use]
     pub fn cloned_kind(&self, heap: &impl ContainsHeap) -> DictKind {
         match self.kind.0.as_deref() {
@@ -379,7 +380,7 @@ impl Dict {
     /// Ownership follows [`Dict::set`]: `key` and `value` transfer to the dict,
     /// and are released here if the insertion exceeds the memory limit.
     pub fn set_json_string_key(&mut self, key: Value, value: Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-        debug_assert!(json_key_string_slice(&key, vm.heap, vm.interns).is_some());
+        debug_assert!(key.as_str(vm).is_some());
 
         if matches!(key, Value::Ref(_)) || matches!(value, Value::Ref(_)) {
             self.contains_refs = true;
@@ -389,8 +390,7 @@ impl Dict {
             .py_hash(vm)?
             .expect("json object keys are always hashable strings")
             .raw();
-        let key_str =
-            json_key_string_slice(&key, vm.heap, vm.interns).expect("json object keys are always string values");
+        let key_str = key.as_str(vm).expect("json object keys are always string values");
         let found = self.table.find(hash, |entry| {
             json_key_equals_str(&entry.key, key_str, vm.heap, vm.interns)
         });
@@ -409,14 +409,6 @@ impl Dict {
             Ok(None)
         }
     }
-}
-
-/// Returns the underlying string slice for a JSON object key value.
-///
-/// JSON object parsing only inserts string keys, but the helper remains
-/// defensive and returns `None` for any non-string value.
-fn json_key_string_slice<'a>(key: &'a Value, heap: &'a Heap, interns: &'a Interns) -> Option<&'a str> {
-    key.as_str_heap(heap, interns)
 }
 
 /// Returns whether `key` is a string equal to `expected`.
@@ -827,7 +819,7 @@ impl Dict {
             if let Some(other_value) = source {
                 let mut source_guard = DropGuard::new(other_value, kwargs_guard.ctx());
                 let (source, vm) = source_guard.as_parts();
-                if let Some(HeapReadOutput::Dict(source)) = source.read_heap(vm) {
+                if let Some(source) = source.read_as::<Self>(vm.heap) {
                     // Reuse cached hashes without key callbacks; dict() discards Counter/defaultdict metadata.
                     let copy = source.copy_as(DictKind::plain(), vm)?;
                     mem::replace(dict, copy).drop_with(vm);
@@ -842,8 +834,7 @@ impl Dict {
         }
 
         let dict = dict_guard.into_inner();
-        let heap_id = vm.heap.allocate(HeapData::Dict(dict));
-        Ok(Value::Ref(heap_id))
+        Ok(Value::allocate(dict, vm.heap))
     }
 }
 
@@ -1048,6 +1039,13 @@ impl<'a> IntoIterator for &'a Dict {
 
 /// Iterator over owned (key, value) pairs from a consumed dict.
 pub(crate) struct DictIntoIter(vec::IntoIter<DictEntry>);
+
+impl DictIntoIter {
+    /// Borrows the keys that have not yet been yielded.
+    pub(crate) fn remaining_keys(&self) -> impl Iterator<Item = &Value> {
+        self.0.as_slice().iter().map(|entry| &entry.key)
+    }
+}
 
 impl Iterator for DictIntoIter {
     type Item = (Value, Value);
@@ -1317,8 +1315,8 @@ impl<'h> HeapReadMut<'h, Dict> {
     /// previous factory for the caller to drop. Every other attribute — and any
     /// attribute on a plain dict — raises the generic no-setattr
     /// `AttributeError`. Consumes `value`.
-    fn set_default_factory_attr(&self, attr: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        if self.get(vm.heap).is_defaultdict() && attr.static_string(vm.interns) == Some(StaticStrings::DefaultFactory) {
+    fn set_default_factory_attr(&self, attr: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if self.get(vm.heap).is_defaultdict() && attr.static_string(vm) == Some(StaticStrings::DefaultFactory) {
             // Deliberately unvalidated: CPython's setter is a plain member
             // assignment, so a non-callable is stored and only raises
             // `'int' object is not callable` when a missing key finally calls it.
@@ -1331,7 +1329,7 @@ impl<'h> HeapReadMut<'h, Dict> {
         } else {
             let type_name = self.get(vm.heap).kind_type().name();
             value.drop_with(vm);
-            Err(ExcType::attribute_error_no_setattr(type_name, attr.as_str(vm.interns)))
+            Err(ExcType::attribute_error_no_setattr(type_name, attr.as_str(vm)))
         }
     }
 }
@@ -1355,7 +1353,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         self.get(vm.heap).kind_type().into()
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let old_value = self.set_default_factory_attr(name, value, vm)?;
         old_value.drop_with(vm);
         Ok(())
@@ -1374,17 +1372,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        match other.read_heap(vm) {
-            Some(HeapReadOutput::Dict(other)) => {
-                // Two Counters compare as multisets (zero counts ignored); any
-                // other pairing is plain dict equality.
-                if self.get(vm.heap).is_counter() && other.get(vm.heap).is_counter() {
-                    Ok(Some(self.eq_counter(&other, vm)?))
-                } else {
-                    Ok(Some(self.eq_dict(&other, vm)?))
-                }
-            }
-            _ => Ok(None),
+        let Some(other) = other.read_as::<Dict>(vm.heap) else {
+            return Ok(None);
+        };
+        // Two Counters compare as multisets (zero counts ignored); any
+        // other pairing is plain dict equality.
+        if self.get(vm.heap).is_counter() && other.get(vm.heap).is_counter() {
+            Ok(Some(self.eq_counter(&other, vm)?))
+        } else {
+            Ok(Some(self.eq_dict(&other, vm)?))
         }
     }
 
@@ -1405,7 +1401,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
             // Only the four ordering operators reach `py_cmp_op`.
             _ => return Ok(None),
         };
-        let Some(HeapReadOutput::Dict(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<Dict>(vm.heap) else {
             return Ok(None);
         };
         if self.get(vm.heap).is_counter() && other.get(vm.heap).is_counter() {
@@ -1496,10 +1492,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         self.write_map_repr(f, vm, heap_ids)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         // A defaultdict exposes `default_factory`; every other attribute (and all
         // attributes on a plain dict) falls through to the caller's generic error.
-        if self.get(vm.heap).is_defaultdict() && attr.static_string(vm.interns) == Some(StaticStrings::DefaultFactory) {
+        if self.get(vm.heap).is_defaultdict() && attr.static_string(vm) == Some(StaticStrings::DefaultFactory) {
             let factory = self
                 .get(vm.heap)
                 .default_factory()
@@ -1529,129 +1525,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         Ok(())
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let Some(method) = attr.static_string(vm.interns) else {
-            let type_name = self.py_type(vm).name(vm.heap, vm.interns);
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(type_name, attr.as_str(vm.interns)));
-        };
-
-        let value = match method {
-            // Counter-only methods (a plain dict falls through to AttributeError).
-            StaticStrings::MostCommon if self.get(vm.heap).is_counter() => counter_most_common(self, args, vm),
-            StaticStrings::Elements if self.get(vm.heap).is_counter() => counter_elements(self, args, vm),
-            StaticStrings::Total if self.get(vm.heap).is_counter() => {
-                args.check_zero_args("total", vm.heap)?;
-                counter_total(self, vm)
-            }
-            StaticStrings::Subtract if self.get(vm.heap).is_counter() => counter_update_method(self, args, true, vm),
-            // Counter overrides `update` to add counts, and disables `fromkeys`.
-            StaticStrings::Update if self.get(vm.heap).is_counter() => counter_update_method(self, args, false, vm),
-            StaticStrings::Fromkeys if self.get(vm.heap).is_counter() => {
-                args.drop_with(vm);
-                return Err(ExcType::not_implemented(
-                    "Counter.fromkeys() is undefined.  Use Counter(iterable) instead.",
-                )
-                .into());
-            }
-            StaticStrings::Get => {
-                let (key, default) = args.get_one_two_args("get", vm.heap)?;
-                // Release both arguments if hashing or equality raises.
-                let mut pending = DropGuard::new((key, default), vm);
-                let ((key, _), vm) = pending.as_parts();
-                if let Some(value) = self.dict_get(key, vm)? {
-                    Ok(value)
-                } else {
-                    let ((key, default), vm) = pending.into_parts();
-                    key.drop_with(vm);
-                    Ok(default.unwrap_or(Value::None))
-                }
-            }
-            StaticStrings::Keys => {
-                args.check_zero_args("dict.keys", vm.heap)?;
-                let view_id = vm.heap.allocate(HeapData::DictKeysView(DictKeysView::new(self.id())));
-                vm.heap.inc_ref(self.id());
-                Ok(Value::Ref(view_id))
-            }
-            StaticStrings::Values => {
-                args.check_zero_args("dict.values", vm.heap)?;
-                let view_id = vm
-                    .heap
-                    .allocate(HeapData::DictValuesView(DictValuesView::new(self.id())));
-                vm.heap.inc_ref(self.id());
-                Ok(Value::Ref(view_id))
-            }
-            StaticStrings::Items => {
-                args.check_zero_args("dict.items", vm.heap)?;
-                let view_id = vm.heap.allocate(HeapData::DictItemsView(DictItemsView::new(self.id())));
-                vm.heap.inc_ref(self.id());
-                Ok(Value::Ref(view_id))
-            }
-            StaticStrings::Pop => {
-                // dict.pop() accepts 1 or 2 arguments (key, optional default)
-                let (key, default) = args.get_one_two_args("pop", vm.heap)?;
-                defer_drop!(key, vm);
-                let mut default_guard = DropGuard::new(default, vm);
-                let vm = default_guard.ctx();
-                // CPython's `PyDict_Pop` returns before hashing when the dict is empty.
-                let popped = if self.get(vm.heap).is_empty() {
-                    None
-                } else {
-                    self.pop(key, vm)?
-                };
-                if let Some((old_key, value)) = popped {
-                    // Drop the old key - we don't need it
-                    old_key.drop_with(vm);
-                    Ok(value)
-                } else {
-                    let (default, vm) = default_guard.into_parts();
-                    // No matching key - return default if provided, else KeyError
-                    if let Some(d) = default {
-                        Ok(d)
-                    } else {
-                        Err(ExcType::key_error(key, vm))
-                    }
-                }
-            }
-            StaticStrings::Clear => {
-                args.check_zero_args("dict.clear", vm.heap)?;
-                dict_clear(self, vm);
-                Ok(Value::None)
-            }
-            StaticStrings::Copy => {
-                args.check_zero_args("dict.copy", vm.heap)?;
-                dict_copy(self, vm)
-            }
-            StaticStrings::Update => dict_update(self, args, vm),
-            StaticStrings::Setdefault => dict_setdefault(self, args, vm),
-            StaticStrings::Popitem => {
-                args.check_zero_args("dict.popitem", vm.heap)?;
-                dict_popitem(self, vm)
-            }
-            // fromkeys is a classmethod but also accessible on instances. CPython
-            // builds `cls()`, so a defaultdict receiver yields a defaultdict with
-            // no factory (the zero-arg constructor); Counter is rejected above.
-            StaticStrings::Fromkeys => {
-                let kind = if self.get(vm.heap).is_defaultdict() {
-                    DictKind::defaultdict(None)
-                } else {
-                    DictKind::plain()
-                };
-                dict_fromkeys(args, kind, vm)
-            }
-            // `defaultdict.__missing__(key)` — plain dicts have no such method.
-            StaticStrings::DunderMissing if self.get(vm.heap).is_defaultdict() => {
-                let key = args.get_one_arg("__missing__", vm.heap)?;
-                defer_drop!(key, vm);
-                defaultdict_missing(self, key, vm)
-            }
-            _ => {
-                let type_name = self.py_type(vm).name(vm.heap, vm.interns);
-                args.drop_with(vm);
-                return Err(ExcType::attribute_error(type_name, attr.as_str(vm.interns)));
-            }
-        };
-        value.map(CallResult::Value)
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        defer_drop!(key, vm);
+        if let Some((stored_key, value)) = self.pop(key, vm)? {
+            [stored_key, value].drop_with(vm);
+            Ok(())
+        } else if self.get(vm.heap).is_counter() {
+            Ok(())
+        } else {
+            Err(ExcType::key_error(key, vm))
+        }
     }
 }
 
@@ -1663,7 +1546,7 @@ impl<'h> HeapObjectRead<'h, Dict> {
     /// `TypeError`, matching CPython: `Counter.__add__` returns `NotImplemented`
     /// for a non-Counter, and a plain dict has no `+` of its own.
     fn counter_binary(&self, other: &Value, op: CounterOp, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(HeapReadOutput::Dict(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<Dict>(vm.heap) else {
             return Ok(None);
         };
         if self.get(vm.heap).is_counter() && other.get(vm.heap).is_counter() {
@@ -1759,21 +1642,10 @@ impl<C: ContainsHeap> DropWithContext<C> for DictEntry {
     }
 }
 
-/// Implements Python's `dict.clear()` method.
-///
-/// Removes all items from the dict.
-fn dict_clear<'h>(dict: &HeapReadMut<'h, Dict>, vm: &mut VM<'h>) {
-    dict.get_mut(vm.heap).table.take_entries().drop_with(vm.heap);
-    // Note: contains_refs stays true even if all refs removed, per conservative GC strategy
-}
-
-/// Implements Python's `dict.copy()` method.
-///
-/// Returns a shallow copy of the dict.
-fn dict_copy<'h>(dict: &HeapRead<'h, Dict>, vm: &mut VM<'h>) -> RunResult<Value> {
-    // Preserve Counter/defaultdict types and retain the defaultdict factory.
-    let copy = dict.copy_as(dict.get(vm.heap).cloned_kind(vm.heap), vm)?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(copy))))
+/// Copies entries into the requested kind; callers choose whether to preserve the subtype.
+fn dict_copy<'h>(dict: &HeapRead<'h, Dict>, kind: DictKind, vm: &mut VM<'h>) -> RunResult<Value> {
+    let copy = dict.copy_as(kind, vm)?;
+    Ok(Value::allocate(copy, vm.heap))
 }
 
 /// `left | right` for two dicts: a new dict of `left`'s pairs updated with
@@ -1784,7 +1656,7 @@ fn dict_copy<'h>(dict: &HeapRead<'h, Dict>, vm: &mut VM<'h>) -> RunResult<Value>
 /// first); otherwise the result is a plain dict, as `PyDict_Copy` of a
 /// Counter is, so `Counter | dict` and `dict | Counter` are plain dicts.
 fn dict_or<'h>(left: &HeapRead<'h, Dict>, right: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-    let Some(HeapReadOutput::Dict(right_dict)) = right.read_heap(vm) else {
+    let Some(right_dict) = right.read_as::<Dict>(vm.heap) else {
         return Ok(None);
     };
     let left_len = left.get(vm.heap).len();
@@ -1805,7 +1677,7 @@ fn dict_or<'h>(left: &HeapRead<'h, Dict>, right: &Value, vm: &mut VM<'h>) -> Run
         DictKind::plain()
     };
     merged.set_kind(kind);
-    Ok(Some(Value::Ref(vm.heap.allocate(HeapData::Dict(merged)))))
+    Ok(Some(Value::allocate(merged, vm.heap)))
 }
 
 /// Implements Python's `dict.update([other], **kwargs)` method.
@@ -1814,7 +1686,7 @@ fn dict_or<'h>(left: &HeapRead<'h, Dict>, right: &Value, vm: &mut VM<'h>) -> Run
 /// If `other` is a dict, copies its key-value pairs.
 /// If `other` is an iterable, expects pairs of (key, value).
 /// Keyword arguments are also added to the dict.
-fn dict_update<'h>(dict: &HeapReadMut<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+pub(crate) fn dict_update<'h>(dict: &HeapReadMut<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
     let DictUpdateArgs { source, extras } = DictUpdateArgs::from_args(args, vm)?;
     let mut kwargs_guard = DropGuard::new(extras, vm);
 
@@ -1850,9 +1722,7 @@ fn dict_merge_from_value(dict: &mut Dict, other_value: Value, vm: &mut VM<'_>) -
     let mut other_value_guard = DropGuard::new(other_value, vm);
     {
         let (other_value, vm) = other_value_guard.as_parts();
-        if let Value::Ref(id) = other_value
-            && let HeapData::Dict(src_dict) = vm.heap.get(*id)
-        {
+        if let Some(src_dict) = other_value.get_as::<Dict>(vm.heap) {
             // The snapshot stays live while the pairs are applied, so charge it
             // up front. Only the snapshot: how much the target grows depends on
             // how many of these keys it already holds, and charging for all of
@@ -1973,53 +1843,6 @@ fn dict_merge_from_kwargs(dict: &mut Dict, kwargs: KwargsValues, vm: &mut VM<'_>
     Ok(())
 }
 
-/// Implements Python's `dict.setdefault(key[, default])` method.
-///
-/// If key is in the dict, return its value.
-/// If not, insert key with a value of default (or None) and return default.
-fn dict_setdefault<'h>(dict: &HeapReadMut<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let (key, default) = args.get_one_two_args("setdefault", vm.heap)?;
-    // Hashing/equality can raise before either argument is stored.
-    let mut pending = DropGuard::new((key, default), vm);
-    let ((key, _), vm) = pending.as_parts();
-    let (found, hash) = dict.find_index_hash(key, vm)?;
-    if let Some(slot) = found {
-        Ok(dict.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
-    } else {
-        // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
-        dict.get(vm.heap).table.check_growth(vm.heap.tracker())?;
-        let ((key, default), vm) = pending.into_parts();
-        let default = default.unwrap_or(Value::None);
-        let result = default.clone_with_heap(vm.heap);
-        let dict = dict.get_mut(vm.heap);
-        dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
-        dict.table.push(DictEntry {
-            key,
-            value: default,
-            hash,
-        });
-        Ok(result)
-    }
-}
-
-/// Implements Python's `dict.popitem()` method.
-///
-/// Removes and returns the last inserted key-value pair as a tuple.
-/// Raises KeyError if the dict is empty.
-fn dict_popitem<'h>(dict: &HeapReadMut<'h, Dict>, vm: &mut VM<'h>) -> RunResult<Value> {
-    let this = dict.get_mut(vm.heap);
-    if this.is_empty() {
-        return Err(ExcType::key_error_popitem_empty_dict());
-    }
-
-    // Remove the last entry (LIFO order). Nothing shifts, so only its bucket
-    // goes — no O(n) reindex.
-    let entry = this.table.pop_last().expect("dict is not empty");
-
-    // Create tuple (key, value)
-    Ok(allocate_tuple(smallvec![entry.key, entry.value], vm.heap))
-}
-
 // Custom serde implementation for Dict.
 // Serializes entries, contains_refs, and kind; rebuilds the indices hash table on deserialize.
 impl serde::Serialize for Dict {
@@ -2050,58 +1873,6 @@ impl<'de> serde::Deserialize<'de> for Dict {
             kind: fields.kind,
         })
     }
-}
-
-/// `dict.fromkeys(...)` called on the type, so the result is a plain dict.
-pub(crate) fn dict_class_method(
-    attr: &EitherStr,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> Result<RunResult<CallResult>, ArgValues> {
-    if attr.static_string(vm.interns) == Some(StaticStrings::Fromkeys) {
-        Ok(dict_fromkeys(args, DictKind::plain(), vm).map(CallResult::Value))
-    } else {
-        Err(args)
-    }
-}
-
-/// Implements Python's `dict.fromkeys(iterable[, value])` classmethod.
-///
-/// Creates a new dictionary with keys from `iterable` and all values set to `value`
-/// (default: None).
-///
-/// This is a classmethod that can be called directly on the dict type:
-/// ```python
-/// dict.fromkeys(['a', 'b', 'c'])  # {'a': None, 'b': None, 'c': None}
-/// dict.fromkeys(['a', 'b'], 0)    # {'a': 0, 'b': 0}
-/// ```
-pub fn dict_fromkeys(args: ArgValues, kind: DictKind, vm: &mut VM<'_>) -> RunResult<Value> {
-    // CPython names the bare method (`fromkeys expected …`), not `dict.fromkeys`,
-    // for both `dict` and the inherited `defaultdict.fromkeys`.
-    let (iterable, default) = args.get_one_two_args("fromkeys", vm.heap)?;
-    let default = default.unwrap_or(Value::None);
-    defer_drop!(default, vm);
-
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
-    let mut iter = iter.read(vm);
-
-    let dict = Dict::new();
-    let mut dict_guard = DropGuard::new(dict, vm);
-
-    {
-        let (dict, vm) = dict_guard.as_parts_mut();
-
-        while let Some(key) = iter.py_next(vm)? {
-            let old_value = dict.set(key, default.clone_with_heap(vm), vm)?;
-            old_value.drop_with(vm);
-        }
-    }
-
-    let mut dict = dict_guard.into_inner();
-    dict.set_kind(kind);
-    let heap_id = vm.heap.allocate(HeapData::Dict(dict));
-    Ok(Value::Ref(heap_id))
 }
 
 /// Shared dictionary iterator position and mutation sentinel.
@@ -2182,10 +1953,6 @@ macro_rules! impl_dict_iterator {
                 $python_type.into()
             }
 
-            fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-                None
-            }
-
             fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
                 Ok(None)
             }
@@ -2194,8 +1961,8 @@ macro_rules! impl_dict_iterator {
                 Ok(CallResult::Value(self.clone_value(vm.heap)))
             }
 
-            fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-                $next(self, vm)
+            fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+                $next(self, vm).map(|item| item.map(CallResult::Value))
             }
         }
     };
@@ -2309,12 +2076,11 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Dict> {
 
 #[cfg(test)]
 mod tests {
-    use monty_types::{PrintWriter, ResourceTracker};
+    use monty_types::ResourceTracker;
 
     use super::{Dict, DictKind};
     use crate::{
-        bytecode::VM,
-        heap::{DropWithContext, Heap, HeapData, HeapReader},
+        heap::{DropWithContext, TrackedHeap},
         run::{Program, SessionTables},
         types::List,
         value::Value,
@@ -2323,23 +2089,253 @@ mod tests {
     /// The requested kind can add heap references that were absent from the source table.
     #[test]
     fn copy_as_tracks_the_requested_factory_for_gc() {
-        let mut heap = Heap::new(16);
-        let factory = Value::Ref(heap.allocate(HeapData::List(List::new(Vec::new()))));
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+        let factory = Value::allocate(List::new(Vec::new()), &heap);
         let kind = DictKind::defaultdict(Some(factory));
         let source = Dict::new();
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        HeapReader::with(
-            &mut heap,
-            &ResourceTracker::default(),
-            &mut (&program, &mut tables, &source),
-            |reader, (program, tables, source)| {
-                let mut vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
-                let copy = vm.heap.protect(*source).copy_as(kind, &mut vm).unwrap();
-                assert!(copy.contains_refs);
-                assert!(copy.is_defaultdict());
-                copy.drop_with(&mut vm);
-            },
-        );
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let copy = vm.heap.protect(&source).copy_as(kind, vm).unwrap();
+            assert!(copy.contains_refs);
+            assert!(copy.is_defaultdict());
+            copy.drop_with(vm);
+        });
+    }
+}
+
+pub(crate) struct PyDictImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyDictImpl {
+    type Receiver = HeapObjectRead<'heap, Dict>;
+
+    #[pymethod(Get)]
+    fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (key, default) = args.get_one_two_args("get", vm.heap)?;
+        // Release both arguments if hashing or equality raises.
+        let mut pending = DropGuard::new((key, default), vm);
+        let ((key, _), vm) = pending.as_parts();
+        if let Some(value) = this.dict_get(key, vm)? {
+            Ok(value)
+        } else {
+            let ((key, default), vm) = pending.into_parts();
+            key.drop_with(vm);
+            Ok(default.unwrap_or(Value::None))
+        }
+    }
+
+    #[pymethod(Keys)]
+    fn keys<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("dict.keys", vm.heap)?;
+        let view = Value::allocate(DictKeysView::new(this.id()), vm.heap);
+        vm.heap.inc_ref(this.id());
+        Ok(view)
+    }
+
+    #[pymethod(Values)]
+    fn values<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("dict.values", vm.heap)?;
+        let view = Value::allocate(DictValuesView::new(this.id()), vm.heap);
+        vm.heap.inc_ref(this.id());
+        Ok(view)
+    }
+
+    #[pymethod(Items)]
+    fn items<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("dict.items", vm.heap)?;
+        let view = Value::allocate(DictItemsView::new(this.id()), vm.heap);
+        vm.heap.inc_ref(this.id());
+        Ok(view)
+    }
+
+    #[pymethod(Pop)]
+    fn pop<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        // dict.pop() accepts 1 or 2 arguments (key, optional default)
+        let (key, default) = args.get_one_two_args("pop", vm.heap)?;
+        defer_drop!(key, vm);
+        let mut default_guard = DropGuard::new(default, vm);
+        let vm = default_guard.ctx();
+        // CPython skips hashing the key when popping from an empty dict.
+        let popped = if this.get(vm.heap).is_empty() {
+            None
+        } else {
+            this.pop(key, vm)?
+        };
+        if let Some((old_key, value)) = popped {
+            // Drop the old key - we don't need it
+            old_key.drop_with(vm);
+            Ok(value)
+        } else {
+            let (default, vm) = default_guard.into_parts();
+            // No matching key - return default if provided, else KeyError
+            if let Some(d) = default {
+                Ok(d)
+            } else {
+                Err(ExcType::key_error(key, vm))
+            }
+        }
+    }
+
+    #[pymethod(Clear)]
+    fn clear<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("dict.clear", vm.heap)?;
+        // Keep contains_refs set for conservative GC.
+        this.get_mut(vm.heap).table.take_entries().drop_with(vm.heap);
+        Ok(Value::None)
+    }
+
+    #[pymethod(Copy)]
+    fn copy<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("dict.copy", vm.heap)?;
+        dict_copy(this, DictKind::plain(), vm)
+    }
+
+    #[pymethod(Update)]
+    fn update<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        dict_update(this, args, vm)
+    }
+
+    #[pymethod(Setdefault)]
+    fn setdefault<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (key, default) = args.get_one_two_args("setdefault", vm.heap)?;
+        // Hashing/equality can raise before either argument is stored.
+        let mut pending = DropGuard::new((key, default), vm);
+        let ((key, _), vm) = pending.as_parts();
+        let (found, hash) = this.find_index_hash(key, vm)?;
+        if let Some(slot) = found {
+            Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
+        } else {
+            // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
+            this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
+            let ((key, default), vm) = pending.into_parts();
+            let default = default.unwrap_or(Value::None);
+            let result = default.clone_with_heap(vm.heap);
+            let dict = this.get_mut(vm.heap);
+            dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
+            dict.table.push(DictEntry {
+                key,
+                value: default,
+                hash,
+            });
+            Ok(result)
+        }
+    }
+
+    #[pymethod(Popitem)]
+    fn popitem<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("dict.popitem", vm.heap)?;
+        let this = this.get_mut(vm.heap);
+        if this.is_empty() {
+            return Err(ExcType::key_error_popitem_empty_dict());
+        }
+
+        // Remove the last entry (LIFO order). Nothing shifts, so only its bucket
+        // goes — no O(n) reindex.
+        let entry = this.table.pop_last().expect("dict is not empty");
+
+        // Create tuple (key, value)
+        Ok(allocate_tuple(smallvec![entry.key, entry.value], vm.heap))
+    }
+
+    #[pyclassmethod(Fromkeys)]
+    fn fromkeys(_name: StaticStrings, class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let kind = if class == Type::DefaultDict {
+            DictKind::defaultdict(None)
+        } else {
+            DictKind::plain()
+        };
+        // CPython names the bare method (`fromkeys expected …`), not `dict.fromkeys`,
+        // for both `dict` and the inherited `defaultdict.fromkeys`.
+        let (iterable, default) = args.get_one_two_args("fromkeys", vm.heap)?;
+        let default = default.unwrap_or(Value::None);
+        defer_drop!(default, vm);
+
+        let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
+        defer_drop!(iter, vm);
+        let mut iter = iter.read(vm);
+
+        let dict = Dict::new();
+        let mut dict_guard = DropGuard::new(dict, vm);
+
+        {
+            let (dict, vm) = dict_guard.as_parts_mut();
+
+            while let Some(key) = iter.py_next(vm)? {
+                let old_value = dict.set(key, default.clone_with_heap(vm), vm)?;
+                old_value.drop_with(vm);
+            }
+        }
+
+        let mut dict = dict_guard.into_inner();
+        dict.set_kind(kind);
+        Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
+    }
+}
+
+pub(crate) struct PyDefaultDictImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyDefaultDictImpl {
+    type Receiver = HeapObjectRead<'heap, Dict>;
+
+    #[pymethod(Copy)]
+    fn copy<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("dict.copy", vm.heap)?;
+        let kind = this.get(vm.heap).cloned_kind(vm.heap);
+        dict_copy(this, kind, vm)
+    }
+
+    #[pymethod(DunderMissing)]
+    fn __missing__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let key = args.get_one_arg("__missing__", vm.heap)?;
+        defer_drop!(key, vm);
+        defaultdict_missing(this, key, vm)
+    }
+}
+
+pub(crate) struct PyCounterImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyCounterImpl {
+    type Receiver = HeapObjectRead<'heap, Dict>;
+
+    #[pymethod(Copy)]
+    fn copy<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("dict.copy", vm.heap)?;
+        let kind = this.get(vm.heap).cloned_kind(vm.heap);
+        dict_copy(this, kind, vm)
+    }
+
+    #[pymethod(Update)]
+    fn update<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        counter_update_method(this, args, false, vm)
+    }
+
+    #[pymethod(MostCommon)]
+    fn most_common<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        counter_most_common(this, args, vm)
+    }
+
+    #[pymethod(Elements)]
+    fn elements<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        counter_elements(this, args, vm)
+    }
+
+    #[pymethod(Total)]
+    fn total<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("total", vm.heap)?;
+        counter_total(this, vm)
+    }
+
+    #[pymethod(Subtract)]
+    fn subtract<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        counter_update_method(this, args, true, vm)
+    }
+
+    #[pyclassmethod(Fromkeys)]
+    fn fromkeys(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        args.drop_with(vm);
+        Err(ExcType::not_implemented("Counter.fromkeys() is undefined.  Use Counter(iterable) instead.").into())
     }
 }

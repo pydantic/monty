@@ -27,9 +27,7 @@ use crate::{
     resource_checks::check_repeat_size,
     str_format::value_error,
     string_builder::{BytesBuilder, StringBuilder},
-    types::{
-        LongInt, PyTrait, Type, bytes::allocate_bytes, long_int::check_bits_str_digits_limit, str::allocate_string,
-    },
+    types::{LongInt, PyTrait, Type, bytes::allocate_bytes, long_int::check_bits_str_digits_limit},
     value::{VALUE_SIZE, Value},
 };
 
@@ -147,7 +145,7 @@ impl Target for StrTarget {
     }
 
     fn key_value(template: &str, range: Range<usize>, heap: &Heap) -> Value {
-        allocate_string(&template[range], heap)
+        Value::from_str(&template[range], heap)
     }
 
     fn from_ascii(text: String) -> String {
@@ -209,7 +207,7 @@ impl Target for StrTarget {
     }
 
     fn allocate(output: String, heap: &Heap) -> Value {
-        allocate_string(output, heap)
+        Value::from_str(output, heap)
     }
 }
 
@@ -252,16 +250,15 @@ impl Target for BytesTarget {
 
     /// Only `bytes` values; Monty has no `bytearray`, `memoryview` or `__bytes__`.
     fn text_operand(value: &Value, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
-        match value {
-            Value::InternBytes(id) => Ok(Self::from_bytes(vm.interns.get_bytes(*id), spec.precision)),
-            Value::Ref(id) if let HeapData::Bytes(bytes) = vm.heap.get(*id) => {
-                Ok(Self::from_bytes(bytes.as_slice(), spec.precision))
-            }
-            _ => Err(ExcType::type_error(format!(
-                "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'",
-                value.py_type_name(vm)
-            ))),
-        }
+        value
+            .as_bytes(vm)
+            .map(|bytes| Self::from_bytes(bytes, spec.precision))
+            .ok_or_else(|| {
+                ExcType::type_error(format!(
+                    "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'",
+                    value.py_type_name(vm)
+                ))
+            })
     }
 
     fn char_operand(value: &Value, vm: &mut VM<'_>) -> RunResult<Text<Self>> {

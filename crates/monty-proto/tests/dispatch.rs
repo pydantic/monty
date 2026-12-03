@@ -208,7 +208,7 @@ fn frame_request(kind: pb::client_request::Kind) -> Vec<u8> {
         &mut buf,
         &pb::ClientRequest {
             kind: Some(kind),
-            trace_parent: None,
+            traceparent: None,
         },
     )
     .expect("framing a request never fails");
@@ -1062,7 +1062,7 @@ fn a_repeated_import_rebinds_its_name() {
     let (_, event) = feed(&mut worker, "m.sqrt(4)");
     assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "{event:?}");
     let (_, event) = feed(&mut worker, "m.loads('4')");
-    insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[unresolved-attribute] Module `math` has no member `loads`");
+    insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[missing-attribute] Module `math` has no member `loads`");
 }
 
 #[test]

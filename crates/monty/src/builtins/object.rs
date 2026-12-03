@@ -4,20 +4,55 @@
 //! They are reached as `object.__init__`, through a class that defines no
 //! override (`Foo.__init__`).
 
+use monty_macros::pyattrs;
+
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::{Builtins, BuiltinsFunctions},
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropWithContext, HeapData, HeapId},
-    types::{Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines},
-    value::{EitherStr, Value},
+    hash::{HashValue, identity_hash},
+    heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
+    py_attrs::PyAttrs,
+    types::{
+        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, str::PyStr,
+        r#type::bind_init_subclass,
+    },
+    value::Value,
 };
 
-/// `object`'s class attributes, for the native type table.
-pub(crate) fn object_class_attr(attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-    let function = match attr.as_str(vm.interns) {
+/// An `object()` instance stores only its heap identity.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Object;
+
+#[pyattrs]
+impl<'h> PyAttrs<'h> for Object {
+    type Receiver = HeapRead<'h, Object>;
+
+    #[pyvalue(DunderSetattr)]
+    fn __setattr__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectSetattr))
+    }
+
+    #[pyvalue(DunderNew)]
+    fn __new__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectNew))
+    }
+
+    #[pyvalue(DunderInit)]
+    fn __init__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit))
+    }
+
+    #[pyvalue(DunderInitSubclass)]
+    fn __init_subclass__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass))
+    }
+}
+
+pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
+    Some(match name {
         // Exists so a class that hooks attribute writes has a way to perform
         // one (see `limitations/classes.md`).
         "__setattr__" => BuiltinsFunctions::ObjectSetattr,
@@ -25,8 +60,73 @@ pub(crate) fn object_class_attr(attr: &EitherStr, vm: &mut VM<'_>) -> Option<Val
         "__init__" => BuiltinsFunctions::ObjectInit,
         "__init_subclass__" => BuiltinsFunctions::ObjectInitSubclass,
         _ => return None,
-    };
-    Some(Value::Builtin(Builtins::Function(function)))
+    })
+}
+
+impl<'h> HeapObjectRead<'h, Object> {
+    fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
+        let class = Value::Builtin(Builtins::Type(Type::Object));
+        if attr.as_str(vm) == "__class__" {
+            return Some(class);
+        }
+
+        let value = Type::Object.class_constant(attr, vm)?;
+        // The table exposes unbound values. `__new__` stays unbound on instances.
+        Some(match value {
+            Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass)) => {
+                bind_init_subclass(class, value, vm.heap)
+            }
+            Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit | BuiltinsFunctions::ObjectSetattr)) => {
+                BoundMethod::allocate(self.clone_value(vm.heap), value, vm.heap)
+            }
+            value => value,
+        })
+    }
+}
+
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::Object.into()
+    }
+
+    /// Uses the persisted heap ID so dict and set keys keep their hash after restore.
+    fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id())))
+    }
+
+    /// Returns `NotImplemented` for a different object so its `__eq__` can run.
+    fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(matches!(other, Value::Ref(id) if *id == self.id()).then_some(true))
+    }
+
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(self.get_attr(attr, vm).map(CallResult::Value))
+    }
+
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        if let Some(value) = self.get_attr(attr, vm) {
+            defer_drop!(value, vm);
+            vm.call_function(value, args)
+        } else {
+            args.drop_with(vm);
+            Err(ExcType::attribute_error("object", attr.as_str(vm)))
+        }
+    }
+}
+
+/// `object()` uses the same allocator as `object.__new__(object)`.
+pub(crate) fn builtin_object(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let excess = args.count() != 0 || args.has_kwargs();
+    args.drop_with(vm);
+    new_object(excess, vm)
+}
+
+fn new_object(excess: bool, vm: &mut VM<'_>) -> RunResult<Value> {
+    if excess {
+        Err(ExcType::type_error_takes_no_arguments("object"))
+    } else {
+        Ok(Value::allocate(Object, vm.heap))
+    }
 }
 
 /// Arguments of `object.__new__(cls, /, *args, **kwargs)`.
@@ -44,8 +144,8 @@ struct ObjectNewArgs {
 /// `object.__new__(cls, *args, **kwargs)`: a new, empty instance of the class `cls`.
 ///
 /// Extra arguments are an error unless the class overrides `__init__` and not
-/// `__new__`, CPython's `object_new` rule. Native classes have their own
-/// `__new__`, and `object()` itself cannot be built (see `limitations/classes.md`).
+/// `__new__`, CPython's `object_new` rule. A native type with its own layout
+/// requires its own allocator.
 pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ObjectNewArgs { cls, args, kwargs } = ObjectNewArgs::from_args(args, vm)?;
     let excess = !args.is_empty() || !kwargs.is_empty();
@@ -55,26 +155,26 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         return Err(ExcType::type_error("object.__new__(): not enough arguments"));
     };
     defer_drop!(cls, vm);
+
     let class_id = match TypeRef::from_value(cls, vm.heap) {
-        Some(TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) => id,
-        Some(TypeRef::Native(Type::Object)) => {
-            return Err(ExcType::type_error("cannot create 'object' instances"));
+        Some(TypeRef::Native(Type::Object)) => return new_object(excess, vm),
+        Some(TypeRef::Native(ty)) => {
+            let name = ty.dunder_name();
+            return Err(ExcType::type_error_unsafe_object_new(name, name));
         }
-        Some(ty) => {
-            // CPython names the nearest native base, whose own `__new__` builds the layout.
+        Some(TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) => id,
+        Some(ty @ TypeRef::Class(id)) => {
             let name = ty.dunder_name(vm.heap, vm.interns);
-            let base = match ty {
-                // A host class stands in for the host's real class, whose own `__new__` it names.
-                TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::HostClassType(_)) => name.clone(),
+            let base = match vm.heap.get(id) {
+                // Opaque host classes name their own constructor.
+                HeapData::HostClassType(_) => name.as_ref(),
+                // For named tuples, the native base owns the instance layout.
                 _ => ty
                     .mro(vm.heap)
                     .find_map(TypeRef::native)
-                    .map_or("object", Type::dunder_name)
-                    .into(),
+                    .map_or("object", Type::dunder_name),
             };
-            return Err(ExcType::type_error(format!(
-                "object.__new__({name}) is not safe, use {base}.__new__()"
-            )));
+            return Err(ExcType::type_error_unsafe_object_new(&name, base));
         }
         None => {
             return Err(ExcType::type_error(format!(
@@ -95,7 +195,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
     }
     vm.heap.inc_ref(class_id);
     let instance = Instance::new(class_id, Dict::new());
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Instance(Box::new(instance)))))
+    Ok(Value::allocate(instance, vm.heap))
 }
 
 /// Arguments of `object.__init__(self, /, *args, **kwargs)`.
@@ -140,7 +240,7 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
         }
         // Immutable native types construct in `__new__` and leave `object.__init__`
         // in place, so CPython lets it ignore their arguments.
-        TypeRef::Native(ty) if !native_overrides_init(ty) => Ok(Value::None),
+        TypeRef::Native(ty) if ty != Type::Object && !native_overrides_init(ty) => Ok(Value::None),
         _ => Err(init_takes_one_argument("object")),
     }
 }
@@ -162,6 +262,8 @@ fn native_overrides_init(ty: Type) -> bool {
                 | Type::Random
                 | Type::Module
                 | Type::DecimalContext
+                | Type::StringIo
+                | Type::BytesIo
                 | Type::Type
         )
 }

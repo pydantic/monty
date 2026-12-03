@@ -178,6 +178,18 @@ fn path_read_bytes() {
 }
 
 #[test]
+fn path_append_methods_forward_the_path_and_data() {
+    let path = MontyObject::path("/log".to_owned());
+    let (func, args) = run_to_oscall("from pathlib import Path; Path('/log').append_text('more')");
+    assert_eq!(func, "Path.append_text");
+    assert_eq!(args, vec![path.clone(), MontyObject::string("more".to_owned())]);
+
+    let (func, args) = run_to_oscall("from pathlib import Path; Path.append_bytes(Path('/log'), b'more')");
+    assert_eq!(func, "Path.append_bytes");
+    assert_eq!(args, vec![path, MontyObject::bytes(b"more".to_vec())]);
+}
+
+#[test]
 fn path_stat() {
     let (func, args) = run_to_oscall("from pathlib import Path; Path('/tmp/file.txt').stat()");
     assert_eq!(func, "Path.stat");
@@ -397,6 +409,33 @@ fn os_chdir_normalizes_cwd_after_host_acceptance() {
     assert_eq!(result, MontyObject::string("/data/sub".to_owned()));
 }
 
+#[test]
+fn host_file_handle_exposes_path_and_encoding() {
+    let path = "/data/host-file.txt";
+    let mut runner = MontyRun::new(
+        "(file.name, getattr(file, 'encoding', None))".to_owned(),
+        "test.py",
+        vec!["file".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+
+    for (mode, encoding) in [
+        ("r", MontyObject::string("utf-8".to_owned())),
+        ("rb", MontyObject::none()),
+    ] {
+        let file = MontyObject::file_handle(MontyFileHandle {
+            path: path.to_owned(),
+            mode: mode.parse().unwrap(),
+            position: 0,
+        });
+        assert_eq!(
+            runner.run_no_limits(vec![file]).unwrap(),
+            MontyObject::tuple([MontyObject::string(path.to_owned()), encoding])
+        );
+    }
+}
+
 /// Rejected file operations must release their effect's heap reference before raising.
 #[test]
 fn nul_file_paths_release_pending_effects() {
@@ -542,15 +581,17 @@ fn repl_keeps_the_directory_across_snippets() {
     let mut repl = MontyRepl::new("repl.py", ResourceTracker::default(), CompileOptions::default());
     repl.set_cwd("/data");
     let ReplProgress::OsCall(call) = repl
-        .feed_start("import os\nos.chdir('sub')", vec![], PrintWriter::Stdout)
+        .feed_start("import os\nos.chdir('sub')\nhost_call()", vec![], PrintWriter::Stdout)
         .unwrap()
     else {
-        panic!("expected OsCall");
+        panic!("expected chdir");
     };
-    let ReplProgress::Complete { repl, .. } = call.resume(dir_stat(0o755, 0.0), PrintWriter::Stdout).unwrap() else {
-        panic!("expected Complete");
+    let suspended = call.resume(dir_stat(0o755, 0.0), PrintWriter::Stdout).unwrap();
+    let bytes = dump("repl.py", None, &[], SessionRef::Suspended(&suspended)).unwrap();
+    let Session::Suspended(loaded) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected suspended session");
     };
-    let mut repl = repl;
+    let mut repl = loaded.into_repl();
     assert_eq!(
         repl.feed_run("os.getcwd()", vec![], PrintWriter::Stdout).unwrap(),
         MontyObject::string("/data/sub".to_owned())

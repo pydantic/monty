@@ -1032,13 +1032,13 @@ impl TableCursor {
 mod tests {
     use std::{thread, time::Duration};
 
-    use monty_types::{PrintWriter, ResourceLimits, ResourceTracker};
+    use monty_types::{ResourceLimits, ResourceTracker};
 
     use super::{CloneTableEntry, PyHashTable, TableCursor, TableEntry, TableSource};
     use crate::{
         bytecode::VM,
         exception_private::{RunError, RunResult},
-        heap::{ContainsHeap, DropWithContext, Heap, HeapReader},
+        heap::{ContainsHeap, DropWithContext, HeapReader, TrackedHeap},
         run::{Program, SessionTables},
         types::set::SetEntry,
         value::Value,
@@ -1053,28 +1053,20 @@ mod tests {
         }
     }
 
-    fn copy_in_vm<E>(source: &PyHashTable<E>, heap: &mut Heap, tracker: &ResourceTracker) -> RunResult<PyHashTable<E>>
+    fn copy_in_vm<E>(source: &PyHashTable<E>, heap: &mut TrackedHeap) -> RunResult<PyHashTable<E>>
     where
         E: CloneTableEntry,
         for<'h> E: DropWithContext<VM<'h>>,
     {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        HeapReader::with(
-            heap,
-            tracker,
-            &mut (&program, &mut tables),
-            |reader, (program, tables)| {
-                let mut vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
-                source.copy_table(&mut vm)
-            },
-        )
+        program.with_test_vm(heap, &mut tables, |vm| source.copy_table(vm))
     }
 
     /// Compact output must not renumber the source or a cursor restored alongside it.
     #[test]
     fn copying_discards_holes_but_dumps_preserve_cursor_slots() {
-        let mut heap = Heap::new(16);
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut source = table_with_entries();
         for hash in (0..16).step_by(2) {
             remove(&mut source, hash, &mut heap);
@@ -1082,7 +1074,7 @@ mod tests {
         let mut cursor = TableCursor::new(source.len());
         assert_eq!(source.step(&mut cursor).unwrap().unwrap().hash, 1);
 
-        let copy = copy_in_vm(&source, &mut heap, &ResourceTracker::default()).unwrap();
+        let copy = copy_in_vm(&source, &mut heap).unwrap();
         assert_eq!(copy.entries.len(), 8);
         assert_eq!(copy.entries.capacity(), 8);
         assert_eq!(source.entries.len(), 16);
@@ -1102,7 +1094,7 @@ mod tests {
         for hash in (1..16).step_by(2) {
             remove(&mut source, hash, &mut heap);
         }
-        let empty_copy = copy_in_vm(&source, &mut heap, &ResourceTracker::default()).unwrap();
+        let empty_copy = copy_in_vm(&source, &mut heap).unwrap();
         assert_eq!(source.entries.len(), 16);
         assert_eq!(source.copy_slots().len(), 0);
         assert_eq!(empty_copy.entries.capacity(), 0);
@@ -1118,7 +1110,7 @@ mod tests {
     #[test]
     fn sparse_copy_polls_while_skipping_tombstones() {
         let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::ZERO));
-        let mut heap = Heap::new(16);
+        let mut heap = TrackedHeap::new(16, tracker);
         let slots = 2 * ResourceTracker::LOOP_CHECK_INTERVAL;
         let mut source = PyHashTable::with_capacity(slots);
         for value in 0..slots {
@@ -1131,8 +1123,8 @@ mod tests {
             let slot = source.find(u64::try_from(hash).unwrap(), |_| true).unwrap();
             source.remove(slot).drop_with(&mut heap);
         }
-        let result = copy_in_vm(&source, &mut heap, &tracker);
-        tracker.on_execution_stop();
+        let result = copy_in_vm(&source, &mut heap);
+        heap.tracker.on_execution_stop();
         assert!(matches!(result, Err(RunError::UncatchableExc(_))));
         assert_eq!(source.entries.len(), slots);
         assert_eq!(source.len(), 2);
@@ -1143,7 +1135,7 @@ mod tests {
     #[test]
     fn snapshot_skips_trailing_tombstones() {
         let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::ZERO));
-        let mut heap = Heap::new(16);
+        let mut heap = TrackedHeap::new(16, tracker);
         let mut source = table_with_entries();
         for hash in 1..16 {
             remove(&mut source, hash, &mut heap);
@@ -1151,11 +1143,11 @@ mod tests {
         source
             .entries
             .resize_with(2 * ResourceTracker::LOOP_CHECK_INTERVAL, SetEntry::tombstone);
-        let result = source.for_each_copy_entry(&tracker, |_| {
-            tracker.on_execution_start();
+        let result = source.for_each_copy_entry(&heap.tracker, |_| {
+            heap.tracker.on_execution_start();
             thread::sleep(Duration::from_millis(1));
         });
-        tracker.on_execution_stop();
+        heap.tracker.on_execution_stop();
         assert!(result.is_ok());
         source.drop_with(&mut heap);
     }
@@ -1164,7 +1156,7 @@ mod tests {
     #[test]
     fn sparse_snapshot_polls_while_skipping_tombstones() {
         let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::ZERO));
-        let mut heap = Heap::new(16);
+        let mut heap = TrackedHeap::new(16, tracker);
         let slots = 2 * ResourceTracker::LOOP_CHECK_INTERVAL;
         let mut source = PyHashTable::with_capacity(slots);
         for value in 0..slots {
@@ -1177,12 +1169,12 @@ mod tests {
             remove(&mut source, u64::try_from(hash).unwrap(), &mut heap);
         }
         let mut retained = 0;
-        let result = source.for_each_copy_entry(&tracker, |_| {
+        let result = source.for_each_copy_entry(&heap.tracker, |_| {
             retained += 1;
-            tracker.on_execution_start();
+            heap.tracker.on_execution_start();
             thread::sleep(Duration::from_millis(1));
         });
-        tracker.on_execution_stop();
+        heap.tracker.on_execution_stop();
         assert!(matches!(result, Err(RunError::UncatchableExc(_))));
         assert_eq!(retained, 1);
         assert_eq!(source.len(), 2);
@@ -1232,7 +1224,7 @@ mod tests {
     /// Deletion retains positions; only a later insertion crossing the threshold compacts them.
     #[test]
     fn insertion_compacts_at_the_dead_slot_threshold_without_shrinking() {
-        let mut heap = Heap::new(16);
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut table = table_with_entries();
         for hash in 0..7 {
             remove(&mut table, hash, &mut heap);
@@ -1270,7 +1262,7 @@ mod tests {
     }
 
     /// Removes a known entry while releasing its owned member.
-    fn remove(table: &mut PyHashTable<SetEntry>, hash: u64, heap: &mut Heap) {
+    fn remove(table: &mut PyHashTable<SetEntry>, hash: u64, heap: &mut TrackedHeap) {
         let slot = table.find(hash, |_| true).unwrap();
         table.remove(slot).drop_with(heap);
     }

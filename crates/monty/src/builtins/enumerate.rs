@@ -7,7 +7,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, HeapData},
+    heap::{DropGuard, DropWithContext},
     types::{List, allocate_tuple},
     value::Value,
 };
@@ -52,8 +52,7 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
 
     let (result, vm) = result_guard.into_parts();
-    let heap_id = vm.heap.allocate(HeapData::List(List::new(result)));
-    Ok(Value::Ref(heap_id))
+    Ok(Value::allocate(List::new(result), vm.heap))
 }
 
 /// Extracts `enumerate(iterable, start=0)` arguments, faithfully mirroring
@@ -149,10 +148,9 @@ fn take_kwarg(kv: (Value, Value), expected: &str, vm: &mut VM<'_>) -> RunResult<
 /// `check_keyword`: a non-string key raises `keywords must be strings`, any
 /// other name the `invalid keyword argument` wording.
 fn key_check(key: &Value, expected: &str, vm: &VM<'_>) -> RunResult<()> {
-    let Some(key) = key.as_either_str(vm.heap) else {
+    let Some(key) = key.as_str(vm) else {
         return Err(ExcType::type_error_kwargs_nonstring_key());
     };
-    let key = key.as_str(vm.interns);
     if key == expected {
         Ok(())
     } else {

@@ -360,6 +360,12 @@ test('an invalid module name is refused when a call reaches it', async () => {
     ['for', 'TypeError: externalModules.for is not a valid module name'],
     ['1tools', 'TypeError: externalModules.1tools is not a valid module name'],
     ['json', 'TypeError: externalModules.json is provided by the sandbox and cannot be replaced'],
+    ['_io', 'TypeError: externalModules._io is provided by the sandbox and cannot be replaced'],
+    ['_stat', 'TypeError: externalModules._stat is provided by the sandbox and cannot be replaced'],
+    ['errno', 'TypeError: externalModules.errno is provided by the sandbox and cannot be replaced'],
+    ['heapq', 'TypeError: externalModules.heapq is provided by the sandbox and cannot be replaced'],
+    ['_heapq', 'TypeError: externalModules._heapq is provided by the sandbox and cannot be replaced'],
+    ['token', 'TypeError: externalModules.token is provided by the sandbox and cannot be replaced'],
   ]
   for (const [name, message] of cases) {
     const probe = () => 'hidden'
@@ -380,7 +386,7 @@ test('a sandbox module name is never looked up', async () => {
   )
   await t.throwsAsync(typed.feedRun('import json\njson.VERSION'), {
     instanceOf: MontyTypingError,
-    message: 'TypeError: main.py:2:1: error[unresolved-attribute] Module `json` has no member `VERSION`',
+    message: 'TypeError: main.py:2:1: error[missing-attribute] Module `json` has no member `VERSION`',
   })
   // Compare the binding's independent list against the sandbox's actual modules.
   await using plain = await pool().checkout()
@@ -402,7 +408,7 @@ test('a module the type checker alone provides is served without a stub', async 
   const abc = new ExternalModule({ VERSION: 1 }, { stubs: '' })
   await t.throwsAsync(run('import abc\nabc.VERSION', { abc }, { typeCheck: true, typeCheckFormat: 'concise' }), {
     instanceOf: MontyTypingError,
-    message: 'TypeError: main.py:2:1: error[unresolved-attribute] Module `abc` has no member `VERSION`',
+    message: 'TypeError: main.py:2:1: error[missing-attribute] Module `abc` has no member `VERSION`',
   })
 })
 

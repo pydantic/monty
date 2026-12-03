@@ -6,11 +6,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     expressions::CmpOperator,
-    heap::HeapReadOutput,
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Module, PyTrait, Type},
-    value::{EitherStr, Value},
+    types::{Module, PyTrait, Range, Type, str::PyStr},
+    value::Value,
 };
 
 /// The aliases share the same callable value as their canonical function.
@@ -133,7 +132,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
         let argument = x.clone_with_heap(vm);
         let result = a.py_value(vm).py_call_attr(
             vm,
-            &EitherStr::Interned(vm.interns.intern_static(StaticStrings::Insert)),
+            &PyStr::Interned(vm.interns.intern_static(StaticStrings::Insert)),
             ArgValues::Two(Value::Int(index), argument),
         )?;
         let CallResult::Value(result) = result else {
@@ -155,7 +154,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
     if hi == -1 {
         // Ranges can exceed usize without allocating elements. Use their exact
         // length so Monty's fixed i64 index limit also applies on 32-bit wasm.
-        hi = if let Some(HeapReadOutput::Range(range)) = a.read_heap(vm) {
+        hi = if let Some(range) = a.read_as::<Range>(vm.heap) {
             i64::try_from(range.get(vm.heap).len_i128()).map_err(|_| ExcType::overflow_c_ssize_t())?
         } else {
             let len = a

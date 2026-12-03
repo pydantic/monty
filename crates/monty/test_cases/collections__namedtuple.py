@@ -1,12 +1,12 @@
 # Tests for `collections.namedtuple`.
 #
-# Every expectation here is derived from CPython 3.14. This file is dual-run
-# against CPython and Monty, so both must agree exactly.
+# This file runs against CPython 3.14 and Monty.
 #
 # NOTE: construction arity/keyword errors are reported against the generated
 # `__new__` (e.g. `Point.__new__() missing ...`), matching CPython 3.14 (see
 # the `=== Construction errors ===` section).
 
+import sys
 from collections import namedtuple
 
 Point = namedtuple('Point', ['x', 'y'])
@@ -56,11 +56,20 @@ assert repr(Point('a', 'b')) == "Point(x='a', y='b')", 'repr uses element repr'
 # === Tuple semantics ===
 assert p == (11, 22), 'namedtuple equals equivalent plain tuple'
 assert (11, 22) == p, 'plain tuple equals equivalent namedtuple'
+assert p in {11: 22}.items()
+assert [11, 22] not in {11: 22}.items()
+try:
+    (first,) = p
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    counts = 'expected 1, got 2' if sys.platform == 'monty' else 'expected 1'
+    assert str(exc) == f'too many values to unpack ({counts})'
 assert Point(1, 2) == Point(1, 2), 'namedtuples with equal fields are equal'
 assert Point(1, 2) != Point(1, 3), 'namedtuples with differing fields are unequal'
 assert len(p) == 2, 'len is the field count'
 assert list(p) == [11, 22], 'iteration yields values in field order'
 assert tuple(p) == (11, 22), 'tuple() round-trips the values'
+assert sorted(Point(22, 11)) == [11, 22]
 Empty = namedtuple('Empty', [])
 assert bool(Empty()) is False, 'empty namedtuple is falsey'
 assert bool(p) is True, 'non-empty namedtuple is truthy'
@@ -110,6 +119,52 @@ assert ListDefault(0, 1) == (0, 1), 'provided value overrides the heap-ref defau
 _tmp = namedtuple('Tmp', ['a'], defaults=[[1, 2]])
 assert _tmp() == ([1, 2],), 'temporary class heap-ref default applied'
 _tmp = 0
+
+# === Computed names retain their identities across instance construction and copying ===
+dynamic_name = ''.join(['Dynamic', 'IdentityName'])
+dynamic_field = ''.join(['dynamic', '_identity_field'])
+Dynamic = namedtuple(dynamic_name, [dynamic_field])
+assert Dynamic.__name__ is dynamic_name
+assert Dynamic.__qualname__ is dynamic_name
+assert Dynamic._fields[0] is dynamic_field
+dynamic_value = Dynamic(**{dynamic_field: 7})
+assert dynamic_value._fields[0] is dynamic_field
+assert dynamic_value._replace(**{dynamic_field: 8})._fields[0] is dynamic_field
+assert dynamic_value._make([9])._fields[0] is dynamic_field
+assert next(iter(dynamic_value._asdict())) is dynamic_field
+dynamic_copies = (
+    dynamic_value._replace(**{dynamic_field: [8]}),
+    Dynamic._make([[9]]),
+    dynamic_value._make([[10]]),
+)
+for copied in dynamic_copies:
+    assert type(copied) is Dynamic
+    assert copied._fields[0] is dynamic_field
+try:
+    Dynamic(1, 2)
+    assert False, 'expected too many arguments'
+except TypeError as e:
+    assert str(e) == 'DynamicIdentityName.__new__() takes 2 positional arguments but 3 were given'
+try:
+    Dynamic._make([])
+    assert False, 'expected missing field'
+except TypeError as e:
+    assert str(e) == 'Expected 1 arguments, got 0'
+try:
+    dynamic_value._replace(**{''.join(['unknown', '_field']): 1})
+    assert False, 'expected unknown field'
+except TypeError as e:
+    assert str(e) == "Got unexpected field names: ['unknown_field']"
+saved_fields = dynamic_value._fields
+dynamic_name = dynamic_field = Dynamic = None
+assert getattr(dynamic_value, saved_fields[0]) == 7
+assert type(dynamic_value).__name__ == ''.join(['Dynamic', 'IdentityName'])
+dynamic_value = None
+for copied, expected in zip(dynamic_copies, [8, 9, 10]):
+    assert getattr(copied, saved_fields[0]) == [expected]
+    assert type(copied).__name__ == ''.join(['Dynamic', 'IdentityName'])
+dynamic_copies = copied = None
+assert saved_fields == (''.join(['dynamic', '_identity_field']),)
 
 # === rename ===
 R = namedtuple('R', ['abc', 'def', 'x', 'x'], rename=True)

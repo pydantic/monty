@@ -1,0 +1,359 @@
+Type-check test_memoryio against the stdlib stubs.
+Under TYPE_CHECKING, base the mixins on TestCase with the fixture attributes their subclasses set.
+Suppress missing API diagnostics in methods excluded from Monty runtime execution (bytearray, memoryview, BufferError, pickle, gc, weakref, array, sys.getrefcount, test.support helpers and the CPython-only setstate APIs).
+
+--- a/test/test_memoryio.py
++++ b/test/test_memoryio.py
+@@ -20,6 +20,17 @@
+     from test import support
+     import _pyio as pyio
+ 
++from typing import TYPE_CHECKING, Any
++if TYPE_CHECKING:
++    # The mixins run only as TestCase bases, with the fixtures their subclasses set.
++    class _MixinBase(unittest.TestCase):
++        ioclass: Any
++        buftype: Any
++        EOF: Any
++        UnsupportedOperation: type[Exception]
++else:
++    _MixinBase = object
++
+ class IntLike:
+     def __init__(self, num):
+         self._num = num
+@@ -27,7 +38,7 @@
+         return self._num
+     __int__ = __index__
+ 
+-class MemorySeekTestMixin:
++class MemorySeekTestMixin(_MixinBase):
+ 
+     def testInit(self):
+         buf = self.buftype("1234567890")
+@@ -78,7 +89,7 @@
+         self.assertEqual(10000, bytesIo.tell())
+ 
+ 
+-class MemoryTestMixin:
++class MemoryTestMixin(_MixinBase):
+ 
+     def test_detach(self):
+         buf = self.ioclass()
+@@ -428,7 +439,7 @@
+         # little hack to allow the PickleTestMemIO class to derive from
+         # self.ioclass without having to define all combinations explicitly on
+         # the module-level.
+-        import __main__
++        import __main__  # ty: ignore[import-not-found]
+         PickleTestMemIO.__module__ = '__main__'
+         PickleTestMemIO.__qualname__ = PickleTestMemIO.__name__
+         __main__.PickleTestMemIO = PickleTestMemIO
+@@ -437,7 +448,7 @@
+ 
+         # We only support pickle protocol 2 and onward since we use extended
+         # __reduce__ API of PEP 307 to provide pickling support.
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+         for proto in range(2, pickle.HIGHEST_PROTOCOL + 1):
+             for obj in (memio, submemio):
+                 obj2 = pickle.loads(pickle.dumps(obj, protocol=proto))
+@@ -470,9 +481,9 @@
+         self.assertEqual(bytes(buf), b"1234567890")
+         # Trying to change the size of the BytesIO while a buffer is exported
+         # raises a BufferError.
+-        self.assertRaises(BufferError, memio.write, b'x' * 100)
+-        self.assertRaises(BufferError, memio.truncate)
+-        self.assertRaises(BufferError, memio.close)
++        self.assertRaises(BufferError, memio.write, b'x' * 100)  # ty: ignore[unresolved-reference]
++        self.assertRaises(BufferError, memio.truncate)  # ty: ignore[unresolved-reference]
++        self.assertRaises(BufferError, memio.close)  # ty: ignore[unresolved-reference]
+         self.assertFalse(memio.closed)
+         # Mutating the buffer updates the BytesIO
+         buf[3:6] = b"abc"
+@@ -481,7 +492,7 @@
+         # After the buffer gets released, we can resize and close the BytesIO
+         # again
+         del buf
+-        support.gc_collect()
++        support.gc_collect()  # ty: ignore[missing-attribute]
+         memio.truncate()
+         memio.close()
+         self.assertRaises(ValueError, memio.getbuffer)
+@@ -492,17 +503,17 @@
+         self.assertEqual(bytes(buf), b"")
+         # Trying to change the size of the BytesIO while a buffer is exported
+         # raises a BufferError.
+-        self.assertRaises(BufferError, memio.write, b'x')
++        self.assertRaises(BufferError, memio.write, b'x')  # ty: ignore[unresolved-reference]
+         buf2 = memio.getbuffer()
+-        self.assertRaises(BufferError, memio.write, b'x')
++        self.assertRaises(BufferError, memio.write, b'x')  # ty: ignore[unresolved-reference]
+         buf.release()
+-        self.assertRaises(BufferError, memio.write, b'x')
++        self.assertRaises(BufferError, memio.write, b'x')  # ty: ignore[unresolved-reference]
+         buf2.release()
+         memio.write(b'x')
+ 
+     def test_getbuffer_gc_collect(self):
+-        import gc
+-        import weakref
++        import gc  # ty: ignore[import-not-found]
++        import weakref  # ty: ignore[import-not-found]
+ 
+         memio = self.ioclass(b"1234567890")
+         buf = memio.getbuffer()
+@@ -512,12 +523,12 @@
+         a = [buf]
+         a.append(a)
+         # The Python implementation emits an unraisable exception.
+-        with support.catch_unraisable_exception():
++        with support.catch_unraisable_exception():  # ty: ignore[missing-attribute]
+             del memio
+         del buf
+         del a
+         # The C implementation emits an unraisable exception.
+-        with support.catch_unraisable_exception():
++        with support.catch_unraisable_exception():  # ty: ignore[missing-attribute]
+             gc.collect()
+         self.assertIsNone(memiowr())
+         self.assertIsNone(bufwr())
+@@ -531,23 +542,23 @@
+         buf = self.buftype("1234567890")
+         memio = self.ioclass(buf)
+ 
+-        b = bytearray(b"hello")
++        b = bytearray(b"hello")  # ty: ignore[unresolved-reference]
+         self.assertEqual(memio.readinto(b), 5)
+         self.assertEqual(b, b"12345")
+         self.assertEqual(memio.readinto(b), 5)
+         self.assertEqual(b, b"67890")
+         self.assertEqual(memio.readinto(b), 0)
+         self.assertEqual(b, b"67890")
+-        b = bytearray(b"hello world")
++        b = bytearray(b"hello world")  # ty: ignore[unresolved-reference]
+         memio.seek(0)
+         self.assertEqual(memio.readinto(b), 10)
+         self.assertEqual(b, b"1234567890d")
+-        b = bytearray(b"")
++        b = bytearray(b"")  # ty: ignore[unresolved-reference]
+         memio.seek(0)
+         self.assertEqual(memio.readinto(b), 0)
+         self.assertEqual(b, b"")
+         self.assertRaises(TypeError, memio.readinto, '')
+-        import array
++        import array  # ty: ignore[import-not-found]
+         a = array.array('b', b"hello world")
+         memio = self.ioclass(buf)
+         memio.readinto(a)
+@@ -555,7 +566,7 @@
+         memio.close()
+         self.assertRaises(ValueError, memio.readinto, b)
+         memio = self.ioclass(b"123")
+-        b = bytearray()
++        b = bytearray()  # ty: ignore[unresolved-reference]
+         memio.seek(42)
+         memio.readinto(b)
+         self.assertEqual(b, b"")
+@@ -581,7 +592,7 @@
+         # Seek allows PY_SSIZE_T_MAX, read should handle that.
+         # Past end of buffer read should always return 0 (EOF).
+         self.assertEqual(sys.maxsize, memio.seek(sys.maxsize))
+-        buf = bytearray(2)
++        buf = bytearray(2)  # ty: ignore[unresolved-reference]
+         self.assertEqual(0, memio.readinto(buf))
+ 
+     def test_unicode(self):
+@@ -593,7 +604,7 @@
+ 
+     def test_bytes_array(self):
+         buf = b"1234567890"
+-        import array
++        import array  # ty: ignore[import-not-found]
+         a = array.array('b', list(buf))
+         memio = self.ioclass(a)
+         self.assertEqual(memio.getvalue(), buf)
+@@ -609,7 +620,7 @@
+         class B:
+             def __buffer__(self, flags):
+                 memio.close()
+-                return memoryview(b"A")
++                return memoryview(b"A")  # ty: ignore[unresolved-reference]
+ 
+         memio = self.ioclass()
+         self.assertRaises(ValueError, memio.write, B())
+@@ -622,7 +633,7 @@
+         class B:
+             def __buffer__(self, flags):
+                 memio.close()
+-                return memoryview(b"A")
++                return memoryview(b"A")  # ty: ignore[unresolved-reference]
+ 
+         memio = self.ioclass()
+         self.assertRaises(ValueError, memio.writelines, [B()])
+@@ -632,20 +643,20 @@
+             buf = None
+             def __buffer__(self, flags):
+                 self.buf = memio.getbuffer()
+-                return memoryview(b"A")
+-
+-        memio = self.ioclass()
+-        self.assertRaises(BufferError, memio.write, B())
++                return memoryview(b"A")  # ty: ignore[unresolved-reference]
++
++        memio = self.ioclass()
++        self.assertRaises(BufferError, memio.write, B())  # ty: ignore[unresolved-reference]
+ 
+     def test_writelines_concurrent_export(self):
+         class B:
+             buf = None
+             def __buffer__(self, flags):
+                 self.buf = memio.getbuffer()
+-                return memoryview(b"A")
+-
+-        memio = self.ioclass()
+-        self.assertRaises(BufferError, memio.writelines, [B()])
++                return memoryview(b"A")  # ty: ignore[unresolved-reference]
++
++        memio = self.ioclass()
++        self.assertRaises(BufferError, memio.writelines, [B()])  # ty: ignore[unresolved-reference]
+ 
+     def test_write_mutating_buffer(self):
+         # Test that buffer is exported only once during write().
+@@ -655,9 +666,9 @@
+             def __buffer__(self, flags):
+                 self.count += 1
+                 if self.count == 1:
+-                    return memoryview(b"AAA")
++                    return memoryview(b"AAA")  # ty: ignore[unresolved-reference]
+                 else:
+-                    return memoryview(b"BBBBBBBBB")
++                    return memoryview(b"BBBBBBBBB")  # ty: ignore[unresolved-reference]
+ 
+         memio = self.ioclass(b'0123456789')
+         memio.seek(2)
+@@ -678,7 +689,7 @@
+         stream.write(self.buftype('abc'))
+         data = self.buftype('def')
+         with self.assertRaises(MemoryError):
+-            with support.inject_memory_error_cm():
++            with support.inject_memory_error_cm():  # ty: ignore[missing-attribute]
+                 stream.write(data)
+         stream.write(self.buftype('123'))
+         self.assertEqual(stream.getvalue(), self.buftype('abc123'))
+@@ -688,12 +699,12 @@
+         stream = self.ioclass()
+         stream.write(data)
+         with self.assertRaises(MemoryError):
+-            with support.inject_memory_error_cm():
++            with support.inject_memory_error_cm():  # ty: ignore[missing-attribute]
+                 stream.truncate(5)
+         self.assertEqual(stream.getvalue(), data)
+ 
+ 
+-class TextIOTestMixin:
++class TextIOTestMixin(_MixinBase):
+ 
+     def test_newlines_property(self):
+         memio = self.ioclass(newline=None)
+@@ -868,7 +879,7 @@
+     EOF = ""
+ 
+     def ioclass(self, *args, **kwargs):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+         return pickle.loads(pickle.dumps(pyio.StringIO(*args, **kwargs)))
+ 
+ 
+@@ -895,7 +906,7 @@
+         with self.ioclass(b'abc') as stream:
+             size = Size(stream.getbuffer)
+             try:
+-                with self.assertRaises(BufferError):
++                with self.assertRaises(BufferError):  # ty: ignore[unresolved-reference]
+                     stream.truncate(size)
+                 self.assertEqual(stream.getvalue(), b'abc')
+             finally:
+@@ -911,7 +922,7 @@
+         memio = self.ioclass()
+         state = memio.__getstate__()
+         self.assertEqual(len(state), 3)
+-        bytearray(state[0]) # Check if state[0] supports the buffer interface.
++        bytearray(state[0]) # Check if state[0] supports the buffer interface.  # ty: ignore[unresolved-reference]
+         self.assertIsInstance(state[1], int)
+         if state[2] is not None:
+             self.assertIsInstance(state[2], dict)
+@@ -922,7 +933,7 @@
+         # This checks whether __setstate__ does proper input validation.
+         memio = self.ioclass()
+         memio.__setstate__((b"no error", 0, None))
+-        memio.__setstate__((bytearray(b"no error"), 0, None))
++        memio.__setstate__((bytearray(b"no error"), 0, None))  # ty: ignore[unresolved-reference]
+         memio.__setstate__((b"no error", 0, {'spam': 3}))
+         self.assertRaises(ValueError, memio.__setstate__, (b"", -1, None))
+         self.assertRaises(TypeError, memio.__setstate__, ("unicode", 0, None))
+@@ -938,26 +949,26 @@
+ 
+     @support.cpython_only
+     def test_sizeof(self):
+-        if support.Py_GIL_DISABLED:
+-            basesize = support.calcobjsize('P2n2Pni')
++        if support.Py_GIL_DISABLED:  # ty: ignore[missing-attribute]
++            basesize = support.calcobjsize('P2n2Pni')  # ty: ignore[missing-attribute]
+         else:
+-            basesize = support.calcobjsize('P2n2Pn')
++            basesize = support.calcobjsize('P2n2Pn')  # ty: ignore[missing-attribute]
+         check = self.check_sizeof
+         self.assertEqual(object.__sizeof__(io.BytesIO()), basesize)
+-        check(io.BytesIO(), basesize )
++        check(io.BytesIO(), basesize )  # ty: ignore[not-callable]
+         n = 1000  # use a variable to prevent constant folding
+-        check(io.BytesIO(b'a' * n), basesize + sys.getsizeof(b'a' * n))
++        check(io.BytesIO(b'a' * n), basesize + sys.getsizeof(b'a' * n))  # ty: ignore[not-callable, missing-attribute]
+ 
+     # Various tests of copy-on-write behaviour for BytesIO.
+ 
+     def _test_cow_mutation(self, mutation):
+         # Common code for all BytesIO copy-on-write mutation tests.
+         imm = (' ' * 1024).encode("ascii")
+-        old_rc = sys.getrefcount(imm)
++        old_rc = sys.getrefcount(imm)  # ty: ignore[missing-attribute]
+         memio = self.ioclass(imm)
+-        self.assertEqual(sys.getrefcount(imm), old_rc + 1)
++        self.assertEqual(sys.getrefcount(imm), old_rc + 1)  # ty: ignore[missing-attribute]
+         mutation(memio)
+-        self.assertEqual(sys.getrefcount(imm), old_rc)
++        self.assertEqual(sys.getrefcount(imm), old_rc)  # ty: ignore[missing-attribute]
+ 
+     @support.cpython_only
+     def test_cow_truncate(self):
+@@ -988,16 +999,16 @@
+         # BytesIO should accept only Bytes for copy-on-write sharing, since
+         # arbitrary buffer-exporting objects like bytearray() aren't guaranteed
+         # to be immutable.
+-        ba = bytearray(1024)
+-        old_rc = sys.getrefcount(ba)
++        ba = bytearray(1024)  # ty: ignore[unresolved-reference]
++        old_rc = sys.getrefcount(ba)  # ty: ignore[missing-attribute]
+         memio = self.ioclass(ba)
+-        self.assertEqual(sys.getrefcount(ba), old_rc)
++        self.assertEqual(sys.getrefcount(ba), old_rc)  # ty: ignore[missing-attribute]
+ 
+     def test_write_with_export(self):
+         memio = self.ioclass(b"abcd")
+         memio.seek(2)
+         with memio.getbuffer() as view:
+-            self.assertRaises(BufferError, memio.__init__, b"replacement")
++            self.assertRaises(BufferError, memio.__init__, b"replacement")  # ty: ignore[unresolved-reference]
+             self.assertEqual(memio.tell(), 2)
+             self.assertEqual(memio.getvalue(), b"abcd")
+             self.assertEqual(bytes(view), b"abcd")
+@@ -1076,7 +1087,7 @@
+     UnsupportedOperation = io.UnsupportedOperation
+ 
+     def ioclass(self, *args, **kwargs):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+         return pickle.loads(pickle.dumps(io.StringIO(*args, **kwargs)))
+ 
+ 

@@ -10,8 +10,8 @@ use crate::{
     fstring::decimal_digit_value,
     heap::{ContainsHeap, DropGuard, DropWithContext},
     string_builder::StringBuilder,
-    types::{PyTrait, str::allocate_string},
-    value::{EitherStr, Value},
+    types::{PyTrait, str::PyStr},
+    value::Value,
 };
 
 const MAX_FORMAT_RECURSION: u8 = 2;
@@ -28,7 +28,7 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
 
     let mut numbering = Numbering::default();
     let rendered = render(template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
-    Ok(allocate_string(rendered, vm.heap))
+    Ok(Value::from_str(rendered, vm.heap))
 }
 
 /// Arguments accepted by `str.format()`.
@@ -379,7 +379,7 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments, vm: &mut VM<'_>) -> 
         }
     }
 
-    let key = allocate_string(name, vm.heap);
+    let key = Value::from_str(name, vm.heap);
     defer_drop!(key, vm);
     Err(ExcType::key_error(key, vm))
 }
@@ -387,7 +387,14 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments, vm: &mut VM<'_>) -> 
 /// Resolves an attribute without allowing a suspending lookup.
 fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(value, vm);
-    match value.py_getattr(&EitherStr::from(name.to_owned()), vm)? {
+    let name = if let Some(id) = vm.interns.get_string_id_by_name(name) {
+        Value::InternString(id)
+    } else {
+        Value::from_str(name, vm.heap)
+    };
+    defer_drop!(name, vm);
+    let name = PyStr::from_value(name, vm).expect("allocated a string");
+    match value.py_getattr(&name, vm)? {
         CallResult::Value(value) => Ok(value),
         other => {
             other.drop_with(vm);
@@ -411,7 +418,7 @@ fn item_key(item: &str, vm: &VM<'_>) -> RunResult<Value> {
             i64::try_from(index).expect("index is bounded by isize::MAX"),
         ))
     } else {
-        Ok(allocate_string(item, vm.heap))
+        Ok(Value::from_str(item, vm.heap))
     }
 }
 

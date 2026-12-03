@@ -3,14 +3,14 @@ source: crates/monty/tests/heap_reader_compile_fail.rs
 expression: actual
 ---
 error[E0521]: borrowed data escapes outside of closure
-   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:115:9
+   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:117:9
     |
-109 |     let mut smuggled: Option<HeapObjectRead<'_, List>> = None;
+111 |     let mut smuggled: Option<HeapObjectRead<'_, List>> = None;
     |         ------------ `smuggled` declared here, outside of the closure body
-110 |     HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
+112 |     HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
     |                                                                   ---- `heap` is only valid in the closure body
 ...
-115 |         smuggled = Some(a);
+117 |         smuggled = Some(a);
     |         ^^^^^^^^ `heap` escapes the closure body here
     |
     = note: requirement occurs because of the type `heap::HeapObjectRead<'_, list::List>`, which makes the generic argument `'_` invariant

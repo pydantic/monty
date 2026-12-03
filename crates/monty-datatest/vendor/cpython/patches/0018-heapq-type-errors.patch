@@ -1,0 +1,57 @@
+Type-check test_heapq against the stdlib stubs.
+Under TYPE_CHECKING, base the mixins on TestCase with the `module` attribute their subclasses set.
+Suppress the deliberate `assertRaises` call on a list in test_heapsort, and the attribute set on an int subclass in test_merge_stability (excluded on Monty).
+
+--- a/test/test_heapq.py
++++ b/test/test_heapq.py
+@@ -26,6 +26,14 @@
+     py_heapq = import_helper.import_fresh_module('heapq', blocked=['_heapq'])
+     c_heapq = import_helper.import_fresh_module('heapq', fresh=['_heapq'])
+ 
++from typing import TYPE_CHECKING, Any
++if TYPE_CHECKING:
++    # The mixins run only as TestCase bases, with the module their subclasses set.
++    class _MixinBase(TestCase):
++        module: Any
++else:
++    _MixinBase = object
++
+ # _heapq.nlargest/nsmallest are saved in heapq._nlargest/_smallest when
+ # _heapq is imported, so check them there
+ func_names = ['heapify', 'heappop', 'heappush', 'heappushpop', 'heapreplace']
+@@ -43,7 +51,7 @@
+             self.assertEqual(getattr(c_heapq, fname).__module__, '_heapq', fname)
+ 
+ 
+-class TestHeap:
++class TestHeap(_MixinBase):
+ 
+     def test_push_pop(self):
+         # 1) Push 256 random numbers and pop them off, verifying all's OK.
+@@ -353,7 +361,7 @@
+             stream = random.randrange(4)
+             x = random.randrange(500)
+             obj = Int(x)
+-            obj.pair = (x, stream)
++            obj.pair = (x, stream)  # ty: ignore[missing-attribute]
+             inputs[stream].append(obj)
+         for stream in inputs:
+             stream.sort()
+@@ -398,7 +406,7 @@
+         data = [random.random() for i in range(100)]
+         target = sorted(data, reverse=True)
+         self.assertEqual(hsort(data, LT), target)
+-        self.assertRaises(TypeError, data, LE)
++        self.assertRaises(TypeError, data, LE)  # ty: ignore[invalid-argument-type]
+ 
+ 
+ class TestHeapPython(TestHeap, TestCase):
+@@ -515,7 +523,7 @@
+         return self.value < other.value
+ 
+ 
+-class TestErrorHandling:
++class TestErrorHandling(_MixinBase):
+ 
+     def test_non_sequence(self):
+         for f in (self.module.heapify, self.module.heappop,

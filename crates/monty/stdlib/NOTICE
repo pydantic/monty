@@ -1,0 +1,10 @@
+Monty includes selected modules from CPython under the accompanying Python licence.
+The upstream revision is recorded in vendor.toml. Monty embeds the source and
+compiles it on import. The files colorsys.py, shlex.py, textwrap.py and this.py
+are unmodified. In keyword, Monty replaces the bound frozenset membership
+methods with Python functions. In stat, Monty removes the optional _stat
+accelerator import. In io, Monty removes the abstract base classes, the Reader
+and Writer protocols and the _io names it does not provide. In heapq, Monty
+calls next() on each iterator in merge rather than binding its __next__ method.
+In token, Monty builds tok_name from locals() instead of globals(). See patches/
+for the source changes.

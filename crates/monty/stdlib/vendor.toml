@@ -1,0 +1,78 @@
+# CPython stdlib modules Monty vendors as CPython's own Python source.
+# Edit this file, then run `make vendor-stdlib`; `make check-stdlib` verifies the vendored copies.
+# `patches/*.patch` stack: each applies, in file-name order, on top of the ones before it. To add one, edit `Lib/`,
+# then run `uv run scripts/vendor_stdlib.py --make-patch NNNN-name --reason '...'`, which saves only the edits the
+# earlier patches do not make; it can add a new last patch or replace the last one, not an earlier one.
+# `make check-stdlib-patches` fails once a patch is no longer needed: its module's `<module>__module.py` passes without it;
+# a `Permanent: <why>` line in a patch's reason exempts it.
+# Run `make stdlib-candidates` to see which modules Monty can load, and what blocks the rest.
+
+# The CPython release the files below are copied from, and the commit its tag points to. Files are fetched by
+# commit, so moving the tag cannot change them; update both together
+# (`gh api repos/python/cpython/commits/<tag> --jq .sha` gives the commit).
+tag = "v3.14.10"
+commit = "b703b2c5e704341d61e367b9b940b77ed11dded0"
+
+# Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
+files = [
+    "colorsys.py",
+    "heapq.py",
+    "io.py",
+    "keyword.py",
+    "shlex.py",
+    "stat.py",
+    "textwrap.py",
+    "this.py",
+    "token.py",
+]
+
+# `make test-cpython` prepares all of Lib/test but runs only these suites.
+# `support` lists additional Lib/ paths to extract; list test helper files here if a patch edits them.
+[tests]
+suites = [
+    "test_augassign.py",
+    "test_base64.py",
+    "test_binascii.py",
+    "test_bisect.py",
+    "test_bool.py",
+    "test_colorsys.py",
+    "test_contains.py",
+    "test_copy.py",
+    "test_decorators.py",
+    "test_defaultdict.py",
+    "test_dictcomps.py",
+    "test_dictviews.py",
+    "test_errno.py",
+    "test_fnmatch.py",
+    "test_generator_stop.py",
+    "test_heapq.py",
+    "test_int_literal.py",
+    "test_json/test_decode.py",
+    "test_json/test_dump.py",
+    "test_json/test_float.py",
+    "test_json/test_indent.py",
+    "test_json/test_separators.py",
+    "test_json/test_unicode.py",
+    "test_keyword.py",
+    "test_keywordonlyarg.py",
+    "test_memoryio.py",
+    "test_named_expressions.py",
+    "test_positional_only_arg.py",
+    "test_pow.py",
+    "test_range.py",
+    "test_shlex.py",
+    "test_strftime.py",
+    "test_super.py",
+    "test_textwrap.py",
+    "test_tomllib/test_data.py",
+    "test_tomllib/test_error.py",
+    "test_unary.py",
+    "test_unicode_identifiers.py",
+]
+support = [
+    "test/support/__init__.py",
+    "test/test_json/__init__.py",
+    "unittest/__init__.py",
+    "unittest/case.py",
+    "unittest/util.py",
+]

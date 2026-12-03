@@ -13,10 +13,12 @@ use crate::{
     bytecode::{CallResult, ContainsVM, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead},
+    fstring::FormatFloat,
+    heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReader},
     py_value::PyValue,
     sorting::{apply_permutation, sort_indices},
-    types::{Dict, PyTrait, TypeRef, str::allocate_string},
+    string_builder::StringBuilder,
+    types::{Dict, PyTrait, TypeRef, sequence::SequenceItems},
     value::Value,
 };
 
@@ -197,7 +199,7 @@ pub(super) fn call_dumps(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(kwargs, vm);
     let config = JsonDumpsConfig::from_kwargs(kwargs, EncoderChecks::for_call(obj, false, vm), vm)?;
     let output = encode(obj, &config, &kwargs.default_fn, vm)?;
-    Ok(allocate_string(output, vm.heap))
+    Ok(Value::from_str(output, vm.heap))
 }
 
 /// Implements `json.dump(obj, fp, **kwargs)` with the same keyword subset as
@@ -352,9 +354,9 @@ fn apply_bool_flag(flags: u8, bit: u8, value: &Value, vm: &mut VM<'_>) -> RunRes
 fn parse_indent_value(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<String>> {
     match value.py_value(vm) {
         PyValue::None => Ok(None),
-        PyValue::Bool(value) => spaces_from_indent_count(i64::from(value)),
+        PyValue::Bool(value) => spaces_from_indent_count(i64::from(value), vm),
         PyValue::Int(integer) => {
-            spaces_from_indent_count(integer.to_i64(vm).ok_or_else(ExcType::overflow_index_sized_int)?)
+            spaces_from_indent_count(integer.to_i64(vm).ok_or_else(ExcType::overflow_index_sized_int)?, vm)
         }
         PyValue::Str(value) => Ok(Some(value.as_str(vm).to_owned())),
         _ => Err(ExcType::type_error_sequence_repeat(value.py_type_name(vm))),
@@ -362,29 +364,26 @@ fn parse_indent_value(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<String
 }
 
 /// Builds the `' ' * count` indent string.
-fn spaces_from_indent_count(count: i64) -> RunResult<Option<String>> {
+fn spaces_from_indent_count(count: i64, vm: &VM<'_>) -> RunResult<Option<String>> {
     // CPython repeats a negative count to the empty string.
     let count = if count < 0 {
         0
     } else {
         usize::try_from(count).map_err(|_| ExcType::overflow_index_sized_int())?
     };
-    Ok(Some(" ".repeat(count)))
+    let mut builder = StringBuilder::with_capacity(count, vm.heap.tracker())?;
+    builder.push_repeated(' ', count)?;
+    Ok(Some(builder.finish_raw()?))
 }
 
 /// Raises the unpacking errors `JSONEncoder.__init__` gives `separators`,
 /// returning whether a pair was passed.
 fn check_separators_shape(value: &Value, vm: &VM<'_>) -> RunResult<bool> {
-    let len = match value {
-        Value::None => return Ok(false),
-        Value::Ref(heap_id) => match vm.heap.get(*heap_id) {
-            HeapData::Tuple(tuple) => tuple.as_slice().len(),
-            HeapData::List(list) => list.as_slice().len(),
-            _ => return Err(separators_not_iterable(value, vm)),
-        },
-        _ => return Err(separators_not_iterable(value, vm)),
-    };
-    check_separators_length(len)?;
+    if matches!(value, Value::None) {
+        return Ok(false);
+    }
+    let items = SequenceItems::from_value(value, vm.heap).ok_or_else(|| separators_not_iterable(value, vm))?;
+    check_separators_length(items.len())?;
     Ok(true)
 }
 
@@ -396,17 +395,12 @@ fn separators_not_iterable(value: &Value, vm: &VM<'_>) -> RunError {
 /// Converts the `separators=` pair for the encoder, after
 /// [`check_separators_shape`] has accepted it; `None` keeps the defaults.
 fn parse_separators_value(value: &Value, vm: &VM<'_>) -> RunResult<Option<(String, String)>> {
-    let Value::Ref(heap_id) = value else {
+    let Some(items) = SequenceItems::from_value(value, vm.heap) else {
         return Ok(None);
     };
-    let items = match vm.heap.get(*heap_id) {
-        HeapData::Tuple(tuple) => tuple.as_slice(),
-        HeapData::List(list) => list.as_slice(),
-        _ => return Ok(None),
-    };
     Ok(Some((
-        json_separator_to_string(&items[0], "item_separator", vm)?,
-        json_separator_to_string(&items[1], "key_separator", vm)?,
+        items.map_item(0, |item| json_separator_to_string(item, "item_separator", vm))?,
+        items.map_item(1, |item| json_separator_to_string(item, "key_separator", vm))?,
     )))
 }
 
@@ -430,7 +424,7 @@ fn check_separators_length(len: usize) -> RunResult<()> {
 /// 5 for `key_separator`) so the error message matches CPython exactly.
 fn json_separator_to_string(value: &Value, role: &str, vm: &VM<'_>) -> RunResult<String> {
     let arg_num = if role == "item_separator" { 6 } else { 5 };
-    value.try_to_str(vm).map(str::to_owned).map_err(|_| {
+    value.try_as_str(vm).map(str::to_owned).map_err(|_| {
         ExcType::type_error(format!(
             "make_encoder() argument {arg_num} must be str, not {}",
             value.py_type_name(vm)
@@ -470,6 +464,10 @@ impl ContainsHeap for Encoder<'_, '_> {
 
     fn dec_ref(&mut self, id: HeapId) {
         self.vm.heap.dec_ref(id);
+    }
+
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R {
+        f(self.vm.heap)
     }
 }
 
@@ -878,39 +876,9 @@ fn serialize_float(value: f64, out: &mut String, config: &JsonDumpsConfig) -> Ru
     }
 }
 
-/// Writes a finite float using CPython-compatible JSON float repr rules.
-///
-/// Python switches to scientific notation when the magnitude is `>= 1e16` or
-/// `< 1e-4` (and non-zero). We decide notation by comparing the absolute value
-/// directly against these thresholds rather than using `log10().floor()`, which
-/// has precision errors at boundary values (e.g. `9999999999999998.0` whose
-/// `log10` rounds up to `16.0`). Direct comparison is exact because `1e16` is
-/// exactly representable as f64 and `1e-4` as an f64 constant aligns with
-/// Python's notation boundary.
-///
-/// Each path formats the float exactly once: the scientific path writes via
-/// `{:e}` and post-processes the exponent to Python style (`e+XX` / `e-XX`),
-/// while the fixed path uses `Display` with a `.0` suffix for whole numbers.
+/// Writes a finite float as CPython's `json` does, which is `float.__repr__`.
 fn write_json_float_text(value: f64, out: &mut String) {
-    let abs = value.abs();
-    if abs != 0.0 && !(1e-4..1e16).contains(&abs) {
-        // Python-style scientific notation: format via `{:e}`, then rewrite the
-        // exponent from Rust's bare `e<N>` to Python's `e+XX` / `e-XX`.
-        let start = out.len();
-        write!(out, "{value:e}").expect("writing to String cannot fail");
-        let e_pos = out[start..].find('e').expect("scientific format must contain 'e'") + start;
-        let exponent: i32 = out[e_pos + 1..].parse().expect("exponent must be a valid integer");
-        out.truncate(e_pos);
-        let exp_sign = if exponent >= 0 { '+' } else { '-' };
-        write!(out, "e{exp_sign}{:02}", exponent.unsigned_abs()).expect("writing to String cannot fail");
-    } else {
-        // Fixed notation: single `Display` write, appending `.0` for whole numbers.
-        let start = out.len();
-        write!(out, "{value}").expect("writing to String cannot fail");
-        if !out[start..].contains('.') {
-            out.push_str(".0");
-        }
-    }
+    write!(out, "{}", FormatFloat(value)).expect("writing to String cannot fail");
 }
 
 /// Writes indentation for pretty-printed JSON output.

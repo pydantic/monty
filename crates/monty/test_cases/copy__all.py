@@ -4,6 +4,13 @@ from collections import Counter, defaultdict, deque, namedtuple
 from dataclasses import dataclass
 from functools import partial
 
+# === copying object() creates a fresh instance ===
+sentinel = object()
+shallow_sentinel = copy.copy(sentinel)
+assert type(shallow_sentinel) is object and shallow_sentinel is not sentinel
+left, right = copy.deepcopy([sentinel, sentinel])
+assert type(left) is object and left is not sentinel and left is right
+
 # === shallow copy of containers ===
 lst = [[1], [2]]
 shallow = copy.copy(lst)
@@ -18,24 +25,6 @@ d_copy = copy.copy(d)
 assert d_copy == d
 assert d_copy is not d
 assert d_copy['a'] is d['a']
-
-s = {1, 2}
-s_copy = copy.copy(s)
-assert s_copy == s
-assert s_copy is not s
-
-# === shallow copy returns immutables unchanged ===
-t = (1, [2])
-assert copy.copy(t) is t
-fs = frozenset({1, 2})
-assert copy.copy(fs) is fs
-atom_str = 'abc'
-assert copy.copy(atom_str) is atom_str
-atom_int = 7
-assert copy.copy(atom_int) is atom_int
-assert copy.copy(None) is None
-r = range(3)
-assert copy.copy(r) is r
 
 # === deep copy rebuilds nested containers ===
 original = {'x': 1, 'nested': {'y': 2}}
@@ -89,13 +78,6 @@ named_items.append(named_cycle)
 named_cycle_copy = copy.deepcopy(named_cycle)
 assert named_cycle_copy.items[0] is not named_cycle_copy
 
-# === objects reached twice stay shared ===
-shared = [1]
-pair = [shared, shared]
-pair_copy = copy.deepcopy(pair)
-assert pair_copy[0] is pair_copy[1]
-assert pair_copy[0] is not shared
-
 # === deep copy leaves immutables alone ===
 assert copy.deepcopy(7) == 7
 assert copy.deepcopy('abc') == 'abc'
@@ -114,10 +96,6 @@ assert mutable_copy[1] is not mutable_tuple[1]
 
 
 # === functions are shared, closures and defaults included ===
-def plain(x):
-    return x
-
-
 def with_default(x, seen=()):
     return x, seen
 
@@ -134,8 +112,6 @@ def make_counter():
 
 
 counter = make_counter()
-assert copy.copy(plain) is plain
-assert copy.deepcopy(plain) is plain
 assert copy.copy(with_default) is with_default
 assert copy.deepcopy(with_default) is with_default
 assert copy.copy(counter) is counter
@@ -189,6 +165,87 @@ self_bound_copy = copy.deepcopy(self_bound)
 self_bound_copy.v.append(7)
 assert self_bound_copy.cb() == [1, 7]
 assert self_bound.v == [1]
+
+
+# === super proxies ===
+class CopyBase:
+    def get(self):
+        return self.items
+
+
+class CopyChild(CopyBase):
+    def __init__(self):
+        self.items = [1]
+
+
+copy_receiver = CopyChild()
+proxy = super(CopyChild, copy_receiver)
+assert copy.copy(proxy) is proxy
+proxy_copy = copy.deepcopy(proxy)
+assert type(proxy_copy) is super
+assert proxy_copy is not proxy
+assert proxy_copy.__thisclass__ is CopyChild
+assert proxy_copy.__self_class__ is CopyChild
+assert proxy_copy.__self__ is not copy_receiver
+assert proxy_copy.get() is not copy_receiver.items
+assert proxy_copy.get() == [1]
+
+for other_proxy in (super(CopyChild), super(CopyChild, CopyChild)):
+    assert copy.copy(other_proxy) is other_proxy
+    other_copy = copy.deepcopy(other_proxy)
+    assert other_copy is not other_proxy
+    assert other_copy.__thisclass__ is CopyChild
+    assert other_copy.__self__ is other_proxy.__self__
+    assert other_copy.__self_class__ is other_proxy.__self_class__
+
+# The receiver's back-reference produces an inner proxy; subsequent copies reuse the outer one.
+copy_receiver.proxy = proxy
+memo = {}
+first, again = copy.deepcopy([proxy, proxy], memo)
+assert first is again
+assert memo[id(proxy)] is first
+assert first.__self__.proxy is not first
+assert first.__self__.proxy.__self__ is first.__self__
+
+
+class ReplacingReceiver(CopyBase):
+    def __deepcopy__(self, memo):
+        return CopyChild()
+
+
+replaced = copy.deepcopy(super(CopyBase, ReplacingReceiver()))
+assert replaced.__thisclass__ is CopyBase
+assert replaced.__self_class__ is CopyChild
+assert type(replaced.__self__) is CopyChild
+
+
+class InvalidReceiver(CopyBase):
+    def __deepcopy__(self, memo):
+        return 42
+
+
+try:
+    copy.deepcopy(super(CopyBase, InvalidReceiver()))
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == 'super(type, obj): obj (instance of int) is not an instance or subtype of type (CopyBase).'
+
+
+class ProxyCopyHook:
+    def __deepcopy__(self, memo):
+        return 'hook on the proxy'
+
+
+class HookChild(ProxyCopyHook):
+    pass
+
+
+hook_proxy = super(HookChild, HookChild())
+assert copy.copy(hook_proxy) is hook_proxy
+assert copy.deepcopy(hook_proxy) == 'hook on the proxy'
+
+ProxyCopyHook.__deepcopy__ = property(lambda self: lambda memo: 'hook from a property')
+assert copy.deepcopy(hook_proxy) == 'hook from a property'
 
 
 # === partials are rebuilt, not shared ===

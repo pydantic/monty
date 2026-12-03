@@ -13,7 +13,6 @@
 //! See `limitations/random.md` for divergences.
 
 use std::{
-    cmp::Ordering,
     f64::consts::{E, PI, TAU},
     iter::once,
     mem,
@@ -21,7 +20,9 @@ use std::{
 
 use ahash::AHashSet;
 use monty_types::{OsFunctionCall, ResourceTracker, UrandomArgs};
-use num_bigint::{BigInt, BigUint};
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::Signed;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -31,15 +32,15 @@ use crate::{
     bytecode::{CallResult, VM, unpack_exact},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapReadOutput},
+    heap::{ContainsHeap, DropGuard, DropWithContext},
     intern::StaticStrings,
     modules::ModuleFunctions,
     os_dispatch::{PostConversionEffect, urandom_reply_error},
     types::{
-        List, LongInt, Module, PyTrait, Type,
+        List, LongInt, Module, PyTrait, Tuple, Type,
         bytes::allocate_bytes,
         iter::collect_owned_iterable,
-        long_int::bigint_to_f64_checked,
+        long_int::{bigint_to_f64_checked, integer_value},
         random::{Mt19937, RandomTarget, SEED_BYTES, seed_key_from_value},
         tuple::{TupleVec, allocate_tuple},
     },
@@ -105,15 +106,6 @@ const RANDOM_FUNCTIONS: &[(StaticStrings, RandomFunctions)] = &[
     (StaticStrings::Weibullvariate, RandomFunctions::Weibullvariate),
     (StaticStrings::Binomialvariate, RandomFunctions::Binomialvariate),
 ];
-
-impl RandomFunctions {
-    /// The function a `random.Random` attribute name refers to, if any.
-    pub(crate) fn from_static_string(name: StaticStrings) -> Option<Self> {
-        RANDOM_FUNCTIONS
-            .iter()
-            .find_map(|(attr, function)| (*attr == name).then_some(*function))
-    }
-}
 
 /// Creates the `random` module.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
@@ -217,7 +209,7 @@ fn seed_from_reply(
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
     defer_drop!(reply, vm);
-    let seeded = match value_as_bytes(reply, vm) {
+    let seeded = match reply.as_bytes(vm) {
         Some(bytes) if bytes.len() == SEED_BYTES => Ok(Mt19937::from_entropy(bytes)),
         Some(bytes) => Err(urandom_reply_error(Ok(bytes.len()), SEED_BYTES)),
         None => Err(urandom_reply_error(Err(&reply.py_type_name(vm)), SEED_BYTES)),
@@ -239,18 +231,6 @@ fn seed_from_reply(
                 unreachable!("a seeded generator never suspends")
             }
         },
-    }
-}
-
-/// Borrows the bytes behind a `bytes` value, interned or heap-allocated.
-fn value_as_bytes<'a>(value: &'a Value, vm: &'a VM<'_>) -> Option<&'a [u8]> {
-    match value {
-        Value::InternBytes(id) => Some(vm.interns.get_bytes(*id)),
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Bytes(bytes) => Some(bytes.as_slice()),
-            _ => None,
-        },
-        _ => None,
     }
 }
 
@@ -407,14 +387,7 @@ fn setstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
     let entries: Vec<Value> = if version == 2 {
         reduce_state_words(internal, vm)?
     } else {
-        let tuple = match internal {
-            Value::Ref(id) => match vm.heap.get(*id) {
-                HeapData::Tuple(tuple) => Some(tuple),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(tuple) = tuple else {
+        let Some(tuple) = internal.get_as::<Tuple>(vm.heap) else {
             return Err(ExcType::type_error("state vector must be a tuple"));
         };
         // Size first, so an oversized tuple is rejected before it is copied.
@@ -541,13 +514,8 @@ fn getrandbits(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         let bits = target.with_generator(vm, |random, _| random.rng().getrandbits_u128(k as u32));
         return Ok(LongInt::value_from_u128(bits, vm.heap));
     }
-    let words = usize::try_from((k - 1) / 32 + 1).map_err(|_| ExcType::value_error("number of bits too large"))?;
-    // One preflight for the word buffer and the big int built from it.
-    vm.heap.tracker().check_allocation(words.saturating_mul(8))?;
-    let words = target.with_generator(vm, |random, vm| {
-        random.rng().getrandbits_words(k, words, vm.heap.tracker())
-    })?;
-    Ok(LongInt::new(BigInt::from(BigUint::from_slice(&words))).into_value(vm.heap))
+    let bits = target.with_generator(vm, |random, vm| random.rng().getrandbits_big(k, vm.heap.tracker()))?;
+    Ok(LongInt::new(BigInt::from(bits)).into_value(vm.heap))
 }
 
 /// `randbytes(n)` — a Python `def`: `getrandbits(n * 8).to_bytes(n, 'little')`.
@@ -607,63 +575,84 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     defer_drop!(stop, vm);
     defer_drop!(step, vm);
 
-    let istart = i128::from(start.as_int(vm)?);
-    if matches!(stop, Value::None) {
-        // CPython tests `step is not _ONE`, and `1` is that very object.
-        if step.as_ref().is_some_and(|step| !matches!(step, Value::Int(1))) {
+    let istart = start.py_index(vm)?;
+    defer_drop!(istart, vm);
+    let istop = if matches!(stop, Value::None) {
+        None
+    } else {
+        Some(stop.py_index(vm)?)
+    };
+    defer_drop!(istop, vm);
+    let istep = match (istop, step) {
+        // CPython tests `step is not _ONE` before calling `__index__` on it.
+        (None, Some(step)) if !matches!(step, Value::Int(1)) => {
             return Err(ExcType::type_error("Missing a non-None stop argument"));
         }
-        return if istart > 0 {
-            Ok(int_value(istart_plus(
-                0,
-                target.with_generator(vm, |random, vm| {
-                    random.rng().randbelow(as_u128(istart), vm.heap.tracker())
-                })?,
-            )))
-        } else {
-            Err(ExcType::value_error("empty range for randrange()"))
-        };
+        (Some(_), Some(step)) => step.py_index(vm)?,
+        _ => Value::Int(1),
+    };
+    defer_drop!(istep, vm);
+    if matches!(istep, Value::Int(0)) {
+        return Err(ExcType::value_error("zero step for randrange()"));
     }
 
-    let istop = i128::from(stop.as_int(vm)?);
-    let width = istop - istart;
-    let istep = match step {
-        Some(step) => i128::from(step.as_int(vm)?),
-        None => 1,
+    let (first, limit) = match istop {
+        Some(istop) => (istart, istop),
+        None => (&Value::Int(0), istart),
     };
-    if istep == 1 {
-        return if width > 0 {
-            let offset = target.with_generator(vm, |random, vm| {
-                random.rng().randbelow(as_u128(width), vm.heap.tracker())
-            })?;
-            Ok(int_value(istart_plus(istart, offset)))
+    let result = if let (Value::Int(first), Value::Int(limit), Value::Int(step)) = (first, limit, istep) {
+        let (first, limit, step) = (i128::from(*first), i128::from(*limit), i128::from(*step));
+        let n = range_count(limit - first, &step);
+        if n > 0 {
+            let offset =
+                target.with_generator(vm, |random, vm| random.rng().randbelow(as_u128(n), vm.heap.tracker()))?;
+            Some(int_value(
+                first + step * i128::try_from(offset).expect("offset below n"),
+            ))
         } else {
-            Err(ExcType::value_error(format!(
-                "empty range in randrange({}, {})",
-                int_arg_str(start),
-                int_arg_str(stop)
-            )))
-        };
-    }
-
-    let n = match istep.cmp(&0) {
-        Ordering::Greater => floor_div(width + istep - 1, istep),
-        Ordering::Less => floor_div(width + istep + 1, istep),
-        Ordering::Equal => return Err(ExcType::value_error("zero step for randrange()")),
+            None
+        }
+    } else {
+        randrange_big(target, first, limit, istep, vm)?
     };
-    if n <= 0 {
-        let step = step.as_ref().expect("a unit step returned above");
-        return Err(ExcType::value_error(format!(
-            "empty range in randrange({}, {}, {})",
-            int_arg_str(start),
-            int_arg_str(stop),
-            int_arg_str(step)
-        )));
+    if let Some(value) = result {
+        Ok(value)
+    } else if istop.is_none() {
+        Err(ExcType::value_error("empty range for randrange()"))
+    } else {
+        let start = randrange_arg_str(start, vm)?;
+        let stop = randrange_arg_str(stop, vm)?;
+        let message = if matches!(istep, Value::Int(1)) {
+            format!("empty range in randrange({start}, {stop})")
+        } else {
+            let step = randrange_arg_str(step.as_ref().expect("a non-unit step was supplied"), vm)?;
+            format!("empty range in randrange({start}, {stop}, {step})")
+        };
+        Err(ExcType::value_error(message))
     }
-    let offset = target.with_generator(vm, |random, vm| random.rng().randbelow(as_u128(n), vm.heap.tracker()))?;
-    Ok(int_value(
-        istart + istep * i128::try_from(offset).expect("offset below n"),
-    ))
+}
+
+/// Draws from a range whose already-coerced arguments do not all fit in `i64`.
+fn randrange_big(
+    target: RandomTarget,
+    start: &Value,
+    stop: &Value,
+    step: &Value,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    target.with_generator(vm, |random, vm| {
+        let start = integer_value(start, vm).expect("__index__ returned an integer");
+        let stop = integer_value(stop, vm).expect("__index__ returned an integer");
+        let step = integer_value(step, vm).expect("__index__ returned an integer");
+        let n = range_count(stop.as_ref() - start.as_ref(), step.as_ref());
+        if n.is_positive() {
+            let offset = random.rng().randbelow_big(n.magnitude(), vm.heap.tracker())?;
+            let result = start.as_ref() + step.as_ref() * BigInt::from(offset);
+            Ok(Some(LongInt::new(result).into_value(vm.heap)))
+        } else {
+            Ok(None)
+        }
+    })
 }
 
 /// `randint(a, b)` — a Python `def`.
@@ -705,20 +694,16 @@ fn int_value(n: i128) -> Value {
     Value::Int(i64::try_from(n).expect("result lies within the i64 arguments"))
 }
 
-/// Python's floor division for the `randrange` step arithmetic.
-fn floor_div(a: i128, b: i128) -> i128 {
-    let q = a / b;
-    if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
+/// A non-positive count represents an empty range.
+fn range_count<T: Integer>(width: T, step: &T) -> T {
+    if step.is_one() { width } else { width.div_ceil(step) }
 }
 
-/// How `randrange` spells an argument in its empty-range message: the
-/// f-string formats the original object, so `True` stays `True`.
-fn int_arg_str(value: &Value) -> String {
-    match value {
-        Value::Bool(b) => if *b { "True" } else { "False" }.to_owned(),
-        Value::Int(i) => i.to_string(),
-        _ => unreachable!("only ints and bools pass `as_int`"),
-    }
+/// Empty-range errors format the original arguments, not their `__index__` results.
+fn randrange_arg_str(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
+    let text = value.py_str(vm)?;
+    defer_drop!(text, vm);
+    Ok(text.try_as_str(vm)?.to_owned())
 }
 
 // ============================================================================
@@ -760,16 +745,12 @@ fn shuffle(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
     let ShuffleArgs { x } = ShuffleArgs::from_args(args, vm)?;
     defer_drop_mut!(x, vm);
     let len = len_of(x, vm)?;
-    if let Value::Ref(id) = x
-        && let HeapReadOutput::List(list) = vm.heap.read(*id)
-    {
+    if let Some(list) = x.read_as::<List>(vm.heap) {
         return target.with_generator(vm, |random, vm| {
             for i in (1..len).rev() {
                 vm.heap.tracker().check_time_every(i)?;
                 let j = index_value(random.rng().randbelow(i as u128 + 1, vm.heap.tracker())?);
-                list.get_mut(vm.heap)
-                    .as_vec_mut()
-                    .swap(i, usize::try_from(j).expect("j <= i"));
+                list.get_mut(vm.heap).swap(i, usize::try_from(j).expect("j <= i"));
             }
             Ok(Value::None)
         });
@@ -850,7 +831,7 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
             .map(|s| bisect_right(&cum_counts, i128::try_from(s).expect("selection below total")));
         collect_items(population, indices, vm)?
     };
-    Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(picks)))))
+    Ok(Value::allocate(List::new(picks), vm.heap))
 }
 
 /// The positions `sample` picks from a population of `n` — the whole
@@ -1043,7 +1024,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         }
     };
     let picks = collect_items(population, indices.into_iter(), vm)?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(picks)))))
+    Ok(Value::allocate(List::new(picks), vm.heap))
 }
 
 /// `list(accumulate(weights))` for `choices`, as floats.
@@ -1646,5 +1627,22 @@ fn to_float(value: &Value, vm: &VM<'_>) -> RunResult<f64> {
                 value.py_type_name(vm)
             ))),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::RANDOM_FUNCTIONS;
+    use crate::{py_attrs::PyAttrs, types::random::PyRandomImpl};
+
+    #[test]
+    fn module_and_instance_method_names_match() {
+        let module_names: HashSet<_> = RANDOM_FUNCTIONS.iter().map(|(name, _)| *name).collect();
+        let methods = <PyRandomImpl as PyAttrs<'static>>::TABLE.entries;
+        let method_names: HashSet<_> = methods.iter().map(|(name, _)| *name).collect();
+        assert_eq!(RANDOM_FUNCTIONS.len(), methods.len());
+        assert_eq!(module_names, method_names);
     }
 }

@@ -19,10 +19,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
-    heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    types::{PyTrait, Type, TypeRef},
-    value::{EitherStr, Value},
+    types::{PyTrait, Type, TypeRef, str::PyStr},
+    value::Value,
 };
 
 /// Python slice object representing start:stop:step indices.
@@ -82,7 +82,7 @@ impl Slice {
             _ => return Err(ExcType::type_error_at_most("slice", 3, pos_args.len())),
         };
 
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Slice(slice))))
+        Ok(Value::allocate(slice, vm.heap))
     }
 
     /// Computes concrete indices for a sequence of the given length.
@@ -240,13 +240,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
         Type::Slice.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        // Slices don't have a length in Python
-        None
-    }
-
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(HeapReadOutput::Slice(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<Slice>(vm.heap) else {
             return Ok(None);
         };
         let a = self.get(vm.heap);
@@ -275,9 +270,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
         Ok(f.write_char(')')?)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let this = self.get(vm.heap);
-        match attr.static_string(vm.interns) {
+        match attr.static_string(vm) {
             Some(StaticStrings::Start) => Ok(Some(CallResult::Value(option_i64_to_value(this.start)))),
             Some(StaticStrings::Stop) => Ok(Some(CallResult::Value(option_i64_to_value(this.stop)))),
             Some(StaticStrings::Step) => Ok(Some(CallResult::Value(option_i64_to_value(this.step)))),
@@ -285,8 +280,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
         }
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        match attr.static_string(vm) {
             Some(StaticStrings::Indices) => {
                 let args = args.reject_kwargs("slice.indices", vm.heap)?;
                 let len_val = args.get_one_arg("slice.indices", vm.heap)?;

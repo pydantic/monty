@@ -1,0 +1,240 @@
+Type-check test_shlex against the stdlib stubs: keep intentional invalid-argument and read-only property probes, upstream sourcehook/get_token stub imprecise types, and suppress missing API diagnostics in methods excluded from Monty runtime execution.
+
+--- a/test/test_shlex.py
++++ b/test/test_shlex.py
+@@ -3,7 +3,7 @@
+ import os
+ import shlex
+ import unittest
+-from test.support import cpython_only
++from test.support import cpython_only  # ty: ignore[import-not-found]
+ 
+ 
+ # The original test data set was from shellwords, by Hartmut Goebel.
+@@ -169,7 +169,7 @@
+ 
+     def testSplitNone(self):
+         with self.assertRaises(ValueError):
+-            shlex.split(None)
++            shlex.split(None)  # ty: ignore[invalid-argument-type]
+ 
+     def testSplitPosix(self):
+         """Test data splitting with posix parser"""
+@@ -270,7 +270,7 @@
+                 t = s.get_token()
+                 if t == s.eof:
+                     break
+-                if t[0] in s.punctuation_chars:
++                if t[0] in s.punctuation_chars:  # ty: ignore[not-subscriptable]
+                     tt = 'c'
+                 else:
+                     tt = 'a'
+@@ -329,14 +329,14 @@
+         self.assertEqual(list(s), ref)
+ 
+     def testQuote(self):
+-        import string
++        import string  # ty: ignore[import-not-found]
+ 
+         safeunquoted = string.ascii_letters + string.digits + '@%_-+=:,./'
+         unicode_sample = '\xe9\xe0\xdf'  # e + acute accent, a + grave, sharp s
+         unsafe = '"`$\\!' + unicode_sample
+ 
+         self.assertEqual(shlex.quote(''), "''")
+-        self.assertEqual(shlex.quote(None), "''")
++        self.assertEqual(shlex.quote(None), "''")  # ty: ignore[invalid-argument-type]
+         self.assertEqual(shlex.quote(safeunquoted), safeunquoted)
+         self.assertEqual(shlex.quote('test file name'), "'test file name'")
+         for u in unsafe:
+@@ -345,8 +345,8 @@
+         for u in unsafe:
+             self.assertEqual(shlex.quote("test%s'name'" % u),
+                              "'test%s'\"'\"'name'\"'\"''" % u)
+-        self.assertRaises(TypeError, shlex.quote, 42)
+-        self.assertRaises(TypeError, shlex.quote, b"abc")
++        self.assertRaises(TypeError, shlex.quote, 42)  # ty: ignore[invalid-argument-type]
++        self.assertRaises(TypeError, shlex.quote, b"abc")  # ty: ignore[invalid-argument-type]
+ 
+     def testJoin(self):
+         for split_command, command in [
+@@ -372,7 +372,7 @@
+         shlex_instance = shlex.shlex(punctuation_chars=punctuation_chars)
+         self.assertEqual(shlex_instance.punctuation_chars, punctuation_chars)
+         with self.assertRaises(AttributeError):
+-            shlex_instance.punctuation_chars = False
++            shlex_instance.punctuation_chars = False  # ty: ignore[invalid-assignment]
+ 
+     def testLinenoAfterNewLine(self):
+         s = shlex.shlex("line 1\nline 2")
+@@ -398,7 +398,7 @@
+         self.assertListEqual(list(s), ["last", "first"])
+ 
+     def testPushTokenDebug(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("")
+         s.debug = 1
+@@ -418,7 +418,7 @@
+         self.assertListEqual(list(s), ["hello", "world"])
+ 
+     def testPushSourceStreamDebug(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("")
+         stream = io.StringIO("hello")
+@@ -429,7 +429,7 @@
+ 
+     def testPushSourceNewfile(self):
+         """shlex.push_source sets infile to newfile; pop_source restores the original on exhaustion."""
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         original_file = "original.sh"
+         new_file = "new.sh"
+@@ -445,7 +445,7 @@
+ 
+     def testPopSourceDebug(self):
+         """pop_source emits debug output when debug is set."""
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("b")
+         original_stream = s.instream
+@@ -480,35 +480,35 @@
+             list(s)
+ 
+     def testSourcehookStripsQuotes(self):
+-        import tempfile
++        import tempfile  # ty: ignore[import-not-found]
+ 
+         with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", delete_on_close=False) as f:
+             f.write("hello")
+             f.close()
+             s = shlex.shlex("")
+-            newfile, stream = s.sourcehook(f'"{f.name}"')
++            newfile, stream = s.sourcehook(f'"{f.name}"')  # ty: ignore[not-iterable]
+             stream.close()
+         self.assertEqual(newfile, f.name)
+ 
+     def testSourcehookAbsolutePath(self):
+-        import tempfile
++        import tempfile  # ty: ignore[import-not-found]
+ 
+         with tempfile.NamedTemporaryFile(mode="w", delete_on_close=False) as f:
+             f.close()
+             s = shlex.shlex("", infile="/some/dir/main.sh")
+-            newfile, stream = s.sourcehook(f.name)
++            newfile, stream = s.sourcehook(f.name)  # ty: ignore[not-iterable]
+             stream.close()
+         self.assertEqual(newfile, f.name)
+ 
+     def testSourcehookRelativePath(self):
+-        import tempfile
++        import tempfile  # ty: ignore[import-not-found]
+ 
+         with tempfile.TemporaryDirectory() as d:
+             fpath = os.path.join(d, "included.sh")
+             with open(fpath, "w"):
+                 pass
+             s = shlex.shlex("", infile=os.path.join(d, "main.sh"))
+-            newfile, stream = s.sourcehook("included.sh")
++            newfile, stream = s.sourcehook("included.sh")  # ty: ignore[not-iterable]
+             stream.close()
+             self.assertEqual(newfile, fpath)
+ 
+@@ -520,11 +520,11 @@
+         """
+         s = shlex.shlex("trigger filename remaining")
+         s.source = "trigger"
+-        s.sourcehook = lambda f: (f, io.StringIO("included"))
++        s.sourcehook = lambda f: (f, io.StringIO("included"))  # ty: ignore[invalid-assignment]
+         self.assertEqual(list(s), ["included", "remaining"])
+ 
+     def testGetTokenPopsPushbackDebug(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("")
+         s.push_token("hello")
+@@ -535,7 +535,7 @@
+         mock_print.assert_called_once_with("shlex: popping token 'hello'")
+ 
+     def testDebugWhitespaceInWhitespaceState(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex(" a")
+         s.debug = 2
+@@ -544,7 +544,7 @@
+         mock_print.assert_any_call("shlex: I see whitespace in whitespace state")
+ 
+     def testDebugWhitespaceInWordState(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("a b")
+         s.debug = 2
+@@ -553,7 +553,7 @@
+         mock_print.assert_any_call("shlex: I see whitespace in word state")
+ 
+     def testDebugPunctuationInWordState(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("a(")
+         s.debug = 2
+@@ -562,7 +562,7 @@
+         mock_print.assert_any_call("shlex: I see punctuation in word state")
+ 
+     def testDebugRawToken(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("hello")
+         s.debug = 2
+@@ -571,7 +571,7 @@
+         mock_print.assert_any_call("shlex: raw token='hello'")
+ 
+     def testDebugEOFInQuote(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex('"oops', posix=True)
+         s.debug = 2
+@@ -582,7 +582,7 @@
+         self.assertTrue(any("EOF in quotes" in m for m in msgs))
+ 
+     def testDebugEOFInEscape(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("oops\\", posix=True)
+         s.debug = 2
+@@ -593,7 +593,7 @@
+         self.assertTrue(any("EOF in escape" in m for m in msgs))
+ 
+     def testDebugStateTrace(self):
+-        from unittest.mock import patch
++        from unittest.mock import patch  # ty: ignore[import-not-found]
+ 
+         s = shlex.shlex("a")
+         s.debug = 3
+@@ -603,14 +603,14 @@
+ 
+     @cpython_only
+     def test_lazy_imports(self):
+-        from test.support import import_helper
++        from test.support import import_helper  # ty: ignore[import-not-found]
+ 
+         import_helper.ensure_lazy_imports('shlex', {'collections', 're', 'os'})
+ 
+ 
+ # Allow this test to be used with old shlex.py
+ if not getattr(shlex, "split", None):
+-    for methname in dir(ShlexTest):
++    for methname in dir(ShlexTest):  # ty: ignore[unresolved-reference]
+         if methname.startswith("test") and methname != "testCompat":
+             delattr(ShlexTest, methname)
+ 

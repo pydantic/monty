@@ -43,6 +43,9 @@ issubclass: 2098346
 object.__new__: 2098378
 object.__init__: 2098410
 type.mro: 2098474
+delattr: 2098506
+ascii: 2098538
+callable: 2098570
 Exception: 2105354
 BaseException: 2105386
 SystemExit: 2105418
@@ -75,6 +78,7 @@ NotADirectoryError: 2106250
 PermissionError: 2106282
 io.UnsupportedOperation: 2106314
 TimeoutError: 2106346
+BlockingIOError: 2107178
 AssertionError: 2106378
 MemoryError: 2106410
 StopIteration: 2106442
@@ -99,6 +103,7 @@ decimal.Subnormal: 2107018
 decimal.Overflow: 2107050
 decimal.Underflow: 2107082
 decimal.FloatOperation: 2107114
+asyncio.exceptions.InvalidStateError: 2107146
 bool: 2113674
 int: 2113706
 float: 2113738
@@ -124,6 +129,8 @@ type(iter(range(1))): 2115274
 type(iter({})): 2115306
 type(iter(b'')): 2115242
 type(iter('')): 2115178
+type(map(abs, ())): 542400554
+type(filter(None, ())): 542408746
 datetime.date: 2113866
 datetime.datetime: 2113898
 datetime.time: 2115978

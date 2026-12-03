@@ -235,8 +235,7 @@ result
     );
 }
 
-/// `map()` must contextually drop earlier heap results when a later callback
-/// raises instead of leaking the native output vector.
+/// Collecting a map must release earlier heap results when a later callback raises.
 #[test]
 #[cfg(feature = "ref-count-return")]
 fn map_callback_error_drops_prior_heap_results() {
@@ -247,9 +246,10 @@ def build(value):
     return [value]
 
 try:
-    map(build, [1, 2])
-except ValueError:
-    pass
+    list(map(build, [1, 2]))
+    assert False, 'expected callback error'
+except ValueError as exc:
+    assert str(exc) == 'stop'
 
 result = 'done'
 result
@@ -260,7 +260,7 @@ result
     assert_eq!(output.unreachable, Vec::<String>::new());
 }
 
-/// The two-iterable fast path owns the first argument while advancing the
+/// A two-source map owns the first argument while advancing the
 /// second iterator. If that iterator raises, the first value must be dropped.
 #[test]
 #[cfg(feature = "ref-count-return")]
@@ -277,9 +277,10 @@ def combine(a, b):
     return (a, b)
 
 try:
-    map(combine, [[1]], RaisingIterator())
-except ValueError:
-    pass
+    next(map(combine, [[1]], RaisingIterator()))
+    assert False, 'expected second iterator to raise'
+except ValueError as exc:
+    assert str(exc) == 'stop'
 
 result = 'done'
 result
@@ -290,8 +291,7 @@ result
     assert_eq!(output.unreachable, Vec::<String>::new());
 }
 
-/// The generic multi-iterable path accumulates arguments in a native vector.
-/// A later iterator error must drop every value already collected for the call.
+/// A later iterator error must release all arguments already collected for the callback.
 #[test]
 #[cfg(feature = "ref-count-return")]
 fn map_later_iterator_error_drops_current_arguments() {
@@ -307,9 +307,10 @@ def combine(a, b, c):
     return (a, b, c)
 
 try:
-    map(combine, [[1]], [[2]], RaisingIterator())
-except ValueError:
-    pass
+    next(map(combine, [[1]], [[2]], RaisingIterator()))
+    assert False, 'expected third iterator to raise'
+except ValueError as exc:
+    assert str(exc) == 'stop'
 
 result = 'done'
 result
@@ -329,7 +330,7 @@ fn map_later_iterator_exhaustion_drops_current_arguments() {
 def combine(a, b, c):
     return a[0] + b[0] + c[0]
 
-result = map(combine, [[1], [4]], [[2], [5]], [[3]])
+result = list(map(combine, [[1], [4]], [[2], [5]], [[3]]))
 result
 ";
     let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).expect("should parse");
@@ -677,6 +678,35 @@ fn timeout_in_three_arg_pow() {
         "pow(3, 1 << 200000, (1 << 4096) + 1)",
         "pow(3, 1 << 200000, (1 << 4096) + 1)",
     );
+}
+
+/// Consecutive Fibonacci numbers keep Euclid's algorithm running for many steps.
+#[test]
+fn timeout_in_modular_inverse() {
+    let code = "
+def fib_pair(n):
+    if n == 0:
+        return 0, 1
+    a, b = fib_pair(n // 2)
+    c = a * (2 * b - a)
+    d = a * a + b * b
+    return (d, c + d) if n % 2 else (c, d)
+
+base, modulus = fib_pair(500_000)
+interrupt()
+pow(base, -1, modulus)
+";
+    let run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let progress = run
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let mut call = resolve_name_lookups(progress).unwrap().into_function_call().unwrap();
+    call.tracker_mut().set_max_feed_duration(Duration::from_millis(100));
+    let started = ThreadTime::now();
+    let result = call.resume(MontyObject::none(), PrintWriter::Stdout);
+    let elapsed = started.elapsed();
+    assert_eq!(result.unwrap_err().exc_type(), ExcType::TimeoutError);
+    assert!(elapsed < Duration::from_secs(2), "inverse took {elapsed:?}");
 }
 
 /// Test that `list(range(huge))` respects the time limit.
@@ -1417,6 +1447,19 @@ s = b'a\n' * 5_000_000
 s.splitlines()
 ";
     assert_timeout_in_builtin(code, "bytes.splitlines()");
+}
+
+/// Test that `bytes.translate()` on large bytes respects the time limit even on the no-op path.
+#[test]
+fn timeout_in_bytes_translate() {
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(1));
+    let (elapsed, result) = run_over_bytes("data.translate(None)", 64 * 1024 * 1024, limits);
+    let exc = result.expect_err("expected the time limit to fire");
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "should terminate promptly, took {elapsed:?}"
+    );
 }
 
 // === Timeout truncation in repr ===
@@ -2280,6 +2323,19 @@ fn timeout_in_itertools_adaptor_loops() {
     }
 }
 
+/// Native filtering must poll even when neither its source nor short predicates reach a VM checkpoint.
+#[test]
+fn timeout_in_native_filter_loops() {
+    for source in [
+        "import itertools\nlist(filter(None, itertools.repeat(0)))",
+        "import itertools\nlist(filter(lambda x: False, itertools.count()))",
+        "items = [0]\ndef reject(x):\n    items.append(x)\n    return False\nlist(filter(reject, items))",
+        "next(filter(None, bytes(20_000_000)))",
+    ] {
+        assert_timeout_in_builtin(source, "native filter rejection loop");
+    }
+}
+
 /// Test that `a85decode` respects the time limit when `ignorechars` is large.
 ///
 /// Every byte that is no Ascii85 digit reaches `x in ignorechars`, a linear
@@ -2339,6 +2395,23 @@ fn a_refused_concatenation_releases_its_left_clones() {
             .expect_err("cloning the right operand should be refused");
         assert_eq!(exc.exc_type(), ExcType::MemoryError, "{kind} + {kind}");
     }
+}
+
+/// `typing.assert_never` quotes at most 100 characters of the value's `repr`, and never builds the rest.
+///
+/// The list costs about 48 KB but its full `repr` is over 3 MB, so with a 300 KB limit the
+/// error must stay an `AssertionError` with a short message, not a `MemoryError`.
+#[test]
+fn assert_never_caps_the_repr_it_builds() {
+    let code = "from typing import assert_never\ns = 'x' * 1000\nassert_never([s] * 3000)";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_memory(300_000);
+    let exc = ex
+        .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+        .expect_err("assert_never always raises");
+    assert_eq!(exc.exc_type(), ExcType::AssertionError);
+    let expected = format!("Expected code to be unreachable, but got: ['{}...", "x".repeat(98));
+    assert_eq!(exc.message(), Some(expected.as_str()));
 }
 
 /// A named tuple clones the right operand before it preflights its own items.
@@ -2558,4 +2631,74 @@ fn bytes_iterable_respects_max_memory() {
     let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(10_000));
     let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
     assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// Amplifying tabs with a large `tabsize` checks buffer growth and halts with MemoryError.
+#[test]
+fn bytes_expandtabs_respects_max_memory() {
+    let mut ex = MontyRun::new(
+        "b'\\t'.expandtabs(64 * 1024 * 1024)".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(10_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// An oversized `to_bytes` length raises `MemoryError` instead of aborting on allocation.
+#[test]
+fn to_bytes_unaddressable_length_is_a_memory_error() {
+    let code = "(0).to_bytes(2**62)\n";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let exc = ex
+        .run_no_limits(vec![])
+        .expect_err("an unaddressable result must be refused");
+    assert_eq!(exc.exc_type(), ExcType::MemoryError);
+}
+
+/// Converting large bytes via `int.from_bytes` preflights scratch and digit storage and halts with MemoryError.
+#[test]
+fn from_bytes_respects_max_memory() {
+    let code = "int.from_bytes(b'\\x01' * 200_000, 'big')";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(300_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// Converting large int via `int.to_bytes` respects max_memory without unbudgeted scratch allocations.
+#[test]
+fn to_bytes_respects_max_memory() {
+    let code = "(1 << 2_000_000).to_bytes(300_000, 'big')\n";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(200_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// Large `int.to_bytes` and `bool.from_bytes` passes poll execution time budgets in chunks.
+#[test]
+fn timeout_in_to_bytes_and_bool_from_bytes() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "big_neg = -(1 << 64)\nzero_buf = b'\\x00' * 200_000",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .expect("setup should succeed");
+
+    for expr in [
+        "big_neg.to_bytes(200_000, 'big', signed=True)",
+        "(-1).to_bytes(200_000, 'big', signed=True)",
+        "bool.from_bytes(zero_buf)",
+    ] {
+        repl.tracker_mut().set_max_feed_duration(Duration::from_nanos(1));
+        let exc = repl
+            .feed_run(expr, vec![], PrintWriter::Stdout)
+            .expect_err("byte conversion loop must poll the time limit");
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}");
+    }
 }

@@ -13,15 +13,16 @@ Annotations are compiled and evaluated lazily, as in CPython 3.14 (see [Annotati
 `Callable`, `Type`, `Sequence`, `Mapping`, `Iterable`, `Iterator`,
 `Generator`, `ClassVar`, `Final`, `Literal`, `TypeVar`, `Generic`,
 `Protocol`, `Annotated`, `Self`, `Never`, `NoReturn`, `TYPE_CHECKING`,
-`ForwardRef` (the [`annotationlib`](annotationlib.md) type) and
+`ForwardRef` (the [`annotationlib`](annotationlib.md) type),
+`cast`, `assert_type`, `assert_never` and
 [`get_type_hints`](#get_type_hints).
 
 `TYPE_CHECKING` is `False`, as in CPython at runtime.
 
 ## Not implemented
 
-- `get_args`, `get_origin`, `cast`, `assert_type`,
-    `assert_never`, `overload`, `final`, `runtime_checkable`, `NewType`,
+- `get_args`, `get_origin`,
+    `overload`, `final`, `runtime_checkable`, `NewType`,
     `NamedTuple`, `TypedDict`, `dataclass_transform`, `ParamSpec`,
     `Concatenate`, `Unpack`, `TypeAlias`, `TypeAliasType`, `LiteralString`,
     `evaluate_forward_ref`.
@@ -64,9 +65,6 @@ Divergences:
     still *evaluates the target expression*: `undefined.attr: int` raises
     `NameError` there and is silently dropped by Monty. With a value
     (`obj.attr: T = v`) Monty raises `NotImplementedError`.
-- Binding **`__annotations__` explicitly** in a class body that *also* has annotated names raises
-    `NotImplementedError` under `from __future__ import annotations`, where CPython merges the collected strings into
-    it. Without the import the binding is an ordinary member that `C.__annotations__` returns, as in CPython.
 - **A hand-written `__annotate__` closure runs with its real cells** in `FORWARDREF` and `STRING` format, where
     CPython substitutes a stringifier for an empty cell.
 

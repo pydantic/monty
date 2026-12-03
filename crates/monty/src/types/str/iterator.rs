@@ -1,6 +1,6 @@
 //! String iterators retaining their source representation.
 
-use super::{InlineStr, allocate_char};
+use super::InlineStr;
 use crate::{
     bytecode::{CallResult, VM},
     exception_private::RunResult,
@@ -35,7 +35,7 @@ impl StringIterator {
 
     /// Allocates an iterator over a string stored inside its `Value`.
     pub(crate) fn from_inline(text: InlineStr, vm: &mut VM<'_>) -> Value {
-        Self::allocate(StringIteratorSource::Inline(text), text.as_bytes().is_ascii(), vm)
+        Self::allocate(StringIteratorSource::Inline(text), text.is_ascii(), vm)
     }
 
     /// Allocates an iterator retaining a heap string.
@@ -63,7 +63,7 @@ impl StringIterator {
 
     /// Returns the number of Unicode code points not yet yielded.
     pub(crate) fn size_hint(&self, vm: &VM<'_>) -> usize {
-        self.as_str(vm).chars().count()
+        bytecount::num_chars(self.as_str(vm).as_bytes())
     }
 
     /// Borrows the unconsumed string suffix.
@@ -86,15 +86,18 @@ impl StringIterator {
             StringIteratorSource::Intern(_) => None,
             StringIteratorSource::Inline(_) => None,
         };
-        let id = vm.heap.allocate(HeapData::StringIterator(Self {
-            source,
-            byte_offset: 0,
-            ascii,
-        }));
+        let iterator = Value::allocate(
+            Self {
+                source,
+                byte_offset: 0,
+                ascii,
+            },
+            vm.heap,
+        );
         if let Some(source_id) = source_id {
             vm.heap.inc_ref(source_id);
         }
-        Value::Ref(id)
+        iterator
     }
 }
 
@@ -115,10 +118,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIterator> {
         self.get(vm.heap).py_type().into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
@@ -127,12 +126,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIterator> {
         Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
 
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let next = self.get(vm.heap).as_str(vm).chars().next();
         if let Some(character) = next {
-            let value = allocate_char(character);
+            let value = Value::from_char(character, vm.heap);
             self.get_mut(vm.heap).byte_offset += character.len_utf8();
-            Ok(Some(value))
+            Ok(Some(CallResult::Value(value)))
         } else {
             Ok(None)
         }
@@ -141,12 +140,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIterator> {
 
 #[cfg(test)]
 mod tests {
-    use monty_types::{PrintWriter, ResourceTracker};
+    use monty_types::ResourceTracker;
 
     use super::*;
     use crate::{
         defer_drop,
-        heap::{Heap, HeapReader},
+        heap::TrackedHeap,
         identity::Identity,
         intern::CompileInterns,
         run::{Program, SessionTables},
@@ -156,7 +155,7 @@ mod tests {
     #[test]
     fn iterator_protocol_and_size_hints_across_storage_kinds() {
         let texts = ["", "ascii", "aé🐍b"];
-        let mut heap = Heap::new(16);
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         let ids: Vec<_> = {
@@ -164,46 +163,40 @@ mod tests {
             texts.iter().map(|text| interns.intern(text)).collect()
         };
 
-        HeapReader::with(
-            &mut heap,
-            &ResourceTracker::default(),
-            &mut (&program, &mut tables),
-            |reader, (program, tables)| {
-                let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
-                for (text, id) in texts.into_iter().zip(ids) {
-                    let source = allocate_string_on_heap(text, vm.heap);
-                    defer_drop!(source, vm);
-                    let source_id = source.ref_id().unwrap();
-                    let iterators = vec![
-                        StringIterator::from_intern(id, vm),
-                        StringIterator::from_inline(InlineStr::new(text).unwrap(), vm),
-                        StringIterator::from_heap(source_id, text.is_ascii(), vm),
-                    ];
-                    defer_drop!(iterators, vm);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            for (text, id) in texts.into_iter().zip(ids) {
+                let source = allocate_string_on_heap(text, vm.heap);
+                defer_drop!(source, vm);
+                let source_id = source.ref_id().unwrap();
+                let iterators = vec![
+                    StringIterator::from_intern(id, vm),
+                    StringIterator::from_inline(InlineStr::new(text).unwrap(), vm),
+                    StringIterator::from_heap(source_id, text.is_ascii(), vm),
+                ];
+                defer_drop!(iterators, vm);
 
-                    for iterator in iterators {
-                        let mut read = vm.heap.read_as::<StringIterator>(iterator.ref_id().unwrap()).unwrap();
-                        assert!(read.py_is_iterable(vm));
-                        assert_eq!(read.py_len(vm), None);
-                        assert_eq!(read.py_eq_impl(&Value::None, vm).unwrap(), None);
-                        let same = read.py_iter(vm).unwrap().require_synchronous(vm).unwrap();
-                        defer_drop!(same, vm);
-                        assert!(Identity::new(same) == Identity::new(iterator));
+                for iterator in iterators {
+                    let mut read = vm.heap.read_as::<StringIterator>(iterator.ref_id().unwrap()).unwrap();
+                    assert!(read.py_is_iterable(vm));
+                    assert_eq!(read.py_len(vm), None);
+                    assert_eq!(read.py_eq_impl(&Value::None, vm).unwrap(), None);
+                    let same = read.py_iter(vm).unwrap().require_synchronous(vm).unwrap();
+                    defer_drop!(same, vm);
+                    assert!(Identity::new(same) == Identity::new(iterator));
 
-                        let mut remaining = text.chars().count();
+                    let mut remaining = text.chars().count();
+                    assert_eq!(read.get(vm.heap).size_hint(vm), remaining);
+                    for expected in text.chars() {
+                        let item = read.py_next(vm).unwrap().unwrap().require_synchronous(vm).unwrap();
+                        defer_drop!(item, vm);
+                        assert_eq!(item.as_str(vm).unwrap(), expected.to_string());
+                        remaining -= 1;
                         assert_eq!(read.get(vm.heap).size_hint(vm), remaining);
-                        for expected in text.chars() {
-                            let item = read.py_next(vm).unwrap().unwrap();
-                            defer_drop!(item, vm);
-                            assert_eq!(item.as_str(vm).unwrap(), expected.to_string());
-                            remaining -= 1;
-                            assert_eq!(read.get(vm.heap).size_hint(vm), remaining);
-                        }
-                        assert!(read.py_next(vm).unwrap().is_none());
-                        assert_eq!(read.get(vm.heap).size_hint(vm), 0);
                     }
+                    assert!(read.py_next(vm).unwrap().is_none());
+                    assert_eq!(read.get(vm.heap).size_hint(vm), 0);
                 }
-            },
-        );
+            }
+        });
     }
 }
