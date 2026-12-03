@@ -116,7 +116,7 @@ The worker requests it on the first type-checked import, running the entry's fac
 The checker writes `<module>.pyi` beside the snippet so imports resolve against its declarations.
 Replies must fit the [import-stub storage budget](resource-limits.md#import-stubs).
 Module stubs are not star-imported.
-A module with neither `stubs` nor a typeshed entry fails a type-checked import as unresolved:
+A host module with neither `stubs` nor a typeshed entry fails a type-checked import as unresolved:
 
 === "Python"
 
@@ -179,6 +179,18 @@ The runtime side of a host module is the entry's `module`; see
 Passing the same declarations to the model in its prompt, and to `type_check_stubs` here, is the pattern the
 [`examples/`](https://github.com/pydantic/monty/tree/main/examples) directory uses: the model sees the tool signatures,
 the checker enforces them.
+
+## Imports from mounted files
+
+A type-checked feed with a mount resolves static imports through the [normal import search](filesystem.md#importing-modules).
+In each search directory, the checker looks for a package before a module, preferring `.pyi` to `.py` for each.
+A stub-only module can resolve for type checking but still fail to import at runtime: Monty never runs a `.pyi` file.
+The checker does not report diagnostics for the bodies of imported modules, and host modules take precedence even without stubs.
+
+If the checker uses `.py` source, the first runtime load rejects a different path or source.
+After a mismatch, retry the import with the mount attached so the checker can read the current file.
+Later checks reuse loaded source, mounted stubs, and sources read only for type checking, including after restoring a snapshot.
+See [the file-module limitations](limitations/modules.md#modules-from-files) for imports that depend on runtime state.
 
 ## Sessions accumulate
 

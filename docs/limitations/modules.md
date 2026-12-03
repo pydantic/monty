@@ -250,7 +250,9 @@ Differences from CPython:
     `(name.py, line N)` suffix.
 - No bytecode is cached: each session compiles every module it imports.
     The source of an imported module stays allocated for the rest of the session, counted against `max_memory`.
-- The type checker does not read module files, so a type-checked feed that imports a file module fails with
-    `import-not-found`.
-    [Module stubs](../type-checking.md) come only with host modules, which would shadow the file; feed such code with
-    `skip_type_check=True`.
+- [Type checking file imports](../type-checking.md#imports-from-mounted-files) uses the working directory at the start
+    of the feed and the directory containing each package's `__init__.py` or `__init__.pyi`.
+    It checks local stubs, not PEP 561 `-stubs` packages or installed-package metadata.
+    It does not follow changes made by `os.chdir()` or assignments to `__path__` in the feed, or discover imports in
+    dynamically compiled code.
+    A script named `main.py` cannot type-check a mounted `import main` that resolves to `main.py`; use a different script name.

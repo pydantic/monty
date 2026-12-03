@@ -325,6 +325,10 @@ Shared source strings and duplicate entries also count separately.
 This conservative estimate prevents compact replies from expanding into large collections of files and copied sources.
 It excludes temporary string copies and the type checker's database and analysis allocations, so it does not cap peak or total session memory.
 
+A type-checked feed can discover up to 128 module candidates and read up to 16 MiB of `.pyi` and `.py` source.
+The cache of mounted stubs and source retained for type checking has the same limits on file count and source size.
+The worker requests files from the host through OS calls that count toward `max_suspensions`.
+
 ## What is not covered
 
 - **Compilation time.** Parsing and bytecode compilation happen before the VM exists and are not charged to the duration

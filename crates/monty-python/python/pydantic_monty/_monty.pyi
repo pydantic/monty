@@ -840,7 +840,8 @@ class Monty:
                 which the pool enforces itself.
             type_check: Type-check each fed snippet before executing it; each
                 successfully executed snippet is appended to the accumulated
-                context used for type-checking subsequent snippets.
+                context used for type-checking subsequent snippets. Feeds with
+                mounts prefer `.pyi` to `.py` when checking static imports.
             type_check_stubs: Stub declarations made available to type checking.
                 A host module's own stub is the `stubs` of its `ExternalModule`
                 in `external_modules`.
