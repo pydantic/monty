@@ -569,13 +569,8 @@ The mechanisms below apply when a memory check is justified:
 Do not use per-iteration `check_time()` polls for memory accounting.
 For loops allocating per item, a preflight on the result buffer cannot see what the items themselves cost.
 `tracker.check_memory_time_every(i)` is the amortized poll for that, as in
-`parse_json_array` and `re_pattern`'s match and split loops. `*args`, parsed
-JSON arrays, `str`/`bytes` split pieces and `re.findall` with at most one capture
-group are preflighted now — each killed the worker on ordinary code while listed
-as bounded-by-input above. `re.finditer` scans spans under growth and time checks,
-then preflights the whole build pass with a per-match estimate, since it cannot
-stop part way; a wider `findall` allocates per match between the checks and is
-still open. Test each graceful path in
+`parse_json_array`. `re.findall`, `re.finditer` and `re.split` scan spans under growth and time checks,
+then preflight the whole build pass, since it cannot stop part way. Test each graceful path in
 `large_allocations_are_rejected_before_the_hard_limit`
 (`crates/monty-runtime/tests/subprocess.rs`) — the interpreter's own tests
 never arm the allocator, so only subprocess tests exercise `max_memory`.

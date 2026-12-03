@@ -17,7 +17,7 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// # Implemented Methods
 ///
 /// ## Encoding/Decoding
-/// - `decode([encoding[, errors]])` - Decode to string (UTF-8, ASCII, UTF-16/32)
+/// - `decode([encoding[, errors]])` - Decode to string
 /// - `hex([sep[, bytes_per_sep]])` - Return hex string representation
 /// - `fromhex(string)` - Create bytes from hex string (classmethod)
 ///
@@ -1951,17 +1951,11 @@ fn bytes_join<'h>(separator: &impl HeapView<'h, [u8]>, iterable: Value, vm: &mut
                 if let HeapData::Bytes(b) = vm.heap.get(*heap_id) {
                     result.extend_from_slice(b.as_slice());
                 } else {
-                    let t = item.py_type_name(vm);
-                    return Err(ExcType::type_error(format!(
-                        "sequence item {index}: expected a bytes-like object, {t} found"
-                    )));
+                    return Err(ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)));
                 }
             }
             _ => {
-                let t = item.py_type_name(vm);
-                return Err(ExcType::type_error(format!(
-                    "sequence item {index}: expected a bytes-like object, {t} found"
-                )));
+                return Err(ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)));
             }
         }
         index += 1;
