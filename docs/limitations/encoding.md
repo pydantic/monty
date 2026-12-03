@@ -53,24 +53,13 @@ CPython's `encoding`/`object`/`start`/`end`/`reason` attributes are not
 exposed to sandboxed code, and the in-sandbox constructor accepts only a
 single message argument.
 
-**On the host**, codec errors carry the structured constructor fields, so
-`pydantic_monty`'s `.exception()` rebuilds a real `UnicodeDecodeError` /
-`UnicodeEncodeError` with all five CPython attributes. The host falls back
-to a plain `ValueError` carrying the formatted message (both are caught by
-`except ValueError:`) in two cases:
+**On the Python host**, `.exception()` on a codec error raised out of the sandbox returns a `UnicodeDecodeError`
+or `UnicodeEncodeError` with all five CPython attributes.
+The host instead sees a plain `ValueError` with the formatted message if:
 
-- the failing object is larger than 64 KiB, where the payload is dropped so an
-    exception cannot pin a huge input in memory outside the sandbox's
-    resource limits (CPython's exception always references the full object);
-- the exception was raised manually inside the sandbox
-    (`raise UnicodeDecodeError('msg')`), where no structured fields exist.
-
-The structured fields only travel with a *raised* exception that escapes the
-sandbox. A codec exception handled as a **value** (caught in the sandbox and
-then returned as the run result, or passed to an external function) crosses
-the boundary as a message-only exception object, so the host sees the
-`ValueError` fallback for it even though the same exception raised out of
-the sandbox would rebuild the real type.
+- the failing object is larger than 64 KiB;
+- the exception was raised manually inside the sandbox, e.g. `raise UnicodeDecodeError('msg')`;
+- the exception was returned or passed to a host function as a value.
 
 The JavaScript package does not reconstruct host-side exception instances,
 so this applies to `pydantic_monty` only.

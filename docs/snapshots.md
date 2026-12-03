@@ -373,8 +373,6 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     `{ __monty_type__: 'Type', ... }` marker in JavaScript), method calls on them
     raise `RuntimeError`, lazy attributes raise `AttributeError`, and [`ClassType`][pydantic_monty.ClassType] construction raises `RuntimeError`.
     See [host objects](host-objects.md#snapshots).
-- **The accumulated time budget travels with the dump**, so a restored session resumes where it left off rather than
-    getting a fresh budget.
 - **Only the suspension limit travels.** A restored session keeps `max_suspensions`, but the pool resets its count to
     zero, and a `max_suspensions` set on the restoring `checkout()` caps the dump's.
 - **Mounts do not travel.** Host paths are never part of a dump.
@@ -388,9 +386,6 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     the snapshot and session available for manual resolution.
     Resolve them by hand with `resume({call_id: ...})` in Python or `resume([{callId, value}])` in JavaScript.
     The same applies to a JavaScript future created with `resumeFuture()` when no host promises were registered.
-- **A dump is your own session state, not untrusted input.** Loading checks the magic, the version, the size cap and the
-    structural invariants the interpreter relies on (function metadata, for one), but it is not a security boundary:
-    load only dumps this host produced.
 - **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
     Published releases with the same dump version can read and resume each other's dumps.
     This guarantee does not extend to unreleased Git revisions.
@@ -407,8 +402,7 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     Version 16 builds also load version 13–15 dumps, restoring copied class and namedtuple names as Python strings.
     Otherwise it refuses them as too old, and the session has to be rebuilt by replaying its feeds.
     The same bytes load in-process, in a subprocess and over gRPC.
-- **Restoring a dump does not pin builtin behavior.** For example, `map` and `filter` calls executed after restore now return lazy iterators, even in previously compiled functions.
-    Lists those calls produced before the dump remain lists.
+- **Restoring a dump does not pin builtin behavior.**
 
 ## Async
 
