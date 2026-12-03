@@ -509,8 +509,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         Type::List.into()
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).items.len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).items.len()))
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {

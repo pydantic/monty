@@ -398,8 +398,8 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
         Ok(compare_bytes(self.as_slice(vm), other, op, vm))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.as_slice(vm).len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.as_slice(vm).len()))
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
@@ -486,8 +486,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
         Ok(CallResult::Value(BytesIterator::from_heap(self.id(), vm)))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).0.len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).0.len()))
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {

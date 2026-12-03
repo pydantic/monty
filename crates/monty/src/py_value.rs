@@ -656,8 +656,8 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         forward_py_value!(self, |value| value.py_type_name(vm), else self.py_type(vm).name(vm.heap, vm.interns))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        forward_py_value!(self, |value| value.py_len(vm), else None)
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        forward_py_value!(self, |value| value.py_len(vm), else Ok(None))
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
