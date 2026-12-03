@@ -421,9 +421,11 @@ impl RePattern {
         let spans = self.scan_matches(text, limit, per_segment, heap)?;
         heap.tracker.check_allocation(text.len().saturating_add(per_segment))?;
         let all_ascii = text.is_ascii();
-        let mut parts = Vec::with_capacity(spans.len() * 2 + 1);
+        let stride = self.compiled.captures_len();
+        // `spans` holds `stride` entries per match; `parts` holds two values per match plus the tail.
+        let mut parts = Vec::with_capacity(spans.len() / stride * 2 + 1);
         let mut last_end = 0;
-        for spans in spans.chunks_exact(self.compiled.captures_len()) {
+        for spans in spans.chunks_exact(stride) {
             let (start, end) = spans[0].expect("group 0 always takes part in a match");
             parts.push(Value::from_str(&text[last_end..start], heap));
             parts.push(self.build_match(text, spans, subject, all_ascii, heap));

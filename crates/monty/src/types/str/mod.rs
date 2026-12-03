@@ -229,7 +229,14 @@ impl<'h> PyStr<'h> {
             return Ok(Some(0..bytes));
         }
         let characters = self.checked_char_len(vm)?;
-        let clamp = |offset: i64| usize::try_from(offset).unwrap_or(0).min(characters);
+        // Negative offsets clamp to 0; offsets beyond `usize` (`i64::MAX` on 32-bit targets) to the end.
+        let clamp = |offset: i64| {
+            if offset <= 0 {
+                0
+            } else {
+                usize::try_from(offset).map_or(characters, |offset| offset.min(characters))
+            }
+        };
         let (start, end) = (clamp(pos), clamp(endpos));
         Ok(if start > end {
             None

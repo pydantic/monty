@@ -34,12 +34,14 @@ match CPython's, with these divergences:
 - A `repl` for `re.sub` that is neither a `str` nor callable raises
     `decoding to str: need a bytes-like object, <type> found`, as CPython does for most types.
     CPython instead raises `unhashable type` for a list, and accepts a `bytes` or `bytearray` `repl` until it joins
-    the result (`sequence item 0: expected str instance, bytes found`, or no error when nothing is replaced).
+    the result (`sequence item 0: expected str instance, bytes found`, or `bytearray found`; no error when nothing is
+    replaced).
     Like CPython, the check runs even when a negative `count` means zero
     substitutions.
 - A callable `repl` is called after every match has been found, not as each one is found.
-    Matches never depend on `repl`, so only the order of errors can differ: a scan that exceeds a resource limit
-    fails before `repl` is first called.
+    Matches never depend on `repl`, but its side effects and errors wait for the whole scan: a scan that exceeds a
+    resource limit or the backtracking limit fails before `repl` is first called, where CPython would already have
+    called it for the earlier matches.
 - `re.sub` replacement templates are not generally validated: CPython parses
     the template eagerly (even with zero matches or a negative `count`) and
     raises `PatternError` for an invalid group reference (`\2` with one
@@ -60,6 +62,8 @@ Supported: `NOFLAG`, `IGNORECASE` / `I`, `MULTILINE` / `M`, `DOTALL` / `S`,
 `VERBOSE` / `X`, `ASCII` / `A`.
 
 `ASCII` is accepted but has no effect: `\w`, `\d` and `\s` stay Unicode-aware, with or without `(?a)`.
+With `IGNORECASE` it still folds case beyond ASCII: `re.search('k', '\u212a', re.I | re.A)` matches the Kelvin sign and
+`'s'` matches `'ſ'`, where CPython finds no match.
 
 Not implemented: `LOCALE` / `L`, `DEBUG`, `UNICODE` / `U` (Unicode is always on).
 Unknown flag bits within the accepted `u16` range are
@@ -75,6 +79,8 @@ Methods: `search`, `match`, `fullmatch`, `findall`, `sub`, `split`,
 Not implemented: `subn`, `groups` (count), `groupindex` (named-group
 mapping), `scanner`.
 `search`, `match` and `fullmatch` accept `pos` and `endpos`; `findall`, `finditer` and `split` do not.
+When `pos` is past `endpos` all three return `None`, while CPython's `match` can still return an empty match at `pos`
+for some patterns: `re.compile('').match('abc', 2, 1)` is `<re.Match object; span=(2, 2), match=''>`.
 
 A non-str subject passed to a Pattern *method* raises `expected string, not {type}` rather than CPython's
 `expected string or bytes-like object, got '{type}'`. The module-level functions match CPython's wording.
@@ -106,6 +112,11 @@ These valid CPython patterns raise `re.PatternError` with a message from `fancy-
 - A match that needs a lookaround or backreference and leaves very many backtracking positions open at once, such as
     `re.match(r"x=+[^ ]*(?:'[^']*'|(?!['\"])[^> ]*)", "x='" + 'a' * 1_000_000)`, raises
     `Error executing regex: Max stack size exceeded for backtracking`.
+- A search that needs a lookaround or backreference counts backtracking steps across every start position it tries,
+    so a long subject can exhaust the limit even when each position fails quickly:
+    `re.search(r'(?=a)(a)b?c', 'ab' * 1_000_000)` raises
+    `Error executing regex: Max limit for backtracking count exceeded` where CPython returns `None`.
+    `re.match` tries only one position, so it is unaffected.
 - Patterns whose *compiled* form is very large, e.g. huge counted repeats
     like `a{5000000}` (`fancy-regex`/`regex` enforce a compiled-size limit).
 
