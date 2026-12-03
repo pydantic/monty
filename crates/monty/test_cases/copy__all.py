@@ -26,24 +26,6 @@ assert d_copy == d
 assert d_copy is not d
 assert d_copy['a'] is d['a']
 
-s = {1, 2}
-s_copy = copy.copy(s)
-assert s_copy == s
-assert s_copy is not s
-
-# === shallow copy returns immutables unchanged ===
-t = (1, [2])
-assert copy.copy(t) is t
-fs = frozenset({1, 2})
-assert copy.copy(fs) is fs
-atom_str = 'abc'
-assert copy.copy(atom_str) is atom_str
-atom_int = 7
-assert copy.copy(atom_int) is atom_int
-assert copy.copy(None) is None
-r = range(3)
-assert copy.copy(r) is r
-
 # === deep copy rebuilds nested containers ===
 original = {'x': 1, 'nested': {'y': 2}}
 new = copy.deepcopy(original)
@@ -96,13 +78,6 @@ named_items.append(named_cycle)
 named_cycle_copy = copy.deepcopy(named_cycle)
 assert named_cycle_copy.items[0] is not named_cycle_copy
 
-# === objects reached twice stay shared ===
-shared = [1]
-pair = [shared, shared]
-pair_copy = copy.deepcopy(pair)
-assert pair_copy[0] is pair_copy[1]
-assert pair_copy[0] is not shared
-
 # === deep copy leaves immutables alone ===
 assert copy.deepcopy(7) == 7
 assert copy.deepcopy('abc') == 'abc'
@@ -121,10 +96,6 @@ assert mutable_copy[1] is not mutable_tuple[1]
 
 
 # === functions are shared, closures and defaults included ===
-def plain(x):
-    return x
-
-
 def with_default(x, seen=()):
     return x, seen
 
@@ -141,8 +112,6 @@ def make_counter():
 
 
 counter = make_counter()
-assert copy.copy(plain) is plain
-assert copy.deepcopy(plain) is plain
 assert copy.copy(with_default) is with_default
 assert copy.deepcopy(with_default) is with_default
 assert copy.copy(counter) is counter

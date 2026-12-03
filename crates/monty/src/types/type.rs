@@ -275,7 +275,7 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `bool(x=False, /)`: the truth value of `x`.
 pub(crate) fn bool_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let Some(v) = args.get_zero_one_arg("bool", vm.heap)? else {
+    let Some(v) = args.reject_kwargs("bool", vm.heap)?.get_zero_one_arg("bool", vm.heap)? else {
         return Ok(Value::Bool(false));
     };
     defer_drop!(v, vm);
