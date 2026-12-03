@@ -921,15 +921,13 @@ impl Worker {
                 }
             }
         }
-        let PendingFeed {
-            repl,
-            code,
-            inputs,
-            imports,
-            ..
-        } = *pending;
+        let files = match pending.imports.take().map(ImportFiles::into_files).transpose() {
+            Ok(files) => files.unwrap_or_default(),
+            Err(exc) => return self.fail_pending_feed(pending, &exc),
+        };
+        let PendingFeed { repl, code, inputs, .. } = *pending;
         if let Some(state) = &mut self.type_check {
-            state.pending_module_files = imports.map_or_else(Default::default, ImportFiles::into_files);
+            state.pending_module_files = files;
         }
         // already found within the bound on arrival, so this cannot fail
         let checked = match repl.check_source(&code) {
@@ -1001,8 +999,13 @@ impl Worker {
             (TypeCheckRequest::File(_), ExtFunctionResult::Future(_)) => {
                 return protocol_violation("type-check import cannot be answered with a future");
             }
-            (TypeCheckRequest::File(search), ExtFunctionResult::Error(_)) if search.optional => None,
-            (_, ExtFunctionResult::Error(exc)) => Some(exc),
+            (TypeCheckRequest::File(search), ExtFunctionResult::Error(exc)) => pending
+                .imports
+                .as_mut()
+                .expect("file discovery in progress")
+                .record_read_error(search, exc)
+                .err(),
+            (TypeCheckRequest::Stubs(_), ExtFunctionResult::Error(exc)) => Some(exc),
             (TypeCheckRequest::File(_), ExtFunctionResult::NotFound(_)) => None,
             (TypeCheckRequest::File(_), ExtFunctionResult::Return(_)) => {
                 return protocol_violation("type-check import must be answered with a module file or not-found");
@@ -1092,6 +1095,7 @@ impl Worker {
                         .as_ref()
                         .and_then(|state| state.pending_module_files.get(&import.module))
                         .filter(|file| !file.is_stub())
+                    && !matches!(result, ExtFunctionResult::Error(_) | ExtFunctionResult::NotFound(_))
                     && !matches!(&result, ExtFunctionResult::ModuleFile(file) if file == expected)
                 {
                     let exc =

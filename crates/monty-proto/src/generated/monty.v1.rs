@@ -715,8 +715,8 @@ pub mod ext_function_result {
         /// suspension; the worker computes it from its retained call payload.
         #[prost(message, tag = "5")]
         NotHandled(super::Unit),
-        /// A `.py` file for Import, or a `.pyi` or `.py` file for ImportStubs.file.
-        /// Only Import runs the file.
+        /// Answers an Import or ImportStubs.file with a non-empty search_path.
+        /// Import runs a `.py` file; ImportStubs.file reads `.pyi` or `.py` without running it.
         #[prost(message, tag = "6")]
         ModuleFile(super::ModuleFile),
     }

@@ -320,9 +320,13 @@ pub enum TurnEvent {
     /// Answer host imports from the caller's modules before other handlers.
     /// [`OsFunctionCall::Import`] takes a module value, or, failing that, the module's
     /// [`ResumeValue::ModuleFile`] from its search path (the caller's `os` handler, then
-    /// [`Checkout::read_from_mounts`]). The sandbox runs the file; `NotFound` / `NotHandled` raise the import's miss error.
-    /// `import_stubs` asks for either host declarations ([`OsFunctionCall::ImportStubs`]) or a
-    /// file for the checker ([`OsFunctionCall::ImportTypeFile`]).
+    /// [`Checkout::read_from_mounts`]). `NotFound` or `NotHandled` raise `ModuleNotFoundError`,
+    /// or `ImportError` when `from pkg import sub` cannot find `sub` in `pkg`.
+    /// Errors reading or running the file are raised at the import.
+    ///
+    /// Answer [`OsFunctionCall::ImportStubs`] with a dict of module names to `.pyi` text or
+    /// `None` for host modules without stubs; omit unserved names or answer `NotHandled` if none are served.
+    /// Answer [`OsFunctionCall::ImportTypeFile`] with a `.pyi` or `.py` file for the checker, or a miss.
     OsCall {
         function_name: String,
         /// One arena holding every positional and keyword argument.
@@ -1208,22 +1212,16 @@ impl Checkout {
         else {
             return Err(PoolError::Protocol("no suspended call to resume".into()));
         };
-        if let Some(OsFunctionCall::ImportStubs(asked)) = os_call.as_deref() {
-            match &value {
-                ResumeValue::Return(answer) => {
-                    validate_import_stubs_answer(answer, asked)
-                        .map_err(|message| PoolError::Protocol(message.into()))?;
-                }
-                ResumeValue::Future => {
-                    return Err(PoolError::Protocol(
-                        "import_stubs cannot be answered with a future".into(),
-                    ));
-                }
-                ResumeValue::Error(_)
-                | ResumeValue::NotFound
-                | ResumeValue::NotHandled
-                | ResumeValue::ModuleFile(_) => {}
+        match (os_call.as_deref(), &value) {
+            (Some(OsFunctionCall::ImportStubs(asked)), ResumeValue::Return(answer)) => {
+                validate_import_stubs_answer(answer, asked).map_err(|message| PoolError::Protocol(message.into()))?;
             }
+            (Some(OsFunctionCall::ImportStubs(_) | OsFunctionCall::ImportTypeFile(_)), ResumeValue::Future) => {
+                return Err(PoolError::Protocol(
+                    "import_stubs cannot be answered with a future".into(),
+                ));
+            }
+            _ => {}
         }
         let (call_id, function_name, is_os_call) = (*call_id, function_name.clone(), os_call.is_some());
         if matches!(value, ResumeValue::NotHandled) && !is_os_call {

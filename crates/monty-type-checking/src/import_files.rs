@@ -35,11 +35,11 @@ pub fn resolve_import_files(
                 guard_source(&file)?;
                 imports.add(search.args.module, file).map_err(discovery_error)?;
             }
-            Some(ExtFunctionResult::Error(exc)) if !search.optional => return Err(exc),
+            Some(ExtFunctionResult::Error(exc)) => imports.record_read_error(&search, exc)?,
             _ => {}
         }
     }
-    Ok(imports.into_files())
+    imports.into_files()
 }
 
 /// The next file lookup in the static dependency graph.
@@ -56,6 +56,7 @@ pub struct ImportFiles {
     queued: VecDeque<String>,
     seen: BTreeMap<String, bool>,
     files: BTreeMap<String, ModuleFile>,
+    optional_errors: Vec<(String, MontyException)>,
     source_bytes: usize,
 }
 
@@ -116,10 +117,27 @@ impl ImportFiles {
         Ok(())
     }
 
-    /// Returns the files discovered for this check, keyed by module name.
-    #[must_use]
-    pub fn into_files(self) -> BTreeMap<String, ModuleFile> {
-        self.files
+    /// A failed optional probe matters only if a later dependency requires the module.
+    pub fn record_read_error(&mut self, search: &ImportSearch, exc: MontyException) -> Result<(), MontyException> {
+        if search.optional {
+            self.optional_errors.push((search.args.module.clone(), exc));
+            Ok(())
+        } else {
+            Err(exc)
+        }
+    }
+
+    /// Returns the files keyed by module name, or the first deferred error for a required module.
+    pub fn into_files(self) -> Result<BTreeMap<String, ModuleFile>, MontyException> {
+        if let Some((_, exc)) = self
+            .optional_errors
+            .into_iter()
+            .find(|(name, _)| self.seen.get(name) == Some(&false))
+        {
+            Err(exc)
+        } else {
+            Ok(self.files)
+        }
     }
 
     /// Queues each parent before the module that needs it.

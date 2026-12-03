@@ -253,4 +253,4 @@ Differences from CPython:
     It checks local stubs, not PEP 561 `-stubs` packages or installed-package metadata.
     It does not follow changes made by `os.chdir()` or assignments to `__path__` in the feed, or discover imports in
     dynamically compiled code.
-    A script named `main.py` cannot type-check a mounted `import main`; use a different script name.
+    A script named `main.py` cannot type-check a mounted `import main` that resolves to `main.py`; use a different script name.

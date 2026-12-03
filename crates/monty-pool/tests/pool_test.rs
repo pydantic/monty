@@ -609,30 +609,90 @@ async fn mounted_imports_are_type_checked_before_execution() {
 }
 
 #[tokio::test]
-async fn mounted_imports_cannot_execute_different_source_than_was_checked() {
+async fn mounted_runtime_imports_verify_source_and_preserve_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("helpers.py");
-    fs::write(&path, "value: int = 42\n").unwrap();
-    let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let read_error = MontyException::new(ExcType::OSError, Some("cannot read helpers.py".to_owned()));
+    for (answer, exc_type, message) in [
+        (
+            Some(ResumeValue::Error(read_error)),
+            ExcType::OSError,
+            "cannot read helpers.py",
+        ),
+        (
+            Some(ResumeValue::NotFound),
+            ExcType::ModuleNotFoundError,
+            "No module named 'helpers'",
+        ),
+        (
+            None,
+            ExcType::RuntimeError,
+            "module 'helpers' changed after type checking",
+        ),
+    ] {
+        fs::write(&path, "value: int = 42\n").unwrap();
+        let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+        let mut session = pool.checkout(&type_checked()).await.unwrap();
+        let event = session
+            .feed("import helpers\nhelpers.value", vec![], mount, false, &mut no_print)
+            .await
+            .unwrap();
+        assert_eq!(expect_import_stubs(event), ["helpers"]);
+        let event = session.resume(ResumeValue::NotFound, &mut no_print).await.unwrap();
+        let args = expect_import_args_for(event, IMPORT_STUBS_CALL);
+        let err = session.resume(ResumeValue::Future, &mut no_print).await.unwrap_err();
+        assert!(matches!(err, PoolError::Protocol(_)), "expected Protocol, got {err:?}");
+        let checked = read_mounted_import(&mut session, &args, true).await;
+        let event = session.resume(checked, &mut no_print).await.unwrap();
+        let args = expect_import_args(event);
+        let answer = if let Some(answer) = answer {
+            answer
+        } else {
+            fs::write(&path, "value: str = 'different'\n").unwrap();
+            read_mounted_import(&mut session, &args, false).await
+        };
+        let err = session.resume(answer, &mut no_print).await.unwrap_err();
+        let PoolError::Runtime(exc) = err else {
+            panic!("expected Runtime, got {err:?}");
+        };
+        assert_eq!(exc.exc_type(), exc_type);
+        assert_eq!(exc.message(), Some(message));
+        session.finish().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn mounted_imports_report_probe_errors_if_a_dependency_requires_the_module() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("pkg")).unwrap();
+    fs::write(dir.path().join("pkg/__init__.py"), "child = 42\n").unwrap();
+    fs::write(dir.path().join("pkg/child.py"), [0xff]).unwrap();
+    fs::write(dir.path().join("trigger.py"), "import pkg.child\n").unwrap();
+    let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
     let pool = Pool::new(config()).await.unwrap();
     let mut session = pool.checkout(&type_checked()).await.unwrap();
-    let event = session
-        .feed("from helpers import value\nvalue", vec![], mount, false, &mut no_print)
-        .await
-        .unwrap();
-    assert_eq!(expect_import_stubs(event), ["helpers"]);
-    let event = session.resume(ResumeValue::NotFound, &mut no_print).await.unwrap();
-    let args = expect_import_args_for(event, IMPORT_STUBS_CALL);
-    let answer = read_mounted_import(&mut session, &args, true).await;
-    let event = session.resume(answer, &mut no_print).await.unwrap();
-    let args = expect_import_args(event);
-    fs::write(&path, "value: str = 'different'\n").unwrap();
-    let answer = read_mounted_import(&mut session, &args, false).await;
-    let err = session.resume(answer, &mut no_print).await.unwrap_err();
+
+    let first = session
+        .feed("from pkg import child\nchild", vec![], mount(), false, &mut no_print)
+        .await;
+    let event = answer_mounted_type_check(&mut session, first, true).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(42));
+
+    let first = session
+        .feed(
+            "from pkg import child\nimport trigger",
+            vec![],
+            mount(),
+            false,
+            &mut no_print,
+        )
+        .await;
+    let err = answer_mounted_type_check(&mut session, first, false).await.unwrap_err();
     let PoolError::Runtime(exc) = err else {
         panic!("expected Runtime, got {err:?}");
     };
-    assert_eq!(exc.message(), Some("module 'helpers' changed after type checking"));
+    assert_eq!(exc.exc_type(), ExcType::UnicodeDecodeError);
     session.finish().await.unwrap();
 }
 

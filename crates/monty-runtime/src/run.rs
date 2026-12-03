@@ -720,7 +720,8 @@ impl HostOs {
         if let OsFunctionCall::Import(args) = &call {
             let result = self.find_import_file(args).unwrap_or_else(|| call.no_handler_result());
             return if let Some(expected) = self.checked_files.get(&args.module).filter(|file| !file.is_stub())
-                && !matches!(&result, ExtFunctionResult::ModuleFile(file) if file == expected)
+                && let ExtFunctionResult::ModuleFile(actual) = &result
+                && actual != expected
             {
                 MontyException::new(
                     ExcType::RuntimeError,

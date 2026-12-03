@@ -453,13 +453,13 @@ impl OsFunctionCall {
         primary.into_iter().chain(dst)
     }
 
-    /// The answer when no handler accepted this call: `not_found` for an import,
-    /// which the sandbox raises as `ModuleNotFoundError`, no hints (`{}`) for
-    /// `get_type_hints`, else the [`on_no_handler`](Self::on_no_handler) exception.
+    /// The answer when no handler accepted this call: `not_found` for imports
+    /// and type-check file lookups, no hints (`{}`) for `get_type_hints`, else
+    /// the [`on_no_handler`](Self::on_no_handler) exception.
     #[must_use]
     pub fn no_handler_result(&self) -> ExtFunctionResult {
         match self {
-            Self::Import(_) => ExtFunctionResult::NotFound(IMPORT_CALL.to_owned()),
+            Self::Import(_) | Self::ImportTypeFile(_) => ExtFunctionResult::NotFound(self.name().to_owned()),
             Self::GetTypeHints(_) => ExtFunctionResult::Return(MontyObject::dict([])),
             _ => ExtFunctionResult::Error(self.on_no_handler()),
         }

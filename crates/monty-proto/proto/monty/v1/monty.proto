@@ -583,8 +583,8 @@ message ExtFunctionResult {
     // calls, RuntimeError for the rest). Only valid answering an `OsCall`
     // suspension; the worker computes it from its retained call payload.
     Unit not_handled = 5;
-    // A `.py` file for Import, or a `.pyi` or `.py` file for ImportStubs.file.
-    // Only Import runs the file.
+    // Answers an Import or ImportStubs.file with a non-empty search_path.
+    // Import runs a `.py` file; ImportStubs.file reads `.pyi` or `.py` without running it.
     ModuleFile module_file = 6;
   }
 }

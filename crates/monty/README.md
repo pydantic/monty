@@ -138,7 +138,7 @@ A host with no such module can answer `ExtFunctionResult::ModuleFile` with the m
 `find_module_file` reads them in turn with a function the host supplies (a missing file moves on, any other read error
 is the answer), and `MountTable::read_module` reads one through the mounts.
 The sandbox runs the file as the module and caches it for the session.
-`MontyRepl::cached_module_source` returns the source of the cached load for hosts that type-check imports.
+`MontyRepl::cached_module_source` returns the cached load's virtual path and source, if recorded.
 `ExtFunctionResult::NotFound` (what `OsFunctionCall::no_handler_result` answers), or running without a host, raises
 `ModuleNotFoundError`; an exception the host raises for the import is raised as it is.
 The worker requests module type stubs through `OsFunctionCall::ImportStubs`; the interpreter never raises it.

@@ -187,7 +187,7 @@ impl MontyRepl {
         !self.state.modules.is_empty()
     }
 
-    /// Whether this session already has a file module of this name.
+    /// Whether this session has cached a file module of this name, including vendored Python modules.
     #[must_use]
     pub fn is_file_module_cached(&self, module: &str) -> bool {
         self.state.modules.get_id(module).is_some()
