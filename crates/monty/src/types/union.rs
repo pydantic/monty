@@ -20,7 +20,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload},
     intern::StaticStrings,
     types::{
-        LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
+        LazyHeapSet, PyTrait, Tuple, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
         str::PyStr,
     },
     value::{VALUE_SIZE, Value},
@@ -122,7 +122,7 @@ impl Union {
     /// running to completion.
     pub(crate) fn from_members(members: Vec<Value>, vm: &mut VM<'_>) -> RunResult<Value> {
         defer_drop!(members, vm);
-        let mut guard = DropGuard::new(TupleVec::new(), vm);
+        let mut guard = DropGuard::new(Vec::new(), vm);
         let (flat, vm) = guard.as_parts_mut();
         for (index, member) in members.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
@@ -187,7 +187,7 @@ impl Union {
 
 /// Appends `member` to `flat` unless an equal member is already there.
 /// `None` is stored as `NoneType`, which is what `__args__` reports.
-fn push_unique(flat: &mut TupleVec, member: &Value, vm: &mut VM<'_>) -> RunResult<()> {
+fn push_unique(flat: &mut Vec<Value>, member: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     let member = match member {
         Value::None => Value::Builtin(Builtins::Type(Type::NoneType)),
         other => other.clone_with_heap(vm),

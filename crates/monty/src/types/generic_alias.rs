@@ -18,7 +18,7 @@ use std::{
 
 use ahash::{AHashMap, AHasher};
 use serde::{Deserialize, Serialize};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -34,7 +34,7 @@ use crate::{
     intern::StaticStrings,
     types::{
         LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, Union, instance::class_name, key_hash::hash_or_culprit,
-        list::repr_should_truncate, str::PyStr, tuple::TupleVec,
+        list::repr_should_truncate, str::PyStr,
     },
     value::{Marker, VALUE_SIZE, Value},
 };
@@ -392,8 +392,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                 vm.heap.tracker().check_allocation(count.saturating_mul(VALUE_SIZE))?;
                 let metadata = args.get(vm.heap).as_slice()[1..]
                     .iter()
-                    .map(|item| item.clone_with_heap(vm.heap))
-                    .collect();
+                    .map(|item| item.clone_with_heap(vm.heap));
                 Ok(Some(CallResult::Value(Tuple::allocate(metadata, vm.heap))))
             }
             _ => match origin {
@@ -500,7 +499,7 @@ fn none_to_none_type(key: Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Val
             key.drop_with(vm);
             return Err(err.into());
         }
-        let mut converted = smallvec![];
+        let mut converted = Vec::new();
         for index in 0..count {
             let item = items.clone_item(index, vm);
             converted.push(if index < limit && matches!(item, Value::None) {
@@ -541,7 +540,7 @@ fn flatten_annotated(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 vm.heap
                     .tracker()
                     .check_allocation((inner_count + count - 1).saturating_mul(VALUE_SIZE))?;
-                let mut flattened = TupleVec::with_capacity(inner_count + count - 1);
+                let mut flattened = Vec::with_capacity(inner_count + count - 1);
                 for index in 0..inner_count {
                     flattened.push(inner_items.clone_item(index, vm));
                 }
@@ -567,7 +566,7 @@ fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     let written = if matches!(key.read_heap(vm), Some(HeapReadOutput::Tuple(_))) {
         tuple_items(key, vm)?
     } else {
-        smallvec![key.clone_with_heap(vm)]
+        vec![key.clone_with_heap(vm)]
     };
     // One level of flattening: a nested `Literal` was normalised when it was
     // built. The flattened buffer and the deduplicated one it feeds are
@@ -581,11 +580,11 @@ fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     vm.heap
         .tracker()
         .check_allocation(total.saturating_mul(2 * VALUE_SIZE))?;
-    let mut flattened_guard = DropGuard::new(TupleVec::with_capacity(total), vm);
+    let mut flattened_guard = DropGuard::new(Vec::with_capacity(total), vm);
     let (flattened, vm) = flattened_guard.as_parts_mut();
-    for index in 0..written.len() {
+    for (index, slot) in written.iter_mut().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
-        let value = mem::replace(&mut written[index], Value::None);
+        let value = mem::replace(slot, Value::None);
         let nested = match value.read_as::<GenericAlias>(vm.heap) {
             Some(alias) if alias.get(vm.heap).origin == LITERAL => Some(alias.parts(vm).1),
             _ => None,
@@ -604,13 +603,13 @@ fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     // when a comparison fails. Hashable values are bucketed by type and hash,
     // keeping deduplication linear; unhashable ones are compared one by one.
     defer_drop_mut!(flattened, vm);
-    let mut params_guard = DropGuard::new(TupleVec::new(), vm);
+    let mut params_guard = DropGuard::new(Vec::new(), vm);
     let (params, vm) = params_guard.as_parts_mut();
     let mut buckets: AHashMap<(TypeRef, u64), SmallVec<[usize; 1]>> = AHashMap::new();
     let mut unhashable: Vec<usize> = Vec::new();
-    for index in 0..flattened.len() {
+    for (index, slot) in flattened.iter_mut().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
-        let value = mem::replace(&mut flattened[index], Value::None);
+        let value = mem::replace(slot, Value::None);
         let mut value_guard = DropGuard::new(value, vm);
         let (value, vm) = value_guard.as_parts_mut();
         let bucket = value.py_hash(vm)?.map(|hash| (value.py_type(vm), hash.raw()));
@@ -747,9 +746,9 @@ fn callable_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         vm.heap
             .tracker()
             .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
-        items.cloned(vm.heap).collect::<TupleVec>()
+        items.cloned(vm.heap).collect::<Vec<Value>>()
     } else {
-        smallvec![params.clone_with_heap(vm)]
+        vec![params.clone_with_heap(vm)]
     };
     flattened.push(pair.clone_item(1, vm));
     Ok(Tuple::allocate(flattened, vm.heap))
@@ -775,7 +774,7 @@ fn is_abc_form(form: Marker) -> bool {
 }
 
 /// Owned clones of a tuple's items, preflighted like any container copy.
-fn tuple_items(tuple: &Value, vm: &mut VM<'_>) -> RunResult<TupleVec> {
+fn tuple_items(tuple: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
     let Some(items) = tuple.read_as::<Tuple>(vm.heap) else {
         unreachable!("GenericAlias::args is always a tuple")
     };
@@ -820,7 +819,8 @@ pub(crate) fn call_alias_with(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Val
         defer_drop!(inner, vm);
         let count = stored.get(vm.heap).as_slice().len();
         vm.heap.tracker().check_allocation(count.saturating_mul(VALUE_SIZE))?;
-        let mut items = smallvec![inner.clone_with_heap(vm)];
+        let mut items = Vec::with_capacity(count);
+        items.push(inner.clone_with_heap(vm));
         for index in 1..count {
             items.push(stored.clone_item(index, vm));
         }

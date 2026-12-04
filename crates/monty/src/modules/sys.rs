@@ -306,7 +306,7 @@ fn builtin_module_names(vm: &VM<'_>) -> Value {
     let mut names: SmallVec<[&str; 32]> = StandardLib::names().collect();
     names.sort_unstable();
 
-    let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
+    let values = names.into_iter().map(|name| Value::from_str(name, vm.heap));
     Tuple::allocate(values, vm.heap)
 }
 

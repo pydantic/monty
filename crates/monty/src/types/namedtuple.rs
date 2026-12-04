@@ -54,7 +54,7 @@ use crate::{
         sequence::SequenceItems,
         slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
         str::PyStr,
-        tuple::{TupleVec, tuple_items_allocation_size},
+        tuple::tuple_items_allocation_size,
     },
     value::{EitherStr, Value},
 };
@@ -256,12 +256,8 @@ impl<'h> HeapRead<'h, NamedTuple> {
         self.get(vm.heap).items[index].clone_with_heap(vm)
     }
 
-    pub(crate) fn cloned_items<Items: Extend<Value>>(
-        &self,
-        vm: &VM<'h>,
-        with_capacity: impl FnOnce(usize) -> Items,
-    ) -> RunResult<Items> {
-        SequenceItems::from_slice(self.get(vm.heap).items()).collect_cloned(vm.heap, with_capacity)
+    pub(crate) fn cloned_items(&self, vm: &VM<'h>) -> RunResult<Vec<Value>> {
+        SequenceItems::from_slice(self.get(vm.heap).items()).to_vec(vm.heap)
     }
 
     /// Returns a stack-borrowed lending iterator over the named tuple's items,
@@ -426,7 +422,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         // A slice degrades to a plain tuple, as in CPython — the field names
         // describe the original instance only, so they cannot survive a slice.
         if let Some(slice_obj) = key.get_as::<Slice>(vm.heap) {
-            let items = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_vec().iter(), |v| {
+            let items: Vec<_> = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_vec().iter(), |v| {
                 v.clone_with_heap(vm)
             })?;
             return Ok(Tuple::allocate(items, vm.heap));
@@ -480,7 +476,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         }
         let total = repeated_len(len, count, mem::size_of::<Value>())?;
         check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, vm.heap.tracker())?;
-        let mut items = TupleVec::new();
+        let mut items = Vec::new();
         items
             .try_reserve_exact(total)
             .map_err(|_| ExcType::allocation_too_large())?;
@@ -665,7 +661,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
     /// `sys.version_info.__getnewargs__()` is `((3, 14, ...),)`, one level deeper.
     fn method_getnewargs(&self, vm: &mut VM<'h>, args: ArgValues, from_factory: bool) -> RunResult<Value> {
         args.check_zero_args("__getnewargs__", vm.heap)?;
-        let items = self.cloned_items(vm, TupleVec::with_capacity)?;
+        let items = self.cloned_items(vm)?;
         let values = Tuple::allocate(items, vm.heap);
         if from_factory {
             Ok(values)
@@ -933,7 +929,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             _ if attr.as_str(vm) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
             _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::Builtin(Builtins::Type(Type::Tuple)), vm.heap),
             _ if attr.as_str(vm) == "__mro__" => {
-                let items = TypeRef::Class(self.id())
+                let items: Vec<_> = TypeRef::Class(self.id())
                     .mro(vm.heap)
                     .map(|ty| ty.to_value(vm.heap))
                     .collect();
@@ -1107,15 +1103,28 @@ pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> Ru
     result.unwrap_or_else(|| Ok(CmpOrder::Ordered(a_len.cmp(&b_len))))
 }
 
-/// Checks and reserves the full result buffer before cloning either operand.
+/// Checks the result's backing storage before cloning the operands.
 fn concatenate_tuple_items(
     left: SequenceItems<'_>,
     right: SequenceItems<'_>,
     heap: &HeapReader<'_>,
 ) -> RunResult<Value> {
-    let len = left.len().saturating_add(right.len());
-    heap.tracker().check_allocation(tuple_items_allocation_size(len))?;
-    let mut items = TupleVec::new();
+    let left_len = left.len();
+    let len = left_len.saturating_add(right.len());
+    let allocation_size = tuple_items_allocation_size(len);
+    if allocation_size == 0 {
+        let items = (0..len).map(|index| {
+            if index < left_len {
+                left.clone_item(index, heap)
+            } else {
+                right.clone_item(index - left_len, heap)
+            }
+        });
+        return Ok(Tuple::allocate(items, heap));
+    }
+
+    heap.tracker().check_allocation(allocation_size)?;
+    let mut items = Vec::new();
     items
         .try_reserve_exact(len)
         .map_err(|_| ExcType::allocation_too_large())?;
@@ -1290,8 +1299,7 @@ fn clone_names(names: &[EitherStr], heap: &HeapReader<'_>) -> Vec<EitherStr> {
 
 /// Builds a tuple `Value` of the given field names (as string values).
 fn fields_tuple_from(names: &[EitherStr], vm: &VM<'_>) -> Value {
-    let mut items = TupleVec::with_capacity(names.len());
-    items.extend(names.iter().map(|name| name.clone_with_heap(vm.heap).into_value()));
+    let items = names.iter().map(|name| name.clone_with_heap(vm.heap).into_value());
     Tuple::allocate(items, vm.heap)
 }
 
@@ -1326,13 +1334,9 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, NamedTuple> {
     /// Copies a named tuple, keeping its name, fields and originating class.
     #[inline(never)]
     fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let items = deep_copy_slots(
-            self.get(vm.heap).field_names().len(),
-            memo,
-            vm,
-            Vec::with_capacity,
-            |index, vm| self.clone_item(index, vm),
-        )?;
+        let items = deep_copy_slots(self.get(vm.heap).field_names().len(), memo, vm, |index, vm| {
+            self.clone_item(index, vm)
+        })?;
         Ok(self.allocate_like(items, vm))
     }
 }

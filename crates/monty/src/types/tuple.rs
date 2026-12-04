@@ -8,7 +8,6 @@ use std::{
 };
 
 use monty_macros::pyattrs;
-use smallvec::{SmallVec, smallvec};
 
 use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
 use crate::{
@@ -25,6 +24,7 @@ use crate::{
         LazyHeapSet, Slice, Type, TypeRef,
         key_hash::hash_or_culprit,
         list::repr_sequence_fmt,
+        sequence::SequenceItems,
         slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
     },
     value::{VALUE_SIZE, Value},
@@ -33,10 +33,7 @@ use crate::{
 /// Tuple items stay inline up to the capacity allowed by the target's heap slot.
 const TUPLE_INLINE_CAPACITY: usize = if cfg!(target_pointer_width = "64") { 3 } else { 2 };
 
-/// Scratch buffer for callers that gather tuple items incrementally.
-pub(crate) type TupleVec = SmallVec<[Value; TUPLE_INLINE_CAPACITY]>;
-
-/// Backing storage for a `TupleVec` reserved with `with_capacity(len)`.
+/// Backing storage for a tuple with the given length.
 pub(crate) fn tuple_items_allocation_size(len: usize) -> usize {
     if len <= TUPLE_INLINE_CAPACITY {
         0
@@ -107,41 +104,6 @@ impl TupleItems {
     }
 }
 
-impl From<TupleVec> for TupleItems {
-    fn from(mut items: TupleVec) -> Self {
-        match items.len() {
-            0 => Self::Empty,
-            1 => Self::One([items.pop().expect("one item")]),
-            2 => {
-                let second = items.pop().expect("two items");
-                let first = items.pop().expect("first item");
-                Self::Two([first, second])
-            }
-            #[cfg(target_pointer_width = "64")]
-            3 => {
-                let third = items.pop().expect("third item");
-                let second = items.pop().expect("second item");
-                let first = items.pop().expect("first item");
-                Self::Three([first, second, third])
-            }
-            _ => Self::Many(items.into_vec()),
-        }
-    }
-}
-
-impl From<TupleItems> for TupleVec {
-    fn from(items: TupleItems) -> Self {
-        match items {
-            TupleItems::Empty => Self::new(),
-            TupleItems::One([item]) => smallvec![item],
-            TupleItems::Two([first, second]) => smallvec![first, second],
-            #[cfg(target_pointer_width = "64")]
-            TupleItems::Three([first, second, third]) => smallvec![first, second, third],
-            TupleItems::Many(items) => Self::from_vec(items),
-        }
-    }
-}
-
 // Snapshots store the same item sequence on every target.
 impl serde::Serialize for TupleItems {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -151,7 +113,8 @@ impl serde::Serialize for TupleItems {
 
 impl<'de> serde::Deserialize<'de> for TupleItems {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        <TupleVec as serde::Deserialize>::deserialize(deserializer).map(Self::from)
+        <Vec<Value> as serde::Deserialize>::deserialize(deserializer)
+            .map(|items| Self::from_exact_iter(items.into_iter()))
     }
 }
 
@@ -199,17 +162,12 @@ impl Tuple {
 
     /// Stores the three items inline on 64-bit targets.
     pub(crate) fn three(items: [Value; 3], heap: &Heap) -> Value {
-        Self::allocate_from_iter(items.into_iter(), heap)
+        Self::allocate(items, heap)
     }
 
     /// Takes ownership of the items and returns the empty tuple singleton when there are none.
-    pub(crate) fn allocate(items: TupleVec, heap: &Heap) -> Value {
-        Self::allocate_items(items.into(), heap)
-    }
-
-    /// Builds the tuple directly from an iterator with a known length.
-    pub(crate) fn allocate_from_iter(items: impl ExactSizeIterator<Item = Value>, heap: &Heap) -> Value {
-        Self::allocate_items(TupleItems::from_exact_iter(items), heap)
+    pub(crate) fn allocate(items: impl IntoIterator<Item = Value, IntoIter: ExactSizeIterator>, heap: &Heap) -> Value {
+        Self::allocate_items(TupleItems::from_exact_iter(items.into_iter()), heap)
     }
 
     /// Moves values from the top of the VM stack into their tuple.
@@ -268,7 +226,7 @@ impl Tuple {
             // Named tuples still need conversion to a plain tuple.
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
             Some(v) => {
-                let items = collect_owned_iterable(v, vm)?;
+                let items: Vec<_> = collect_owned_iterable(v, vm)?;
                 Ok(Self::allocate(items, vm.heap))
             }
         }
@@ -281,36 +239,15 @@ impl From<Tuple> for Vec<Value> {
     }
 }
 
-impl From<Tuple> for TupleVec {
-    fn from(tuple: Tuple) -> Self {
-        tuple.items.into()
-    }
-}
-
 impl<'h> HeapRead<'h, Tuple> {
     /// Clones the item at the given index with proper refcount management.
     pub(crate) fn clone_item(&self, index: usize, vm: &mut VM<'h>) -> Value {
         self.get(vm.heap).as_slice()[index].clone_with_heap(vm)
     }
 
-    /// Clones every item into a plain `Vec`, for the namedtuple orderings in
-    /// [`cmp_item_seqs`](crate::types::namedtuple::cmp_item_seqs).
+    /// Checks the allocation budget before cloning the tuple's items.
     pub(crate) fn cloned_items(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
-        Ok(self.clone_all_items(vm)?.into_vec())
-    }
-
-    /// Clones all items from this tuple with proper refcount management.
-    ///
-    /// Preflights the slot bytes so an over-budget clone raises a graceful
-    /// `MemoryError` instead of bursting past the allocator's hard limit.
-    fn clone_all_items(&self, vm: &mut VM<'h>) -> RunResult<TupleVec> {
-        let len = self.get(vm.heap).as_slice().len();
-        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-        let mut result = TupleVec::with_capacity(len);
-        for i in 0..len {
-            result.push(self.clone_item(i, vm));
-        }
-        Ok(result)
+        SequenceItems::from_slice(self.get(vm.heap).as_slice()).to_vec(vm.heap)
     }
 
     /// Returns a stack-borrowed lending iterator over the tuple's items,
@@ -464,7 +401,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         // Check for slice first (Value::Ref pointing to HeapData::Slice)
         if let Some(slice_obj) = key.get_as::<Slice>(vm.heap) {
-            let items = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_slice().iter(), |v| {
+            let items: Vec<_> = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_slice().iter(), |v| {
                 v.clone_with_heap(vm)
             })?;
             return Ok(Tuple::allocate(items, vm.heap));
@@ -568,11 +505,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let Some(other) = other.read_as::<Tuple>(vm.heap) else {
             return Ok(None);
         };
-        // The guard releases our clones if cloning `other` hits the memory limit.
-        let mut items = DropGuard::new(self.clone_all_items(vm)?, vm);
-        let (left, vm) = items.as_parts_mut();
-        left.extend(other.clone_all_items(vm)?);
-        let (items, vm) = items.into_parts();
+        let left = self.get(vm.heap).as_slice();
+        let right = other.get(vm.heap).as_slice();
+        let len = left.len().saturating_add(right.len());
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        let mut items = Vec::with_capacity(len);
+        items.extend(left.iter().chain(right).map(|item| item.clone_with_heap(vm.heap)));
         Ok(Some(Tuple::allocate(items, vm.heap)))
     }
 
@@ -586,7 +524,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         }
         let total = repeated_len(len, count, VALUE_SIZE)?;
         check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
-        let mut items = TupleVec::new();
+        let mut items = Vec::new();
         items
             .try_reserve_exact(total)
             .map_err(|_| ExcType::allocation_too_large())?;
@@ -767,13 +705,9 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
     /// a tuple of immutables copies to itself, as in CPython.
     #[inline(never)]
     fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let items = deep_copy_slots(
-            self.get(vm.heap).as_slice().len(),
-            memo,
-            vm,
-            TupleVec::with_capacity,
-            |index, vm| self.clone_item(index, vm),
-        )?;
+        let items = deep_copy_slots(self.get(vm.heap).as_slice().len(), memo, vm, |index, vm| {
+            self.clone_item(index, vm)
+        })?;
         // The items are guarded from here on: the memo read below can fail, and
         // two of the three outcomes discard them.
         let mut guard = DropGuard::new(items, vm);

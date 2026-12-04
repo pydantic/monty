@@ -37,7 +37,7 @@ use crate::{
         re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
         str::{InlineStr, PyStr},
-        tuple::{TupleVec, tuple_items_allocation_size},
+        tuple::tuple_items_allocation_size,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -526,11 +526,7 @@ fn allocate_slices(
     let results = if groups > 1 {
         spans
             .chunks_exact(groups)
-            .map(|row| {
-                let mut values = TupleVec::with_capacity(row.len());
-                values.extend(row.iter().map(copy));
-                Tuple::allocate(values, heap)
-            })
+            .map(|row| Tuple::allocate(row.iter().map(copy), heap))
             .collect()
     } else {
         spans.iter().map(copy).collect()

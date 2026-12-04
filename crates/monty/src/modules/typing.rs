@@ -16,7 +16,6 @@
 use std::fmt;
 
 use monty_types::{OsFunctionCall, TypeHintsTarget};
-use smallvec::SmallVec;
 
 use crate::{
     annotations::{self, empty_dict},
@@ -644,7 +643,7 @@ struct ForwardRefScopes {
 impl ForwardRefScopes {
     /// The `scopes` tuple the frozen evaluator takes, each dict a new reference.
     fn into_tuple(self, vm: &VM<'_>) -> Value {
-        let mut items = SmallVec::new();
+        let mut items = Vec::new();
         for scope in [self.globals, self.locals] {
             items.push(scope.map_or(Value::None, |id| {
                 vm.heap.inc_ref(id);
