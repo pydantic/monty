@@ -1,9 +1,8 @@
 //! What the combinatoric adaptors share.
 //!
 //! `combinations`, `combinations_with_replacement`, `permutations` and
-//! `product` all collect their input into a pool up front and then step a set
-//! of indices into it, so none of them re-enters the VM from `next`: the whole
-//! step is index arithmetic, and only the result tuple touches the heap.
+//! `product` collect their input into pools up front. Each step advances the
+//! indices and gathers the selected values into a tuple or the operand stack.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,9 +24,18 @@ pub(super) enum Phase {
     Done,
 }
 
+/// Clones the selected pool items, for a result tuple or direct unpacking.
+pub(super) fn pool_items<'a>(
+    pool: &'a [Value],
+    indices: &'a [usize],
+    heap: &'a Heap,
+) -> impl DoubleEndedIterator<Item = Value> + ExactSizeIterator + 'a {
+    indices.iter().map(|&i| pool[i].clone_with_heap(heap))
+}
+
 /// Builds the result tuple from the pool items at `indices`.
 pub(super) fn gather(pool: &[Value], indices: &[usize], heap: &Heap) -> Value {
-    let items: TupleVec = indices.iter().map(|&i| pool[i].clone_with_heap(heap)).collect();
+    let items: TupleVec = pool_items(pool, indices, heap).collect();
     allocate_tuple(items, heap)
 }
 

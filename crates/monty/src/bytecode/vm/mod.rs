@@ -78,6 +78,7 @@ use crate::{
             apply_buffer_load, apply_buffer_store, apply_file_next, apply_file_seek_end, apply_open_name,
             apply_write_position,
         },
+        iter::UnpackStep,
         random::SEED_BYTES,
     },
     value::Value,
@@ -1719,12 +1720,43 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, value.into_py_iter(self));
                 }
                 Opcode::ForIter => {
+                    // A supported iterator can write directly to the stack when the next
+                    // instruction unpacks the item. A loop that binds the whole item uses py_next.
                     let offset = self.current_frame.fetch_i16();
                     let Value::Ref(heap_id) = *self.peek() else {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
                     let stack_base = self.stack.len();
-                    let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
+                    let mut iterator = PyValue::from_heap(heap_id, self.heap);
+                    // A due checkpoint or possible stack growth requires ordinary dispatch.
+                    let ip = self.current_frame.ip;
+                    let unpacked = if matches!(&iterator, PyValue::DictItemIterator(_) | PyValue::Itertools(_))
+                        && let Some(&[opcode, count]) = self.current_frame.bytecode.get(ip..ip + 2)
+                        && opcode == Opcode::UnpackSequence as u8
+                        && countdown > 0
+                        && self.stack.capacity() - stack_base >= usize::from(count)
+                    {
+                        self.try_next_unpacked(&iterator, usize::from(count))
+                    } else {
+                        None
+                    };
+                    let result = match unpacked {
+                        Some(Ok(UnpackStep::Yielded)) => {
+                            // Skip the opcode and operand. Charge the skipped instruction
+                            // to preserve the dispatch checkpoint cadence.
+                            self.current_frame.ip += 2;
+                            countdown -= 1;
+                            continue;
+                        }
+                        // Exhaustion and errors use ordinary ForIter handling. Keep the
+                        // frame IP at UnpackSequence as the base for the loop exit offset.
+                        Some(Ok(UnpackStep::Exhausted)) => Ok(None),
+                        Some(Err(error)) => Err(error),
+                        // A declined fast path leaves the iterator untouched.
+                        None => iterator.py_next(self),
+                    };
+                    // Release the read guard before the exhaustion path drops the iterator.
+                    drop(iterator);
                     match result {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
                         Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),

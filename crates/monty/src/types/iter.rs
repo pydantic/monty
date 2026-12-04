@@ -16,6 +16,26 @@ use crate::{
     value::{VALUE_SIZE, Value, ValueRead},
 };
 
+/// The result of advancing an iterator that can unpack directly into the operand stack.
+pub(crate) enum UnpackStep {
+    Yielded,
+    Exhausted,
+}
+
+impl UnpackStep {
+    /// Pushes the first target's value last so it is on top.
+    pub(crate) fn push_pair(stack: &mut Vec<Value>, pair: Option<[Value; 2]>) -> Self {
+        match pair {
+            Some([left, right]) => {
+                stack.push(right);
+                stack.push(left);
+                Self::Yielded
+            }
+            None => Self::Exhausted,
+        }
+    }
+}
+
 /// Validates a user `__iter__` result after any suspension in the method.
 pub(crate) const ITER_SOURCE: &str = r"
 def __monty_iter(object, get_iter, validate):

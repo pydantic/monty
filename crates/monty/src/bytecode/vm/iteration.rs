@@ -1,4 +1,4 @@
-//! Continuation for `ForIter` when advancing cannot finish in the opcode itself.
+//! Direct unpacking and continuations for `ForIter`.
 
 use super::{CallFrame, CallResult, VM};
 use crate::{
@@ -17,11 +17,25 @@ use crate::{
     intern::{CompileInterns, FunctionId},
     modules::ModuleFunctions,
     parse::CodeRange,
-    types::Type,
+    py_value::PyValue,
+    types::{Type, iter::UnpackStep},
     value::Value,
 };
 
-impl VM<'_> {
+impl<'h> VM<'h> {
+    /// Advances a native iterator straight into the operand stack.
+    /// Returning `None` leaves the iterator and stack untouched for ordinary dispatch.
+    pub(super) fn try_next_unpacked(&mut self, iterator: &PyValue<'h>, width: usize) -> Option<RunResult<UnpackStep>> {
+        match iterator {
+            PyValue::DictItemIterator(dict) if width == 2 => Some(
+                dict.next_pair(self)
+                    .map(|pair| UnpackStep::push_pair(&mut self.stack, pair)),
+            ),
+            PyValue::Itertools(iter) => iter.try_next_unpacked(self, width),
+            _ => None,
+        }
+    }
+
     /// Insert a catcher *below* the advancement so its own exception handlers see errors first.
     /// A pushed advancement may already own exception handlers restored from a generator.
     pub(super) fn catch_deferred_iteration(&mut self, call: CallResult, stack_base: usize) -> RunResult<CallResult> {

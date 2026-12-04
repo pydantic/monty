@@ -61,8 +61,8 @@ use crate::types::Dict;
 use crate::{
     bytecode::{CallResult, VM},
     exception_private::RunResult,
-    heap::{HeapId, HeapItem, HeapObjectRead},
-    types::{LazyHeapSet, PyTrait, Type, TypeRef},
+    heap::{HeapId, HeapItem, HeapObjectRead, HeapReadMut},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, iter::UnpackStep},
     value::Value,
 };
 
@@ -289,6 +289,27 @@ impl ItertoolsIter {
             Self::Grouper(grouper) => grouper.for_each_child_id(on_child),
             Self::Tee(tee) => tee.for_each_child_id(on_child),
             Self::TeeBlock(block) => block.for_each_child_id(on_child),
+        }
+    }
+}
+
+impl<'h> HeapReadMut<'h, ItertoolsIter> {
+    /// Advances an iterator of the requested width. A width mismatch leaves the iterator untouched.
+    pub(crate) fn try_next_unpacked(&self, vm: &mut VM<'h>, width: usize) -> Option<RunResult<UnpackStep>> {
+        match self.get(vm.heap) {
+            ItertoolsIter::Product(source) if source.result_width() == width => {
+                Some(Ok(product::next_unpacked(self, vm)))
+            }
+            ItertoolsIter::Combinations(source) if source.result_width() == width => {
+                Some(Ok(combinations::next_unpacked(self, vm)))
+            }
+            ItertoolsIter::Permutations(source) if source.result_width() == width => {
+                Some(Ok(permutations::next_unpacked(self, vm)))
+            }
+            ItertoolsIter::Pairwise(_) if width == 2 => {
+                Some(pairwise::next_pair(self, vm).map(|pair| UnpackStep::push_pair(&mut vm.stack, pair)))
+            }
+            _ => None,
         }
     }
 }
