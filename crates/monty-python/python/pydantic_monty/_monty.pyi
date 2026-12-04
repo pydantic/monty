@@ -481,10 +481,9 @@ class MontyClassProxy:
 
 @final
 class MontyClassTypeProxy:
-    """Read-only proxy for a host class the session has no class object for: a
-    `ClassType`, or `type(x)` of a `ClassInstance`, returned after a session
-    restore. It keeps the class `id`, so passed back in it is the same sandbox
-    type object. Proxies compare and hash by `id`.
+    """Read-only proxy for a sandbox-defined class or an unregistered host class.
+
+    Passing it back resolves the class by `id`. Proxies compare and hash by `id`.
     """
 
     @property
