@@ -1,0 +1,14 @@
+operator: bind the builtin `abs` directly instead of importing it from `builtins`.
+Monty has no `builtins` module. The assignment runs before `operator.abs` is defined, so `_abs` is still the builtin.
+
+--- a/operator.py
++++ b/operator.py
+@@ -19,7 +19,7 @@
+            'mul', 'ne', 'neg', 'not_', 'or_', 'pos', 'pow', 'rshift',
+            'setitem', 'sub', 'truediv', 'truth', 'xor']
+ 
+-from builtins import abs as _abs
++_abs = abs
+ 
+ 
+ # Comparison Operations *******************************************************#

@@ -103,28 +103,6 @@ fn class_instance_method_call_in_standard_mode_errors() {
     );
 }
 
-/// Test that subscript augmented matrix multiplication reports the dedicated
-/// unsupported-operation compile error.
-///
-/// CPython supports `@=` syntax, so the comparative Python test-case suite
-/// cannot cover Monty's current compile-time rejection of this operator. Keep
-/// this as a Rust-side regression test until augmented matrix multiplication
-/// is supported; ordinary `@` already dispatches user slots.
-#[test]
-fn subscript_augassign_matmul_reports_not_supported() {
-    let err = MontyRun::new(
-        "d = {'x': 1}\nd['x'] @= 2".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "Traceback (most recent call last):\n  File \"test.py\", line 2\n    d['x'] @= 2\n    ~~~~~~\nSyntaxError: matrix multiplication augmented assignment (@=) is not yet supported"
-    );
-}
-
 /// Multiline traceback previews dedent by the common leading-whitespace
 /// *prefix* of the displayed lines; with mixed tab/space indentation there is
 /// no common prefix, so lines keep their original indentation (matching

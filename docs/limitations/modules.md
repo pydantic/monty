@@ -44,6 +44,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `json`          | [json.md](json.md)                    |
 | `keyword`       | [vendored](#vendored-cpython-modules) |
 | `math`          | [math.md](math.md)                    |
+| `operator`      | [vendored](#vendored-cpython-modules) |
 | `os`            | [os.md](os.md)                        |
 | `os.path`       | [os.md](os.md)                        |
 | `pathlib`       | [pathlib.md](pathlib.md)              |
@@ -76,13 +77,13 @@ Common modules that are *not* importable in Monty (non-exhaustive):
 `abc`, `argparse`, `array`, `contextlib`,
 `ctypes`, `enum`, `fractions`,
 `hmac`, `http`, `inspect`,
-`logging`, `multiprocessing`, `operator`, `pickle`, `queue`,
+`logging`, `multiprocessing`, `pickle`, `queue`,
 `socket`, `string`, `struct`, `subprocess`, `tempfile`, `threading`,
 `traceback`, `unittest`, `urllib`, `uuid`, `warnings`, `weakref`,
 `zipfile`, `zlib`.
 
 `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` are
-excluded because they would breach the sandbox. Others (`enum`, `operator`)
+excluded because they would breach the sandbox. Others (`enum`, `string`)
 are unimplemented and may appear over time.
 
 ## Modules the type checker resolves but the runtime does not
@@ -95,9 +96,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own `Lib/*.py`,
-copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
-they use do.
+`colorsys`, `heapq`, `io`, `keyword`, `operator`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own
+`Lib/*.py`, copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the
+language features they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -155,6 +156,40 @@ pure-Python functions accept.
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
 - `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
+
+`operator` always uses the pure-Python definitions.
+The type checker resolves `_operator` for the `operator` stub, but the runtime reserves the name: `import _operator`
+raises `ModuleNotFoundError` without consulting the host.
+
+- Its functions and the `attrgetter`, `itemgetter` and `methodcaller` classes are Python code with Python's argument
+    errors: `operator.add(1)` raises `TypeError: add() missing 1 required positional argument: 'b'` (CPython:
+    `add expected 2 arguments, got 1`).
+    `repr(operator.add)` is `<function add at 0x...>`, and `operator.invert is operator.inv`.
+    The functions also accept keyword arguments: `operator.add(a=1, b=2)` returns `3` (CPython:
+    `TypeError: _operator.add() takes no keyword arguments`).
+- `operator.concat()` and `operator.iconcat()` check only the left operand is a sequence: with a class defining
+    `__getitem__` and `__add__`, `operator.concat(Seq(), 1)` calls `__add__` (CPython:
+    `TypeError: 'Seq' object can't be concatenated`).
+- `operator.index(1.5)` raises `AttributeError: 'float' object has no attribute '__index__'` (CPython:
+    `TypeError: 'float' object cannot be interpreted as an integer`).
+- `operator.length_hint()` returns the default for an object without `len()` unless its class defines
+    `__length_hint__`, which native iterators do not expose: `operator.length_hint(iter([1, 2, 3]))` is `0` (CPython:
+    `3`).
+    A non-`int` hint raises `TypeError: __length_hint__ must be integer, not str` (CPython: `must be an integer`).
+- `operator.indexOf()` uses `enumerate`, which is eager (see [builtins.md](builtins.md)), so it consumes the whole
+    iterator before returning and runs until a resource limit on an infinite one.
+- Functions that apply an operator dispatch user dunders as the operator does (see [classes.md](classes.md)):
+    `operator.iadd()` never calls `__iadd__`, and `operator.truth()` and `operator.not_()` ignore `__bool__`.
+
+Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
+as attributes:
+
+- `operator.index()` returns `int(a)` for an `int` or `bool` rather than calling `a.__index__()`, and converts a
+    `bool` returned by `__index__` to `int` without CPython's `DeprecationWarning`.
+- `operator.concat()` and `operator.iconcat()` accept `str`, `bytes`, `list`, `tuple` and classes defining
+    `__getitem__`.
+    Other native sequences are rejected: `operator.concat(deque([1]), deque([2]))` raises
+    `TypeError: 'deque' object can't be concatenated` where CPython returns `deque([1, 2])`.
 
 ## Star imports
 

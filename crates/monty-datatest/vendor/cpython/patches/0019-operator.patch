@@ -1,0 +1,118 @@
+Let test_operator load and run on Monty with the same calls and assertions.
+On Monty (`sys.platform == "monty"`), which has no `_operator`, `inspect`, `pickle`, `weakref` or `fractions`,
+`py_operator` is the vendored `operator` and `c_operator` is `None`, so skips.toml excludes the C and pickle classes.
+Monty's unittest has no skip decorators and test.support's `requires_docstrings` and `thread_unsafe` need modules
+Monty lacks, so the suite defines no-op stand-ins for them on Monty.
+
+--- a/test/test_operator.py
++++ b/test/test_operator.py
+@@ -1,19 +1,35 @@
+ import unittest
+-import inspect
+-import pickle
+ import sys
+-import weakref
+ from decimal import Decimal
+-from fractions import Fraction
+ 
+ from test import support
+-from test.support import import_helper
+-
+-
+-py_operator = import_helper.import_fresh_module('operator',
+-                                                blocked=['_operator'])
+-c_operator = import_helper.import_fresh_module('operator',
+-                                               fresh=['_operator'])
++
++if sys.platform == 'monty':
++    # Monty has no _operator, inspect, pickle, weakref or fractions; skips.toml excludes the tests that need them.
++    # Its unittest has no skip decorators, and test.support's decorators need modules Monty does not have.
++    import operator as py_operator
++    c_operator = None
++
++    def skipUnless(condition, reason):
++        return lambda test: test
++
++    def requires_docstrings(test):
++        return test
++
++    def thread_unsafe(reason):
++        return lambda test: test
++else:
++    import inspect
++    import pickle
++    import weakref
++    from fractions import Fraction
++    from unittest import skipUnless
++    from test.support import import_helper, requires_docstrings, thread_unsafe
++
++    py_operator = import_helper.import_fresh_module('operator',
++                                                    blocked=['_operator'])
++    c_operator = import_helper.import_fresh_module('operator',
++                                                   fresh=['_operator'])
+ 
+ class Seq1:
+     def __init__(self, lst):
+@@ -652,7 +668,7 @@
+             if dunder:
+                 self.assertIs(dunder, orig)
+ 
+-    @support.requires_docstrings
++    @requires_docstrings
+     def test_attrgetter_signature(self):
+         operator = self.module
+         sig = inspect.signature(operator.attrgetter)
+@@ -660,7 +676,7 @@
+         sig = inspect.signature(operator.attrgetter('x', 'z', 'y'))
+         self.assertEqual(str(sig), '(obj, /)')
+ 
+-    @support.requires_docstrings
++    @requires_docstrings
+     def test_itemgetter_signature(self):
+         operator = self.module
+         sig = inspect.signature(operator.itemgetter)
+@@ -668,7 +684,7 @@
+         sig = inspect.signature(operator.itemgetter(2, 3, 5))
+         self.assertEqual(str(sig), '(obj, /)')
+ 
+-    @support.requires_docstrings
++    @requires_docstrings
+     def test_methodcaller_signature(self):
+         operator = self.module
+         sig = inspect.signature(operator.methodcaller)
+@@ -680,12 +696,12 @@
+ class PyOperatorTestCase(OperatorTestCase, unittest.TestCase):
+     module = py_operator
+ 
+-@unittest.skipUnless(c_operator, 'requires _operator')
++@skipUnless(c_operator, 'requires _operator')
+ class COperatorTestCase(OperatorTestCase, unittest.TestCase):
+     module = c_operator
+ 
+ 
+-@support.thread_unsafe("swaps global operator module")
++@thread_unsafe("swaps global operator module")
+ class OperatorPickleTestCase:
+     def copy(self, obj, proto):
+         with support.swap_item(sys.modules, 'operator', self.module):
+@@ -771,17 +787,17 @@
+     module = py_operator
+     module2 = py_operator
+ 
+-@unittest.skipUnless(c_operator, 'requires _operator')
++@skipUnless(c_operator, 'requires _operator')
+ class PyCOperatorPickleTestCase(OperatorPickleTestCase, unittest.TestCase):
+     module = py_operator
+     module2 = c_operator
+ 
+-@unittest.skipUnless(c_operator, 'requires _operator')
++@skipUnless(c_operator, 'requires _operator')
+ class CPyOperatorPickleTestCase(OperatorPickleTestCase, unittest.TestCase):
+     module = c_operator
+     module2 = py_operator
+ 
+-@unittest.skipUnless(c_operator, 'requires _operator')
++@skipUnless(c_operator, 'requires _operator')
+ class CCOperatorPickleTestCase(OperatorPickleTestCase, unittest.TestCase):
+     module = c_operator
+     module2 = c_operator
