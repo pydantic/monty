@@ -5,7 +5,6 @@
 use std::{cell::OnceCell, cmp::Ordering, fmt::Write};
 
 use monty_macros::pyattrs;
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -233,7 +232,7 @@ impl<'h> HeapRead<'h, ReMatch> {
 
     /// Returns all captures, with `default` for unmatched groups.
     fn get_groups(&self, default: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        let mut elements_guard = DropGuard::new(smallvec![], vm);
+        let mut elements_guard = DropGuard::new(Vec::new(), vm);
         let (elements, vm) = elements_guard.as_parts_mut();
         let this = self.get(vm.heap);
         let subject = this.subject_input(vm);
@@ -468,7 +467,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
             other => {
                 let pos = other.into_pos_only("re.Match.group", vm.heap)?;
                 defer_drop_mut!(pos, vm);
-                let mut elements_guard = DropGuard::new(smallvec::smallvec![], vm);
+                let mut elements_guard = DropGuard::new(Vec::new(), vm);
                 let (elements, vm) = elements_guard.as_parts_mut();
                 for val in pos.as_slice() {
                     elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);

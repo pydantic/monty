@@ -19,7 +19,7 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     types::{
-        Dict, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
+        Dict, PyTrait, Tuple, Type, TypeRef, descriptor,
         instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
         key_hash::set_element_hash,
         str::PyStr,
@@ -315,12 +315,12 @@ impl VM<'_> {
 /// `seen` set: a key equal to an earlier one is a `ValueError`, unless an
 /// earlier key was already found missing. Only keys with equal hashes are
 /// compared, so large distinct keys never cost a full `==` each.
-fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<TupleVec>> {
+fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
     let (Some(dict), Some(keys)) = (subject.read_as::<Dict>(vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
         return Ok(None);
     };
     let len = keys.get(vm.heap).as_slice().len();
-    let mut guard = DropGuard::new(TupleVec::with_capacity(len), vm);
+    let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
     let (values, vm) = guard.as_parts_mut();
     let mut hashes = Vec::with_capacity(len);
     for i in 0..len {
@@ -376,8 +376,8 @@ fn class_pattern_names(
     nargs: usize,
     resolved: Option<&Value>,
     vm: &mut VM<'_>,
-) -> RunResult<TupleVec> {
-    let mut guard = DropGuard::new(TupleVec::with_capacity(nargs), vm);
+) -> RunResult<Vec<Value>> {
+    let mut guard = DropGuard::new(Vec::with_capacity(nargs), vm);
     let (names, vm) = guard.as_parts_mut();
     if nargs > 0 {
         match if let Some(value) = resolved {

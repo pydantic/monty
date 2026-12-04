@@ -8,7 +8,7 @@ use crate::{
     exception_private::RunResult,
     heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
     types::{
-        Tuple, TupleVec,
+        Tuple,
         itertools::{ItertoolsIter, step::next_source},
     },
     value::Value,
@@ -74,7 +74,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     let mut active = zip.active;
     defer_drop!(fillvalue, vm);
 
-    let mut row_guard = DropGuard::new(TupleVec::with_capacity(slots), vm);
+    let mut row_guard = DropGuard::new(Vec::with_capacity(slots), vm);
     let (row, vm) = row_guard.as_parts_mut();
     for slot in 0..slots {
         // Re-projected every round: `py_next` re-enters the VM, so no borrow of

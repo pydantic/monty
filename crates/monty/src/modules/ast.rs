@@ -22,7 +22,7 @@ use crate::{
     resource_checks::try_vec_with_capacity,
     source_nesting::{parse_shallow, scan_literal_expression},
     types::{
-        Bytes, Complex, Dict, List, LongInt, Module, Set, Tuple, TupleVec,
+        Bytes, Complex, Dict, List, LongInt, Module, Set, Tuple,
         long_int::{INT_MAX_STR_DIGITS, decimal_digit_count_ascii},
     },
     value::{VALUE_SIZE, Value},
@@ -247,7 +247,7 @@ impl LiteralSource<'_> {
             }
             Expr::Tuple(tuple) => {
                 let values = self.sequence(&tuple.elts, depth, vm)?;
-                Ok(Tuple::allocate(TupleVec::from_vec(values), vm.heap))
+                Ok(Tuple::allocate(values, vm.heap))
             }
             Expr::Dict(dict) => self.dict(&dict.items, depth, vm),
             Expr::Set(set) => {

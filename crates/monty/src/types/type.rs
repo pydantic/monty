@@ -232,8 +232,8 @@ impl Type {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
-            "__bases__" => Tuple::allocate_from_iter(self.def().bases.iter().copied().map(Value::from), vm.heap),
-            "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
+            "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(Value::from), vm.heap),
+            "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect::<Vec<_>>(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
             "__class__" => Value::from(Self::Type),
             "mro" => {
