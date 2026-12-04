@@ -9,7 +9,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
     resource_checks::check_estimated_size,
     types::{
-        TupleVec,
+        Tuple, TupleVec,
         itertools::{ItertoolsIter, step::next_source},
     },
     value::{VALUE_SIZE, Value},
@@ -110,7 +110,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     }
 
     let (batch, vm) = batch_guard.into_parts();
-    Ok(Some(Value::tuple(batch, vm.heap)))
+    Ok(Some(Tuple::allocate(batch, vm.heap)))
 }
 
 /// Latches the adaptor, releasing the source as soon as it stops being reachable.

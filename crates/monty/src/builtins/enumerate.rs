@@ -8,7 +8,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext},
-    types::List,
+    types::{List, Tuple},
     value::Value,
 };
 
@@ -46,13 +46,13 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     while let Some(item) = iter.py_next(vm)? {
         // Create tuple (index, item)
-        let tuple_val = Value::tuple(smallvec![Value::Int(index), item], vm.heap);
+        let tuple_val = Tuple::allocate(smallvec![Value::Int(index), item], vm.heap);
         result.push(tuple_val);
         index += 1;
     }
 
     let (result, vm) = result_guard.into_parts();
-    Ok(Value::allocate(List::new(result), vm.heap))
+    Ok(List::allocate(result, vm.heap))
 }
 
 /// Extracts `enumerate(iterable, start=0)` arguments, faithfully mirroring

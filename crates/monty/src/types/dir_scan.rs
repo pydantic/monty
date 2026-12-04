@@ -39,6 +39,7 @@ use crate::{
     },
     value::Value,
 };
+use crate::types::Tuple;
 
 /// The heap payload for every object a directory scan produces.
 #[derive(Debug, Serialize, Deserialize)]
@@ -370,7 +371,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     let RunError::Exc(raise) = error else {
                         return Err(error);
                     };
-                    let exc = Value::allocate(ExceptionValue::from(raise.exc), vm.heap);
+                    let exc = ExceptionValue::allocate(raise.exc, vm.heap);
                     let result = vm.evaluate_function(onerror, ArgValues::One(exc))?;
                     result.drop_with(vm);
                 }
@@ -387,7 +388,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                 let dirpath = match (relative, &dirs) {
                     (Some(relative), Value::Ref(dirnames)) => {
                         let dirpath = if path_flavor {
-                            Value::allocate(Path::new(spelled.clone()), vm.heap)
+                            Path::allocate(spelled.clone(), vm.heap)
                         } else {
                             Value::from_str(spelled.as_str(), vm.heap)
                         };
@@ -399,10 +400,10 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                         });
                         dirpath
                     }
-                    _ if path_flavor => Value::allocate(Path::new(spelled), vm.heap),
+                    _ if path_flavor => Path::allocate(spelled, vm.heap),
                     _ => Value::from_str(spelled, vm.heap),
                 };
-                return Ok(Some(Value::tuple(smallvec![dirpath, dirs, files], vm.heap)));
+                return Ok(Some(Tuple::allocate(smallvec![dirpath, dirs, files], vm.heap)));
             }
         }
     }
@@ -492,7 +493,7 @@ fn walk_mut<'a, 'h>(this: &'a mut HeapObjectRead<'h, DirScan>, vm: &'a mut VM<'h
 /// Allocates a list of `str`.
 fn string_list(items: Vec<String>, vm: &VM<'_>) -> Value {
     let items = items.into_iter().map(|item| Value::from_str(item, vm.heap)).collect();
-    Value::allocate(List::new(items), vm.heap)
+    List::allocate(items, vm.heap)
 }
 
 /// What [`WalkIterator::step`] decided, carried out once its borrow ends.
@@ -783,7 +784,7 @@ impl ScanEffect {
                 vm.heap.tracker().check_allocation(total)?;
                 let paths = matches
                     .into_iter()
-                    .map(|path| Value::allocate(Path::new(path), vm.heap))
+                    .map(|path| Path::allocate(path, vm.heap))
                     .collect();
                 let list = vm.heap.allocate(HeapData::List(List::new(paths)));
                 Ok(Value::allocate(ListIterator::new(list), vm.heap))

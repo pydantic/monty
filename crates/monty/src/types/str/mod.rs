@@ -17,7 +17,7 @@ use smallvec::smallvec;
 
 use self::fast_offsets::Anchor;
 use super::{
-    Bytes, CmpOrder, Dict, PyTrait,
+    Bytes, CmpOrder, Dict, List, PyTrait,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -725,8 +725,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
             None => dict_pairs(x, vm)?,
         };
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
+        Ok(CallResult::Value(Dict::allocate_from_pairs(pairs, vm)?))
     }
 
     #[pymethod(Lower)]
@@ -1136,8 +1135,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         }
 
         let (list_items, vm) = items_guard.into_parts();
-        let list = super::List::new(list_items);
-        Ok(Value::allocate(list, vm.heap))
+        Ok(List::allocate(list_items, vm.heap))
     }
 
     /// Implements Python's `str.rsplit(sep?, maxsplit?)` method.
@@ -1195,8 +1193,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         }
 
         let (list_items, vm) = items_guard.into_parts();
-        let list = super::List::new(list_items);
-        Ok(Value::allocate(list, vm.heap))
+        Ok(List::allocate(list_items, vm.heap))
     }
 
     /// Implements Python's `str.splitlines(keepends?)` method.
@@ -1273,8 +1270,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         }
 
         let (lines, vm) = lines_guard.into_parts();
-        let list = super::List::new(lines);
-        Ok(Value::allocate(list, vm.heap))
+        Ok(List::allocate(lines, vm.heap))
     }
 
     /// Implements Python's `str.partition(sep)` method.
@@ -1301,7 +1297,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(Value::tuple(smallvec![before_val, sep_val, after_val], vm.heap))
+        Ok(Tuple::allocate(smallvec![before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.rpartition(sep)` method.
@@ -1328,7 +1324,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(Value::tuple(smallvec![before_val, sep_val, after_val], vm.heap))
+        Ok(Tuple::allocate(smallvec![before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.replace(old, new, count?)` method.
@@ -1575,7 +1571,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
 
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
         let bytes = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
-        Ok(Value::allocate(Bytes::new(bytes), vm.heap))
+        Ok(Bytes::allocate(bytes, vm.heap))
     }
 
     #[pymethod(Isidentifier)]
@@ -2119,7 +2115,6 @@ mod tests {
         defer_drop_mut,
         heap::TrackedHeap,
         run::{Program, SessionTables},
-        types::List,
     };
 
     #[test]
@@ -2356,8 +2351,10 @@ mod tests {
                     assert_eq!(text.checked_char_len(vm).unwrap(), 16);
                     assert_eq!(separator.checked_char_len(vm).unwrap(), 8);
                 }
-                let items = List::new(vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)]);
-                let iterable = Value::allocate(items, vm.heap);
+                let iterable = List::allocate(
+                    vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)],
+                    vm.heap,
+                );
                 let result = str_join(&separator, iterable, vm).unwrap();
                 defer_drop!(result, vm);
                 let joined = PyStr::from_value(result, vm).unwrap();

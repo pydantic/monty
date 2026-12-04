@@ -48,7 +48,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::{check_repeat_size, repeated_len},
     types::{
-        BoundMethod, Dict, Slice, Type, TypeRef, Union,
+        BoundMethod, Dict, Slice, Tuple, Type, TypeRef, Union,
         iter::collect_owned_iterable,
         key_hash::hash_or_culprit,
         py_trait::LazyHeapSet,
@@ -430,7 +430,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             let items = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_vec().iter(), |v| {
                 v.clone_with_heap(vm)
             })?;
-            return Ok(Value::tuple(items, vm.heap));
+            return Ok(Tuple::allocate(items, vm.heap));
         }
 
         // Extract integer index from key, returning TypeError if not an int
@@ -458,7 +458,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         let mut other_items = DropGuard::new(other_items, vm);
         let mut items = self.cloned_items(other_items.ctx(), TupleVec::with_capacity)?;
         items.extend(other_items.into_inner());
-        Ok(Some(Value::tuple(items, vm.heap)))
+        Ok(Some(Tuple::allocate(items, vm.heap)))
     }
 
     /// Reflected concatenation (`tuple + namedtuple`), reached when the left
@@ -471,7 +471,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         let self_items = self.cloned_items(items.ctx(), TupleVec::with_capacity)?;
         let mut items = items.into_inner();
         items.extend(self_items);
-        Ok(Some(Value::tuple(items, vm.heap)))
+        Ok(Some(Tuple::allocate(items, vm.heap)))
     }
 
     /// `namedtuple * int` — repetition into a plain tuple, matching CPython's
@@ -501,7 +501,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             vm.heap.tracker().check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
-        Ok(Some(Value::tuple(items, vm.heap)))
+        Ok(Some(Tuple::allocate(items, vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -672,11 +672,11 @@ impl<'h> HeapRead<'h, NamedTuple> {
     fn method_getnewargs(&self, vm: &mut VM<'h>, args: ArgValues, from_factory: bool) -> RunResult<Value> {
         args.check_zero_args("__getnewargs__", vm.heap)?;
         let items = self.cloned_items(vm, TupleVec::with_capacity)?;
-        let values = Value::tuple(items, vm.heap);
+        let values = Tuple::allocate(items, vm.heap);
         if from_factory {
             Ok(values)
         } else {
-            Ok(Value::tuple(smallvec![values], vm.heap))
+            Ok(Tuple::allocate(smallvec![values], vm.heap))
         }
     }
 
@@ -742,8 +742,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
             let value = self.get(vm.heap).items[i].clone_with_heap(vm.heap);
             pairs.push((key, value));
         }
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(Value::allocate(dict, vm.heap))
+        Dict::allocate_from_pairs(pairs, vm)
     }
 
     /// `p._replace(**kwargs)` — a copy with the named fields overridden.
@@ -939,14 +938,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
             _ if attr.as_str(vm) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
             _ if attr.as_str(vm) == "__bases__" => {
-                Value::tuple(smallvec![Value::Builtin(Builtins::Type(Type::Tuple))], vm.heap)
+                Tuple::allocate(smallvec![Value::Builtin(Builtins::Type(Type::Tuple))], vm.heap)
             }
             _ if attr.as_str(vm) == "__mro__" => {
                 let items = TypeRef::Class(self.id())
                     .mro(vm.heap)
                     .map(|ty| ty.to_value(vm.heap))
                     .collect();
-                Value::tuple(items, vm.heap)
+                Tuple::allocate(items, vm.heap)
             }
             _ if attr.as_str(vm) == "mro" => BoundMethod::allocate(
                 self.clone_value(vm.heap),
@@ -993,8 +992,7 @@ impl<'h> HeapRead<'h, NamedTupleClass> {
             let value = self.get(vm.heap).defaults[j].clone_with_heap(vm.heap);
             pairs.push((key, value));
         }
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(Value::allocate(dict, vm.heap))
+        Dict::allocate_from_pairs(pairs, vm)
     }
 }
 
@@ -1294,7 +1292,7 @@ fn clone_names(names: &[EitherStr], heap: &HeapReader<'_>) -> Vec<EitherStr> {
 fn fields_tuple_from(names: &[EitherStr], vm: &VM<'_>) -> Value {
     let mut items = TupleVec::with_capacity(names.len());
     items.extend(names.iter().map(|name| name.clone_with_heap(vm.heap).into_value()));
-    Value::tuple(items, vm.heap)
+    Tuple::allocate(items, vm.heap)
 }
 
 /// Normalizes call kwargs into owned `(name, value)` pairs without copying text.

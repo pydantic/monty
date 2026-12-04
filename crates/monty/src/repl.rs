@@ -41,6 +41,7 @@ use crate::{
         value::Value,
     virtual_path::canonical_cwd,
 };
+use crate::types::Tuple;
 
 /// Stateful REPL session that executes snippets incrementally without replay.
 ///
@@ -475,7 +476,7 @@ impl MontyRepl {
                         let (args, kwargs) = args.into_parts();
                         debug_assert!(kwargs.is_empty(), "host function calls only have positional arguments");
                         kwargs.drop_with(vm);
-                        let args_tuple = Value::tuple(args.collect(), vm.heap);
+                        let args_tuple = Tuple::allocate(args.collect(), vm.heap);
                         let old = mem::replace(&mut vm.globals[args_slot], args_tuple);
                         old.drop_with(vm);
 

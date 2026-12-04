@@ -29,7 +29,8 @@ use crate::{
     py_attrs::{self, NativeMethod},
     py_value::PyValue,
     types::{
-        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef,
+        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
+        TypeRef,
         bytes::PyBytes,
         decimal,
         instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
@@ -2338,7 +2339,7 @@ pub(crate) fn int_divmod_tuple(lhs: i64, rhs: i64, heap: &Heap) -> RunResult<Val
     if rhs == 0 {
         Err(ExcType::zero_division().into())
     } else if let Some((quotient, remainder)) = floor_divmod(lhs, rhs) {
-        Ok(Value::tuple(
+        Ok(Tuple::allocate(
             smallvec![Value::Int(quotient), Value::Int(remainder)],
             heap,
         ))
@@ -2355,7 +2356,7 @@ pub(crate) fn float_divmod_tuple(lhs: f64, rhs: f64, heap: &Heap) -> RunResult<V
         Err(ExcType::zero_division().into())
     } else {
         let (quotient, remainder) = py_float_divmod(lhs, rhs);
-        Ok(Value::tuple(
+        Ok(Tuple::allocate(
             smallvec![Value::Float(quotient), Value::Float(remainder)],
             heap,
         ))

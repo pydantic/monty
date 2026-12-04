@@ -32,12 +32,13 @@ use crate::{
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         LongInt, PyTrait, Type,
-        bytes::{allocate_bytes, bytes_repr_fmt},
+        bytes::{bytes_repr_fmt},
         long_int::check_bits_str_digits_limit,
         str::StringRepr,
     },
     value::{VALUE_SIZE, Value},
 };
+use crate::types::Bytes;
 
 /// Renders `template % args` for a `str` template.
 pub(crate) fn percent_format(template: &str, args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
@@ -243,7 +244,7 @@ impl Target for BytesTarget {
     }
 
     fn key_value(template: &[u8], range: Range<usize>, heap: &Heap) -> Value {
-        allocate_bytes(template[range].to_vec(), heap)
+        Bytes::allocate(template[range].to_vec(), heap)
     }
 
     fn from_ascii(text: String) -> Vec<u8> {
@@ -307,7 +308,7 @@ impl Target for BytesTarget {
     }
 
     fn allocate(output: Vec<u8>, heap: &Heap) -> Value {
-        allocate_bytes(output, heap)
+        Bytes::allocate(output, heap)
     }
 }
 

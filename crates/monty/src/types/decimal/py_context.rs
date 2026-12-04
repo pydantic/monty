@@ -30,6 +30,7 @@ use crate::{
         Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, iter::collect_iterable, str::PyStr,     },
     value::Value,
 };
+use crate::types::Tuple;
 
 /// The heap slots holding the session's decimal contexts (see `Heap::decimal_context`).
 ///
@@ -665,11 +666,11 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                 match part {
                     SignalDictPart::Keys => key,
                     SignalDictPart::Values => flag,
-                    SignalDictPart::Items => Value::tuple(smallvec![key, flag], vm.heap),
+                    SignalDictPart::Items => Tuple::allocate(smallvec![key, flag], vm.heap),
                 }
             })
             .collect();
-        Value::allocate(List::new(items), vm.heap)
+        List::allocate(items, vm.heap)
     }
 }
 

@@ -12,6 +12,7 @@ use crate::{
     types::TupleVec,
     value::Value,
 };
+use crate::types::Tuple;
 
 /// Where a combinatoric adaptor is in its run.
 ///
@@ -28,7 +29,7 @@ pub(super) enum Phase {
 /// Builds the result tuple from the pool items at `indices`.
 pub(super) fn gather(pool: &[Value], indices: &[usize], heap: &HeapReader<'_>) -> Value {
     let items: TupleVec = indices.iter().map(|&i| pool[i].clone_with_heap(heap)).collect();
-    Value::tuple(items, heap)
+    Tuple::allocate(items, heap)
 }
 
 /// Invokes `on_child` for each heap id the pool owns (GC trace hook).

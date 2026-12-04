@@ -24,6 +24,7 @@ use crate::{
     modules::{ModuleFunctions, dataclasses},
     value::Value,
 };
+use crate::types::Tuple;
 
 /// Resolve an attribute and call it after any getter suspension.
 pub(crate) const CALL_SOURCE: &str = r"
@@ -356,15 +357,14 @@ pub(crate) fn call_attr<'h>(
 /// Keep call arguments alive in Python containers while a getter suspends.
 fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    let pos = Value::tuple(pos.collect(), vm.heap);
+    let pos = Tuple::allocate(pos.collect(), vm.heap);
     defer_drop!(pos, vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
 }
 
 fn pack_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let kwargs = Dict::from_pairs(kwargs.into_iter().collect(), vm)?;
-    Ok(Value::allocate(kwargs, vm.heap))
+    Dict::allocate_from_pairs(kwargs.into_iter().collect(), vm)
 }
 
 /// Bind the member selected by a frozen continuation after checking its receiver and owner.
@@ -447,7 +447,7 @@ pub(crate) fn bind_and_call(
 
 /// Execute a mutation hook as an ordinary frame and ignore its result.
 pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let args = Value::tuple(args, vm.heap);
+    let args = Tuple::allocate(args, vm.heap);
     vm.call_frozen_exact(FrozenFunction::DescriptorDiscard, [function, args])
 }
 
@@ -524,7 +524,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
         .map(|(name, member)| {
-            Value::tuple(
+            Tuple::allocate(
                 smallvec![member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
                 vm.heap,
             )
@@ -537,7 +537,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
     let mut members = DropGuard::new(members, vm);
     let kwargs = pack_kwargs(kwargs, members.as_parts_mut().1)?;
     let (members, vm) = members.into_parts();
-    let members = Value::tuple(members, vm.heap);
+    let members = Tuple::allocate(members, vm.heap);
     vm.call_frozen_exact(
         FrozenFunction::DescriptorNames,
         [

@@ -30,6 +30,7 @@ use crate::{
     },
     value::{VALUE_SIZE, Value},
 };
+use crate::types::Tuple;
 
 /// Counter's Python-defined methods accept native mappings without a Counter descriptor check.
 pub(crate) fn call_unbound<'h>(
@@ -490,7 +491,7 @@ pub(crate) fn counter_most_common<'h>(
 
     // CPython's `heapq.nlargest(0, ...)` returns before comparing anything.
     if limit == Some(0) {
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::allocate(Vec::new(), vm.heap));
     }
     // Snapshot the entries before ordering: comparing counts can run a user
     // `__eq__` that mutates the Counter, so the ordered indices must refer to
@@ -513,13 +514,13 @@ pub(crate) fn counter_most_common<'h>(
         .iter()
         .map(|&i| {
             let (key, count) = &pairs[i];
-            Value::tuple(
+            Tuple::allocate(
                 smallvec![key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)],
                 vm.heap,
             )
         })
         .collect();
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// Indices of the `n` largest of `counts` (`n > 0`), largest first, picked as CPython's
@@ -687,7 +688,7 @@ pub(crate) fn counter_elements<'h>(
             items.push(key.clone_with_heap(vm.heap));
         }
     }
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// The four binary `Counter` algebra operators.

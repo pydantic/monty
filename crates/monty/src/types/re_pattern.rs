@@ -41,6 +41,7 @@ use crate::{
     },
     value::{VALUE_SIZE, Value},
 };
+use crate::types::Tuple;
 
 type Span = (usize, usize);
 type ReCaptures<'a> = Captures<'a, ReInput<'a>>;
@@ -384,7 +385,7 @@ impl RePattern {
             .chunks_exact(stride)
             .map(|spans| self.build_match(spans, subject, byte_offsets, heap))
             .collect();
-        Ok(Value::allocate(List::new(results), heap))
+        Ok(List::allocate(results, heap))
     }
 
     /// Visits matches without collecting captures.
@@ -529,13 +530,13 @@ fn allocate_slices(
             .map(|row| {
                 let mut values = TupleVec::with_capacity(row.len());
                 values.extend(row.iter().map(copy));
-                Value::tuple(values, heap)
+                Tuple::allocate(values, heap)
             })
             .collect()
     } else {
         spans.iter().map(copy).collect()
     };
-    Ok(Value::allocate(List::new(results), heap))
+    Ok(List::allocate(results, heap))
 }
 
 /// Writes cooked literals and matched groups in template order.

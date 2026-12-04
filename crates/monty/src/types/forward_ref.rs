@@ -504,8 +504,7 @@ fn bundled_module_dict(bundled: StandardLib, vm: &mut VM<'_>) -> RunResult<Value
         .iter()
         .map(|(name, value)| (name.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)))
         .collect();
-    let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::allocate(dict, vm.heap))
+    Dict::allocate_from_pairs(pairs, vm)
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {

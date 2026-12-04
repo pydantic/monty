@@ -30,7 +30,7 @@ use crate::{
     os_dispatch::PostConversionEffect,
     string_builder::StringBuilder,
     types::{
-        Module, NamedTuple, PyTrait, date, datetime as datetime_type,
+        Module, NamedTuple, PyTrait, Tuple, date, datetime as datetime_type,
         datetime::{TimestampRounding, sandbox_instant, sandbox_local_wall_clock},
         timezone::tzname_string,
     },
@@ -114,7 +114,7 @@ fn set_zone_constants(module: &mut Module, vm: &mut VM<'_>) {
     module.set_attr(StaticStrings::Timezone, west(&constants.standard), vm);
     module.set_attr(StaticStrings::Altzone, west(&constants.daylight_zone), vm);
     module.set_attr(StaticStrings::Daylight, Value::Int(i64::from(constants.daylight)), vm);
-    let tzname = Value::tuple(
+    let tzname = Tuple::allocate(
         smallvec![name(&constants.standard, vm), name(&constants.daylight_zone, vm)],
         vm.heap,
     );

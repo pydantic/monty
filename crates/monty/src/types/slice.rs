@@ -24,6 +24,7 @@ use crate::{
     types::{PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
+use crate::types::Tuple;
 
 /// Python slice object representing start:stop:step indices.
 ///
@@ -290,7 +291,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
                 let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
                 let this = self.get(vm.heap);
                 let (start, stop, step) = this.indices(len_usize)?;
-                let tuple = Value::tuple(
+                let tuple = Tuple::allocate(
                     smallvec![Value::Int(start), Value::Int(stop), Value::Int(step)],
                     vm.heap,
                 );

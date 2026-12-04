@@ -142,7 +142,7 @@ impl Union {
         if flat.len() == 1 {
             Ok(flat.remove(0))
         } else {
-            let args = Value::tuple(flat, vm.heap);
+            let args = Tuple::allocate(flat, vm.heap);
             Ok(Value::allocate(Self { args }, vm.heap))
         }
     }

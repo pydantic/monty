@@ -24,6 +24,7 @@ use crate::{
     types::{Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
+use crate::types::Tuple;
 
 /// A user-defined class object created by a `class Foo: ...` statement.
 ///
@@ -433,13 +434,13 @@ fn bases_tuple(class: &Class, heap: &Heap) -> Value {
     } else {
         class.bases.iter().map(|base| base.borrow().to_value(heap)).collect()
     };
-    Value::tuple(items, heap)
+    Tuple::allocate(items, heap)
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
 pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
     let items = TypeRef::Class(class_id).mro(heap).map(|ty| ty.to_value(heap)).collect();
-    Value::tuple(items, heap)
+    Tuple::allocate(items, heap)
 }
 
 impl StoredNames for Class {

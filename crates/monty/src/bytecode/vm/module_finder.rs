@@ -417,7 +417,7 @@ impl VM<'_> {
         ];
         if let Some(dir) = package_dir {
             let dir = Value::from_str(dir, self.heap);
-            entries.push(("__path__", Value::allocate(List::new(vec![dir]), self.heap)));
+            entries.push(("__path__", List::allocate(vec![dir], self.heap)));
         }
         let mut dict = Dict::new();
         for (key, value) in entries {

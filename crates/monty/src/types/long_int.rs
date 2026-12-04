@@ -43,13 +43,15 @@ use crate::{
     },
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef,
-        bytes::{PyBytes, allocate_bytes, collect_bytes_from_iterator},
+        bytes::{PyBytes, collect_bytes_from_iterator},
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,
             },
     value::{Value, eq_bigint, float_pow_value},
 };
+use crate::types::Tuple;
+use crate::types::Bytes;
 
 /// Maximum number of decimal digits allowed for integer-string conversion.
 ///
@@ -238,7 +240,7 @@ impl<'h> PyInt<'h> {
 
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
-        Value::tuple(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
+        Tuple::allocate(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
     }
 
     /// Implements `int.to_bytes(length=1, byteorder='big', *, signed=False)`.
@@ -325,7 +327,7 @@ impl<'h> PyInt<'h> {
             }
         }
 
-        Ok(allocate_bytes(buf, vm.heap))
+        Ok(Bytes::allocate(buf, vm.heap))
     }
 }
 
@@ -1689,7 +1691,7 @@ pub(crate) fn bigint_divmod_tuple(lhs: &BigInt, rhs: &BigInt, heap: &Heap) -> Va
     let (quotient, remainder) = lhs.div_mod_floor(rhs);
     let quotient = LongInt::new(quotient).into_value(heap);
     let remainder = LongInt::new(remainder).into_value(heap);
-    Value::tuple(smallvec![quotient, remainder], heap)
+    Tuple::allocate(smallvec![quotient, remainder], heap)
 }
 
 impl From<BigInt> for LongInt {

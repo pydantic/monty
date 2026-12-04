@@ -29,6 +29,7 @@ use crate::{
     types::{Dict, dict, str::PyStr},
     value::{VALUE_SIZE, Value},
 };
+use crate::types::Tuple;
 
 /// Represents a Python function signature with all parameter types.
 ///
@@ -358,7 +359,7 @@ impl Signature {
             // `f(*t)` on a big tuple clears the hard-limit headroom in one allocation.
             let slots = pos_iter.len().checked_next_power_of_two().unwrap_or(usize::MAX);
             check_estimated_size(slots.saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
-            namespace[namespace_base + total_positional_params] = Value::tuple(pos_iter.collect(), vm.heap);
+            namespace[namespace_base + total_positional_params] = Tuple::allocate(pos_iter.collect(), vm.heap);
         }
 
         // 3. Bind keyword args
@@ -598,7 +599,7 @@ impl Signature {
             Value::None
         } else {
             let items = defaults[..count].iter().map(|v| v.clone_with_heap(heap)).collect();
-            Value::tuple(items, heap)
+            Tuple::allocate(items, heap)
         }
     }
 
@@ -621,8 +622,7 @@ impl Signature {
                 pairs.push((Value::InternString(name_id), val.clone_with_heap(vm.heap)));
             }
         }
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(Value::allocate(dict, vm.heap))
+        Dict::allocate_from_pairs(pairs, vm)
     }
 
     /// Returns the minimum number of positional arguments required.

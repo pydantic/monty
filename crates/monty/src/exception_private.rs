@@ -13,13 +13,13 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{DropWithContext, HeapId, HeapRead},
+    heap::{DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
     parse::CodeRange,
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
+        LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr, string_repr_fmt},
     },
@@ -3088,7 +3088,7 @@ impl ExcTypeExt for ExcType {
                 "exceptions can only be called with zero or one string argument",
             )),
         }?;
-        Ok(Value::allocate(ExceptionValue::from(exc), vm.heap))
+        Ok(ExceptionValue::allocate(exc, vm.heap))
     }
 }
 
@@ -3136,6 +3136,11 @@ pub(crate) struct ExceptionValue {
 }
 
 impl ExceptionValue {
+    /// Uses the message or `None` for `StopIteration.value`.
+    pub(crate) fn allocate(exception: SimpleException, heap: &Heap) -> Value {
+        Value::allocate(Self::from(exception), heap)
+    }
+
     /// A new reference to `StopIteration.value`: the stored value, else the message
     /// of one built from text alone (raised by the host), else `None`.
     pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
@@ -3370,7 +3375,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderContext) => chained_value(exc.context(), vm),
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => match &exc.value {
-                Some(value) => Value::tuple(smallvec![value.clone_with_heap(vm.heap)], vm.heap),
+                Some(value) => Tuple::allocate(smallvec![value.clone_with_heap(vm.heap)], vm.heap),
                 None => args_tuple(exc.arg.as_deref(), vm),
             },
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
@@ -3417,7 +3422,7 @@ fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
         Some(arg) => smallvec![Value::from_str(arg, vm.heap)],
         None => smallvec![],
     };
-    Value::tuple(elements, vm.heap)
+    Tuple::allocate(elements, vm.heap)
 }
 
 /// A new reference to a chained exception, or `None`.
