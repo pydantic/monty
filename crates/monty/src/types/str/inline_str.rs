@@ -58,10 +58,10 @@ impl InlineStr {
         &self.bytes[..self.tag.byte_len()]
     }
 
-    #[expect(unsafe_code)]
     pub(crate) fn as_str(&self) -> &str {
-        // SAFETY: Constructors copy whole `&str` fragments. Deserialization calls `new` with decoded text.
-        unsafe { str::from_utf8_unchecked(self.as_bytes()) }
+        // `with_ascii` is the only constructor: it copies a whole `&str` and records its
+        // byte length in the tag, so the stored prefix is always valid UTF-8.
+        str::from_utf8(self.as_bytes()).expect("inline string contains valid UTF-8")
     }
 }
 
