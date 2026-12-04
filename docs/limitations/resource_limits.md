@@ -248,9 +248,9 @@ raises a catchable `MemoryError` in-process and carries on.
     default `sep=None` (whitespace splitting).
 - With a duration limit, `str.isascii()` and `bytes.isascii()` poll before each 64 KiB chunk on inputs of at least 64 KiB.
     A cached string result returns directly.
-- The other `str.is*()` predicates and the case methods (`lower`, `upper`, `casefold`, `capitalize`, `title`, `swapcase`)
-    finish their native loops before the interpreter next checks the deadline.
-    Their cost is linear in the input, so the overshoot is bounded by the largest string `max_memory` admits.
+- The other `str.is*()` and `bytes.is*()` predicates finish their native loops before the next deadline check.
+    The `str` case methods (`lower`, `upper`, `casefold`, `capitalize`, `title`, `swapcase`) do the same.
+    Their cost is linear in the input, so the overshoot is bounded by the largest input `max_memory` admits.
 - `binascii` and `base64` conversions are **not** polled either, for the same
     reason; a large input can overrun the budget into the grace period.
 - `base64.a85decode()` polls the clock every 64th byte that matches no
