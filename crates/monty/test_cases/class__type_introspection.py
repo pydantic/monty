@@ -237,6 +237,15 @@ assert Dyn.__module__ == '__main__'
 assert Dyn.__doc__ is None
 assert Dyn().__module__ == '__main__'
 
+heap_name = ''.join(['DynamicHeap', 'ClassName'])
+DynRetained = type(heap_name, (), {})
+assert DynRetained.__name__ is heap_name
+assert DynRetained.__qualname__ is heap_name
+heap_qualname = ''.join(['OuterLongDynamic.', 'HeapClassName'])
+DynRetained.__qualname__ = heap_qualname
+assert DynRetained.__qualname__ is heap_qualname
+assert DynRetained.__name__ is heap_name
+
 DynCustom = type(
     'DynCustom',
     (),

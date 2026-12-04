@@ -42,7 +42,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - Binary write/update files (`open(path, 'w+b')`); other update modes remain unsupported.
     See [open.md](open.md) for file buffering and method limitations.
 - `match` statements with every PEP 634 pattern kind and guards, see [match.md](match.md)
-- f-strings (including the `=` debug form), `str.format()` and `format()`, with `!r` / `!s` / `!a` conversions,
+- f-strings (including the `=` debug form), `str.format()`, `str.format_map()` and `format()`, with `!r` / `!s` / `!a` conversions,
     format specs and nested replacement fields
 - `async` / `await`, and `asyncio.run` / `asyncio.gather` / `asyncio.create_task` / `asyncio.wait` /
     `asyncio.sleep`
@@ -67,9 +67,6 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 - User-defined exception classes, and subclasses of other native types.
     Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
-- Function attributes.
-    `fn.__name__`, `fn.__doc__` and friends raise `AttributeError`, and new attributes cannot be set — so
-    `functools.wraps`-style metadata copying and registries keyed on `fn.__name__` have no equivalent.
 - `compile` and `__import__` — both raise `NameError`.
     `eval` and `exec` exist (source text only), and so do `globals()` and `locals()`; see [eval_exec.md](eval_exec.md).
 - Third-party packages.
@@ -117,12 +114,13 @@ The following modules are present:
 | `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `this`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                                |
+| `token`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
+`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as

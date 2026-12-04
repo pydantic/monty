@@ -335,8 +335,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         Ok(CallResult::Value(TupleIterator::from_tuple(self.id(), vm)))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).items.len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).items.len()))
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {

@@ -1043,6 +1043,8 @@ pub enum StaticStrings {
     DictWriter,
     /// `set.difference()` method.
     Difference,
+    /// `set.difference_update()` method.
+    DifferenceUpdate,
     /// `sys.float_info.dig` field.
     Dig,
     /// `digest()` method of a hash object.
@@ -1731,6 +1733,8 @@ pub enum StaticStrings {
     /// The `annotationlib.Format` class.
     #[strum(serialize = "Format")]
     FormatClass,
+    /// `str.format_map()` method.
+    FormatMap,
     /// `annotationlib.ForwardRef`, also exported by `typing`.
     #[strum(serialize = "ForwardRef")]
     ForwardRef,
@@ -1951,6 +1955,8 @@ pub enum StaticStrings {
     Interactive,
     /// `set.intersection()` method.
     Intersection,
+    /// `set.intersection_update()` method.
+    IntersectionUpdate,
     /// `decimal.InvalidContext` condition.
     #[strum(serialize = "InvalidContext")]
     InvalidContext,
@@ -3020,6 +3026,8 @@ pub enum StaticStrings {
     Swapcase,
     /// `set.symmetric_difference()` method.
     SymmetricDifference,
+    /// `set.symmetric_difference_update()` method.
+    SymmetricDifferenceUpdate,
     /// Module name for `import sys`.
     Sys,
     /// Named-tuple type name of `sys.flags`.
@@ -3416,13 +3424,8 @@ impl InternedString {
         self.text.value().as_ref()
     }
 
-    /// Recounts when the code-point count does not fit the cache.
-    #[inline]
-    fn char_len(&self) -> usize {
-        self.char_len.map_or_else(
-            || bytecount::num_chars(self.as_str().as_bytes()),
-            |len| len.get() as usize,
-        )
+    fn known_char_len(&self) -> Option<usize> {
+        self.char_len.map(|len| len.get() as usize)
     }
 
     /// Returns the cached Python hash.
@@ -3847,16 +3850,18 @@ impl Interns {
     /// Compares character and byte lengths, using the cached count when available.
     #[inline]
     pub fn str_is_ascii(&self, id: StringId) -> bool {
-        self.str_char_len(id) == self.get_str(id).len()
+        let text = self.get_str(id);
+        self.known_str_char_len(id)
+            .map_or_else(|| text.is_ascii(), |len| len == text.len())
     }
 
-    /// Returns the Unicode code-point count, recounting when it does not fit the cache.
+    /// Returns the Unicode code-point count when cached.
     #[inline]
-    pub fn str_char_len(&self, id: StringId) -> usize {
+    pub fn known_str_char_len(&self, id: StringId) -> Option<usize> {
         if id.index() < RESERVED_STRS.len() {
-            RESERVED_STRS[id.index()].len()
+            Some(RESERVED_STRS[id.index()].len())
         } else {
-            self.strings[id.index() - INTERN_STRING_ID_OFFSET].char_len()
+            self.strings[id.index() - INTERN_STRING_ID_OFFSET].known_char_len()
         }
     }
 

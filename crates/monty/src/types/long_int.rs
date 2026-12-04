@@ -46,9 +46,10 @@ use crate::{
         bytes::{PyBytes, allocate_bytes, collect_bytes_from_iterator},
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
+        str::PyStr,
         tuple::allocate_tuple,
     },
-    value::{EitherStr, Value, eq_bigint, float_pow_value},
+    value::{Value, eq_bigint, float_pow_value},
 };
 
 /// Maximum number of decimal digits allowed for integer-string conversion.
@@ -583,8 +584,8 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         }
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        match attr.static_string(vm) {
             Some(StaticStrings::BitLength) => {
                 args.check_zero_args("int.bit_length", vm.heap)?;
                 Ok(CallResult::Value(self.bit_length(vm)))
@@ -609,13 +610,13 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
             Some(StaticStrings::FromBytes) => int_from_bytes(args, false, vm).map(CallResult::Value),
             _ => {
                 args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm.interns)))
+                Err(ExcType::attribute_error("int", attr.as_str(vm)))
             }
         }
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        Ok(match attr.static_string(vm.interns) {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(match attr.static_string(vm) {
             Some(StaticStrings::Real | StaticStrings::Numerator) => Some(CallResult::Value(self.to_value(vm.heap))),
             Some(StaticStrings::Imag) => Some(CallResult::Value(Value::Int(0))),
             Some(StaticStrings::Denominator) => Some(CallResult::Value(Value::Int(1))),
@@ -623,13 +624,13 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         })
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        Err(match name.static_string(vm.interns) {
+        Err(match name.static_string(vm) {
             Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator) => {
-                ExcType::attribute_error_not_writable(name.as_str(vm.interns), "int")
+                ExcType::attribute_error_not_writable(name.as_str(vm), "int")
             }
-            _ => ExcType::attribute_error_no_setattr("int", name.as_str(vm.interns)),
+            _ => ExcType::attribute_error_no_setattr("int", name.as_str(vm)),
         })
     }
 }
@@ -892,7 +893,7 @@ impl<'h> PyAttrs<'h> for PyIntImpl {
 
 pub(crate) fn call_subtype_descriptor<'h>(
     receiver: &mut PyValue<'h>,
-    _attr: &EitherStr,
+    _attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
     vm: &mut VM<'h>,
@@ -1423,8 +1424,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
         IntArithmetic::rshift(self.get(vm.heap).inner(), other, vm, true)
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        match attr.static_string(vm) {
             Some(StaticStrings::BitLength) => {
                 args.check_zero_args("int.bit_length", vm.heap)?;
                 let bits = self.get(vm.heap).bits();
@@ -1445,7 +1446,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
             }
             _ => {
                 args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm.interns)))
+                Err(ExcType::attribute_error("int", attr.as_str(vm)))
             }
         }
     }

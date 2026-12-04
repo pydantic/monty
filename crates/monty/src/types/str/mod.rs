@@ -5,7 +5,7 @@ mod heap_str;
 mod inline_str;
 mod iterator;
 
-use std::{fmt::Write, iter, mem, str};
+use std::{fmt::Write, iter, mem, str, str::FromStr};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
@@ -28,14 +28,14 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, hash_python_str},
-    heap::{DropGuard, DropWithContext, Heap, HeapObjectRead},
+    heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
     intern::{Interns, StaticStrings, StringId},
     percent_format::percent_format,
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{check_estimated_size, check_replace_size, collect_checked, push_checked, repeated_len},
-    str_format::str_format,
+    str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
     types::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
@@ -107,6 +107,45 @@ impl<'h> PyStr<'h> {
         }
     }
 
+    /// Retains the string for storage beyond this scoped view.
+    pub(crate) fn clone_value(&self, heap: &HeapReader<'h>) -> Value {
+        match self {
+            Self::Interned(id) => Value::InternString(*id),
+            Self::Inline(text) => Value::InlineString(*text),
+            Self::Heap(value) => value.clone_value(heap),
+        }
+    }
+
+    /// Resolves a computed attribute name against existing interned names, without inserting it.
+    #[must_use]
+    pub(crate) fn resolve_interned(self, vm: &VM<'h>) -> Self {
+        if !matches!(self, Self::Interned(_))
+            && let Some(id) = vm.interns.get_string_id_by_name(self.as_str(vm))
+        {
+            Self::Interned(id)
+        } else {
+            self
+        }
+    }
+
+    /// Matches a parameter name, retaining the fast path for two interned strings.
+    pub(crate) fn matches(&self, target: StringId, vm: &VM<'h>) -> bool {
+        match self {
+            Self::Interned(id) => *id == target,
+            Self::Inline(text) => text.as_bytes() == vm.interns.get_str(target).as_bytes(),
+            Self::Heap(_) => self.as_str(vm) == vm.interns.get_str(target),
+        }
+    }
+
+    /// Recognizes builtin names without allocating or growing the interner.
+    pub(crate) fn static_string(&self, vm: &VM<'h>) -> Option<StaticStrings> {
+        match self {
+            Self::Interned(id) => vm.interns.static_string(*id),
+            Self::Inline(text) => StaticStrings::from_str(text.as_str()).ok(),
+            Self::Heap(_) => StaticStrings::from_str(self.as_str(vm)).ok(),
+        }
+    }
+
     /// ASCII strings use byte coordinates directly.
     fn is_ascii(&self, vm: &VM<'h>) -> bool {
         match self {
@@ -116,27 +155,24 @@ impl<'h> PyStr<'h> {
         }
     }
 
-    /// Reuses heap counts, recounting only short strings during construction.
+    /// Reuses cached counts and counts short strings on demand.
     fn known_char_len(&self, vm: &VM<'h>) -> Option<usize> {
         match self {
-            PyStr::Heap(heap_string) => heap_string.get(vm.heap).known_char_len(),
-            _ => Some(self.char_len(vm)),
-        }
-    }
-
-    /// Returns the number of Unicode code points, counting unknown heap strings on demand.
-    fn char_len(&self, vm: &VM<'h>) -> usize {
-        match self {
-            PyStr::Heap(heap_string) => heap_string.get(vm.heap).char_len(),
-            PyStr::Interned(id) => vm.interns.str_char_len(*id),
-            PyStr::Inline(text) => text.char_len(),
+            Self::Heap(value) => value.get(vm.heap).known_char_len(),
+            Self::Interned(id) => vm.interns.known_str_char_len(*id),
+            Self::Inline(text) => Some(text.char_len()),
         }
     }
 
     fn checked_char_len(&self, vm: &VM<'h>) -> RunResult<usize> {
+        let check_time = || vm.heap.tracker.check_time();
         match self {
-            Self::Heap(value) => Ok(value.get(vm.heap).checked_char_len(|| vm.heap.tracker.check_time())?),
-            _ => Ok(self.char_len(vm)),
+            Self::Heap(value) => Ok(value.get(vm.heap).checked_char_len(check_time)?),
+            Self::Interned(id) => match vm.interns.known_str_char_len(*id) {
+                Some(len) => Ok(len),
+                None => Ok(fast_offsets::count_chars(vm.interns.get_str(*id), check_time)?),
+            },
+            Self::Inline(text) => Ok(text.char_len()),
         }
     }
 
@@ -296,15 +332,11 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(match self {
-            Self::Interned(id) => Value::InternString(*id),
-            Self::Inline(text) => Value::InlineString(*text),
-            Self::Heap(heap_string) => heap_string.clone_value(vm.heap),
-        })
+        Ok(self.clone_value(vm.heap))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.char_len(vm))
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        self.checked_char_len(vm).map(Some)
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
@@ -1525,6 +1557,15 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         str_format(&template, args, vm)
     }
 
+    #[pymethod(FormatMap)]
+    fn format_map(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let args = args.reject_kwargs("str.format_map", vm.heap)?;
+        let mapping = args.get_one_arg("str.format_map", vm.heap)?;
+        defer_drop!(mapping, vm);
+        let template = copy_format_template(s.as_str(vm), &vm.heap.tracker)?;
+        str_format_map(&template, mapping, vm)
+    }
+
     /// Implements Python's `str.encode(encoding='utf-8', errors='strict')` method.
     ///
     /// Returns an encoded version of the string as a bytes object. Encoding-name
@@ -2083,6 +2124,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        builtins::{BuiltinsFunctions, BuiltinsFunctionsExt},
         defer_drop_mut,
         run::{Program, SessionTables},
         types::List,
@@ -2116,7 +2158,7 @@ mod tests {
                     if let PyStr::Heap(heap_string) = &string {
                         assert_eq!(heap_string.get(vm.heap).cached_hash.get(), expected_hash);
                         let mut read = crate::py_value::PyValue::from(vm.heap.read(heap_string.id()));
-                        assert_eq!(read.py_len(vm), Some(text.chars().count()));
+                        assert_eq!(read.py_len(vm).unwrap(), Some(text.chars().count()));
                         assert_eq!(read.py_hash(vm).unwrap(), expected_hash);
                         assert_eq!(read.py_eq_impl(value, vm).unwrap(), Some(true));
                         assert!(!read.py_iadd_impl(&Value::Int(1), vm).unwrap());
@@ -2156,21 +2198,24 @@ mod tests {
     #[test]
     fn string_fragments_across_storage_boundary() {
         let mut heap = Heap::new(16, ResourceTracker::default());
-        let interns = Interns::default();
-        for (fragments, expected) in [
-            (["abcdefghijklm", "é", "", ""], "abcdefghijklmé"),
-            (["abcdefghijklm", "é", "x", ""], "abcdefghijklméx"),
-            (["abcdefghijklmnop", "é", "x", "y"], "abcdefghijklmnopéxy"),
-        ] {
-            let mut fragments = fragments.into_iter();
-            let value = Value::from_str_fragments(&mut fragments, None, &heap).unwrap();
-            assert_eq!(
-                matches!(value, Value::InlineString(_)),
-                expected.len() <= InlineStr::CAPACITY
-            );
-            assert_eq!(value.as_either_str(&heap).unwrap().as_str(&interns), expected);
-            value.drop_with(&mut heap);
-        }
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            for (fragments, expected) in [
+                (["abcdefghijklm", "é", "", ""], "abcdefghijklmé"),
+                (["abcdefghijklm", "é", "x", ""], "abcdefghijklméx"),
+                (["abcdefghijklmnop", "é", "x", "y"], "abcdefghijklmnopéxy"),
+            ] {
+                let mut fragments = fragments.into_iter();
+                let value = Value::from_str_fragments(&mut fragments, None, vm.heap).unwrap();
+                defer_drop!(value, vm);
+                assert_eq!(
+                    matches!(value, Value::InlineString(_)),
+                    expected.len() <= InlineStr::CAPACITY
+                );
+                assert_eq!(value.as_str(vm).unwrap(), expected);
+            }
+        });
     }
 
     #[test]
@@ -2195,7 +2240,7 @@ mod tests {
                 defer_drop!(result, vm);
                 assert_eq!(result.as_str(vm), Some(expected));
                 let text = PyStr::from_value(result, vm).unwrap();
-                assert_eq!(text.py_len(vm), Some(expected.chars().count()));
+                assert_eq!(text.py_len(vm).unwrap(), Some(expected.chars().count()));
                 assert_eq!(text.is_ascii(vm), expected.is_ascii());
                 assert_eq!(matches!(result, Value::InlineString(_)), expected.len() <= 15);
 
@@ -2220,6 +2265,26 @@ mod tests {
             assert_eq!(text.char_index_of(5, start, vm).unwrap(), 5);
             assert_eq!(text.known_char_len(vm), Some(128 * 1024));
             assert_eq!(text.char_index_of(10, start, vm).unwrap(), 10);
+        });
+    }
+
+    #[test]
+    fn len_checks_deadline_before_counting_uncached_unicode() {
+        let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
+        let mut heap = Heap::new(16, ResourceTracker::new(limits));
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        heap.tracker.on_execution_start();
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap);
+            defer_drop!(value, vm);
+            let args = ArgValues::One(value.clone_with_heap(vm.heap));
+            assert!(matches!(
+                BuiltinsFunctions::Len.call(vm, args),
+                Err(RunError::UncatchableExc(raise)) if raise.exc.exc_type() == ExcType::TimeoutError
+            ));
+            let text = PyStr::from_value(value, vm).unwrap();
+            assert_eq!(text.known_char_len(vm), None);
         });
     }
 
@@ -2263,10 +2328,12 @@ mod tests {
             assert_eq!(text.char_index_of(60_000, origin, vm).unwrap(), 30_000);
             assert_eq!(text.known_char_len(vm), None);
 
-            let value = allocate_string_on_heap("é".repeat(80_000), vm.heap);
+            let value = Value::allocate(
+                HeapStr::with_char_len("é".repeat(80_000).into_boxed_str(), 80_000),
+                vm.heap,
+            );
             defer_drop!(value, vm);
             let text = PyStr::from_value(value, vm).unwrap();
-            assert_eq!(text.char_len(vm), 80_000);
             let (start, end) = text.byte_range(32_760, 32_800, vm).unwrap();
             assert_eq!((start.character, start.byte, end), (32_760, 65_520, 65_600));
 
@@ -2294,8 +2361,8 @@ mod tests {
                 let text = PyStr::from_value(value, vm).unwrap();
                 let separator = PyStr::from_value(separator, vm).unwrap();
                 if known {
-                    assert_eq!(text.char_len(vm), 16);
-                    assert_eq!(separator.char_len(vm), 8);
+                    assert_eq!(text.checked_char_len(vm).unwrap(), 16);
+                    assert_eq!(separator.checked_char_len(vm).unwrap(), 8);
                 }
                 let items = List::new(vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)]);
                 let iterable = Value::allocate(items, vm.heap);
@@ -2305,7 +2372,7 @@ mod tests {
                 assert_eq!(text.known_char_len(vm), known.then_some(16));
                 assert_eq!(separator.known_char_len(vm), known.then_some(8));
                 assert_eq!(joined.known_char_len(vm), known.then_some(40));
-                assert_eq!(joined.char_len(vm), 40);
+                assert_eq!(joined.checked_char_len(vm).unwrap(), 40);
                 assert_eq!(
                     joined.as_str(vm),
                     format!("{}{}{}", "é".repeat(16), "β".repeat(8), "é".repeat(16))
@@ -2322,16 +2389,16 @@ mod tests {
         );
         for text in ["", "abcdefghijklmnop", "aé🐍e\u{301}", "éééééééééééééééé"] {
             let value = HeapStr::new(text.into());
-            assert_eq!(value.char_len(), text.chars().count());
+            assert_eq!(value.checked_char_len(|| Ok::<_, ()>(())), Ok(text.chars().count()));
             let encoded = minicbor_serde::to_vec(&value).unwrap();
             assert_eq!(encoded, minicbor_serde::to_vec(text).unwrap());
             let restored: HeapStr = minicbor_serde::from_slice(&encoded).unwrap();
             for value in [value, restored] {
-                assert_eq!(value.char_len(), text.chars().count());
+                assert_eq!(value.checked_char_len(|| Ok::<_, ()>(())), Ok(text.chars().count()));
                 assert_eq!(value.is_ascii(), text.is_ascii());
             }
         }
-        assert_eq!(HeapStr::default().char_len(), 0);
+        assert_eq!(HeapStr::default().checked_char_len(|| Ok::<_, ()>(())), Ok(0));
         assert!(HeapStr::default().is_ascii());
     }
 
