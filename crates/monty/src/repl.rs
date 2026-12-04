@@ -36,7 +36,7 @@ use crate::{
         resume_lookup, resume_with_result,
     },
     source_nesting::{parse_shallow, source_within_nesting_bound},
-    types::SessionRandom,
+    types::{SessionRandom, Tuple},
     value::Value,
     virtual_path::canonical_cwd,
 };
@@ -537,7 +537,7 @@ impl MontyRepl {
                         let (args, kwargs) = args.into_parts();
                         debug_assert!(kwargs.is_empty(), "host function calls only have positional arguments");
                         kwargs.drop_with(vm);
-                        let args_tuple = Value::tuple(args.collect(), vm.heap);
+                        let args_tuple = Tuple::allocate(args.collect(), vm.heap);
                         let args_slot = executor.program.input_slots[0].index();
                         let old = mem::replace(&mut vm.globals[args_slot], args_tuple);
                         old.drop_with(vm);

@@ -14,7 +14,7 @@ use crate::{
     heap::Heap,
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{LongInt, TypeRef, long_int::bigint_true_divide},
+    types::{LongInt, Tuple, TypeRef, long_int::bigint_true_divide},
     value::Value,
 };
 
@@ -218,7 +218,7 @@ pub(crate) fn float_as_integer_ratio(value: f64, heap: &Heap) -> RunResult<Value
         return Err(ExcType::value_error("cannot convert NaN to integer ratio"));
     }
     if value == 0.0 {
-        return Ok(Value::tuple(smallvec![Value::Int(0), Value::Int(1)], heap));
+        return Ok(Tuple::allocate(smallvec![Value::Int(0), Value::Int(1)], heap));
     }
     let (mut numerator, k) = float_as_ratio(value.abs());
     if value.is_sign_negative() {
@@ -232,7 +232,7 @@ pub(crate) fn float_as_integer_ratio(value: f64, heap: &Heap) -> RunResult<Value
     } else {
         LongInt::new(BigInt::from(1u8) << k).into_value(heap)
     };
-    Ok(Value::tuple(smallvec![num_val, den_val], heap))
+    Ok(Tuple::allocate(smallvec![num_val, den_val], heap))
 }
 
 pub(crate) struct PyFloatImpl;

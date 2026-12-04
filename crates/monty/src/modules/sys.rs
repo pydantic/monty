@@ -18,15 +18,13 @@
 use smallvec::SmallVec;
 
 #[cfg(feature = "test-hooks")]
+use crate::types::Tuple;
 use crate::{
     args::ArgValues,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
-    modules::ModuleFunctions,
-};
-use crate::{
     bytecode::VM,
+    exception_private::{ExcType, ExcTypeExt, RunResult},
     intern::StaticStrings,
-    modules::StandardLib,
+    modules::{ModuleFunctions, StandardLib},
     types::{List, Module, NamedTuple, long_int::INT_MAX_STR_DIGITS},
     value::{EitherStr, Marker, Value},
 };
@@ -201,7 +199,7 @@ fn version_info(vm: &VM<'_>) -> Value {
 /// `limitations/modules.md`).
 fn argv(vm: &VM<'_>) -> Value {
     let script = Value::from_str(vm.env.script_basename(), vm.heap);
-    Value::allocate(List::new(vec![script]), vm.heap)
+    List::allocate(vec![script], vm.heap)
 }
 
 /// Builds `sys.float_info` from Rust's `f64` constants.
@@ -309,7 +307,7 @@ fn builtin_module_names(vm: &VM<'_>) -> Value {
     names.sort_unstable();
 
     let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
-    Value::tuple(values, vm.heap)
+    Tuple::allocate(values, vm.heap)
 }
 
 /// Dispatches a `sys` module function call.

@@ -35,7 +35,7 @@ use crate::{
     intern::{LongIntId, StaticStrings},
     resource_checks::{check_div_size, check_lshift_size, check_mult_size, check_pow_size},
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
+        LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
     },
@@ -230,7 +230,7 @@ impl<'h> PyInt<'h> {
 
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
-        Value::tuple(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
+        Tuple::allocate(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
     }
 }
 
@@ -1308,7 +1308,7 @@ pub(crate) fn bigint_divmod_tuple(lhs: &BigInt, rhs: &BigInt, heap: &Heap) -> Va
     let (quotient, remainder) = lhs.div_mod_floor(rhs);
     let quotient = LongInt::new(quotient).into_value(heap);
     let remainder = LongInt::new(remainder).into_value(heap);
-    Value::tuple(smallvec![quotient, remainder], heap)
+    Tuple::allocate(smallvec![quotient, remainder], heap)
 }
 
 impl From<BigInt> for LongInt {

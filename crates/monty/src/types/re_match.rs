@@ -22,7 +22,7 @@ use crate::{
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, str::string_repr_fmt},
+    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, str::string_repr_fmt},
     value::{EitherStr, Value},
 };
 
@@ -228,8 +228,7 @@ impl<'h> HeapRead<'h, ReMatch> {
             };
             pairs.push((key, value));
         }
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(Value::allocate(dict, vm.heap))
+        Dict::allocate_from_pairs(pairs, vm)
     }
 }
 
@@ -245,7 +244,7 @@ impl ReMatch {
                 None => elements.push(Value::None),
             }
         }
-        Value::tuple(elements, heap)
+        Tuple::allocate(elements, heap)
     }
 
     /// Returns the start character position for a given group.
@@ -295,7 +294,7 @@ impl ReMatch {
         match n.cmp(&0) {
             Ordering::Equal => {
                 let (start, end) = self.char_span(vm);
-                Ok(Value::tuple(smallvec![Value::Int(start), Value::Int(end)], vm.heap))
+                Ok(Tuple::allocate(smallvec![Value::Int(start), Value::Int(end)], vm.heap))
             }
             Ordering::Less => Err(ExcType::re_match_group_index_error()),
             Ordering::Greater => {
@@ -307,7 +306,7 @@ impl ReMatch {
                     Some((s, e)) => (self.char_offset(*s, vm), self.char_offset(*e, vm)),
                     None => (-1, -1),
                 };
-                Ok(Value::tuple(smallvec![Value::Int(s), Value::Int(e)], vm.heap))
+                Ok(Tuple::allocate(smallvec![Value::Int(s), Value::Int(e)], vm.heap))
             }
         }
     }
@@ -471,7 +470,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
                     elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);
                 }
                 let (elements, vm) = elements_guard.into_parts();
-                Ok(Value::tuple(elements, vm.heap))
+                Ok(Tuple::allocate(elements, vm.heap))
             }
         }
     }

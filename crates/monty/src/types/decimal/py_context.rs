@@ -26,7 +26,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, iter::collect_iterable},
+    types::{Dict, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, iter::collect_iterable},
     value::{EitherStr, Value},
 };
 
@@ -664,11 +664,11 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                 match part {
                     SignalDictPart::Keys => key,
                     SignalDictPart::Values => flag,
-                    SignalDictPart::Items => Value::tuple(smallvec![key, flag], vm.heap),
+                    SignalDictPart::Items => Tuple::allocate(smallvec![key, flag], vm.heap),
                 }
             })
             .collect();
-        Value::allocate(List::new(items), vm.heap)
+        List::allocate(items, vm.heap)
     }
 }
 

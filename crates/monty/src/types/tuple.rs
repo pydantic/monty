@@ -84,23 +84,20 @@ pub(crate) struct Tuple {
 }
 
 impl Tuple {
-    /// Creates a new tuple from a vector of values.
-    ///
-    /// Automatically computes the `contains_refs` flag by checking if any value
-    /// is a `Value::Ref`. Since tuples are immutable, this flag never changes.
-    ///
-    /// For tuples with 2 or fewer elements, the items are stored inline in the
-    /// SmallVec without additional heap allocation.
-    ///
-    /// Note: This does NOT increment reference counts - the caller must
-    /// ensure refcounts are properly managed.
-    #[must_use]
-    fn new(items: TupleVec) -> Self {
-        let contains_refs = items.iter().any(|v| matches!(v, Value::Ref(_)));
-        Self {
-            items,
-            contains_refs,
-            cached_hash: Cell::new(None),
+    /// Takes ownership of the items and returns the empty tuple singleton when there are none.
+    pub(crate) fn allocate(items: TupleVec, heap: &Heap) -> Value {
+        if items.is_empty() {
+            heap.get_empty_tuple()
+        } else {
+            let contains_refs = items.iter().any(|v| matches!(v, Value::Ref(_)));
+            Value::allocate(
+                Self {
+                    items,
+                    contains_refs,
+                    cached_hash: Cell::new(None),
+                },
+                heap,
+            )
         }
     }
 
@@ -126,15 +123,12 @@ impl Tuple {
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let value = args.get_zero_one_arg("tuple", vm.heap)?;
         match value {
-            None => {
-                // Use empty tuple singleton
-                Ok(vm.heap.get_empty_tuple())
-            }
+            None => Ok(Self::allocate(TupleVec::new(), vm.heap)),
             // Named tuples still need conversion to a plain tuple.
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
             Some(v) => {
                 let items = collect_owned_iterable(v, vm)?;
-                Ok(Value::tuple(items, vm.heap))
+                Ok(Self::allocate(items, vm.heap))
             }
         }
     }
@@ -149,17 +143,6 @@ impl From<Tuple> for Vec<Value> {
 impl From<Tuple> for TupleVec {
     fn from(tuple: Tuple) -> Self {
         tuple.items
-    }
-}
-
-impl Value {
-    /// Takes ownership of the items, reusing the empty tuple singleton when the input is empty.
-    pub(crate) fn tuple(items: TupleVec, heap: &Heap) -> Self {
-        if items.is_empty() {
-            heap.get_empty_tuple()
-        } else {
-            Self::allocate(Tuple::new(items), heap)
-        }
     }
 }
 
@@ -342,7 +325,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         if let Some(slice_obj) = key.get_as::<Slice>(vm.heap) {
             let items =
                 slice_collect_iterator(vm, slice_obj, self.get(vm.heap).items.iter(), |v| v.clone_with_heap(vm))?;
-            return Ok(Value::tuple(items, vm.heap));
+            return Ok(Tuple::allocate(items, vm.heap));
         }
 
         // Extract integer index, accepting Int, Bool (True=1, False=0), and LongInt
@@ -448,7 +431,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let (left, vm) = items.as_parts_mut();
         left.extend(other.clone_all_items(vm)?);
         let (items, vm) = items.into_parts();
-        Ok(Some(Value::tuple(items, vm.heap)))
+        Ok(Some(Tuple::allocate(items, vm.heap)))
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -476,7 +459,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             vm.heap.tracker.check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
-        Ok(Some(Value::tuple(items, vm.heap)))
+        Ok(Some(Tuple::allocate(items, vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -668,7 +651,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
             None if unchanged => Ok(source.clone_with_heap(vm.heap)),
             None => {
                 let (items, vm) = guard.into_parts();
-                Ok(Value::tuple(items, vm.heap))
+                Ok(Tuple::allocate(items, vm.heap))
             }
         }
     }

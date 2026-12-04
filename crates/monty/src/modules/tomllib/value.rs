@@ -153,7 +153,7 @@ impl Frame {
     /// Allocates the heap object for a frame whose children are all stored.
     fn finish(frame: Option<Self>, vm: &mut VM<'_>) -> Value {
         match frame.expect("Descend follows a push") {
-            Self::List { values, .. } => Value::allocate(List::new(values), vm.heap),
+            Self::List { values, .. } => List::allocate(values, vm.heap),
             Self::Dict { dict, .. } => Value::allocate(dict, vm.heap),
         }
     }

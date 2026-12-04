@@ -21,7 +21,7 @@ use crate::{
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    types::{PyTrait, Type, TypeRef},
+    types::{PyTrait, Tuple, Type, TypeRef},
     value::{EitherStr, Value},
 };
 
@@ -293,7 +293,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
                 let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
                 let this = self.get(vm.heap);
                 let (start, stop, step) = this.indices(len_usize)?;
-                let tuple = Value::tuple(
+                let tuple = Tuple::allocate(
                     smallvec![Value::Int(start), Value::Int(stop), Value::Int(step)],
                     vm.heap,
                 );

@@ -29,7 +29,9 @@ use crate::{
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
     py_attrs::PyAttrs,
     resource_checks::check_estimated_size,
-    types::{LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, re_syntax, str::string_repr_fmt, tuple::TupleVec},
+    types::{
+        LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef, re_syntax, str::string_repr_fmt, tuple::TupleVec,
+    },
     value::{EitherStr, VALUE_SIZE, Value},
 };
 
@@ -439,7 +441,7 @@ impl RePattern {
             .chunks_exact(stride)
             .map(|spans| self.build_match(text, spans, subject, all_ascii, heap))
             .collect();
-        Ok(Value::allocate(List::new(results), heap))
+        Ok(List::allocate(results, heap))
     }
 }
 
@@ -484,7 +486,7 @@ fn collect_slices<'t>(
 fn allocate_str_list(slices: &[&str], heap: &Heap) -> RunResult<Value> {
     heap.tracker.check_allocation(slices.len().saturating_mul(VALUE_SIZE))?;
     let results = slices.iter().map(|s| Value::from_str(*s, heap)).collect();
-    Ok(Value::allocate(List::new(results), heap))
+    Ok(List::allocate(results, heap))
 }
 
 /// [`allocate_str_list`] for a split with capture groups, where a missing group becomes `None`.
@@ -494,7 +496,7 @@ fn allocate_optional_str_list(pieces: &[Option<&str>], heap: &Heap) -> RunResult
         .iter()
         .map(|piece| piece.map_or(Value::None, |s| Value::from_str(s, heap)))
         .collect();
-    Ok(Value::allocate(List::new(results), heap))
+    Ok(List::allocate(results, heap))
 }
 
 /// [`allocate_str_list`] for rows of `groups` slices, one tuple per row.
@@ -505,10 +507,10 @@ fn allocate_tuple_list(flat: &[&str], groups: usize, heap: &Heap) -> RunResult<V
         .chunks_exact(groups)
         .map(|row| {
             let elements: TupleVec = row.iter().map(|s| Value::from_str(*s, heap)).collect();
-            Value::tuple(elements, heap)
+            Tuple::allocate(elements, heap)
         })
         .collect();
-    Ok(Value::allocate(List::new(results), heap))
+    Ok(List::allocate(results, heap))
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {

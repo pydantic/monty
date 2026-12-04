@@ -97,7 +97,7 @@ impl VM<'_> {
         vm.push(subject);
         vm.push(keys);
         if let Some(values) = values {
-            let tuple = Value::tuple(values, vm.heap);
+            let tuple = Tuple::allocate(values, vm.heap);
             vm.push(tuple);
             vm.push(Value::Bool(true));
         } else {
@@ -153,7 +153,7 @@ impl VM<'_> {
             return this.match_descriptor_class(cls, kwd_names, nargs);
         }
         let names = class_pattern_names(cls, kwd_names, nargs, None, this)?;
-        let tuple = Value::tuple(names, this.heap);
+        let tuple = Tuple::allocate(names, this.heap);
         this.push(tuple);
         this.push(Value::Bool(true));
         Ok(())
@@ -217,7 +217,7 @@ impl VM<'_> {
             ));
         }
         let names = class_pattern_names(cls, keywords, usize::from(nargs), Some(match_args), this)?;
-        Ok(CallResult::Value(Value::tuple(names, this.heap)))
+        Ok(CallResult::Value(Tuple::allocate(names, this.heap)))
     }
 
     /// `MatchAttr`: `[subject, cls, names] -> [subject, cls, names, value, bool]`.

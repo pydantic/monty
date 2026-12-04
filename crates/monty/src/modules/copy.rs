@@ -113,7 +113,7 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
             HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
             HeapReadOutput::List(list) => {
                 let items = clone_items(list.get(vm.heap).len(), vm, |index, vm| list.clone_item(index, vm))?;
-                Ok(Value::allocate(List::new(items), vm.heap))
+                Ok(List::allocate(items, vm.heap))
             }
             HeapReadOutput::Dict(dict) => {
                 let pairs = dict.clone_all_pairs(vm)?;

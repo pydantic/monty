@@ -20,7 +20,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    types::{Union, r#type::bind_init_subclass},
+    types::{Tuple, Union, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
 
@@ -433,13 +433,13 @@ fn bases_tuple(class: &Class, heap: &Heap) -> Value {
     } else {
         class.bases.iter().map(|base| base.borrow().to_value(heap)).collect()
     };
-    Value::tuple(items, heap)
+    Tuple::allocate(items, heap)
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
 pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
     let items = TypeRef::Class(class_id).mro(heap).map(|ty| ty.to_value(heap)).collect();
-    Value::tuple(items, heap)
+    Tuple::allocate(items, heap)
 }
 
 impl HeapItem for Class {

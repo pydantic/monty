@@ -66,7 +66,7 @@ impl Reader {
 /// One record as a `list` of fields, or `None` once the source is exhausted.
 pub(super) fn next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let fields = next_fields(obj, vm)?;
-    Ok(fields.map(|fields| Value::allocate(List::new(fields), vm.heap)))
+    Ok(fields.map(|fields| List::allocate(fields, vm.heap)))
 }
 
 /// The fields of the next record, or `None` once the source is exhausted. `DictReader`

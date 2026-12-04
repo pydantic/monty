@@ -49,7 +49,7 @@ impl MapFilter {
                     .require_synchronous(vm)?;
             }
             let ((function, iterators), vm) = inputs.into_parts();
-            let iterators = Value::allocate(List::new(iterators), vm.heap);
+            let iterators = List::allocate(iterators, vm.heap);
             Ok(CallResult::Value(
                 Self::Map {
                     function,
@@ -59,7 +59,7 @@ impl MapFilter {
                 .allocate(vm),
             ))
         } else {
-            let iterables = Value::allocate(List::new(iterables), vm.heap);
+            let iterables = List::allocate(iterables, vm.heap);
             vm.call_frozen_exact(
                 FrozenFunction::MapInit,
                 [

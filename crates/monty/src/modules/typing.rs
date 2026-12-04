@@ -29,7 +29,7 @@ use crate::{
     heap::{HeapData, HeapId},
     intern::{FunctionId, StaticStrings},
     modules::ModuleFunctions,
-    types::{LazyHeapSet, Module, PyTrait, Type, forward_ref::format_code, generic_alias::repr_type_arg},
+    types::{LazyHeapSet, Module, PyTrait, Tuple, Type, forward_ref::format_code, generic_alias::repr_type_arg},
     value::{Marker, Value},
 };
 
@@ -652,7 +652,7 @@ impl ForwardRefScopes {
             }));
         }
         items.push(Value::Bool(self.globals_first));
-        Value::tuple(items, vm.heap)
+        Tuple::allocate(items, vm.heap)
     }
 }
 

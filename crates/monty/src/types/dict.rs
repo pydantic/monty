@@ -33,7 +33,7 @@ use crate::{
     },
     py_attrs::PyAttrs,
     types::{
-        Type, TypeRef,
+        Tuple, Type, TypeRef,
         hash_table::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
@@ -345,6 +345,12 @@ impl Dict {
     #[must_use]
     pub fn has_refs(&self) -> bool {
         self.contains_refs
+    }
+
+    /// Consumes the pairs, keeping the last value for duplicate keys.
+    pub(crate) fn allocate_from_pairs(pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunResult<Value> {
+        let dict = Self::from_pairs(pairs, vm)?;
+        Ok(Value::allocate(dict, vm.heap))
     }
 
     /// Creates a dict from a vector of (key, value) pairs.
@@ -1988,7 +1994,7 @@ impl_dict_iterator!(
                 cursor,
                 entry.map(|entry| {
                     entry.map(|entry| {
-                        Value::tuple(
+                        Tuple::allocate(
                             smallvec![entry.key.clone_with_heap(vm.heap), entry.value.clone_with_heap(vm.heap)],
                             vm.heap,
                         )
@@ -2070,14 +2076,13 @@ mod tests {
         heap::{DropWithContext, Heap, HeapReader},
         run::{Program, SessionTables},
         types::List,
-        value::Value,
     };
 
     /// The requested kind can add heap references that were absent from the source table.
     #[test]
     fn copy_as_tracks_the_requested_factory_for_gc() {
         let mut heap = Heap::new(16, ResourceTracker::default());
-        let factory = Value::allocate(List::new(Vec::new()), &heap);
+        let factory = List::allocate(Vec::new(), &heap);
         let kind = DictKind::defaultdict(Some(factory));
         let source = Dict::new();
         let mut tables = SessionTables::default();
@@ -2227,7 +2232,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         let entry = this.table.pop_last().expect("dict is not empty");
 
         // Create tuple (key, value)
-        Ok(Value::tuple(smallvec![entry.key, entry.value], vm.heap))
+        Ok(Tuple::allocate(smallvec![entry.key, entry.value], vm.heap))
     }
 
     #[pyclassmethod(Fromkeys)]

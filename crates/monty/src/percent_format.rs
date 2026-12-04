@@ -27,7 +27,7 @@ use crate::{
     resource_checks::check_repeat_size,
     str_format::value_error,
     string_builder::{BytesBuilder, StringBuilder},
-    types::{LongInt, PyTrait, Type, bytes::allocate_bytes, long_int::check_bits_str_digits_limit},
+    types::{Bytes, LongInt, PyTrait, Type, long_int::check_bits_str_digits_limit},
     value::{VALUE_SIZE, Value},
 };
 
@@ -231,7 +231,7 @@ impl Target for BytesTarget {
     }
 
     fn key_value(template: &[u8], range: Range<usize>, heap: &Heap) -> Value {
-        allocate_bytes(template[range].to_vec(), heap)
+        Bytes::allocate(template[range].to_vec(), heap)
     }
 
     fn from_ascii(text: String) -> Vec<u8> {
@@ -286,7 +286,7 @@ impl Target for BytesTarget {
     }
 
     fn allocate(output: Vec<u8>, heap: &Heap) -> Value {
-        allocate_bytes(output, heap)
+        Bytes::allocate(output, heap)
     }
 }
 

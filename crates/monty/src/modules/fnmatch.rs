@@ -145,7 +145,7 @@ fn filter(names: Value, pat: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         }
     }
     let (out, vm) = out_guard.into_parts();
-    Ok(Value::allocate(List::new(out), vm.heap))
+    Ok(List::allocate(out, vm.heap))
 }
 
 /// `fnmatchcase(name, pat)` on converted arguments.
