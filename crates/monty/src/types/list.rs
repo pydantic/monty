@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     args::ArgValues,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -19,7 +20,7 @@ use crate::{
         HeapReadOutput, HeapReader,
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
-    py_attrs::PyAttrs,
+    py_attrs::{self, PyAttrs},
     py_value::PyValue,
     resource_checks::{check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity},
     sorting::parse_and_sort,
@@ -119,6 +120,31 @@ impl List {
         if self.contains_refs {
             self.items.iter().filter_map(Value::ref_id).for_each(on_child);
         }
+    }
+}
+
+pub(crate) fn list_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let (class, rest) = match py_attrs::take_receiver(args) {
+        Ok(parts) => parts,
+        Err(args) => {
+            args.drop_with(vm);
+            return Err(ExcType::type_error("list.__new__(): not enough arguments"));
+        }
+    };
+    rest.drop_with(vm);
+    defer_drop!(class, vm);
+    match TypeRef::from_value(class, vm.heap) {
+        Some(TypeRef::Native(Type::List)) => Ok(Value::allocate(List::default(), vm.heap)),
+        Some(ty) => {
+            let name = ty.dunder_name(vm.heap, vm.interns);
+            Err(ExcType::type_error(format!(
+                "list.__new__({name}): {name} is not a subtype of list"
+            )))
+        }
+        None => Err(ExcType::type_error(format!(
+            "list.__new__(X): X is not a type object ({})",
+            class.py_type_name(vm)
+        ))),
     }
 }
 
@@ -1026,9 +1052,44 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, List> {
 
 pub(crate) struct PyListImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __iter__,
+    __repr__,
+    __getitem__,
+    __setitem__,
+    __contains__,
+    __eq__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __iadd__,
+    __imul__
+))]
 impl<'heap> PyAttrs<'heap> for PyListImpl {
-    type Receiver = HeapReadMut<'heap, List>;
+    type Receiver = HeapObjectRead<'heap, List>;
+
+    #[pyvalue(DunderNew)]
+    fn __new__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::ListNew))
+    }
+
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let iterable = args.get_zero_one_arg("list", vm.heap)?;
+        defer_drop!(iterable, vm);
+        let items = mem::take(&mut list.get_mut(vm.heap).items);
+        list.get_mut(vm.heap).contains_refs = false;
+        items.drop_with(vm);
+        if let Some(iterable) = iterable {
+            list.py_iadd_impl(iterable, vm)?;
+        }
+        Ok(Value::None)
+    }
 
     #[pymethod(Append)]
     fn append<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

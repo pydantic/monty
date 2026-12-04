@@ -23,6 +23,7 @@ use super::{
 };
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, StrArg},
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
@@ -32,7 +33,7 @@ use crate::{
     identity::Identity,
     intern::{Interns, StaticStrings, StringId},
     percent_format::percent_format,
-    py_attrs::PyAttrs,
+    py_attrs::{self, PyAttrs},
     py_value::PyValue,
     resource_checks::{check_estimated_size, check_replace_size, collect_checked, push_checked, repeated_len},
     str_format::{str_format, str_format_map},
@@ -284,6 +285,34 @@ impl<'h> PyStr<'h> {
             Self::Interned(id) => vm.interns.get_str(*id),
             Self::Inline(text) => text.as_str(),
             Self::Heap(heap_string) => heap_string.get(vm.heap).as_str(),
+        }
+    }
+}
+
+pub(crate) fn str_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let (class, args) = match py_attrs::take_receiver(args) {
+        Ok(parts) => parts,
+        Err(args) => {
+            args.drop_with(vm);
+            return Err(ExcType::type_error("str.__new__(): not enough arguments"));
+        }
+    };
+    defer_drop!(class, vm);
+    match TypeRef::from_value(class, vm.heap) {
+        Some(TypeRef::Native(Type::Str)) => PyStr::init(vm, args),
+        Some(ty) => {
+            args.drop_with(vm);
+            let name = ty.dunder_name(vm.heap, vm.interns);
+            Err(ExcType::type_error(format!(
+                "str.__new__({name}): {name} is not a subtype of str"
+            )))
+        }
+        None => {
+            args.drop_with(vm);
+            Err(ExcType::type_error(format!(
+                "str.__new__(X): X is not a type object ({})",
+                class.py_type_name(vm)
+            )))
         }
     }
 }
@@ -675,9 +704,47 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __iter__,
+    __repr__,
+    __str__,
+    __hash__,
+    __getitem__,
+    __contains__,
+    __eq__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __mod__
+))]
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
+
+    #[pyvalue(DunderNew)]
+    fn __new__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::StrNew))
+    }
+
+    #[pymethod(DunderFormat)]
+    fn __format__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let spec = args
+            .reject_kwargs("str.__format__", vm.heap)?
+            .get_one_arg("str.__format__", vm.heap)?;
+        defer_drop!(spec, vm);
+        let spec = spec.as_str(vm).ok_or_else(|| {
+            ExcType::type_error(format!(
+                "__format__() argument must be str, not {}",
+                spec.py_type_name(vm)
+            ))
+        })?;
+        let formatted = vm.format_runtime_string(s.as_str(vm), spec)?;
+        Ok(Value::from_str(formatted, vm.heap))
+    }
 
     /// Copies the receiver before lookups can run Python code that re-enters the heap.
     #[pymethod(Translate)]
@@ -2109,7 +2176,11 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 /// A non-str probe reports its own type, as CPython does.
 pub(crate) fn str_contains(container_str: &str, item: &Value, heap: &Heap, interns: &Interns) -> RunResult<bool> {
     if let Some(text) = item.as_str_heap(heap, interns) {
-        Ok(container_str.contains(text))
+        Ok(super::bytes::contains_subsequence(
+            container_str.as_bytes(),
+            text.as_bytes(),
+            heap,
+        )?)
     } else {
         Err(ExcType::type_error(format!(
             "'in <string>' requires string as left operand, not {}",
@@ -2265,6 +2336,34 @@ mod tests {
             assert_eq!(text.char_index_of(5, start, vm).unwrap(), 5);
             assert_eq!(text.known_char_len(vm), Some(128 * 1024));
             assert_eq!(text.char_index_of(10, start, vm).unwrap(), 10);
+        });
+    }
+
+    #[test]
+    fn string_scan_descriptors_propagate_the_execution_deadline() {
+        let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
+        let mut heap = Heap::new(16, ResourceTracker::new(limits));
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        heap.tracker.on_execution_start();
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
+            defer_drop!(value, vm);
+            for (method, args) in [
+                (StaticStrings::DunderLen, ArgValues::Empty),
+                (
+                    StaticStrings::DunderContains,
+                    ArgValues::One(Value::from_str("x", vm.heap)),
+                ),
+            ] {
+                let Some(py_attrs::AttrDef::Method(call)) = (PyStr::TABLE.lookup)(method) else {
+                    panic!("missing str descriptor {method:?}");
+                };
+                let result = call(&mut value.py_value(vm), args, vm);
+                assert!(
+                    matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError)
+                );
+            }
         });
     }
 
