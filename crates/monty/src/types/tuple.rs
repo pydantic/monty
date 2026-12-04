@@ -18,7 +18,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     hash::HashValue,
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::PyAttrs,
     resource_checks::{check_repeat_size, repeated_len},
@@ -72,6 +72,12 @@ impl TupleItems {
         }
     }
 
+    fn spill<const N: usize>(prefix: [Value; N], remaining: usize) -> Self {
+        let mut values = Vec::with_capacity(N.saturating_add(remaining).max(4));
+        values.extend(prefix);
+        Self::Many(values)
+    }
+
     fn as_slice(&self) -> &[Value] {
         match self {
             Self::Empty => &[],
@@ -102,6 +108,43 @@ impl TupleItems {
             #[cfg(target_pointer_width = "64")]
             Self::Three([first, second, third]) => vec![first, second, third],
             Self::Many(items) => items,
+        }
+    }
+}
+
+impl Extend<Value> for TupleItems {
+    fn extend<I: IntoIterator<Item = Value>>(&mut self, values: I) {
+        let mut values = values.into_iter();
+        loop {
+            if let Self::Many(items) = self {
+                items.extend(values);
+                return;
+            }
+            let Some(value) = values.next() else { return };
+            *self = match mem::take(self) {
+                Self::Empty => Self::One([value]),
+                Self::One([first]) => Self::Two([first, value]),
+                #[cfg(target_pointer_width = "64")]
+                Self::Two([first, second]) => Self::Three([first, second, value]),
+                #[cfg(not(target_pointer_width = "64"))]
+                Self::Two([first, second]) => Self::spill([first, second, value], values.size_hint().0),
+                #[cfg(target_pointer_width = "64")]
+                Self::Three([first, second, third]) => Self::spill([first, second, third, value], values.size_hint().0),
+                Self::Many(_) => unreachable!(),
+            };
+        }
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for TupleItems {
+    fn drop_with(self, ctx: &mut C) {
+        match self {
+            Self::Empty => (),
+            Self::One(items) => items.drop_with(ctx),
+            Self::Two(items) => items.drop_with(ctx),
+            #[cfg(target_pointer_width = "64")]
+            Self::Three(items) => items.drop_with(ctx),
+            Self::Many(items) => items.drop_with(ctx),
         }
     }
 }
@@ -256,8 +299,8 @@ impl Tuple {
         }
         if source.py_type(vm).is_sync_iterable() {
             let source = mem::replace(source, Value::Undefined);
-            let items: Vec<_> = collect_owned_iterable(source, vm)?;
-            return Ok(Some(Self::allocate(items, vm.heap)));
+            let items = collect_owned_iterable(source, vm)?;
+            return Ok(Some(Self::allocate_items(items, vm.heap)));
         }
         Ok(None)
     }
