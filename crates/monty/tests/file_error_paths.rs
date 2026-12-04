@@ -614,6 +614,109 @@ csv.DictReader(f, fieldnames=iter(names, 'stop'))
 }
 
 #[test]
+fn enumerate_bad_start_fails_before_loading_file() {
+    let code = "f = open('/x.txt')\nenumerate(f, 'bad')\n";
+    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let progress = runner
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let open_call = progress.into_os_call().expect("expected Open OsCall");
+    let err = open_call
+        .resume(
+            MontyObject::file_handle(file_handle("/x.txt", "r")),
+            PrintWriter::Stdout,
+        )
+        .unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::TypeError);
+    assert_eq!(err.message(), Some("'str' object cannot be interpreted as an integer"));
+}
+
+#[test]
+fn enumerate_load_host_error_then_retry() {
+    let code = r"
+f = open('/x.txt')
+try:
+    enumerate(f, 1)
+except OSError as exc:
+    first = str(exc)
+(first, enumerate(f, 1))
+";
+    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let progress = runner
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let open_call = progress.into_os_call().expect("expected Open OsCall");
+    let progress = open_call
+        .resume(
+            MontyObject::file_handle(file_handle("/x.txt", "r")),
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let read_call = progress
+        .into_os_call()
+        .expect("expected ReadText OsCall from enumerate()");
+    assert_eq!(read_call.function_call.name(), "Path.read_text");
+    let host_exc = MontyException::new(ExcType::OSError, Some("boom".to_owned()));
+    let progress = read_call
+        .resume(ExtFunctionResult::Error(host_exc), PrintWriter::Stdout)
+        .unwrap();
+    let retry_call = progress.into_os_call().expect("expected retry OsCall");
+    assert_eq!(retry_call.function_call.name(), "Path.read_text");
+    let result = retry_call
+        .resume(MontyObject::string("a\nb".to_owned()), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .expect("expected Complete");
+    assert_eq!(
+        result,
+        MontyObject::tuple([
+            MontyObject::string("boom".to_owned()),
+            MontyObject::list([
+                MontyObject::tuple([MontyObject::int(1), MontyObject::string("a\n".to_owned())]),
+                MontyObject::tuple([MontyObject::int(2), MontyObject::string("b".to_owned())]),
+            ]),
+        ])
+    );
+}
+
+#[test]
+fn enumerate_dump_taken_while_waiting_for_the_host_replays_call() {
+    let code = "f = open('/x.txt')\nenumerate(f, 1)\n";
+    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let progress = runner
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let progress = progress
+        .into_os_call()
+        .expect("expected Open OsCall")
+        .resume(
+            MontyObject::file_handle(file_handle("/x.txt", "r")),
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(loaded) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a running session");
+    };
+    for progress in [progress, *loaded] {
+        let read_call = progress.into_os_call().expect("expected ReadText OsCall");
+        assert_eq!(read_call.function_call.name(), "Path.read_text");
+        let result = read_call
+            .resume(MontyObject::string("a\nb".to_owned()), PrintWriter::Stdout)
+            .unwrap()
+            .into_complete()
+            .expect("expected Complete");
+        assert_eq!(
+            result,
+            MontyObject::list([
+                MontyObject::tuple([MontyObject::int(1), MontyObject::string("a\n".to_owned())]),
+                MontyObject::tuple([MontyObject::int(2), MontyObject::string("b".to_owned())]),
+            ])
+        );
+    }
+}
+
+#[test]
 fn csv_reader_load_rejects_future_reply() {
     let err = run_with_open_then_io(
         "import csv\ncsv.reader(open('/x.csv'))\n",

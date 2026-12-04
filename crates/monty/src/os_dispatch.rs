@@ -362,9 +362,9 @@ pub(crate) enum PostConversionEffect {
         #[serde(default)]
         result_none: bool,
     },
-    /// Load an unread file's buffer, then replay `callable(args)`, whose first
-    /// argument the file is (`csv.reader(f)`, `tomllib.load(f)`): the consumer
-    /// never sees an unloaded file. Owns the callable and the arguments across the yield.
+    /// Load an unread file's buffer, then replay `callable(args)` (`enumerate(f)`,
+    /// `csv.reader(f)`, `tomllib.load(f)`) so the consumer sees the loaded file.
+    /// Owns the callable and the arguments across the yield.
     LoadThenCall {
         file_id: HeapId,
         callable: Value,

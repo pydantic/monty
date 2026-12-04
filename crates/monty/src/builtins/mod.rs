@@ -105,7 +105,7 @@ impl Builtins {
     ///
     /// Most builtins produce a [`CallResult::Value`]. `iter()` and `next()` can
     /// push frames for user methods; `open()` yields its host filesystem operation,
-    /// and `next()` on an unread file yields the read that loads its buffer.
+    /// and `next()` or `enumerate()` on an unread file yields the read that loads its buffer.
     pub fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         match self {
             Self::Function(b) => b.call(vm, args),
@@ -165,7 +165,8 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Callable => callable::builtin_callable(vm, args),
             Self::Chr => chr::builtin_chr(vm, args),
             Self::Divmod => divmod::builtin_divmod(vm, args),
-            Self::Enumerate => enumerate::builtin_enumerate(vm, args),
+            // `enumerate()` on an unread file yields the read that loads it.
+            Self::Enumerate => return enumerate::builtin_enumerate(vm, args),
             Self::Filter => return filter::builtin_filter(vm, args),
             Self::Map => return map::builtin_map(vm, args),
             Self::Format => format::builtin_format(vm, args),
