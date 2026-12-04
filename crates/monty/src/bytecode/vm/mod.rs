@@ -2750,10 +2750,7 @@ impl<'h> VM<'h> {
                 let name = self.current_frame.code.local_name(slot);
                 return Err(self.unbound_local_error(slot, name));
             }
-            ref value => {
-                let value = value.copy_immediate();
-                self.push(value);
-            }
+            ref value => self.push(value.copy_immediate()),
         }
         Ok(())
     }
