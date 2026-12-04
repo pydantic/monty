@@ -76,6 +76,11 @@ pub(crate) struct List {
 }
 
 impl List {
+    /// Allocates a fresh empty list.
+    pub(crate) fn empty(heap: &Heap) -> Value {
+        Self::allocate(Vec::new(), heap)
+    }
+
     /// Allocates a fresh list and takes ownership of its items.
     pub(crate) fn allocate(items: Vec<Value>, heap: &Heap) -> Value {
         Value::allocate(Self::new(items), heap)
@@ -313,7 +318,7 @@ impl List {
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let value = args.get_zero_one_arg("list", vm.heap)?;
         match value {
-            None => Ok(Self::allocate(Vec::new(), vm.heap)),
+            None => Ok(Self::empty(vm.heap)),
             Some(v) => {
                 let items = collect_owned_iterable(v, vm)?;
                 Ok(Self::allocate(items, vm.heap))
@@ -689,7 +694,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         // An empty operand yields `[]` however large `count` is; without this the
         // loop below would spin `count` times over nothing.
         if count == 0 || len == 0 {
-            return Ok(Some(List::allocate(Vec::new(), vm.heap)));
+            return Ok(Some(List::empty(vm.heap)));
         }
         let total = repeated_len(len, count, VALUE_SIZE)?;
         check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;

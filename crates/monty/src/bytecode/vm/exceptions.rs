@@ -664,8 +664,7 @@ impl VM<'_> {
     ///
     /// Allocates an Exception on the heap and returns a Value::Ref to it.
     fn create_exception_value(&mut self, exc: &ExceptionRaise) -> Value {
-        let exception = exc.exc.clone();
-        ExceptionValue::allocate(exception, self.heap)
+        ExceptionValue::allocate(exc.exc.clone(), self.heap)
     }
 
     /// Wraps an escaping `StopIteration` as a `RuntimeError` (PEP 479).

@@ -462,8 +462,7 @@ fn materialize_fieldnames(fieldnames: &mut Value, vm: &mut VM<'_>) -> RunResult<
     defer_drop!(iterator, vm);
     if iterator.is(fieldnames) {
         let names = collect_iterable(fieldnames, vm)?;
-        let list = List::allocate(names, vm.heap);
-        mem::replace(fieldnames, list).drop_with(vm);
+        mem::replace(fieldnames, List::allocate(names, vm.heap)).drop_with(vm);
     }
     Ok(())
 }

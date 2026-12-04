@@ -370,8 +370,8 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     let RunError::Exc(raise) = error else {
                         return Err(error);
                     };
-                    let exc = ExceptionValue::allocate(raise.exc, vm.heap);
-                    let result = vm.evaluate_function(onerror, ArgValues::One(exc))?;
+                    let result =
+                        vm.evaluate_function(onerror, ArgValues::One(ExceptionValue::allocate(raise.exc, vm.heap)))?;
                     result.drop_with(vm);
                 }
             }

@@ -93,6 +93,11 @@ pub(crate) struct Tuple {
 }
 
 impl Tuple {
+    /// Returns the heap's shared empty tuple.
+    pub(crate) fn empty(heap: &Heap) -> Value {
+        heap.get_empty_tuple()
+    }
+
     /// Takes ownership of one item and allocates its tuple.
     pub(crate) fn one(item: Value, heap: &Heap) -> Value {
         Self::allocate(smallvec![item], heap)
@@ -111,7 +116,7 @@ impl Tuple {
     /// Takes ownership of the items and returns the empty tuple singleton when there are none.
     pub(crate) fn allocate(items: TupleVec, heap: &Heap) -> Value {
         if items.is_empty() {
-            heap.get_empty_tuple()
+            Self::empty(heap)
         } else {
             let contains_refs = items.iter().any(|v| matches!(v, Value::Ref(_)));
             Value::allocate(
@@ -147,7 +152,7 @@ impl Tuple {
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let value = args.get_zero_one_arg("tuple", vm.heap)?;
         match value {
-            None => Ok(Self::allocate(TupleVec::new(), vm.heap)),
+            None => Ok(Self::empty(vm.heap)),
             // Named tuples still need conversion to a plain tuple.
             Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
             Some(v) => {
@@ -464,7 +469,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         };
         let len = self.get(vm.heap).as_slice().len();
         if count == 0 || len == 0 {
-            return Ok(Some(vm.heap.get_empty_tuple()));
+            return Ok(Some(Tuple::empty(vm.heap)));
         }
         let total = repeated_len(len, count, VALUE_SIZE)?;
         check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;

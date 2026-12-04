@@ -481,7 +481,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         };
         let len = self.get(vm.heap).len();
         if count == 0 || len == 0 {
-            return Ok(Some(vm.heap.get_empty_tuple()));
+            return Ok(Some(Tuple::empty(vm.heap)));
         }
         let total = repeated_len(len, count, mem::size_of::<Value>())?;
         check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, vm.heap.tracker())?;

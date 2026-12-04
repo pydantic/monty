@@ -18,8 +18,7 @@ impl VM<'_> {
     /// Builds a list from the top n stack values.
     pub(super) fn build_list(&mut self, count: usize) {
         let items = self.pop_n(count);
-        let value = List::allocate(items, self.heap);
-        self.push(value);
+        self.push(List::allocate(items, self.heap));
     }
 
     /// Builds a tuple from the top n stack values.
@@ -30,8 +29,7 @@ impl VM<'_> {
         let start = self.stack.len() - count;
         let mut items = TupleVec::with_capacity(count);
         items.extend(self.stack.drain(start..));
-        let value = Tuple::allocate(items, self.heap);
-        self.push(value);
+        self.push(Tuple::allocate(items, self.heap));
     }
 
     /// Builds a dict from the top 2n stack values (key/value pairs).
@@ -167,8 +165,7 @@ impl VM<'_> {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
         let items = list.items().cloned(this.heap).collect();
-        let value = Tuple::allocate(items, this.heap);
-        this.push(value);
+        this.push(Tuple::allocate(items, this.heap));
         Ok(())
     }
 

@@ -445,8 +445,10 @@ pub(crate) fn bind_and_call(
 
 /// Execute a mutation hook as an ordinary frame and ignore its result.
 pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let args = Tuple::allocate(args, vm.heap);
-    vm.call_frozen_exact(FrozenFunction::DescriptorDiscard, [function, args])
+    vm.call_frozen_exact(
+        FrozenFunction::DescriptorDiscard,
+        [function, Tuple::allocate(args, vm.heap)],
+    )
 }
 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
