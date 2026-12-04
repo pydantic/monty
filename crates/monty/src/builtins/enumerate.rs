@@ -1,7 +1,5 @@
 //! Implementation of the enumerate() builtin function.
 
-use smallvec::smallvec;
-
 use crate::{
     args::ArgValues,
     bytecode::VM,
@@ -45,9 +43,7 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (result, vm) = result_guard.as_parts_mut();
 
     while let Some(item) = iter.py_next(vm)? {
-        // Create tuple (index, item)
-        let tuple_val = Tuple::allocate(smallvec![Value::Int(index), item], vm.heap);
-        result.push(tuple_val);
+        result.push(Tuple::two(Value::Int(index), item, vm.heap));
         index += 1;
     }
 

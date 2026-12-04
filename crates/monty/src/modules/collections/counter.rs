@@ -10,8 +10,6 @@
 
 use std::{cmp::Ordering, mem};
 
-use smallvec::smallvec;
-
 use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{CallResult, VM},
@@ -514,10 +512,7 @@ pub(crate) fn counter_most_common<'h>(
         .iter()
         .map(|&i| {
             let (key, count) = &pairs[i];
-            Tuple::allocate(
-                smallvec![key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)],
-                vm.heap,
-            )
+            Tuple::two(key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap), vm.heap)
         })
         .collect();
     Ok(List::allocate(items, vm.heap))

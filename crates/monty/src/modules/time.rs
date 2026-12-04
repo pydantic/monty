@@ -18,7 +18,6 @@ use monty_types::{
     local_wall_clock, sleep_duration, unix_seconds,
 };
 use num_traits::ToPrimitive;
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -114,8 +113,9 @@ fn set_zone_constants(module: &mut Module, vm: &mut VM<'_>) {
     module.set_attr(StaticStrings::Timezone, west(&constants.standard), vm);
     module.set_attr(StaticStrings::Altzone, west(&constants.daylight_zone), vm);
     module.set_attr(StaticStrings::Daylight, Value::Int(i64::from(constants.daylight)), vm);
-    let tzname = Tuple::allocate(
-        smallvec![name(&constants.standard, vm), name(&constants.daylight_zone, vm)],
+    let tzname = Tuple::two(
+        name(&constants.standard, vm),
+        name(&constants.daylight_zone, vm),
         vm.heap,
     );
     module.set_attr(StaticStrings::Tzname, tzname, vm);

@@ -1,7 +1,6 @@
 use std::{fmt::Write, mem};
 
 use monty_macros::pyattrs;
-use smallvec::smallvec;
 
 use crate::{
     args::ArgValues,
@@ -284,7 +283,7 @@ impl<'h> HeapRead<'h, DictItemsView> {
         let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
         let (result, vm) = result_guard.as_parts_mut();
         while let Some((key, value)) = iter.next_owned(vm)? {
-            let item = Tuple::allocate(smallvec![key, value], vm.heap);
+            let item = Tuple::two(key, value, vm.heap);
             result.add(item, vm)?;
         }
         Ok(result_guard.into_inner())
@@ -541,7 +540,7 @@ fn dict_items_eq_set_like<'h>(
     let iter = dict.iter(vm)?;
     defer_drop_mut!(iter, vm);
     while let Some((key, value)) = iter.next(vm)? {
-        let item = Tuple::allocate(smallvec![key.clone_with_heap(vm), value.clone_with_heap(vm)], vm.heap);
+        let item = Tuple::two(key.clone_with_heap(vm), value.clone_with_heap(vm), vm.heap);
         defer_drop!(item, vm);
         if !contains(item, vm)? {
             return Ok(false);

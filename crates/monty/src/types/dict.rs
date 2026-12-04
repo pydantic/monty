@@ -7,7 +7,6 @@ use std::{
 
 use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
-use smallvec::smallvec;
 
 use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, list::repr_should_truncate};
 use crate::{
@@ -2006,8 +2005,9 @@ impl_dict_iterator!(
                 cursor,
                 entry.map(|entry| {
                     entry.map(|entry| {
-                        Tuple::allocate(
-                            smallvec![entry.key.clone_with_heap(vm.heap), entry.value.clone_with_heap(vm.heap)],
+                        Tuple::two(
+                            entry.key.clone_with_heap(vm.heap),
+                            entry.value.clone_with_heap(vm.heap),
                             vm.heap,
                         )
                     })
@@ -2238,7 +2238,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         let entry = this.table.pop_last().expect("dict is not empty");
 
         // Create tuple (key, value)
-        Ok(Tuple::allocate(smallvec![entry.key, entry.value], vm.heap))
+        Ok(Tuple::two(entry.key, entry.value, vm.heap))
     }
 
     #[pyclassmethod(Fromkeys)]

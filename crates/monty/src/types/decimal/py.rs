@@ -13,7 +13,6 @@ use monty_macros::pyattrs;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Pow, ToPrimitive, Zero};
-use smallvec::smallvec;
 use strum::IntoStaticStr;
 
 use super::{
@@ -682,8 +681,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 this.divmod(&other, ctx)
             }
         })?;
-        let pair = smallvec![decimal_value(q, vm), decimal_value(r, vm)];
-        Ok(Some(Tuple::allocate(pair, vm.heap)))
+        Ok(Some(Tuple::two(decimal_value(q, vm), decimal_value(r, vm), vm.heap)))
     }
 
     /// `self ** other [% modulus]`, or reflected `other ** self [% modulus]`.
@@ -780,11 +778,11 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::Adjusted => Value::Int(d.adjusted()),
             DecimalMethod::AsIntegerRatio => {
                 let (n, den) = d.as_integer_ratio(&Ctx::new(DecContext::DEFAULT, vm.heap.tracker()))?;
-                let pair = smallvec![
+                Tuple::two(
                     LongInt::new(n).into_value(vm.heap),
-                    LongInt::new(den).into_value(vm.heap)
-                ];
-                Tuple::allocate(pair, vm.heap)
+                    LongInt::new(den).into_value(vm.heap),
+                    vm.heap,
+                )
             }
             DecimalMethod::AsTuple => as_tuple(d, vm),
             DecimalMethod::Canonical | DecimalMethod::Conjugate | DecimalMethod::DunderCopy => {
@@ -803,8 +801,8 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::Radix => decimal_value(Decimal::from_i64(10), vm),
             DecimalMethod::DunderReduce => {
                 let text = Value::from_str(d.to_sci_string(false, true), vm.heap);
-                let args = Tuple::allocate(smallvec![text], vm.heap);
-                Tuple::allocate(smallvec![Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
+                let args = Tuple::one(text, vm.heap);
+                Tuple::two(Value::Builtin(Builtins::Type(Type::Decimal)), args, vm.heap)
             }
             DecimalMethod::DunderComplex => {
                 let real = d.to_f64()?;
@@ -1020,7 +1018,7 @@ impl OpResult {
             Self::Decimal(d) => decimal_value(d, vm),
             Self::Bool(b) => Value::Bool(b),
             Self::Str(s) => Value::from_str(s, vm.heap),
-            Self::Pair(a, b) => Tuple::allocate(smallvec![decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
+            Self::Pair(a, b) => Tuple::two(decimal_value(a, vm), decimal_value(b, vm), vm.heap),
         }
     }
 }

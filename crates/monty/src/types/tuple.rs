@@ -24,7 +24,7 @@ use monty_macros::pyattrs;
 /// - `count(value)` - Count occurrences
 ///
 /// All tuple methods from Python's builtins are implemented.
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
 use crate::{
@@ -93,6 +93,21 @@ pub(crate) struct Tuple {
 }
 
 impl Tuple {
+    /// Takes ownership of one item and allocates its tuple.
+    pub(crate) fn one(item: Value, heap: &Heap) -> Value {
+        Self::allocate(smallvec![item], heap)
+    }
+
+    /// Takes ownership of two items and allocates their tuple.
+    pub(crate) fn two(first: Value, second: Value, heap: &Heap) -> Value {
+        Self::allocate(smallvec![first, second], heap)
+    }
+
+    /// Takes ownership of three items and allocates their tuple.
+    pub(crate) fn three(first: Value, second: Value, third: Value, heap: &Heap) -> Value {
+        Self::allocate(smallvec![first, second, third], heap)
+    }
+
     /// Takes ownership of the items and returns the empty tuple singleton when there are none.
     pub(crate) fn allocate(items: TupleVec, heap: &Heap) -> Value {
         if items.is_empty() {

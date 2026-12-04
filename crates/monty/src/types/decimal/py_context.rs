@@ -11,7 +11,6 @@
 use std::{fmt::Write, iter};
 
 use monty_macros::pyattrs;
-use smallvec::smallvec;
 
 use super::{
     context::{Conditions, DecContext, MAX_EMAX, MAX_PREC, MIN_EMIN, Rounding, Signal},
@@ -666,7 +665,7 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                 match part {
                     SignalDictPart::Keys => key,
                     SignalDictPart::Values => flag,
-                    SignalDictPart::Items => Tuple::allocate(smallvec![key, flag], vm.heap),
+                    SignalDictPart::Items => Tuple::two(key, flag, vm.heap),
                 }
             })
             .collect();

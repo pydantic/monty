@@ -20,7 +20,6 @@ use monty_types::{
     },
 };
 use serde::{Deserialize, Serialize};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
@@ -403,7 +402,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     _ if path_flavor => Path::allocate(spelled, vm.heap),
                     _ => Value::from_str(spelled, vm.heap),
                 };
-                return Ok(Some(Tuple::allocate(smallvec![dirpath, dirs, files], vm.heap)));
+                return Ok(Some(Tuple::three(dirpath, dirs, files, vm.heap)));
             }
         }
     }
