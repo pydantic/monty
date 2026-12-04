@@ -2082,7 +2082,7 @@ mod tests {
     #[test]
     fn copy_as_tracks_the_requested_factory_for_gc() {
         let mut heap = Heap::new(16, ResourceTracker::default());
-        let factory = List::allocate(Vec::new(), &heap);
+        let factory = List::empty(&heap);
         let kind = DictKind::defaultdict(Some(factory));
         let source = Dict::new();
         let mut tables = SessionTables::default();

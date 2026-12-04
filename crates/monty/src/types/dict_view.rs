@@ -281,8 +281,7 @@ impl<'h> HeapRead<'h, DictItemsView> {
         let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
         let (result, vm) = result_guard.as_parts_mut();
         while let Some((key, value)) = iter.next_owned(vm)? {
-            let item = Tuple::two(key, value, vm.heap);
-            result.add(item, vm)?;
+            result.add(Tuple::two(key, value, vm.heap), vm)?;
         }
         Ok(result_guard.into_inner())
     }

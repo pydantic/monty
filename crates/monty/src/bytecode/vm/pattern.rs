@@ -97,8 +97,7 @@ impl VM<'_> {
         vm.push(subject);
         vm.push(keys);
         if let Some(values) = values {
-            let tuple = Tuple::allocate(values, vm.heap);
-            vm.push(tuple);
+            vm.push(Tuple::allocate(values, vm.heap));
             vm.push(Value::Bool(true));
         } else {
             vm.push(Value::None);
@@ -153,8 +152,7 @@ impl VM<'_> {
             return this.match_descriptor_class(cls, kwd_names, nargs);
         }
         let names = class_pattern_names(cls, kwd_names, nargs, None, this)?;
-        let tuple = Tuple::allocate(names, this.heap);
-        this.push(tuple);
+        this.push(Tuple::allocate(names, this.heap));
         this.push(Value::Bool(true));
         Ok(())
     }

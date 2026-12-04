@@ -380,7 +380,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
         match attr.static_string(vm.interns) {
             Some(StaticStrings::DunderOrigin) => Ok(Some(CallResult::Value(self.get(vm.heap).origin_value(vm.heap)))),
             Some(StaticStrings::DunderArgs) => Ok(Some(CallResult::Value(self.dunder_args(vm)))),
-            Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(vm.heap.get_empty_tuple()))),
+            Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(Tuple::empty(vm.heap)))),
             Some(StaticStrings::DunderMetadata) if self.get(vm.heap).is_annotated() => {
                 let (_, args) = self.parts(vm);
                 defer_drop!(args, vm);

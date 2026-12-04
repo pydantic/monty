@@ -3440,7 +3440,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
 fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
     match arg {
         Some(arg) => Tuple::one(Value::from_str(arg, vm.heap), vm.heap),
-        None => vm.heap.get_empty_tuple(),
+        None => Tuple::empty(vm.heap),
     }
 }
 

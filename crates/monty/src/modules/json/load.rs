@@ -336,7 +336,7 @@ fn parse_json_array(
     check_json_recursion_limit(jiter, depth)?;
 
     let Some(mut next) = jiter.known_array()? else {
-        return Ok(List::allocate(Vec::new(), vm.heap));
+        return Ok(List::empty(vm.heap));
     };
 
     let values = Vec::new();

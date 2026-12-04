@@ -379,7 +379,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
             Some(StaticStrings::DunderOrigin) => {
                 Ok(Some(CallResult::Value(Value::Builtin(Builtins::Type(Type::Union)))))
             }
-            Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(vm.heap.get_empty_tuple()))),
+            Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(Tuple::empty(vm.heap)))),
             _ => Ok(None),
         }
     }

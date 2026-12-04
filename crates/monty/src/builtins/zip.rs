@@ -26,7 +26,7 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     if iterables.is_empty() {
         // zip() with no arguments returns empty list
-        return Ok(List::allocate(Vec::new(), vm.heap));
+        return Ok(List::empty(vm.heap));
     }
 
     // Create iterators for each iterable
@@ -74,10 +74,8 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             }
         }
 
-        // Create tuple from collected items
         let (tuple_items, vm) = items_guard.into_parts();
-        let tuple_val = Tuple::allocate(tuple_items, vm.heap);
-        result.push(tuple_val);
+        result.push(Tuple::allocate(tuple_items, vm.heap));
     }
 
     let (result, vm) = result_guard.into_parts();

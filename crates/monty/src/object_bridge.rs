@@ -1067,8 +1067,7 @@ fn import_node(
             }
         }
         MontyNode::Exception { exc_type, arg } => {
-            let exc = SimpleException::new(exc_type, arg);
-            Ok(ExceptionValue::allocate(exc, vm.heap))
+            Ok(ExceptionValue::allocate(SimpleException::new(exc_type, arg), vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object
         // itself; a host class resolves to its single `HostClassType` entry,
