@@ -21,10 +21,9 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    types::{Union, str::PyStr, r#type::bind_init_subclass},
+    types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
-use crate::types::Tuple;
 
 /// A user-defined class object created by a `class Foo: ...` statement.
 ///

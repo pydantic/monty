@@ -10,12 +10,12 @@ use crate::{
     exception_private::RunResult,
     heap::{Heap, HeapReader},
     types::{
-        bytes::{bytes_repr_fmt},
+        Bytes,
+        bytes::bytes_repr_fmt,
         str::{InlineStr, string_repr_fmt},
     },
     value::Value,
 };
-use crate::types::Bytes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ReText<S = String, B = Vec<u8>> {

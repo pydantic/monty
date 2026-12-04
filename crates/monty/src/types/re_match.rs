@@ -15,10 +15,9 @@ use crate::{
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, re_text::ReInput, str::PyStr},
+    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, re_text::ReInput, str::PyStr},
     value::Value,
 };
-use crate::types::Tuple;
 
 /// A regex match result, storing captured groups and positions.
 ///

@@ -33,7 +33,7 @@ use crate::{
     py_attrs::PyAttrs,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef,
+        LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef,
         re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
         str::{InlineStr, PyStr},
@@ -41,7 +41,6 @@ use crate::{
     },
     value::{VALUE_SIZE, Value},
 };
-use crate::types::Tuple;
 
 type Span = (usize, usize);
 type ReCaptures<'a> = Captures<'a, ReInput<'a>>;

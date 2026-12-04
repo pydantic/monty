@@ -27,13 +27,12 @@ use crate::{
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, List, PyTrait, Type, TypeRef,
+        CmpOrder, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
         dir_scan::{glob_call, walk_call},
         str::{PyStr, StringRepr},
     },
     value::Value,
 };
-use crate::types::Tuple;
 
 /// Python `pathlib.Path` object representing a filesystem path.
 ///

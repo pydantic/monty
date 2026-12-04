@@ -28,13 +28,12 @@ use crate::{
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        Module, PyTrait,
+        Bytes, Module, PyTrait,
         bytes::{PyBytes, bytes_repr},
         str::PyStr,
     },
     value::Value,
 };
-use crate::types::Bytes;
 
 /// Standard base64 alphabet (RFC 4648 §4).
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

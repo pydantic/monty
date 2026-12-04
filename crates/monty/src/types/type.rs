@@ -23,14 +23,13 @@ use crate::{
     py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef,
+        BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
         bytes::bytes_repr,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr},
     },
     value::Value,
 };
-use crate::types::Tuple;
 
 impl Type {
     /// The name CPython's `__name__` reports: [`name`](Self::name) with any

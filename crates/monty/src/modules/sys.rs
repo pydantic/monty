@@ -18,14 +18,16 @@
 use smallvec::SmallVec;
 
 #[cfg(feature = "test-hooks")]
-use crate::types::Tuple;
 use crate::{
     args::ArgValues,
-    bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    modules::ModuleFunctions,
+};
+use crate::{
+    bytecode::VM,
     intern::StaticStrings,
-    modules::{ModuleFunctions, StandardLib},
-    types::{List, Module, NamedTuple, long_int::INT_MAX_STR_DIGITS},
+    modules::StandardLib,
+    types::{List, Module, NamedTuple, Tuple, long_int::INT_MAX_STR_DIGITS},
     value::{EitherStr, Marker, Value},
 };
 

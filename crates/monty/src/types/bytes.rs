@@ -72,7 +72,6 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// - `join(iterable)` - Join bytes sequences
 /// - `maketrans(frm, to)` - Create translation table (staticmethod)
 /// - `translate(table[, delete])` - Character translation
-use crate::types::Tuple;
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
@@ -90,14 +89,13 @@ use crate::{
         check_estimated_size, check_repeat_size, check_replace_size, push_checked, repeated_len, try_vec_with_capacity,
     },
     types::{
-        List, Slice,
+        List, Slice, Tuple,
         iter::checked_preallocation_hint,
         py_trait::PyObjectIdentity,
         slice::{SearchRange, search_range, slice_collect_iterator},
     },
     value::{VALUE_SIZE, Value, eq_bytes},
 };
-use crate::types::Bytes;
 
 // =============================================================================
 // ASCII byte helper functions

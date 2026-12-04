@@ -25,11 +25,9 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
-    types::{
-        Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, iter::collect_iterable, str::PyStr,     },
+    types::{Dict, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, iter::collect_iterable, str::PyStr},
     value::Value,
 };
-use crate::types::Tuple;
 
 /// The heap slots holding the session's decimal contexts (see `Heap::decimal_context`).
 ///

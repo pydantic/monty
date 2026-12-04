@@ -1158,7 +1158,7 @@ fn import_node(
 fn clone_children<'a>(
     ids: &'a [NodeId],
     built: &'a [Value],
-    heap: &'a Heap,
+    heap: &'a HeapReader<'_>,
 ) -> impl ExactSizeIterator<Item = Value> + 'a {
     ids.iter().map(|id| built[id.index()].clone_with_heap(heap))
 }

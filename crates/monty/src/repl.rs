@@ -38,10 +38,10 @@ use crate::{
         convert_frame_exit, resume_host_lookup, resume_vm, resume_with_result,
     },
     source_nesting::{parse_shallow, source_within_nesting_bound},
-        value::Value,
+    types::Tuple,
+    value::Value,
     virtual_path::canonical_cwd,
 };
-use crate::types::Tuple;
 
 /// Stateful REPL session that executes snippets incrementally without replay.
 ///

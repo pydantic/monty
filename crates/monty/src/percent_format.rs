@@ -31,14 +31,10 @@ use crate::{
     resource_checks::check_repeat_size,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        LongInt, PyTrait, Type,
-        bytes::{bytes_repr_fmt},
-        long_int::check_bits_str_digits_limit,
-        str::StringRepr,
+        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
     },
     value::{VALUE_SIZE, Value},
 };
-use crate::types::Bytes;
 
 /// Renders `template % args` for a `str` template.
 pub(crate) fn percent_format(template: &str, args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {

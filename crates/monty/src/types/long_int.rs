@@ -41,16 +41,14 @@ use crate::{
         check_div_size, check_lshift_size, check_mult_size, check_pow_size, check_repeat_size, try_vec_with_capacity,
     },
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
+        Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         bytes::{PyBytes, collect_bytes_from_iterator},
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,
-            },
+    },
     value::{Value, eq_bigint, float_pow_value},
 };
-use crate::types::Tuple;
-use crate::types::Bytes;
 
 /// Maximum number of decimal digits allowed for integer-string conversion.
 ///

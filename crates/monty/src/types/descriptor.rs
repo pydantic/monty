@@ -9,7 +9,7 @@ use super::{
     builtin_descriptor::{self, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     str::PyStr,
-    };
+};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::{Builtins, BuiltinsFunctions, object::object_method, type_::run_init_subclass},
@@ -20,9 +20,9 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
+    types::Tuple,
     value::Value,
 };
-use crate::types::Tuple;
 
 /// Resolve an attribute and call it after any getter suspension.
 pub(crate) const CALL_SOURCE: &str = r"

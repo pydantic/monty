@@ -23,12 +23,11 @@ use crate::{
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
-        Dict, List, PyTrait, Type, dict::dict_update, iter::collect_owned_iterable,
-        key_hash::plain_hash, py_trait::CmpOrder, str::PyStr,
+        Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
+        py_trait::CmpOrder, str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
-use crate::types::Tuple;
 
 /// Counter's Python-defined methods accept native mappings without a Counter descriptor check.
 pub(crate) fn call_unbound<'h>(

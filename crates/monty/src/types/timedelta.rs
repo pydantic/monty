@@ -23,12 +23,9 @@ use crate::{
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{
-        CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef, date, datetime, long_int, str::PyStr,
-    },
+    types::{CmpOrder, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, str::PyStr},
     value::Value,
 };
-use crate::types::Tuple;
 
 /// Minimum allowed day magnitude for `timedelta`.
 pub(crate) const MIN_TIMEDELTA_DAYS: i32 = -999_999_999;

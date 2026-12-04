@@ -33,12 +33,8 @@ use crate::{
     },
     intern::StaticStrings,
     types::{
-        LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, Union,
-        instance::class_name,
-        key_hash::hash_or_culprit,
-        list::repr_should_truncate,
-        str::PyStr,
-        tuple::TupleVec,
+        LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, Union, instance::class_name, key_hash::hash_or_culprit,
+        list::repr_should_truncate, str::PyStr, tuple::TupleVec,
     },
     value::{Marker, VALUE_SIZE, Value},
 };

@@ -9,10 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     heap::{HeapId, HeapReader},
-    types::TupleVec,
+    types::{Tuple, TupleVec},
     value::Value,
 };
-use crate::types::Tuple;
 
 /// Where a combinatoric adaptor is in its run.
 ///

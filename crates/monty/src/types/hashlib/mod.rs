@@ -41,7 +41,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, Bytes, py_trait::PyObjectIdentity, str::PyStr},
+    types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
 

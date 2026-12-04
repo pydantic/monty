@@ -20,7 +20,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, List, PyTrait, Type, TypeRef, Bytes, str::PyStr},
+    types::{Bytes, LazyHeapSet, List, PyTrait, Type, TypeRef, str::PyStr},
     value::{VALUE_SIZE, Value},
 };
 

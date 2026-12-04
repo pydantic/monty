@@ -32,13 +32,12 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
-        LazyHeapSet, List, Path, PyTrait, Type, TypeRef,
+        LazyHeapSet, List, Path, PyTrait, Tuple, Type, TypeRef,
         list::ListIterator,
         str::{PyStr, string_repr_fmt},
     },
     value::Value,
 };
-use crate::types::Tuple;
 
 /// The heap payload for every object a directory scan produces.
 #[derive(Debug, Serialize, Deserialize)]
@@ -781,10 +780,7 @@ impl ScanEffect {
                 vm.heap.tracker().check_time()?;
                 let total: usize = matches.iter().map(|path| path.len() + size_of::<Value>()).sum();
                 vm.heap.tracker().check_allocation(total)?;
-                let paths = matches
-                    .into_iter()
-                    .map(|path| Path::allocate(path, vm.heap))
-                    .collect();
+                let paths = matches.into_iter().map(|path| Path::allocate(path, vm.heap)).collect();
                 let list = vm.heap.allocate(HeapData::List(List::new(paths)));
                 Ok(Value::allocate(ListIterator::new(list), vm.heap))
             }

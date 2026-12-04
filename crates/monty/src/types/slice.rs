@@ -19,10 +19,9 @@ use crate::{
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    types::{PyTrait, Type, TypeRef, str::PyStr},
+    types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
     value::Value,
 };
-use crate::types::Tuple;
 
 /// Python slice object representing start:stop:step indices.
 ///

@@ -27,10 +27,9 @@ use crate::{
     },
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
-    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, list::repr_should_truncate, str::PyStr},
+    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, list::repr_should_truncate, str::PyStr},
     value::{VALUE_SIZE, Value},
 };
-use crate::types::Tuple;
 
 /// A callable that prepends bound arguments to `func` on every call.
 ///

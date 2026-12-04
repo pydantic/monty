@@ -26,10 +26,9 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapReader},
     intern::{Interns, StringId},
     resource_checks::check_estimated_size,
-    types::{Dict, dict, str::PyStr},
+    types::{Dict, Tuple, dict, str::PyStr},
     value::{VALUE_SIZE, Value},
 };
-use crate::types::Tuple;
 
 /// Represents a Python function signature with all parameter types.
 ///

@@ -24,7 +24,7 @@ use crate::{
         instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
         key_hash::set_element_hash,
         str::PyStr,
-                type_ref::is_class_like,
+        type_ref::is_class_like,
     },
     value::Value,
 };
