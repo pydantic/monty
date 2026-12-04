@@ -3147,7 +3147,7 @@ pub(crate) struct ExceptionValue {
 }
 
 impl ExceptionValue {
-    /// Uses the message or `None` for `StopIteration.value`.
+    /// Allocates the exception with its stored `value` field set to `None`.
     pub(crate) fn allocate(exception: SimpleException, heap: &Heap) -> Value {
         Value::allocate(Self::from(exception), heap)
     }
