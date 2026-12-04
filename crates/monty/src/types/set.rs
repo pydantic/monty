@@ -108,11 +108,9 @@ impl SetStorage {
     /// XORs the members' stored hashes: a frozenset's hash, which a `set` key also takes for lookups.
     fn members_hash(&self, vm: &VM<'_>) -> RunResult<HashValue> {
         let mut hash = 0;
-        for (i, entry) in self.live().enumerate() {
-            // A large set must not delay the execution deadline.
-            vm.heap.tracker.check_time_every(i)?;
-            hash ^= entry.hash;
-        }
+        // Polls per physical slot, so a set's tombstones cannot delay the execution deadline.
+        self.table
+            .for_each_copy_entry(&vm.heap.tracker, |entry| hash ^= entry.hash)?;
         Ok(HashValue::new(hash))
     }
 
