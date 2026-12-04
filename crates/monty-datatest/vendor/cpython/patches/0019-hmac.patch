@@ -1,0 +1,194 @@
+Replace test.support.hashlib_helper, types, warnings and unittest.mock with Monty stand-ins whose decorators leave tests unchanged and whose hash functions are hashlib's, and set the class attributes PyModuleMixin and PySanityTestCase get from class fixtures, which Monty does not run. Give the mixins a TestCase base on Monty so they type-check.
+
+--- a/test/test_hmac.py
++++ b/test/test_hmac.py
+@@ -21,21 +21,82 @@
+ import hmac
+ import hashlib
+ import random
+-import types
++import sys
+ import unittest
+-import warnings
+ from _operator import _compare_digest as operator_compare_digest
+-from test.support import _4G, bigmemtest
+-from test.support import check_disallow_instantiation
+-from test.support import hashlib_helper, import_helper
+-from test.support.hashlib_helper import (
+-    BuiltinHashFunctionsTrait,
+-    HashFunctionsTrait,
+-    NamedHashFunctionsTrait,
+-    OpenSSLHashFunctionsTrait,
+-)
+-from test.support.import_helper import import_fresh_module
+-from unittest.mock import patch
++if sys.platform == 'monty':
++    # Monty has no types, warnings, unittest.mock or import machinery, and cannot load
++    # test.support.hashlib_helper. Its decorators leave tests unchanged: skips.toml excludes
++    # the tests they would skip, and hashlib's constructors stand in for OpenSSL's and HACL*'s.
++    from unittest import TestCase as _TestCase
++
++    def _unchanged(func_or_class):
++        return func_or_class
++
++    class types:
++        MappingProxyType = dict
++
++    class hashlib_helper:
++        @staticmethod
++        def requires_hashlib():
++            return _unchanged
++
++        @staticmethod
++        def requires_builtin_hmac():
++            return _unchanged
++
++        @staticmethod
++        def requires_hashdigest(*args, **kwargs):
++            return _unchanged
++
++        @staticmethod
++        def requires_openssl_hashdigest(*args, **kwargs):
++            return _unchanged
++
++        @staticmethod
++        def requires_builtin_hashdigest(*args, **kwargs):
++            return _unchanged
++
++    def bigmemtest(*args, **kwargs):
++        return _unchanged
++
++    _4G = 4 * 1024 ** 3
++
++    class HashFunctionsTrait(_TestCase):
++        md5 = hashlib.md5
++        sha1 = hashlib.sha1
++        sha224 = hashlib.sha224
++        sha256 = hashlib.sha256
++        sha384 = hashlib.sha384
++        sha512 = hashlib.sha512
++        sha3_224 = hashlib.sha3_224
++        sha3_256 = hashlib.sha3_256
++        sha3_384 = hashlib.sha3_384
++        sha3_512 = hashlib.sha3_512
++
++    class NamedHashFunctionsTrait(HashFunctionsTrait):
++        pass
++
++    class OpenSSLHashFunctionsTrait(HashFunctionsTrait):
++        pass
++
++    class BuiltinHashFunctionsTrait(HashFunctionsTrait):
++        pass
++else:
++    import types
++    import warnings
++    from test.support import _4G, bigmemtest
++    from test.support import check_disallow_instantiation
++    from test.support import hashlib_helper, import_helper
++    from test.support.hashlib_helper import (
++        BuiltinHashFunctionsTrait,
++        HashFunctionsTrait,
++        NamedHashFunctionsTrait,
++        OpenSSLHashFunctionsTrait,
++    )
++    from test.support.import_helper import import_fresh_module
++    from unittest.mock import patch
++    _TestCase = object
+ 
+ try:
+     import _hashlib
+@@ -51,10 +112,12 @@
+ 
+ 
+ def requires_builtin_sha2():
++    if sys.platform == 'monty':
++        return _unchanged
+     return unittest.skipIf(sha2 is None, "requires _sha2")
+ 
+ 
+-class ModuleMixin:
++class ModuleMixin(_TestCase):
+     """Mixin with a HMAC module implementation."""
+ 
+     hmac = None
+@@ -73,6 +136,11 @@
+         cls.hmac = import_fresh_module('hmac', blocked=['_hashlib', '_hmac'])
+ 
+ 
++if sys.platform == 'monty':
++    # Monty runs no class fixtures, and its hmac never imports _hashlib or _hmac.
++    PyModuleMixin.hmac = hmac
++
++
+ @hashlib_helper.requires_builtin_hmac()
+ class BuiltinModuleMixin(ModuleMixin):
+     """Built-in HACL* implementation of HMAC."""
+@@ -87,7 +155,7 @@
+ DIGESTMOD_SENTINEL = object()
+ 
+ 
+-class CreatorMixin:
++class CreatorMixin(_TestCase):
+     """Mixin exposing a method creating a HMAC object."""
+ 
+     def hmac_new(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
+@@ -103,7 +171,7 @@
+         return functools.partial(self.hmac_new, digestmod=digestmod)
+ 
+ 
+-class DigestMixin:
++class DigestMixin(_TestCase):
+     """Mixin exposing a method computing a HMAC digest."""
+ 
+     def hmac_digest(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
+@@ -182,7 +250,7 @@
+         return _call_digest_func(self.hmac.compute_digest, key, msg, digestmod)
+ 
+ 
+-class ObjectCheckerMixin:
++class ObjectCheckerMixin(_TestCase):
+     """Mixin for checking HMAC objects (pure Python, OpenSSL or built-in)."""
+ 
+     def check_object(self, h, hexdigest, hashname, digest_size, block_size):
+@@ -1107,6 +1175,13 @@
+         self.assertStartsWith(repr(h), "<hmac.HMAC object at")
+ 
+ 
++if sys.platform == 'monty':
++    PySanityTestCase.hmac_class = hmac.HMAC
++    PySanityTestCase.digestname = 'sha256'
++    PySanityTestCase.digest_size = 32
++    PySanityTestCase.block_size = 64
++
++
+ @hashlib_helper.requires_openssl_hashdigest('sha256')
+ class OpenSSLSanityTestCase(ThroughOpenSSLAPIMixin, SanityTestCaseMixin,
+                             unittest.TestCase):
+@@ -1140,7 +1215,7 @@
+         self.assertStartsWith(repr(h), f"<{self.digestname} HMAC object @")
+ 
+ 
+-class UpdateTestCaseMixin:
++class UpdateTestCaseMixin(_TestCase):
+     """Tests for the update() method (streaming HMAC)."""
+ 
+     def HMAC(self, key, msg=None):
+@@ -1218,7 +1293,7 @@
+         return self.hmac._GIL_MINSIZE
+ 
+ 
+-class CopyBaseTestCase:
++class CopyBaseTestCase(_TestCase):
+ 
+     def test_attributes(self):
+         raise NotImplementedError
+@@ -1318,7 +1393,7 @@
+         h._init_builtin_hmac(b"key", b"msg", digestmod="sha256")
+ 
+ 
+-class CompareDigestMixin:
++class CompareDigestMixin(_TestCase):
+ 
+     @staticmethod
+     def compare_digest(a, b):

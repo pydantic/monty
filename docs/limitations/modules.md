@@ -22,6 +22,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | Module          | See                                   |
 | --------------- | ------------------------------------- |
 | `_io`           | [io.md](io.md)                        |
+| `_operator`     | [hmac](#vendored-cpython-modules)     |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
@@ -39,6 +40,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `functools`     | [functools.md](functools.md)          |
 | `hashlib`       | [hashlib.md](hashlib.md)              |
 | `heapq`         | [vendored](#vendored-cpython-modules) |
+| `hmac`          | [vendored](#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                        |
 | `itertools`     | [itertools.md](itertools.md)          |
 | `json`          | [json.md](json.md)                    |
@@ -75,7 +77,7 @@ production sandboxes never see it.
 Common modules that are *not* importable in Monty (non-exhaustive):
 `abc`, `argparse`, `array`, `contextlib`,
 `ctypes`, `enum`, `fractions`,
-`hmac`, `http`, `inspect`,
+`http`, `inspect`,
 `logging`, `multiprocessing`, `operator`, `pickle`, `queue`,
 `socket`, `string`, `struct`, `subprocess`, `tempfile`, `threading`,
 `traceback`, `unittest`, `urllib`, `uuid`, `warnings`, `weakref`,
@@ -95,9 +97,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own `Lib/*.py`,
-copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
-they use do.
+`colorsys`, `heapq`, `hmac`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own
+`Lib/*.py`, copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the
+language features they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -155,6 +157,26 @@ pure-Python functions accept.
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
 - `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
+
+`hmac` always computes HMACs in Python, as CPython does when it has neither OpenSSL nor HACL\*: a digest named by a
+string or a `hashlib` constructor uses `hashlib`'s hash objects, and any other `digestmod` uses the objects it creates.
+The runtime reserves `_hashlib` and `_hmac`, so importing either raises `ModuleNotFoundError` without consulting the
+host.
+
+- `hmac.compare_digest` is `_operator._compare_digest`, where CPython uses OpenSSL's `_hashlib.compare_digest`, so a
+    wrong argument count raises `TypeError: _compare_digest expected 2 arguments, got 1` (CPython:
+    `compare_digest expected 2 arguments, got 1`), and keyword arguments raise
+    `TypeError: _operator._compare_digest() takes no keyword arguments` (CPython:
+    `_hashlib.compare_digest() takes no keyword arguments`).
+    Monty's `_operator` module has no other names.
+- Keys must be `bytes`, since Monty has no `bytearray` or `memoryview`.
+- `hmac.digest()` with a non-`bytes` key raises `TypeError: key: expected bytes or bytearray, but got 'str'`, where
+    CPython hands a digest named by a `str` or a `hashlib` constructor to OpenSSL, which raises
+    `TypeError: a bytes-like object is required, not 'str'`.
+- A digest object with no `block_size`, or one below 16, makes `hmac` import `warnings`, which Monty does not
+    provide, so the call raises `ModuleNotFoundError: No module named 'warnings'` unless the host supplies that
+    module.
+    CPython warns with `RuntimeWarning` and uses a block size of 64.
 
 ## Star imports
 

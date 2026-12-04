@@ -317,6 +317,8 @@ reportUntypedNamedTuple = false
 reportOptionalMemberAccess = false
 # inheritance tests deliberately derive from dynamic bases (`class Wrapped(cls)`, `*bases`)
 reportUntypedBaseClass = false
+# module tests call private helpers such as `_operator._compare_digest` directly
+reportPrivateUsage = false
 
 [[tool.pyright.executionEnvironments]]
 root = "crates/monty-type-checking"

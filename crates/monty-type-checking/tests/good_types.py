@@ -6,6 +6,7 @@ import decimal
 import fnmatch
 import functools
 import hashlib
+import hmac
 import io
 import itertools
 import json
@@ -925,3 +926,11 @@ assert_type(token.ISTERMINAL(token.NAME), bool)
 assert_type(token.ISNONTERMINAL(token.NT_OFFSET), bool)
 assert_type(token.ISEOF(token.ENDMARKER), bool)
 assert_type(token.N_TOKENS, int)
+# === hmac ===
+
+assert_type(hmac.new(b'key', b'msg', 'sha256'), hmac.HMAC)
+assert_type(hmac.new(b'key', digestmod=hashlib.sha256).hexdigest(), str)
+assert_type(hmac.HMAC(b'key', digestmod='md5').copy().digest_size, int)
+assert_type(hmac.digest(b'key', b'msg', 'sha256'), bytes)
+assert_type(hmac.compare_digest(b'a', b'b'), bool)
+assert_type(hmac.compare_digest('a', 'b'), bool)

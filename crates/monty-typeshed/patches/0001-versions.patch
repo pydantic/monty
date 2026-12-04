@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,349 +1,55 @@
+@@ -1,349 +1,57 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -82,6 +82,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -_tracemalloc: 3.4-
 +_heapq: 3.0-  # not importable at runtime, only for type checking (heapq re-exports from it)
 +_io: 3.0-
++_operator: 3.4-
 +_stat: 3.0-  # not importable at runtime, only for type checking (stat re-exports from it)
  _typeshed: 3.0-  # not present at runtime, only for type checking
 -_warnings: 3.0-
@@ -190,7 +191,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 +genericpath: 3.0-  # not importable at runtime, only for type checking (posixpath re-exports from it)
  hashlib: 3.0-
  heapq: 3.0-
--hmac: 3.0-
+ hmac: 3.0-
 -html: 3.0-
 -http: 3.0-
 -imaplib: 3.0-
