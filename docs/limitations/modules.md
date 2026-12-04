@@ -48,6 +48,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `os.path`       | [os.md](os.md)                        |
 | `pathlib`       | [pathlib.md](pathlib.md)              |
 | `posixpath`     | [os.md](os.md)                        |
+| `quopri`        | [vendored](#vendored-cpython-modules) |
 | `random`        | [random.md](random.md)                |
 | `re`            | [re.md](re.md)                        |
 | `shlex`         | [vendored](#vendored-cpython-modules) |
@@ -95,9 +96,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own `Lib/*.py`,
-copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
-they use do.
+`colorsys`, `heapq`, `io`, `keyword`, `quopri`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own
+`Lib/*.py`, copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the
+language features they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -155,6 +156,9 @@ pure-Python functions accept.
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
 - `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
+
+`quopri.main()`, the `python -m quopri` command line, imports `getopt`, which Monty does not provide, so it raises
+`ModuleNotFoundError` unless the host supplies a `getopt` module.
 
 ## Star imports
 

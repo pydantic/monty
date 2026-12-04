@@ -10,6 +10,7 @@ import io
 import itertools
 import json
 import os
+import quopri
 import random
 import re
 import shlex
@@ -925,3 +926,11 @@ assert_type(token.ISTERMINAL(token.NAME), bool)
 assert_type(token.ISNONTERMINAL(token.NT_OFFSET), bool)
 assert_type(token.ISEOF(token.ENDMARKER), bool)
 assert_type(token.N_TOKENS, int)
+# === quopri ===
+
+assert_type(quopri.encodestring(b'caf\xc3\xa9'), bytes)
+assert_type(quopri.encodestring(b'a b', quotetabs=True, header=True), bytes)
+assert_type(quopri.decodestring('caf=C3=A9'), bytes)
+assert_type(quopri.decodestring(b'a_b', header=True), bytes)
+assert_type(quopri.encode(BytesIO(b'x'), BytesIO(), quotetabs=False), None)
+assert_type(quopri.decode(BytesIO(b'x'), BytesIO(), header=True), None)

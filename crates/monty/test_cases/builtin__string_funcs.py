@@ -12,6 +12,25 @@ assert ord('\u00e9') == 233
 assert ord('\u4e2d') == 20013
 assert ord('\U0001f600') == 128512
 
+# One-byte bytes
+assert ord(b'a') == 97
+assert ord(b'\x00') == 0
+assert ord(b'\xff') == 255
+
+# Wrong length or type
+for arg, msg in [
+    ('', 'ord() expected a character, but string of length 0 found'),
+    ('ab', 'ord() expected a character, but string of length 2 found'),
+    (b'', 'ord() expected a character, but string of length 0 found'),
+    (b'ab', 'ord() expected a character, but string of length 2 found'),
+    (1, 'ord() expected string of length 1, but int found'),
+]:
+    try:
+        ord(arg)
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == msg
+
 # === chr() ===
 # Basic chr operations
 assert chr(97) == 'a'

@@ -555,6 +555,9 @@
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_syntax_for_many_positional_only" = "Monty does not implement compile()."
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_too_many_arguments" = "Monty does not implement compile()."
 
+[suites."test_quopri.py".exclude]
+"test.test_quopri.QuopriTestCase.test_scriptdecode" = "Monty has no subprocess module."
+"test.test_quopri.QuopriTestCase.test_scriptencode" = "Monty has no subprocess module."
 [suites."test_range.py".exclude]
 "test.test_range.RangeTest.test_comparison_large_operands" = "Monty range bounds and steps must fit a signed 64-bit integer."
 "test.test_range.RangeTest.test_count_large_operands" = "Monty range bounds and steps must fit a signed 64-bit integer."
