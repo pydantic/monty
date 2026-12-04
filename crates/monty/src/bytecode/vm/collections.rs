@@ -23,8 +23,7 @@ impl VM<'_> {
 
     /// Moves the top n stack values into their final tuple storage.
     pub(super) fn build_tuple(&mut self, count: usize) {
-        let start = self.stack.len() - count;
-        let value = Tuple::allocate_from_iter(self.stack.drain(start..), self.heap);
+        let value = Tuple::allocate_stack_tail(&mut self.stack, count, self.heap);
         self.push(value);
     }
 
