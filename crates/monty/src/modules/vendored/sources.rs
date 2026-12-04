@@ -5,6 +5,11 @@ use super::VendoredSource;
 /// Every vendored module, copied from CPython v3.14.10 and sorted by file path.
 pub(super) const SOURCES: &[VendoredSource] = &[
     VendoredSource {
+        name: "_markupbase",
+        file: "_markupbase.py",
+        source: include_str!("../../../stdlib/Lib/_markupbase.py"),
+    },
+    VendoredSource {
         name: "colorsys",
         file: "colorsys.py",
         source: include_str!("../../../stdlib/Lib/colorsys.py"),
@@ -13,6 +18,21 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         name: "heapq",
         file: "heapq.py",
         source: include_str!("../../../stdlib/Lib/heapq.py"),
+    },
+    VendoredSource {
+        name: "html",
+        file: "html/__init__.py",
+        source: include_str!("../../../stdlib/Lib/html/__init__.py"),
+    },
+    VendoredSource {
+        name: "html.entities",
+        file: "html/entities.py",
+        source: include_str!("../../../stdlib/Lib/html/entities.py"),
+    },
+    VendoredSource {
+        name: "html.parser",
+        file: "html/parser.py",
+        source: include_str!("../../../stdlib/Lib/html/parser.py"),
     },
     VendoredSource {
         name: "io",

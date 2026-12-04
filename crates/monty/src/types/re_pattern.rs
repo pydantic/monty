@@ -12,9 +12,9 @@
 //! Custom serde serializes only the pattern string and flags, recompiling the regex
 //! on deserialization. This supports Monty's snapshot/restore feature.
 
-use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write, iter, mem, str};
+use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write, iter, mem, ops::Range, str};
 
-use fancy_regex::{CompileError, Error as RegexError, Regex, RegexBuilder};
+use fancy_regex::{CompileError, Error as RegexError, Regex, RegexBuilder, RegexInput};
 use monty_macros::pyattrs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use smallvec::SmallVec;
@@ -26,7 +26,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{HEAP_ENTRY_SIZE, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
-    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
+    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE, check_callable_repl, sub_callable},
     py_attrs::PyAttrs,
     resource_checks::check_estimated_size,
     types::{
@@ -52,28 +52,19 @@ pub(crate) struct RePattern {
     pattern: String,
     /// Python regex flags bitmask (IGNORECASE=2, MULTILINE=8, DOTALL=16, VERBOSE=64, ASCII=256).
     flags: u16,
-    /// The compiled Rust regex, unanchored.
+    /// The compiled Rust regex, unanchored; `match()` runs it as an anchored search.
     compiled: Regex,
-    /// The regex anchored with `\A(?:...)` for `match()`, compiled lazily on first
-    /// use (most patterns are only ever `search`/`split`/`sub`ed).
+    /// The regex followed by `\z` for `fullmatch()`, compiled lazily on first use
+    /// (most patterns are never `fullmatch`ed) and run as an anchored search.
     ///
-    /// Uses `\A` (absolute start anchor) instead of `^` so the MULTILINE flag
-    /// doesn't cause it to match at line boundaries. This correctly handles
-    /// alternations — e.g. `match('b|ab', 'ab')` must match `ab`, not fail
-    /// because the engine found only `b` starting at position 1.
-    compiled_match: OnceCell<Regex>,
-    /// The regex anchored with `\A(?:...)\z` for `fullmatch()`, compiled lazily on
-    /// first use (see `compiled_match`).
-    ///
-    /// Uses `\A`/`\z` (absolute anchors) instead of `^`/`$` so the MULTILINE flag
-    /// doesn't cause them to match at line boundaries. This correctly handles
-    /// alternations — e.g. `fullmatch('a|ab', 'ab')` must match `ab`, not fail
-    /// because the engine found `a` first.
+    /// Uses `\z` instead of `$` so the MULTILINE flag doesn't make it match at line
+    /// boundaries. This correctly handles alternations — e.g. `fullmatch('a|ab', 'ab')`
+    /// must match `ab`, not fail because the engine found `a` first.
     compiled_fullmatch: OnceCell<Regex>,
     /// The `delegate_size_limit` the plain regex was compiled with, forwarded to
-    /// the anchored variants above so a *cached* entry's total retained compiled
-    /// size stays bounded (the anchors add only O(1) bytes, so a pattern that fit
-    /// unanchored still fits anchored). `None` = the engine's default limit. Not
+    /// the `fullmatch` variant above so a *cached* entry's total retained compiled
+    /// size stays bounded (the `\z` adds only O(1) bytes, so a pattern that fit
+    /// unanchored still fits with `\z`). `None` = the engine's default limit. Not
     /// serialized — restored patterns recompile at the default limit.
     delegate_size_limit: Option<usize>,
 }
@@ -94,12 +85,36 @@ pub(crate) enum BoundedCompileError {
     Invalid(RunError),
 }
 
+/// The string a single-match method (`search`, `match`, `fullmatch`) runs on.
+pub(crate) struct MatchSubject<'a> {
+    /// The subject `Value`, which the match keeps alive as `.string`.
+    pub value: &'a Value,
+    /// The subject's text.
+    pub text: &'a str,
+    /// The byte range `pos` and `endpos` select.
+    pub span: Range<usize>,
+    /// Whether `text` is ASCII, which a heap string answers without a scan once cached.
+    pub all_ascii: bool,
+}
+
+impl<'a> MatchSubject<'a> {
+    /// The whole of `text`, as the module-level functions search it.
+    pub fn whole(value: &'a Value, text: &'a str) -> Self {
+        Self {
+            value,
+            text,
+            span: 0..text.len(),
+            all_ascii: text.is_ascii(),
+        }
+    }
+}
+
 impl RePattern {
     /// Creates a compiled pattern from a Python regex string and flags.
     ///
     /// Translates Python flag constants into inline regex flag prefixes and compiles
-    /// the unanchored pattern. The anchored variants used by `match`/`fullmatch` are
-    /// compiled lazily on first use (see [`RePattern::match_regex`]).
+    /// the unanchored pattern. The variant `fullmatch` uses is compiled lazily on first
+    /// use (see [`RePattern::fullmatch_regex`]).
     ///
     /// # Errors
     ///
@@ -112,8 +127,8 @@ impl RePattern {
     /// As [`RePattern::compile`], but caps the compiled size of the delegated regex
     /// (`RegexBuilder::delegate_size_limit`) so the `re` module's pattern cache can
     /// retain entries with a hard per-entry memory ceiling. The limit is retained
-    /// and applied to the lazily-compiled anchored `match`/`fullmatch` variants
-    /// too, so a cached entry cannot pin large regexes via `.match()`/`.fullmatch()`.
+    /// and applied to the lazily-compiled `fullmatch` variant too, so a cached entry
+    /// cannot pin a large regex via `.fullmatch()`.
     pub(crate) fn compile_bounded(
         pattern: String,
         flags: u16,
@@ -152,37 +167,24 @@ impl RePattern {
             pattern,
             flags,
             compiled,
-            compiled_match: OnceCell::new(),
             compiled_fullmatch: OnceCell::new(),
             delegate_size_limit,
         })
     }
 
-    /// Returns the `\A(?:pattern)` regex for `match()`, compiling it on first use.
+    /// Returns the `(?:pattern)\z` regex for `fullmatch()`, compiling it on first use.
     ///
     /// The pattern is translated again rather than kept, since cached patterns should stay small.
     /// Wrapping a pattern that already compiled essentially never fails, so any
-    /// error surfaces (as `re.PatternError`) at `match()` rather than `re.compile()`.
-    fn match_regex(&self) -> RunResult<&Regex> {
-        if let Some(regex) = self.compiled_match.get() {
-            return Ok(regex);
-        }
-        let source = re_syntax::translate(&self.pattern, self.flags)?;
-        let compiled = compile_regex_limited(&anchored_source(&source, ""), self.flags, self.delegate_size_limit)
-            .map_err(ExcType::re_pattern_error)?;
-        // `set` only fails on a concurrent init, impossible on the single-threaded VM.
-        let _ = self.compiled_match.set(compiled);
-        Ok(self.compiled_match.get().expect("cell was just initialised"))
-    }
-
-    /// Returns the `\A(?:pattern)\z` regex for `fullmatch()`, compiling on first use.
+    /// error surfaces (as `re.PatternError`) at `fullmatch()` rather than `re.compile()`.
     fn fullmatch_regex(&self) -> RunResult<&Regex> {
         if let Some(regex) = self.compiled_fullmatch.get() {
             return Ok(regex);
         }
         let source = re_syntax::translate(&self.pattern, self.flags)?;
-        let compiled = compile_regex_limited(&anchored_source(&source, "\\z"), self.flags, self.delegate_size_limit)
+        let compiled = compile_regex_limited(&fullmatch_source(&source), self.flags, self.delegate_size_limit)
             .map_err(ExcType::re_pattern_error)?;
+        // `set` only fails on a concurrent init, impossible on the single-threaded VM.
         let _ = self.compiled_fullmatch.set(compiled);
         Ok(self.compiled_fullmatch.get().expect("cell was just initialised"))
     }
@@ -212,50 +214,49 @@ impl RePattern {
         text: &str,
         caps: &fancy_regex::Captures<'_, str>,
         subject: &Value,
+        all_ascii: bool,
         heap: &Heap,
     ) -> Value {
         let spans: SmallVec<[Option<(usize, usize)>; 8]> =
             caps.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect();
-        self.build_match(text, &spans, subject, text.is_ascii(), heap)
+        self.build_match(text, &spans, subject, all_ascii, heap)
     }
 
-    /// `pattern.search(string)` — find first match anywhere in the string.
-    ///
-    /// `subject` is the subject `Value` (stored by the match); `text` is its
-    /// borrowed contents. Returns a `ReMatch` heap object, or `Value::None`.
-    pub fn search(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
-        match self.compiled.captures(text) {
-            Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
-            Ok(None) => Ok(Value::None),
-            Err(err) => Err(ExcType::re_pattern_error(err)),
-        }
+    /// `pattern.search(string, pos, endpos)` — find the first match anywhere in the
+    /// subject's span. Returns a `ReMatch` heap object, or `Value::None`.
+    pub fn search(&self, subject: &MatchSubject<'_>, heap: &Heap) -> RunResult<Value> {
+        self.find_one(&self.compiled, false, subject, heap)
     }
 
-    /// `pattern.match(string)` — match anchored at the start of the string.
+    /// `pattern.match(string, pos, endpos)` — match anchored at the start of the span.
     ///
-    /// Uses a pre-compiled `\A(?:pattern)` regex to correctly handle alternations.
-    /// For example, `match('b|ab', 'ab')` correctly matches `ab` because the
-    /// anchor forces the engine to try all alternatives at position 0.
-    ///
-    /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
-    pub fn match_start(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
-        match self.match_regex()?.captures(text) {
-            Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
-            Ok(None) => Ok(Value::None),
-            Err(err) => Err(ExcType::re_pattern_error(err)),
-        }
+    /// An anchored search tries every alternative at that position, so
+    /// `match('b|ab', 'ab')` matches `ab`.
+    pub fn match_start(&self, subject: &MatchSubject<'_>, heap: &Heap) -> RunResult<Value> {
+        self.find_one(&self.compiled, true, subject, heap)
     }
 
-    /// `pattern.fullmatch(string)` — match the entire string.
+    /// `pattern.fullmatch(string, pos, endpos)` — match all of the span.
+    pub fn fullmatch(&self, subject: &MatchSubject<'_>, heap: &Heap) -> RunResult<Value> {
+        self.find_one(self.fullmatch_regex()?, true, subject, heap)
+    }
+
+    /// Runs `regex` once over the subject's span, as CPython does for `pos` and `endpos`.
     ///
-    /// Uses a pre-compiled `\A(?:pattern)\z` regex to correctly handle alternations.
-    /// For example, `fullmatch('a|ab', 'ab')` correctly matches `ab` because the
-    /// anchors force the engine to try all alternatives for a full-string match.
-    ///
-    /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
-    pub fn fullmatch(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
-        match self.fullmatch_regex()?.captures(text) {
-            Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
+    /// The text after the span is cut off, so `$` matches at its end, while the text before
+    /// it stays visible: lookbehinds and `\b` see it, and `^` does not match at its start.
+    fn find_one(&self, regex: &Regex, anchored: bool, subject: &MatchSubject<'_>, heap: &Heap) -> RunResult<Value> {
+        let MatchSubject {
+            value,
+            text,
+            span,
+            all_ascii,
+        } = subject;
+        let input = RegexInput::new(&text[..span.end])
+            .from_pos(span.start)
+            .anchored(anchored);
+        match regex.captures_input(input) {
+            Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, value, *all_ascii, heap)),
             Ok(None) => Ok(Value::None),
             Err(err) => Err(ExcType::re_pattern_error(err)),
         }
@@ -401,16 +402,56 @@ impl RePattern {
     /// Unlike CPython's lazy `callable_iterator`, every match is found and built when
     /// `finditer` is called, so errors are raised by the call itself, `next()` on the
     /// result raises `TypeError`, and the list can be iterated again.
-    ///
-    /// The scan records each match's spans in one flat buffer, so its growth checks
-    /// see the whole cost, and a scan error leaves no half-built match objects behind.
-    /// The build pass that follows is preflighted as a whole, since it cannot stop
-    /// part way without leaking the matches it has built.
     pub fn finditer(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
+        let spans = self.scan_matches(text, usize::MAX, 0, heap)?;
+        let all_ascii = text.is_ascii();
+        let results = spans
+            .chunks_exact(self.compiled.captures_len())
+            .map(|spans| self.build_match(text, spans, subject, all_ascii, heap))
+            .collect();
+        Ok(Value::allocate(List::new(results), heap))
+    }
+
+    /// The matches `sub` with a callable `repl` replaces, at most `count` (0 for all), as the list
+    /// `[text, match, text, ..., match, text]`: the subject's text between them alternating with
+    /// the matches, for the frozen loop in `modules::re` to call `repl` on each match.
+    pub fn sub_parts(&self, subject: &Value, text: &str, count: usize, heap: &Heap) -> RunResult<Value> {
+        let limit = if count == 0 { usize::MAX } else { count };
+        let per_segment = VALUE_SIZE + HEAP_ENTRY_SIZE;
+        let spans = self.scan_matches(text, limit, per_segment, heap)?;
+        heap.tracker.check_allocation(text.len().saturating_add(per_segment))?;
+        let all_ascii = text.is_ascii();
+        let stride = self.compiled.captures_len();
+        // `spans` holds `stride` entries per match; `parts` holds two values per match plus the tail.
+        let mut parts = Vec::with_capacity(spans.len() / stride * 2 + 1);
+        let mut last_end = 0;
+        for spans in spans.chunks_exact(stride) {
+            let (start, end) = spans[0].expect("group 0 always takes part in a match");
+            parts.push(Value::from_str(&text[last_end..start], heap));
+            parts.push(self.build_match(text, spans, subject, all_ascii, heap));
+            last_end = end;
+        }
+        parts.push(Value::from_str(&text[last_end..], heap));
+        Ok(Value::allocate(List::new(parts), heap))
+    }
+
+    /// Finds up to `limit` matches, returning each one's spans (see [`push_spans`]) in one flat buffer.
+    ///
+    /// The buffer's growth checks see the whole scan, and a scan error leaves no half-built
+    /// match objects behind. The build pass that follows is preflighted here as a whole,
+    /// with `extra_per_match` bytes for whatever the caller builds beside each match,
+    /// since it cannot stop part way without leaking the values it has built.
+    fn scan_matches(
+        &self,
+        text: &str,
+        limit: usize,
+        extra_per_match: usize,
+        heap: &Heap,
+    ) -> RunResult<Vec<Option<(usize, usize)>>> {
         let stride = self.compiled.captures_len();
         let mut spans: Vec<Option<(usize, usize)>> = Vec::new();
         let mut text_len = 0usize;
-        for (count, caps) in self.compiled.captures_iter(text).enumerate() {
+        for (count, caps) in self.compiled.captures_iter(text).take(limit).enumerate() {
             let caps = caps.map_err(ExcType::re_pattern_error)?;
             // `check_slice_growth` for a push of `stride` spans at once.
             heap.tracker.check_time_every(count)?;
@@ -434,16 +475,11 @@ impl RePattern {
             .capture_names()
             .flatten()
             .fold((0, 0), |(count, len), name| (count + 1, len + name.len()));
-        let per_match = VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len);
+        let per_match =
+            VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len) + extra_per_match;
         heap.tracker
             .check_allocation(count.saturating_mul(per_match).saturating_add(text_len))?;
-        // Every match shares one refcounted subject reference, not a copy each.
-        let all_ascii = text.is_ascii();
-        let results = spans
-            .chunks_exact(stride)
-            .map(|spans| self.build_match(text, spans, subject, all_ascii, heap))
-            .collect();
-        Ok(Value::allocate(List::new(results), heap))
+        Ok(spans)
     }
 }
 
@@ -592,6 +628,77 @@ struct PatternSubArgs {
     count: Option<Value>,
 }
 
+/// Declares the argument shapes of `Pattern.search`, `match` and `fullmatch`:
+/// `(string, pos=0, endpos=sys.maxsize)`. They differ only in the name `FromArgs`
+/// puts in error messages, which is fixed per struct.
+///
+/// See `PatternSubArgs` for why `string` uses `static_string`.
+macro_rules! pattern_find_args {
+    ($($args:ident = $name:tt),* $(,)?) => {$(
+        #[derive(FromArgs)]
+        #[from_args(name = $name, style = c_named, at_most_total)]
+        struct $args {
+            #[from_args(static_string = "StringAttr")]
+            string: Value,
+            #[from_args(default = Value::Int(0))]
+            pos: Value,
+            #[from_args(default = Value::Int(i64::MAX))]
+            endpos: Value,
+        }
+    )*};
+}
+
+pattern_find_args!(
+    PatternSearchArgs = "search",
+    PatternMatchArgs = "match",
+    PatternFullmatchArgs = "fullmatch",
+);
+
+/// Which single-match method [`find_one_with_args`] runs.
+#[derive(Clone, Copy)]
+enum PatternFind {
+    Search,
+    Match,
+    Fullmatch,
+}
+
+/// Shared body of `Pattern.search`, `match` and `fullmatch` once their arguments are bound.
+///
+/// CPython converts `pos` and `endpos` while parsing arguments, before it checks `string`.
+fn find_one_with_args<'h>(
+    pattern: &HeapRead<'h, RePattern>,
+    find: PatternFind,
+    string: Value,
+    pos: Value,
+    endpos: Value,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    defer_drop!(string, vm);
+    defer_drop!(pos, vm);
+    defer_drop!(endpos, vm);
+    let pos = pos.as_int(vm)?;
+    let endpos = endpos.as_int(vm)?;
+    let text = string.try_as_str(vm)?;
+    let subject = PyStr::from_value(string, vm).expect("try_as_str accepted a str");
+    let Some(span) = subject.clamped_byte_range(pos, endpos, vm)? else {
+        return Ok(Value::None);
+    };
+    // A heap string caches whether it is ASCII, so repeated calls on one subject scan it once.
+    let all_ascii = subject.is_ascii(vm);
+    let subject = MatchSubject {
+        value: string,
+        text,
+        span,
+        all_ascii,
+    };
+    let pattern = pattern.get(vm.heap);
+    match find {
+        PatternFind::Search => pattern.search(&subject, vm.heap),
+        PatternFind::Match => pattern.match_start(&subject, vm.heap),
+        PatternFind::Fullmatch => pattern.fullmatch(&subject, vm.heap),
+    }
+}
+
 /// Argument shape for `Pattern.split(string, maxsplit=0)`.
 ///
 /// See `PatternSubArgs` for why `string` uses `static_string`.
@@ -652,14 +759,14 @@ pub(crate) fn extract_count(val: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
     }
 }
 
-/// Returns `\A(?:pattern)` followed by `suffix`: the anchored source for `match()` and `fullmatch()`.
+/// Returns `(?:pattern)\z`, the source for `fullmatch()`.
 ///
 /// A `(?x)` pattern can end in a `#` comment, which runs to the next line break and would hide the closing `)`.
 /// So the group closes on a new line.
 /// If VERBOSE is off at the end of the pattern, the `(?x)` before the line break makes it whitespace, not a literal.
-/// The group's `)` ends that flag, so it does not apply to `suffix`.
-fn anchored_source(pattern: &str, suffix: &str) -> String {
-    format!("\\A(?:{pattern}(?x)\n){suffix}")
+/// The group's `)` ends that flag, so it does not apply to the `\z`.
+fn fullmatch_source(pattern: &str) -> String {
+    format!("(?:{pattern}(?x)\n)\\z")
 }
 
 /// Compiles a pattern already translated by [`re_syntax::translate`], with flags, into a Rust `Regex`.
@@ -879,26 +986,20 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
     #[pymethod(Search)]
     fn search<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let arg = args.get_one_arg("Pattern.search", vm.heap)?;
-        defer_drop!(arg, vm);
-        let text = arg.try_as_str(vm)?;
-        value.get(vm.heap).search(arg, text, vm.heap)
+        let PatternSearchArgs { string, pos, endpos } = PatternSearchArgs::from_args(args, vm)?;
+        find_one_with_args(value, PatternFind::Search, string, pos, endpos, vm)
     }
 
     #[pymethod(Match)]
     fn r#match<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let arg = args.get_one_arg("Pattern.match", vm.heap)?;
-        defer_drop!(arg, vm);
-        let text = arg.try_as_str(vm)?;
-        value.get(vm.heap).match_start(arg, text, vm.heap)
+        let PatternMatchArgs { string, pos, endpos } = PatternMatchArgs::from_args(args, vm)?;
+        find_one_with_args(value, PatternFind::Match, string, pos, endpos, vm)
     }
 
     #[pymethod(Fullmatch)]
     fn fullmatch<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let arg = args.get_one_arg("Pattern.fullmatch", vm.heap)?;
-        defer_drop!(arg, vm);
-        let text = arg.try_as_str(vm)?;
-        value.get(vm.heap).fullmatch(arg, text, vm.heap)
+        let PatternFullmatchArgs { string, pos, endpos } = PatternFullmatchArgs::from_args(args, vm)?;
+        find_one_with_args(value, PatternFind::Fullmatch, string, pos, endpos, vm)
     }
 
     #[pymethod(Findall)]
@@ -913,7 +1014,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
     ///
     /// Supports `count` as either positional or keyword argument.
     #[pymethod(Sub)]
-    fn sub<'h>(pattern: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    fn sub<'h>(pattern: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let PatternSubArgs {
             repl: repl_val,
             string: string_val,
@@ -924,14 +1025,18 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
         let count = extract_count(count_val, vm)?;
 
-        // Check that repl is a string — callable replacement is not supported.
         // CPython processes the replacement template *before* its match loop, so
         // this check must precede the negative-count early return below: a bad
         // repl raises even when zero substitutions will run.
-        let Ok(repl) = repl_val.try_as_str(vm) else {
-            return Err(ExcType::type_error(
-                "callable replacement is not yet supported in re.sub()",
-            ));
+        let Some(repl) = repl_val.as_str(vm) else {
+            check_callable_repl(repl_val, vm)?;
+            let text = string_val.try_as_str(vm)?;
+            // Negative count — the subject comes back unchanged, without calling `repl`.
+            let Some(count) = count else {
+                return Ok(CallResult::Value(string_val.clone_with_heap(vm.heap)));
+            };
+            let parts = pattern.get(vm.heap).sub_parts(string_val, text, count, vm.heap)?;
+            return sub_callable(repl_val.clone_with_heap(vm.heap), parts, vm);
         };
         let Some(count) = count else {
             // Validate octal escapes even when the negative count skips matching.
@@ -941,11 +1046,14 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
             // `expected string, not {t}` wording) before the refcount bump; no
             // need to re-allocate.
             let _ = string_val.try_as_str(vm)?;
-            return Ok(string_val.clone_with_heap(vm.heap));
+            return Ok(CallResult::Value(string_val.clone_with_heap(vm.heap)));
         };
 
         let text = string_val.try_as_str(vm)?;
-        pattern.get(vm.heap).sub(repl, text, count, vm.heap)
+        pattern
+            .get(vm.heap)
+            .sub(repl, text, count, vm.heap)
+            .map(CallResult::Value)
     }
 
     /// Handles `pattern.split(string, maxsplit=0)` argument extraction and dispatch.

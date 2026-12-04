@@ -6,6 +6,9 @@ import decimal
 import fnmatch
 import functools
 import hashlib
+import html
+import html.entities
+import html.parser
 import io
 import itertools
 import json
@@ -925,3 +928,20 @@ assert_type(token.ISTERMINAL(token.NAME), bool)
 assert_type(token.ISNONTERMINAL(token.NT_OFFSET), bool)
 assert_type(token.ISEOF(token.ENDMARKER), bool)
 assert_type(token.N_TOKENS, int)
+# === html ===
+
+assert_type(html.escape('<a>', quote=False), str)
+assert_type(html.unescape('&amp;'), str)
+assert_type(html.entities.name2codepoint['amp'], int)
+assert_type(html.entities.html5['amp;'], str)
+
+
+class TagCollector(html.parser.HTMLParser):
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        assert_type(tag, str)
+
+
+collector = TagCollector(convert_charrefs=False)
+collector.feed('<p>')
+assert_type(collector.getpos(), tuple[int, int])
+assert_type(collector.get_starttag_text(), str | None)

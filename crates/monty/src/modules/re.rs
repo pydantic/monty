@@ -41,16 +41,34 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::FrozenFunction,
     heap::{ContainsHeap, DropWithContext, Heap},
     intern::StaticStrings,
     modules::ModuleFunctions,
     resource_checks::check_estimated_size,
     types::{
         BoundedCompileError, Module, RePattern, Type,
-        re_pattern::{extract_count, extract_maxsplit, translate_replacement},
+        re_pattern::{MatchSubject, extract_count, extract_maxsplit, translate_replacement},
     },
     value::Value,
 };
+
+/// The loop behind `re.sub` and `Pattern.sub` with a callable `repl`: `parts` alternates the text
+/// between matches with the matches, and `repl` returning `None` adds nothing, as in CPython.
+pub(crate) const SUB_SOURCE: &str = r"
+def __monty_re_sub(repl, parts):
+    pieces = []
+    is_match = False
+    for part in parts:
+        if is_match:
+            part = repl(part)
+            if part is not None:
+                pieces.append(part)
+        elif part:
+            pieces.append(part)
+        is_match = not is_match
+    return ''.join(pieces)
+";
 
 /// Python regex flag: no flag being applied.
 pub(crate) const NOFLAG: u16 = 0;
@@ -194,7 +212,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: ReFunctions, args: ArgValues) -> R
         ReFunctions::Match => call_match(vm, args).map(CallResult::Value),
         ReFunctions::Fullmatch => call_fullmatch(vm, args).map(CallResult::Value),
         ReFunctions::Findall => call_findall(vm, args).map(CallResult::Value),
-        ReFunctions::Sub => call_sub(vm, args).map(CallResult::Value),
+        ReFunctions::Sub => call_sub(vm, args),
         ReFunctions::Split => call_split(vm, args).map(CallResult::Value),
         ReFunctions::Finditer => call_finditer(vm, args).map(CallResult::Value),
         ReFunctions::Escape => call_escape(vm, args).map(CallResult::Value),
@@ -223,7 +241,10 @@ fn call_search(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
-    resolved.get(vm.heap).search(string, subject_str(string, vm)?, vm.heap)
+    let text = subject_str(string, vm)?;
+    resolved
+        .get(vm.heap)
+        .search(&MatchSubject::whole(string, text), vm.heap)
 }
 
 /// `re.match(pattern, string, flags=0)` — match anchored at position 0, returning a
@@ -233,9 +254,10 @@ fn call_match(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
+    let text = subject_str(string, vm)?;
     resolved
         .get(vm.heap)
-        .match_start(string, subject_str(string, vm)?, vm.heap)
+        .match_start(&MatchSubject::whole(string, text), vm.heap)
 }
 
 /// `re.fullmatch(pattern, string, flags=0)` — match the whole string, returning a
@@ -245,9 +267,10 @@ fn call_fullmatch(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
+    let text = subject_str(string, vm)?;
     resolved
         .get(vm.heap)
-        .fullmatch(string, subject_str(string, vm)?, vm.heap)
+        .fullmatch(&MatchSubject::whole(string, text), vm.heap)
 }
 
 /// `re.findall(pattern, string, flags=0)` — all non-overlapping matches, as a list of
@@ -266,7 +289,7 @@ fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The pattern resolves *before* `count` is validated, so a bad pattern (or flags
 /// with a compiled pattern) wins over a bad count — as in CPython, where `_compile`
 /// runs before `Pattern.sub` parses its arguments.
-fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let ReSubArgs {
         pattern,
         repl,
@@ -286,27 +309,50 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     // CPython parses the replacement template before its match loop, so a bad
     // replacement raises even when a negative count skips matching.
-    let Some(repl) = repl.as_str(vm) else {
-        return Err(ExcType::type_error(
-            "callable replacement is not yet supported in re.sub()",
-        ));
+    let Some(repl_str) = repl.as_str(vm) else {
+        check_callable_repl(repl, vm)?;
+        let text = subject_str(string, vm)?;
+        // Negative count — the subject comes back unchanged, without calling `repl`.
+        let Some(count) = count else {
+            return Ok(CallResult::Value(string.clone_with_heap(vm.heap)));
+        };
+        let parts = resolved.get(vm.heap).sub_parts(string, text, count, vm.heap)?;
+        return sub_callable(repl.clone_with_heap(vm.heap), parts, vm);
     };
 
     let Some(count) = count else {
         // Reject out-of-range octal escapes even when the negative count skips matching.
-        translate_replacement(repl)?;
+        translate_replacement(repl_str)?;
         // Negative count — re.sub returns the input string unchanged.
         // CPython still type-checks the subject before its (empty) match
         // loop, so validate first, then just bump the refcount; no need to
         // re-allocate (the guard drops the extraction's reference, the
         // clone is the caller's).
         let _ = subject_str(string, vm)?;
-        return Ok(string.clone_with_heap(vm.heap));
+        return Ok(CallResult::Value(string.clone_with_heap(vm.heap)));
     };
 
     resolved
         .get(vm.heap)
-        .sub(repl, subject_str(string, vm)?, count, vm.heap)
+        .sub(repl_str, subject_str(string, vm)?, count, vm.heap)
+        .map(CallResult::Value)
+}
+
+/// Rejects a `repl` that is neither a `str` nor callable, as CPython's template parser does.
+///
+/// CPython's error depends on the type; Monty raises the message most types produce.
+pub(crate) fn check_callable_repl(repl: &Value, vm: &VM<'_>) -> RunResult<()> {
+    if repl.is_callable(vm) {
+        Ok(())
+    } else {
+        Err(ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm)))
+    }
+}
+
+/// Joins the text between matches with `repl(match)` for each match, in a frozen frame so
+/// `repl` can suspend. `parts` comes from [`RePattern::sub_parts`].
+pub(crate) fn sub_callable(repl: Value, parts: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    vm.call_frozen_exact(FrozenFunction::ReSub, [repl, parts])
 }
 
 /// `re.split(pattern, string, maxsplit=0, flags=0)` — split on pattern occurrences.
