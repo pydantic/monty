@@ -6,7 +6,7 @@ use crate::{
     bytecode::VM,
     heap::{HeapId, HeapReadMut},
     types::{
-        Tuple, TupleVec,
+        Tuple,
         itertools::{
             ItertoolsIter,
             combinatoric::{Phase, pool_child_ids, pool_dec_ref_ids},
@@ -107,11 +107,10 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         unreachable!("dispatched on Kind::Product")
     };
     let width = product.pools.len();
-    let items: TupleVec = product
+    let items = product
         .indices
         .iter()
         .enumerate()
-        .map(|(k, &i)| product.pools[k % width][i].clone_with_heap(vm.heap))
-        .collect();
+        .map(|(k, &i)| product.pools[k % width][i].clone_with_heap(vm.heap));
     Some(Tuple::allocate(items, vm.heap))
 }

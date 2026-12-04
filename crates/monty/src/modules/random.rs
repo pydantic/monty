@@ -39,7 +39,6 @@ use crate::{
         iter::collect_owned_iterable,
         long_int::{bigint_to_f64_checked, integer_value},
         random::{Mt19937, RandomTarget, SEED_BYTES, seed_key_from_value},
-        tuple::TupleVec,
     },
     value::{VALUE_SIZE, Value, float_pow},
 };
@@ -311,7 +310,7 @@ fn getstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
     args.check_zero_args("Random.getstate", vm.heap)?;
     let (items, gauss_next) = target.with_generator(vm, |random, _| {
         let (words, index) = random.rng().state();
-        let mut items = TupleVec::with_capacity(words.len() + 1);
+        let mut items = Vec::with_capacity(words.len() + 1);
         items.extend(words.iter().map(|&word| Value::Int(i64::from(word))));
         items.push(Value::Int(i64::try_from(index).expect("index fits i64")));
         (items, random.gauss_next())

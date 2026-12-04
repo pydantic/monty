@@ -27,7 +27,6 @@ use crate::{
         Dict, LazyHeapSet, NamedTuple, PyTrait, Tuple, Type, TypeRef,
         hash_table::{PyHashTable, Slot, TableEntry, TableProbe, TableSource},
         key_hash::plain_hash,
-        tuple::TupleVec,
     },
     value::{EitherStr, Value},
 };
@@ -160,7 +159,7 @@ pub(crate) fn call(cache_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunRes
     } else {
         cache.get_mut(vm.heap).misses += 1;
         let kwargs = Dict::allocate_from_pairs(take(keywords), vm)?;
-        let args = Tuple::allocate(TupleVec::from_vec(take(positional)), vm.heap);
+        let args = Tuple::allocate(take(positional), vm.heap);
         let store = Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::Store));
         let function = func.clone_with_heap(vm);
         vm.heap.inc_ref(cache_id);
@@ -326,7 +325,7 @@ fn make_key(positional: &[Value], keywords: &[(Value, Value)], typed: bool, vm: 
         return Ok(only.clone_with_heap(vm));
     }
 
-    let mut items = TupleVec::new();
+    let mut items = Vec::new();
     items.push(Value::Int(i64::try_from(positional.len()).unwrap_or(i64::MAX)));
     for arg in positional {
         items.push(arg.clone_with_heap(vm));

@@ -5,7 +5,7 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, TupleVec, Type, bind_method,
+    Dict, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
 };
@@ -349,7 +349,7 @@ pub(crate) fn call_attr(object: Value, attr: &EitherStr, args: ArgValues, vm: &m
 /// Keep call arguments alive in Python containers while a getter suspends.
 fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    let pos = Tuple::allocate(pos.collect(), vm.heap);
+    let pos = Tuple::allocate(pos, vm.heap);
     defer_drop!(pos, vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
@@ -438,11 +438,8 @@ pub(crate) fn bind_and_call(
 }
 
 /// Execute a mutation hook as an ordinary frame and ignore its result.
-pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    vm.call_frozen_exact(
-        FrozenFunction::DescriptorDiscard,
-        [function, Tuple::allocate(args, vm.heap)],
-    )
+pub(crate) fn discard_call(function: Value, args: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    vm.call_frozen_exact(FrozenFunction::DescriptorDiscard, [function, args])
 }
 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
@@ -518,7 +515,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
         .map(|(name, member)| Tuple::two(member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap), vm.heap))
-        .collect::<TupleVec>();
+        .collect::<Vec<Value>>();
     if members.is_empty() {
         run_init_subclass(*id, kwargs, vm)?;
         return Ok(CallResult::Value(class.clone_with_heap(vm.heap)));

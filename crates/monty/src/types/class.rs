@@ -430,13 +430,13 @@ fn bases_tuple(class: &Class, heap: &Heap) -> Value {
     if class.bases.is_empty() {
         Tuple::one(Value::Builtin(Builtins::Type(Type::Object)), heap)
     } else {
-        Tuple::allocate_from_iter(class.bases.iter().map(|base| base.borrow().to_value(heap)), heap)
+        Tuple::allocate(class.bases.iter().map(|base| base.borrow().to_value(heap)), heap)
     }
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
 pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
-    let items = TypeRef::Class(class_id).mro(heap).map(|ty| ty.to_value(heap)).collect();
+    let items: Vec<_> = TypeRef::Class(class_id).mro(heap).map(|ty| ty.to_value(heap)).collect();
     Tuple::allocate(items, heap)
 }
 

@@ -25,8 +25,7 @@ use crate::{
     intern::StringId,
     modules::dataclasses,
     types::{
-        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Tuple,
-        TupleVec, Type,
+        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Tuple, Type,
         bytes::Bytes,
         date as date_type, datetime as datetime_type, decimal as decimal_type,
         decimal::py as py_decimal,
@@ -943,7 +942,7 @@ fn import_node(
             Ok(List::allocate(values, vm.heap))
         }
         MontyNode::Tuple(ids) => {
-            let mut values = TupleVec::with_capacity(ids.len());
+            let mut values = Vec::with_capacity(ids.len());
             values.extend(clone_children(&ids, built, vm.heap));
             Ok(Tuple::allocate(values, vm.heap))
         }

@@ -925,12 +925,10 @@ fn format_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Option<Val
 
 /// `as_tuple()`: `DecimalTuple(sign, digits, exponent)`.
 fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
-    let digits = d
-        .coeff_digits()
-        .bytes()
-        .map(|b| Value::Int(i64::from(b - b'0')))
-        .collect();
-    let digits = Tuple::allocate(digits, vm.heap);
+    let digits = Tuple::allocate(
+        d.coeff_digits().bytes().map(|b| Value::Int(i64::from(b - b'0'))),
+        vm.heap,
+    );
     let exponent = match d.special() {
         Special::Finite => Value::Int(d.exponent()),
         Special::Infinite => Value::from_str("F", vm.heap),

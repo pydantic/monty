@@ -53,19 +53,11 @@ impl<'a> SequenceItems<'a> {
         self.0.iter().filter_map(f)
     }
 
-    pub(crate) fn to_vec(self, heap: &Heap) -> RunResult<Vec<Value>> {
-        self.collect_cloned(heap, Vec::with_capacity)
-    }
-
     /// Checks the allocation budget before cloning the items.
-    pub(crate) fn collect_cloned<Items: Extend<Value>>(
-        self,
-        heap: &Heap,
-        with_capacity: impl FnOnce(usize) -> Items,
-    ) -> RunResult<Items> {
+    pub(crate) fn to_vec(self, heap: &Heap) -> RunResult<Vec<Value>> {
         let len = self.len();
         heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
-        let mut items = with_capacity(len);
+        let mut items = Vec::with_capacity(len);
         items.extend(self.cloned(heap));
         Ok(items)
     }

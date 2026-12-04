@@ -13,7 +13,6 @@ use std::{
 
 use ahash::AHashMap;
 use serde::{Deserialize, Serialize};
-use smallvec::SmallVec;
 
 use crate::{
     args::{ArgValues, KwargsValues},
@@ -423,9 +422,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
             }
             "args" => {
                 check_clone_slots(self.get(vm.heap).args.len(), vm.heap)?;
-                let args: SmallVec<_> = (0..self.get(vm.heap).args.len())
-                    .map(|index| self.get(vm.heap).args[index].clone_with_heap(vm))
-                    .collect();
+                let args =
+                    (0..self.get(vm.heap).args.len()).map(|index| self.get(vm.heap).args[index].clone_with_heap(vm));
                 Ok(Some(CallResult::Value(Tuple::allocate(args, vm.heap))))
             }
             "keywords" => {

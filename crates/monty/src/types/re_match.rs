@@ -12,7 +12,6 @@
 use std::{cell::OnceCell, cmp::Ordering, fmt::Write};
 
 use monty_macros::pyattrs;
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -237,7 +236,7 @@ impl ReMatch {
     ///
     /// Unmatched optional groups appear as `None`.
     fn get_groups(&self, heap: &Heap) -> Value {
-        let mut elements = smallvec![];
+        let mut elements = Vec::new();
         for group in &self.groups {
             match group {
                 Some(s) => elements.push(Value::from_str(s.as_str(), heap)),
@@ -464,7 +463,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
             other => {
                 let pos = other.into_pos_only("re.Match.group", vm.heap)?;
                 defer_drop_mut!(pos, vm);
-                let mut elements_guard = DropGuard::new(smallvec::smallvec![], vm);
+                let mut elements_guard = DropGuard::new(Vec::new(), vm);
                 let (elements, vm) = elements_guard.as_parts_mut();
                 for val in pos.as_slice() {
                     elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);

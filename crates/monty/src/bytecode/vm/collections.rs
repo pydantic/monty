@@ -159,7 +159,7 @@ impl VM<'_> {
         let Some(list) = list_ref.get_as::<List>(this.heap) else {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
-        let value = Tuple::allocate_from_iter(list.items().cloned(this.heap), this.heap);
+        let value = Tuple::allocate(list.items().cloned(this.heap), this.heap);
         this.push(value);
         Ok(())
     }

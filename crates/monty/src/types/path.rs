@@ -13,7 +13,6 @@ use std::{
 
 use monty_macros::pyattrs;
 use monty_types::{MontyPath, scan::SegmentPattern};
-use smallvec::SmallVec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
@@ -558,11 +557,7 @@ impl Path {
             }
             StaticStrings::Parts => {
                 let parts = self.parts();
-                let mut items = SmallVec::with_capacity(parts.len());
-                for part in parts {
-                    items.push(Value::from_str(part, heap));
-                }
-                Tuple::allocate(items, heap)
+                Tuple::allocate(parts.into_iter().map(|part| Value::from_str(part, heap)), heap)
             }
             StaticStrings::Anchor => Value::from_str(self.anchor(), heap),
             StaticStrings::Drive => Value::from_str(self.drive(), heap),

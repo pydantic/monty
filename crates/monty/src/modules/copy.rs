@@ -6,8 +6,6 @@
 //! raises the `TypeError` CPython's pickler would. `__copy__`/`__deepcopy__`
 //! are still honoured. Divergences are listed in `limitations/copy.md`.
 
-use std::iter::once;
-
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::object::Object,
@@ -445,25 +443,21 @@ pub(crate) fn deep_copy_attrs(
 }
 
 /// Deep-copies the items of an immutable container before allocating the copy.
-pub(crate) fn deep_copy_slots<'h, Slots>(
+pub(crate) fn deep_copy_slots<'h>(
     len: usize,
     memo: &mut Memo,
     vm: &mut VM<'h>,
-    with_capacity: impl FnOnce(usize) -> Slots,
     mut clone_item: impl FnMut(usize, &mut VM<'h>) -> Value,
-) -> RunResult<Slots>
-where
-    Slots: Extend<Value> + DropWithContext<VM<'h>>,
-{
+) -> RunResult<Vec<Value>> {
     vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
-    let mut guard = DropGuard::new(with_capacity(len), vm);
+    let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
     for index in 0..len {
         let (copied, vm) = guard.as_parts_mut();
         vm.heap.tracker.check_time_every(index)?;
         let item = clone_item(index, vm);
         let result = deep_copy(&item, memo, vm);
         item.drop_with(vm);
-        copied.extend(once(result?));
+        copied.push(result?);
     }
     let (copied, _) = guard.into_parts();
     Ok(copied)
