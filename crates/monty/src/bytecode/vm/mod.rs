@@ -27,7 +27,7 @@ mod recursion;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{hint::cold_path, mem, sync::Arc};
+use std::{mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -2732,60 +2732,28 @@ impl<'h> VM<'h> {
 
     /// Loads a local variable and pushes it onto the stack.
     ///
-    /// Raises `UnboundLocalError` if the slot holds `Undefined`.
-    ///
-    /// Uses `unsafe` to copy directly into the stack slot and keep the reference fast path.
-    ///
-    /// - Reserve space for the destination.
-    /// - Borrow the local value from the stack.
-    /// - Increment the refcount for `Value::Ref`. The other path checks for `Undefined`.
-    /// - Copy the value into the reserved slot, then increase the stack length.
-    #[expect(unsafe_code)]
+    /// Raises `UnboundLocalError` if the slot holds `Undefined` — every reachable
+    /// `LoadLocal*` slot is registered as assigned by the compiler, so an undefined
+    /// value can only mean access-before-assignment.
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
         let index = self.current_frame.stack_base() + usize::from(slot);
-        // The raw write at len requires spare capacity. Reserve it before incrementing the refcount.
-        self.stack.reserve(1);
-        let source = &self.stack[index];
-
-        if let Value::Ref(id) = source {
-            self.heap.inc_ref(*id);
-        } else {
-            // Keep this exhaustive so new Value variants must account for ownership before the raw copy.
-            match source {
-                Value::Undefined => {
-                    cold_path();
-                    let name = self.current_frame.code.local_name(slot);
-                    return Err(self.unbound_local_error(slot, name));
-                }
-                #[cfg(feature = "memory-model-checks")]
-                Value::Dereferenced => panic!("Cannot copy Dereferenced object"),
-                Value::Ellipsis
-                | Value::NotImplemented
-                | Value::None
-                | Value::Bool(_)
-                | Value::Int(_)
-                | Value::Float(_)
-                | Value::InternString(_)
-                | Value::InlineString(_)
-                | Value::InternBytes(_)
-                | Value::InternLongInt(_)
-                | Value::Builtin(_)
-                | Value::ModuleFunction(_)
-                | Value::NativeMethod(_)
-                | Value::DefFunction(_)
-                | Value::Marker(_)
-                | Value::Property(_) => {}
-                Value::Ref(_) => unreachable!("Ref was handled above"),
+        match self.stack[index] {
+            Value::Ref(id) => {
+                self.stack.reserve(1);
+                self.heap.inc_ref(id);
+                self.push(Value::Ref(id));
             }
-        }
-
-        let len = self.stack.len();
-        let slots = self.stack.as_mut_ptr();
-        // SAFETY: index was bounds-checked above. Reservation guarantees a distinct spare slot
-        // at len. Immediate values hold copyable payloads, and Ref has been counted for the new slot.
-        unsafe {
-            slots.add(index).copy_to_nonoverlapping(slots.add(len), 1);
-            self.stack.set_len(len + 1);
+            Value::Int(value) => self.push(Value::Int(value)),
+            Value::Float(value) => self.push(Value::Float(value)),
+            Value::Undefined => {
+                std::hint::cold_path();
+                let name = self.current_frame.code.local_name(slot);
+                return Err(self.unbound_local_error(slot, name));
+            }
+            ref value => {
+                let value = value.copy_immediate();
+                self.push(value);
+            }
         }
         Ok(())
     }
