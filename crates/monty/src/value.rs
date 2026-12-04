@@ -1875,12 +1875,10 @@ impl Value {
     #[must_use]
     #[inline]
     pub fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
-        if let Self::Ref(id) = self {
-            heap.heap().inc_ref(*id);
-            Self::Ref(*id)
-        } else {
-            self.copy_immediate()
-        }
+        self.copy_with_ref(|id| {
+            heap.heap().inc_ref(id);
+            Self::Ref(id)
+        })
     }
 
     /// Copies a value that holds no heap reference, for contexts with no heap
@@ -1894,6 +1892,11 @@ impl Value {
     #[must_use]
     #[inline]
     pub fn copy_immediate(&self) -> Self {
+        self.copy_with_ref(|_| panic!("heap reference copied without refcounting"))
+    }
+
+    #[inline]
+    fn copy_with_ref(&self, copy_ref: impl FnOnce(HeapId) -> Self) -> Self {
         match self {
             Self::Undefined => Self::Undefined,
             Self::Ellipsis => Self::Ellipsis,
@@ -1912,7 +1915,7 @@ impl Value {
             Self::InternLongInt(bi) => Self::InternLongInt(*bi),
             Self::Marker(m) => Self::Marker(*m),
             Self::Property(p) => Self::Property(*p),
-            Self::Ref(_) => panic!("heap reference copied without refcounting"),
+            Self::Ref(id) => copy_ref(*id),
             #[cfg(feature = "memory-model-checks")]
             Self::Dereferenced => panic!("Cannot copy Dereferenced object"),
         }
