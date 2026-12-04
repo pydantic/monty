@@ -34,6 +34,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `dataclasses`   | [dataclasses.md](dataclasses.md)      |
 | `datetime`      | [datetime.md](datetime.md)            |
 | `decimal`       | [decimal.md](decimal.md)              |
+| `difflib`       | [vendored](#vendored-cpython-modules) |
 | `errno`         | [errno.md](errno.md)                  |
 | `fnmatch`       | [fnmatch.md](fnmatch.md)              |
 | `functools`     | [functools.md](functools.md)          |
@@ -95,9 +96,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own `Lib/*.py`,
-copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
-they use do.
+`colorsys`, `difflib`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own
+`Lib/*.py`, copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the
+language features they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -108,11 +109,6 @@ They differ from CPython's modules in how they are loaded:
     `__builtins__` and `__doc__` are not defined.
 - The host is never asked for these names, so neither a host module nor a same-named `.py` file in the working
     directory can shadow them; in CPython a script's directory comes before the standard library on `sys.path`.
-
-Monty patches `keyword.iskeyword` and `keyword.issoftkeyword` to be Python functions, where CPython binds
-`frozenset.__contains__`.
-A wrong argument count raises `TypeError: iskeyword() missing 1 required positional argument: 's'` (CPython:
-`frozenset.__contains__() takes exactly one argument (0 given)`), and their `repr()` differs.
 
 `stat` always uses the pure-Python definitions.
 The type checker resolves `_stat` for the `stat` stub, but the runtime reserves the name: `import _stat` raises
@@ -155,6 +151,16 @@ pure-Python functions accept.
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
 - `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
+
+`difflib` is patched because Monty has no `types` module and its `re.sub()` takes no callable replacement:
+`HtmlDiff` finds intraline changes with `re.finditer()`, which does not change its output.
+
+- `SequenceMatcher[str]` raises `TypeError: type 'SequenceMatcher' is not subscriptable`, since the class has no
+    `__class_getitem__`; the type checker still accepts it.
+- `diff_bytes` raises `NotImplementedError` when an argument holds a non-ASCII byte, because it decodes with the
+    `surrogateescape` handler (see [encoding.md](encoding.md)).
+- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `iso-8859-1`
+    (see [encoding.md](encoding.md)).
 
 ## Star imports
 

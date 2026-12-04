@@ -1,0 +1,14 @@
+Record HtmlDiff's intraline change spans with finditer(), as Monty's re.sub() does not accept a callable replacement.
+
+--- a/difflib.py
++++ b/difflib.py
+@@ -1418,7 +1418,8 @@
+             def record_sub_info(match_object,sub_info=sub_info):
+                 sub_info.append([match_object.group(1)[0],match_object.span()])
+                 return match_object.group(1)
+-            change_re.sub(record_sub_info,markers)
++            for match_object in change_re.finditer(markers):
++                record_sub_info(match_object)
+             # process each tuple inserting our special marks that won't be
+             # noticed by an xml/html escaper.
+             for key,(begin,end) in reversed(sub_info):

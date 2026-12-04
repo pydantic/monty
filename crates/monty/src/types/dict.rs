@@ -2106,6 +2106,13 @@ pub(crate) struct PyDictImpl;
 impl<'heap> PyAttrs<'heap> for PyDictImpl {
     type Receiver = HeapObjectRead<'heap, Dict>;
 
+    #[pymethod(DunderContains)]
+    fn __contains__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let key = args.get_one_arg("dict.__contains__", vm.heap)?;
+        defer_drop!(key, vm);
+        Ok(Value::Bool(this.contains_key(key, vm)?))
+    }
+
     #[pymethod(Get)]
     fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (key, default) = args.get_one_two_args("get", vm.heap)?;

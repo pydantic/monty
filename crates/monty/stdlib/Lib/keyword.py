@@ -60,11 +60,5 @@ softkwlist = [
     'type'
 ]
 
-_kwset = frozenset(kwlist)
-_softkwset = frozenset(softkwlist)
-
-def iskeyword(s, /):
-    return s in _kwset
-
-def issoftkeyword(s, /):
-    return s in _softkwset
+iskeyword = frozenset(kwlist).__contains__
+issoftkeyword = frozenset(softkwlist).__contains__

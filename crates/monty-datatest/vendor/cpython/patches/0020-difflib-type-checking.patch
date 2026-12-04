@@ -1,0 +1,142 @@
+Silence test_difflib's type errors: probes of SequenceMatcher internals and private helpers typeshed omits, *args lists of mixed types, get_grouped_opcodes() typed as Iterable, and test.support and sys.getrecursionlimit, which Monty's stubs lack.
+
+--- a/test/test_difflib.py
++++ b/test/test_difflib.py
+@@ -1,5 +1,5 @@
+ import difflib
+-from test.support import findfile
++from test.support import findfile  # ty: ignore[import-not-found]
+ import unittest
+ import sys
+ 
+@@ -11,14 +11,14 @@
+         self.assertEqual(list(sm.get_opcodes()),
+             [   ('insert', 0, 0, 0, 1),
+                 ('equal', 0, 100, 1, 101)])
+-        self.assertEqual(sm.bpopular, set())
++        self.assertEqual(sm.bpopular, set())  # ty: ignore[missing-attribute]
+         sm = difflib.SequenceMatcher(None, 'b' * 100, 'b' * 50 + 'a' + 'b' * 50)
+         self.assertAlmostEqual(sm.ratio(), 0.995, places=3)
+         self.assertEqual(list(sm.get_opcodes()),
+             [   ('equal', 0, 50, 0, 50),
+                 ('insert', 50, 50, 50, 51),
+                 ('equal', 50, 100, 51, 101)])
+-        self.assertEqual(sm.bpopular, set())
++        self.assertEqual(sm.bpopular, set())  # ty: ignore[missing-attribute]
+ 
+     def test_one_delete(self):
+         sm = difflib.SequenceMatcher(None, 'a' * 40 + 'c' + 'b' * 40, 'a' * 40 + 'b' * 40)
+@@ -41,15 +41,15 @@
+     def test_bjunk(self):
+         sm = difflib.SequenceMatcher(isjunk=lambda x: x == ' ',
+                 a='a' * 40 + 'b' * 40, b='a' * 44 + 'b' * 40)
+-        self.assertEqual(sm.bjunk, set())
++        self.assertEqual(sm.bjunk, set())  # ty: ignore[missing-attribute]
+ 
+         sm = difflib.SequenceMatcher(isjunk=lambda x: x == ' ',
+                 a='a' * 40 + 'b' * 40, b='a' * 44 + 'b' * 40 + ' ' * 20)
+-        self.assertEqual(sm.bjunk, {' '})
++        self.assertEqual(sm.bjunk, {' '})  # ty: ignore[missing-attribute]
+ 
+         sm = difflib.SequenceMatcher(isjunk=lambda x: x in [' ', 'b'],
+                 a='a' * 40 + 'b' * 40, b='a' * 44 + 'b' * 40 + ' ' * 20)
+-        self.assertEqual(sm.bjunk, {' ', 'b'})
++        self.assertEqual(sm.bjunk, {' ', 'b'})  # ty: ignore[missing-attribute]
+ 
+ 
+ class TestAutojunk(unittest.TestCase):
+@@ -62,12 +62,12 @@
+ 
+         sm = difflib.SequenceMatcher(None, seq1, seq2)
+         self.assertAlmostEqual(sm.ratio(), 0, places=3)
+-        self.assertEqual(sm.bpopular, {'b'})
++        self.assertEqual(sm.bpopular, {'b'})  # ty: ignore[missing-attribute]
+ 
+         # Now turn the heuristic off
+         sm = difflib.SequenceMatcher(None, seq1, seq2, autojunk=False)
+         self.assertAlmostEqual(sm.ratio(), 0.9975, places=3)
+-        self.assertEqual(sm.bpopular, set())
++        self.assertEqual(sm.bpopular, set())  # ty: ignore[missing-attribute]
+ 
+ 
+ class TestSFbugs(unittest.TestCase):
+@@ -81,7 +81,7 @@
+     def test_comparing_empty_lists(self):
+         # Check fix for bug #979794
+         group_gen = difflib.SequenceMatcher(None, [], []).get_grouped_opcodes()
+-        self.assertRaises(StopIteration, next, group_gen)
++        self.assertRaises(StopIteration, next, group_gen)  # ty: ignore[invalid-argument-type]
+         diff_gen = difflib.unified_diff([], [])
+         self.assertRaises(StopIteration, next, diff_gen)
+ 
+@@ -111,7 +111,7 @@
+     def test_mdiff_catch_stop_iteration(self):
+         # Issue #33224
+         self.assertEqual(
+-            list(difflib._mdiff(["2"], ["3"], 1)),
++            list(difflib._mdiff(["2"], ["3"], 1)),  # ty: ignore[missing-attribute]
+             [((1, '\x00-2\x01'), (1, '\x00+3\x01'), True)],
+         )
+ 
+@@ -255,7 +255,7 @@
+ 
+     def test_recursion_limit(self):
+         # Check if the problem described in patch #1413711 exists.
+-        limit = sys.getrecursionlimit()
++        limit = sys.getrecursionlimit()  # ty: ignore[missing-attribute]
+         old = [(i%2 and "K:%d" or "V:A:%d") % i for i in range(limit*2)]
+         new = [(i%2 and "K:%d" or "V:B:%d") % i for i in range(limit*2)]
+         difflib.SequenceMatcher(None, old, new).get_opcodes()
+@@ -338,21 +338,21 @@
+     def test_tab_delimiter(self):
+         args = [['one'], ['two'], 'Original', 'Current',
+             '2005-01-26 23:30:50', '2010-04-02 10:20:52']
+-        ud = difflib.unified_diff(*args, lineterm='')
++        ud = difflib.unified_diff(*args, lineterm='')  # ty: ignore[invalid-argument-type]
+         self.assertEqual(list(ud)[0:2], [
+                            "--- Original\t2005-01-26 23:30:50",
+                            "+++ Current\t2010-04-02 10:20:52"])
+-        cd = difflib.context_diff(*args, lineterm='')
++        cd = difflib.context_diff(*args, lineterm='')  # ty: ignore[invalid-argument-type]
+         self.assertEqual(list(cd)[0:2], [
+                            "*** Original\t2005-01-26 23:30:50",
+                            "--- Current\t2010-04-02 10:20:52"])
+ 
+     def test_no_trailing_tab_on_empty_filedate(self):
+         args = [['one'], ['two'], 'Original', 'Current']
+-        ud = difflib.unified_diff(*args, lineterm='')
++        ud = difflib.unified_diff(*args, lineterm='')  # ty: ignore[invalid-argument-type]
+         self.assertEqual(list(ud)[0:2], ["--- Original", "+++ Current"])
+ 
+-        cd = difflib.context_diff(*args, lineterm='')
++        cd = difflib.context_diff(*args, lineterm='')  # ty: ignore[invalid-argument-type]
+         self.assertEqual(list(cd)[0:2], ["*** Original", "--- Current"])
+ 
+     def test_range_format_unified(self):
+@@ -365,7 +365,7 @@
+            If a range is empty, its beginning line number shall be the number of
+            the line just before the range, or 0 if the empty range starts the file.
+         '''
+-        fmt = difflib._format_range_unified
++        fmt = difflib._format_range_unified  # ty: ignore[missing-attribute]
+         self.assertEqual(fmt(3,3), '3,0')
+         self.assertEqual(fmt(3,4), '4')
+         self.assertEqual(fmt(3,5), '4,2')
+@@ -389,7 +389,7 @@
+            and the following format otherwise:
+                "--- %d ----\n", <ending line number>
+         '''
+-        fmt = difflib._format_range_context
++        fmt = difflib._format_range_context  # ty: ignore[missing-attribute]
+         self.assertEqual(fmt(3,3), '3')
+         self.assertEqual(fmt(3,4), '4')
+         self.assertEqual(fmt(3,5), '4,5')
+@@ -647,7 +647,7 @@
+ 
+ 
+ def setUpModule():
+-    difflib.HtmlDiff._default_prefix = 0
++    difflib.HtmlDiff._default_prefix = 0  # ty: ignore[missing-attribute]
+ 
+ 
+ if __name__ == '__main__':
