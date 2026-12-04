@@ -27,7 +27,7 @@ mod recursion;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{mem, sync::Arc};
+use std::{mem, num::NonZeroU64, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -52,7 +52,7 @@ use crate::{
         op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
     },
     defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
@@ -906,6 +906,16 @@ pub struct VM<'h> {
 
     /// Whether this turn might leave an unfinished import behind when dropped.
     may_have_unfinished_imports: bool,
+
+    /// Live exception `Value` carried across a synchronous Rust boundary.
+    ///
+    /// Stored on the VM rather than on `ExceptionRaise` so dropping a `RunError`
+    /// without `drop_with` cannot leak heap references. Tagged with a monotonic
+    /// token so a swallowed error's instance can never attach to a later error.
+    carried_exception: Option<(NonZeroU64, Value)>,
+
+    /// Next token for `carried_exception`.
+    next_carried_id: NonZeroU64,
 }
 
 impl<'h> VM<'h> {
@@ -948,6 +958,8 @@ impl<'h> VM<'h> {
             cwd: &mut state.cwd,
             env: program.vm_env(),
             may_have_unfinished_imports: false,
+            carried_exception: None,
+            next_carried_id: NonZeroU64::MIN,
         }
     }
 
@@ -1026,6 +1038,8 @@ impl<'h> VM<'h> {
             cwd: &mut state.cwd,
             env: program.vm_env(),
             may_have_unfinished_imports: true,
+            carried_exception: None,
+            next_carried_id: NonZeroU64::MIN,
         }
     }
 
@@ -1049,6 +1063,9 @@ impl<'h> VM<'h> {
         // Drop cached JSON strings before consuming the VM — they are not
         // included in the snapshot and their refcounts must be decremented.
         self.json_string_cache.drop_all(self.heap);
+        if let Some((_, val)) = self.carried_exception.take() {
+            val.drop_with(self.heap);
+        }
 
         // An unfinished import must keep its cache entry while its frame is suspended.
         self.may_have_unfinished_imports = false;
@@ -1729,7 +1746,12 @@ impl<'h> VM<'h> {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
                         Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),
                         Err(error) if !error.is_stop_iteration() => catch!(self, error),
-                        Ok(None) | Err(_) => {
+                        Ok(None) => {
+                            self.pop().drop_with(self);
+                            jump_relative!(self.current_frame.ip, offset);
+                        }
+                        Err(error) => {
+                            self.discard_carried_error(&error);
                             self.pop().drop_with(self);
                             jump_relative!(self.current_frame.ip, offset);
                         }
@@ -2402,6 +2424,7 @@ impl<'h> VM<'h> {
                 // Resume on attempting to unlink missing file with unlink(missing_ok=True)
                 PendingEffect::Pre(PreConversionEffect::Unlink { missing_ok: true }) if matches!(&error, RunError::Exc(raise) if raise.exc.exc_type() == ExcType::FileNotFoundError) =>
                 {
+                    self.discard_carried_error(&error);
                     self.push(Value::None);
                     return self.run_external();
                 }
@@ -2631,6 +2654,57 @@ impl<'h> VM<'h> {
     pub(crate) fn __finalize_tasks_for_tests(&mut self) {
         self.cleanup_current_task();
         self.scheduler.cleanup(self.heap);
+        if let Some((_, val)) = self.carried_exception.take() {
+            val.drop_with(self.heap);
+        }
+    }
+
+    /// Stores a live exception `Value` while unwinding across a synchronous Rust
+    /// boundary, dropping any previous unclaimed value and returning a token.
+    pub(crate) fn set_carried_exception(&mut self, value: Value) -> NonZeroU64 {
+        debug_assert!(
+            self.carried_exception.is_none(),
+            "carried exception slot occupied without discard_carried_*"
+        );
+        if let Some((_, old)) = self.carried_exception.take() {
+            old.drop_with(self.heap);
+        }
+        let id = self.next_carried_id;
+        self.next_carried_id = id.checked_add(1).unwrap_or(NonZeroU64::MIN);
+        self.carried_exception = Some((id, value));
+        id
+    }
+
+    /// Reclaims the live exception `Value` for `id` if it is still the current
+    /// carried exception.
+    pub(crate) fn take_carried_exception(&mut self, id: NonZeroU64) -> Option<Value> {
+        if self
+            .carried_exception
+            .as_ref()
+            .is_some_and(|(stored_id, _)| *stored_id == id)
+        {
+            self.carried_exception.take().map(|(_, val)| val)
+        } else {
+            None
+        }
+    }
+
+    /// Drops any carried exception associated with `exc` so swallowed errors do
+    /// not stay pinned on the VM mid-turn.
+    pub(crate) fn discard_carried_exception(&mut self, exc: &ExceptionRaise) {
+        if let Some(id) = exc.carried_id
+            && let Some(val) = self.take_carried_exception(id)
+        {
+            val.drop_with(self.heap);
+        }
+    }
+
+    /// Drops any carried exception associated with `error` when a `RunError` is swallowed.
+    pub(crate) fn discard_carried_error(&mut self, error: &RunError) {
+        match error {
+            RunError::Exc(exc) | RunError::UncatchableExc(exc) => self.discard_carried_exception(exc),
+            RunError::Internal(_) => {}
+        }
     }
 
     /// Returns surviving tasks' pending calls when every task is blocked
@@ -3102,5 +3176,8 @@ impl Drop for VM<'_> {
             self.modules.remove_unfinished(self.heap);
         }
         self.json_string_cache.drop_all(self.heap);
+        if let Some((_, val)) = self.carried_exception.take() {
+            val.drop_with(self.heap);
+        }
     }
 }

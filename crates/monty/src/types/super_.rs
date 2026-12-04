@@ -202,6 +202,7 @@ impl<'h> HeapRead<'h, Super> {
             member,
             Value::Builtin(Builtins::Function(
                 BuiltinsFunctions::ObjectInit
+                    | BuiltinsFunctions::BaseExceptionInit
                     | BuiltinsFunctions::ObjectSetattr
                     | BuiltinsFunctions::ObjectInitSubclass
             ))
@@ -259,7 +260,10 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
             .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
         {
             Ok(hook) => hook,
-            Err(error) if error.is_catchable(ExcType::AttributeError) => None,
+            Err(error) if error.is_catchable(ExcType::AttributeError) => {
+                vm.discard_carried_error(&error);
+                None
+            }
             Err(error) => return Err(error),
         };
         if let Some(hook) = hook
