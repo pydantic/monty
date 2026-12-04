@@ -4,8 +4,6 @@
 //! Hooks belong to the descriptor's type, so changing that type can alter precedence without
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
-use smallvec::smallvec;
-
 use super::{
     Dict, TupleVec, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
@@ -517,12 +515,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         .namespace()
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
-        .map(|(name, member)| {
-            Tuple::allocate(
-                smallvec![member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
-                vm.heap,
-            )
-        })
+        .map(|(name, member)| Tuple::two(member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap), vm.heap))
         .collect::<TupleVec>();
     if members.is_empty() {
         run_init_subclass(*id, kwargs, vm)?;

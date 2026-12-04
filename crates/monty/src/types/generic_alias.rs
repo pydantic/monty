@@ -128,11 +128,7 @@ impl GenericAlias {
         // A tuple key is `__args__` itself, as in CPython, so `tuple[()]`
         // has empty args and `list[int, str]` two.
         let is_tuple = matches!(&key, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Tuple(_)));
-        let args = if is_tuple {
-            key
-        } else {
-            Tuple::allocate(smallvec![key], vm.heap)
-        };
+        let args = if is_tuple { key } else { Tuple::one(key, vm.heap) };
         Value::allocate(Self { origin, args }, vm.heap)
     }
 
@@ -209,7 +205,7 @@ impl<'h> HeapObjectRead<'h, GenericAlias> {
         let this = self.get(vm.heap);
         if this.is_annotated() {
             let item = this.annotated_type(vm.heap);
-            Tuple::allocate(smallvec![item], vm.heap)
+            Tuple::one(item, vm.heap)
         } else {
             this.args.clone_with_heap(vm)
         }

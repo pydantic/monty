@@ -294,7 +294,7 @@ impl ReMatch {
         match n.cmp(&0) {
             Ordering::Equal => {
                 let (start, end) = self.char_span(vm);
-                Ok(Tuple::allocate(smallvec![Value::Int(start), Value::Int(end)], vm.heap))
+                Ok(Tuple::two(Value::Int(start), Value::Int(end), vm.heap))
             }
             Ordering::Less => Err(ExcType::re_match_group_index_error()),
             Ordering::Greater => {
@@ -306,7 +306,7 @@ impl ReMatch {
                     Some((s, e)) => (self.char_offset(*s, vm), self.char_offset(*e, vm)),
                     None => (-1, -1),
                 };
-                Ok(Tuple::allocate(smallvec![Value::Int(s), Value::Int(e)], vm.heap))
+                Ok(Tuple::two(Value::Int(s), Value::Int(e), vm.heap))
             }
         }
     }

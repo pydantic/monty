@@ -8,7 +8,6 @@ use std::{
 };
 
 use num_bigint::BigInt;
-use smallvec::smallvec;
 
 use crate::{
     annotations,
@@ -353,10 +352,7 @@ impl<'h> PyValue<'h> {
                     }
                     Some(StaticStrings::AsIntegerRatio) => {
                         args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                        Ok(CallResult::Value(Tuple::allocate(
-                            smallvec![Value::Int(i64::from(*value)), Value::Int(1)],
-                            vm.heap,
-                        )))
+                        Ok(CallResult::Value(Tuple::two(Value::Int(i64::from(*value)), Value::Int(1), vm.heap)))
                     }
                     Some(StaticStrings::IsInteger) => {
                         args.check_zero_args("int.is_integer", vm.heap)?;

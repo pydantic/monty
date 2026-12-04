@@ -18,7 +18,6 @@ use monty_types::{
     GetenvArgs, MontyObject, MontyPath, OsFunctionCall, ResourceTracker, normalize_virtual_path,
     unstable::{self, MontyNode},
 };
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
@@ -286,12 +285,12 @@ fn splitroot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         ExcType::type_error_os_path("_path_splitroot_ex", "path", C_PATH_ACCEPTS, type_name)
     })?;
     let (root, tail) = posix::splitroot(&text.bytes);
-    let items = smallvec![
+    Ok(Tuple::three(
         text.allocate(Vec::new(), vm.heap),
         text.allocate(root.to_vec(), vm.heap),
         text.allocate(tail.to_vec(), vm.heap),
-    ];
-    Ok(Tuple::allocate(items, vm.heap))
+        vm.heap,
+    ))
 }
 
 /// `os.path.basename(p)` argument shape.
@@ -1213,11 +1212,11 @@ impl PathText {
 
     /// A two-tuple of [`Self::allocate`]d results, for `split` and friends.
     fn allocate_pair(&self, first: &[u8], second: &[u8], heap: &Heap) -> Value {
-        let items = smallvec![
+        Tuple::two(
             self.allocate(first.to_vec(), heap),
-            self.allocate(second.to_vec(), heap)
-        ];
-        Tuple::allocate(items, heap)
+            self.allocate(second.to_vec(), heap),
+            heap,
+        )
     }
 }
 

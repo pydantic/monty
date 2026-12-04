@@ -29,7 +29,6 @@ use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -1264,8 +1263,7 @@ fn math_modf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let f = value_to_float(value, vm)?;
     let (fractional, integer) = libm::modf(f);
-    let tuple = Tuple::allocate(smallvec![Value::Float(fractional), Value::Float(integer)], vm.heap);
-    Ok(tuple)
+    Ok(Tuple::two(Value::Float(fractional), Value::Float(integer), vm.heap))
 }
 
 /// `math.frexp(x)` — returns (mantissa, exponent) such that `x == mantissa * 2**exponent`.
@@ -1278,8 +1276,7 @@ fn math_frexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let f = value_to_float(value, vm)?;
     let (m, exp) = libm::frexp(f);
-    let tuple = Tuple::allocate(smallvec![Value::Float(m), Value::Int(i64::from(exp))], vm.heap);
-    Ok(tuple)
+    Ok(Tuple::two(Value::Float(m), Value::Int(i64::from(exp)), vm.heap))
 }
 
 /// `math.ldexp(x, i)` — returns `x * 2**i`, the inverse of `frexp`.

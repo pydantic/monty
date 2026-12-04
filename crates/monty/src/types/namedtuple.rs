@@ -10,6 +10,7 @@ use std::{
 };
 
 use monty_macros::pyattrs;
+
 /// Python named tuple type, combining tuple-like indexing with named attribute access.
 ///
 /// Named tuples are like regular tuples but with field names, providing two ways
@@ -27,8 +28,6 @@ use monty_macros::pyattrs;
 ///
 /// This type is used for `sys.version_info` and similar structured tuples where
 /// named access improves usability and readability.
-use smallvec::smallvec;
-
 use super::{CmpOrder, PyTrait, tuple::TupleIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
@@ -660,7 +659,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         if from_factory {
             Ok(values)
         } else {
-            Ok(Tuple::allocate(smallvec![values], vm.heap))
+            Ok(Tuple::one(values, vm.heap))
         }
     }
 
@@ -914,7 +913,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
             _ if attr.as_str(vm.interns) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
             _ if attr.as_str(vm.interns) == "__bases__" => {
-                Tuple::allocate(smallvec![Value::Builtin(Builtins::Type(Type::Tuple))], vm.heap)
+                Tuple::one(Value::Builtin(Builtins::Type(Type::Tuple)), vm.heap)
             }
             _ if attr.as_str(vm.interns) == "__mro__" => {
                 let items = TypeRef::Class(self.id())
