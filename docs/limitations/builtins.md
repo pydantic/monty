@@ -7,10 +7,10 @@ Python.
 ## Implemented builtin functions
 
 `abs`, `all`, `any`, `ascii`, `bin`, `callable`, `chr`, `delattr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
-`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `issubclass`, `iter`, `len`,
+`format`, `getattr`, `globals`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `issubclass`, `iter`, `len`,
 `locals`, `map`, `max`, `min`, `next`, `oct`, `open`, `ord`, `pow`, `print`, `repr`,
 `reversed`, `round`, `setattr`, `sorted`, `sum`, `type`, `zip`.
-`eval`, `exec` and `locals` are described in [eval_exec.md](eval_exec.md).
+`eval`, `exec`, `globals` and `locals` are described in [eval_exec.md](eval_exec.md).
 
 ## Implemented type constructors (also builtins)
 
@@ -24,7 +24,7 @@ See [classes](classes.md#object) for limitations on `object`.
 These raise `NameError`:
 
 - **Code objects and imports**: `compile`, `__import__`.
-- **Namespace introspection**: `globals`, `vars`, `dir`.
+- **Namespace introspection**: `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
 - **Construction / coercion**: `bytearray`, `memoryview`.
 - **Other**: `aiter`, `anext`.
