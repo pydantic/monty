@@ -1058,8 +1058,7 @@ impl<'h> VM<'h> {
 
     /// Return a child task's SystemExit to the caller of asyncio.run, or to the main await.
     pub(super) fn exit_event_loop(&mut self, error: &RunError) -> RunResult<()> {
-        self.heap.tracker.check_allocation(error.clone_allocation_size())?;
-        self.fail_current_task(error.clone())?;
+        self.fail_current_task(error.checked_clone(&self.heap.tracker)?)?;
         let main = TaskId::default();
         self.scheduler.set_current_task(Some(main));
         self.load_or_init_task(main).map_err(LoadTaskError::into_inner)?;
@@ -1503,16 +1502,17 @@ impl<'h> VM<'h> {
 
     /// Stores `error` on the heap task `handle` and returns its waiters, or an
     /// empty list when the task already settled.
-    fn record_task_failure(&mut self, handle: HeapId, error: &RunError) -> Vec<Awaiter> {
+    fn record_task_failure(&mut self, handle: HeapId, error: &RunError) -> RunResult<Vec<Awaiter>> {
         let HeapReadOutput::Task(task) = self.heap.read(handle) else {
             panic!("record_task_failure: handle is not a Task")
         };
         if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
+        let error = error.checked_clone(&self.heap.tracker)?;
         let task = task.get_mut(self.heap);
-        task.state = TaskFutureState::Failed(error.clone());
-        mem::take(&mut task.awaiters)
+        task.state = TaskFutureState::Failed(error);
+        Ok(mem::take(&mut task.awaiters))
     }
 
     /// Delivers a value through nested gathers and tasks, queueing every
@@ -1602,7 +1602,7 @@ impl<'h> VM<'h> {
                         // The slot owned an inc_ref on the gather; `fail` hands
                         // back only the gather's own waiter.
                         self.heap.dec_ref(gather);
-                        let Some(next) = next else {
+                        let Some(next) = next? else {
                             break;
                         };
                         awaiter = next;
@@ -1623,7 +1623,7 @@ impl<'h> VM<'h> {
                         let task_val = Value::Ref(task);
                         let this = &mut *self;
                         defer_drop!(task_val, this);
-                        let mut waiters = this.record_task_failure(task, &error);
+                        let mut waiters = this.record_task_failure(task, &error)?;
                         if waiters.is_empty() {
                             break;
                         }
@@ -2065,30 +2065,17 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
     /// Caches the first failure and transfers the gather's waiter to the caller.
     /// Returns `None` if already settled. Children keep running and retain their references
     /// to this gather, so none can free it while the caller holds this heap reader.
-    pub(crate) fn fail(&self, heap: &mut HeapReader<'h>, error: &RunError) -> Option<Awaiter> {
-        // Take the Awaited bookkeeping. The state stays `Awaited` (with
-        // placeholder fields) until the state replace below commits the
-        // transition. The extracted `awaiter` is transferred to the caller
-        // — it owns any `GatherSlot` inc_ref it carried. Already settled means
-        // a chain that ends here: an earlier failure cached its error and
-        // handed the waiter on.
-        let (waiter, results) = {
-            let awaited = self.get_mut(heap).as_awaited_mut()?;
-            (
-                mem::replace(&mut awaited.awaiter, Awaiter::Task(TaskId::default())),
-                mem::take(&mut awaited.results),
-            )
+    fn fail(&self, heap: &mut HeapReader<'h>, error: &RunError) -> RunResult<Option<Awaiter>> {
+        if self.get(heap).as_awaited().is_none() {
+            return Ok(None);
+        }
+        let error = error.checked_clone(&heap.tracker)?;
+        let GatherState::Awaited(awaited) = mem::replace(&mut self.get_mut(heap).state, GatherState::Failed(error))
+        else {
+            unreachable!("checked above")
         };
-
-        // Cache a clone so re-awaits replay the same exception.
-        self.get_mut(heap).state = GatherState::Failed(error.clone());
-
-        // Drop fanned-out result Values that won't reach the waiter. The
-        // `pending_children` map goes with the `Awaited` payload; its keys are
-        // borrowed ids, owned by `items`.
-        results.drop_with(heap);
-
-        Some(waiter)
+        awaited.results.drop_with(heap);
+        Ok(Some(awaited.awaiter))
     }
 }
 
@@ -2227,5 +2214,51 @@ fn wait_child_status(heap: &HeapReader<'_>, id: HeapId) -> (bool, bool) {
             ExternalFutureState::Pending { .. } => (false, false),
         },
         _ => unreachable!("wait inputs are validated tasks or futures"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use monty_types::ResourceLimits;
+
+    use super::*;
+    use crate::{
+        heap::Heap,
+        run::{Program, SessionTables},
+    };
+
+    #[test]
+    fn over_budget_failure_leaves_task_and_gather_pending() {
+        let mut heap = Heap::new(16, ResourceTracker::default());
+        Program::for_tests().with_test_vm(&mut heap, &mut SessionTables::default(), |vm| {
+            let future = vm
+                .heap
+                .allocate(HeapData::ExternalFuture(Box::new(ExternalFuture::new_pending(
+                    CallId::new(1),
+                    None,
+                ))));
+            let task = vm
+                .heap
+                .allocate(HeapData::Task(Box::new(TaskFuture::new(None, future, String::new()))));
+            let gather = vm.heap.allocate(HeapData::GatherFuture(Box::new(GatherFuture {
+                items: vec![task],
+                state: GatherState::Awaited(AwaitedGather {
+                    awaiter: Awaiter::Task(TaskId::default()),
+                    pending_children: PendingChildren::from_iter([(task, smallvec![0])]),
+                    results: vec![None],
+                }),
+            })));
+            let error = SimpleException::new_msg(ExcType::SystemExit, "bye").into();
+            vm.heap.tracker.tighten_limits(&ResourceLimits::default().max_memory(1));
+            let task_error = vm.record_task_failure(task, &error).unwrap_err();
+            assert!(matches!(task_error, RunError::UncatchableExc(e) if e.exc.exc_type() == ExcType::MemoryError));
+            assert!(!vm.heap.read_as::<TaskFuture>(task).unwrap().get(vm.heap).is_done());
+            let outer = vm.heap.read_as::<GatherFuture>(gather).unwrap();
+            let gather_error = outer.fail(vm.heap, &error).unwrap_err();
+            assert!(matches!(gather_error, RunError::UncatchableExc(e) if e.exc.exc_type() == ExcType::MemoryError));
+            assert!(outer.get(vm.heap).as_awaited().is_some());
+            drop(outer);
+            vm.heap.dec_ref(gather);
+        });
     }
 }

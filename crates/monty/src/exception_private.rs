@@ -6,9 +6,10 @@ use std::{
 };
 
 use monty_types::{
-    ExcData, JsonErrorData, MontyException, StackFrame, SystemExitCode, UnicodeErrorData, UnicodeErrorObject,
+    ExcData, JsonErrorData, MontyException, ResourceError, ResourceTracker, StackFrame, SystemExitCode,
+    UnicodeErrorData, UnicodeErrorObject,
 };
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     args::ArgValues,
@@ -3092,9 +3093,12 @@ impl ExcTypeExt for ExcType {
         match self {
             Self::StopIteration => return stop_iteration_call(vm, args),
             Self::SystemExit => {
-                let args = args.into_pos_only("SystemExit", vm.heap)?;
-                let args = allocate_tuple(args.collect(), vm.heap);
-                return Ok(system_exit_value(vm, args));
+                let args = args.reject_kwargs("SystemExit", vm.heap)?;
+                let items = match args {
+                    ArgValues::ArgsKargs { args, .. } => SmallVec::from_vec(args),
+                    inline => inline.into_parts().0.collect(),
+                };
+                return Ok(system_exit_value(vm, allocate_tuple(items, vm.heap)));
             }
             _ => {}
         }
@@ -3259,12 +3263,17 @@ impl ExceptionValue {
             .chain(self.value.as_ref().and_then(|arg| arg.value().ref_id()))
     }
 
-    /// A Python string status stays in the heap until a detached exception needs its own text.
-    pub(crate) fn exit_text<'a>(&'a self, vm: &'a VM<'_>) -> Option<&'a str> {
-        match self.value.as_deref() {
+    /// Copies the message for a raised or exported exception, including a heap-backed string exit code.
+    pub(crate) fn copy_message(&self, vm: &VM<'_>) -> RunResult<Option<String>> {
+        let exit_text = match self.value.as_deref() {
             Some(ExceptionArgument::Exit { code, .. }) => code.as_str(vm),
             _ => None,
+        };
+        let message = exit_text.or(self.arg.as_deref());
+        if let Some(text) = message {
+            vm.heap.tracker.check_allocation(text.len())?;
         }
+        Ok(message.map(str::to_owned))
     }
 
     fn exit_args(&self) -> Option<HeapId> {
@@ -3334,12 +3343,7 @@ pub(crate) struct SimpleException {
 /// rebuilt from a copy, such as after a nested synchronous call.
 impl Clone for SimpleException {
     fn clone(&self) -> Self {
-        Self {
-            exc_type: self.exc_type,
-            arg: self.arg.clone(),
-            data: self.data.clone(),
-            chain: None,
-        }
+        self.clone_with_message(self.arg.clone())
     }
 }
 
@@ -3376,6 +3380,11 @@ impl From<MontyException> for SimpleException {
 }
 
 impl SimpleException {
+    /// The heap exception retains ownership of its chained exceptions.
+    pub(crate) fn clone_with_message(&self, arg: Option<String>) -> Self {
+        Self::new(self.exc_type, arg).with_data(self.data.clone())
+    }
+
     /// Creates a new exception with the given type and optional argument message.
     #[must_use]
     pub fn new(exc_type: ExcType, arg: Option<String>) -> Self {
@@ -3903,6 +3912,12 @@ impl From<fmt::Error> for RunError {
 }
 
 impl RunError {
+    /// Checks the live memory budget before copying the exception for delivery or replay.
+    pub(crate) fn checked_clone(&self, tracker: &ResourceTracker) -> Result<Self, ResourceError> {
+        tracker.check_allocation(self.clone_allocation_size())?;
+        Ok(self.clone())
+    }
+
     /// Heap bytes a clone allocates for its exception payload, excluding the inline value.
     pub(crate) fn clone_allocation_size(&self) -> usize {
         match self {
@@ -4000,5 +4015,49 @@ fn format_param_names(names: &[&str]) -> String {
             let rest: Vec<_> = names[..names.len() - 1].iter().map(|n| format!("'{n}'")).collect();
             format!("{}, and '{last}'", rest.join(", "))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use monty_types::ResourceLimits;
+
+    use super::*;
+    use crate::{
+        args::KwargsValues,
+        heap::Heap,
+        run::{Program, SessionTables},
+        types::{List, Tuple},
+    };
+
+    #[test]
+    fn system_exit_reuses_positional_storage() {
+        let mut heap = Heap::new(16, ResourceTracker::default());
+        Program::for_tests().with_test_vm(&mut heap, &mut SessionTables::default(), |vm| {
+            let items = vec![Value::Int(1), Value::Int(2), Value::Int(3)];
+            let buffer = items.as_ptr();
+            let args = ArgValues::from_parts(items, KwargsValues::Empty);
+            let exc = ExcType::SystemExit.call(vm, args).unwrap();
+            let args_id = exc.get_as::<ExceptionValue>(vm.heap).unwrap().exit_args().unwrap();
+            let tuple = vm.heap.read_as::<Tuple>(args_id).unwrap();
+            assert_eq!(tuple.get(vm.heap).as_slice().as_ptr(), buffer);
+            drop(tuple);
+            exc.drop_with(vm);
+        });
+    }
+
+    #[test]
+    fn exit_status_formatter_reports_growth_failure() {
+        let mut heap = Heap::new(16, ResourceTracker::default());
+        Program::for_tests().with_test_vm(&mut heap, &mut SessionTables::default(), |vm| {
+            let list = Value::allocate(List::new(vec![]), vm.heap);
+            let args = allocate_tuple(smallvec![list], vm.heap);
+            let exc = system_exit_value(vm, args);
+            // "[]" fits in three bytes, but the formatter's initial reservation does not.
+            vm.heap.tracker.tighten_limits(&ResourceLimits::default().max_memory(3));
+            let error = render_system_exit(&exc, vm).unwrap_err();
+            assert!(matches!(error, RunError::UncatchableExc(e) if e.exc.exc_type() == ExcType::MemoryError));
+            exc.drop_with(vm);
+        });
     }
 }

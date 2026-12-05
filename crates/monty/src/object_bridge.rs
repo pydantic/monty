@@ -400,17 +400,16 @@ impl GraphExporter {
             }
             HeapReadOutput::Exception(exc) => {
                 let exc_ref = exc.get(vm.heap);
-                let message = exc_ref.exit_text(vm).or_else(|| exc_ref.arg().map(String::as_str));
-                if let Some(text) = message
-                    && let Err(error) = vm.heap.tracker.check_allocation(text.len())
-                {
-                    self.error = Some(error.into());
-                    return MontyNode::None;
-                }
-                MontyNode::Exception {
-                    exc_type: exc_ref.exc_type(),
-                    arg: message.map(str::to_owned),
-                    exit_code: exc_ref.exit_code(),
+                match exc_ref.copy_message(vm) {
+                    Ok(arg) => MontyNode::Exception {
+                        exc_type: exc_ref.exc_type(),
+                        arg,
+                        exit_code: exc_ref.exit_code(),
+                    },
+                    Err(error) => {
+                        self.error = Some(error);
+                        MontyNode::None
+                    }
                 }
             }
             HeapReadOutput::HostClass(hc) => {

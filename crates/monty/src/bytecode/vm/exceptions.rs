@@ -135,19 +135,10 @@ impl VM<'_> {
     pub(super) fn make_exception(&mut self, exc_value: &Value, is_raise: bool) -> RunError {
         let simple_exc = match exc_value {
             // Exception instance on heap
-            value if let Some(exc) = value.get_as::<ExceptionValue>(self.heap) => {
-                let message = exc.exit_text(self);
-                if let Some(text) = message.or_else(|| exc.arg().map(String::as_str))
-                    && let Err(error) = self.heap.tracker.check_allocation(text.len())
-                {
-                    return error.into();
-                }
-                let mut exception = exc.exception.clone();
-                if let Some(text) = message {
-                    exception.set_message(text.to_owned());
-                }
-                exception
-            }
+            value if let Some(exc) = value.get_as::<ExceptionValue>(self.heap) => match exc.copy_message(self) {
+                Ok(message) => exc.clone_with_message(message),
+                Err(error) => return error,
+            },
             // Exception type (e.g., `raise ValueError` instead of `raise ValueError()`)
             // Instantiate with no message
             Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {

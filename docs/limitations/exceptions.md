@@ -49,7 +49,8 @@ Most exception constructors accept zero or one string argument.
 
 - `exc.args` contains the constructor arguments. Exceptions other than `SystemExit` accept at most one.
 
-- `str(exc)` returns `""` for no arguments, the single argument's string for one, and the tuple's string for several.
+- Except for `KeyError`, `str(exc)` returns `""` for no arguments, the argument's string for one, and the tuple's string
+    for several.
 
 - `KeyError` always carries the missing key's `str()` text rather than the key
     itself, so `str(exc)` and `repr(exc)` quote non-string keys:

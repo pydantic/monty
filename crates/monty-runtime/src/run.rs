@@ -325,10 +325,9 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
     let mut suspensions = SuspensionBudget::new(&tracker);
     let mut repl = MontyRepl::new(file_path, tracker, CompileOptions::default()).with_os_policy(host.os_policy());
     repl.set_cwd(cwd);
-    let mut repl = Some(repl);
 
     if !code.is_empty() {
-        execute_repl_snippet(&mut repl, code, &mut host, &mut suspensions, true);
+        (repl, _) = execute_repl_snippet(repl, code, &mut host, &mut suspensions, true);
     }
 
     eprintln!("Monty v{} REPL. Type `exit` to exit.", env!("CARGO_PKG_VERSION"));
@@ -385,146 +384,106 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         pending_snippet.push_str(snippet);
         pending_snippet.push('\n');
 
-        if continuation_mode == ReplContinuationMode::IncompleteBlock && snippet.is_empty() {
-            let _ = rl.add_history_entry(pending_snippet.trim_end());
-            if let Some(status) = execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions, false)
-            {
-                return status;
+        if continuation_mode == ReplContinuationMode::IncompleteBlock {
+            if !snippet.is_empty() {
+                continue;
             }
-            pending_snippet.clear();
-            continuation_mode = ReplContinuationMode::Complete;
-            continue;
+        } else {
+            continuation_mode = detect_repl_continuation_mode(&pending_snippet);
+            if continuation_mode != ReplContinuationMode::Complete {
+                continue;
+            }
         }
 
-        let detected_mode = detect_repl_continuation_mode(&pending_snippet);
-        match detected_mode {
-            ReplContinuationMode::Complete => {
-                if continuation_mode == ReplContinuationMode::IncompleteBlock {
-                    continue;
-                }
-                let _ = rl.add_history_entry(pending_snippet.trim_end());
-                if let Some(status) =
-                    execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions, false)
-                {
-                    return status;
-                }
-                pending_snippet.clear();
-                continuation_mode = ReplContinuationMode::Complete;
-            }
-            ReplContinuationMode::IncompleteBlock => continuation_mode = ReplContinuationMode::IncompleteBlock,
-            ReplContinuationMode::IncompleteImplicit => {
-                if continuation_mode != ReplContinuationMode::IncompleteBlock {
-                    continuation_mode = ReplContinuationMode::IncompleteImplicit;
-                }
-            }
+        let _ = rl.add_history_entry(pending_snippet.trim_end());
+        let status;
+        (repl, status) = execute_repl_snippet(repl, &pending_snippet, &mut host, &mut suspensions, false);
+        if let Some(status) = status {
+            return status;
         }
+        pending_snippet.clear();
+        continuation_mode = ReplContinuationMode::Complete;
     }
 }
 
-/// Executes one collected REPL snippet, printing the result or error.
-///
-/// When mounts are configured, uses `feed_start()` + a progress loop to intercept
-/// `OsCall`s. Otherwise uses the simpler `feed_run()` path.
-///
-/// Takes `&mut Option<MontyRepl>` because `feed_start` consumes the repl —
-/// we `take()` it out, run to completion, then put it back.
+/// Prints the snippet result and returns the session for the next prompt.
+/// An interactive startup snippet reports SystemExit and still opens the prompt.
 fn execute_repl_snippet(
-    repl: &mut Option<MontyRepl>,
+    mut repl: MontyRepl,
     snippet: &str,
     host: &mut HostOs,
     suspensions: &mut SuspensionBudget,
     inspect: bool,
-) -> Option<i32> {
-    let r = repl.take().expect("repl must be present");
-    let (returned_repl, result) = if host.suspends() {
-        match execute_repl_with_mounts(r, snippet, host, suspensions) {
-            Ok((repl, output)) => (repl, Ok(output)),
-            Err((repl, err)) => (repl, Err(err)),
-        }
+) -> (MontyRepl, Option<i32>) {
+    let (repl, result) = if host.suspends() {
+        execute_repl_with_mounts(repl, snippet, host, suspensions)
     } else {
-        let mut r = r;
-        let result = r
+        let result = repl
             .feed_run(snippet, vec![], PrintWriter::Stdout)
             .map_err(CliError::Python);
-        (r, result)
+        (repl, result)
     };
-    *repl = Some(returned_repl);
 
     match result {
         Ok(output) if output != MontyObject::none() => println!("{output}"),
         Ok(_) => {}
         Err(err) => {
             if !inspect && let Some(status) = err.report_system_exit() {
-                return Some(status);
+                return (repl, Some(status));
             }
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
         }
     }
-    None
+    (repl, None)
 }
 
-/// Runs a REPL snippet with mount support via the `feed_start` + progress loop path.
-///
-/// Returns the session even when the snippet raises.
-#[expect(clippy::result_large_err)]
+/// Returns the session even when a suspended snippet raises.
 fn execute_repl_with_mounts(
-    r: MontyRepl,
+    repl: MontyRepl,
     snippet: &str,
     host: &mut HostOs,
     suspensions: &mut SuspensionBudget,
-) -> Result<(MontyRepl, MontyObject), (MontyRepl, CliError)> {
-    let mut progress = match r.feed_start(snippet, vec![], PrintWriter::Stdout) {
-        Ok(p) => p,
-        Err(err) => return Err((err.repl, CliError::Python(err.error))),
-    };
-
+) -> (MontyRepl, Result<MontyObject, CliError>) {
+    let mut step = repl.feed_start(snippet, vec![], PrintWriter::Stdout);
     loop {
-        // The CLI, as host, enforces `--max-suspensions`.
+        let progress = match step {
+            Ok(progress) => progress,
+            Err(err) => return (err.repl, Err(CliError::Python(err.error))),
+        };
         if !matches!(progress, ReplProgress::Complete { .. })
             && let Some(exc) = suspensions.record_suspension()
         {
-            let outcome = match progress {
+            step = match progress {
                 ReplProgress::OsCall(call) => call.abort(exc, PrintWriter::Stdout),
                 ReplProgress::FunctionCall(call) => call.abort(exc, PrintWriter::Stdout),
                 ReplProgress::NameLookup(lookup) => lookup.abort(exc, PrintWriter::Stdout),
                 ReplProgress::ResolveFutures(state) => state.abort(exc, PrintWriter::Stdout),
                 ReplProgress::Complete { .. } => unreachable!("only suspensions are counted"),
             };
-            match outcome {
-                Ok(p) => progress = p,
-                Err(err) => return Err((err.repl, CliError::Python(err.error))),
-            }
             continue;
         }
-        match progress {
-            ReplProgress::Complete { repl, value } => return Ok((repl, value)),
-            ReplProgress::OsCall(call) => {
-                let outcome = match host.refuse_sleep(&call.function_call) {
-                    Some(exc) => call.abort(exc, PrintWriter::Stdout),
-                    None => call.resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
-                };
-                match outcome {
-                    Ok(p) => progress = p,
-                    Err(err) => return Err((err.repl, CliError::Python(err.error))),
-                }
-            }
-            ReplProgress::FunctionCall(call) => {
-                return Err((
-                    call.into_repl(),
-                    CliError::Host("external function calls not supported in CLI".to_owned()),
-                ));
-            }
-            ReplProgress::NameLookup(lookup) => match lookup.resume(NameLookupResult::Undefined, PrintWriter::Stdout) {
-                Ok(p) => progress = p,
-                Err(err) => return Err((err.repl, CliError::Python(err.error))),
+        step = match progress {
+            ReplProgress::Complete { repl, value } => return (repl, Ok(value)),
+            ReplProgress::OsCall(call) => match host.refuse_sleep(&call.function_call) {
+                Some(exc) => call.abort(exc, PrintWriter::Stdout),
+                None => call.resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
             },
-            ReplProgress::ResolveFutures(state) => {
-                return Err((
-                    state.into_repl(),
-                    CliError::Host("async futures not supported in CLI".to_owned()),
-                ));
+            ReplProgress::NameLookup(lookup) => lookup.resume(NameLookupResult::Undefined, PrintWriter::Stdout),
+            ReplProgress::FunctionCall(call) => {
+                return (
+                    call.into_repl(),
+                    Err(CliError::Host(
+                        "external function calls not supported in CLI".to_owned(),
+                    )),
+                );
             }
-        }
+            ReplProgress::ResolveFutures(state) => {
+                return (
+                    state.into_repl(),
+                    Err(CliError::Host("async futures not supported in CLI".to_owned())),
+                );
+            }
+        };
     }
 }
 
