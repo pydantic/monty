@@ -21,7 +21,8 @@ hello world
 | `monty -c "<code>"` | Run a program passed as a string, like `python -c` |
 
 An uncaught [`SystemExit`](limitations/sys.md#exit) from a file, `-c` program, or the interactive prompt ends the
-process with its supplied status.
+process. A code of `None` gives status 0, and an integer supplies the process status. For other codes the CLI prints
+their string representation to stderr and exits with status 1.
 With `-i`, an uncaught `SystemExit` in the startup code is reported before entering the prompt.
 
 ## Flags

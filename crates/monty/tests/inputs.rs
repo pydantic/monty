@@ -6,6 +6,31 @@
 use monty::MontyRun;
 use monty_types::{CompileOptions, ExcType, MontyObject, MontyTime, MontyTimeDelta, MontyTimeZone, MontyUuid};
 
+#[test]
+fn non_exit_exception_ignores_exit_status_on_import() {
+    use monty_types::{
+        SystemExitCode,
+        unstable::{MontyNode, object_from_node},
+    };
+
+    let input = object_from_node(MontyNode::Exception {
+        exc_type: ExcType::ValueError,
+        arg: Some("example".to_owned()),
+        exit_code: Some(SystemExitCode::Int(7)),
+    });
+    let mut run = MontyRun::new(
+        "x".to_owned(),
+        "test.py",
+        vec!["x".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        run.run_no_limits(vec![input]).unwrap(),
+        MontyObject::exception(ExcType::ValueError, Some("example".to_owned()))
+    );
+}
+
 // === Immediate Value Tests ===
 
 #[test]

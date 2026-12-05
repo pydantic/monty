@@ -11,8 +11,8 @@ use std::mem;
 
 use ahash::{AHashMap, AHashSet};
 use monty_types::{
-    CallArgs, ExcData, InvalidInputError, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyObject,
-    MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
+    CallArgs, ExcData, ExcType, InvalidInputError, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle,
+    MontyObject, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
     unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 
@@ -400,9 +400,16 @@ impl GraphExporter {
             }
             HeapReadOutput::Exception(exc) => {
                 let exc_ref = exc.get(vm.heap);
+                let message = exc_ref.exit_text(vm).or_else(|| exc_ref.arg().map(String::as_str));
+                if let Some(text) = message
+                    && let Err(error) = vm.heap.tracker.check_allocation(text.len())
+                {
+                    self.error = Some(error.into());
+                    return MontyNode::None;
+                }
                 MontyNode::Exception {
                     exc_type: exc_ref.exc_type(),
-                    arg: exc_ref.arg().map(ToString::to_string),
+                    arg: message.map(str::to_owned),
                     exit_code: exc_ref.exit_code(),
                 }
             }
@@ -1078,8 +1085,10 @@ fn import_node(
             arg,
             exit_code,
         } => {
-            let exc =
-                SimpleException::new(exc_type, arg).with_data(exit_code.map_or(ExcData::None, ExcData::SystemExit));
+            let data = exit_code
+                .filter(|_| exc_type == ExcType::SystemExit)
+                .map_or(ExcData::None, ExcData::SystemExit);
+            let exc = SimpleException::new(exc_type, arg).with_data(data);
             Ok(Value::allocate(ExceptionValue::from(exc), vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object

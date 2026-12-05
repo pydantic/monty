@@ -86,6 +86,25 @@ def test_reraise_host_system_exit_with_new_code(monty_run: RunMonty, code: objec
     assert exc.code == 12
 
 
+def test_system_exit_shares_string_status(pool: Monty):
+    with pool.checkout() as session:
+        session.feed_run("text = 'status' * 24; first = SystemExit(text); second = SystemExit(); second.code = text")
+        assert session.dump().count(b'status' * 24) == 1
+        assert session.feed_run('first.code is second.code')
+        assert session.feed_run('second').code == 'status' * 24
+
+
+def test_overflowing_system_exit_code_at_host_boundary(monty_run: RunMonty):
+    def stop():
+        raise SystemExit(2**100)
+
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run('stop()', external_lookup={'stop': stop})
+    exc = caught.value.exception()
+    assert isinstance(exc, SystemExit)
+    assert exc.code == -1
+
+
 def test_system_exit_arguments_survive_dump(pool: Monty):
     with pool.checkout() as session:
         session.feed_run("args = ['old']; status = ['new']; exc = SystemExit(args); exc.code = status")

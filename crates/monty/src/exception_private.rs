@@ -3173,7 +3173,7 @@ fn exit_status(code: Option<&Value>, vm: &VM<'_>) -> (Option<String>, ExcData) {
             let code = value.to_i64(vm).unwrap_or(-1);
             (Some(code.to_string()), ExcData::SystemExit(SystemExitCode::Int(code)))
         }
-        Some(PyValue::Str(value)) => (Some(value.as_str(vm).to_owned()), ExcData::None),
+        Some(PyValue::Str(_)) => (None, ExcData::None),
         Some(_) => (Some(String::new()), ExcData::None),
     }
 }
@@ -3203,7 +3203,9 @@ pub(crate) fn render_system_exit(value: &Value, vm: &mut VM<'_>) -> RunResult<Op
     let PyValue::Str(text) = text.py_value(vm) else {
         return Ok(Some(String::new()));
     };
-    Ok(Some(text.as_str(vm).to_owned()))
+    let text = text.as_str(vm);
+    vm.heap.tracker.check_allocation(text.len())?;
+    Ok(Some(text.to_owned()))
 }
 
 /// The optional Python argument keeps its identity in handlers.
@@ -3255,6 +3257,14 @@ impl ExceptionValue {
         self.exit_args()
             .into_iter()
             .chain(self.value.as_ref().and_then(|arg| arg.value().ref_id()))
+    }
+
+    /// A Python string status stays in the heap until a detached exception needs its own text.
+    pub(crate) fn exit_text<'a>(&'a self, vm: &'a VM<'_>) -> Option<&'a str> {
+        match self.value.as_deref() {
+            Some(ExceptionArgument::Exit { code, .. }) => code.as_str(vm),
+            _ => None,
+        }
     }
 
     fn exit_args(&self) -> Option<HeapId> {
@@ -3539,9 +3549,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => self.args_tuple(vm),
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.argument_or_message(vm),
-            _ if exc.exc_type == ExcType::SystemExit && attr.as_str(vm) == "code" => {
-                exc.argument_or_message(vm)
-            }
+            _ if exc.exc_type == ExcType::SystemExit && attr.as_str(vm) == "code" => exc.argument_or_message(vm),
             _ => return None,
         };
         Some(CallResult::Value(value))

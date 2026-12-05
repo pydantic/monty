@@ -1058,6 +1058,7 @@ impl<'h> VM<'h> {
 
     /// Return a child task's SystemExit to the caller of asyncio.run, or to the main await.
     pub(super) fn exit_event_loop(&mut self, error: &RunError) -> RunResult<()> {
+        self.heap.tracker.check_allocation(error.clone_allocation_size())?;
         self.fail_current_task(error.clone())?;
         let main = TaskId::default();
         self.scheduler.set_current_task(Some(main));

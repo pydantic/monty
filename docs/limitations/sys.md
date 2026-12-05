@@ -68,9 +68,11 @@
 `sys.exit([status])` raises `SystemExit`. A tuple supplies the positional arguments, so `sys.exit((7,))` sets
 `.code` to `7`. Passing an existing `SystemExit` raises that instance.
 An uncaught `SystemExit` ends the current feed in an embedded session.
-The standalone CLI exits with status 0 for `None` and uses the supplied status for an integer.
+The standalone CLI exits with status 0 for `None`, 0 or 1 for a boolean, and the low 32 bits for an integer.
+On POSIX, the parent process observes only the low eight bits.
 For other arguments it prints their string representation to stderr and exits with status 1.
-Integers outside the signed 64-bit range become `-1` when the exception leaves the interpreter.
+Integers outside the signed 64-bit range become `-1` when the exception crosses the Python host boundary in either
+direction or reaches the CLI.
 Embedded callers receive a string for non-scalar exit codes.
 Python hosts preserve scalar exit codes for both raised exceptions and exception values.
 A host exit code whose `__str__` raises becomes the empty string.

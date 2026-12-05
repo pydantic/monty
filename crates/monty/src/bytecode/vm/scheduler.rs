@@ -488,6 +488,7 @@ impl Scheduler {
     /// The main frames are back in the VM. Discard outstanding wakeups and keep call IDs unique.
     pub fn finish_event_loop(&mut self, heap: &mut HeapReader<'_>) {
         self.cleanup(heap);
+        self.ready_queue = ReadyQueue::default();
         let main = TaskId::default();
         self.tasks.insert(main, Task::new(main, None, None));
         self.current_task = Some(main);
@@ -510,6 +511,22 @@ impl Scheduler {
 /// Default for scheduler dumps written before automatic Task names existed.
 fn default_next_task_name() -> u32 {
     2
+}
+
+#[cfg(test)]
+mod tests {
+    use monty_types::ResourceTracker;
+
+    use super::*;
+
+    #[test]
+    fn finishing_event_loop_drops_stale_ready_slots() {
+        let mut scheduler = Scheduler::new();
+        scheduler.requeue_current();
+        let mut heap = Heap::new(0, ResourceTracker::default());
+        HeapReader::with(&mut heap, &mut (), |heap, ()| scheduler.finish_event_loop(heap));
+        assert!(scheduler.ready_queue.entries.is_empty());
+    }
 }
 
 impl Default for Scheduler {
