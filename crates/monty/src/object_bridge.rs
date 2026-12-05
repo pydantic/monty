@@ -11,8 +11,8 @@ use std::mem;
 
 use ahash::{AHashMap, AHashSet};
 use monty_types::{
-    CallArgs, InvalidInputError, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyObject, MontyTime,
-    MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
+    CallArgs, ExcData, InvalidInputError, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyObject,
+    MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
     unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 
@@ -401,6 +401,7 @@ impl GraphExporter {
                 MontyNode::Exception {
                     exc_type: exc_ref.exc_type(),
                     arg: exc_ref.arg().map(ToString::to_string),
+                    exit_code: exc_ref.exit_code(),
                 }
             }
             HeapReadOutput::HostClass(hc) => {
@@ -1067,8 +1068,13 @@ fn import_node(
                 Ok(Value::allocate(tz, vm.heap))
             }
         }
-        MontyNode::Exception { exc_type, arg } => {
-            let exc = SimpleException::new(exc_type, arg);
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            exit_code,
+        } => {
+            let exc =
+                SimpleException::new(exc_type, arg).with_data(exit_code.map_or(ExcData::None, ExcData::SystemExit));
             Ok(Value::allocate(ExceptionValue::from(exc), vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object

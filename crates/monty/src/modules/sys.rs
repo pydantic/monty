@@ -3,17 +3,18 @@
 //! `sys.exit()` raises `SystemExit`. With `test-hooks`,
 //! `sys.setrecursionlimit(n)` can lower the active recursion ceiling.
 
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 #[cfg(feature = "test-hooks")]
-use crate::exception_private::{ExcType, ExcTypeExt};
+use crate::exception_private::ExcTypeExt;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    exception_private::{RunResult, system_exit_value},
+    exception_private::{ExcType, RunResult, system_exit_value},
     frozen::FrozenFunction,
     intern::StaticStrings,
     modules::{ModuleFunctions, StandardLib},
+    py_value::PyValue,
     types::{List, Module, NamedTuple, allocate_tuple, long_int::INT_MAX_STR_DIGITS},
     value::{EitherStr, Marker, Value},
 };
@@ -308,7 +309,14 @@ pub(super) fn call(vm: &mut VM<'_>, function: SysFunctions, args: ArgValues) -> 
                 .reject_kwargs("sys.exit", vm.heap)?
                 .get_zero_one_arg("exit", vm.heap)?
                 .filter(|value| !matches!(value, Value::None));
-            let exception = system_exit_value(vm, code);
+            let exception = match code {
+                None => system_exit_value(vm, vm.heap.get_empty_tuple()),
+                Some(value) => match value.py_value(vm) {
+                    PyValue::Exception(exc) if exc.get(vm.heap).exc_type() == ExcType::SystemExit => value,
+                    PyValue::Tuple(_) | PyValue::NamedTuple(_) => system_exit_value(vm, value),
+                    _ => system_exit_value(vm, allocate_tuple(smallvec![value], vm.heap)),
+                },
+            };
             vm.call_frozen_exact(FrozenFunction::SysExit, [exception])
         }
         #[cfg(feature = "test-hooks")]

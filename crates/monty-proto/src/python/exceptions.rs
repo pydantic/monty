@@ -15,7 +15,7 @@ use pyo3::{
     exceptions::{self},
     prelude::*,
     sync::PyOnceLock,
-    types::{PyBytes, PyString, PyTuple},
+    types::{PyBool, PyBytes, PyInt, PyString, PyTuple},
 };
 
 /// Converts Monty's `MontyException` to the matching Python exception value.
@@ -331,17 +331,46 @@ fn toml_decode_error_to_py(py: Python<'_>, exc_data: ExcData, msg: String) -> Py
 pub fn exc_py_to_monty(py: Python<'_>, py_err: &PyErr) -> MontyException {
     let exc = py_err.value(py);
     let exc_type = py_err_to_exc_type(exc);
-    let arg = exception_arg(exc);
+    let (arg, exit_code) = exception_value_parts(exc, exc_type);
     // Since Python 3.14 `tomllib.TOMLDecodeError` defines the same five
     // attributes as `json.JSONDecodeError`, so both travel as the json payload;
     // older versions have none, and the extraction yields no payload.
     let data = if matches!(exc_type, ExcType::JsonDecodeError | ExcType::TomlDecodeError) {
         json_data_from_py(exc)
     } else {
-        ExcData::None
+        exit_code.map_or(ExcData::None, ExcData::SystemExit)
     };
 
     MontyException::new(exc_type, arg).with_data(data)
+}
+
+fn exception_value_parts(
+    exc: &Bound<'_, exceptions::PyBaseException>,
+    exc_type: ExcType,
+) -> (Option<String>, Option<SystemExitCode>) {
+    if exc_type != ExcType::SystemExit {
+        return (exception_arg(exc), None);
+    }
+    let Ok(code) = exc.getattr("code") else {
+        return (Some(String::new()), None);
+    };
+    let scalar = if code.is_none() {
+        if exc.getattr("args").and_then(|args| args.len()).ok() == Some(0) {
+            return (None, None);
+        }
+        Some(SystemExitCode::None)
+    } else if let Ok(value) = code.cast::<PyBool>() {
+        Some(SystemExitCode::Bool(value.is_true()))
+    } else if let Ok(value) = code.cast::<PyInt>() {
+        Some(SystemExitCode::Int(value.extract().unwrap_or(-1)))
+    } else {
+        None
+    };
+    // A non-scalar code still means failure when its __str__ raises.
+    let message = code
+        .str()
+        .map_or_else(|_| String::new(), |text| text.to_string_lossy().into_owned());
+    (Some(message), scalar)
 }
 
 /// The single argument the sandbox exception is raised with.
@@ -399,9 +428,12 @@ fn json_data_from_py(exc: &Bound<'_, exceptions::PyBaseException>) -> ExcData {
 #[must_use]
 pub fn exc_to_monty_node(exc: &Bound<'_, exceptions::PyBaseException>) -> MontyNode {
     let exc_type = py_err_to_exc_type(exc);
-    let arg = exception_arg(exc);
-
-    MontyNode::Exception { exc_type, arg }
+    let (arg, exit_code) = exception_value_parts(exc, exc_type);
+    MontyNode::Exception {
+        exc_type,
+        arg,
+        exit_code,
+    }
 }
 
 /// Maps a Python exception type to Monty's `ExcType` enum.

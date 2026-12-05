@@ -28,6 +28,58 @@ def test_zero_division_error(monty_run: RunMonty):
     assert isinstance(inner, ZeroDivisionError)
 
 
+@pytest.mark.parametrize('args', [(), (None,), (False,), (7,), ('message',)])
+def test_host_system_exit(monty_run: RunMonty, args: tuple[object, ...]):
+    def stop():
+        raise SystemExit(*args)
+
+    code, received = monty_run(
+        'try:\n    stop()\nexcept SystemExit as exc:\n    result = exc.code, exc.args\nresult',
+        external_lookup={'stop': stop},
+    )
+    expected = SystemExit(*args)
+    assert type(code) is type(expected.code)
+    assert (code, received) == (expected.code, expected.args)
+
+
+@pytest.mark.parametrize('args', [(), (None,), (False,), (0,), (7,), ('7',)])
+def test_system_exit_as_value(monty_run: RunMonty, args: tuple[object, ...]):
+    expected = SystemExit(*args)
+    result = monty_run('SystemExit(*args)', inputs={'args': args})
+    assert isinstance(result, SystemExit)
+    assert type(result.code) is type(expected.code)
+    assert result.code == expected.code
+    assert result.args == args
+
+    code = monty_run('get_exit().code', external_lookup={'get_exit': lambda: expected})
+    assert type(code) is type(expected.code)
+    assert code == expected.code
+
+
+def test_host_exit_code_str_raises(monty_run: RunMonty):
+    class Status:
+        def __str__(self):
+            raise ValueError('bad status')
+
+    def stop():
+        raise SystemExit(Status())
+
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run('stop()', external_lookup={'stop': stop})
+    exc = caught.value.exception()
+    assert isinstance(exc, SystemExit)
+    assert exc.code == ''
+
+
+def test_system_exit_arguments_survive_dump(pool: Monty):
+    with pool.checkout() as session:
+        session.feed_run("args = ['old']; status = ['new']; exc = SystemExit(args); exc.code = status")
+        dump = session.dump()
+    with pool.checkout() as restored:
+        restored.load_session(dump)
+        assert restored.feed_run('exc.args[0] is args and exc.code is status')
+
+
 def test_value_error(monty_run: RunMonty):
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("raise ValueError('bad value')")

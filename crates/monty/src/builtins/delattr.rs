@@ -44,6 +44,12 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
                 value
             }),
             HeapReadOutput::Class(class) => class.pop_attr(key, vm)?,
+            HeapReadOutput::Exception(exc)
+                if exc.get(vm.heap).exc_type() == ExcType::SystemExit && attr.as_str(vm.interns) == "code" =>
+            {
+                exc.set_exit_code(Value::None, vm);
+                return Ok(CallResult::Value(Value::None));
+            }
             _ => None,
         },
         _ => None,

@@ -1,3 +1,4 @@
+import asyncio
 import sys
 from sys import exit as leave
 
@@ -42,3 +43,75 @@ exc = SystemExit(7)
 assert exc.code == 7
 assert str(exc) == '7'
 assert repr(exc) == 'SystemExit(7)'
+
+for args in ((), (3,), (None,), (3, 'message'), ((7,),)):
+    try:
+        sys.exit(args)
+    except SystemExit as exc:
+        expected = SystemExit(*args)
+        assert exc.args == args
+        assert exc.code == expected.code
+        assert str(exc) == str(expected)
+        assert repr(exc) == repr(expected)
+
+original = SystemExit('old')
+try:
+    sys.exit(original)
+except SystemExit as exc:
+    assert exc is original
+    exc.code = status
+    assert exc.code is status
+    assert exc.args == ('old',)
+    assert str(exc) == 'old'
+    assert repr(exc) == "SystemExit('old')"
+
+del original.code
+assert original.code is None
+assert original.args == ('old',)
+original.code = original
+assert original.code is original
+original.code = None
+
+
+async def stop():
+    try:
+        raise original
+    finally:
+        status.append('stopped')
+
+
+async def run_task():
+    await asyncio.gather(stop())
+    raise AssertionError('continued after exit')
+
+
+try:
+    asyncio.run(run_task())
+except SystemExit as exc:
+    assert exc is original
+    assert exc.args == ('old',)
+    assert status[-1] == 'stopped'
+else:
+    raise AssertionError('asyncio.run lost SystemExit')
+
+
+async def leftover():
+    status.append('leftover')
+
+
+async def stop_main():
+    asyncio.create_task(leftover())
+    raise SystemExit(4)
+
+
+async def later():
+    await asyncio.sleep(0)
+
+
+try:
+    asyncio.run(stop_main())
+except SystemExit as exc:
+    assert exc.code == 4
+
+asyncio.run(later())
+assert 'leftover' not in status

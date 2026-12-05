@@ -129,6 +129,8 @@ Those checks do not account for all allocations made by the component ABI or Jav
 Invalid dates, timedeltas and other semantic values are rejected after parsing each protobuf node.
 An exception name the receiver does not know decodes as `Exception`, with the name leading its message
 (`statistics.StatisticsError: ...`), so a peer from a newer release can add exception types without ending the session.
+Raised and returned `SystemExit` exceptions carry an optional `SystemExitData` for `None`, boolean and integer codes.
+Peers that predate the field read the message as before.
 The browser component validates semantic values while converting WIT arenas.
 A client receiving an invalid frame discards the worker with a protocol error.
 A worker receiving such a malformed request reports `RuntimeError("protocol violation: malformed request: ...")`

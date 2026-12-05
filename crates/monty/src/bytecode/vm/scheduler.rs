@@ -485,6 +485,14 @@ impl Scheduler {
         self.tasks.len()
     }
 
+    /// The main frames are back in the VM. Discard outstanding wakeups and keep call IDs unique.
+    pub fn finish_event_loop(&mut self, heap: &mut HeapReader<'_>) {
+        self.cleanup(heap);
+        let main = TaskId::default();
+        self.tasks.insert(main, Task::new(main, None, None));
+        self.current_task = Some(main);
+    }
+
     /// Cleans up all scheduler resources: the pending-future inc_refs and
     /// every remaining task (via [`Scheduler::cancel_task`]).
     pub fn cleanup(&mut self, heap: &mut HeapReader<'_>) {

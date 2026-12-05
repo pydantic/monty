@@ -13,7 +13,7 @@ use monty_types::{InvalidInputError, MontyException, ResourceError, ResourceTrac
 use smallvec::{SmallVec, smallvec};
 
 use super::{
-    AwaitResult, CallFrame, FrameExit, Opcode, VM, frame_code, function_namespace,
+    AwaitResult, CallFrame, FrameExit, FrameResult, Opcode, VM, frame_code, function_namespace,
     recursion::{frame_recursion_depth, frozen_frame_depth},
     stack_index,
 };
@@ -92,7 +92,13 @@ impl<'h> VM<'h> {
                 let heap_id = *heap_id;
 
                 let poll = match this.heap.read(heap_id) {
-                    HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro),
+                    HeapReadOutput::Coroutine(coro) => {
+                        let result = this.await_coroutine(&coro)?;
+                        if !at_await_opcode {
+                            this.current_frame_mut().result = FrameResult::AsyncioRun;
+                        }
+                        return Ok(result);
+                    }
                     HeapReadOutput::GatherFuture(gather) => this.await_gather_future(gather, awaiter)?,
                     HeapReadOutput::ExternalFuture(fut) => {
                         let is_sleep = fut.get(this.heap).is_sleep;
@@ -1047,6 +1053,32 @@ impl<'h> VM<'h> {
     pub(super) fn handle_task_failure(&mut self, error: RunError) -> Result<(), RunError> {
         let delivery = self.fail_current_task(error)?;
         self.resume_after_task_exit(delivery)?;
+        Ok(())
+    }
+
+    /// Return a child task's SystemExit to the caller of asyncio.run, or to the main await.
+    pub(super) fn exit_event_loop(&mut self, error: &RunError) -> RunResult<()> {
+        self.fail_current_task(error.clone())?;
+        let main = TaskId::default();
+        self.scheduler.set_current_task(Some(main));
+        self.load_or_init_task(main).map_err(LoadTaskError::into_inner)?;
+        self.scheduler.finish_event_loop(self.heap);
+
+        let depth = self
+            .suspended_frames
+            .iter()
+            .chain([&self.current_frame])
+            .position(|frame| matches!(frame.result, FrameResult::AsyncioRun));
+        if let Some(depth) = depth {
+            while self.suspended_frames.len() > depth {
+                self.pop_frame();
+            }
+            let call_offset = self.current_frame.call_offset;
+            self.pop_frame();
+            if let Some(offset) = call_offset {
+                self.instruction_ip = offset as usize;
+            }
+        }
         Ok(())
     }
 

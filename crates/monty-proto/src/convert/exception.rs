@@ -44,12 +44,7 @@ impl TryFrom<pb::RaisedException> for MontyException {
                 sanitize_json_data(json, message.as_deref()).map_or(ExcData::None, ExcData::Json)
             }
             Some(pb::exc_data::Kind::SystemExit(data)) if exc_type == ExcType::SystemExit => {
-                let code = match data.code {
-                    None => SystemExitCode::None,
-                    Some(pb::system_exit_data::Code::Boolean(value)) => SystemExitCode::Bool(value),
-                    Some(pb::system_exit_data::Code::Integer(value)) => SystemExitCode::Int(value),
-                };
-                ExcData::SystemExit(code)
+                ExcData::SystemExit(data.into())
             }
             Some(pb::exc_data::Kind::SystemExit(_)) | None => ExcData::None,
         };
@@ -95,15 +90,30 @@ fn pb_exc_data(data: &ExcData) -> Option<pb::ExcData> {
         ExcData::Json(json) => Some(pb::ExcData {
             kind: Some(pb::exc_data::Kind::Json(pb::JsonErrorData::from(json.as_ref()))),
         }),
-        ExcData::SystemExit(code) => {
-            let code = match code {
+        ExcData::SystemExit(code) => Some(pb::ExcData {
+            kind: Some(pb::exc_data::Kind::SystemExit((*code).into())),
+        }),
+    }
+}
+
+impl From<SystemExitCode> for pb::SystemExitData {
+    fn from(code: SystemExitCode) -> Self {
+        Self {
+            code: match code {
                 SystemExitCode::None => None,
-                SystemExitCode::Bool(value) => Some(pb::system_exit_data::Code::Boolean(*value)),
-                SystemExitCode::Int(value) => Some(pb::system_exit_data::Code::Integer(*value)),
-            };
-            Some(pb::ExcData {
-                kind: Some(pb::exc_data::Kind::SystemExit(pb::SystemExitData { code })),
-            })
+                SystemExitCode::Bool(value) => Some(pb::system_exit_data::Code::Boolean(value)),
+                SystemExitCode::Int(value) => Some(pb::system_exit_data::Code::Integer(value)),
+            },
+        }
+    }
+}
+
+impl From<pb::SystemExitData> for SystemExitCode {
+    fn from(data: pb::SystemExitData) -> Self {
+        match data.code {
+            None => Self::None,
+            Some(pb::system_exit_data::Code::Boolean(value)) => Self::Bool(value),
+            Some(pb::system_exit_data::Code::Integer(value)) => Self::Int(value),
         }
     }
 }

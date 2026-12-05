@@ -14,6 +14,9 @@ fn uncaught_system_exit_sets_the_process_status() {
         ("import sys; sys.exit(False)", 0, ""),
         ("import sys; sys.exit(7)", 7, ""),
         ("raise SystemExit(9)", 9, ""),
+        ("import sys; sys.exit((7,))", 7, ""),
+        ("import sys; sys.exit(SystemExit(7))", 7, ""),
+        ("exc = SystemExit(7); exc.code = 3; raise exc", 3, ""),
         ("import sys; sys.exit('bad input')", 1, "bad input\n"),
         ("import sys; sys.exit(['bad input'])", 1, "['bad input']\n"),
         (

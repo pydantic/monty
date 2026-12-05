@@ -4091,9 +4091,21 @@ fn suspended_generators_remain_charged_to_memory_limit() {
 fn system_exit_ends_only_the_current_feed() {
     let mut child = ChildProc::spawn();
     child.create_repl();
-    let (_, event) = child.feed("import sys\nsys.exit(7)");
-    let error = MontyException::try_from(expect_error(event)).unwrap();
-    assert_eq!(error.exc_type(), ExcType::SystemExit);
-    assert_eq!(error.data(), &ExcData::SystemExit(SystemExitCode::Int(7)));
-    assert_eq!(child.feed_complete("40 + 2"), MontyObject::int(42));
+    for code in [
+        "import sys\nsys.exit(7)",
+        r"import asyncio
+async def stop():
+    sys.exit(7)
+async def main():
+    asyncio.create_task(stop())
+    await asyncio.sleep(0)
+    raise AssertionError('continued after exit')
+asyncio.run(main())",
+    ] {
+        let (_, event) = child.feed(code);
+        let error = MontyException::try_from(expect_error(event)).unwrap();
+        assert_eq!(error.exc_type(), ExcType::SystemExit);
+        assert_eq!(error.data(), &ExcData::SystemExit(SystemExitCode::Int(7)));
+        assert_eq!(child.feed_complete("40 + 2"), MontyObject::int(42));
+    }
 }

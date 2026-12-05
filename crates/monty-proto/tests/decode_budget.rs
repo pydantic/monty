@@ -604,6 +604,7 @@ fn unknown_exception_fallback_is_charged() {
     let payload = pb::Exception {
         exc_type: name.clone(),
         arg: Some(String::new()),
+        system_exit: None,
     }
     .encode_to_vec();
     let node = repeated_field(22, WireType::LengthDelimited, &payload, 1);
@@ -612,6 +613,7 @@ fn unknown_exception_fallback_is_charged() {
     let expected = MontyNode::Exception {
         exc_type: ExcType::Exception,
         arg: Some(format!("{name}: ")),
+        exit_code: None,
     };
     assert_eq!(decoded.0, vec![expected]);
     with_decode_budget(charged - 1, || assert!(WireArena::decode(wire.as_slice()).is_err()));

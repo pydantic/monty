@@ -271,6 +271,8 @@ pub struct Exception {
     pub exc_type: ::prost::alloc::string::String,
     #[prost(string, optional, tag = "2")]
     pub arg: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(message, optional, tag = "3")]
+    pub system_exit: ::core::option::Option<SystemExitData>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FileHandle {

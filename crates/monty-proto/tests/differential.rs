@@ -22,7 +22,7 @@ use monty_proto::{Traceparent, WireArena, WireFunctionCall, decode_frame, os_cal
 use monty_types::{
     CallArgs, CompileOptions, CreateExclusiveCallArgs, ExcType, GetenvArgs, MontyDate, MontyDateTime, MontyFileHandle,
     MontyObject, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid, OsFunctionCall, PrintWriter,
-    ResourceTracker, SourceRange,
+    ResourceTracker, SourceRange, SystemExitCode,
     unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 use num_bigint::{BigInt, Sign};
@@ -249,6 +249,20 @@ fn graphs() -> Vec<MontyGraph> {
         .into_iter()
         .map(|value| unstable::into_graph_parts(value).0)
         .collect();
+    let mut exits = MontyGraph::new();
+    for code in [
+        SystemExitCode::None,
+        SystemExitCode::Bool(false),
+        SystemExitCode::Int(0),
+        SystemExitCode::Int(-7),
+    ] {
+        exits.push(MontyNode::Exception {
+            exc_type: ExcType::SystemExit,
+            arg: None,
+            exit_code: Some(code),
+        });
+    }
+    graphs.push(exits);
     let mut ladder = MontyGraph::new();
     let mut x = ladder.push(MontyNode::Int(0));
     for _ in 0..4 {
@@ -390,7 +404,18 @@ fn node_to_oracle(node: &MontyNode) -> oracle::MontyNode {
             offset_seconds: tz.offset_seconds,
             name: tz.name.clone(),
         }),
-        MontyNode::Exception { exc_type, arg } => Kind::Exception(oracle::Exception {
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            exit_code,
+        } => Kind::Exception(oracle::Exception {
+            system_exit: exit_code.map(|value| oracle::SystemExitData {
+                code: match value {
+                    SystemExitCode::None => None,
+                    SystemExitCode::Bool(b) => Some(oracle::system_exit_data::Code::Boolean(b)),
+                    SystemExitCode::Int(i) => Some(oracle::system_exit_data::Code::Integer(i)),
+                },
+            }),
             exc_type: exc_type.to_string(),
             arg: arg.clone(),
         }),
@@ -737,6 +762,7 @@ fn unknown_exception_names_fall_back_to_exception() {
         node_count: 1,
         nodes: vec![oracle::MontyNode {
             kind: Some(Kind::Exception(oracle::Exception {
+                system_exit: None,
                 exc_type: "statistics.FutureError".to_owned(),
                 arg: Some("boom".to_owned()),
             })),
@@ -747,6 +773,7 @@ fn unknown_exception_names_fall_back_to_exception() {
     expected.push(MontyNode::Exception {
         exc_type: ExcType::Exception,
         arg: Some("statistics.FutureError: boom".to_owned()),
+        exit_code: None,
     });
     assert_eq!(decode_wire(&bytes).expect("unknown names decode"), expected);
 }

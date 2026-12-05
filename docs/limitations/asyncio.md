@@ -83,6 +83,10 @@ Each `exception()` call builds a new exception object, so
 `context=` and `eager_start=` are rejected as unexpected keyword arguments;
 `create_task` accepts only `name`.
 
+An uncaught `SystemExit` from a spawned task returns to the caller of `asyncio.run()`.
+When `SystemExit` leaves `asyncio.run()`, Monty discards the other pending tasks without injecting `CancelledError`, so their pending `finally` blocks do
+not run.
+
 These `Task` attributes raise `AttributeError`: `cancelling`, `uncancel`,
 `set_result`, `set_exception`, `add_done_callback`, `remove_done_callback`,
 `get_stack`, `print_stack`, `get_loop` and `get_context`. (`add_done_callback`

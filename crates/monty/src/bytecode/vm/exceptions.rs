@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use monty_types::ResourceError;
 
-use super::VM;
+use super::{FrameResult, VM};
 use crate::{
     builtins::Builtins,
     bytecode::code::HandlerKind,
@@ -62,7 +62,7 @@ enum ExceptionHandlingResult {
     /// The error should be returned to the VM caller.
     Unhandled(RunError),
     /// The newly activated task has an exception to handle before running bytecode.
-    NextTask(RunError),
+    NextTask(RunError, Option<Value>),
 }
 
 impl VM<'_> {
@@ -448,7 +448,10 @@ impl VM<'_> {
             match self.handle_exception_step(error, raised.take()) {
                 ExceptionHandlingResult::Caught => return None,
                 ExceptionHandlingResult::Unhandled(error) => return Some(error),
-                ExceptionHandlingResult::NextTask(next_error) => error = next_error,
+                ExceptionHandlingResult::NextTask(next_error, value) => {
+                    error = next_error;
+                    raised = value;
+                }
             }
         }
     }
@@ -577,6 +580,16 @@ impl VM<'_> {
                 if let RunError::Exc(raised) = &mut error
                     && raised.exc.exc_type() == ExcType::SystemExit
                 {
+                    if is_spawned {
+                        if let Err(other) = exc_guard.ctx().exit_event_loop(&error) {
+                            return ExceptionHandlingResult::Unhandled(other);
+                        }
+                        let (value, vm) = exc_guard.into_parts();
+                        if let RunError::Exc(raised) = &mut error {
+                            raised.add_caller_frame(vm.current_position(), vm.current_frame_name(), false);
+                        }
+                        return ExceptionHandlingResult::NextTask(error, Some(value));
+                    }
                     let (value, vm) = exc_guard.as_parts_mut();
                     match render_system_exit(value, vm) {
                         Ok(Some(message)) => raised.exc.set_message(message),
@@ -595,7 +608,7 @@ impl VM<'_> {
                             // Switched to next task - continue execution
                             ExceptionHandlingResult::Caught
                         }
-                        Err(next_error) => ExceptionHandlingResult::NextTask(next_error),
+                        Err(next_error) => ExceptionHandlingResult::NextTask(next_error, None),
                     };
                 }
 
@@ -605,6 +618,12 @@ impl VM<'_> {
             // Get the caller's call-site offset before popping frame.
             // This is where the caller invoked the function that's failing.
             let call_offset = this.current_frame().call_offset;
+            if matches!(this.current_frame().result, FrameResult::AsyncioRun)
+                && !this.is_spawned_task()
+                && matches!(&error, RunError::Exc(raised) if raised.exc.exc_type() == ExcType::SystemExit)
+            {
+                this.scheduler.finish_event_loop(this.heap);
+            }
 
             // A raising module body must not stay cached; checked before the pop.
             let is_initializer = this.current_frame().is_initializer;

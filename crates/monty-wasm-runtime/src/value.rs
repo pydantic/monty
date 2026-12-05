@@ -213,6 +213,7 @@ fn node_from_component(node: ValueNode) -> Result<MontyNode, String> {
                 .parse()
                 .map_err(|_| format!("unknown exception type {:?}", value.exc_type))?,
             arg: value.message,
+            exit_code: None,
         },
         ValueNode::TypeName(value) => {
             MontyNode::Type(MontyType::from_type_name(&value).ok_or_else(|| format!("unknown type name {value:?}"))?)
@@ -325,7 +326,7 @@ fn node_into_component(node: MontyNode) -> ValueNode {
             offset_seconds: value.offset_seconds,
             name: value.name,
         }),
-        MontyNode::Exception { exc_type, arg } => ValueNode::Exception(ExceptionValueNode {
+        MontyNode::Exception { exc_type, arg, .. } => ValueNode::Exception(ExceptionValueNode {
             exc_type: exc_type.to_string(),
             message: arg,
         }),

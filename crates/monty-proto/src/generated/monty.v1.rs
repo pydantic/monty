@@ -240,6 +240,8 @@ pub struct Exception {
     pub exc_type: crate::budgeted_prost::alloc::string::String,
     #[prost(string, optional, tag = "2")]
     pub arg: ::core::option::Option<crate::budgeted_prost::alloc::string::String>,
+    #[prost(message, optional, tag = "3")]
+    pub system_exit: ::core::option::Option<SystemExitData>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, crate::budgeted_prost::Message)]
 #[prost(prost_path = "crate::budgeted_prost")]

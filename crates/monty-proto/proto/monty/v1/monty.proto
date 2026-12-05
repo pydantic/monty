@@ -219,6 +219,7 @@ message TimeZone {
 message Exception {
   string exc_type = 1;
   optional string arg = 2;
+  SystemExitData system_exit = 3;
 }
 
 message FileHandle {

@@ -580,14 +580,7 @@ impl ExceptionValue {
             PyValue::Str(string) => Some(string.as_str(vm).to_owned()),
             _ => None,
         };
-        let value = if matches!(value, Value::None) {
-            None
-        } else {
-            Some(Box::new(value))
-        };
-        Self {
-            exception: SimpleException::new(ExcType::StopIteration, message),
-            value,
-        }
+        let argument = (!matches!(value, Value::None)).then_some(value);
+        Self::with_argument(SimpleException::new(ExcType::StopIteration, message), argument)
     }
 }

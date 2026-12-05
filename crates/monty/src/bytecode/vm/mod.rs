@@ -319,6 +319,8 @@ pub(crate) enum FrameResult {
     #[default]
     /// Push one ordinary result; also the default for frames from older dumps.
     Value,
+    /// The caller of asyncio.run receives an exit raised by any task on its loop.
+    AsyncioRun,
     /// A statement assignment ignores its setter's result.
     Discard,
     /// Unpack the frozen pattern helper's (value, matched) pair for the pattern opcode.
