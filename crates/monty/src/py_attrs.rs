@@ -146,6 +146,30 @@ pub(crate) fn call_unbound<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
+    call_unbound_with(owner, attr, args, vm, |receiver, args, vm| {
+        call_method(owner, receiver, attr, call, args, vm)
+    })
+}
+
+/// Calls a call-only method through a type, dispatching on the receiver as an instance would.
+pub(crate) fn call_unbound_dynamic<'h>(
+    owner: Type,
+    attr: &PyStr<'h>,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    call_unbound_with(owner, attr, args, vm, |receiver, args, vm| {
+        receiver.py_call_attr(vm, attr, args)
+    })
+}
+
+fn call_unbound_with<'h>(
+    owner: Type,
+    attr: &PyStr<'h>,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+    call: impl FnOnce(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<CallResult>,
+) -> RunResult<CallResult> {
     let (receiver, args) = match take_receiver(args) {
         Ok(parts) => parts,
         Err(args) => {
@@ -162,7 +186,8 @@ pub(crate) fn call_unbound<'h>(
     check_receiver(owner, attr, receiver, vm)?;
     let ((receiver, args), vm) = pending.into_parts();
     defer_drop!(receiver, vm);
-    call_method(owner, &mut receiver.py_value(vm), attr, call, args, vm)
+    let mut value = receiver.py_value(vm);
+    call(&mut value, args, vm)
 }
 
 fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &Value, vm: &VM<'h>) -> RunResult<()> {
