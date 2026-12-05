@@ -71,6 +71,21 @@ def test_host_exit_code_str_raises(monty_run: RunMonty):
     assert exc.code == ''
 
 
+@pytest.mark.parametrize('code', [None, False, 7, 'message'])
+def test_reraise_host_system_exit_with_new_code(monty_run: RunMonty, code: object):
+    def stop():
+        raise SystemExit(code)
+
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run(
+            'try:\n    stop()\nexcept SystemExit as exc:\n    exc.code = 12\n    raise',
+            external_lookup={'stop': stop},
+        )
+    exc = caught.value.exception()
+    assert isinstance(exc, SystemExit)
+    assert exc.code == 12
+
+
 def test_system_exit_arguments_survive_dump(pool: Monty):
     with pool.checkout() as session:
         session.feed_run("args = ['old']; status = ['new']; exc = SystemExit(args); exc.code = status")

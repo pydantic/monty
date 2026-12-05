@@ -12,8 +12,8 @@ use monty_types::{
     MontyFileHandle, MontyObject, MontyPath, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
     NameLookupResult, NamedValues, OpenCallArgs, OsFunctionCall, OsPolicy, PathBytesDataArgs, PathStringDataArgs,
     ProcessTime, RandomSeed, RandomStart, RenameCallArgs, ResourceLimits, SandboxTimeZone, ScanArgs, SleepMode,
-    SourceRange, StackFrame, TimeCaller, TypeHintsTarget, UnicodeErrorData, UrandomArgs, sleep_duration,
-    sleep_duration_saturating,
+    SourceRange, StackFrame, SystemExitCode, TimeCaller, TypeHintsTarget, UnicodeErrorData, UrandomArgs,
+    sleep_duration, sleep_duration_saturating,
     unstable::{self, MontyGraph, MontyNode, NodeId},
 };
 use num_bigint::BigInt;
@@ -446,6 +446,20 @@ fn exceptions_round_trip_with_traceback() {
     assert_eq!(back, exc);
     // the rendered traceback (the user-visible artifact) must be identical
     assert_eq!(back.to_string(), exc.to_string());
+}
+
+#[test]
+fn raised_system_exit_preserves_its_scalar_status() {
+    for code in [
+        SystemExitCode::None,
+        SystemExitCode::Bool(false),
+        SystemExitCode::Int(-7),
+    ] {
+        let exc = MontyException::new(ExcType::SystemExit, None).with_data(ExcData::SystemExit(code));
+        let wire = pb::RaisedException::from(&exc).encode_to_vec();
+        let decoded = decode_frame::<pb::RaisedException>(&wire).unwrap();
+        assert_eq!(MontyException::try_from(decoded).unwrap(), exc);
+    }
 }
 
 #[test]
