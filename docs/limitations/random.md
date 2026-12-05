@@ -62,6 +62,8 @@ The session's `random_start` is not restored: a restored session takes the resto
     `seed(big_int)` accepts any int, as in CPython.
     `getrandbits(k)` raises `OverflowError: Python int too large for C uint64_t` from `k >= 2**63`, where CPython
     accepts up to `2**64` and then fails to allocate; `randbytes(n)` raises it from `n >= 2**61` in both.
+    On a 32-bit target (`wasm32-wasip1`), a `randbytes` count above `usize::MAX` raises
+    `OverflowError: cannot fit 'int' into an index-sized integer` instead.
     The sum of `sample(counts=...)` must also fit in a signed 64-bit integer.
 - **Seeds.** `seed(x)` accepts `None`, `int`, `float`, `str` and `bytes`; there is no `bytearray`.
     `seed(float('nan'))` seeds from `0`, where CPython hashes the object's address.
