@@ -30,6 +30,9 @@ PY
 hello world
 ```
 
+An uncaught `SystemExit` ends a script or REPL session. `raise SystemExit(7)` exits with status 7.
+`raise SystemExit('7')` prints `7` to stderr and exits with status 1. `None` or no argument exits successfully.
+
 ## Flags
 
 | Flag                    | Meaning                                                                                                                                    |

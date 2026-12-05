@@ -27,7 +27,10 @@ mod recursion;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{mem, sync::Arc};
+use std::{
+    mem,
+    sync::{Arc, Weak},
+};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -875,6 +878,9 @@ pub struct VM<'h> {
     /// maintain it. Not serialized: it is reconstructed from the active frame
     /// count, excluding root and frozen frames, on `restore` and async switches.
     recursion_depth: usize,
+    /// A native callback returns a Rust error before the calling Python frame gets
+    /// to handle it. Keep the raised object alive across that handoff.
+    native_exits: Vec<(Weak<()>, Value)>,
     /// Active implementation frames, independently bounded and reconstructed on restore/task switches.
     frozen_frame_depth: usize,
 
@@ -939,6 +945,7 @@ impl<'h> VM<'h> {
             pending_effect: None,
             pending_lookup_effect: None,
             recursion_depth: 0,
+            native_exits: Vec::new(),
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
@@ -1016,6 +1023,7 @@ impl<'h> VM<'h> {
             pending_effect: snapshot.pending_effect,
             pending_lookup_effect: snapshot.pending_lookup_effect,
             recursion_depth: current_frame_depth,
+            native_exits: Vec::new(),
             frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
@@ -3100,6 +3108,9 @@ impl Drop for VM<'_> {
         self.scheduler.cleanup(self.heap);
         if self.may_have_unfinished_imports {
             self.modules.remove_unfinished(self.heap);
+        }
+        for (_, value) in self.native_exits.drain(..) {
+            value.drop_with(self.heap);
         }
         self.json_string_cache.drop_all(self.heap);
     }

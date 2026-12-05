@@ -302,6 +302,66 @@ fn interactive_dash_exits_on_an_uncaught_system_exit() {
     }
 }
 
+/// POSIX wait status exposes the low byte. Windows preserves the signed 32-bit code.
+#[test]
+fn scripts_use_cpython_system_exit_status_and_stderr() {
+    for (argument, status, message) in [
+        ("", 0, ""),
+        ("None", 0, ""),
+        ("False", 0, ""),
+        ("True", 1, ""),
+        ("7", 7, ""),
+        ("-2", -2, ""),
+        ("260", 260, ""),
+        ("2**63", -1, ""),
+        ("10**5000", -1, ""),
+        ("'7'", 1, "7\n"),
+        ("''", 1, "\n"),
+        ("1, 'two'", 1, "(1, 'two')\n"),
+    ] {
+        let source = format!("raise SystemExit({argument})\n");
+        let status = if cfg!(windows) { status } else { status & 255 };
+        let check = |out: Output| {
+            assert_eq!(out.status.code(), Some(status), "{source}: {:?}", out.stderr);
+            assert!(out.stdout.is_empty(), "{source}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+                message,
+                "{source}"
+            );
+        };
+        if let Some(python) = env::var_os("MONTY_TEST_CPYTHON") {
+            check(run_with_stdin(Command::new(python).arg("-"), source.as_bytes()));
+        }
+        check(run_monty_with_stdin(&["-"], source.as_bytes()));
+    }
+}
+
+#[test]
+fn system_exit_after_host_call_and_during_interactive_input() {
+    let source = "import time; time.sleep(0); raise SystemExit(13)";
+    for args in [&["-c", source][..], &["--max-total-sleep", "0", "-c", source]] {
+        let out = run_monty_with_stdin(args, b"");
+        assert_eq!(out.status.code(), Some(13));
+        assert_eq!(out.stderr, b"");
+    }
+    assert_interactive_session(b"raise SystemExit(13)\nprint(0)\n", "", &[], 13);
+}
+
+#[test]
+fn system_exit_with_failing_str_still_ends_the_process() {
+    let source =
+        b"class Message:\n    def __str__(self):\n        raise ValueError('bad')\nraise SystemExit(Message())\n";
+    let check = |out: Output| {
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"), "\n");
+    };
+    if let Some(python) = env::var_os("MONTY_TEST_CPYTHON") {
+        check(run_with_stdin(Command::new(python).arg("-"), source));
+    }
+    check(run_monty_with_stdin(&["-"], source));
+}
+
 #[test]
 fn interactive_dash_executes_final_block_at_eof() {
     let output = run_monty_with_stdin(&["-i", "-"], b"if True:\n    print(7)\n");

@@ -3,13 +3,14 @@ use std::{
     fmt::{self, Display, Write},
     mem,
     ops::{Deref, DerefMut},
+    sync::Arc,
 };
 
 use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
 use smallvec::smallvec;
 
 use crate::{
-    args::ArgValues,
+    args::{ArgPosIter, ArgValues},
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
@@ -19,7 +20,7 @@ use crate::{
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, allocate_tuple,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr, string_repr_fmt},
     },
@@ -70,6 +71,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            native_exit: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
     }
@@ -107,6 +109,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            native_exit: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
     }
@@ -145,6 +148,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            native_exit: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
     }
@@ -1881,6 +1885,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            native_exit: None,
             hide_caret: true, // CPython doesn't show carets for module not found errors
         })
     }
@@ -3085,8 +3090,30 @@ pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
 
 impl ExcTypeExt for ExcType {
     /// Allocates an exception for constructors like `ValueError('message')`.
-    /// Currently supports zero or one string argument.
+    /// SystemExit keeps its positional arguments and StopIteration keeps its value.
     fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+        if self == Self::SystemExit {
+            let positional = args.into_pos_only("SystemExit", vm.heap)?;
+            // Keep the original tuple so a mutable code retains its identity when caught.
+            // Formatting here could run user code even if the exception is never raised.
+            let items: TupleVec = match positional {
+                // Reuse the call's allocation for argument lists too large to fit inline.
+                ArgPosIter::Vec(values) => TupleVec::from_vec(values.collect()),
+                other => other.collect(),
+            };
+            let message = match items.as_slice() {
+                [value] => value.as_str_heap(vm.heap, vm.interns).map(str::to_owned),
+                _ => None,
+            };
+            let value = (!items.is_empty()).then(|| Box::new(allocate_tuple(items, vm.heap)));
+            return Ok(Value::allocate(
+                ExceptionValue {
+                    exception: SimpleException::new(self, message),
+                    value,
+                },
+                vm.heap,
+            ));
+        }
         if self == Self::StopIteration {
             return stop_iteration_call(vm, args);
         }
@@ -3134,23 +3161,34 @@ fn stop_iteration_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     ))
 }
 
-/// A heap-resident exception: the exception itself, plus the arbitrary value a
-/// `StopIteration` carries, which a [`SimpleException`] cannot own.
-///
-/// The value keeps its identity, so `return obj` in a generator reaches
-/// `except StopIteration as e: e.value is obj`. Flattened so dumps written
-/// before the value existed still load.
+/// Raised objects keep their live Python payload on the heap. StopIteration owns
+/// its value; SystemExit owns its positional argument tuple, including a single None.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExceptionValue {
     #[serde(flatten)]
     pub(crate) exception: SimpleException,
-    /// Owned: the `StopIteration.value`, `None` when it was never given. Boxed
+    /// Owned payload, absent for message-only exceptions. Boxed
     /// so the payload stays inside `HeapData`'s 64-bit size.
     #[serde(rename = "V", default, skip_serializing_if = "Option::is_none")]
     pub(crate) value: Option<Box<Value>>,
 }
 
 impl ExceptionValue {
+    /// One positional argument is the code itself. With multiple arguments CPython
+    /// exposes the identical tuple as both `args` and `code`.
+    pub(crate) fn system_exit_code(&self, vm: &VM<'_>) -> Value {
+        if let Some(args) = self.value.as_deref() {
+            let tuple = args.get_as::<Tuple>(vm.heap).expect("SystemExit stores its args tuple");
+            match tuple.as_slice() {
+                [one] => one.clone_with_heap(vm.heap),
+                _ => args.clone_with_heap(vm.heap),
+            }
+        } else {
+            // Older snapshots and exceptions supplied by the host carry just a message.
+            self.stop_iteration_value(vm)
+        }
+    }
+
     /// A new reference to `StopIteration.value`: the stored value, else the message
     /// of one built from text alone (raised by the host), else `None`.
     pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
@@ -3365,6 +3403,7 @@ impl SimpleException {
         frame.hide_caret = matches!(self.exc_type, ExcType::ImportError | ExcType::ModuleNotFoundError);
         ExceptionRaise {
             snippet_frame: Some(Box::new(frame)),
+            native_exit: None,
             ..self.into()
         }
     }
@@ -3375,7 +3414,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         Type::from(self.get(vm.heap).exc_type).into()
     }
 
-    /// Gets `args`, exception chaining attributes and `StopIteration.value`.
+    /// Gets exception arguments, chaining attributes, StopIteration.value and SystemExit.code.
     /// Returns `None` for all other attributes.
     pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
         let name = attr.static_string(vm);
@@ -3385,31 +3424,44 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderContext) => chained_value(exc.context(), vm),
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => match &exc.value {
+                Some(args) if exc.exc_type == ExcType::SystemExit => args.clone_with_heap(vm.heap),
                 Some(value) => allocate_tuple(smallvec![value.clone_with_heap(vm.heap)], vm.heap),
                 None => args_tuple(exc.arg.as_deref(), vm),
             },
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
+            _ if exc.exc_type == ExcType::SystemExit && attr.as_str(vm) == "code" => exc.system_exit_code(vm),
             _ => return None,
         };
         Some(CallResult::Value(value))
     }
 
-    /// `repr(exc)`, formatting a `StopIteration` value with its own `repr`.
+    /// Format the stored arguments with their Python representations.
     pub(crate) fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        let Some(value) = self.stop_value(vm) else {
+        let Some(value) = self.payload_argument(vm) else {
             return Ok(self.get(vm.heap).exception.py_repr_fmt(f)?);
         };
         defer_drop!(value, vm);
         // The value can hold the exception itself, or nest exceptions arbitrarily deep.
         let mut guard = vm.recursion_guard()?;
-        f.write_str("StopIteration(")?;
+        let exc = self.get(guard.heap);
+        write!(f, "{}", exc.exc_type)?;
+        if exc.exc_type == ExcType::SystemExit
+            && exc
+                .value
+                .as_deref()
+                .and_then(|v| v.get_as::<Tuple>(guard.heap))
+                .is_some_and(|t| t.as_slice().len() > 1)
+        {
+            return value.py_repr_fmt(f, &mut guard, heap_ids);
+        }
+        f.write_char('(')?;
         value.py_repr_fmt(f, &mut guard, heap_ids)?;
         Ok(f.write_char(')')?)
     }
 
-    /// `str(exc)`: a `StopIteration` value's own `str`, else the message.
+    /// A single argument supplies its own string form. Several arguments print as a tuple.
     pub(crate) fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        let Some(value) = self.stop_value(vm) else {
+        let Some(value) = self.payload_argument(vm) else {
             return Ok(Value::from_str(self.get(vm.heap).exception.py_str(), vm.heap));
         };
         defer_drop!(value, vm);
@@ -3417,12 +3469,16 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         value.py_str(&mut guard)
     }
 
-    /// A new reference to the `StopIteration` value, released before it is formatted.
-    fn stop_value(&self, vm: &VM<'h>) -> Option<Value> {
-        self.get(vm.heap)
-            .value
-            .as_ref()
-            .map(|value| value.clone_with_heap(vm.heap))
+    /// Take a reference before calling a payload's Python formatting methods.
+    fn payload_argument(&self, vm: &VM<'h>) -> Option<Value> {
+        let exc = self.get(vm.heap);
+        exc.value.as_deref().map(|value| {
+            if exc.exc_type == ExcType::SystemExit {
+                exc.system_exit_code(vm)
+            } else {
+                value.clone_with_heap(vm.heap)
+            }
+        })
     }
 }
 
@@ -3454,6 +3510,9 @@ pub struct ExceptionRaise {
     pub frame: Option<RawStackFrame>,
     /// Resolved innermost location of a rejected snippet, independent of its discarded intern IDs.
     pub snippet_frame: Option<Box<StackFrame>>,
+    /// Links a synchronous callback error to its live SystemExit in the running VM.
+    #[serde(skip)]
+    pub(crate) native_exit: Option<Arc<()>>,
     /// Whether to hide the caret marker when creating the stack frame.
     ///
     /// CPython doesn't show carets for attribute GET errors, but does show them
@@ -3468,6 +3527,7 @@ impl From<SimpleException> for ExceptionRaise {
             exc,
             frame: None,
             snippet_frame: None,
+            native_exit: None,
             hide_caret: false,
         }
     }
@@ -3479,12 +3539,61 @@ impl From<MontyException> for ExceptionRaise {
             exc: exc.into(),
             frame: None,
             snippet_frame: None,
+            native_exit: None,
             hide_caret: false,
         }
     }
 }
 
 impl ExceptionRaise {
+    /// Resolve the process status while the uncaught exception's code is still on the heap.
+    /// CPython converts an integer through a signed 64-bit value and then a C int.
+    pub(crate) fn resolve_system_exit(&mut self, value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
+        if self.exc.exc_type != ExcType::SystemExit {
+            return Ok(());
+        }
+        let Some(exc) = value.get_as::<ExceptionValue>(vm.heap) else {
+            return Ok(());
+        };
+        if exc.value.is_none() {
+            return Ok(());
+        }
+        let code = exc.system_exit_code(vm);
+        defer_drop!(code, vm);
+        let (status, message) = match code.py_value(vm) {
+            PyValue::None => (Some(0), Some("None".to_owned())),
+            PyValue::Bool(b) => (Some(i32::from(b)), Some(if b { "True" } else { "False" }.to_owned())),
+            PyValue::Int(i) => {
+                // An overflowing integer exits silently with -1, even if its decimal
+                // representation would exceed Python's integer-to-string digit limit.
+                let value = i.to_i64(vm);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "CPython narrows the signed exit code to C int"
+                )]
+                let status = value.unwrap_or(-1) as i32;
+                (Some(status), value.map(|v| v.to_string()))
+            }
+            _ => {
+                let message = match code.py_str(vm) {
+                    Ok(text) => {
+                        defer_drop!(text, vm);
+                        text.as_str(vm).expect("str returns a string").to_owned()
+                    }
+                    // CPython still writes the terminating newline if __str__ raises.
+                    Err(RunError::Exc(_)) => String::new(),
+                    Err(error) => return Err(error),
+                };
+                (None, Some(message))
+            }
+        };
+        self.exc.arg = message;
+        if let Some(status) = status {
+            self.exc.data = ExcData::SystemExitStatus(status);
+        }
+        Ok(())
+    }
+
     /// Heap bytes a clone allocates for the message, structured payload, and frames.
     fn clone_allocation_size(&self) -> usize {
         self.exc
@@ -3593,7 +3702,7 @@ impl ExceptionRaise {
 /// Heap bytes a clone of `data` allocates for its boxed structured payload.
 fn exc_data_clone_size(data: &ExcData) -> usize {
     match data {
-        ExcData::None => 0,
+        ExcData::None | ExcData::SystemExitStatus(_) => 0,
         ExcData::Unicode(data) => mem::size_of::<UnicodeErrorData>()
             .saturating_add(data.encoding.len())
             .saturating_add(data.reason.len())
@@ -3791,6 +3900,7 @@ fn without_caret(exc: SimpleException) -> RunError {
         exc,
         frame: None,
         snippet_frame: None,
+        native_exit: None,
         hide_caret: true,
     })
 }
