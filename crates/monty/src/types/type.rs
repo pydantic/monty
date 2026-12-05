@@ -118,6 +118,14 @@ impl Type {
             .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
     }
 
+    /// The type in the MRO that declares `name` as a call-only method.
+    ///
+    /// These methods have no readable class attribute, but a class call still
+    /// dispatches on the receiver taken from the first argument.
+    pub(crate) fn lookup_call_only(self, name: StaticStrings) -> Option<Self> {
+        self.mro().find(|owner| owner.def().call_only.contains(&name))
+    }
+
     /// Calls registered methods on existing views, binding class methods to the receiver's class.
     pub(crate) fn call_attr<'h>(
         self,
@@ -163,6 +171,8 @@ impl Type {
         } else if let Some(value) = self.class_getattr(attr, vm) {
             defer_drop!(value, vm);
             vm.call_function(value, args)
+        } else if let Some(owner) = attr.static_string(vm).and_then(|name| self.lookup_call_only(name)) {
+            py_attrs::call_unbound_dynamic(owner, attr, args, vm)
         } else {
             args.drop_with(vm.heap);
             Err(self.attribute_error(attr, vm))

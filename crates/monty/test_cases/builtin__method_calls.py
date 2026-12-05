@@ -29,6 +29,17 @@ assert date.replace(date(2024, 1, 2), year=2025) == date(2025, 1, 2)
 assert time.isoformat(time(1, 2, 3), timespec='minutes') == '01:02'
 assert timedelta.total_seconds(timedelta(seconds=3)) == 3.0
 assert timezone.utcoffset(timezone.utc, None) == timedelta(0)
+
+# === Call-only methods through their type ===
+assert int.bit_length(3) == 2
+assert int.bit_count(3) == 2
+assert int.is_integer(3) is True
+assert int.as_integer_ratio(3) == (3, 1)
+assert int.conjugate(3) == 3
+assert int.bit_length(True) == 1
+assert bool.bit_length(True) == 1
+assert bool.bit_length(3) == 2
+assert slice.indices(slice(1, 5, 2), 10) == (1, 5, 2)
 pattern = re.compile('(a)')
 match = re.Pattern.search(pattern, 'a')
 assert re.Match.group(match, 1) == 'a'
@@ -42,6 +53,12 @@ for invalid, expected_error in [
     (lambda: str.replace('foo'), 'replace() takes at least 2 positional arguments (0 given)'),
     (lambda: list.append((), [1]), "descriptor 'append' for 'list' objects doesn't apply to a 'tuple' object"),
     (lambda: tuple.count([], [1]), "descriptor 'count' for 'tuple' objects doesn't apply to a 'list' object"),
+    (lambda: int.bit_length(), 'unbound method int.bit_length() needs an argument'),
+    (
+        lambda: int.bit_length(3.0),
+        "descriptor 'bit_length' for 'int' objects doesn't apply to a 'float' object",
+    ),
+    (lambda: slice.indices(10), "descriptor 'indices' for 'slice' objects doesn't apply to a 'int' object"),
     (
         lambda: date.isoformat(None),
         "descriptor 'isoformat' for 'datetime.date' objects doesn't apply to a 'NoneType' object",
