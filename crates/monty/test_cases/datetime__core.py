@@ -1897,3 +1897,27 @@ try:
     assert False
 except TypeError as e:
     assert str(e) == 'date.toordinal() takes no arguments (1 given)'
+
+# === isocalendar ===
+_iso_calendar = datetime.date(2024, 5, 6).isocalendar()
+assert _iso_calendar == (2024, 19, 1)
+assert (_iso_calendar.year, _iso_calendar.week, _iso_calendar.weekday) == (2024, 19, 1)
+assert repr(_iso_calendar) == 'datetime.IsoCalendarDate(year=2024, week=19, weekday=1)'
+assert datetime.datetime(2024, 5, 6, 12, 30).isocalendar() == _iso_calendar
+
+# ISO week years can differ from the calendar year.
+assert datetime.date(2020, 12, 31).isocalendar() == (2020, 53, 4)
+assert datetime.date(2021, 1, 1).isocalendar() == (2020, 53, 5)
+assert datetime.date(2019, 12, 30).isocalendar() == (2020, 1, 1)
+assert datetime.date(1, 1, 1).isocalendar() == (1, 1, 1)
+assert datetime.date(9999, 12, 31).isocalendar() == (9999, 52, 5)
+
+for _date in (
+    datetime.date(2024, 5, 6),
+    datetime.datetime(2024, 5, 6, 23, 59),
+):
+    try:
+        _date.isocalendar(1)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == 'date.isocalendar() takes no arguments (1 given)'
