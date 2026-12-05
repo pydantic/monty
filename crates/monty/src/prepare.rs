@@ -737,7 +737,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                                 // Handle raising a builtin exception type without instantiation,
                                 // e.g. `raise TypeError`. Transform into `raise TypeError()`
                                 // so the exception is properly instantiated before being raised.
-                                Expr::Builtin(b) => {
+                                Expr::Builtin(b @ Builtins::Type(ty)) if ty.exc_type().is_some() => {
                                     let call_expr = Expr::Call {
                                         callable: Callable::Builtin(b),
                                         args: Box::new(ArgExprs::Empty),

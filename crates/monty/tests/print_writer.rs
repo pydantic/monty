@@ -222,6 +222,25 @@ fn print_empty() {
 }
 
 #[test]
+fn raise_non_exception_builtins() {
+    for name in ["print", "len", "abs", "sorted", "int", "str", "dict", "range"] {
+        let code = format!("raise {name}");
+        let mut ex = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let mut output = String::new();
+        let err = ex
+            .run(
+                vec![],
+                ResourceTracker::default(),
+                PrintWriter::collect_string(&mut output),
+            )
+            .expect_err("raising a non-exception builtin should fail");
+        assert_eq!(err.exc_type(), ExcType::TypeError, "raise {name}");
+        assert_eq!(err.message(), Some("exceptions must derive from BaseException"), "raise {name}");
+        assert!(output.is_empty(), "raise {name} printed {output:?}");
+    }
+}
+
+#[test]
 fn print_integers() {
     assert_snapshot!(run_and_capture("print(1, 2, 3)"), @"1 2 3
 ");
