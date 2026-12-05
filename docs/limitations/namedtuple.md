@@ -13,9 +13,11 @@ and the inherited `tuple` surface (membership, `count`, `index`, ordering
 against plain tuples and other namedtuple classes alike, slicing,
 concatenation, and repetition, each producing a plain `tuple`). `_fields`,
 `_field_defaults`, `_make`, `_replace` and `_asdict` require a
-`collections.namedtuple` class: `sys.version_info`, `time.gmtime()`, `date.isocalendar()` and host-supplied named
+`collections.namedtuple` class: `sys.version_info`, `time.gmtime()` and host-supplied named
 tuples model CPython *structseqs*, which expose none of them
 (`sys.version_info._fields` raises `AttributeError`, as in CPython).
+CPython's `date.isocalendar()` returns the dedicated tuple subclass `datetime.IsoCalendarDate`, which likewise
+exposes none of these APIs.
 
 ## Divergences
 
