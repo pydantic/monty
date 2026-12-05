@@ -24,6 +24,33 @@ def all_pos_only(a, b, c, /):
 
 assert all_pos_only(1, 2, 3) == 6
 
+try:
+    all_pos_only(**{'unknown': [], 'c': {}, 'b': []})
+    assert False, 'expected TypeError for positional-only arguments passed by keyword'
+except TypeError as exc:
+    assert str(exc) == "all_pos_only() got some positional-only arguments passed as keyword arguments: 'b, c'"
+
+try:
+    pos_only(1, 2, 3, c=[], a={})
+    assert False, 'expected TypeError for the duplicate argument'
+except TypeError as exc:
+    assert str(exc) == "pos_only() got multiple values for argument 'c'"
+
+
+def pos_only_and_kwargs(positional_parameter, /, **kwargs):
+    return positional_parameter, kwargs
+
+
+name = ''.join(['positional_', 'parameter'])
+assert pos_only_and_kwargs(1, **{name: 2}) == (1, {'positional_parameter': 2})
+_, forwarded_kwargs = pos_only_and_kwargs(1, **{name: 2})
+assert next(iter(forwarded_kwargs)) is name
+try:
+    pos_only_and_kwargs(**{name: 2})
+    assert False, 'expected TypeError for the missing positional argument'
+except TypeError as exc:
+    assert str(exc) == "pos_only_and_kwargs() missing 1 required positional argument: 'positional_parameter'"
+
 
 # === Multiple parameter groups ===
 def multi_group(a, /, b, c):

@@ -24,9 +24,9 @@ use crate::{
         LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
         long_int::INT_MAX_STR_DIGITS,
         sequence::SequenceItems,
-        str::{StringRepr, string_repr_fmt},
+        str::{PyStr, StringRepr, string_repr_fmt},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Result type alias for operations that can produce a runtime error.
@@ -85,9 +85,14 @@ pub(crate) trait ExcTypeExt: Sized {
     /// a `py_call_attr` fall-through leaks a reference per call — something
     /// sandboxed code can repeat in a loop.
     #[must_use]
-    fn attribute_error_method(type_name: impl Display, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunError {
+    fn attribute_error_method<'h>(
+        type_name: impl Display,
+        attr: &PyStr<'h>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunError {
         args.drop_with(vm);
-        Self::attribute_error(type_name, attr.as_str(vm.interns))
+        Self::attribute_error(type_name, attr.as_str(vm))
     }
 
     /// Creates an AttributeError for a missing attribute on a class object.
@@ -709,14 +714,12 @@ pub(crate) trait ExcTypeExt: Sized {
         }
     }
 
-    /// Creates a TypeError for positional-only parameter passed as keyword.
-    ///
-    /// Matches CPython's format: `{name}() got some positional-only arguments passed as keyword arguments: '{param}'`
+    /// Reports positional-only parameters passed by keyword, with `params` comma-separated in declaration order.
     #[must_use]
-    fn type_error_positional_only(name: &str, param: &str) -> RunError {
+    fn type_error_positional_only(name: &str, params: &str) -> RunError {
         SimpleException::new_msg(
             ExcType::TypeError,
-            format!("{name}() got some positional-only arguments passed as keyword arguments: '{param}'"),
+            format!("{name}() got some positional-only arguments passed as keyword arguments: '{params}'"),
         )
         .into()
     }
@@ -3527,15 +3530,8 @@ impl<'h> HeapRead<'h, ExceptionValue> {
     }
 
     /// Reads exception arguments, chaining attributes, or type-specific attributes.
-    pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<CallResult> {
-        // Interned names match by ID; `args` and `value` can also arrive as dynamic strings.
-        let name = attr
-            .static_string(vm.interns)
-            .or_else(|| match attr.as_str(vm.interns) {
-                "args" => Some(StaticStrings::Args),
-                "value" => Some(StaticStrings::Value),
-                _ => None,
-            });
+    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
+        let name = attr.static_string(vm);
         let exc = self.get(vm.heap);
         let value = match name {
             Some(StaticStrings::DunderCause) => value_from_heap_id(exc.cause(), vm),
@@ -3543,7 +3539,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => self.args_tuple(vm),
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.argument_or_message(vm),
-            _ if exc.exc_type == ExcType::SystemExit && attr.as_str(vm.interns) == "code" => {
+            _ if exc.exc_type == ExcType::SystemExit && attr.as_str(vm) == "code" => {
                 exc.argument_or_message(vm)
             }
             _ => return None,

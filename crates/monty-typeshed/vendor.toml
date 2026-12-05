@@ -11,6 +11,7 @@ additions = ["_typeshed/_monty.pyi", "asyncio.pyi", "sys.pyi"]
 files = [
     "VERSIONS",
     "_collections_abc.pyi",
+    "_heapq.pyi",
     "_io.pyi",
     "_stat.pyi",
     "_typeshed/__init__.pyi",
@@ -37,6 +38,7 @@ files = [
     "functools.pyi",
     "genericpath.pyi",
     "hashlib.pyi",
+    "heapq.pyi",
     "io.pyi",
     "itertools.pyi",
     "json/__init__.pyi",
@@ -57,6 +59,7 @@ files = [
     "textwrap.pyi",
     "this.pyi",
     "time.pyi",
+    "token.pyi",
     "tomllib.pyi",
     "types.pyi",
     "typing.pyi",

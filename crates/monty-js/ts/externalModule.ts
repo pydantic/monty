@@ -115,6 +115,7 @@ const KEYWORDS = new Set([
 
 /** Keep in sync with `monty-types::SANDBOX_MODULE_NAMES`; these imports never reach the host. */
 const SANDBOX_MODULES = new Set([
+  '_heapq',
   '_io',
   '_stat',
   'annotationlib',
@@ -134,6 +135,7 @@ const SANDBOX_MODULES = new Set([
   'functools',
   'gc',
   'hashlib',
+  'heapq',
   'io',
   'itertools',
   'json',
@@ -151,6 +153,7 @@ const SANDBOX_MODULES = new Set([
   'textwrap',
   'this',
   'time',
+  'token',
   'tomllib',
   'typing',
   'unicodedata',

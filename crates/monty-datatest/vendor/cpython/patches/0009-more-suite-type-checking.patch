@@ -3,7 +3,13 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 
 --- a/test/test_dictcomps.py
 +++ b/test/test_dictcomps.py
-@@ -74,11 +74,11 @@
+@@ -1,4 +1,4 @@
+ import unittest
+
+-from test.support import BrokenIter
++from test.support import BrokenIter  # ty: ignore[import-not-found]
+
+@@ -76,11 +76,11 @@
  
      def test_illegal_assignment(self):
          with self.assertRaisesRegex(SyntaxError, "cannot assign"):
@@ -17,14 +23,12 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
                      "exec")
  
      def test_evaluation_order(self):
-@@ -128,8 +128,8 @@
+@@ -130,7 +130,7 @@
          self.assertEqual({i: i*i for i in (*range(4),)}, expected)
  
      def test_exception_locations(self):
 -        import traceback
--        from test.support import BrokenIter
 +        import traceback  # ty: ignore[import-not-found]
-+        from test.support import BrokenIter  # ty: ignore[import-not-found]
  
          # The location of an exception raised from __init__ or
          # __next__ should should be the iterator expression
@@ -106,16 +110,23 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
  
 --- a/test/test_strftime.py
 +++ b/test/test_strftime.py
-@@ -37,7 +37,7 @@
+@@ -5,5 +5,5 @@
+ import sys
+ import re
+-from test import support
++from test import support  # ty: ignore[missing-module-member]
+ import time
+ import unittest
+@@ -38,7 +38,7 @@
          if now[3] < 12: self.ampm='(AM|am)'
          else: self.ampm='(PM|pm)'
  
 -        jan1 = time.struct_time(
-+        jan1 = time.struct_time(  # ty: ignore[unresolved-attribute]
++        jan1 = time.struct_time(  # ty: ignore[missing-attribute]
              (
                  now.tm_year,  # Year
                  1,  # Month (January)
-@@ -66,13 +66,13 @@
+@@ -67,7 +67,7 @@
          self.now = now
  
      def setUp(self):
@@ -124,32 +135,21 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
          saved_locale = setlocale(LC_TIME)
          setlocale(LC_TIME, 'C')
          self.addCleanup(setlocale, LC_TIME, saved_locale)
- 
-     def test_strftime(self):
--        from test import support
-+        from test import support  # ty: ignore[import-not-found]
- 
-         now = time.time()
-         self._update_variables(now)
-@@ -91,8 +91,8 @@
+@@ -90,7 +90,7 @@
                  self.strftest2(arg)
  
      def strftest1(self, now):
 -        import calendar
--        from test import support
 +        import calendar  # ty: ignore[import-not-found]
-+        from test import support  # ty: ignore[import-not-found]
  
          if support.verbose:
              print("strftime test for", time.ctime(now))
-@@ -142,8 +142,8 @@
+@@ -140,7 +140,7 @@
                            % (e[0], e[2], e[1], result))
  
      def strftest2(self, now):
 -        import calendar
--        from test import support
 +        import calendar  # ty: ignore[import-not-found]
-+        from test import support  # ty: ignore[import-not-found]
  
          nowsecs = str(int(now))[:-1]
          now = self.now
@@ -163,7 +163,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
  import unittest
  
 -from . import burntsushi, tomllib
-+from . import burntsushi  # ty: ignore[import-not-found]
++from . import burntsushi  # ty: ignore[missing-module-member]
  
  
  class MissingFile:
@@ -208,7 +208,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
              ("one", "two", 3, "four", "five"),
          ]:
 -            with self.assertWarns(DeprecationWarning):
-+            with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-attribute, unresolved-reference]
++            with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
                  e = tomllib.TOMLDecodeError(*args)  # type: ignore[arg-type]
              self.assertEqual(e.args, args)
  
@@ -221,11 +221,11 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 -        self.assertEqual(e.pos, pos)
 -        self.assertEqual(e.lineno, 3)
 -        self.assertEqual(e.colno, 2)
-+        self.assertEqual(e.msg, msg)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.doc, doc)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.pos, pos)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.lineno, 3)  # ty: ignore[unresolved-attribute]
-+        self.assertEqual(e.colno, 2)  # ty: ignore[unresolved-attribute]
++        self.assertEqual(e.msg, msg)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.doc, doc)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.pos, pos)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.lineno, 3)  # ty: ignore[missing-attribute]
++        self.assertEqual(e.colno, 2)  # ty: ignore[missing-attribute]
 --- a/test/test_unicode_identifiers.py
 +++ b/test/test_unicode_identifiers.py
 @@ -15,11 +15,11 @@
