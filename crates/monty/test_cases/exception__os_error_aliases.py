@@ -73,6 +73,9 @@ check_local_shadowing(KeyError)
 assert IOError is OSError
 assert EnvironmentError is OSError
 
+# Keep both builtin types in the REPL snapshot after their names are shadowed.
+os_error_aliases = (IOError, EnvironmentError)
+
 # === Global names override the builtin fallback ===
 IOError = KeyError
 EnvironmentError = ValueError
