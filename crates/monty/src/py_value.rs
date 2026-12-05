@@ -668,13 +668,6 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        // A recursive SystemExit repr is abbreviated by the container in its args.
-        // Marking the exception itself would hide that inner container's representation.
-        if let Self::Exception(exc) = self
-            && exc.get(vm.heap).exc_type() == ExcType::SystemExit
-        {
-            return self.repr_inner(f, vm, heap_ids);
-        }
         if let Some(id) = self.repr_heap_id() {
             if heap_ids.contains(&id) {
                 Ok(f.write_str(match self {

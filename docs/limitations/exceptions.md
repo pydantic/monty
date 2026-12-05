@@ -43,23 +43,20 @@ The CLI can report `IndentationError` and `TabError` while reading interactive i
 
 ## Constructor signature
 
-Most exception constructors accept zero arguments or one string. `StopIteration` accepts one
-argument of any type and keeps it as `.value`. `SystemExit(*args)` keeps its positional arguments.
-Its `.code` is `None` for no arguments, the argument itself for one, and the argument tuple for two or more.
-
-Monty exposes `SystemExit.code` and `.args` as read-only attributes.
-A failed asyncio task stores the exception message and can lose the original argument objects when another task catches its exception.
-The Python worker protocol carries the exception message and type. It does not reconstruct the original argument objects on the host.
-
+All exception constructors accept **zero or one string argument** only, except `StopIteration`, which accepts one
+argument of any type and keeps it as `.value`.
+The CLI REPL accepts `raise SystemExit` and `raise SystemExit('message')`.
+Integer exit codes require an integer exception argument, which the sandbox does not support.
 Multi-argument forms used in CPython (e.g. `OSError(errno, strerror, filename)`,
 `UnicodeDecodeError(encoding, obj, start, end, reason)`) are
 not supported; passing more than one argument raises an internal error.
 
 ## Attributes
 
-- `exc.args` — the positional argument tuple.
+- `exc.args` — a tuple with 0 or 1 elements. Always a `tuple`, even when
+    empty.
 
-- `str(exc)` — returns the empty string for no arguments, the string form of a single argument, or the tuple representation for several.
+- `str(exc)` — returns the single message string, or `""` if none.
 
 - `KeyError` always carries the missing key's `str()` text rather than the key
     itself, so `str(exc)` and `repr(exc)` quote non-string keys:

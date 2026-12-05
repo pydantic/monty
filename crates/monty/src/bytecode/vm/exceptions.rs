@@ -1,9 +1,6 @@
 //! Exception handling helpers for the VM.
 
-use std::{
-    fmt::{self, Write},
-    sync::Arc,
-};
+use std::fmt::{self, Write};
 
 use monty_types::ResourceError;
 
@@ -159,7 +156,6 @@ impl VM<'_> {
             exc: simple_exc,
             frame,
             snippet_frame: None,
-            native_exit: None,
             hide_caret: false,
         })
     }
@@ -420,7 +416,6 @@ impl VM<'_> {
             exc: SimpleException::new(ExcType::AssertionError, msg),
             frame,
             snippet_frame: None,
-            native_exit: None,
             hide_caret: false,
         })
     }
@@ -476,19 +471,10 @@ impl VM<'_> {
         } else {
             // Nothing to reuse: build it from `error`, borrowed rather than
             // cloned since it is a local and so cannot alias `self`.
-            let RunError::Exc(exc) = &mut error else {
+            let RunError::Exc(exc) = &error else {
                 unreachable!("terminal errors returned above")
             };
-            if let Some(marker) = exc.native_exit.take()
-                && let Some(index) = self
-                    .native_exits
-                    .iter()
-                    .position(|(key, _)| key.as_ptr() == Arc::as_ptr(&marker))
-            {
-                self.native_exits.swap_remove(index).1
-            } else {
-                self.create_exception_value(exc)
-            }
+            self.create_exception_value(exc)
         };
         if let Err(error) = self.attach_context(&exc_value) {
             exc_value.drop_with(self);
@@ -587,11 +573,6 @@ impl VM<'_> {
                 // No more frames - exception is unhandled
                 let is_spawned = this.is_spawned_task();
 
-                if let RunError::Exc(raise) = &mut error
-                    && let Err(format_error) = raise.resolve_system_exit(exc_value, this)
-                {
-                    return ExceptionHandlingResult::Unhandled(format_error);
-                }
                 // Drop exc_value before potentially switching tasks
                 drop(exc_guard);
 
@@ -636,19 +617,6 @@ impl VM<'_> {
                 }
             }
             if should_return {
-                if let RunError::Exc(raise) = &mut error
-                    && raise.exc.exc_type() == ExcType::SystemExit
-                {
-                    let (value, this) = exc_guard.into_parts();
-                    // A builtin may consume a callback's error. Such an expired marker
-                    // must never supply the value for a later, unrelated raise.
-                    for (_, expired) in this.native_exits.extract_if(.., |(key, _)| key.strong_count() == 0) {
-                        expired.drop_with(this.heap);
-                    }
-                    let marker = Arc::new(());
-                    this.native_exits.push((Arc::downgrade(&marker), value));
-                    raise.native_exit = Some(marker);
-                }
                 return ExceptionHandlingResult::Unhandled(error);
             }
             // Look up the caller's handler at the faulting call, not its return IP

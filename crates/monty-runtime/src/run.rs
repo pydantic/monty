@@ -10,6 +10,7 @@ use std::env;
 use std::{
     fmt, fs,
     io::{self, BufRead, IsTerminal},
+    process::ExitCode,
     thread,
     time::{Duration, Instant},
 };
@@ -24,9 +25,9 @@ use monty::{MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress
 use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
 use monty_type_checking::{SourceFile, TypeChecker};
 use monty_types::{
-    CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcData, ExcType, ExtFunctionResult, MontyException,
-    MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits, ResourceTracker,
-    SOURCE_SCAN_THRESHOLD, SleepMode, TypeCheckingConfig, find_module_file, memory_limit_with_headroom, validate_cwd,
+    CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, MontyException, MontyObject,
+    NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits, ResourceTracker, SOURCE_SCAN_THRESHOLD,
+    SleepMode, TypeCheckingConfig, find_module_file, memory_limit_with_headroom, validate_cwd,
 };
 use rustyline::{DefaultEditor, error::ReadlineError};
 #[cfg(feature = "telemetry")]
@@ -49,18 +50,18 @@ const EXT_FUNCTIONS: bool = false;
 /// Runs the CLI inside a `run monty` span, having configured the exporter.
 /// Split from [`run_cli`] so the whole stack compiles away without the feature.
 #[cfg(feature = "telemetry")]
-pub(crate) fn run(cli: Cli) -> i32 {
+pub(crate) fn run(cli: Cli) -> ExitCode {
     let logfire = match configure_logfire() {
         Ok(logfire) => logfire,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: failed to configure telemetry: {err}");
-            return 1;
+            return ExitCode::FAILURE;
         }
     };
     let run_span = logfire.as_ref().map(|_| logfire::span!("run monty", success = Empty,));
     let exit_code = run_cli(cli);
     if let Some(run_span) = run_span {
-        run_span.record("success", exit_code == 0);
+        run_span.record("success", exit_code == ExitCode::SUCCESS);
     }
     exit_code
 }
@@ -68,7 +69,7 @@ pub(crate) fn run(cli: Cli) -> i32 {
 /// Runs the CLI with no telemetry linked in — the default build, where
 /// `LOGFIRE_TOKEN` is ignored rather than diagnosed.
 #[cfg(not(feature = "telemetry"))]
-pub(crate) fn run(cli: Cli) -> i32 {
+pub(crate) fn run(cli: Cli) -> ExitCode {
     run_cli(cli)
 }
 
@@ -91,7 +92,7 @@ fn configure_logfire() -> Result<Option<logfire::ShutdownGuard>, logfire::Config
 }
 
 /// Dispatches a parsed standalone CLI invocation.
-fn run_cli(cli: Cli) -> i32 {
+fn run_cli(cli: Cli) -> ExitCode {
     // `Some` enables the check and carries how its diagnostics are rendered.
     let type_check = cli.type_check.then(|| TypeCheckingConfig {
         format: cli.type_check_format.unwrap_or_default(),
@@ -102,7 +103,7 @@ fn run_cli(cli: Cli) -> i32 {
         Ok(limits) => limits,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return 1;
+            return ExitCode::FAILURE;
         }
     };
     let hard_memory_limit = memory_limit_with_headroom(limits.max_memory, type_check.is_some());
@@ -114,14 +115,14 @@ fn run_cli(cli: Cli) -> i32 {
         Ok(None) => (None, None),
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return 1;
+            return ExitCode::FAILURE;
         }
     };
     let max_sleep = match cli.max_sleep() {
         Ok(max_sleep) => max_sleep,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return 1;
+            return ExitCode::FAILURE;
         }
     };
     let host = HostOs {
@@ -133,14 +134,14 @@ fn run_cli(cli: Cli) -> i32 {
         Ok(cwd) => cwd,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return 1;
+            return ExitCode::FAILURE;
         }
     };
 
     if let Some(cmd) = cli.command {
         if cli.file.is_some() {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: cannot specify both -c and a file");
-            return 1;
+            return ExitCode::FAILURE;
         }
         return if cli.interactive {
             dispatch_repl("<string>", &cmd, limits, host, &cwd)
@@ -161,7 +162,7 @@ fn run_cli(cli: Cli) -> i32 {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-                return 1;
+                return ExitCode::FAILURE;
             }
         };
         return if cli.interactive {
@@ -191,12 +192,12 @@ fn dispatch_script(
     limits: ResourceLimits,
     host: HostOs,
     cwd: &str,
-) -> i32 {
+) -> ExitCode {
     run_script(file_path, code, type_check, ResourceTracker::new(limits), host, cwd)
 }
 
 /// REPL analog of [`dispatch_script`].
-fn dispatch_repl(file_path: &str, code: &str, limits: ResourceLimits, host: HostOs, cwd: &str) -> i32 {
+fn dispatch_repl(file_path: &str, code: &str, limits: ResourceLimits, host: HostOs, cwd: &str) -> ExitCode {
     run_repl(file_path, code, ResourceTracker::new(limits), host, cwd)
 }
 
@@ -207,7 +208,8 @@ fn dispatch_repl(file_path: &str, code: &str, limits: ResourceLimits, host: Host
 /// execution or through the suspendable progress loop when mounts or external
 /// functions are enabled.
 ///
-/// An uncaught SystemExit supplies the process status.
+/// Returns `ExitCode::SUCCESS` for successful execution and
+/// `ExitCode::FAILURE` for parse/type/runtime failures.
 fn run_script(
     file_path: &str,
     code: String,
@@ -215,12 +217,12 @@ fn run_script(
     tracker: ResourceTracker,
     mut host: HostOs,
     cwd: &str,
-) -> i32 {
+) -> ExitCode {
     // ty recurses through the AST unguarded, so a source nested too deeply is rejected before it.
     if let Some(config) = type_check {
         if let Err(err) = type_check_nesting_exception(&code, file_path, SOURCE_SCAN_THRESHOLD) {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}:\n{err}");
-            return 1;
+            return ExitCode::FAILURE;
         }
         let start = Instant::now();
         let mut checker = TypeChecker::default();
@@ -246,35 +248,65 @@ fn run_script(
         Ok(ex) => ex.with_os_policy(host.os_policy()),
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}:\n{err}");
-            return 1;
+            return ExitCode::FAILURE;
         }
     };
     runner.set_cwd(cwd);
 
-    // Mounts and sleep budgets require the host to service suspensions. Both paths
-    // return the uncaught exception so SystemExit has the same meaning after a resume.
-    let start = Instant::now();
-    let result = if EXT_FUNCTIONS || host.suspends() {
-        runner.start(inputs, tracker, PrintWriter::Stdout).and_then(|progress| {
-            let mut suspensions = SuspensionBudget::from_progress(&progress);
-            run_until_complete(progress, &mut host, &mut suspensions)
-        })
-    } else {
-        runner.run(inputs, tracker, PrintWriter::Stdout)
-    };
-    let elapsed = FormattedDuration(start.elapsed());
-    match result {
-        Ok(value) => {
-            eprintln!("{DIM}{elapsed}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {value}");
-            0
-        }
-        Err(err) => {
-            if let Some(status) = system_exit_status(&err) {
-                return status;
+    // Use the start() + loop path when mounts are configured or external functions
+    // are enabled, since we need to intercept OsCalls.
+    if EXT_FUNCTIONS || host.suspends() {
+        let start = Instant::now();
+        let progress = match runner.start(inputs, tracker, PrintWriter::Stdout) {
+            Ok(p) => p,
+            Err(err) => {
+                let elapsed = start.elapsed();
+                eprintln!(
+                    "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}error{BOLD_RED:#}: {err}",
+                    FormattedDuration(elapsed)
+                );
+                return ExitCode::FAILURE;
             }
-            eprintln!("{DIM}{elapsed}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}error{BOLD_RED:#}: {err}");
-            1
+        };
+
+        let mut suspensions = SuspensionBudget::from_progress(&progress);
+        match run_until_complete(progress, &mut host, &mut suspensions) {
+            Ok(value) => {
+                let elapsed = start.elapsed();
+                eprintln!(
+                    "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {value}",
+                    FormattedDuration(elapsed)
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                let elapsed = start.elapsed();
+                eprintln!(
+                    "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}error{BOLD_RED:#}: {err}",
+                    FormattedDuration(elapsed)
+                );
+                ExitCode::FAILURE
+            }
         }
+    } else {
+        let start = Instant::now();
+        let value = match runner.run(inputs, tracker, PrintWriter::Stdout) {
+            Ok(p) => p,
+            Err(err) => {
+                let elapsed = start.elapsed();
+                eprintln!(
+                    "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}error{BOLD_RED:#}: {err}",
+                    FormattedDuration(elapsed)
+                );
+                return ExitCode::FAILURE;
+            }
+        };
+        let elapsed = start.elapsed();
+        eprintln!(
+            "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {value}",
+            FormattedDuration(elapsed)
+        );
+        ExitCode::SUCCESS
     }
 }
 
@@ -288,7 +320,7 @@ fn run_script(
 ///
 /// EOF, `exit` and a bare `SystemExit` end the session successfully. A
 /// `SystemExit` message, initialization failure or input failure sets a failing status.
-fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: HostOs, cwd: &str) -> i32 {
+fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: HostOs, cwd: &str) -> ExitCode {
     let mut suspensions = SuspensionBudget::new(&tracker);
     let mut repl = MontyRepl::new(file_path, tracker, CompileOptions::default()).with_os_policy(host.os_policy());
     repl.set_cwd(cwd);
@@ -307,7 +339,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         Ok(rl) => rl,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#} initializing editor: {err}");
-            return 1;
+            return ExitCode::FAILURE;
         }
     };
 
@@ -339,7 +371,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         };
         let line = match input {
             Ok(line) => Some(line),
-            Err(ReadlineError::Eof) if pending_snippet.is_empty() => return 0,
+            Err(ReadlineError::Eof) if pending_snippet.is_empty() => return ExitCode::SUCCESS,
             Err(ReadlineError::Eof) => None,
             Err(ReadlineError::Interrupted) => {
                 // Ctrl-C: discard pending input and start fresh
@@ -355,7 +387,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             }
             Err(err) => {
                 eprintln!("{BOLD_RED}error{BOLD_RED:#} reading input: {err}");
-                return 1;
+                return ExitCode::FAILURE;
             }
         };
 
@@ -366,7 +398,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
                 // must reach the lexer so it can diagnose the offending character.
                 match line.trim_end_matches([' ', '\t', '\x0c']) {
                     "" => continue,
-                    "exit" => return 0,
+                    "exit" => return ExitCode::SUCCESS,
                     _ => {}
                 }
             }
@@ -387,8 +419,14 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             }
             Ok(_) => {
                 if let Err(err) = execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions) {
-                    if let Some(status) = system_exit_status(&err) {
-                        return status;
+                    // Only an exception that escaped the entered code reaches the shell. A string
+                    // argument to SystemExit is its stderr message, even when it looks like a number.
+                    if err.exc_type() == ExcType::SystemExit {
+                        if let Some(message) = err.message() {
+                            eprintln!("{message}");
+                            return ExitCode::FAILURE;
+                        }
+                        return ExitCode::SUCCESS;
                     }
                     eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
                 }
@@ -400,22 +438,6 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         }
         pending_snippet.clear();
     }
-}
-
-/// Only an uncaught SystemExit ends the CLI. A numeric-looking string is still a
-/// message: CPython prints it on stderr and returns 1.
-fn system_exit_status(err: &MontyException) -> Option<i32> {
-    if err.exc_type() != ExcType::SystemExit {
-        return None;
-    }
-    Some(if let ExcData::SystemExitStatus(status) = err.data() {
-        *status
-    } else if let Some(message) = err.message() {
-        eprintln!("{message}");
-        1
-    } else {
-        0
-    })
 }
 
 /// Runs one snippet and restores the session even when Python raises. The caller needs
@@ -521,7 +543,7 @@ fn run_until_complete(
     mut progress: RunProgress,
     host: &mut HostOs,
     suspensions: &mut SuspensionBudget,
-) -> Result<MontyObject, MontyException> {
+) -> Result<MontyObject, String> {
     loop {
         // The CLI, as host, enforces `--max-suspensions`.
         if !matches!(progress, RunProgress::Complete(_))
@@ -533,21 +555,23 @@ fn run_until_complete(
                 RunProgress::NameLookup(lookup) => lookup.abort(exc, PrintWriter::Stdout),
                 RunProgress::ResolveFutures(state) => state.abort(exc, PrintWriter::Stdout),
                 RunProgress::Complete(_) => unreachable!("only suspensions are counted"),
-            }?;
+            }
+            .map_err(|err| format!("{err}"))?;
             continue;
         }
         match progress {
             RunProgress::Complete(value) => return Ok(value),
             RunProgress::FunctionCall(call) => {
-                let return_value =
-                    resolve_external_call(&call.function_name, &call.args).map_err(MontyException::runtime_error)?;
-                progress = call.resume(return_value, PrintWriter::Stdout)?;
+                let return_value = resolve_external_call(&call.function_name, &call.args)?;
+                progress = call
+                    .resume(return_value, PrintWriter::Stdout)
+                    .map_err(|err| format!("{err}"))?;
             }
             RunProgress::ResolveFutures(state) => {
-                return Err(MontyException::runtime_error(format!(
+                return Err(format!(
                     "async futures not supported in CLI: {:?}",
                     state.pending_call_ids()
-                )));
+                ));
             }
             RunProgress::NameLookup(lookup) => {
                 let result = if lookup.name == "add_ints" {
@@ -555,14 +579,16 @@ fn run_until_complete(
                 } else {
                     NameLookupResult::Undefined
                 };
-                progress = lookup.resume(result, PrintWriter::Stdout)?;
+                progress = lookup
+                    .resume(result, PrintWriter::Stdout)
+                    .map_err(|err| format!("{err}"))?;
             }
             RunProgress::OsCall(call) => {
                 let outcome = match host.refuse_sleep(&call.function_call) {
                     Some(exc) => call.abort(exc, PrintWriter::Stdout),
                     None => call.resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
                 };
-                progress = outcome?;
+                progress = outcome.map_err(|err| format!("{err}"))?;
             }
         }
     }

@@ -471,8 +471,6 @@ pub enum ExcData {
     /// `json.JSONDecodeError` attribute fields. Boxed like
     /// [`ExcData::Unicode`] to keep the enum small.
     Json(Box<JsonErrorData>),
-    /// Native process status for the standalone CLI. A string such as "2" remains a message.
-    SystemExitStatus(i32),
 }
 
 impl ExcData {

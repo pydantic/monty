@@ -455,13 +455,6 @@ fn exception_without_traceback_round_trips() {
     assert_eq!(back, exc);
 }
 
-#[test]
-fn system_exit_from_a_worker_keeps_its_message() {
-    let exc = MontyException::new(ExcType::SystemExit, Some("7".to_owned()));
-    let wire = pb::RaisedException::from(&exc.clone().with_data(ExcData::SystemExitStatus(7)));
-    assert_eq!(MontyException::try_from(wire).unwrap(), exc);
-}
-
 /// A raised exception whose type a newer peer added decodes as `Exception`, its message led by the name.
 #[test]
 fn unknown_raised_exception_falls_back_to_exception() {

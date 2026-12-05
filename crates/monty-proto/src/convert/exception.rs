@@ -78,8 +78,7 @@ pub(crate) fn exc_type_from_wire<E>(
 /// absent field rather than an empty message.
 fn pb_exc_data(data: &ExcData) -> Option<pb::ExcData> {
     match data {
-        // Worker exceptions keep their message. Only the standalone CLI exits its process.
-        ExcData::None | ExcData::SystemExitStatus(_) => None,
+        ExcData::None => None,
         ExcData::Unicode(unicode) => Some(pb::ExcData {
             kind: Some(pb::exc_data::Kind::Unicode(pb::UnicodeErrorData::from(
                 unicode.as_ref(),

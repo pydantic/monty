@@ -308,99 +308,10 @@ fn interactive_dash_exits_on_an_uncaught_system_exit() {
     }
 }
 
-/// POSIX wait status exposes the low byte. Windows preserves the signed 32-bit code.
 #[test]
-fn scripts_use_cpython_system_exit_status_and_stderr() {
-    for (argument, status, message) in [
-        ("", 0, ""),
-        ("None", 0, ""),
-        ("False", 0, ""),
-        ("True", 1, ""),
-        ("7", 7, ""),
-        ("-2", -2, ""),
-        ("260", 260, ""),
-        ("2**63", -1, ""),
-        ("10**5000", -1, ""),
-        ("'7'", 1, "7\n"),
-        ("''", 1, "\n"),
-        ("1, 'two'", 1, "(1, 'two')\n"),
-    ] {
-        let source = format!("raise SystemExit({argument})\n");
-        let status = if cfg!(windows) { status } else { status & 255 };
-        let check = |out: Output| {
-            assert_eq!(out.status.code(), Some(status), "{source}: {:?}", out.stderr);
-            assert!(out.stdout.is_empty(), "{source}");
-            assert_eq!(
-                String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
-                message,
-                "{source}"
-            );
-        };
-        if let Some(python) = env::var_os("MONTY_TEST_CPYTHON") {
-            check(run_with_stdin(Command::new(python).arg("-"), source.as_bytes()));
-        }
-        check(run_monty_with_stdin(&["-"], source.as_bytes()));
-    }
-}
-
-#[test]
-fn system_exit_after_host_call_and_during_interactive_input() {
-    let source = "import time; time.sleep(0); raise SystemExit(13)";
-    for args in [&["-c", source][..], &["--max-total-sleep", "0", "-c", source]] {
-        let out = run_monty_with_stdin(args, b"");
-        assert_eq!(out.status.code(), Some(13));
-        assert_eq!(out.stderr, b"");
-    }
-    assert_interactive_session(b"raise SystemExit(13)\nprint(0)\n", "", &[], 13);
-}
-
-#[test]
-fn a_host_callback_can_supply_the_exit_code() {
-    let source = "raise SystemExit(add_ints(2, 5))";
-    let result = run_monty_with_stdin(&["--max-total-sleep", "0", "-c", source], b"");
-    assert_eq!(result.status.code(), Some(7));
-    assert_eq!(result.stderr, b"");
-
-    // If the host aborts before the argument returns, the CLI reports the
-    // suspension failure. The SystemExit constructor has not run yet.
-    let result = run_monty_with_stdin(&["--max-suspensions", "0", "--max-total-sleep", "0", "-c", source], b"");
-    assert_eq!(result.status.code(), Some(1));
-    assert!(script_stderr(&result).contains("suspension limit 0 exceeded"));
-}
-
-#[test]
-fn system_exit_with_failing_str_still_ends_the_process() {
-    let check = |out: Output| {
-        assert_eq!(out.status.code(), Some(1));
-        assert_eq!(String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"), "\n");
-    };
-    for raised in ["ValueError('bad')", "SystemExit(3)"] {
-        let source =
-            format!("class Message:\n    def __str__(self):\n        raise {raised}\nraise SystemExit(Message())\n");
-        if let Some(python) = env::var_os("MONTY_TEST_CPYTHON") {
-            check(run_with_stdin(Command::new(python).arg("-"), source.as_bytes()));
-        }
-        check(run_monty_with_stdin(&["-"], source.as_bytes()));
-    }
-}
-
-#[test]
-fn exit_message_formatting_respects_the_memory_limit() {
-    let source = b"class Message:\n    def __str__(self):\n        return 'x' * (4 * 1024 * 1024)\nraise SystemExit(Message())\n";
-    let out = run_monty_with_stdin(&["--max-memory", "1048576", "-"], source);
-    let diagnostic = script_stderr(&out);
-    assert_eq!(out.status.code(), Some(1), "{diagnostic}");
-    assert!(diagnostic.contains("in __str__"), "{diagnostic}");
-    assert!(
-        diagnostic.contains("MemoryError: memory limit exceeded"),
-        "{diagnostic}"
-    );
-}
-
-#[test]
-fn repl_preserves_bindings_when_an_exit_argument_fails() {
-    for (argument, extra, error) in [
-        ("missing", &[][..], "NameError"),
+fn interactive_dash_preserves_bindings_after_host_errors() {
+    for (statement, extra, error) in [
+        ("print(missing)", &[][..], "NameError"),
         (
             "time.sleep(0)",
             &["--max-suspensions", "0"][..],
@@ -409,10 +320,11 @@ fn repl_preserves_bindings_when_an_exit_argument_fails() {
     ] {
         let mut args = vec!["--max-total-sleep", "0", "-i", "-"];
         args.extend_from_slice(extra);
-        let source = format!("import time\ncode = 17\nraise SystemExit({argument})\nraise SystemExit(code)\n");
+        let source = format!("import time\nvalue = 17\n{statement}\nprint(value)\n");
         let out = run_monty_with_stdin(&args, source.as_bytes());
         let diagnostic = script_stderr(&out);
-        assert_eq!(out.status.code(), Some(17), "{diagnostic}");
+        assert!(out.status.success(), "{diagnostic}");
+        assert_eq!(out.stdout, b"17\n");
         assert!(diagnostic.contains(error), "{diagnostic}");
     }
 }
@@ -441,20 +353,6 @@ fn stdin_nesting_error_stops_scripts_and_leaves_the_repl_usable() {
             assert_eq!(out.status.code(), Some(1), "{diagnostic}");
             assert_eq!(out.stdout, b"");
         }
-    }
-}
-
-#[test]
-fn invalid_options_report_an_error_before_running_stdin() {
-    for (flag, value) in [
-        ("--max-total-sleep", "NaN"),
-        ("--max-sleep", "NaN"),
-        ("--cwd", "relative"),
-    ] {
-        let out = run_monty_with_stdin(&[flag, value, "-"], b"raise SystemExit(17)\n");
-        let diagnostic = script_stderr(&out);
-        assert_eq!(out.status.code(), Some(1), "{diagnostic}");
-        assert!(diagnostic.contains(flag), "{diagnostic}");
     }
 }
 
