@@ -277,6 +277,12 @@ fn interactive_dash_reports_indentation_and_tab_errors() {
 }
 
 #[test]
+fn interactive_dash_dedents_using_the_column_after_the_last_form_feed() {
+    assert_interactive_session(b"if True:\n\tif True:\n\t\tpass\n\t\x0c\tprint(1)\n\n", "1\n", &[], 0);
+    assert_interactive_session(b"if True:\n\tpass\n  pass\nprint(2)\n", "2\n", &["IndentationError"], 0);
+}
+
+#[test]
 fn interactive_dash_exits_on_an_uncaught_system_exit() {
     assert_interactive_session(b"raise SystemExit\nprint(0)\n", "", &[], 0);
     assert_interactive_session(b"raise SystemExit('bye')\nprint(0)\n", "", &[], 1);
@@ -375,6 +381,80 @@ fn system_exit_with_failing_str_still_ends_the_process() {
             check(run_with_stdin(Command::new(python).arg("-"), source.as_bytes()));
         }
         check(run_monty_with_stdin(&["-"], source.as_bytes()));
+    }
+}
+
+#[test]
+fn exit_message_formatting_respects_the_memory_limit() {
+    let source = b"class Message:\n    def __str__(self):\n        return 'x' * (4 * 1024 * 1024)\nraise SystemExit(Message())\n";
+    let out = run_monty_with_stdin(&["--max-memory", "1048576", "-"], source);
+    let diagnostic = script_stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{diagnostic}");
+    assert!(diagnostic.contains("in __str__"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("MemoryError: memory limit exceeded"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn repl_preserves_bindings_when_an_exit_argument_fails() {
+    for (argument, extra, error) in [
+        ("missing", &[][..], "NameError"),
+        (
+            "time.sleep(0)",
+            &["--max-suspensions", "0"][..],
+            "suspension limit 0 exceeded",
+        ),
+    ] {
+        let mut args = vec!["--max-total-sleep", "0", "-i", "-"];
+        args.extend_from_slice(extra);
+        let source = format!("import time\ncode = 17\nraise SystemExit({argument})\nraise SystemExit(code)\n");
+        let out = run_monty_with_stdin(&args, source.as_bytes());
+        let diagnostic = script_stderr(&out);
+        assert_eq!(out.status.code(), Some(17), "{diagnostic}");
+        assert!(diagnostic.contains(error), "{diagnostic}");
+    }
+}
+
+#[test]
+fn interactive_startup_bindings_survive_blank_lines_until_exit() {
+    let out = run_monty_with_stdin(&["-i", "-c", "value = 42"], b" \t\nprint(value)\nexit \t\nprint(0)\n");
+    assert!(out.status.success(), "{}", script_stderr(&out));
+    assert_eq!(out.stdout, b"42\n");
+}
+
+#[test]
+fn stdin_nesting_error_stops_scripts_and_leaves_the_repl_usable() {
+    let source = format!("x = 1{}\nprint(7)\n", " + 1".repeat(1500));
+    for args in [&["-"][..], &["--type-check", "-"], &["-i", "-"]] {
+        let out = run_monty_with_stdin(args, source.as_bytes());
+        let diagnostic = script_stderr(&out);
+        assert!(
+            diagnostic.contains("SyntaxError: Source is too deeply nested"),
+            "{diagnostic}"
+        );
+        if args.contains(&"-i") {
+            assert!(out.status.success(), "{diagnostic}");
+            assert_eq!(out.stdout, b"7\n");
+        } else {
+            assert_eq!(out.status.code(), Some(1), "{diagnostic}");
+            assert_eq!(out.stdout, b"");
+        }
+    }
+}
+
+#[test]
+fn invalid_options_report_an_error_before_running_stdin() {
+    for (flag, value) in [
+        ("--max-total-sleep", "NaN"),
+        ("--max-sleep", "NaN"),
+        ("--cwd", "relative"),
+    ] {
+        let out = run_monty_with_stdin(&[flag, value, "-"], b"raise SystemExit(17)\n");
+        let diagnostic = script_stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{diagnostic}");
+        assert!(diagnostic.contains(flag), "{diagnostic}");
     }
 }
 

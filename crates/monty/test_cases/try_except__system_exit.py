@@ -26,6 +26,19 @@ def key(value: int) -> int:
     raise SystemExit(payload)
 
 
+class BrokenAssertionMessage:
+    def __str__(self):
+        raise SystemExit('discarded')
+
+
+# Monty tries to format the assertion message. A discarded formatting error
+# must not supply the argument for the next exception raised by a callback.
+try:
+    assert False, BrokenAssertionMessage()
+except AssertionError:
+    pass
+
+
 try:
     sorted([1, 2], key=key)
 except SystemExit as exc:
