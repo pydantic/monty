@@ -1,4 +1,4 @@
-//! The standard `monty` CLI: run a file, a `-c` program, or a REPL session.
+//! The standalone `monty` CLI runs scripts and provides a REPL.
 //!
 //! Everything here is the *standalone* path. `monty subprocess` shares only the
 //! allocator and the argument definitions, and reaches none of it — which is
@@ -8,7 +8,8 @@
 #[cfg(feature = "telemetry")]
 use std::env;
 use std::{
-    fmt, fs, io,
+    fmt, fs,
+    io::{self, BufRead, IsTerminal},
     process::ExitCode,
     thread,
     time::{Duration, Instant},
@@ -20,10 +21,7 @@ use std::{
 // output keeps using `std::println!` — it is program data, not our styling.
 use anstream::{AutoStream, ColorChoice, eprintln};
 use anstyle::{AnsiColor, Color, Style};
-use monty::{
-    MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress, detect_repl_continuation_mode,
-    type_check_nesting_exception,
-};
+use monty::{MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress, type_check_nesting_exception};
 use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
 use monty_type_checking::{SourceFile, TypeChecker};
 use monty_types::{
@@ -93,7 +91,7 @@ fn configure_logfire() -> Result<Option<logfire::ShutdownGuard>, logfire::Config
     }
 }
 
-/// Dispatches a parsed standalone CLI invocation.
+/// With `-i`, a file or `-c` command runs in the REPL session so later input can use its definitions.
 fn run_cli(cli: Cli) -> ExitCode {
     // `Some` enables the check and carries how its diagnostics are rendered.
     let type_check = cli.type_check.then(|| TypeCheckingConfig {
@@ -153,7 +151,17 @@ fn run_cli(cli: Cli) -> ExitCode {
     }
 
     if let Some(file_path) = cli.file.as_deref() {
-        let code = match read_file(file_path) {
+        let (file_path, code) = match file_path {
+            // Let the REPL read each statement as it arrives. Reading to EOF here would make
+            // terminal users wait and would consume piped input before `monty -i -` could use it.
+            "-" if cli.interactive || io::stdin().is_terminal() => {
+                return dispatch_repl("<stdin>", "", limits, host, &cwd);
+            }
+            // A redirected script has no path. Tracebacks and type diagnostics use `<stdin>`.
+            "-" => ("<stdin>", read_stdin()),
+            _ => (file_path, read_file(file_path)),
+        };
+        let code = match code {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
@@ -167,6 +175,7 @@ fn run_cli(cli: Cli) -> ExitCode {
         };
     }
 
+    // With no program argument, even redirected stdin is read as REPL commands.
     dispatch_repl("repl.py", "", limits, host, &cwd)
 }
 
@@ -313,8 +322,8 @@ fn run_script(
 /// - `❯ ` for a new statement
 /// - `… ` for continuation lines
 ///
-/// Returns `ExitCode::SUCCESS` on EOF or `exit`, and `ExitCode::FAILURE` on
-/// initialization or I/O errors.
+/// EOF, `exit` and a bare `SystemExit` end the session successfully. A
+/// `SystemExit` message, initialization failure or input failure sets a failing status.
 fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: HostOs, cwd: &str) -> ExitCode {
     let mut suspensions = SuspensionBudget::new(&tracker);
     let mut repl = MontyRepl::new(file_path, tracker, CompileOptions::default()).with_os_policy(host.os_policy());
@@ -322,12 +331,15 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
     let mut repl = Some(repl);
 
     if !code.is_empty() {
-        execute_repl_snippet(&mut repl, code, &mut host, &mut suspensions);
+        // Under -i the initial script can fail (even with SystemExit) and still leave a prompt.
+        if let Err(err) = execute_repl_snippet(&mut repl, code, &mut host, &mut suspensions) {
+            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
+        }
     }
 
     eprintln!("Monty v{} REPL. Type `exit` to exit.", env!("CARGO_PKG_VERSION"));
 
-    let mut rl = match DefaultEditor::new() {
+    let mut editor = match io::stdin().is_terminal().then(DefaultEditor::new).transpose() {
         Ok(rl) => rl,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#} initializing editor: {err}");
@@ -336,7 +348,6 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
     };
 
     let mut pending_snippet = String::new();
-    let mut continuation_mode = ReplContinuationMode::Complete;
 
     // rustyline writes the prompt to stdout itself, so `anstream` never sees
     // it — style it up front, against stdout, or not at all.
@@ -347,19 +358,35 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
     };
 
     loop {
-        let prompt = if continuation_mode == ReplContinuationMode::Complete {
-            statement_prompt.as_str()
+        let input = if let Some(editor) = &mut editor {
+            let prompt = if pending_snippet.is_empty() {
+                statement_prompt.as_str()
+            } else {
+                "… "
+            };
+            editor.readline(prompt)
         } else {
-            "… "
+            // Pipes carry Python source. A line editor would interpret backspace as an editing command.
+            io::stdin()
+                .lock()
+                .lines()
+                .next()
+                .map_or(Err(ReadlineError::Eof), |line| line.map_err(ReadlineError::from))
         };
-
-        let line = match rl.readline(prompt) {
-            Ok(line) => line,
-            Err(ReadlineError::Eof) => return ExitCode::SUCCESS,
+        let line = match input {
+            Ok(line) => Some(line),
+            Err(ReadlineError::Eof) if pending_snippet.is_empty() => return ExitCode::SUCCESS,
+            Err(ReadlineError::Eof) => None,
             Err(ReadlineError::Interrupted) => {
                 // Ctrl-C: discard pending input and start fresh
                 pending_snippet.clear();
-                continuation_mode = ReplContinuationMode::Complete;
+                continue;
+            }
+            Err(ReadlineError::Io(err)) if editor.is_none() && err.kind() == io::ErrorKind::InvalidData => {
+                // read_line consumed the bad record. Discard its partial statement so the next
+                // valid line starts at the primary prompt, as it would after a Python syntax error.
+                eprintln!("{BOLD_RED}error{BOLD_RED:#}: SyntaxError: invalid UTF-8 in interactive input");
+                pending_snippet.clear();
                 continue;
             }
             Err(err) => {
@@ -368,105 +395,91 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             }
         };
 
-        let snippet = line.trim_end();
-        if continuation_mode == ReplContinuationMode::Complete && snippet.is_empty() {
-            continue;
-        }
-        if continuation_mode == ReplContinuationMode::Complete && snippet == "exit" {
-            return ExitCode::SUCCESS;
-        }
-
-        pending_snippet.push_str(snippet);
-        pending_snippet.push('\n');
-
-        if continuation_mode == ReplContinuationMode::IncompleteBlock && snippet.is_empty() {
-            let _ = rl.add_history_entry(pending_snippet.trim_end());
-            execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
-            pending_snippet.clear();
-            continuation_mode = ReplContinuationMode::Complete;
-            continue;
-        }
-
-        let detected_mode = detect_repl_continuation_mode(&pending_snippet);
-        match detected_mode {
-            ReplContinuationMode::Complete => {
-                if continuation_mode == ReplContinuationMode::IncompleteBlock {
-                    continue;
-                }
-                let _ = rl.add_history_entry(pending_snippet.trim_end());
-                execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
-                pending_snippet.clear();
-                continuation_mode = ReplContinuationMode::Complete;
-            }
-            ReplContinuationMode::IncompleteBlock => continuation_mode = ReplContinuationMode::IncompleteBlock,
-            ReplContinuationMode::IncompleteImplicit => {
-                if continuation_mode != ReplContinuationMode::IncompleteBlock {
-                    continuation_mode = ReplContinuationMode::IncompleteImplicit;
+        let end_of_input = line.is_none();
+        if let Some(line) = line {
+            if pending_snippet.is_empty() {
+                // Python permits spaces, tabs and form feeds here. Other Unicode whitespace
+                // must reach the lexer so it can diagnose the offending character.
+                match line.trim_end_matches([' ', '\t', '\x0c']) {
+                    "" => continue,
+                    "exit" => return ExitCode::SUCCESS,
+                    _ => {}
                 }
             }
+
+            // The input record still counts as one submission. Python normalizes a bare
+            // carriage return inside it, including one in a multiline string literal.
+            if line.contains('\r') {
+                pending_snippet.push_str(&line.replace('\r', "\n"));
+            } else {
+                pending_snippet.push_str(&line);
+            }
+            pending_snippet.push('\n');
         }
+        match ReplContinuationMode::interactive(&pending_snippet, end_of_input) {
+            // EOF submits pending input once, including unfinished literals that still need a compiler diagnostic.
+            Ok(ReplContinuationMode::IncompleteImplicit | ReplContinuationMode::IncompleteBlock) if !end_of_input => {
+                continue;
+            }
+            Ok(_) => {
+                if let Err(err) = execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions) {
+                    // Only an exception that escaped the entered code reaches the shell. A string
+                    // argument to SystemExit is its stderr message, even when it looks like a number.
+                    if err.exc_type() == ExcType::SystemExit {
+                        if let Some(message) = err.message() {
+                            eprintln!("{message}");
+                            return ExitCode::FAILURE;
+                        }
+                        return ExitCode::SUCCESS;
+                    }
+                    eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
+                }
+            }
+            Err(err) => eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}"),
+        }
+        if let Some(editor) = &mut editor {
+            let _ = editor.add_history_entry(pending_snippet.trim_end());
+        }
+        pending_snippet.clear();
     }
 }
 
-/// Executes one collected REPL snippet, printing the result or error.
-///
-/// When mounts are configured, uses `feed_start()` + a progress loop to intercept
-/// `OsCall`s. Otherwise uses the simpler `feed_run()` path.
-///
-/// Takes `&mut Option<MontyRepl>` because `feed_start` consumes the repl —
-/// we `take()` it out, run to completion, then put it back.
+/// Runs one snippet and restores the session even when Python raises. The caller needs
+/// the exception type to decide whether to prompt again after an uncaught `SystemExit`.
 fn execute_repl_snippet(
     repl: &mut Option<MontyRepl>,
     snippet: &str,
     host: &mut HostOs,
     suspensions: &mut SuspensionBudget,
-) {
-    let r = repl.take().expect("repl must be present");
-
-    if host.suspends() {
-        match execute_repl_with_mounts(r, snippet, host, suspensions) {
-            Ok((returned_repl, output)) => {
-                if output != MontyObject::none() {
-                    println!("{output}");
-                }
-                *repl = Some(returned_repl);
-            }
-            Err((returned_repl, err)) => {
-                eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-                *repl = Some(returned_repl);
-            }
-        }
+) -> Result<(), MontyException> {
+    let mut session = repl.take().expect("repl must be present");
+    let result = if host.suspends() {
+        let (returned, result) = execute_repl_with_mounts(session, snippet, host, suspensions);
+        session = returned;
+        result
     } else {
-        // No mounts — use the simple feed_run path (takes &mut self).
-        let mut r = r;
-        match r.feed_run(snippet, vec![], PrintWriter::Stdout) {
-            Ok(output) => {
-                if output != MontyObject::none() {
-                    println!("{output}");
-                }
-            }
-            Err(err) => {
-                eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            }
-        }
-        *repl = Some(r);
+        session.feed_run(snippet, vec![], PrintWriter::Stdout)
+    };
+    *repl = Some(session);
+    let output = result?;
+    if output != MontyObject::none() {
+        println!("{output}");
     }
+    Ok(())
 }
 
 /// Runs a REPL snippet with mount support via the `feed_start` + progress loop path.
 ///
-/// Returns `Ok((repl, value))` on success, or `Err((repl, message))` on failure.
-/// The repl is always returned so the caller can continue the session.
-#[expect(clippy::result_large_err)]
+/// Keep exceptions typed until the prompt has handled SystemExit.
 fn execute_repl_with_mounts(
     r: MontyRepl,
     snippet: &str,
     host: &mut HostOs,
     suspensions: &mut SuspensionBudget,
-) -> Result<(MontyRepl, MontyObject), (MontyRepl, String)> {
+) -> (MontyRepl, Result<MontyObject, MontyException>) {
     let mut progress = match r.feed_start(snippet, vec![], PrintWriter::Stdout) {
         Ok(p) => p,
-        Err(err) => return Err((err.repl, format!("{}", err.error))),
+        Err(err) => return (err.repl, Err(err.error)),
     };
 
     loop {
@@ -483,12 +496,12 @@ fn execute_repl_with_mounts(
             };
             match outcome {
                 Ok(p) => progress = p,
-                Err(err) => return Err((err.repl, format!("{}", err.error))),
+                Err(err) => return (err.repl, Err(err.error)),
             }
             continue;
         }
         match progress {
-            ReplProgress::Complete { repl, value } => return Ok((repl, value)),
+            ReplProgress::Complete { repl, value } => return (repl, Ok(value)),
             ReplProgress::OsCall(call) => {
                 let outcome = match host.refuse_sleep(&call.function_call) {
                     Some(exc) => call.abort(exc, PrintWriter::Stdout),
@@ -496,21 +509,26 @@ fn execute_repl_with_mounts(
                 };
                 match outcome {
                     Ok(p) => progress = p,
-                    Err(err) => return Err((err.repl, format!("{}", err.error))),
+                    Err(err) => return (err.repl, Err(err.error)),
                 }
             }
             ReplProgress::FunctionCall(call) => {
-                return Err((
+                return (
                     call.into_repl(),
-                    "external function calls not supported in CLI".to_owned(),
-                ));
+                    Err(MontyException::runtime_error(
+                        "external function calls not supported in CLI",
+                    )),
+                );
             }
             ReplProgress::NameLookup(lookup) => match lookup.resume(NameLookupResult::Undefined, PrintWriter::Stdout) {
                 Ok(p) => progress = p,
-                Err(err) => return Err((err.repl, format!("{}", err.error))),
+                Err(err) => return (err.repl, Err(err.error)),
             },
             ReplProgress::ResolveFutures(state) => {
-                return Err((state.into_repl(), "async futures not supported in CLI".to_owned()));
+                return (
+                    state.into_repl(),
+                    Err(MontyException::runtime_error("async futures not supported in CLI")),
+                );
             }
         }
     }
@@ -850,6 +868,10 @@ fn read_file(file_path: &str) -> Result<String, String> {
         Ok(contents) => Ok(contents),
         Err(err) => Err(format!("reading file: {err}")),
     }
+}
+
+fn read_stdin() -> Result<String, String> {
+    io::read_to_string(io::stdin().lock()).map_err(|err| format!("reading <stdin>: {err}"))
 }
 
 /// Wrapper around `Duration` that formats with 5 significant digits and an auto-selected unit.

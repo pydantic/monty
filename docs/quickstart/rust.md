@@ -260,6 +260,11 @@ The built-in `errno` module is available without an import handler and uses Linu
 `from errno import ENOENT, errorcode` provides the constant and its reverse name, `errorcode[ENOENT] == 'ENOENT'`.
 See [errno limitations](../limitations/errno.md) for differences from host CPython.
 
+For a line-oriented REPL, pass the accumulated source to `ReplContinuationMode::interactive` after each line.
+Include the physical newline in the accumulated source.
+Keep reading on either incomplete result. A blank line completes a suite once its strings and brackets are closed.
+Set `end_of_input` on the final call at EOF to diagnose unfinished input.
+
 ### Resource limits
 
 ```rust

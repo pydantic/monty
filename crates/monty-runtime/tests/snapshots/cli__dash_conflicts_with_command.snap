@@ -1,0 +1,5 @@
+---
+source: crates/monty-runtime/tests/cli.rs
+expression: script_stderr(&output)
+---
+error: cannot specify both -c and a file

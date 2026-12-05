@@ -16,11 +16,11 @@ hello world
 
 - `monty` — start an interactive REPL
 - `monty file.py` — run a Python file
+- `monty -` — run a script from standard input, or start a REPL if stdin is a terminal
 - `monty -c "<code>"` — run a program passed as a string (like `python -c`)
-- `-i` / `--interactive` — run the file or `-c` program in a REPL session
-  (like `python -i`)
+- `-i` / `--interactive` — run the file or `-c` program in a REPL session. With `-`, read REPL input from stdin.
 - `-t` / `--type-check` — type check (powered by [ty](https://docs.astral.sh/ty/))
-  before executing
+  before executing a script
 - `-m` / `--mount /host/path::/virtual/path[::mode[::write_limit_bytes]]` —
   mount a host directory into the sandbox (`ro`, `rw`, or `overlay`)
 - `--max-memory 10MB`, `--max-feed-duration 0.5`, `--max-turn-duration`,
@@ -29,7 +29,7 @@ hello world
 
 ## Features
 
-- `standalone` (default) — the `monty <file>` / `-c` / REPL path and its
+- `standalone` (default) — the CLI's script and REPL modes and their
   terminal stack (`rustyline`, `anstream`, `anstyle`). Without it the binary
   serves `monty subprocess` alone, which is all a pool ever spawns; the flags
   still parse, but anything other than `subprocess` is refused.

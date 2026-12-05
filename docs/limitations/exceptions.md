@@ -39,10 +39,14 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 `EncodingWarning`, `EnvironmentError` / `IOError` aliases,
 `ExceptionGroup` / `BaseExceptionGroup` (see [language.md](language.md)).
 
+The CLI can report `IndentationError` and `TabError` while reading interactive input, before the sandbox runs a statement.
+
 ## Constructor signature
 
 All exception constructors accept **zero or one string argument** only, except `StopIteration`, which accepts one
 argument of any type and keeps it as `.value`.
+The CLI REPL accepts `raise SystemExit` and `raise SystemExit('message')`.
+Integer exit codes require an integer exception argument, which the sandbox does not support.
 Multi-argument forms used in CPython (e.g. `OSError(errno, strerror, filename)`,
 `UnicodeDecodeError(encoding, obj, start, end, reason)`) are
 not supported; passing more than one argument raises an internal error.

@@ -1,0 +1,5 @@
+---
+source: crates/monty-runtime/tests/cli.rs
+expression: script_stderr(&output)
+---
+error: reading <stdin>: stream did not contain valid UTF-8
