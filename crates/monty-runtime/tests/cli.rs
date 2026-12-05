@@ -349,17 +349,33 @@ fn system_exit_after_host_call_and_during_interactive_input() {
 }
 
 #[test]
+fn a_host_callback_can_supply_the_exit_code() {
+    let source = "raise SystemExit(add_ints(2, 5))";
+    let result = run_monty_with_stdin(&["--max-total-sleep", "0", "-c", source], b"");
+    assert_eq!(result.status.code(), Some(7));
+    assert_eq!(result.stderr, b"");
+
+    // If the host aborts before the argument returns, the CLI reports the
+    // suspension failure. The SystemExit constructor has not run yet.
+    let result = run_monty_with_stdin(&["--max-suspensions", "0", "--max-total-sleep", "0", "-c", source], b"");
+    assert_eq!(result.status.code(), Some(1));
+    assert!(script_stderr(&result).contains("suspension limit 0 exceeded"));
+}
+
+#[test]
 fn system_exit_with_failing_str_still_ends_the_process() {
-    let source =
-        b"class Message:\n    def __str__(self):\n        raise ValueError('bad')\nraise SystemExit(Message())\n";
     let check = |out: Output| {
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"), "\n");
     };
-    if let Some(python) = env::var_os("MONTY_TEST_CPYTHON") {
-        check(run_with_stdin(Command::new(python).arg("-"), source));
+    for raised in ["ValueError('bad')", "SystemExit(3)"] {
+        let source =
+            format!("class Message:\n    def __str__(self):\n        raise {raised}\nraise SystemExit(Message())\n");
+        if let Some(python) = env::var_os("MONTY_TEST_CPYTHON") {
+            check(run_with_stdin(Command::new(python).arg("-"), source.as_bytes()));
+        }
+        check(run_monty_with_stdin(&["-"], source.as_bytes()));
     }
-    check(run_monty_with_stdin(&["-"], source));
 }
 
 #[test]
