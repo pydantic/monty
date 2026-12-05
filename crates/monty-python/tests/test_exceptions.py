@@ -13,7 +13,7 @@ import pytest
 from conftest import RunMonty
 from inline_snapshot import snapshot
 
-from pydantic_monty import Monty, MontyError, MontyRuntimeError, MontySyntaxError
+from pydantic_monty import FunctionSnapshot, Monty, MontyComplete, MontyError, MontyRuntimeError, MontySyntaxError
 
 # === MontyRuntimeError tests ===
 
@@ -112,6 +112,37 @@ def test_system_exit_arguments_survive_dump(pool: Monty):
     with pool.checkout() as restored:
         restored.load_session(dump)
         assert restored.feed_run('exc.args[0] is args and exc.code is status')
+
+
+def test_child_exit_survives_dump_during_cleanup(pool: Monty):
+    code = """
+import asyncio
+exit_error = SystemExit('child')
+async def child():
+    raise exit_error
+async def parent():
+    try:
+        await asyncio.create_task(child())
+    finally:
+        checkpoint()
+try:
+    asyncio.run(parent())
+except SystemExit as exc:
+    same = exc is exit_error
+same
+"""
+    with pool.checkout() as session:
+        pending = session.feed_start(code)
+        assert isinstance(pending, FunctionSnapshot)
+        assert pending.function_name == 'checkpoint'
+        dump = pending.dump()
+
+    with pool.checkout() as restored:
+        cleanup = restored.load_snapshot(dump)
+        assert isinstance(cleanup, FunctionSnapshot)
+        result = cleanup.resume({'return_value': None})
+        assert isinstance(result, MontyComplete)
+        assert result.output is True
 
 
 def test_value_error(monty_run: RunMonty):

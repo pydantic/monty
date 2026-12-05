@@ -270,6 +270,7 @@ ExcType = Literal[
     'IndexError',
     'KeyError',
     'RuntimeError',
+    'asyncio.exceptions.CancelledError',
     'asyncio.exceptions.InvalidStateError',
     'NotImplementedError',
     'RecursionError',
@@ -323,7 +324,7 @@ ExcType = Literal[
 Used by `ExternalExceptionData` to identify an exception by name rather than
 passing a concrete Python exception instance. Names match Python's built-in
 exception classes, except for `json.JSONDecodeError`, `tomllib.TOMLDecodeError`,
-`asyncio.exceptions.InvalidStateError`, `re.PatternError`, `binascii.Error`, `binascii.Incomplete`,
+`asyncio.exceptions.CancelledError`, `asyncio.exceptions.InvalidStateError`, `re.PatternError`, `binascii.Error`, `binascii.Incomplete`,
 `statistics.StatisticsError`, `_csv.Error` and the `decimal` signals (`decimal.InvalidOperation`, ...), which are
 dotted to disambiguate from their `ValueError` / `Exception` / `ArithmeticError` parents.
 """

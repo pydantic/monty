@@ -3352,6 +3352,9 @@ pub enum StaticStrings {
     Zfill,
     /// `itertools.zip_longest()` function.
     ZipLongest,
+    /// asyncio cancellation exception.
+    #[strum(serialize = "CancelledError")]
+    CancelledError,
 }
 
 /// One immutable interned string with directly accessible dispatch metadata.

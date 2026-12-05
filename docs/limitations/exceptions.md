@@ -23,8 +23,8 @@ Module-specific: `json.JSONDecodeError` and `tomllib.TOMLDecodeError` (subclasse
 `re.PatternError` / `re.error`, `io.UnsupportedOperation` (catchable as
 both `OSError` and `ValueError`, matching CPython's dual parentage),
 `dataclasses.FrozenInstanceError` (a subclass of `AttributeError`) and
-`asyncio.InvalidStateError` (a subclass of `Exception`). Hosts see the last one
-under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
+`asyncio.InvalidStateError` (a subclass of `Exception`), and `asyncio.CancelledError` (a subclass of
+`BaseException`). Hosts see the asyncio classes under their defining module, `asyncio.exceptions`.
 
 ## Exception classes NOT implemented
 
@@ -68,7 +68,7 @@ Most exception constructors accept zero or one string argument.
 
 - The dotted exception classes — `json.JSONDecodeError`, `tomllib.TOMLDecodeError`, `re.PatternError`,
     `binascii.Error`, `binascii.Incomplete`, `_csv.Error`, `statistics.StatisticsError`,
-    `asyncio.exceptions.InvalidStateError` — repr under their qualified name:
+    `asyncio.exceptions.CancelledError`, `asyncio.exceptions.InvalidStateError` — repr under their qualified name:
     `binascii.Error('bad')` where CPython gives `Error('bad')`.
     `type(exc).__name__` and `str(type(exc))` match CPython.
 

@@ -81,7 +81,14 @@ async def stop():
 
 
 async def run_task():
-    await asyncio.gather(stop())
+    try:
+        await asyncio.gather(stop())
+    except asyncio.CancelledError:
+        status.append('cancelled')
+        return
+    finally:
+        await asyncio.sleep(0)
+        status.append('cleaned up')
     raise AssertionError('continued after exit')
 
 
@@ -90,9 +97,24 @@ try:
 except SystemExit as exc:
     assert exc is original
     assert exc.args == ('old',)
-    assert status[-1] == 'stopped'
+    assert status[-3:] == ['stopped', 'cancelled', 'cleaned up']
 else:
     raise AssertionError('asyncio.run lost SystemExit')
+
+
+async def stop_during_cleanup():
+    try:
+        await asyncio.gather(stop())
+    finally:
+        raise SystemExit('cleanup')
+
+
+try:
+    asyncio.run(stop_during_cleanup())
+except SystemExit as exc:
+    assert exc.code == 'cleanup'
+else:
+    raise AssertionError('asyncio.run swallowed the cleanup exit')
 
 
 async def leftover():

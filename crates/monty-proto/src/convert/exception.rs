@@ -13,9 +13,25 @@ use crate::{convert::ProtoConvertError, pb};
 
 impl From<&MontyException> for pb::RaisedException {
     fn from(exc: &MontyException) -> Self {
+        let mut raised = Self::from_exception_metadata(exc);
+        raised.message = exc.message().map(str::to_owned);
+        raised
+    }
+}
+
+impl From<MontyException> for pb::RaisedException {
+    fn from(exc: MontyException) -> Self {
+        let mut raised = Self::from_exception_metadata(&exc);
+        raised.message = exc.into_message();
+        raised
+    }
+}
+
+impl pb::RaisedException {
+    fn from_exception_metadata(exc: &MontyException) -> Self {
         Self {
             exc_type: exc.exc_type().to_string(),
-            message: exc.message().map(ToOwned::to_owned),
+            message: None,
             traceback: exc.traceback().iter().map(pb::StackFrame::from).collect(),
             data: pb_exc_data(exc.data()),
         }

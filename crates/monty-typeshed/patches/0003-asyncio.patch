@@ -2,7 +2,7 @@ Model Monty’s asyncio subset in a flat stub, including its native tasks and wa
 
 --- /dev/null
 +++ b/asyncio.pyi
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,47 @@
 +from collections.abc import Awaitable, Coroutine, Generator, Iterable
 +from typing import Any, Final, Literal, Never, Self, TypeAlias, TypeVar, final, overload
 +
@@ -27,6 +27,7 @@ Model Monty’s asyncio subset in a flat stub, including its native tasks and wa
 +    def cancelled(self) -> Literal[False]: ...
 +    def cancel(self, msg: object = None, /) -> Literal[False]: ...
 +
++class CancelledError(BaseException): ...
 +class InvalidStateError(Exception): ...
 +
 +FIRST_COMPLETED: Final = 'FIRST_COMPLETED'

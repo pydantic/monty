@@ -47,8 +47,17 @@ pub fn exc_monty_to_py(py: Python<'_>, mut exc: MontyException) -> PyErr {
         ExcType::IndexError => exceptions::PyIndexError::new_err(msg),
         ExcType::KeyError => exceptions::PyKeyError::new_err(msg),
         ExcType::RuntimeError => exceptions::PyRuntimeError::new_err(msg),
+        ExcType::CancelledError => {
+            if let Ok(cls) = asyncio_exception(py, "CancelledError")
+                && let Ok(instance) = if has_message { cls.call1((&msg,)) } else { cls.call0() }
+            {
+                PyErr::from_value(instance)
+            } else {
+                exceptions::PyBaseException::new_err(msg)
+            }
+        }
         ExcType::InvalidStateError => {
-            if let Ok(exc_cls) = get_asyncio_invalid_state_error(py)
+            if let Ok(exc_cls) = asyncio_exception(py, "InvalidStateError")
                 && let Ok(exc_instance) = exc_cls.call1((PyString::new(py, &msg),))
             {
                 PyErr::from_value(exc_instance)
@@ -195,22 +204,13 @@ fn get_decimal_module(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         .map(|m| m.bind(py))
 }
 
-/// Returns the cached host `asyncio.InvalidStateError` class.
-fn get_asyncio_invalid_state_error(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
-    static INVALID_STATE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-    INVALID_STATE
-        .get_or_try_init(py, || {
-            py.import("asyncio.exceptions")?
-                .getattr("InvalidStateError")
-                .map(pyo3::Bound::unbind)
-        })
-        .map(|cls| cls.bind(py))
-}
-
-/// Whether a host exception is an `asyncio.InvalidStateError` instance (an
-/// isinstance check, so subclasses match).
-fn is_asyncio_invalid_state_error(exc: &Bound<'_, exceptions::PyBaseException>) -> bool {
-    get_asyncio_invalid_state_error(exc.py()).is_ok_and(|cls| exc.is_instance(cls).unwrap_or(false))
+/// Looks up an exception class on CPython's asyncio.exceptions module.
+fn asyncio_exception<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+    MODULE
+        .get_or_try_init(py, || py.import("asyncio.exceptions").map(Bound::unbind))?
+        .bind(py)
+        .getattr(name)
 }
 
 /// The `ExcType` of a host `decimal` exception: its nearest class in the MRO that
@@ -555,7 +555,9 @@ fn py_err_to_exc_type(exc: &Bound<'_, exceptions::PyBaseException>) -> ExcType {
         // last as it needs a python isinstance call against an imported class
         } else if is_re_pattern_error(exc) {
             ExcType::RePatternError
-        } else if is_asyncio_invalid_state_error(exc) {
+        } else if asyncio_exception(exc.py(), "InvalidStateError")
+            .is_ok_and(|cls| exc.is_instance(&cls).unwrap_or(false))
+        {
             ExcType::InvalidStateError
         } else if is_csv_error(exc) {
             ExcType::CsvError
@@ -567,6 +569,8 @@ fn py_err_to_exc_type(exc: &Bound<'_, exceptions::PyBaseException>) -> ExcType {
         ExcType::SystemExit
     } else if exceptions::PyKeyboardInterrupt::type_check(exc) {
         ExcType::KeyboardInterrupt
+    } else if asyncio_exception(exc.py(), "CancelledError").is_ok_and(|cls| exc.is_instance(&cls).unwrap_or(false)) {
+        ExcType::CancelledError
     // Catch-all for BaseException
     } else {
         ExcType::BaseException

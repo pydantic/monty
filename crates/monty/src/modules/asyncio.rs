@@ -50,9 +50,6 @@ pub(crate) enum AsyncioFunctions {
 }
 
 /// Creates the `asyncio` module.
-///
-/// The module exposes `run`, `gather`, `sleep`, `create_task`, `wait`, `Task`,
-/// `InvalidStateError` and the `wait` completion constants.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Asyncio, vm.interns);
 
@@ -82,6 +79,11 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         vm,
     );
     module.set_attr(StaticStrings::Task, Value::Builtin(Builtins::Type(Type::Task)), vm);
+    module.set_attr(
+        StaticStrings::CancelledError,
+        Value::Builtin(Builtins::Type(Type::CancelledError)),
+        vm,
+    );
     module.set_attr(
         StaticStrings::InvalidStateError,
         Value::Builtin(Builtins::Type(Type::InvalidStateError)),

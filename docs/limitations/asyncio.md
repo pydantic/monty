@@ -28,6 +28,7 @@ The `asyncio` module exposes these functions, the `Task` type and one exception:
     [below](#asynciosleep-waits-at-the-call-not-at-the-await).
 - `asyncio.Task` — the type returned by `create_task`; constructing one
     directly is not supported.
+- `asyncio.CancelledError` — raised in the main coroutine when a child exits the loop with `SystemExit`.
 - `asyncio.InvalidStateError` — raised by `Task.result()` and `Task.exception()`
     while the task is pending.
 - `asyncio.FIRST_COMPLETED`, `asyncio.FIRST_EXCEPTION` and
@@ -83,7 +84,9 @@ Each `exception()` call builds a new exception object, so
 `context=` and `eager_start=` are rejected as unexpected keyword arguments;
 `create_task` accepts only `name`.
 
-An uncaught `SystemExit` from a spawned task returns to the caller of `asyncio.run()`.
+An uncaught `SystemExit` from a spawned task cancels the main coroutine at its await. Its cleanup runs before
+the original `SystemExit` reaches the caller of `asyncio.run()`, even if the main coroutine catches cancellation.
+A new `SystemExit` or `KeyboardInterrupt` raised during cleanup takes precedence.
 When `SystemExit` leaves `asyncio.run()`, Monty discards the other pending tasks without injecting `CancelledError`, so their pending `finally` blocks do
 not run.
 

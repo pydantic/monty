@@ -34,6 +34,7 @@ use monty_types::{
     PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker, SANDBOX_MODULE_NAMES, SOURCE_SCAN_THRESHOLD,
     SourceRange, TypeCheckState, TypeCheckingConfig, measure_into_baseline, release_from_baseline,
 };
+use prost::Message;
 
 use super::{
     BudgetVec, DEFAULT_PRINT_FLUSH_INTERVAL, FrameError, FrameReader, MAX_FRAME_LEN, ProtoConvertError,
@@ -388,6 +389,11 @@ impl Worker {
             pb::client_request::Kind::Pong(_) => return Ok(HandleOutcome::Continue),
         };
         self.stamp_session_budget(&mut event);
+        if matches!(event.kind, Some(pb::worker_event::Kind::Error(_)))
+            && let SessionState::Ready(repl) = &self.state
+        {
+            check_error_frame(&mut event, repl.tracker());
+        }
         let sent = sink.send(&event);
         // a suspension announcement was *lent* the payload it announces, so
         // take it back before anything can observe the stored suspension
@@ -718,7 +724,7 @@ impl Worker {
             Ok(checked) => checked,
             Err(error) => {
                 self.state = SessionState::Ready(repl);
-                return error_event_from(&error);
+                return error_event_from(error);
             }
         };
         // The working directory persists in the REPL (including `os.chdir`); the client
@@ -734,7 +740,7 @@ impl Worker {
         // `check_source` already ran the lexer scan, so only the AST walk is left.
         if type_checked && let Err(error) = type_check_nesting_exception(&code, &self.script_name, usize::MAX) {
             self.state = SessionState::Ready(repl);
-            return error_event_from(&error);
+            return error_event_from(error);
         }
         if type_checked && let Some(state) = &mut self.type_check {
             let imports = scan_imports(&code);
@@ -840,7 +846,7 @@ impl Worker {
                 else {
                     unreachable!("checked above");
                 };
-                return self.fail_pending_feed(*pending, &exc);
+                return self.fail_pending_feed(*pending, exc);
             }
         };
         let SessionState::AwaitingStubs(pending) = mem::replace(&mut self.state, SessionState::Configured(None)) else {
@@ -866,14 +872,14 @@ impl Worker {
             Err(error) => {
                 self.state = SessionState::Ready(repl);
                 self.discard_pending_snippet();
-                return error_event_from(&error);
+                return error_event_from(error);
             }
         };
         self.start_feed(repl, checked, inputs, true, sink)
     }
 
     /// Returns the exception and readies the session after a feed fails before execution.
-    fn fail_pending_feed(&mut self, pending: PendingFeed, exc: &MontyException) -> pb::WorkerEvent {
+    fn fail_pending_feed(&mut self, pending: PendingFeed, exc: MontyException) -> pb::WorkerEvent {
         self.state = SessionState::Ready(pending.repl);
         self.discard_pending_snippet();
         error_event_from(exc)
@@ -990,7 +996,7 @@ impl Worker {
         let progress = match mem::replace(&mut self.state, SessionState::Configured(None)) {
             SessionState::Suspended(progress) => progress,
             // a feed held for its stubs never started, so there is nothing to unwind
-            SessionState::AwaitingStubs(pending) => return self.fail_pending_feed(*pending, &exc),
+            SessionState::AwaitingStubs(pending) => return self.fail_pending_feed(*pending, exc),
             _ => unreachable!("checked above"),
         };
         let mut print = ProtoPrint::new(sink, self.print_flush_interval);
@@ -1265,7 +1271,7 @@ impl Worker {
                 // Python-level failure: the session always survives
                 self.state = SessionState::Ready(Box::new(err.repl));
                 self.discard_pending_snippet();
-                error_event_from(&err.error)
+                error_event_from(err.error)
             }
         }
     }
@@ -1413,8 +1419,21 @@ fn error_event(exc_type: ExcType, message: &str) -> pb::WorkerEvent {
     }))
 }
 
+/// The transport allocates an encoded frame while the error and REPL globals are still live.
+fn check_error_frame(event: &mut pb::WorkerEvent, tracker: &ResourceTracker) {
+    if tracker.max_memory().is_none() {
+        return;
+    }
+    let len = event.encoded_len();
+    if len >= monty_types::LARGE_RESULT_THRESHOLD
+        && let Err(err) = tracker.check_allocation(len)
+    {
+        event.kind = error_event(ExcType::MemoryError, &err.to_string()).kind;
+    }
+}
+
 /// Preserves the exception's traceback in the error event.
-fn error_event_from(exc: &MontyException) -> pb::WorkerEvent {
+fn error_event_from(exc: MontyException) -> pb::WorkerEvent {
     event(pb::worker_event::Kind::Error(pb::Error {
         exception: Some(exc.into()),
     }))
@@ -1802,5 +1821,34 @@ fn floor_char_boundary(s: &str, max: usize) -> usize {
             idx -= 1;
         }
         idx
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_error_frame_respects_remaining_memory() {
+        let message = "x".repeat(monty_types::LARGE_RESULT_THRESHOLD);
+        let storage = message.as_ptr();
+        let mut event = error_event_from(MontyException::new(ExcType::SystemExit, Some(message)));
+        let Some(pb::worker_event::Kind::Error(error)) = &event.kind else {
+            panic!("expected error")
+        };
+        assert_eq!(
+            error.exception.as_ref().unwrap().message.as_ref().unwrap().as_ptr(),
+            storage
+        );
+        check_error_frame(
+            &mut event,
+            &ResourceTracker::new(ResourceLimits::default().max_memory(1024)),
+        );
+        let Some(pb::worker_event::Kind::Error(error)) = event.kind else {
+            panic!("expected error")
+        };
+        let exc = error.exception.unwrap();
+        assert_eq!(exc.exc_type, "MemoryError");
+        assert!(exc.message.unwrap().len() < 1024);
     }
 }

@@ -66,6 +66,14 @@ enum ExceptionHandlingResult {
 }
 
 impl VM<'_> {
+    /// Records the call site where a child exit crosses back into the caller.
+    pub(super) fn add_exit_caller(&self, mut error: RunError) -> RunError {
+        if let RunError::Exc(raised) = &mut error {
+            raised.add_caller_frame(self.current_position(), self.current_frame_name(), false);
+        }
+        error
+    }
+
     /// Returns the current function name, or `<module>` outside a function.
     fn current_frame_name(&self) -> StringId {
         match self.current_frame().function_id {
@@ -584,14 +592,11 @@ impl VM<'_> {
                     && raised.exc.exc_type() == ExcType::SystemExit
                 {
                     if is_spawned {
-                        if let Err(other) = exc_guard.ctx().exit_event_loop(&error) {
-                            return ExceptionHandlingResult::Unhandled(other);
-                        }
                         let (value, vm) = exc_guard.into_parts();
-                        if let RunError::Exc(raised) = &mut error {
-                            raised.add_caller_frame(vm.current_position(), vm.current_frame_name(), false);
-                        }
-                        return ExceptionHandlingResult::NextTask(error, Some(value));
+                        return match vm.exit_event_loop(error, value) {
+                            Ok((error, value)) => ExceptionHandlingResult::NextTask(error, value),
+                            Err(error) => ExceptionHandlingResult::Unhandled(error),
+                        };
                     }
                     let (value, vm) = exc_guard.as_parts_mut();
                     match render_system_exit(value, vm) {
@@ -616,6 +621,18 @@ impl VM<'_> {
                 }
 
                 return ExceptionHandlingResult::Unhandled(error);
+            }
+
+            if matches!(this.current_frame().result, FrameResult::AsyncioRunCleanup) {
+                let replacement =
+                    if error.is_catchable(ExcType::SystemExit) || error.is_catchable(ExcType::KeyboardInterrupt) {
+                        Some((error, exc_guard.into_parts().0))
+                    } else {
+                        drop(exc_guard);
+                        None
+                    };
+                let (error, value) = self.finish_exit_cleanup(replacement);
+                return ExceptionHandlingResult::NextTask(error, Some(value));
             }
 
             // Get the caller's call-site offset before popping frame.

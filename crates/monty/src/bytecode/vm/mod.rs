@@ -325,6 +325,8 @@ pub(crate) enum FrameResult {
     Value,
     /// The caller of asyncio.run receives an exit raised by any task on its loop.
     AsyncioRun,
+    /// Re-raise the child's saved SystemExit when cancellation leaves the main coroutine.
+    AsyncioRunCleanup,
     /// A statement assignment ignores its setter's result.
     Discard,
     /// Unpack the frozen pattern helper's (value, matched) pair for the pattern opcode.
@@ -2006,6 +2008,14 @@ impl<'h> VM<'h> {
                                 return Ok(FrameExit::ResolveFutures(pending));
                             }
                             Err(e) => catch!(self, e),
+                        }
+                        continue;
+                    }
+                    if matches!(self.current_frame().result, FrameResult::AsyncioRunCleanup) {
+                        value.drop_with(self);
+                        let (error, raised) = self.finish_exit_cleanup(None);
+                        if let Some(error) = self.handle_exception_with_value(error, Some(raised)) {
+                            return Err(error);
                         }
                         continue;
                     }

@@ -1056,30 +1056,50 @@ impl<'h> VM<'h> {
         Ok(())
     }
 
-    /// Return a child task's SystemExit to the caller of asyncio.run, or to the main await.
-    pub(super) fn exit_event_loop(&mut self, error: &RunError) -> RunResult<()> {
-        self.fail_current_task(error.checked_clone(&self.heap.tracker)?)?;
+    /// Deliver cancellation at the main task's await, then raise the child's exit at asyncio.run.
+    pub(super) fn exit_event_loop(&mut self, error: RunError, value: Value) -> RunResult<(RunError, Option<Value>)> {
+        let mut guard = DropGuard::new(value, self);
+        let vm = guard.ctx();
+        vm.fail_current_task(error.checked_clone(&vm.heap.tracker)?)?;
         let main = TaskId::default();
-        self.scheduler.set_current_task(Some(main));
-        self.load_or_init_task(main).map_err(LoadTaskError::into_inner)?;
-        self.scheduler.finish_event_loop(self.heap);
+        vm.scheduler.set_current_task(Some(main));
+        vm.load_or_init_task(main).map_err(LoadTaskError::into_inner)?;
+        vm.scheduler.finish_event_loop(vm.heap);
 
-        let depth = self
+        let (value, vm) = guard.into_parts();
+        if let Some(boundary) = vm
             .suspended_frames
-            .iter()
-            .chain([&self.current_frame])
-            .position(|frame| matches!(frame.result, FrameResult::AsyncioRun));
-        if let Some(depth) = depth {
-            while self.suspended_frames.len() > depth {
-                self.pop_frame();
+            .iter_mut()
+            .chain([&mut vm.current_frame])
+            .find(|f| matches!(f.result, FrameResult::AsyncioRun | FrameResult::AsyncioRunCleanup))
+        {
+            boundary.result = FrameResult::AsyncioRunCleanup;
+            if let Some(previous) = vm.scheduler.pending_exit.replace(Box::new((error, value))) {
+                previous.1.drop_with(vm.heap);
             }
-            let call_offset = self.current_frame.call_offset;
-            self.pop_frame();
-            if let Some(offset) = call_offset {
-                self.instruction_ip = offset as usize;
-            }
+            Ok((SimpleException::new_none(ExcType::CancelledError).into(), None))
+        } else {
+            // A top-level await has no asyncio.run caller.
+            Ok((vm.add_exit_caller(error), Some(value)))
         }
-        Ok(())
+    }
+
+    /// Leave the main coroutine and resume exception handling at the asyncio.run call.
+    pub(super) fn finish_exit_cleanup(&mut self, replacement: Option<(RunError, Value)>) -> (RunError, Value) {
+        let (error, raised) = *self.scheduler.pending_exit.take().expect("cleanup owns a child exit");
+        let (error, raised) = if let Some(replacement) = replacement {
+            raised.drop_with(self.heap);
+            replacement
+        } else {
+            (error, raised)
+        };
+        let call_offset = self.current_frame.call_offset;
+        self.pop_frame();
+        if let Some(offset) = call_offset {
+            self.instruction_ip = offset as usize;
+        }
+        self.scheduler.finish_event_loop(self.heap);
+        (self.add_exit_caller(error), raised)
     }
 
     /// Fails the current spawned task and returns the waiter awakened by its error.
