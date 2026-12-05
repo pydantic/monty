@@ -93,9 +93,18 @@ not supported; passing more than one argument raises an internal error.
 User `class` definitions are supported, but a class cannot derive from an
 exception type (`class Foo(Exception):` raises `TypeError: Monty does not support subclassing 'Exception': ...`),
 so there is no way to create a new exception class inside the sandbox. Raising a plain user class instance (`raise MyClass()`) fails
-with `TypeError: exceptions must derive from BaseException`. Define custom
-exception types on the host side if needed, or use the built-in subclass
-that best fits.
+with `TypeError: exceptions must derive from BaseException`.
+
+A host exception whose class subclasses an implemented exception crosses as that
+base: a host `class LedgerError(ValueError)`, say, arrives as `ValueError`. The
+message survives, but the class name does not — `type(exc).__name__`,
+`repr(exc)` and the traceback header all say `ValueError` — so defining a custom
+exception type on the host does not preserve its name in the sandbox. A host
+`Exception` subclass outside the implemented hierarchy arrives as `Exception`,
+and a `BaseException` subclass outside it as `BaseException`; an implemented
+class itself crosses unchanged. This applies wherever host code can raise into
+the sandbox, including host functions, `os` callbacks and lazy attribute reads,
+and the same base class goes back to the host if the exception escapes.
 
 ## Control flow in `finally`
 
