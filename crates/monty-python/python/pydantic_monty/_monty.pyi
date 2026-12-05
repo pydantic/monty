@@ -752,6 +752,9 @@ class Monty:
     subprocesses: a crashed worker raises `MontyCrashedError` and is replaced
     transparently — the host Python process is never at risk.
 
+    Fork before opening the pool, or close its sessions and the pool before forking.
+    The parent keeps its workers when the child exits.
+
     ```python
     with Monty() as pool:
         with pool.checkout() as session:
@@ -1121,6 +1124,16 @@ class AsyncMonty:
 
     The async counterpart of `Monty`: worker I/O is non-blocking, and
     external functions may be coroutines.
+
+    Once interpreter shutdown starts draining pending operations, new async work
+    raises `RuntimeError("Monty async runtime is shutting down")`.
+    Let feeds finish and exit pool and session contexts before interpreter shutdown.
+
+    Fork before opening a local pool, or close its sessions and the pool before forking.
+    The parent keeps its workers when the child exits.
+    A fork child can start its own pool if the parent only imported Monty.
+    Once the parent has run a synchronous operation or created an async operation,
+    the child raises `RuntimeError` when it starts or awaits an async operation.
 
     ```python
     async with AsyncMonty() as pool:

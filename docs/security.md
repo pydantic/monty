@@ -504,6 +504,9 @@ callback, and [`CallbackFile`][pydantic_monty.CallbackFile] in the Python [`OSAc
 `OSAccess` backed by [`MemoryFile`][pydantic_monty.MemoryFile] objects is fully sandboxed; `OSAccess` backed by `CallbackFile` is exactly as
 sandboxed as the callback you wrote.
 
+An executing synchronous Python host callback must return before [interpreter shutdown](quickstart/python.md#interpreter-shutdown)
+can finish. The worker timeout applies while waiting on the worker.
+
 ### In-process execution
 
 The Rust `monty` crate runs the interpreter in the calling process.

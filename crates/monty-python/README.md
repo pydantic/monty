@@ -75,6 +75,9 @@ Operations under `AsyncMonty` or `AsyncMontyRemote` return coroutines, not eager
 Await them directly or schedule them with `asyncio.create_task()` if you need a task to cancel.
 Blocking callbacks block the event loop; see [async host functions](https://pydantic.dev/docs/monty/concepts/host-functions/#async-host-functions).
 
+See the Python quickstart for [interpreter shutdown](https://pydantic.dev/docs/monty/quickstart/python/#interpreter-shutdown)
+and [forking](https://pydantic.dev/docs/monty/quickstart/python/#forking).
+
 ## Host decode budget
 
 `AsyncMontyRemote(max_decode_bytes=...)` can lower the default 1 GiB allocation budget for each decoded protocol frame.

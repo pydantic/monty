@@ -1,16 +1,13 @@
-use std::sync::Arc;
-
 use monty_proto::python::InstanceStore;
 use pyo3::{exceptions::PyMemoryError, prelude::*};
-use tokio::sync::Mutex;
 
-use super::{DriveContext, SnapshotState};
+use super::{DriveContext, SharedCheckout, SnapshotState};
 use crate::{external::HostNames, print_target::PrintTarget};
 
 fn snapshot(py: Python<'_>) -> SnapshotState {
     let callback = py.eval(c"lambda stream, text: None", None, None).unwrap();
     SnapshotState::new(DriveContext::new(
-        Arc::new(Mutex::new(None)),
+        SharedCheckout::default(),
         InstanceStore::new(py),
         PrintTarget::from_py(Some(&callback)).unwrap(),
         "test.py".to_owned(),
