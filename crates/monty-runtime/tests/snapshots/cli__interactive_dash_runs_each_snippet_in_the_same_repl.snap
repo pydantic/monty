@@ -1,0 +1,6 @@
+---
+source: crates/monty-runtime/tests/cli.rs
+expression: "String::from_utf8_lossy(&output.stdout)"
+---
+41
+42

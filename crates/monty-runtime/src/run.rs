@@ -1,4 +1,4 @@
-//! The standard `monty` CLI: run a file, a `-c` program, or a REPL session.
+//! The standalone `monty` CLI runs scripts and provides a REPL.
 //!
 //! Everything here is the *standalone* path. `monty subprocess` shares only the
 //! allocator and the argument definitions, and reaches none of it — which is
@@ -9,7 +9,7 @@
 use std::env;
 use std::{
     fmt, fs,
-    io::{self, Read},
+    io::{self, IsTerminal},
     process::ExitCode,
     thread,
     time::{Duration, Instant},
@@ -47,6 +47,7 @@ const BOLD_GREEN: Style = Style::new().bold().fg_color(Some(Color::Ansi(AnsiColo
 /// Bold cyan text (commands, prompts).
 const BOLD_CYAN: Style = Style::new().bold().fg_color(Some(Color::Ansi(AnsiColor::Cyan)));
 const ARROW: &str = "❯";
+const STDIN_FILENAME: &str = "<stdin>";
 
 const EXT_FUNCTIONS: bool = false;
 
@@ -154,11 +155,12 @@ fn run_cli(cli: Cli) -> ExitCode {
     }
 
     if let Some(file_path) = cli.file.as_deref() {
-        // `-` reads the program from standard input, like `python -`
-        let (file_path, code) = if file_path == "-" {
-            ("<stdin>", read_stdin())
-        } else {
-            (file_path, read_file(file_path))
+        let (file_path, code) = match file_path {
+            "-" if cli.interactive || io::stdin().is_terminal() => {
+                return dispatch_repl(STDIN_FILENAME, "", limits, host, &cwd);
+            }
+            "-" => (STDIN_FILENAME, read_stdin()),
+            _ => (file_path, read_file(file_path)),
         };
         let code = match code {
             Ok(code) => code,
@@ -859,13 +861,8 @@ fn read_file(file_path: &str) -> Result<String, String> {
     }
 }
 
-/// Reads the whole program from standard input, for a `-` file argument.
 fn read_stdin() -> Result<String, String> {
-    let mut contents = String::new();
-    match io::stdin().read_to_string(&mut contents) {
-        Ok(_) => Ok(contents),
-        Err(err) => Err(format!("reading <stdin>: {err}")),
-    }
+    io::read_to_string(io::stdin().lock()).map_err(|err| format!("reading {STDIN_FILENAME}: {err}"))
 }
 
 /// Wrapper around `Duration` that formats with 5 significant digits and an auto-selected unit.

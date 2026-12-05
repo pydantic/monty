@@ -1,0 +1,15 @@
+---
+source: crates/monty-runtime/tests/cli.rs
+expression: script_stderr(&output)
+---
+<elapsed> ❯ type check failed:
+error[invalid-assignment]: Object of type `Literal["a"]` is not assignable to `int`
+ --> <stdin>:1:10
+  |
+1 | x: int = 'a'
+  |    ---   ^^^ Incompatible value of type `Literal["a"]`
+  |    |
+  |    Declared type
+
+
+<elapsed> ❯ None

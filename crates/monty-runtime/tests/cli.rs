@@ -1,4 +1,3 @@
-// every test here drives the standalone CLI, which a worker-only build refuses
 #![cfg(feature = "standalone")]
 
 use std::{
@@ -6,11 +5,13 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-/// Runs the CLI binary with `stdin` piped in as its standard input.
-fn run_monty_with_stdin(args: &[&str], stdin: &str) -> Output {
+use insta::assert_snapshot;
+
+fn run_monty_with_stdin(args: &[&str], stdin: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_monty"))
         .args(args)
         .env("NO_COLOR", "1")
+        .env("TERM", "xterm")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -20,53 +21,95 @@ fn run_monty_with_stdin(args: &[&str], stdin: &str) -> Output {
         .stdin
         .take()
         .expect("stdin should be piped")
-        .write_all(stdin.as_bytes())
+        .write_all(stdin)
         .expect("stdin should be written");
     child.wait_with_output().expect("monty CLI should finish")
 }
 
-/// `monty -` runs the program read from standard input, like `python -`.
+fn script_stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .map(|line| match line.split_once(" ❯ ") {
+            Some((elapsed, message)) if elapsed.starts_with(|c: char| c.is_ascii_digit()) => {
+                format!("<elapsed> ❯ {message}")
+            }
+            _ => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn dash_runs_the_program_from_stdin() {
-    let output = run_monty_with_stdin(&["-"], "x = 'hello'\nprint(x, 'world')\n");
-
+    let output = run_monty_with_stdin(&["-"], b"x = 'hello'\nprint(x, 'world')");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "CLI should succeed, stderr: {stderr}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "hello world\n");
 }
 
-/// A traceback from a program read from stdin names `<stdin>` as its file.
+#[test]
+fn dash_runs_empty_stdin() {
+    let output = run_monty_with_stdin(&["-"], b"");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "CLI should succeed, stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[test]
+fn dash_rejects_non_utf8_stdin() {
+    let output = run_monty_with_stdin(&["-"], b"\xff");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_snapshot!(script_stderr(&output));
+}
+
+#[test]
+fn dash_conflicts_with_command() {
+    let output = run_monty_with_stdin(&["-c", "print('unexpected')", "-"], b"");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_snapshot!(script_stderr(&output));
+}
+
+#[test]
+fn dash_sets_script_metadata() {
+    let output = run_monty_with_stdin(&["-"], b"import sys\nprint(sys.argv, __file__)\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "CLI should succeed, stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "['<stdin>'] /<stdin>\n");
+}
+
+#[test]
+fn interactive_dash_runs_each_snippet_in_the_same_repl() {
+    let output = run_monty_with_stdin(&["-i", "-"], b"x = 40\nx + 1\nx + 2\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "CLI should succeed, stderr: {stderr}");
+    assert_snapshot!(String::from_utf8_lossy(&output.stdout));
+}
+
 #[test]
 fn dash_reports_errors_against_stdin() {
-    let output = run_monty_with_stdin(&["-"], "1 / 0\n");
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "CLI should fail, stderr: {stderr}");
-    assert!(
-        stderr.contains("File \"<stdin>\", line 1"),
-        "unexpected stderr: {stderr}"
-    );
-    assert!(stderr.contains("ZeroDivisionError"), "unexpected stderr: {stderr}");
+    let output = run_monty_with_stdin(&["-"], b"1 / 0\n");
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot!(script_stderr(&output));
 }
 
-/// Options before `-` still apply to the program read from stdin.
 #[test]
 fn dash_keeps_cli_options() {
-    let output = run_monty_with_stdin(
-        &["--max-recursion-depth", "10", "-"],
-        "def f(n):\n    return f(n + 1)\nf(0)\n",
-    );
+    let code = b"def f(n):\n    if n:\n        f(n - 1)\nf(20)\n";
+    let default = run_monty_with_stdin(&["-"], code);
+    let stderr = String::from_utf8_lossy(&default.stderr);
+    assert!(default.status.success(), "CLI should succeed, stderr: {stderr}");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "CLI should fail, stderr: {stderr}");
-    assert!(stderr.contains("RecursionError"), "unexpected stderr: {stderr}");
+    let limited = run_monty_with_stdin(&["--max-recursion-depth", "10", "-"], code);
+    assert_eq!(limited.status.code(), Some(1));
+    assert_snapshot!(script_stderr(&limited));
 }
 
-/// The type checker names `<stdin>` in its diagnostics for a program read from stdin.
 #[test]
 fn dash_type_checks_against_stdin() {
-    let output = run_monty_with_stdin(&["-t", "-"], "x: int = 'a'\n");
-
+    let output = run_monty_with_stdin(&["-t", "-"], b"x: int = 'a'\n");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("<stdin>:1:"), "unexpected stderr: {stderr}");
+    assert!(output.status.success(), "CLI should succeed, stderr: {stderr}");
+    assert_snapshot!(script_stderr(&output));
 }

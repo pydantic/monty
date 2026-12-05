@@ -13,9 +13,8 @@ access raises `AttributeError`.
     version-gated code reads what it expects.
 - `sys.argv` — a one-element list holding the script name, with any host
     directory component stripped (`['main.py']`), so `sys.argv[0]` is what
-    `__file__` places under the working directory. Monty runs no command line,
-    so there is never an argument after `argv[0]`; passing arguments from the
-    host is not supported yet. The list is mutable as in CPython, but `import`
+    `__file__` places under the working directory. `monty -` reports `['<stdin>']` where CPython reports `['-']`.
+    Monty supports no arguments after `argv[0]`. The list is mutable as in CPython, but `import`
     builds a fresh module every time, so edits to it do not survive a second
     `import sys` (see [modules.md](modules.md)).
 - `sys.platform` — the string `"monty"`, not `"linux"` / `"darwin"` /

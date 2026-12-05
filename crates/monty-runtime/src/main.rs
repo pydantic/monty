@@ -25,11 +25,11 @@ static ALLOC: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 #[derive(Parser)]
 #[command(version)]
 pub(crate) struct Cli {
-    /// Start interactive REPL mode, this is the default if no file or command is provided.
+    /// Start a REPL. This is automatic with `-` on a terminal or with no program.
     #[arg(short = 'i', long = "interactive")]
     interactive: bool,
 
-    /// Run the type checker before executing.
+    /// Run the type checker before executing a script.
     #[arg(short = 't', long = "type-check")]
     type_check: bool,
 
