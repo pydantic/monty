@@ -1,0 +1,8 @@
+---
+source: crates/monty-runtime/tests/cli.rs
+expression: diagnostic
+---
+error: Traceback (most recent call last):
+  File "<python-input-0>", line 1
+    x = '''abc
+SyntaxError: missing closing quote in string literal

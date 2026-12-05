@@ -47,7 +47,6 @@ const BOLD_GREEN: Style = Style::new().bold().fg_color(Some(Color::Ansi(AnsiColo
 /// Bold cyan text (commands, prompts).
 const BOLD_CYAN: Style = Style::new().bold().fg_color(Some(Color::Ansi(AnsiColor::Cyan)));
 const ARROW: &str = "❯";
-const STDIN_FILENAME: &str = "<stdin>";
 
 const EXT_FUNCTIONS: bool = false;
 
@@ -157,9 +156,9 @@ fn run_cli(cli: Cli) -> ExitCode {
     if let Some(file_path) = cli.file.as_deref() {
         let (file_path, code) = match file_path {
             "-" if cli.interactive || io::stdin().is_terminal() => {
-                return dispatch_repl(STDIN_FILENAME, "", limits, host, &cwd);
+                return dispatch_repl("<stdin>", "", limits, host, &cwd);
             }
-            "-" => (STDIN_FILENAME, read_stdin()),
+            "-" => ("<stdin>", read_stdin()),
             _ => (file_path, read_file(file_path)),
         };
         let code = match code {
@@ -355,8 +354,11 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         format!("{ARROW} ")
     };
 
+    let terminal_input = io::stdin().is_terminal();
     loop {
-        let prompt = if continuation_mode == ReplContinuationMode::Complete {
+        let prompt = if !terminal_input {
+            ""
+        } else if continuation_mode == ReplContinuationMode::Complete {
             statement_prompt.as_str()
         } else {
             "… "
@@ -364,6 +366,12 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
 
         let line = match rl.readline(prompt) {
             Ok(line) => line,
+            Err(ReadlineError::Eof) if !pending_snippet.is_empty() => {
+                execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
+                pending_snippet.clear();
+                continuation_mode = ReplContinuationMode::Complete;
+                continue;
+            }
             Err(ReadlineError::Eof) => return ExitCode::SUCCESS,
             Err(ReadlineError::Interrupted) => {
                 // Ctrl-C: discard pending input and start fresh
@@ -862,7 +870,7 @@ fn read_file(file_path: &str) -> Result<String, String> {
 }
 
 fn read_stdin() -> Result<String, String> {
-    io::read_to_string(io::stdin().lock()).map_err(|err| format!("reading {STDIN_FILENAME}: {err}"))
+    io::read_to_string(io::stdin().lock()).map_err(|err| format!("reading <stdin>: {err}"))
 }
 
 /// Wrapper around `Duration` that formats with 5 significant digits and an auto-selected unit.

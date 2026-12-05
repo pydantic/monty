@@ -11,7 +11,7 @@ fn run_monty_with_stdin(args: &[&str], stdin: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_monty"))
         .args(args)
         .env("NO_COLOR", "1")
-        .env("TERM", "xterm")
+        .env("TERM", "dumb")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -85,6 +85,22 @@ fn interactive_dash_runs_each_snippet_in_the_same_repl() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "CLI should succeed, stderr: {stderr}");
     assert_snapshot!(String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn interactive_dash_executes_final_block_at_eof() {
+    let output = run_monty_with_stdin(&["-i", "-"], b"if True:\n    print(7)\n");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
+}
+
+#[test]
+fn interactive_dash_reports_incomplete_expression_at_eof() {
+    let output = run_monty_with_stdin(&["-i", "-"], b"x = '''abc\n");
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr should be UTF-8");
+    let (_, diagnostic) = stderr.split_once('\n').expect("REPL banner should end in a newline");
+    assert_snapshot!(diagnostic);
 }
 
 #[test]
