@@ -21,10 +21,7 @@ use std::{
 // output keeps using `std::println!` — it is program data, not our styling.
 use anstream::{AutoStream, ColorChoice, eprintln};
 use anstyle::{AnsiColor, Color, Style};
-use monty::{
-    MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress, detect_repl_continuation_mode,
-    type_check_nesting_exception,
-};
+use monty::{MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress, type_check_nesting_exception};
 use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
 use monty_type_checking::{SourceFile, TypeChecker};
 use monty_types::{
@@ -344,7 +341,6 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
     };
 
     let mut pending_snippet = String::new();
-    let mut continuation_mode = ReplContinuationMode::Complete;
 
     // rustyline writes the prompt to stdout itself, so `anstream` never sees
     // it — style it up front, against stdout, or not at all.
@@ -358,7 +354,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
     loop {
         let prompt = if !terminal_input {
             ""
-        } else if continuation_mode == ReplContinuationMode::Complete {
+        } else if pending_snippet.is_empty() {
             statement_prompt.as_str()
         } else {
             "… "
@@ -369,14 +365,12 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             Err(ReadlineError::Eof) if !pending_snippet.is_empty() => {
                 execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
                 pending_snippet.clear();
-                continuation_mode = ReplContinuationMode::Complete;
                 continue;
             }
             Err(ReadlineError::Eof) => return ExitCode::SUCCESS,
             Err(ReadlineError::Interrupted) => {
                 // Ctrl-C: discard pending input and start fresh
                 pending_snippet.clear();
-                continuation_mode = ReplContinuationMode::Complete;
                 continue;
             }
             Err(err) => {
@@ -385,43 +379,26 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             }
         };
 
-        let snippet = line.trim_end();
-        if continuation_mode == ReplContinuationMode::Complete && snippet.is_empty() {
-            continue;
-        }
-        if continuation_mode == ReplContinuationMode::Complete && snippet == "exit" {
-            return ExitCode::SUCCESS;
+        if pending_snippet.is_empty() {
+            match line.trim_end() {
+                "" => continue,
+                "exit" => return ExitCode::SUCCESS,
+                _ => {}
+            }
         }
 
-        pending_snippet.push_str(snippet);
+        // Spaces at the end of a physical line can be part of a triple-quoted string.
+        pending_snippet.push_str(&line);
         pending_snippet.push('\n');
-
-        if continuation_mode == ReplContinuationMode::IncompleteBlock && snippet.is_empty() {
-            let _ = rl.add_history_entry(pending_snippet.trim_end());
-            execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
-            pending_snippet.clear();
-            continuation_mode = ReplContinuationMode::Complete;
-            continue;
+        match ReplContinuationMode::interactive(&pending_snippet) {
+            // A blank line ends a compound statement only after its strings and brackets are closed.
+            Ok(ReplContinuationMode::IncompleteImplicit) => continue,
+            Ok(ReplContinuationMode::IncompleteBlock) if !line.is_empty() => continue,
+            Ok(_) => execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions),
+            Err(err) => eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}"),
         }
-
-        let detected_mode = detect_repl_continuation_mode(&pending_snippet);
-        match detected_mode {
-            ReplContinuationMode::Complete => {
-                if continuation_mode == ReplContinuationMode::IncompleteBlock {
-                    continue;
-                }
-                let _ = rl.add_history_entry(pending_snippet.trim_end());
-                execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
-                pending_snippet.clear();
-                continuation_mode = ReplContinuationMode::Complete;
-            }
-            ReplContinuationMode::IncompleteBlock => continuation_mode = ReplContinuationMode::IncompleteBlock,
-            ReplContinuationMode::IncompleteImplicit => {
-                if continuation_mode != ReplContinuationMode::IncompleteBlock {
-                    continuation_mode = ReplContinuationMode::IncompleteImplicit;
-                }
-            }
-        }
+        let _ = rl.add_history_entry(pending_snippet.trim_end());
+        pending_snippet.clear();
     }
 }
 

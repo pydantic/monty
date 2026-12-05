@@ -151,6 +151,7 @@ The reverse mappings follow CPython on Linux, including `EDEADLOCK` for 35 and `
 ## Other pieces
 
 - `MontyRepl` — a REPL-style interface: feed code snippet by snippet with state persisting between snippets.
+  A line-oriented host can classify buffered input with `ReplContinuationMode::interactive` before feeding it.
 - `monty-fs` crate — mount real host directories into the sandbox at virtual paths (read-write, read-only, or copy-on-write in-memory overlay), with path resolution hardened against escapes.
 - `RunProgress::OsCall` — filesystem and other `os`-level operations the host can intercept or delegate.
 - `FunctionCall::object_id` and `NameLookup::object_id` identify the host receiver for routed calls and lookups,

@@ -88,6 +88,32 @@ fn interactive_dash_runs_each_snippet_in_the_same_repl() {
 }
 
 #[test]
+fn interactive_dash_preserves_whitespace_inside_strings() {
+    let output = run_monty_with_stdin(&["-i", "-"], b"s = '''a  \n   \nb'''\nprint(repr(s))\n");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "'a  \\n   \\nb'\n");
+}
+
+#[test]
+fn interactive_dash_waits_for_open_constructs_inside_a_block() {
+    let source = b"if True:\n    s = '''a\n\nb'''\n    pair = (1,\n\n2)\n   \n    print(repr(s), pair)\n\n";
+    let output = run_monty_with_stdin(&["-i", "-"], source);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "'a\\n\\nb' (1, 2)\n");
+}
+
+#[test]
+fn interactive_dash_rejects_a_second_statement_before_the_blank_line() {
+    let source = b"if True:\n    print('first')\nprint('second')\nprint('after')\n";
+    let output = run_monty_with_stdin(&["-i", "-"], source);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "after\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let (_, diagnostic) = stderr.split_once('\n').unwrap();
+    assert_snapshot!(diagnostic);
+}
+
+#[test]
 fn interactive_dash_executes_final_block_at_eof() {
     let output = run_monty_with_stdin(&["-i", "-"], b"if True:\n    print(7)\n");
     assert!(output.status.success());
