@@ -1,6 +1,7 @@
 #![cfg(feature = "standalone")]
 
 use std::{
+    env,
     io::Write,
     process::{Command, Output, Stdio},
 };
@@ -8,22 +9,25 @@ use std::{
 use insta::assert_snapshot;
 
 fn run_monty_with_stdin(args: &[&str], stdin: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_monty"))
-        .args(args)
+    run_with_stdin(Command::new(env!("CARGO_BIN_EXE_monty")).args(args), stdin)
+}
+
+fn run_with_stdin(command: &mut Command, stdin: &[u8]) -> Output {
+    let mut child = command
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("monty CLI should run");
+        .expect("interpreter should run");
     child
         .stdin
         .take()
         .expect("stdin should be piped")
         .write_all(stdin)
         .expect("stdin should be written");
-    child.wait_with_output().expect("monty CLI should finish")
+    child.wait_with_output().expect("interpreter should finish")
 }
 
 fn script_stderr(output: &Output) -> String {
@@ -157,6 +161,145 @@ fn interactive_dash_keeps_control_characters_in_piped_source() {
     let output = run_monty_with_stdin(&["-i", "-"], source);
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "'a\\x08b' 'c\\x7fd'\ndone\n");
+}
+
+/// Setting MONTY_TEST_CPYTHON to a Python 3.14 executable checks the same transcripts
+/// against the reference interpreter. Fixed expectations also run on Rust-only builders.
+fn assert_interactive_session(source: &[u8], stdout: &str, errors: &[&str], status: i32) {
+    let check = |output: Output| {
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(status), "{stderr}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), stdout, "{stderr}");
+        // CPython writes prompts to stderr when -i reads a pipe. Compare the
+        // exception classes without tying the cases to a prompt or traceback style.
+        let classes: Vec<_> = stderr
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim_start_matches(">>> ").trim_start_matches("... ");
+                let line = line.strip_prefix("error: ").unwrap_or(line);
+                let name = line.split(':').next()?;
+                name.ends_with("Error").then_some(name)
+            })
+            .collect();
+        assert_eq!(classes, errors, "{stderr}");
+    };
+    if let Some(python) = env::var_os("MONTY_TEST_CPYTHON") {
+        check(run_with_stdin(Command::new(python).args(["-q", "-i", "-"]), source));
+    }
+    check(run_monty_with_stdin(&["-i", "-"], source));
+}
+
+#[test]
+fn interactive_dash_recovers_after_a_continued_string() {
+    for prefix in ["", "r", "f"] {
+        let source = format!("s = {prefix}'abc\\\n\nprint(7)\nprint(8)\n");
+        assert_interactive_session(source.as_bytes(), "7\n8\n", &["SyntaxError"], 0);
+    }
+}
+
+#[test]
+fn interactive_dash_distinguishes_unfinished_arguments_from_invalid_expressions() {
+    assert_interactive_session(
+        b"d = dict(a=1, b # default follows\n=2)\nprint(d['b'])\n",
+        "2\n",
+        &[],
+        0,
+    );
+    assert_interactive_session(
+        b"def f(a=1, b: int\n=2):\n    return a+b\n\nprint(f())\n",
+        "3\n",
+        &[],
+        0,
+    );
+    assert_interactive_session(b"x = (1 + *\nprint(7)\n", "7\n", &["SyntaxError"], 0);
+    assert_interactive_session(b"x = (*[1]\n,)\nprint(x)\n", "(1,)\n", &[], 0);
+    assert_interactive_session(b"x = (*([1]+\n[2]),)\nprint(x)\n", "(1, 2)\n", &[], 0);
+    assert_interactive_session(b"x = (*\n(1,),)\nprint(x)\n", "(1,)\n", &[], 0);
+    assert_interactive_session(b"x = dict(a=1, b,\nprint(8)\n", "8\n", &["SyntaxError"], 0);
+}
+
+#[test]
+fn interactive_dash_recovers_after_invalid_utf8() {
+    assert_interactive_session(
+        b"print(1)\nif True:\n    print(0)\n    #\xff\nprint(2)\n",
+        "1\n2\n",
+        &["SyntaxError"],
+        0,
+    );
+}
+
+#[test]
+fn interactive_dash_accepts_one_logical_line_of_simple_statements() {
+    assert_interactive_session(b"s = \"\"\"a\rb\"\"\"\nprint(repr(s))\n", "'a\\nb'\n", &[], 0);
+    assert_interactive_session(
+        b"print(0)\rprint(1)\nprint(2); print(3)\n",
+        "2\n3\n",
+        &["SyntaxError"],
+        0,
+    );
+}
+
+#[test]
+fn interactive_dash_uses_python_whitespace_at_the_prompt() {
+    assert_interactive_session(b"if True:\n    print(1)\n \x0c\nprint(2)\n", "1\n2\n", &[], 0);
+    assert_interactive_session(b"if True:\n\x0c\nprint(1)\n", "1\n", &["IndentationError"], 0);
+    assert_interactive_session("\u{a0}\nprint(1)\n".as_bytes(), "1\n", &["SyntaxError"], 0);
+}
+
+#[test]
+fn interactive_dash_rejects_a_bom_at_the_primary_prompt() {
+    assert_interactive_session(
+        "print(1)\n\u{feff}print(0)\nprint(2)\n".as_bytes(),
+        "1\n2\n",
+        &["SyntaxError"],
+        0,
+    );
+    assert_interactive_session(
+        "s = \"\"\"a\n\u{feff}b\"\"\"\nprint(s)\n".as_bytes(),
+        "a\n\u{feff}b\n",
+        &[],
+        0,
+    );
+}
+
+#[test]
+fn interactive_dash_reports_indentation_and_tab_errors() {
+    assert_interactive_session(b"if True:\n\tprint((1 +\n  2))\n\tprint(4)\n\n", "3\n4\n", &[], 0);
+    assert_interactive_session(b"    pass\nprint(1)\n", "1\n", &["IndentationError"], 0);
+    assert_interactive_session(
+        b"if True:\n    pass\n  pass\nprint(2)\n",
+        "2\n",
+        &["IndentationError"],
+        0,
+    );
+    assert_interactive_session(b"if True:\n    pass\n\tpass\nprint(3)\n", "3\n", &["TabError"], 0);
+    assert_interactive_session(b"if True:\n\tpass\n        pass\nprint(4)\n", "4\n", &["TabError"], 0);
+}
+
+#[test]
+fn interactive_dash_exits_on_an_uncaught_system_exit() {
+    assert_interactive_session(b"raise SystemExit\nprint(0)\n", "", &[], 0);
+    assert_interactive_session(b"raise SystemExit('bye')\nprint(0)\n", "", &[], 1);
+    assert_interactive_session(
+        b"try:\n    raise SystemExit('caught')\nexcept SystemExit:\n    print(1)\n\nprint(2)\n",
+        "1\n2\n",
+        &[],
+        0,
+    );
+    // With -i an exception from the startup program is printed before the prompt opens.
+    let startup = run_monty_with_stdin(&["-i", "-c", "raise SystemExit('startup')"], b"print(7)\n");
+    assert!(startup.status.success());
+    assert_eq!(startup.stdout, b"7\n");
+
+    // A total sleep budget makes sleep(0) suspend to the host. SystemExit then
+    // comes from resuming the feed, after the initial call to feed_start succeeded.
+    for args in [&["-i", "-"][..], &["--max-total-sleep", "0", "-i", "-"]] {
+        let output = run_monty_with_stdin(args, b"import time\ntime.sleep(0); raise SystemExit('bye')\nprint(0)\n");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, b"");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(stderr.split_once('\n').unwrap().1, "bye\n");
+    }
 }
 
 #[test]
