@@ -33,6 +33,13 @@ assert (root / 'empty.txt').read_text() == ''
 assert (root / 'subdir' / 'nested.txt').read_text() == 'nested content'
 assert (root / 'subdir' / 'deep' / 'file.txt').read_text() == 'deep file'
 
+# === read_text() universal newlines ===
+(root / 'crlf.txt').write_bytes(b'x\r\ny\r\nz\rw')
+assert (root / 'crlf.txt').read_text() == 'x\ny\nz\nw'
+assert (root / 'crlf.txt').read_bytes() == b'x\r\ny\r\nz\rw'
+with (root / 'crlf.txt').open() as f:
+    assert f.read() == 'x\ny\nz\nw'
+
 # === read_bytes() ===
 assert (root / 'data.bin').read_bytes() == b'\x00\x01\x02\x03'
 assert (root / 'empty.txt').read_bytes() == b''
