@@ -2602,6 +2602,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "clap",
+ "insta",
  "logfire",
  "monty",
  "monty-alloc",

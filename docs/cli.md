@@ -14,18 +14,28 @@ hello world
 
 ## Usage
 
-| Invocation          | What it does                                       |
-| ------------------- | -------------------------------------------------- |
-| `monty`             | Start an interactive REPL                          |
-| `monty file.py`     | Run a Python file                                  |
-| `monty -c "<code>"` | Run a program passed as a string, like `python -c` |
+| Invocation          | What it does                                                                    |
+| ------------------- | ------------------------------------------------------------------------------- |
+| `monty`             | Start an interactive REPL                                                       |
+| `monty file.py`     | Run a Python file                                                               |
+| `monty -c "<code>"` | Run a program passed as a string, like `python -c`                              |
+| `monty -`           | Read a UTF-8 script from standard input, or start a REPL if stdin is a terminal |
+
+Use a pipe or here-document to run a script from standard input.
+
+```console
+$ monty - <<'PY'
+print('hello world')
+PY
+hello world
+```
 
 ## Flags
 
 | Flag                    | Meaning                                                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-i`, `--interactive`   | Run the file or `-c` program, then drop into a REPL, like `python -i`                                                                      |
-| `-t`, `--type-check`    | [Type check](type-checking.md) before executing                                                                                            |
+| `-i`, `--interactive`   | Run the file or `-c` program in a REPL session. With `-`, read REPL input from stdin.                                                      |
+| `-t`, `--type-check`    | [Type check](type-checking.md) before executing a script                                                                                   |
 | `--type-check-format`   | Diagnostic format: `full` (default), `concise`, `json`, `github` and the other ty formats                                                  |
 | `-m`, `--mount`         | Mount a host directory into the sandbox (see below)                                                                                        |
 | `--cwd`                 | The sandbox's virtual working directory (default: the first mount, else `/`)                                                               |

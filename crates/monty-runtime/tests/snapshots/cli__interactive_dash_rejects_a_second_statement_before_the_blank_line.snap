@@ -1,0 +1,5 @@
+---
+source: crates/monty-runtime/tests/cli.rs
+expression: diagnostic
+---
+error: SyntaxError: multiple statements found while compiling a single statement

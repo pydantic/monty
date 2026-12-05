@@ -1,0 +1,19 @@
+---
+source: crates/monty-runtime/tests/cli.rs
+expression: script_stderr(&limited)
+---
+<elapsed> ❯ error: Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+    f(20)
+    ~~~~~
+  File "<stdin>", line 3, in f
+    f(n - 1)
+    ~~~~~~~~
+  File "<stdin>", line 3, in f
+    f(n - 1)
+    ~~~~~~~~
+  File "<stdin>", line 3, in f
+    f(n - 1)
+    ~~~~~~~~
+  [Previous line repeated 7 more times]
+RecursionError: maximum recursion depth exceeded

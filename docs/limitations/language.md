@@ -176,8 +176,9 @@ host-side label that may be a host path and no host directory may leak into the
 sandbox. The `monty` CLI passes its file argument as the script name, so
 `monty /abs/script.py` reports `/script.py` (or `/data/script.py` under a
 `/data` mount) and `monty -c` reports `/<string>` where CPython raises
-`NameError`. Like the other dunders it is read-only, where CPython allows
-rebinding it.
+`NameError`. For a script read from stdin with `monty -`, Monty reports
+`/<stdin>` with the default virtual working directory. CPython reports `<stdin>`.
+Like the other dunders it is read-only, where CPython allows rebinding it.
 
 Other module dunders CPython defines (`__loader__`, `__builtins__`,
 `__cached__`, `__dict__`) are not exposed; reading them falls through to the host

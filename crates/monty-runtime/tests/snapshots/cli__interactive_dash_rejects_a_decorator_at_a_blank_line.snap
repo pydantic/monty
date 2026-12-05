@@ -1,0 +1,6 @@
+---
+source: crates/monty-runtime/tests/cli.rs
+expression: diagnostic
+---
+error:   File "<stdin>", line 2
+SyntaxError: invalid syntax

@@ -1,4 +1,4 @@
-//! The standard `monty` CLI: run a file, a `-c` program, or a REPL session.
+//! The standalone `monty` CLI runs scripts and provides a REPL.
 //!
 //! Everything here is the *standalone* path. `monty subprocess` shares only the
 //! allocator and the argument definitions, and reaches none of it — which is
@@ -8,7 +8,8 @@
 #[cfg(feature = "telemetry")]
 use std::env;
 use std::{
-    fmt, fs, io,
+    fmt, fs,
+    io::{self, BufRead, IsTerminal},
     process::ExitCode,
     thread,
     time::{Duration, Instant},
@@ -20,10 +21,7 @@ use std::{
 // output keeps using `std::println!` — it is program data, not our styling.
 use anstream::{AutoStream, ColorChoice, eprintln};
 use anstyle::{AnsiColor, Color, Style};
-use monty::{
-    MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress, detect_repl_continuation_mode,
-    type_check_nesting_exception,
-};
+use monty::{MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress, type_check_nesting_exception};
 use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
 use monty_type_checking::{SourceFile, TypeChecker};
 use monty_types::{
@@ -153,7 +151,14 @@ fn run_cli(cli: Cli) -> ExitCode {
     }
 
     if let Some(file_path) = cli.file.as_deref() {
-        let code = match read_file(file_path) {
+        let (file_path, code) = match file_path {
+            "-" if cli.interactive || io::stdin().is_terminal() => {
+                return dispatch_repl("<stdin>", "", limits, host, &cwd);
+            }
+            "-" => ("<stdin>", read_stdin()),
+            _ => (file_path, read_file(file_path)),
+        };
+        let code = match code {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
@@ -327,7 +332,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
 
     eprintln!("Monty v{} REPL. Type `exit` to exit.", env!("CARGO_PKG_VERSION"));
 
-    let mut rl = match DefaultEditor::new() {
+    let mut editor = match io::stdin().is_terminal().then(DefaultEditor::new).transpose() {
         Ok(rl) => rl,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#} initializing editor: {err}");
@@ -336,7 +341,6 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
     };
 
     let mut pending_snippet = String::new();
-    let mut continuation_mode = ReplContinuationMode::Complete;
 
     // rustyline writes the prompt to stdout itself, so `anstream` never sees
     // it — style it up front, against stdout, or not at all.
@@ -347,19 +351,28 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
     };
 
     loop {
-        let prompt = if continuation_mode == ReplContinuationMode::Complete {
-            statement_prompt.as_str()
+        let input = if let Some(editor) = &mut editor {
+            let prompt = if pending_snippet.is_empty() {
+                statement_prompt.as_str()
+            } else {
+                "… "
+            };
+            editor.readline(prompt)
         } else {
-            "… "
+            // Pipes carry Python source. A line editor would interpret backspace as an editing command.
+            io::stdin()
+                .lock()
+                .lines()
+                .next()
+                .map_or(Err(ReadlineError::Eof), |line| line.map_err(ReadlineError::from))
         };
-
-        let line = match rl.readline(prompt) {
-            Ok(line) => line,
-            Err(ReadlineError::Eof) => return ExitCode::SUCCESS,
+        let line = match input {
+            Ok(line) => Some(line),
+            Err(ReadlineError::Eof) if pending_snippet.is_empty() => return ExitCode::SUCCESS,
+            Err(ReadlineError::Eof) => None,
             Err(ReadlineError::Interrupted) => {
                 // Ctrl-C: discard pending input and start fresh
                 pending_snippet.clear();
-                continuation_mode = ReplContinuationMode::Complete;
                 continue;
             }
             Err(err) => {
@@ -368,43 +381,32 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             }
         };
 
-        let snippet = line.trim_end();
-        if continuation_mode == ReplContinuationMode::Complete && snippet.is_empty() {
-            continue;
-        }
-        if continuation_mode == ReplContinuationMode::Complete && snippet == "exit" {
-            return ExitCode::SUCCESS;
-        }
-
-        pending_snippet.push_str(snippet);
-        pending_snippet.push('\n');
-
-        if continuation_mode == ReplContinuationMode::IncompleteBlock && snippet.is_empty() {
-            let _ = rl.add_history_entry(pending_snippet.trim_end());
-            execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
-            pending_snippet.clear();
-            continuation_mode = ReplContinuationMode::Complete;
-            continue;
-        }
-
-        let detected_mode = detect_repl_continuation_mode(&pending_snippet);
-        match detected_mode {
-            ReplContinuationMode::Complete => {
-                if continuation_mode == ReplContinuationMode::IncompleteBlock {
-                    continue;
-                }
-                let _ = rl.add_history_entry(pending_snippet.trim_end());
-                execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
-                pending_snippet.clear();
-                continuation_mode = ReplContinuationMode::Complete;
-            }
-            ReplContinuationMode::IncompleteBlock => continuation_mode = ReplContinuationMode::IncompleteBlock,
-            ReplContinuationMode::IncompleteImplicit => {
-                if continuation_mode != ReplContinuationMode::IncompleteBlock {
-                    continuation_mode = ReplContinuationMode::IncompleteImplicit;
+        let end_of_input = line.is_none();
+        let submit_block = line.as_ref().is_none_or(String::is_empty);
+        if let Some(line) = line {
+            if pending_snippet.is_empty() {
+                match line.trim_end() {
+                    "" => continue,
+                    "exit" => return ExitCode::SUCCESS,
+                    _ => {}
                 }
             }
+
+            // Spaces at the end of a physical line can be part of a triple-quoted string.
+            pending_snippet.push_str(&line);
+            pending_snippet.push('\n');
         }
+        match ReplContinuationMode::interactive(&pending_snippet, end_of_input) {
+            // A blank line ends a compound statement only after its strings and brackets are closed.
+            Ok(ReplContinuationMode::IncompleteImplicit) if !end_of_input => continue,
+            Ok(ReplContinuationMode::IncompleteBlock) if !submit_block => continue,
+            Ok(_) => execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions),
+            Err(err) => eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}"),
+        }
+        if let Some(editor) = &mut editor {
+            let _ = editor.add_history_entry(pending_snippet.trim_end());
+        }
+        pending_snippet.clear();
     }
 }
 
@@ -850,6 +852,10 @@ fn read_file(file_path: &str) -> Result<String, String> {
         Ok(contents) => Ok(contents),
         Err(err) => Err(format!("reading file: {err}")),
     }
+}
+
+fn read_stdin() -> Result<String, String> {
+    io::read_to_string(io::stdin().lock()).map_err(|err| format!("reading <stdin>: {err}"))
 }
 
 /// Wrapper around `Duration` that formats with 5 significant digits and an auto-selected unit.
