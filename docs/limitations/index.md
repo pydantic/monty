@@ -35,6 +35,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
 - List, dict and set comprehensions
 - `try` / `except` / `else` / `finally`, `raise ... from ...`
+- `IOError` and `EnvironmentError` as aliases of `OSError`; see [exceptions.md](exceptions.md) for the supported exception classes and constructor limitations.
 - `del` on names, attributes, subscripts, and groups of targets
 - `for`, `while`, `if` / `elif` / `else`, `break`, `continue`, `pass`, `assert`, `global`, `nonlocal`, `return`
 - Descriptors, `property`, `classmethod`, `staticmethod`, and decorators on methods
