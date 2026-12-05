@@ -514,40 +514,27 @@ impl<'a, 'i> Parser<'a, 'i> {
         Ok(out)
     }
 
-    /// Folds a flat list of `elif`/`else` clauses into a right-nested `Node::If` tree.
-    ///
-    /// Ruff hands us the clauses as a flat `Vec`, but the prepared AST and the
-    /// bytecode compiler both walk the resulting tree recursively. Each `elif`
-    /// clause is therefore counted against the same depth budget that bounds
-    /// explicitly nested source constructs — without this, a long flat chain
-    /// would produce an AST far deeper than [`MAX_NESTING_DEPTH`] and overflow
-    /// the host's native stack during the prepare or compile phases.
-    ///
-    /// The depth budget consumed during the fold is restored on success so
-    /// sibling statements are not penalized. On parse errors the budget is
-    /// left decremented; this is harmless because the parser aborts entirely
-    /// and `depth_remaining` is never consulted again.
+    /// Folds Ruff's flat clauses into right-nested `Node::If` nodes.
+    /// Charge every enclosing `elif` before parsing the tail of the chain.
     fn parse_elif_else_clauses(&mut self, clauses: Vec<ElifElseClause>) -> Result<Vec<ParseNode>, ParseError> {
+        for test in clauses.iter().filter_map(|clause| clause.test.as_ref()) {
+            self.decr_depth_remaining(|| test.range())?;
+        }
         let mut tail: Vec<ParseNode> = Vec::new();
-        let mut levels: u16 = 0;
         for clause in clauses.into_iter().rev() {
             match clause.test {
                 Some(test) => {
-                    // Account for the extra nesting level this clause adds to
-                    // the result tree.
-                    self.decr_depth_remaining(|| test.range())?;
-                    levels += 1;
                     let test = self.parse_expression(test)?;
                     let body = self.parse_statements(clause.body)?;
                     let or_else = tail;
                     tail = vec![Node::If { test, body, or_else }];
+                    self.depth_remaining += 1;
                 }
                 None => {
                     tail = self.parse_statements(clause.body)?;
                 }
             }
         }
-        self.depth_remaining += levels;
         Ok(tail)
     }
 
@@ -904,10 +891,18 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // so the lowering is faithful and avoids needing multi-context
                 // support in the compiler / VM.
                 let position = self.convert_range(range);
+                let outer_budget = self.depth_remaining;
+                // The body sits beneath every synthetic `With` node.
+                for _ in 1..items.len() {
+                    self.decr_depth_remaining(|| range)?;
+                }
+                let item_budgets = (self.depth_remaining..=outer_budget).rev();
                 let body = self.parse_statements(body)?;
                 let mut parsed_items: Vec<(ExprLoc, Option<UnpackTarget>)> = items
                     .into_iter()
-                    .map(|item| -> Result<_, ParseError> {
+                    .zip(item_budgets)
+                    .map(|(item, item_budget)| -> Result<_, ParseError> {
+                        self.depth_remaining = item_budget;
                         let context = self.parse_expression(item.context_expr)?;
                         let target = match item.optional_vars {
                             Some(expr) => Some(self.parse_unpack_target_root(*expr)?),
@@ -916,15 +911,9 @@ impl<'a, 'i> Parser<'a, 'i> {
                         Ok((context, target))
                     })
                     .collect::<Result<_, _>>()?;
-                // Fold from the innermost outward: the last item wraps the user
-                // body; each outer item wraps the freshly-built inner `with`.
-                //
-                // Each synthetic nesting level must be charged against the parser
-                // depth budget so a flat `with a, b, c, ...:` statement cannot
-                // bypass `MAX_NESTING_DEPTH` and produce an AST that later
-                // overflows the host stack during prepare/compile. The budget is
-                // restored on success to avoid penalizing sibling statements, in
-                // the same pattern used by `parse_elif_else_clauses`.
+                self.depth_remaining = outer_budget;
+
+                // Fold from the body out to the first context manager.
                 let (last_context, last_target) = parsed_items.pop().expect("checked non-empty above");
                 let mut node = Node::With {
                     context: last_context,
@@ -932,10 +921,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     body,
                     position,
                 };
-                let mut levels: u16 = 0;
                 while let Some((context, target)) = parsed_items.pop() {
-                    self.decr_depth_remaining(|| range)?;
-                    levels += 1;
                     node = Node::With {
                         context,
                         target,
@@ -943,7 +929,6 @@ impl<'a, 'i> Parser<'a, 'i> {
                         position,
                     };
                 }
-                self.depth_remaining += levels;
                 Ok(node)
             }
             Stmt::Match(m) => self.parse_match(m),
@@ -3586,6 +3571,10 @@ impl ConstantNumber {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/parse_depth.rs"]
+mod parse_depth_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/source_length.rs"]
