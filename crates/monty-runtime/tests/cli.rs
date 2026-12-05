@@ -114,6 +114,52 @@ fn interactive_dash_rejects_a_second_statement_before_the_blank_line() {
 }
 
 #[test]
+fn interactive_dash_continues_quoted_and_formatted_strings() {
+    let source = b"s = 'abc\\\ndef'\nf = f'{(\n3\n)}'\nprint(s, f)\n";
+    let output = run_monty_with_stdin(&["-i", "-"], source);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "abcdef 3\n");
+}
+
+#[test]
+fn interactive_dash_rejects_a_decorator_at_a_blank_line() {
+    let source = b"def tag(f):\n    print('decorated')\n    return f\n\n@tag\n\ndef f():\n    print('ran')\n\nf()\n";
+    let output = run_monty_with_stdin(&["-i", "-"], source);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ran\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let (_, diagnostic) = stderr.split_once('\n').unwrap();
+    assert_snapshot!(diagnostic);
+}
+
+#[test]
+fn interactive_dash_allows_whitespace_between_a_decorator_and_definition() {
+    let source = b"def tag(f):\n    print('decorated')\n    return f\n\n@tag\n  \ndef f():\n    pass\n\n";
+    let output = run_monty_with_stdin(&["-i", "-"], source);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "decorated\n");
+}
+
+#[test]
+fn interactive_dash_reports_missing_suites_and_clauses() {
+    let source = b"if True:\nprint(7)\ntry:\n    print('body')\nprint(8)\nif True:\n    @staticmethod\n\nprint('after')\nif True:\n";
+    let output = run_monty_with_stdin(&["-i", "-"], source);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "after\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let (_, diagnostic) = stderr.split_once('\n').unwrap();
+    assert_snapshot!(diagnostic);
+}
+
+#[test]
+fn interactive_dash_keeps_control_characters_in_piped_source() {
+    let source = b"print(repr('a\x08b'), repr('c\x7fd'))\r\nprint('done')";
+    let output = run_monty_with_stdin(&["-i", "-"], source);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "'a\\x08b' 'c\\x7fd'\ndone\n");
+}
+
+#[test]
 fn interactive_dash_executes_final_block_at_eof() {
     let output = run_monty_with_stdin(&["-i", "-"], b"if True:\n    print(7)\n");
     assert!(output.status.success());

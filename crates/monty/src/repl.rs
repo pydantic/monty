@@ -16,11 +16,12 @@ use std::{mem, sync::Arc};
 use ahash::AHashMap;
 use monty_types::{
     CallArgs, ExcType, MontyException, MontyObject, MontyUuid, NamedValues, OsFunctionCall, OsPolicy, PrintWriter,
-    ResourceTracker, SOURCE_SCAN_THRESHOLD, SourceRange,
+    ResourceTracker, SOURCE_SCAN_THRESHOLD, SourceRange, StackFrame,
     unstable::{self, MontyGraph, NodeId},
 };
 use ruff_python_ast::{Mod, helpers::is_compound_statement, token::TokenKind};
 use ruff_python_parser::{InterpolatedStringErrorType, LexicalErrorType, Mode, ParseError, ParseErrorType, Parsed};
+use ruff_text_size::{TextLen, TextRange};
 
 use crate::{
     args::{ArgValues, KwargsValues},
@@ -31,12 +32,13 @@ use crate::{
     intern::{Interns, StringId},
     name_map::NameMap,
     object_bridge::{MontyGraphExt, MontyObjectExt},
-    parse::{check_source_length, source_nesting_exception},
+    parse::{CodeRange, check_source_length, source_nesting_exception},
     run::{CompileOptions, DEFAULT_CWD, Executor, Program, ReplSession, SessionTables},
     run_progress::{
         ConvertedExit, ExtFunctionResult, LookupScope, NameLookupResult, check_snapshot_from_converted,
         convert_frame_exit, resume_host_lookup, resume_vm, resume_with_result,
     },
+    source_map::{SourceMap, StackFrameExt},
     source_nesting::{parse_shallow, source_within_nesting_bound},
     types::tuple::allocate_tuple,
     value::Value,
@@ -1094,23 +1096,62 @@ pub enum ReplContinuationMode {
     IncompleteBlock,
 }
 
+const MISSING_EXCEPT: &str = "Expected `except` or `finally` after `try` block";
+const MISSING_DECORATED_DEF: &str = "Expected class, function definition or async function definition after decorator";
+
 impl ReplContinuationMode {
     /// Classifies the source accumulated by a line-oriented REPL. Keep reading on
-    /// `IncompleteImplicit`. Submit an `IncompleteBlock` on an empty physical line or at EOF.
-    pub fn interactive(source: &str) -> Result<Self, MontyException> {
+    /// `IncompleteImplicit`. Submit an `IncompleteBlock` on an empty physical line. At EOF,
+    /// set `end_of_input` to diagnose a missing suite and submit any remaining source.
+    /// An error contains the diagnostic to display before reading the next statement.
+    pub fn interactive(source: &str, end_of_input: bool) -> Result<Self, String> {
         let Some(parsed) = parse_repl_input(source) else {
             return Ok(Self::Complete);
         };
         let Mod::Module(module) = parsed.syntax() else {
             unreachable!("REPL input is parsed in module mode")
         };
+        if let Some(error) = parsed.errors().first()
+            && let ParseErrorType::OtherError(msg) = &error.error
+        {
+            // A recovery AST can contain two statements when the first is missing its suite.
+            let has_token = !source[error.location].trim().is_empty();
+            let before_newline = source.strip_suffix("\r\n").or_else(|| source.strip_suffix('\n'));
+            let finish = end_of_input || before_newline.is_some_and(|s| s.ends_with('\n'));
+            let frame = || {
+                let position = if has_token {
+                    error.location
+                } else {
+                    TextRange::empty(before_newline.unwrap_or(source).text_len())
+                };
+                interactive_error_frame(source, position)
+            };
+            if let Some(header) = msg.strip_prefix("Expected an indented block after ")
+                && (has_token || finish)
+            {
+                return Err(format!(
+                    "{}IndentationError: expected an indented block after {}",
+                    frame(),
+                    header.replace('`', "'")
+                ));
+            }
+            if msg == MISSING_DECORATED_DEF && finish && error.location.start() == source.text_len() {
+                // The lexer emits a final dedent if the dangling decorator was inside a suite.
+                let diagnostic = if parsed.tokens().last().is_some_and(|t| t.kind() == TokenKind::Dedent) {
+                    "IndentationError: unexpected unindent"
+                } else {
+                    "SyntaxError: invalid syntax"
+                };
+                return Err(format!("{}{diagnostic}", frame()));
+            }
+            if msg == MISSING_EXCEPT && (has_token || finish) {
+                return Err(format!("{}SyntaxError: expected 'except' or 'finally' block", frame()));
+            }
+        }
         let compound = module.body.first().is_some_and(is_compound_statement);
         // Ruff parses a module. Interactive Python ends a compound statement before accepting another.
         if compound && module.body.len() > 1 {
-            return Err(MontyException::new(
-                ExcType::SyntaxError,
-                Some("multiple statements found while compiling a single statement".to_owned()),
-            ));
+            return Err("SyntaxError: multiple statements found while compiling a single statement".to_owned());
         }
         match parsed.errors().first() {
             Some(error) => Ok(continuation_after_error(source, error)),
@@ -1149,6 +1190,20 @@ fn parse_repl_input(source: &str) -> Option<Parsed<Mod>> {
     parse_shallow(source, Mode::Module).ok()
 }
 
+fn interactive_error_frame(source: &str, range: TextRange) -> StackFrame {
+    let position = CodeRange {
+        start_byte: range.start().into(),
+        end_byte: range.end().into(),
+        ..CodeRange::default()
+    };
+    let mut frame = StackFrame::from_position_syntax_error(position, "<stdin>", &mut SourceMap::new(source));
+    // A terminating blank line has a line number but no source text to underline.
+    if frame.preview_line.as_deref().is_some_and(|line| line.trim().is_empty()) {
+        frame.preview_line = None;
+    }
+    frame
+}
+
 fn continuation_after_error(source: &str, error: &ParseError) -> ReplContinuationMode {
     let error_is_at_end = error.location.is_empty() && error.location.start().to_usize() == source.len();
     let error_source = source
@@ -1157,13 +1212,9 @@ fn continuation_after_error(source: &str, error: &ParseError) -> ReplContinuatio
 
     match &error.error {
         ParseErrorType::OtherError(msg) => {
-            if msg.starts_with("Expected an indented block after ")
-                || msg == "Expected `except` or `finally` after `try` block"
-            {
+            if msg.starts_with("Expected an indented block after ") || msg == MISSING_EXCEPT {
                 ReplContinuationMode::IncompleteBlock
-            } else if msg == "Expected class, function definition or async function definition after decorator"
-                && error_is_at_end
-            {
+            } else if msg == MISSING_DECORATED_DEF && error_is_at_end {
                 ReplContinuationMode::IncompleteImplicit
             } else {
                 ReplContinuationMode::Complete
@@ -1182,11 +1233,29 @@ fn continuation_after_error(source: &str, error: &ParseError) -> ReplContinuatio
         | ParseErrorType::TStringError(InterpolatedStringErrorType::UnterminatedTripleQuotedString) => {
             ReplContinuationMode::IncompleteImplicit
         }
-        ParseErrorType::Lexical(LexicalErrorType::UnclosedStringError) if starts_with_triple_quote(error_source) => {
+        // A single-quoted literal may cross a physical newline with an unpaired backslash.
+        ParseErrorType::Lexical(LexicalErrorType::UnclosedStringError)
+            if starts_with_triple_quote(error_source) || escaped_final_newline(error_source) =>
+        {
+            ReplContinuationMode::IncompleteImplicit
+        }
+        // Inside a replacement field Ruff reaches EOF. In literal text it stops before the newline.
+        ParseErrorType::Lexical(
+            LexicalErrorType::FStringError(InterpolatedStringErrorType::UnterminatedString)
+            | LexicalErrorType::TStringError(InterpolatedStringErrorType::UnterminatedString),
+        ) if (error_is_at_end && source.ends_with('\n')) || escaped_final_newline(error_source) => {
             ReplContinuationMode::IncompleteImplicit
         }
         _ => ReplContinuationMode::Complete,
     }
+}
+
+fn escaped_final_newline(literal: &str) -> bool {
+    let Some(line) = literal.strip_suffix('\n') else {
+        return false;
+    };
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
 }
 
 fn starts_with_triple_quote(source: &str) -> bool {

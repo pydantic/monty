@@ -9,7 +9,7 @@
 use std::env;
 use std::{
     fmt, fs,
-    io::{self, IsTerminal},
+    io::{self, BufRead, IsTerminal},
     process::ExitCode,
     thread,
     time::{Duration, Instant},
@@ -332,7 +332,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
 
     eprintln!("Monty v{} REPL. Type `exit` to exit.", env!("CARGO_PKG_VERSION"));
 
-    let mut rl = match DefaultEditor::new() {
+    let mut editor = match io::stdin().is_terminal().then(DefaultEditor::new).transpose() {
         Ok(rl) => rl,
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#} initializing editor: {err}");
@@ -350,24 +350,26 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         format!("{ARROW} ")
     };
 
-    let terminal_input = io::stdin().is_terminal();
     loop {
-        let prompt = if !terminal_input {
-            ""
-        } else if pending_snippet.is_empty() {
-            statement_prompt.as_str()
+        let input = if let Some(editor) = &mut editor {
+            let prompt = if pending_snippet.is_empty() {
+                statement_prompt.as_str()
+            } else {
+                "… "
+            };
+            editor.readline(prompt)
         } else {
-            "… "
+            // Pipes carry Python source. A line editor would interpret backspace as an editing command.
+            io::stdin()
+                .lock()
+                .lines()
+                .next()
+                .map_or(Err(ReadlineError::Eof), |line| line.map_err(ReadlineError::from))
         };
-
-        let line = match rl.readline(prompt) {
-            Ok(line) => line,
-            Err(ReadlineError::Eof) if !pending_snippet.is_empty() => {
-                execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions);
-                pending_snippet.clear();
-                continue;
-            }
-            Err(ReadlineError::Eof) => return ExitCode::SUCCESS,
+        let line = match input {
+            Ok(line) => Some(line),
+            Err(ReadlineError::Eof) if pending_snippet.is_empty() => return ExitCode::SUCCESS,
+            Err(ReadlineError::Eof) => None,
             Err(ReadlineError::Interrupted) => {
                 // Ctrl-C: discard pending input and start fresh
                 pending_snippet.clear();
@@ -379,25 +381,31 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             }
         };
 
-        if pending_snippet.is_empty() {
-            match line.trim_end() {
-                "" => continue,
-                "exit" => return ExitCode::SUCCESS,
-                _ => {}
+        let end_of_input = line.is_none();
+        let submit_block = line.as_ref().is_none_or(String::is_empty);
+        if let Some(line) = line {
+            if pending_snippet.is_empty() {
+                match line.trim_end() {
+                    "" => continue,
+                    "exit" => return ExitCode::SUCCESS,
+                    _ => {}
+                }
             }
-        }
 
-        // Spaces at the end of a physical line can be part of a triple-quoted string.
-        pending_snippet.push_str(&line);
-        pending_snippet.push('\n');
-        match ReplContinuationMode::interactive(&pending_snippet) {
+            // Spaces at the end of a physical line can be part of a triple-quoted string.
+            pending_snippet.push_str(&line);
+            pending_snippet.push('\n');
+        }
+        match ReplContinuationMode::interactive(&pending_snippet, end_of_input) {
             // A blank line ends a compound statement only after its strings and brackets are closed.
-            Ok(ReplContinuationMode::IncompleteImplicit) => continue,
-            Ok(ReplContinuationMode::IncompleteBlock) if !line.is_empty() => continue,
+            Ok(ReplContinuationMode::IncompleteImplicit) if !end_of_input => continue,
+            Ok(ReplContinuationMode::IncompleteBlock) if !submit_block => continue,
             Ok(_) => execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions),
             Err(err) => eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}"),
         }
-        let _ = rl.add_history_entry(pending_snippet.trim_end());
+        if let Some(editor) = &mut editor {
+            let _ = editor.add_history_entry(pending_snippet.trim_end());
+        }
         pending_snippet.clear();
     }
 }
