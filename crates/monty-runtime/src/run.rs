@@ -91,7 +91,7 @@ fn configure_logfire() -> Result<Option<logfire::ShutdownGuard>, logfire::Config
     }
 }
 
-/// Dispatches a parsed standalone CLI invocation.
+/// With `-i`, a file or `-c` command runs in the REPL session so later input can use its definitions.
 fn run_cli(cli: Cli) -> ExitCode {
     // `Some` enables the check and carries how its diagnostics are rendered.
     let type_check = cli.type_check.then(|| TypeCheckingConfig {
@@ -152,9 +152,12 @@ fn run_cli(cli: Cli) -> ExitCode {
 
     if let Some(file_path) = cli.file.as_deref() {
         let (file_path, code) = match file_path {
+            // Let the REPL read each statement as it arrives. Reading to EOF here would make
+            // terminal users wait and would consume piped input before `monty -i -` could use it.
             "-" if cli.interactive || io::stdin().is_terminal() => {
                 return dispatch_repl("<stdin>", "", limits, host, &cwd);
             }
+            // A redirected script has no path. Tracebacks and type diagnostics use `<stdin>`.
             "-" => ("<stdin>", read_stdin()),
             _ => (file_path, read_file(file_path)),
         };
@@ -172,6 +175,7 @@ fn run_cli(cli: Cli) -> ExitCode {
         };
     }
 
+    // With no program argument, even redirected stdin is read as REPL commands.
     dispatch_repl("repl.py", "", limits, host, &cwd)
 }
 
