@@ -98,18 +98,29 @@ impl<'t> StringBuilder<'t> {
     }
 
     /// Appends a character after checking any required capacity increase.
+    #[inline]
     pub fn push(&mut self, c: char) -> Result<(), ResourceError> {
-        let needed = self.inner.len().saturating_add(c.len_utf8());
-        self.ensure(needed)?;
+        self.reserve(c.len_utf8())?;
         self.inner.push(c);
         Ok(())
     }
 
     /// Appends a string slice after checking any required capacity increase.
+    #[inline]
     pub fn push_str(&mut self, s: &str) -> Result<(), ResourceError> {
-        let needed = self.inner.len().saturating_add(s.len());
-        self.ensure(needed)?;
+        self.reserve(s.len())?;
         self.inner.push_str(s);
+        Ok(())
+    }
+
+    /// Appends string slices under a single capacity check.
+    #[inline]
+    pub fn push_str_parts<const N: usize>(&mut self, parts: [&str; N]) -> Result<(), ResourceError> {
+        let len = parts.iter().fold(0usize, |len, part| len.saturating_add(part.len()));
+        self.reserve(len)?;
+        for part in parts {
+            self.inner.push_str(part);
+        }
         Ok(())
     }
 
@@ -122,7 +133,7 @@ impl<'t> StringBuilder<'t> {
             self.tracker.check_time_every(chunk)?;
             chunk += 1;
             let take = remaining.min(FILL_CHUNK);
-            self.ensure(self.inner.len().saturating_add(take.saturating_mul(c.len_utf8())))?;
+            self.reserve(take.saturating_mul(c.len_utf8()))?;
             self.inner.extend(iter::repeat_n(c, take));
             remaining -= take;
         }
@@ -148,12 +159,21 @@ impl<'t> StringBuilder<'t> {
         }
     }
 
-    fn ensure(&mut self, needed: usize) -> Result<(), ResourceError> {
-        let capacity = self.inner.capacity();
-        if needed > capacity {
-            let target = growth_capacity(capacity, needed, self.tracker)?;
-            self.inner.reserve_exact(target - self.inner.len());
+    #[inline]
+    fn reserve(&mut self, additional: usize) -> Result<(), ResourceError> {
+        if additional <= self.inner.capacity() - self.inner.len() {
+            Ok(())
+        } else {
+            self.grow(additional)
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, additional: usize) -> Result<(), ResourceError> {
+        let len = self.inner.len();
+        let target = growth_capacity(self.inner.capacity(), len.saturating_add(additional), self.tracker)?;
+        self.inner.reserve_exact(target - len);
         Ok(())
     }
 }
@@ -252,6 +272,7 @@ fn check_string_capacity(capacity: usize) -> Result<(), ResourceError> {
 /// into the payload-free [`fmt::Error`] and stashed in `pending_error`;
 /// short-circuits subsequent writes after the limit has been hit.
 impl fmt::Write for StringBuilder<'_> {
+    #[inline]
     fn write_str(&mut self, s: &str) -> fmt::Result {
         if self.pending_error.is_some() {
             return Err(fmt::Error);
@@ -262,6 +283,7 @@ impl fmt::Write for StringBuilder<'_> {
         })
     }
 
+    #[inline]
     fn write_char(&mut self, c: char) -> fmt::Result {
         if self.pending_error.is_some() {
             return Err(fmt::Error);

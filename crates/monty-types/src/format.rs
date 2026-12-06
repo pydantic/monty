@@ -26,19 +26,31 @@ pub fn string_repr_fmt(s: &str, f: &mut impl Write) -> fmt::Result {
         '\''
     };
     f.write_char(quote)?;
-    for c in s.chars() {
-        match c {
-            '\\' => f.write_str("\\\\")?,
-            '\n' => f.write_str("\\n")?,
-            '\t' => f.write_str("\\t")?,
-            '\r' => f.write_str("\\r")?,
-            _ if c == quote => {
-                f.write_char('\\')?;
-                f.write_char(quote)?;
-            }
-            _ if repr_needs_escape(c) => write_char_escape(c, f)?,
-            _ => f.write_char(c)?,
+    let mut start = 0;
+    for (index, c) in s.char_indices() {
+        let escape = match c {
+            '\\' => Some("\\\\"),
+            '\n' => Some("\\n"),
+            '\t' => Some("\\t"),
+            '\r' => Some("\\r"),
+            '\'' if quote == '\'' => Some("\\'"),
+            '"' if quote == '"' => Some("\\\""),
+            ' '..='~' => continue,
+            _ if repr_needs_escape(c) => None,
+            _ => continue,
+        };
+        if start != index {
+            f.write_str(&s[start..index])?;
         }
+        if let Some(escape) = escape {
+            f.write_str(escape)?;
+        } else {
+            write_char_escape(c, f)?;
+        }
+        start = index + c.len_utf8();
+    }
+    if start < s.len() {
+        f.write_str(&s[start..])?;
     }
     f.write_char(quote)
 }

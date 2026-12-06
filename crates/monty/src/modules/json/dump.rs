@@ -786,63 +786,54 @@ fn serialize_float(value: f64, out: &mut StringBuilder<'_>, config: &JsonDumpsCo
 /// emitted as `\uXXXX` escapes using surrogate pairs for supplementary-plane
 /// characters.
 fn write_json_string(value: &str, out: &mut StringBuilder<'_>, ensure_ascii: bool) -> RunResult<()> {
-    out.push('"')?;
+    let escapes = &ESCAPE_TABLES[usize::from(ensure_ascii)];
     let bytes = value.as_bytes();
     let mut start = 0;
     let mut i = 0;
 
     while i < bytes.len() {
         let byte = bytes[i];
-
-        if ensure_ascii && byte >= 0x7F {
-            // Flush the safe ASCII run accumulated so far.
-            out.push_str(&value[start..i])?;
-            if byte == 0x7F {
-                // DEL (0x7F) is a control character that CPython escapes.
-                out.push_str("\\u007f")?;
-                i += 1;
-            } else {
-                // Decode the full character at this position and emit \uXXXX escapes.
-                let ch = value[i..].chars().next().expect("valid UTF-8");
-                write_json_escape_for_non_ascii(ch, out)?;
-                i += ch.len_utf8();
-            }
-            start = i;
-            continue;
-        }
-
-        let escape = ESCAPE_TABLE[byte as usize];
+        let escape = escapes[byte as usize];
         if escape == 0 {
-            // Safe byte — keep scanning.
             i += 1;
             continue;
         }
 
-        // Flush the safe run before this byte.
-        out.push_str(&value[start..i])?;
-
-        match escape {
-            b'b' => out.push_str("\\b")?,
-            b't' => out.push_str("\\t")?,
-            b'n' => out.push_str("\\n")?,
-            b'f' => out.push_str("\\f")?,
-            b'r' => out.push_str("\\r")?,
-            b'"' => out.push_str("\\\"")?,
-            b'\\' => out.push_str("\\\\")?,
-            b'u' => write!(out, "\\u{:04x}", u32::from(byte))?,
-            _ => unreachable!(),
+        if start == 0 {
+            out.push_str_parts(["\"", &value[..i]])?;
+        } else {
+            out.push_str(&value[start..i])?;
         }
 
-        i += 1;
+        if escape == b'U' {
+            let ch = value[i..].chars().next().expect("valid UTF-8");
+            write_json_escape_for_non_ascii(ch, out)?;
+            i += ch.len_utf8();
+        } else {
+            match escape {
+                b'b' => out.push_str("\\b")?,
+                b't' => out.push_str("\\t")?,
+                b'n' => out.push_str("\\n")?,
+                b'f' => out.push_str("\\f")?,
+                b'r' => out.push_str("\\r")?,
+                b'"' => out.push_str("\\\"")?,
+                b'\\' => out.push_str("\\\\")?,
+                b'u' => write!(out, "\\u{:04x}", u32::from(byte))?,
+                _ => unreachable!(),
+            }
+            i += 1;
+        }
         start = i;
     }
 
-    // Flush the final safe run.
-    out.push_str(&value[start..])?;
-    Ok(out.push('"')?)
+    if start == 0 {
+        Ok(out.push_str_parts(["\"", value, "\""])?)
+    } else {
+        Ok(out.push_str_parts([&value[start..], "\""])?)
+    }
 }
 
-/// Byte lookup table for JSON string escaping.
+/// Byte lookup tables for JSON string escaping, indexed by `ensure_ascii`.
 ///
 /// Each entry is either 0 (byte is safe, no escaping needed) or a shorthand
 /// character that indicates which escape to emit:
@@ -853,9 +844,10 @@ fn write_json_string(value: &str, out: &mut StringBuilder<'_>, ensure_ascii: boo
 /// - `b'n'`  → `\n` (newline, 0x0A)
 /// - `b'f'`  → `\f` (form feed, 0x0C)
 /// - `b'r'`  → `\r` (carriage return, 0x0D)
-/// - `b'u'`  → `\u00XX` (other control characters, 0x00–0x1F)
+/// - `b'u'`  → `\u00XX` for a single byte
+/// - `b'U'`  → decode a non-ASCII code point and emit its `\u` escape(s)
 #[rustfmt::skip]
-static ESCAPE_TABLE: [u8; 256] = {
+static ESCAPE_TABLES: [[u8; 256]; 2] = {
     let mut table = [0u8; 256];
     // Control characters 0x00–0x1F default to \u00XX escapes.
     let mut i = 0;
@@ -871,7 +863,15 @@ static ESCAPE_TABLE: [u8; 256] = {
     table[0x0D] = b'r';  // carriage return
     table[0x22] = b'"';  // quote
     table[0x5C] = b'\\'; // backslash
-    table
+
+    let mut ascii = table;
+    ascii[0x7F] = b'u';  // DEL
+    let mut i = 0x80;
+    while i < 256 {
+        ascii[i] = b'U';
+        i += 1;
+    }
+    [table, ascii]
 };
 
 /// Writes a non-ASCII character using JSON `\uXXXX` escapes.
