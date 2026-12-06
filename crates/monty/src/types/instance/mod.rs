@@ -4,7 +4,6 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use self::native_storage::NativeStorage;
 use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
@@ -29,8 +28,6 @@ use crate::{
     value::Value,
 };
 
-mod native_storage;
-
 /// An instance of a user-defined class.
 ///
 /// The class determines Python type identity and method resolution. Instance
@@ -47,9 +44,9 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
-    /// Storage allocated by the native base. Older dumps omit this field.
-    #[serde(rename = "N", default, skip_serializing_if = "NativeStorage::is_object")]
-    native: NativeStorage,
+    /// Exact value returned by the native constructor. Plain instances omit it.
+    #[serde(rename = "N", default, skip_serializing_if = "Option::is_none")]
+    native: Option<Value>,
 }
 
 impl Instance {
@@ -60,13 +57,21 @@ impl Instance {
             class,
             attrs,
             uuid: None,
-            native: NativeStorage::Object,
+            native: None,
         }
     }
 
+    pub(crate) fn native_type(&self, heap: &Heap) -> TypeRef {
+        self.native
+            .as_ref()
+            .map_or(Type::Object.into(), |value| value.py_type_heap(heap))
+    }
+
     /// Visits native payload references. The heap traces the class and attributes separately.
-    pub(crate) fn visit_native_children(&self, visit: impl FnMut(HeapId)) {
-        self.native.visit_children(visit);
+    pub(crate) fn visit_native_children(&self, mut visit: impl FnMut(HeapId)) {
+        if let Some(id) = self.native.as_ref().and_then(Value::ref_id) {
+            visit(id);
+        }
     }
 
     /// Boundary identity of the instance, generated and stored on first use
@@ -131,7 +136,7 @@ impl<'h> HeapRead<'h, Instance> {
         let class_id = original.class();
         vm.heap.inc_ref(class_id);
         let mut copy = Instance::new(class_id, Dict::new());
-        copy.native = original.native.clone_with_heap(vm.heap);
+        copy.native = original.native.as_ref().map(|value| value.clone_with_heap(vm.heap));
         vm.heap.allocate(HeapData::Instance(Box::new(copy)))
     }
 }
@@ -182,7 +187,7 @@ impl<'h> HeapReadMut<'h, Instance> {
         match value {
             Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
                 let old = self.get(vm.heap).class;
-                if TypeRef::Class(id).native_base(vm.heap) != self.get(vm.heap).native.native_type() {
+                if self.get(vm.heap).native_type(vm.heap) != TypeRef::Class(id).native_base(vm.heap) {
                     let msg = format!(
                         "__class__ assignment: '{}' object layout differs from '{}'",
                         class_name(id, vm.heap, vm.interns),
@@ -575,7 +580,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
 impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        self.visit_native_children(|id| stack.push(id));
+        if let Some(native) = &mut self.native {
+            native.py_dec_ref_ids(stack);
+        }
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
     }
@@ -1094,7 +1101,7 @@ mod tests {
         .unwrap();
         let restored: Instance = minicbor_serde::from_slice(&bytes).unwrap();
         assert_eq!(restored.class(), class);
-        assert_eq!(restored.native.native_type(), Type::Object);
+        assert!(restored.native.is_none());
         assert_eq!(
             minicbor_serde::to_vec(Instance::new(class, Dict::new())).unwrap(),
             bytes
