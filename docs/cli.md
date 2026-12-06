@@ -29,6 +29,9 @@ PY
 hello world
 ```
 
+If a long multiline statement exceeds the [interactive parsing limit](limitations/resource_limits.md#compilation),
+run it as a script so the CLI reads it in one pass.
+
 ## Flags
 
 | Flag                    | Meaning                                                                                                                                    |

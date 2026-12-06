@@ -18,6 +18,10 @@ Code that needs more than 1,024 copies of `finally` bodies raises
 `SyntaxError`; CPython has no equivalent limit.
 Isolate compilation when accepting untrusted source, as the subprocess and WebAssembly runtimes do.
 
+The CLI REPL can reparse up to 64 MiB of previously read source per interactive statement while checking whether it needs
+another line. If the next check would exceed that budget, it reports an error, discards the statement and opens a new prompt.
+CPython has no equivalent limit.
+
 Code compiled at runtime by `eval()` / `exec()` is the exception: it is parsed and compiled inside the VM,
 so that work is charged against `max_feed_duration` and `max_turn_duration`.
 Once a snippet starts executing, its source and bytecode stay allocated for the rest of the session.

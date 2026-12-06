@@ -9,7 +9,7 @@
 use std::env;
 use std::{
     fmt, fs,
-    io::{self, BufRead, IsTerminal},
+    io::{self, BufRead, IsTerminal, Read},
     process::ExitCode,
     thread,
     time::{Duration, Instant},
@@ -132,7 +132,7 @@ fn try_run_cli(cli: Cli) -> Result<ExitCode, String> {
             if cli.interactive || io::stdin().is_terminal() {
                 return Ok(dispatch_repl("<stdin>", "", limits, host, &cwd));
             }
-            ("<stdin>", read_stdin()?)
+            ("<stdin>", read_stdin(io::stdin().lock(), u32::MAX)?)
         }
         (None, Some(path)) => (path, read_file(path)?),
     };
@@ -311,7 +311,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         }
     };
 
-    let mut pending_snippet = String::new();
+    let mut pending = PendingStatement::default();
 
     // rustyline writes the prompt to stdout itself, so `anstream` never sees
     // it — style it up front, against stdout, or not at all.
@@ -323,7 +323,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
 
     loop {
         let input = if let Some(editor) = &mut editor {
-            let prompt = if pending_snippet.is_empty() {
+            let prompt = if pending.source.is_empty() {
                 statement_prompt.as_str()
             } else {
                 "… "
@@ -339,18 +339,18 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         };
         let line = match input {
             Ok(line) => Some(line),
-            Err(ReadlineError::Eof) if pending_snippet.is_empty() => return ExitCode::SUCCESS,
+            Err(ReadlineError::Eof) if pending.source.is_empty() => return ExitCode::SUCCESS,
             Err(ReadlineError::Eof) => None,
             Err(ReadlineError::Interrupted) => {
                 // Ctrl-C: discard pending input and start fresh
-                pending_snippet.clear();
+                pending = PendingStatement::default();
                 continue;
             }
             Err(ReadlineError::Io(err)) if editor.is_none() && err.kind() == io::ErrorKind::InvalidData => {
                 // read_line consumed the bad record. Discard its partial statement so the next
                 // valid line starts at the primary prompt, as it would after a Python syntax error.
                 eprintln!("{BOLD_RED}error{BOLD_RED:#}: SyntaxError: invalid UTF-8 in interactive input");
-                pending_snippet.clear();
+                pending = PendingStatement::default();
                 continue;
             }
             Err(err) => {
@@ -360,33 +360,24 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
         };
 
         let end_of_input = line.is_none();
-        if let Some(line) = line {
-            if pending_snippet.is_empty() {
-                // Python permits spaces, tabs and form feeds here. Other Unicode whitespace
-                // must reach the lexer so it can diagnose the offending character.
-                match line.trim_end_matches([' ', '\t', '\x0c']) {
-                    "" => continue,
-                    "exit" => return ExitCode::SUCCESS,
-                    _ => {}
-                }
+        if let Some(line) = &line
+            && pending.source.is_empty()
+        {
+            // Python permits spaces, tabs and form feeds here. Other Unicode whitespace
+            // must reach the lexer so it can diagnose the offending character.
+            match line.trim_end_matches([' ', '\t', '\x0c']) {
+                "" => continue,
+                "exit" => return ExitCode::SUCCESS,
+                _ => {}
             }
-
-            // The input record still counts as one submission. Python normalizes a bare
-            // carriage return inside it, including one in a multiline string literal.
-            if line.contains('\r') {
-                pending_snippet.push_str(&line.replace('\r', "\n"));
-            } else {
-                pending_snippet.push_str(&line);
-            }
-            pending_snippet.push('\n');
         }
-        match ReplContinuationMode::interactive(&pending_snippet, end_of_input) {
+        match pending.classify(line.as_deref()) {
             // EOF submits pending input once, including unfinished literals that still need a compiler diagnostic.
             Ok(ReplContinuationMode::IncompleteImplicit | ReplContinuationMode::IncompleteBlock) if !end_of_input => {
                 continue;
             }
             Ok(_) => {
-                if let Err(err) = execute_repl_snippet(&mut repl, &pending_snippet, &mut host, &mut suspensions) {
+                if let Err(err) = execute_repl_snippet(&mut repl, &pending.source, &mut host, &mut suspensions) {
                     // Only an exception that escaped the entered code reaches the shell. A string
                     // argument to SystemExit is its stderr message, even when it looks like a number.
                     if err.exc_type() == ExcType::SystemExit {
@@ -402,9 +393,50 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             Err(err) => eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}"),
         }
         if let Some(editor) = &mut editor {
-            let _ = editor.add_history_entry(pending_snippet.trim_end());
+            let _ = editor.add_history_entry(pending.source.trim_end());
         }
-        pending_snippet.clear();
+        pending = PendingStatement::default();
+    }
+}
+
+/// Ruff classifies a whole statement at once. Limit the total bytes it has to revisit
+/// while collecting one statement, independently of time spent waiting for input.
+const REPL_REPARSE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct PendingStatement {
+    source: String,
+    reparsed_bytes: usize,
+    block_padding: bool,
+}
+
+impl PendingStatement {
+    fn classify(&mut self, line: Option<&str>) -> Result<ReplContinuationMode, String> {
+        let prefix_len = self.source.len();
+        let mut padding = false;
+        if let Some(line) = line {
+            // A bare CR in a pipe record is a Python newline, even inside a multiline string.
+            if line.contains('\r') {
+                self.source.push_str(&line.replace('\r', "\n"));
+            } else {
+                self.source.push_str(line);
+            }
+            self.source.push('\n');
+            // After one whitespace-only line has kept a suite open, more such lines add
+            // no syntax. Keep them for line numbers. Empty lines and a final form feed
+            // can submit the suite and must still go through the parser.
+            padding = line.ends_with([' ', '\t']) && line.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\x0c'));
+            if padding && self.block_padding && u32::try_from(self.source.len()).is_ok() {
+                return Ok(ReplContinuationMode::IncompleteBlock);
+            }
+        }
+        self.reparsed_bytes = self.reparsed_bytes.saturating_add(prefix_len);
+        if self.reparsed_bytes > REPL_REPARSE_BYTES {
+            return Err("interactive statement exceeded the reparse limit. Run long input as a script.".to_owned());
+        }
+        let mode = ReplContinuationMode::interactive(&self.source, line.is_none())?;
+        self.block_padding = padding && mode == ReplContinuationMode::IncompleteBlock;
+        Ok(mode)
     }
 }
 
@@ -834,8 +866,17 @@ fn read_file(file_path: &str) -> Result<String, String> {
     }
 }
 
-fn read_stdin() -> Result<String, String> {
-    io::read_to_string(io::stdin().lock()).map_err(|err| format!("reading <stdin>: {err}"))
+/// Ruff uses 32-bit source offsets. Read one extra byte to distinguish an exact fit
+/// from oversized input without having to wait for the sender to close the pipe.
+fn read_stdin(input: impl Read, max_bytes: u32) -> Result<String, String> {
+    let mut limited = input.take(u64::from(max_bytes) + 1);
+    let source = io::read_to_string(&mut limited);
+    if limited.limit() == 0 {
+        return Err(format!(
+            "reading <stdin>: source exceeds maximum length of {max_bytes} bytes"
+        ));
+    }
+    source.map_err(|err| format!("reading <stdin>: {err}"))
 }
 
 /// Wrapper around `Duration` that formats with 5 significant digits and an auto-selected unit.
@@ -905,4 +946,56 @@ fn stderr_styled() -> bool {
 /// prompt. Asking about stderr instead would put escapes in `monty -i > out`.
 fn stdout_styled() -> bool {
     AutoStream::choice(&io::stdout()) != ColorChoice::Never
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::{PendingStatement, REPL_REPARSE_BYTES, ReplContinuationMode, read_stdin};
+
+    #[test]
+    fn stdin_limit_counts_utf8_bytes_and_reads_only_one_extra_byte() {
+        let mut input = Cursor::new("éab".as_bytes());
+        assert_eq!(read_stdin("é".as_bytes(), 2).unwrap(), "é");
+        assert_eq!(
+            read_stdin(&mut input, 2).unwrap_err(),
+            "reading <stdin>: source exceeds maximum length of 2 bytes"
+        );
+        assert_eq!(input.position(), 3);
+    }
+
+    #[test]
+    fn continuation_charges_reparsed_bytes_per_statement() {
+        let mut pending = PendingStatement {
+            reparsed_bytes: REPL_REPARSE_BYTES - 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            pending.classify(Some("x = (")).unwrap(),
+            ReplContinuationMode::IncompleteImplicit
+        );
+        assert!(pending.classify(Some("1)")).unwrap_err().contains("reparse limit"));
+        let mut next = PendingStatement::default();
+        assert_eq!(next.classify(Some("42")).unwrap(), ReplContinuationMode::Complete);
+    }
+
+    #[test]
+    fn padding_in_a_suite_preserves_source_without_reparsing() {
+        let mut pending = PendingStatement::default();
+        for line in ["if True:", "    pass", " "] {
+            assert_eq!(
+                pending.classify(Some(line)).unwrap(),
+                ReplContinuationMode::IncompleteBlock
+            );
+        }
+        let reparsed = pending.reparsed_bytes;
+        assert_eq!(
+            pending.classify(Some("\t")).unwrap(),
+            ReplContinuationMode::IncompleteBlock
+        );
+        assert_eq!(pending.reparsed_bytes, reparsed);
+        assert!(pending.source.ends_with(" \n\t\n"));
+        assert_eq!(pending.classify(Some("")).unwrap(), ReplContinuationMode::Complete);
+    }
 }

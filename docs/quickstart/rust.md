@@ -262,8 +262,9 @@ See [errno limitations](../limitations/errno.md) for differences from host CPyth
 
 For a line-oriented REPL, pass the accumulated source to `ReplContinuationMode::interactive` after each line.
 Include the physical newline in the accumulated source.
-Keep reading on either incomplete result. A blank line completes a suite once its strings and brackets are closed.
-Set `end_of_input` on the final call at EOF to diagnose unfinished input.
+While input is available, keep reading on either incomplete result. A blank line completes a suite once its strings and brackets are closed.
+At EOF, set `end_of_input` and feed the pending source on any `Ok` result, even `IncompleteImplicit`.
+The compiler then reports unfinished syntax. On `Err`, display the diagnostic and discard the pending statement.
 
 ### Resource limits
 

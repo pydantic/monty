@@ -45,8 +45,7 @@ The CLI can report `IndentationError` and `TabError` while reading interactive i
 
 All exception constructors accept **zero or one string argument** only, except `StopIteration`, which accepts one
 argument of any type and keeps it as `.value`.
-The CLI REPL accepts `raise SystemExit` and `raise SystemExit('message')`.
-Integer exit codes require an integer exception argument, which the sandbox does not support.
+The CLI cannot set an integer exit status via `raise SystemExit(n)` because the sandbox rejects integer arguments.
 Multi-argument forms used in CPython (e.g. `OSError(errno, strerror, filename)`,
 `UnicodeDecodeError(encoding, obj, start, end, reason)`) are
 not supported; passing more than one argument raises an internal error.

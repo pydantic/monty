@@ -42,7 +42,7 @@ pub(crate) struct Cli {
     #[arg(short = 'c')]
     command: Option<String>,
 
-    /// Python file to execute, or `-` to read the program from standard input.
+    /// Python file to execute, or `-` for stdin. With `-`, a terminal opens a REPL and a pipe supplies a script.
     file: Option<String>,
 
     /// Mount a host directory into the sandbox.
