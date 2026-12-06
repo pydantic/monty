@@ -220,9 +220,11 @@ impl GraphExporter {
         if let Some(node_id) = self.memo.get(&id) {
             return *node_id;
         }
-        // A host class's type object *is* its shared class node.
-        if matches!(vm.heap.get(id), HeapData::HostClassType(_)) {
-            return self.host_class_node(id, vm);
+        // Instances and the class object itself share one class node.
+        match vm.heap.get(id) {
+            HeapData::Class(_) => return self.sandbox_class_node(id, vm),
+            HeapData::HostClassType(_) => return self.host_class_node(id, vm),
+            _ => {}
         }
         if self.in_progress.contains(&id) {
             let placeholder = match vm.heap.get(id) {
@@ -349,8 +351,8 @@ impl GraphExporter {
                 MontyNode::FrozenSet(self.push_all(children, vm))
             }
             HeapReadOutput::BuiltinDescriptor(_) => self.repr_node(value, vm),
-            HeapReadOutput::Cell(_) | HeapReadOutput::HostClassType(_) => {
-                unreachable!("cells and host class types are routed by push_ref")
+            HeapReadOutput::Cell(_) | HeapReadOutput::Class(_) | HeapReadOutput::HostClassType(_) => {
+                unreachable!("cells and class types are routed by push_ref")
             }
             HeapReadOutput::Date(d) => {
                 let (year, month, day) = date_type::to_ymd(*d.get(vm.heap));

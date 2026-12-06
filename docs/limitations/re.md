@@ -89,17 +89,14 @@ Not implemented: `lastindex`, `lastgroup`, `expand`, `pos`, `endpos`,
 
 ## `re.PatternError` / `re.error`
 
-Raised for invalid regex patterns. Unlike CPython, `pattern`, `pos`,
-`lineno`, and `colno` attributes are not populated: `fancy-regex`'s error
-representation does not carry them.
+Unlike CPython, Monty does not populate `pattern`, `pos`, `lineno`, or `colno`.
 
 ## Engine-level differences
 
 These valid CPython patterns raise `re.PatternError` with a message from `fancy-regex`:
 
 - A quantifier on a lookaround or an empty group, such as `(?=a)*` or `(?:)*`.
-- Patterns whose *compiled* form is very large, e.g. huge counted repeats
-    like `a{5000000}` (`fancy-regex`/`regex` enforce a compiled-size limit).
+- Patterns with huge counted repeats, such as `a{5000000}`, can exceed the compiled pattern size limit.
 
 Groups nested 64 or more deep raise `re.PatternError: pattern too deeply nested`; CPython accepts a few hundred
 levels.

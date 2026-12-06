@@ -42,11 +42,8 @@ around a decoration will not catch these.
     `init`, `repr`, `hash`, `compare`, `metadata`, `kw_only` and `doc`. Setting one
     away from its CPython default raises
     `NotImplementedError: field() does not yet support the <name> argument`, at the `field()` call rather than at
-    decoration. Nothing consults the three flags when the dunders are
-    synthesized, so `init=False` would otherwise leave the field in `__init__`
-    regardless, and Monty stores no per-field docstring for `doc` to fill. They
-    therefore always read back as CPython's defaults (`f.init is True`,
-    `f.kw_only is False`, `f.doc is None`).
+    decoration. These always read back as CPython's defaults (`f.init is True`, `f.kw_only is False`,
+    `f.doc is None`).
 - **`Field.metadata` and `Field._field_type`** — raise
     `NotImplementedError: Field.metadata is not yet supported, types.MappingProxyType is not implemented` (and likewise
     `dataclasses._FIELD`), the objects behind them being unimplemented.
@@ -72,10 +69,7 @@ field after a defaulted one
     has a key such as `1` is decorated without it, where CPython raises
     `TypeError: attribute name must be string, not 'int'`; a key built at run time (`'a' + b`) is skipped too,
     where CPython makes it a field.
-- **`__dataclass_fields__` holds only real fields.** CPython keeps `ClassVar`
-    (and `InitVar`) entries in the mapping, marked `_FIELD_CLASSVAR`, and filters
-    them in `fields()`. Monty has no field kinds, so the mapping *is* the field
-    list and class variables never appear in it.
+- **`__dataclass_fields__` holds only real fields.** CPython includes `ClassVar` and `InitVar` entries in the mapping.
 - **`Field` renders differently.** `repr(field)` follows CPython's layout, but
     `repr(type(field))` is `<class 'Field'>`,
     not `<class 'dataclasses.Field'>` (`Field.__name__` matches either way, so
@@ -88,11 +82,8 @@ field after a defaulted one
 - **Descriptor defaults are read from the class namespace directly.** Decoration does not call
     `descriptor.__get__(None, cls)` to determine the default value.
 - **`default_factory`, `__post_init__`, and data-descriptor setters in the synthesized initializer cannot suspend.**
-    These run in a synchronous position the interpreter cannot preserve and resume, so calling an
-    external function, an `os` function, or awaiting inside one raises
-    `NotImplementedError: external function 'f' cannot suspend in this synchronous context`.
-    The traceback identifies the calling code.
-    Ordinary in-sandbox code in them runs normally.
+    An external function, an `os` function, or an `await` there raises `NotImplementedError`, for example:
+    `external function 'f' cannot suspend in this synchronous context`.
 - **A string or unresolved `ClassVar` / `InitVar` is matched by text.** A
     `ClassVar` object or `ClassVar[...]` alias is recognised as in CPython. A
     string or `ForwardRef` annotation is matched by its text (bare, dotted,
@@ -109,25 +100,13 @@ field after a defaulted one
 - **The generated `__repr__` uses the class's bare `__name__`** (see [classes.md](classes.md)): a dataclass defined in
     a function reprs as `Local(x=1)` where CPython gives
     `make.<locals>.Local(x=1)`.
-- **A class-body `__setattr__` never runs for the synthesized `__init__`**,
-    which dispatches data-descriptor setters synchronously but otherwise writes to the instance `__dict__`.
-    This is the never-dispatched attribute hook described in [classes.md](classes.md) rather than
-    something dataclass-specific, so `@dataclass` does not reject it.
+- **A class-body `__setattr__` never runs for the generated `__init__`** (see [classes.md](classes.md)).
 - **`@dataclass` on a non-class** (e.g. `dataclasses.dataclass(5)`) raises
     `TypeError: dataclass() should be called on a class, not '<type>'`. CPython
-    instead raises an incidental `AttributeError` about `__module__` from its
-    implementation. The `@deco` syntax only ever targets a class, so this affects
-    only direct calls.
-- **`dataclass(...)` returns a native callable, not a Python function.** CPython
-    builds a closure, which Monty cannot: a native function has nowhere to keep
-    the bound options but its own value. Applying it to a class is identical, and
-    it reprs as `<function dataclass at 0x..>`, but `type()` says
-    `builtin_function_or_method` where CPython says `function`, and CPython's repr
-    names the closure (`dataclass.<locals>.wrap`). Having nowhere to live but the
-    value, the options *are* the value: `dataclass(frozen=True) is dataclass(frozen=True)` is `True`, where each CPython
-    call builds a fresh
-    closure. Fixable only if Monty gains closures over native functions; nothing
-    else depends on that, so it is not planned.
+    instead raises `AttributeError` about `__module__`.
+- **`dataclass(...)` returns a `builtin_function_or_method`**, with repr `<function dataclass at 0x..>`.
+    CPython returns a function named `dataclass.<locals>.wrap`.
+    `dataclass(frozen=True) is dataclass(frozen=True)` is `True` in Monty and `False` in CPython.
 - **`__dataclass_params__` reads back normalised.** `C.__dataclass_params__`
     exists, reprs like CPython's and answers all ten flags, but each is the `bool`
     Monty acted on: `@dataclass(frozen=1)` reports `frozen=True` where CPython

@@ -1087,7 +1087,7 @@ fn is_sequence(ty: Type) -> bool {
 /// `OverflowError` for a `range` longer than `ssize_t`.
 fn len_of(value: &Value, vm: &VM<'_>) -> RunResult<usize> {
     let len = value
-        .py_len(vm)
+        .py_len(vm)?
         .ok_or_else(|| ExcType::type_error(format!("object of type '{}' has no len()", value.py_type_name(vm))))?;
     if i64::try_from(len).is_ok() {
         Ok(len)

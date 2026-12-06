@@ -15,8 +15,9 @@
 - `-t` accepts `for x in obj` (though not `a, b = obj`) for a class that opts out of iteration with `__iter__ = None`,
     which raises `TypeError` at runtime as it does in CPython.
 
-- Built-in iterators do not expose their dunders as attributes: `hasattr(iter([1]), '__iter__')` is `False`, where
-    CPython reports `True`. Iteration itself works; only attribute lookup of the dunder differs. This covers every
-    built-in iterator, including `map`, `filter` and the `itertools` adaptors.
+- Built-in iterators lack `__iter__` as an attribute, so `hasattr(iter([1]), '__iter__')` is `False`.
+    Container iterators, `map`, `filter`, and `itertools` iterators also lack `__next__` as an attribute; generators
+    expose it.
+    `iter()` and `next()` still work.
 
 - Iterator-specific attributes such as `__length_hint__` are not exposed.
