@@ -95,7 +95,7 @@ impl MontyRun {
     /// Replaces the default clock, sleep and random initialization policies.
     /// Applies to [`run`](Self::run) and [`start`](Self::start); `CallHost`
     /// suspends to the host. Wall-clock access exposes timing information;
-    /// see `docs/security.md`.
+    /// see `docs/security/architecture.md`.
     ///
     /// ```
     /// use monty::MontyRun;

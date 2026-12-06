@@ -165,6 +165,6 @@ All of them need somewhere safe to run the generated code, and Monty is that pla
 - Getting started with [Python](quickstart/python.md), [JavaScript](quickstart/javascript.md) or
     [Rust](quickstart/rust.md).
 - [Agent Sandboxes](server.md): the same workers hosted in Pydantic Logfire.
-- [Security model](security.md) for what "secure" does and does not mean here.
+- [Security model](security/architecture.md) for what "secure" does and does not mean here.
 - [Examples](examples.md), including Code Mode in Pydantic AI.
 - [Limitations](limitations/index.md): the Python subset, and every known divergence from CPython.

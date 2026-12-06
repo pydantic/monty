@@ -1104,7 +1104,7 @@ The specific references to update are:
     Update the package README only when its introduction changes.
 - **Rust APIs:** the owning crate's README and `docs/quickstart/rust.md`.
 - **Resource limits, mount options or sandbox invariants:** `docs/resource-limits.md`, `docs/filesystem.md` or
-    `docs/security.md`, respectively, plus any affected limitations pages.
+    `docs/security/architecture.md`, respectively, plus any affected limitations pages.
 - **CLI flags:** `crates/monty-runtime/README.md` and `docs/cli.md`.
 
 The sections below cover duplicated facts and documentation tooling.
@@ -1126,12 +1126,12 @@ where they are. Change one and you must change all of them:
 - **`OsPolicy` defaults** (system clock, UTC zone, host-serviced sleeps capped at 10 s, a zero `process_time`,
     OS entropy for `random`)
     and `call_host` — `limitations/time.md`, `limitations/datetime.md`,
-    `limitations/random.md`, `docs/security.md` (the clock / entropy / waiting), `docs/cli.md` and
+    `limitations/random.md`, `docs/security/architecture.md` (the clock / entropy / waiting), `docs/cli.md` and
     `crates/monty-runtime/README.md` (`--max-sleep`, `--max-total-sleep`), the `checkout()` docstrings in
     `_monty.pyi` and `crates/monty-js/ts/pool.ts`.
 - **The default `max_checkouts_per_worker`** (1000) — `monty_pool::DEFAULT_MAX_CHECKOUTS_PER_WORKER` (authoritative;
     compile- and test-time checks pin the JS constant and Python `text_signature`s to it), `_monty.pyi`, `crates/monty-js/ts/options.ts`,
-    `crates/monty-js/ts/pool.ts`, the `monty-pool` README, `docs/resource-limits.md`, `docs/security.md` and `docs/quickstart/`.
+    `crates/monty-js/ts/pool.ts`, the `monty-pool` README, `docs/resource-limits.md`, `docs/security/architecture.md` and `docs/quickstart/`.
 - **Mount modes and their defaults** — `limitations/filesystem.md`, `docs/filesystem.md`,
     the `MountDir` docstrings in `_monty.pyi` and `crates/monty-js/ts/mount.ts`.
 

@@ -220,7 +220,7 @@ with Monty() as pool:
 ```
 
 See [resource limits](../resource-limits.md), [type checking](../type-checking.md) and the [security
-model](../security.md#the-clock).
+model](../security/architecture.md#the-clock).
 
 ## Async
 

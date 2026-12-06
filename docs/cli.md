@@ -80,7 +80,7 @@ An `import` of a module the sandbox does not bundle runs `<cwd>/name/__init__.py
 `--max-total-sleep` optionally bounds their cumulative duration.
 Both limits apply to scripts, `-c` and the REPL, with or without mounts.
 Unseeded random generators use system entropy.
-To freeze the clock or configure random seeds, use the [session options](security.md#the-clock) in Rust or the pools;
+To freeze the clock or configure random seeds, use the [session options](security/architecture.md#the-clock) in Rust or the pools;
 the CLI has no flags for them.
 
 ```console

@@ -57,7 +57,7 @@ fix.
     - JS API → `crates/monty-js/README.md`, `docs/quickstart/javascript.md`
     - Rust API → the owning crate README, `docs/quickstart/rust.md`
     - limits / mounts / sandbox invariants → `docs/resource-limits.md`,
-        `docs/filesystem.md`, `docs/security.md`
+        `docs/filesystem.md`, `docs/security/architecture.md`
     - CLI flags → `crates/monty-runtime/README.md`, `docs/cli.md`
 
     Only one of a pair updated is blocking. A doc describing behaviour the code no longer
@@ -102,7 +102,7 @@ fix.
     list will not appear on the site.
 
 1. **Security framing is preserved.** Where the change touches mounts, host callbacks,
-    the worker boundary, resource limits or the remote transport, `docs/security.md`
+    the worker boundary, resource limits or the remote transport, `docs/security/architecture.md`
     must still state the caveat honestly. Watch for a guarantee that has quietly become
     stronger in the prose than it is in the code.
 
