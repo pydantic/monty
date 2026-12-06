@@ -78,16 +78,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          with self.assertRaisesRegex(TypeError, "argument 1 must be a type"):
              C().method()
-@@ -286,7 +286,7 @@
-         self.assertEqual(C().method(), mysuper)
- 
-     def test_unusual_getattro(self):
--        from test.support import import_helper
-+        from test.support import import_helper  # ty: ignore[import-not-found]
- 
-         class MyType(type):
-             pass
-@@ -294,14 +294,14 @@
+@@ -294,7 +294,7 @@
          def test(name):
              mytype = MyType(name, (MyType,), {})
              super(MyType, type(mytype)).__setattr__(mytype, "bar", 1)
@@ -96,14 +87,6 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          _testinternalcapi = import_helper.import_module("_testinternalcapi")
          for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
-             test("foo1")
- 
-     def test_reassigned_new(self):
--        from test.support import import_helper
-+        from test.support import import_helper  # ty: ignore[import-not-found]
- 
-         class A:
-             def __new__(cls):
 @@ -309,7 +309,7 @@
  
              def __init_subclass__(cls):

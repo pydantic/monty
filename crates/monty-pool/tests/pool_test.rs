@@ -39,9 +39,9 @@ use monty_types::ExecutionClock;
 #[cfg(unix)]
 use monty_types::SourceRange;
 use monty_types::{
-    CallArgs, DateTimeSource, ExcType, ExtFunctionResult, IMPORT_CALL, IMPORT_STUBS_CALL, ImportArgs, ModuleFile,
-    ModuleRead, MontyException, MontyObject, MontyUuid, NameLookupResult, OsPolicy, PrintStream, RandomSeed,
-    RandomStart, ResourceLimits, SleepMode, TypeCheckingConfig, TypeCheckingFormat,
+    CallArgs, DateTimeSource, ExcType, ExtFunctionResult, IMPORT_CALL, IMPORT_STUBS_CALL, IMPORT_STUBS_CALL_ID,
+    ImportArgs, ModuleFile, ModuleRead, MontyException, MontyObject, MontyUuid, NameLookupResult, OsPolicy,
+    PrintStream, RandomSeed, RandomStart, ResourceLimits, SleepMode, TypeCheckingConfig, TypeCheckingFormat,
     unstable::{self, MontyNode},
 };
 #[cfg(unix)]
@@ -513,13 +513,7 @@ async fn a_module_file_in_a_mount_is_imported() {
     let mut asked = Vec::new();
     while matches!(&event, TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_CALL) {
         let args = expect_import_args(event);
-        let mut answer = ResumeValue::NotFound;
-        for path in args.candidates() {
-            if let ModuleRead::Text(source) = session.read_from_mounts(&path).await.unwrap() {
-                answer = ResumeValue::ModuleFile(ModuleFile { path, source });
-                break;
-            }
-        }
+        let answer = read_mounted_import(&mut session, &args, false).await;
         asked.push((args.module, args.search_path));
         event = session.resume(answer, &mut no_print).await.unwrap();
     }
@@ -540,6 +534,268 @@ async fn a_module_file_in_a_mount_is_imported() {
     let err = session.read_from_mounts("/mnt/helpers.py").await.unwrap_err();
     assert!(matches!(err, PoolError::Protocol(_)), "{err:?}");
     session.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn mounted_imports_are_type_checked_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("pkg")).unwrap();
+    fs::write(
+        dir.path().join("pkg/__init__.py"),
+        "from .ops import twice as _twice\ndef twice(x: str) -> str:\n    return _twice(x)\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("pkg/__init__.pyi"), "from .ops import twice as twice\n").unwrap();
+    fs::write(dir.path().join("pkg/alias.py"), "Number = int\n").unwrap();
+    fs::write(
+        dir.path().join("pkg/ops.pyi"),
+        "from .alias import Number\ndef twice(x: Number) -> Number: ...\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("pkg/ops.py"),
+        "def twice(x: str) -> str:\n    return x * 2\n",
+    )
+    .unwrap();
+    let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = pool.checkout(&type_checked()).await.unwrap();
+
+    let first = session
+        .feed(
+            "from pkg import twice\ntwice('x')",
+            vec![],
+            mount(),
+            false,
+            &mut no_print,
+        )
+        .await;
+    let err = answer_mounted_type_check(&mut session, first, false).await.unwrap_err();
+    let PoolError::Typing(diagnostics) = err else {
+        panic!("expected Typing, got {err:?}");
+    };
+    assert_snapshot!(diagnostics, @r#"main.py:2:7: error[invalid-argument-type] Argument to function `twice` is incorrect: Expected `int`, found `Literal["x"]`"#);
+
+    let first = session
+        .feed(
+            "from pkg import twice\ntwice(21)",
+            vec![],
+            mount(),
+            false,
+            &mut no_print,
+        )
+        .await;
+    let event = answer_mounted_type_check(&mut session, first, true).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(42));
+    let dump = session.dump().await.unwrap();
+    session.finish().await.unwrap();
+
+    let mut restored = pool.checkout(&type_checked()).await.unwrap();
+    let (event, _) = restored.restore(dump, vec![], &mut no_print).await.unwrap();
+    assert!(event.is_none());
+    let err = restored
+        .feed("twice('x')", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PoolError::Typing(_)), "expected Typing, got {err:?}");
+    fs::write(dir.path().join("pkg/ops.pyi"), "def twice(x: str) -> str: ...\n").unwrap();
+    fs::write(dir.path().join("pkg/alias.py"), "Number = str\n").unwrap();
+    let first = restored
+        .feed("from pkg import twice\ntwice(3)", vec![], mount(), false, &mut no_print)
+        .await;
+    let event = answer_mounted_type_check(&mut restored, first, false).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(6));
+    restored.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn mounted_source_keeps_typing_only_dependencies_across_feeds_and_dumps() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("helpers.py"),
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from helper_types import Number\ndef twice(x: 'Number') -> 'Number':\n    return x * 2\n",
+    )
+    .unwrap();
+    let helper_types = dir.path().join("helper_types.py");
+    fs::write(&helper_types, "Number = int\nmarker = 1\n").unwrap();
+    let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = pool.checkout(&type_checked()).await.unwrap();
+    let first = session
+        .feed(
+            "from helpers import twice\ntwice(21)",
+            vec![],
+            mount(),
+            false,
+            &mut no_print,
+        )
+        .await;
+    let event = answer_mounted_type_check(&mut session, first, true).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(42));
+
+    let err = session
+        .feed("twice('x')", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PoolError::Typing(_)), "expected Typing, got {err:?}");
+    let dump = session.dump().await.unwrap();
+    session.finish().await.unwrap();
+
+    let mut restored = pool.checkout(&type_checked()).await.unwrap();
+    let (event, _) = restored.restore(dump, vec![], &mut no_print).await.unwrap();
+    assert!(event.is_none());
+    let err = restored
+        .feed("twice('x')", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap_err();
+    let PoolError::Typing(diagnostics) = err else {
+        panic!("expected Typing, got {err:?}");
+    };
+    assert_snapshot!(diagnostics, @r#"main.py:1:7: error[invalid-argument-type] Argument to function `twice` is incorrect: Expected `int`, found `Literal["x"]`"#);
+
+    fs::write(&helper_types, "Number = int\nmarker = 2\n").unwrap();
+    let code = "import helper_types\nhelper_types.marker";
+    let first = restored.feed(code, vec![], mount(), false, &mut no_print).await;
+    let err = answer_mounted_type_check(&mut restored, first, true).await.unwrap_err();
+    let PoolError::Runtime(exc) = err else {
+        panic!("expected Runtime, got {err:?}");
+    };
+    assert_eq!(exc.exc_type(), ExcType::RuntimeError);
+    assert_eq!(exc.message(), Some("module 'helper_types' changed after type checking"));
+
+    let first = restored.feed(code, vec![], mount(), false, &mut no_print).await;
+    let event = answer_mounted_type_check(&mut restored, first, true).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(2));
+    restored.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn mounted_runtime_imports_verify_source_and_preserve_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("helpers.py");
+    let pool = Pool::new(config()).await.unwrap();
+    let read_error = MontyException::new(ExcType::OSError, Some("cannot read helpers.py".to_owned()));
+    for (answer, exc_type, message) in [
+        (
+            Some(ResumeValue::Error(read_error)),
+            ExcType::OSError,
+            "cannot read helpers.py",
+        ),
+        (
+            Some(ResumeValue::NotFound),
+            ExcType::ModuleNotFoundError,
+            "No module named 'helpers'",
+        ),
+        (
+            None,
+            ExcType::RuntimeError,
+            "module 'helpers' changed after type checking",
+        ),
+    ] {
+        fs::write(&path, "value: int = 42\n").unwrap();
+        let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+        let mut session = pool.checkout(&type_checked()).await.unwrap();
+        let event = session
+            .feed("import helpers\nhelpers.value", vec![], mount, false, &mut no_print)
+            .await
+            .unwrap();
+        assert_eq!(expect_import_stubs(event), ["helpers"]);
+        let event = session.resume(ResumeValue::NotFound, &mut no_print).await.unwrap();
+        let args = expect_import_args_for(event, IMPORT_STUBS_CALL);
+        let err = session.resume(ResumeValue::Future, &mut no_print).await.unwrap_err();
+        assert!(matches!(err, PoolError::Protocol(_)), "expected Protocol, got {err:?}");
+        let checked = read_mounted_import(&mut session, &args, true).await;
+        let event = session.resume(checked, &mut no_print).await.unwrap();
+        let args = expect_import_args(event);
+        let answer = if let Some(answer) = answer {
+            answer
+        } else {
+            fs::write(&path, "value: str = 'different'\n").unwrap();
+            read_mounted_import(&mut session, &args, false).await
+        };
+        let err = session.resume(answer, &mut no_print).await.unwrap_err();
+        let PoolError::Runtime(exc) = err else {
+            panic!("expected Runtime, got {err:?}");
+        };
+        assert_eq!(exc.exc_type(), exc_type);
+        assert_eq!(exc.message(), Some(message));
+        session.finish().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn mounted_imports_report_probe_errors_if_a_dependency_requires_the_module() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("pkg")).unwrap();
+    fs::write(dir.path().join("pkg/__init__.py"), "child = 42\n").unwrap();
+    fs::write(dir.path().join("pkg/child.py"), [0xff]).unwrap();
+    fs::write(dir.path().join("trigger.py"), "import pkg.child\n").unwrap();
+    let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = pool.checkout(&type_checked()).await.unwrap();
+
+    let first = session
+        .feed("from pkg import child\nchild", vec![], mount(), false, &mut no_print)
+        .await;
+    let event = answer_mounted_type_check(&mut session, first, true).await.unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(42));
+
+    let first = session
+        .feed(
+            "from pkg import child\nimport trigger",
+            vec![],
+            mount(),
+            false,
+            &mut no_print,
+        )
+        .await;
+    let err = answer_mounted_type_check(&mut session, first, false).await.unwrap_err();
+    let PoolError::Runtime(exc) = err else {
+        panic!("expected Runtime, got {err:?}");
+    };
+    assert_eq!(exc.exc_type(), ExcType::UnicodeDecodeError);
+    session.finish().await.unwrap();
+}
+
+async fn answer_mounted_type_check(
+    session: &mut Checkout,
+    first: Result<TurnEvent, PoolError>,
+    executes: bool,
+) -> Result<TurnEvent, PoolError> {
+    let mut event = first?;
+    loop {
+        let answer = match &event {
+            TurnEvent::OsCall {
+                function_name,
+                args,
+                call_id,
+                ..
+            } if function_name == IMPORT_STUBS_CALL => {
+                assert_eq!(*call_id, IMPORT_STUBS_CALL_ID);
+                match ImportArgs::from_call_args(args) {
+                    Some(search) => read_mounted_import(session, &search, true).await,
+                    None => ResumeValue::NotFound,
+                }
+            }
+            TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_CALL => {
+                assert!(executes, "the rejected feed began executing");
+                read_mounted_import(session, &expect_import_args(event), false).await
+            }
+            _ => return Ok(event),
+        };
+        event = session.resume(answer, &mut no_print).await?;
+    }
+}
+
+async fn read_mounted_import(session: &mut Checkout, import: &ImportArgs, stubs: bool) -> ResumeValue {
+    for path in import.candidates_with_stubs(stubs) {
+        match session.read_from_mounts(&path).await.unwrap() {
+            ModuleRead::Text(source) => return ResumeValue::ModuleFile(ModuleFile { path, source }),
+            ModuleRead::Error(exc) => return ResumeValue::Error(exc),
+            ModuleRead::Missing | ModuleRead::NotHandled => {}
+        }
+    }
+    ResumeValue::NotFound
 }
 
 /// A first feed that type checking rejects never reaches the worker's
@@ -1680,6 +1936,7 @@ async fn a_subprocess_shutdown_dump_is_refused_on_the_raw_path() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1722,6 +1979,7 @@ async fn an_event_with_no_kind_is_refused_on_the_raw_path() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1768,6 +2026,7 @@ async fn a_fatal_error_on_the_raw_path_discards_the_worker() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -2298,6 +2557,7 @@ async fn raw_feeds_of_an_opted_out_session_do_not_stream() {
             cwd: "/".to_owned(),
             async_functions: vec!["f".to_owned()].into(),
             stream_async_calls: true,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -2461,6 +2721,7 @@ async fn raw_turns_forward_only_streamed_calls_within_the_suspension_limit() {
             cwd: "/".to_owned(),
             async_functions: vec!["f".to_owned()].into(),
             stream_async_calls: true,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -3572,6 +3833,7 @@ async fn a_rewound_feed_clock_cannot_loosen_the_feed_backstop() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -3691,6 +3953,7 @@ async fn a_raw_feed_restarts_the_client_feed_clock() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -3810,13 +4073,17 @@ fn expect_import(event: TurnEvent) -> String {
 
 /// The arguments of the `import` call `event` suspended on.
 fn expect_import_args(event: TurnEvent) -> ImportArgs {
+    expect_import_args_for(event, IMPORT_CALL)
+}
+
+fn expect_import_args_for(event: TurnEvent, name: &str) -> ImportArgs {
     let TurnEvent::OsCall {
         function_name, args, ..
     } = event
     else {
         panic!("expected the import to suspend, got {event:?}");
     };
-    assert_eq!(function_name, IMPORT_CALL);
+    assert_eq!(function_name, name);
     ImportArgs::from_call_args(&args).expect("well-formed import arguments")
 }
 

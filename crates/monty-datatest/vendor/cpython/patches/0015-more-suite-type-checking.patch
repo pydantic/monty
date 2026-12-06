@@ -60,12 +60,6 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
 --- a/test/test_contains.py
 +++ b/test/test_contains.py
-@@ -1,4 +1,4 @@
- from collections import deque
- import unittest
--from test.support import NEVER_EQ
-+from test.support import NEVER_EQ  # ty: ignore[import-not-found]
-
 @@ -23,9 +23,9 @@
          self.assertNotIn(0, b)
          msg = "argument of type 'base_set' is not a container or iterable"
@@ -173,29 +167,6 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
      unittest.main()
 --- a/test/test_dictviews.py
 +++ b/test/test_dictviews.py
-@@ -2,4 +2,4 @@
- import sys
- import unittest
--from test.support import exceeds_recursion_limit
-+from test.support import exceeds_recursion_limit  # ty: ignore[import-not-found]
-
-@@ -19,13 +19,13 @@
-     def test_constructors_not_callable(self):
-         kt = type({}.keys())
-         self.assertRaises(TypeError, kt, {})
--        self.assertRaises(TypeError, kt)
-+        self.assertRaises(TypeError, kt)  # ty: ignore[missing-argument]
-         it = type({}.items())
-         self.assertRaises(TypeError, it, {})
--        self.assertRaises(TypeError, it)
-+        self.assertRaises(TypeError, it)  # ty: ignore[missing-argument]
-         vt = type({}.values())
-         self.assertRaises(TypeError, vt, {})
--        self.assertRaises(TypeError, vt)
-+        self.assertRaises(TypeError, vt)  # ty: ignore[missing-argument]
- 
-     def test_dict_keys(self):
-         d = {1: 10, "a": "ABC"}
 @@ -168,8 +168,8 @@
          d4 = {'d': 4}
  
@@ -286,29 +257,8 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
  import unittest
  
---- a/test/test_json/test_separators.py
-+++ b/test/test_json/test_separators.py
-@@ -47,9 +47,9 @@
- 
-     def test_illegal_separators(self):
-         h = {1: 2, 3: 4}
--        self.assertRaises(TypeError, self.dumps, h, separators=(b', ', ': '))
--        self.assertRaises(TypeError, self.dumps, h, separators=(', ', b': '))
--        self.assertRaises(TypeError, self.dumps, h, separators=(b', ', b': '))
-+        self.assertRaises(TypeError, self.dumps, h, separators=(b', ', ': '))  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, self.dumps, h, separators=(', ', b': '))  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, self.dumps, h, separators=(b', ', b': '))  # ty: ignore[invalid-argument-type]
- 
- 
- class TestPySeparators(TestSeparators, PyTest): pass
 --- a/test/test_positional_only_arg.py
 +++ b/test/test_positional_only_arg.py
-@@ -3,4 +3,4 @@
- import unittest
-
--from test.support import check_syntax_error
-+from test.support import check_syntax_error  # ty: ignore[import-not-found]
-
 @@ -18,6 +18,6 @@
  
      def assertRaisesSyntaxError(self, codestr, regex="invalid syntax"):
@@ -467,12 +417,9 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_change_default_pos_only(self):
          def f(a, b=2, /, c=3):
-@@ -258,14 +258,14 @@
- 
-         self.assertEqual(Example().f(1, 2), (1, 2))
+@@ -260,12 +260,12 @@
          self.assertEqual(Example.f(Example(), 1, 2), (1, 2))
--        self.assertRaises(TypeError, Example.f, 1, 2)
-+        self.assertRaises(TypeError, Example.f, 1, 2)  # ty: ignore[invalid-argument-type, missing-argument]
+         self.assertRaises(TypeError, Example.f, 1, 2)
          expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'b'"
          with self.assertRaisesRegex(TypeError, expected):
 -            Example().f(1, b=2)
