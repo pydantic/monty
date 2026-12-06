@@ -44,11 +44,54 @@ fn script_stderr(output: &Output) -> String {
 }
 
 #[test]
-fn dash_runs_the_program_from_stdin() {
-    let output = run_monty_with_stdin(&["-"], b"x = 'hello'\nprint(x, 'world')");
+fn piped_stdin_uses_script_mode_unless_interactive() {
+    // A script must parse in full before the first print. A REPL runs both prints
+    // because it reports the syntax error and then reads the next statement.
+    let source = b"print('before')\nif :\nprint('after')\n";
+    for (args, status, stdout) in [(&[][..], 1, &b""[..]), (&["-i"][..], 0, &b"before\nafter\n"[..])] {
+        let check = |out: Output| {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(status), "{stderr}");
+            assert_eq!(out.stdout, stdout, "{stderr}");
+            assert!(stderr.contains("SyntaxError"), "{stderr}");
+        };
+        if let Some(python) = env::var_os("MONTY_TEST_CPYTHON") {
+            check(run_with_stdin(Command::new(python).args(args), source));
+        }
+        check(run_monty_with_stdin(args, source));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_stdin_starts_a_repl_without_arguments() {
+    use std::fs::File;
+
+    use nix::pty::openpty;
+
+    let tty = openpty(None, None).unwrap();
+    let mut master = File::from(tty.master);
+    // Ctrl-D after a newline signals EOF even if the CLI regresses to script mode.
+    master.write_all(b"if :\nprint(42)\n\x04").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_monty"))
+        .env("TERM", "dumb")
+        .stdin(Stdio::from(tty.slave))
+        .output()
+        .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "CLI should succeed, stderr: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello world\n");
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("SyntaxError"), "{stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("42\n"));
+}
+
+#[test]
+fn runs_the_program_from_stdin_with_or_without_dash() {
+    for args in [&[][..], &["-"]] {
+        let output = run_monty_with_stdin(args, b"x = 'hello'\nprint(x, 'world')");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "CLI should succeed, stderr: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "hello world\n");
+    }
 }
 
 #[test]

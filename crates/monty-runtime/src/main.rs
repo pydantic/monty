@@ -20,12 +20,12 @@ static ALLOC: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 
 /// Monty — a secure Python sandbox written in Rust.
 ///
-/// Run `monty` to start an empty interactive REPL. Run a python file with `monty <file>`.
-/// Execute a command with `monty -c <cmd>`, or read the program from standard input with `monty -`.
+/// Run `monty` to start a REPL on a terminal or run a script from redirected standard input.
+/// Run a file with `monty <file>` or a command with `monty -c <cmd>`.
 #[derive(Parser)]
 #[command(version)]
 pub(crate) struct Cli {
-    /// Start a REPL. This is automatic with `-` on a terminal or with no program.
+    /// Force a REPL, even when standard input is redirected.
     #[arg(short = 'i', long = "interactive")]
     interactive: bool,
 
@@ -71,8 +71,7 @@ pub(crate) struct Cli {
     /// Maximum execution time for a single feed, in seconds (e.g. `0.5` for
     /// 500ms).
     ///
-    /// Only the REPL feeds more than once — `monty` with no file, or
-    /// `--interactive`; elsewhere this bounds the one run.
+    /// In the REPL this limit applies to each submitted statement.
     #[arg(long)]
     max_feed_duration: Option<f64>,
 

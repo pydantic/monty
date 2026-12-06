@@ -2610,6 +2610,7 @@ dependencies = [
  "monty-proto",
  "monty-type-checking",
  "monty-types",
+ "nix 0.32.0",
  "rustyline",
  "tempfile",
  "tracing",

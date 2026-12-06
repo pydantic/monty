@@ -28,11 +28,10 @@ monty --help
 
 ## Usage
 
-- `monty` — start an interactive REPL
 - `monty file.py` — run a Python file
-- `monty -` — run a script from standard input, or start a REPL if stdin is a terminal
+- `monty` or `monty -` — run a script from standard input, or start a REPL if stdin is a terminal
 - `monty -c "<code>"` — run a program passed as a string (like `python -c`)
-- `-i` / `--interactive` — run the file or `-c` program in a REPL session. With `-`, read REPL input from stdin.
+- `-i` / `--interactive` — run the file or `-c` program in a REPL session. With no file or with `-`, read REPL input even from a pipe.
 - `-t` / `--type-check` — type check (powered by [ty](https://docs.astral.sh/ty/))
   before executing a script
 - `--type-check-format` — diagnostic format: `full` (default), `concise`,

@@ -91,92 +91,55 @@ fn configure_logfire() -> Result<Option<logfire::ShutdownGuard>, logfire::Config
     }
 }
 
-/// With `-i`, a file or `-c` command runs in the REPL session so later input can use its definitions.
 fn run_cli(cli: Cli) -> ExitCode {
+    match try_run_cli(cli) {
+        Ok(status) => status,
+        Err(err) => {
+            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// With `-i`, Monty runs the file or `-c` command first, then handles interactive input in the same session.
+fn try_run_cli(cli: Cli) -> Result<ExitCode, String> {
     // `Some` enables the check and carries how its diagnostics are rendered.
     let type_check = cli.type_check.then(|| TypeCheckingConfig {
         format: cli.type_check_format.unwrap_or_default(),
         color: stderr_styled(),
     });
 
-    let limits = match cli.resource_limits() {
-        Ok(limits) => limits,
-        Err(err) => {
-            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let limits = cli.resource_limits()?;
     let hard_memory_limit = memory_limit_with_headroom(limits.max_memory, type_check.is_some());
     monty_alloc::set_hard_limit(hard_memory_limit).expect("monty-runtime must install LimitedAllocator globally");
 
     // Build mount table early to fail fast on bad -m args.
-    let (mounts, first_mount) = match build_mount_table(&cli.mounts) {
-        Ok(Some((mt, first_mount))) => (Some(mt), Some(first_mount)),
-        Ok(None) => (None, None),
-        Err(err) => {
-            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let max_sleep = match cli.max_sleep() {
-        Ok(max_sleep) => max_sleep,
-        Err(err) => {
-            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let (mounts, first_mount) = build_mount_table(&cli.mounts)?.unzip();
+    let max_sleep = cli.max_sleep()?;
     let host = HostOs {
         mounts,
         max_sleep,
         sleep_budget: limits.max_total_sleep.map(SleepBudget::new),
     };
-    let cwd = match sandbox_cwd(cli.cwd.as_deref(), first_mount) {
-        Ok(cwd) => cwd,
-        Err(err) => {
-            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-            return ExitCode::FAILURE;
+    let cwd = sandbox_cwd(cli.cwd.as_deref(), first_mount)?;
+
+    let (file_path, code) = match (cli.command, cli.file.as_deref()) {
+        (Some(_), Some(_)) => return Err("cannot specify both -c and a file".to_owned()),
+        (Some(cmd), None) => ("<string>", cmd),
+        // Leave stdin to the REPL so it can execute each statement as it arrives.
+        // Reading to EOF here would make terminal users wait and exhaust a pipe under -i.
+        (None, None | Some("-")) if cli.interactive || io::stdin().is_terminal() => {
+            return Ok(dispatch_repl("<stdin>", "", limits, host, &cwd));
         }
+        // A redirected script has no path. Tracebacks and type diagnostics use `<stdin>`.
+        (None, None | Some("-")) => ("<stdin>", read_stdin()?),
+        (None, Some(path)) => (path, read_file(path)?),
     };
-
-    if let Some(cmd) = cli.command {
-        if cli.file.is_some() {
-            eprintln!("{BOLD_RED}error{BOLD_RED:#}: cannot specify both -c and a file");
-            return ExitCode::FAILURE;
-        }
-        return if cli.interactive {
-            dispatch_repl("<string>", &cmd, limits, host, &cwd)
-        } else {
-            dispatch_script("<string>", cmd, type_check, limits, host, &cwd)
-        };
-    }
-
-    if let Some(file_path) = cli.file.as_deref() {
-        let (file_path, code) = match file_path {
-            // Let the REPL read each statement as it arrives. Reading to EOF here would make
-            // terminal users wait and would consume piped input before `monty -i -` could use it.
-            "-" if cli.interactive || io::stdin().is_terminal() => {
-                return dispatch_repl("<stdin>", "", limits, host, &cwd);
-            }
-            // A redirected script has no path. Tracebacks and type diagnostics use `<stdin>`.
-            "-" => ("<stdin>", read_stdin()),
-            _ => (file_path, read_file(file_path)),
-        };
-        let code = match code {
-            Ok(code) => code,
-            Err(err) => {
-                eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
-                return ExitCode::FAILURE;
-            }
-        };
-        return if cli.interactive {
-            dispatch_repl(file_path, &code, limits, host, &cwd)
-        } else {
-            dispatch_script(file_path, code, type_check, limits, host, &cwd)
-        };
-    }
-
-    // With no program argument, even redirected stdin is read as REPL commands.
-    dispatch_repl("repl.py", "", limits, host, &cwd)
+    Ok(if cli.interactive {
+        dispatch_repl(file_path, &code, limits, host, &cwd)
+    } else {
+        dispatch_script(file_path, code, type_check, limits, host, &cwd)
+    })
 }
 
 /// Resolves the sandbox working directory: `--cwd`, else the first `--mount`
