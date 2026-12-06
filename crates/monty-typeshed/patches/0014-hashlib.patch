@@ -2,7 +2,7 @@ Describe Monty's hash constructors and objects without upstream backend modules.
 
 --- a/hashlib.pyi
 +++ b/hashlib.pyi
-@@ -1,32 +1,16 @@
+@@ -1,35 +1,19 @@
 +# Based on python/typeshed's `stdlib/hashlib.pyi`, `_hashlib.pyi` and
 +# `_blake2.pyi`, cut down to what Monty implements at runtime — `file_digest`
 +# and `scrypt` are absent so type checking rejects them up front instead of
@@ -46,28 +46,24 @@ Describe Monty's hash constructors and objects without upstream backend modules.
 +from _typeshed._monty import _Hash, _HashXof
  
  if sys.version_info >= (3, 15):
-     __all__ = (
-@@ -52,7 +36,7 @@
-         "scrypt",
-     )
- elif sys.version_info >= (3, 11):
 -    __all__ = (
 +    __all__ = [
          "md5",
          "sha1",
          "sha224",
-@@ -70,9 +54,8 @@
+@@ -47,10 +31,8 @@
          "new",
          "algorithms_guaranteed",
          "algorithms_available",
 -        "file_digest",
          "pbkdf2_hmac",
+-        "scrypt",
 -    )
 +    ]
- else:
+ elif sys.version_info >= (3, 11):
      __all__ = (
          "md5",
-@@ -95,32 +78,133 @@
+@@ -95,32 +77,133 @@
          "pbkdf2_hmac",
      )
  

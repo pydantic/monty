@@ -30,8 +30,6 @@ __all__ = [
     "Match",
     "Pattern",
 ]
-if sys.version_info >= (3, 15):
-    __all__ += ["prefixmatch"]
 if sys.version_info < (3, 13):
     __all__ += ["template"]
 

@@ -4,6 +4,8 @@ For generator-specific restrictions, see [generators.md](generators.md).
 
 ## Divergences from CPython
 
+- **Unpacking in a comprehension's result expression is unsupported.** Forms such as `[*xs for xs in groups]` and `{**d for d in mappings}` raise `NotImplementedError` before execution.
+    Unpacking in the `for` target is unaffected.
 - **A comprehension target must be a name.** CPython accepts
     `[i for obj.x in xs]` and `[i for d[k] in xs]`; Monty raises
     `SyntaxError: comprehension target must be a name, not an attribute` (or

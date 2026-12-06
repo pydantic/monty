@@ -697,10 +697,9 @@ def test_namedtuple_sys_version_info(monty_run: RunMonty):
     assert hasattr(result, 'releaselevel')
     assert hasattr(result, 'serial')
 
-    # Values should match Monty's Python version (3.14)
     assert result.major == snapshot(3)
-    assert result.minor == snapshot(14)
-    assert result.micro == snapshot(0)
+    assert result.minor == snapshot(15)
+    assert result.micro == snapshot(2)
     assert result.releaselevel == snapshot('final')
     assert result.serial == snapshot(0)
 
@@ -718,7 +717,7 @@ def test_namedtuple_sys_version_info_index_access(monty_run: RunMonty):
 def test_namedtuple_sys_version_info_tuple_comparison(monty_run: RunMonty):
     """sys.version_info can be compared to tuples."""
     result = monty_run('import sys; (sys.version_info.major, sys.version_info.minor, sys.version_info.micro)')
-    assert result == snapshot((3, 14, 0))
+    assert result == snapshot((3, 15, 2))
 
 
 def test_namedtuple_types_share_one_class(monty_run: RunMonty):
@@ -831,7 +830,7 @@ def test_namedtuple_keeps_type_name_back_into_sandbox(monty_run: RunMonty):
     p = monty_run('import sys\nsys.version_info')
     assert monty_run('import sys\n(repr(p), p.major, p == sys.version_info)', inputs={'p': p}) == snapshot(
         (
-            "sys.version_info(major=3, minor=14, micro=0, releaselevel='final', serial=0)",
+            "sys.version_info(major=3, minor=15, micro=2, releaselevel='final', serial=0)",
             3,
             True,
         )

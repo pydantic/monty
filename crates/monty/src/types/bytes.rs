@@ -1,4 +1,4 @@
-use std::{array, cell::Cell, ffi::c_int, fmt::Write, ops, str};
+use std::{array, cell::Cell, fmt::Write, ops, str};
 
 use memchr::memmem::{Finder, FinderRev};
 use monty_macros::pyattrs;
@@ -1619,9 +1619,11 @@ fn parse_bytes_replace_args(_method: &str, args: ArgValues, vm: &mut VM<'_>) -> 
 
 /// Argument shape for `bytes.replace(old, new, count=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "replace")]
+#[from_args(name = "replace", style = c_named, at_most_total)]
 struct BytesReplaceArgs {
+    #[from_args(pos_only)]
     old: Value,
+    #[from_args(pos_only)]
     new: Value,
     #[from_args(default = Value::Int(-1))]
     count: Value,
@@ -2110,12 +2112,7 @@ fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<c
 
     let bytes_per_sep = match bytes_per_sep {
         Value::None => 1,
-        bps_value => {
-            // CPython parses `bytes_per_sep` with the `i` format (C int), so values outside
-            // c_int range raise OverflowError before any computation happens.
-            let raw = bps_value.as_int(vm)?;
-            c_int::try_from(raw).map_err(|_| ExcType::overflow_c_int())?.into()
-        }
+        bps_value => bps_value.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?,
     };
 
     Ok((Some(sep_char), bytes_per_sep))

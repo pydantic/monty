@@ -458,6 +458,14 @@ else:
         @abc.abstractmethod
         def write(self, data: _T_contra, /) -> int: ...
 
+# Keep the PEP 702 decorator available to stubs without exposing `warnings`.
+class deprecated:
+    message: LiteralString
+    category: type[Warning] | None
+    stacklevel: int
+    def __init__(self, message: LiteralString, /, *, category: type[Warning] | None = ..., stacklevel: int = 1) -> None: ...
+    def __call__(self, arg: _T, /) -> _T: ...
+
 if sys.version_info >= (3, 13):
     from types import CapsuleType as CapsuleType
     from typing import (
@@ -469,7 +477,6 @@ if sys.version_info >= (3, 13):
         get_protocol_members as get_protocol_members,
         is_protocol as is_protocol,
     )
-    from warnings import deprecated as deprecated
 else:
     def is_protocol(tp: type, /) -> bool: ...
     def get_protocol_members(tp: type, /) -> frozenset[str]: ...
@@ -481,13 +488,6 @@ else:
     NoDefault: _NoDefaultType
     @final
     class CapsuleType: ...
-
-    class deprecated:
-        message: LiteralString
-        category: type[Warning] | None
-        stacklevel: int
-        def __init__(self, message: LiteralString, /, *, category: type[Warning] | None = ..., stacklevel: int = 1) -> None: ...
-        def __call__(self, arg: _T, /) -> _T: ...
 
     @final
     class TypeVar:

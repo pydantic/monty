@@ -15,6 +15,7 @@ slice
 tuple
 list
 dict
+frozendict
 set
 frozenset
 enumerate
@@ -61,6 +62,7 @@ reversed
 repr
 round
 setattr
+sentinel
 sorted
 sum
 zip
@@ -78,6 +80,7 @@ ArithmeticError
 AssertionError
 AttributeError
 ImportError
+ImportCycleError
 LookupError
 MemoryError
 NameError

@@ -69,9 +69,6 @@ __all__ = [
     "get_type_hints",
 ]
 
-if sys.version_info >= (3, 15):
-    __all__ += ["NoExtraItems", "TypeForm", "disjoint_base"]
-
 if sys.version_info >= (3, 11):
     __all__ += [
         "Never",

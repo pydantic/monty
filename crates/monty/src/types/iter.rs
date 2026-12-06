@@ -19,7 +19,7 @@ use crate::{
 /// Validates a user `__iter__` result after any suspension in the method.
 pub(crate) const ITER_SOURCE: &str = r"
 def __monty_iter(object, get_iter, validate):
-    return validate(get_iter(object))
+    return validate(get_iter(object), object)
 ";
 
 /// Invokes the user protocol without re-entering the instance's validation frame.
@@ -34,11 +34,16 @@ pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
 
 /// Returns an owned iterator unchanged, rejecting invalid user `__iter__` results.
 pub(crate) fn call_validate_iterator(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let iterator = args.get_one_arg("validate_iterator", vm.heap)?;
+    // Older dumps can retain the one-argument call in their frozen helper.
+    let (iterator, iterable) = args.get_one_two_args("validate_iterator", vm.heap)?;
+    defer_drop!(iterable, vm);
     if iterator.py_is_iterator(vm) {
         Ok(iterator)
     } else {
-        let error = ExcType::type_error_iter_returned_non_iterator(&iterator.py_type_name(vm));
+        let error = ExcType::type_error_iter_returned_non_iterator(
+            iterable.as_ref().map(|value| value.py_type_name(vm)).as_deref(),
+            &iterator.py_type_name(vm),
+        );
         iterator.drop_with(vm);
         Err(error)
     }

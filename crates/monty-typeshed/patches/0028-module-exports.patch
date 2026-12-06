@@ -63,7 +63,7 @@ Limit star imports to the names exported by Monty’s native modules.
      if sys.version_info < (3, 15):
 --- a/re.pyi
 +++ b/re.pyi
-@@ -11,28 +11,22 @@
+@@ -11,38 +11,30 @@
      "fullmatch",
      "search",
      "sub",
@@ -92,7 +92,9 @@ Limit star imports to the names exported by Monty’s native modules.
      "Match",
      "Pattern",
  ]
-@@ -42,7 +36,7 @@
+-if sys.version_info >= (3, 15):
+-    __all__ += ["prefixmatch"]
+ if sys.version_info < (3, 13):
      __all__ += ["template"]
  
  if sys.version_info >= (3, 11):
@@ -103,7 +105,7 @@ Limit star imports to the names exported by Monty’s native modules.
      __all__ += ["PatternError"]
 --- a/typing.pyi
 +++ b/typing.pyi
-@@ -40,121 +40,45 @@
+@@ -40,121 +40,42 @@
      from annotationlib import Format
  
  __all__ = [
@@ -196,9 +198,9 @@ Limit star imports to the names exported by Monty’s native modules.
 -
 -if sys.version_info >= (3, 14):
 -    __all__ += ["evaluate_forward_ref"]
- 
- if sys.version_info >= (3, 15):
-     __all__ += ["NoExtraItems", "TypeForm", "disjoint_base"]
+-
+-if sys.version_info >= (3, 15):
+-    __all__ += ["NoExtraItems", "TypeForm", "disjoint_base"]
  
  if sys.version_info >= (3, 11):
      __all__ += [

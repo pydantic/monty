@@ -273,7 +273,7 @@ pub(crate) fn cache_class_annotations_helper(args: ArgValues, vm: &mut VM<'_>) -
     if !matches!(annotations, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
         let type_name = annotations.py_type_name(vm);
         return Err(ExcType::type_error(format!(
-            "__annotate__ returned non-dict of type '{type_name}'"
+            "__annotate__() must return a dict, not {type_name}"
         )));
     }
     set_class_attr(

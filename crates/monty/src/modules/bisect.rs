@@ -110,10 +110,10 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
     defer_drop!(key, vm);
     defer_drop!(lo, vm);
     defer_drop!(hi, vm);
-    // Clinic validates the complete signature before converting lo, then hi.
-    // Keeping raw fields in FromArgs makes unknown/duplicate kwargs win over
-    // conversion errors, unlike PyArg_ParseTupleAndKeywords-style extraction.
     let lo = lo.as_int(vm)?;
+    if lo < 0 {
+        return Err(ExcType::value_error("lo cannot be negative"));
+    }
     let hi = convert_hi(hi, vm)?;
     let insert = matches!(function, BisectFunctions::InsortLeft | BisectFunctions::InsortRight);
     let left = matches!(function, BisectFunctions::BisectLeft | BisectFunctions::InsortLeft);
@@ -148,9 +148,6 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
 /// Search without retaining a borrowed container across Python callbacks.
 fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value, left: bool) -> RunResult<i64> {
     let (mut lo, mut hi) = bounds;
-    if lo < 0 {
-        return Err(ExcType::value_error("lo must be non-negative"));
-    }
     if hi == -1 {
         // Ranges can exceed usize without allocating elements. Use their exact
         // length so Monty's fixed i64 index limit also applies on 32-bit wasm.

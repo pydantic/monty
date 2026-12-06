@@ -1,4 +1,5 @@
 import binascii
+import sys
 
 # === hexlify / b2a_hex ===
 assert binascii.hexlify(data=b'ab') == b'6162'
@@ -91,17 +92,28 @@ assert binascii.unhexlify(b'') == b''
 # Unlike b16decode, either case is accepted without a flag.
 assert binascii.unhexlify(b'DeAd') == b'\xde\xad'
 
+for decode, name in [(binascii.unhexlify, 'unhexlify'), (binascii.a2b_hex, 'a2b_hex')]:
+    if sys.platform == 'monty':
+        try:
+            decode(b'61-62', ignorechars=b'-')
+            assert False, 'expected NotImplementedError for ignorechars='
+        except NotImplementedError as exc:
+            assert str(exc) == f'{name}() does not yet support keyword arguments'
+    else:
+        assert decode(b'61-62', ignorechars=b'-') == b'ab'
+
 try:
     binascii.unhexlify(b'abc')
     assert False, 'expected binascii.Error'
 except binascii.Error as exc:
-    assert str(exc) == 'Odd-length string'
+    assert str(exc) == 'Odd number of hexadecimal digits'
 
-try:
-    binascii.unhexlify(b'zz')
-    assert False, 'expected binascii.Error'
-except binascii.Error as exc:
-    assert str(exc) == 'Non-hexadecimal digit found'
+for data in (b'zz', b'abz'):
+    try:
+        binascii.unhexlify(data)
+        assert False, 'expected binascii.Error'
+    except binascii.Error as exc:
+        assert str(exc) == 'Non-hexadecimal digit found'
 
 try:
     binascii.unhexlify('caf\xe9')
