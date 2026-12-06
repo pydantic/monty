@@ -219,13 +219,6 @@ impl<'h> HeapObjectRead<'h, GenericAlias> {
             this.args.clone_with_heap(vm)
         }
     }
-
-    /// The alias's repr as a plain string, for error messages that name it.
-    fn repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
-        let mut repr = String::new();
-        self.py_repr_fmt(&mut repr, vm, &mut LazyHeapSet::default())?;
-        Ok(repr)
-    }
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
@@ -486,7 +479,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
     /// An alias has no type variables to fill, so `list[int][str]` fails as
     /// CPython's `__parameters__ == ()` case does.
     fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        let repr = self.repr_string(vm)?;
+        let repr = self.py_repr_string(vm)?;
         Err(ExcType::type_error_not_generic_class(&repr))
     }
 }

@@ -78,6 +78,9 @@ Missing arguments to `Pattern.search`, `match`, `fullmatch`, `findall`, and `fin
 `Pattern.search() takes exactly one argument (0 given)`, rather than CPython's
 `search() missing required argument 'string' (pos 1)`.
 
+With a memory limit set, `findall()` with more than one capture group can terminate the worker on large inputs instead of reporting a soft `MemoryError`.
+See [worker memory limits](../resource-limits.md#memory).
+
 ## `re.Match` objects
 
 Attributes: `re`, `string`.

@@ -73,4 +73,4 @@ Once a snippet starts executing, its source, literals, functions and bytecode re
 session, counted against `max_memory`, even if execution raises an exception.
 A snippet rejected before execution, including one refused by the recursion limit, retains none of its compilation
 products.
-See [resource_limits.md](resource_limits.md).
+See [execution-time accounting](../resource-limits.md#time).

@@ -1,7 +1,6 @@
-# Resource Limits
+# Resource limits
 
-Untrusted code will eventually try to allocate forever or loop forever.
-Monty enforces hard limits on memory, execution time and recursion depth, configured per session.
+Set resource limits at checkout to bound how much memory or execution time sandboxed code can use.
 
 === "Python"
 
@@ -46,336 +45,155 @@ Monty enforces hard limits on memory, execution time and recursion depth, config
 
 ## Settings
 
-| Key                      | Meaning                                                                                                                                                                           |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `max_memory`             | Maximum heap memory in bytes                                                                                                                                                      |
-| `max_feed_duration_secs` | Maximum execution time per `feed_run`, in seconds                                                                                                                                 |
-| `max_turn_duration_secs` | Maximum execution time per host round trip, in seconds                                                                                                                            |
-| `max_recursion_depth`    | Maximum function call stack depth (default 1000)                                                                                                                                  |
-| `gc_interval`            | Run garbage collection every N allocations                                                                                                                                        |
-| `max_suspensions`        | Maximum host round trips (external calls, `os` callbacks, name lookups, future resolution) per session (default 1000), counting calls to async host functions started without one |
-| `max_total_sleep_secs`   | Maximum cumulative time the host waits on `time.sleep()` and `asyncio.sleep()`, in seconds                                                                                        |
+| Python setting           | What it controls                                       | Default  |
+| ------------------------ | ------------------------------------------------------ | -------- |
+| `max_memory`             | Session allocations in the worker, in bytes            | No limit |
+| `max_feed_duration_secs` | Execution time per feed, in seconds                    | No limit |
+| `max_turn_duration_secs` | Execution time between host round trips, in seconds    | No limit |
+| `max_recursion_depth`    | Nested Python calls                                    | 1000     |
+| `max_suspensions`        | Calls and other events that need the host, per session | 1000     |
+| `max_total_sleep_secs`   | Cumulative system sleep time, in seconds               | No limit |
+| `gc_interval`            | Allocations between garbage collections                | 100,000  |
 
-Every key is optional.
-Omit `max_memory`, either duration key or `max_total_sleep_secs`, or set them to `None`, to disable that limit.
-`max_recursion_depth` and `max_suspensions` cannot be disabled: omitting either, or passing `None`, leaves its 1000
-default.
-`gc_interval` omitted or `None` uses the built-in schedule of every 100,000 allocations; collection cannot be turned
-off.
+Every setting is optional; passing `None` is the same as omitting it.
+Recursion and suspension limits and garbage collection cannot be disabled.
 
-In JavaScript the same fields are `maxMemory`, `maxFeedDurationSecs`, `maxTurnDurationSecs`,
-`maxRecursionDepth`, `gcInterval`, `maxSuspensions` and `maxTotalSleepSecs`, passed as `limits` to `pool.checkout()`.
-In Rust they are the fields of [`monty_types::ResourceLimits`](api/rust/monty-types.md#resourcelimits), where the
-durations are `Duration`s named `max_feed_duration`, `max_turn_duration` and `max_total_sleep`.
+JavaScript uses `maxMemory`, `maxFeedDurationSecs`, `maxTurnDurationSecs`, `maxRecursionDepth`, `maxSuspensions`, `maxTotalSleepSecs` and `gcInterval`.
+Rust uses [`monty_types::ResourceLimits`](api/rust/monty-types.md#resourcelimits), with `Duration` fields `max_feed_duration`, `max_turn_duration` and `max_total_sleep`.
 
 ## Cooperative checks
 
-The worker's allocator ceiling and the pool's time backstops bound pathological execution.
-Cooperative checks aim to give ordinary workloads graceful errors rather than worker termination; they are not the
-safety boundary.
-The following policy guides checks in native operations.
-
-### Memory checks
-
-Soft memory checks target multi-MiB allocation bursts in ordinary builtin calls.
-Rare oversized results bounded by a constant multiple of an already-tracked input are permitted to rely on the hard limit.
-Unbounded or amplifying string construction requires resource-tracked buffers.
-
-### Time checks
-
-Roughly linear native operations over existing, memory-bounded inputs are permitted to run without clock polling.
-Where practical, superlinear algorithms and work not bounded by input size use amortized clock polling.
-This includes caller-chosen iteration counts and potentially endless iterators.
-Polling is not required where runtime overhead or implementation complexity outweighs the benefit.
-In particular, replacing an uninterruptible library call solely to add checkpoints is not required; the duration
-backstop may terminate the worker instead.
-Algorithmic inefficiency is a separate concern from cooperative limit enforcement.
+Memory-intensive operations generally try to raise `MemoryError` rather than terminate the worker when they exceed the memory budget.
+Native operations that run in linear time over existing inputs may skip time checks for performance, allowing a limited overrun of the time budget.
 
 ## Memory
 
-`max_memory` budgets the bytes a worker requests from its global allocator, counted from the leanest the worker process
-has been.
-Everything the session allocates counts against it, including retained compiled code and interpreter internals.
-That includes the type checker: the first check in a type-checked session builds its database, about 7 MiB, most of
-it the resolved builtins.
-A Rust pool of subprocess workers with [`PoolConfig::prewarm_type_checker`](api/rust/monty-pool.md#poolconfig) builds a checker with the builtins
-resolved, about 6 MiB, between checkouts and charges it to the worker instead, so only what the session's own checks add
-counts.
-It is not a ceiling on process RSS.
-Allocations are counted as requested, so per-allocation overhead and fragmentation sit outside the count, as does memory
-obtained without the allocator: thread stacks, the binary's mapped image, a direct `mmap`.
-Size the limit with headroom, and use an OS or cgroup limit to bound the process itself.
+`max_memory` covers session allocations in the worker, including compiled code, temporary values and type checking.
+It does not cap total process memory or memory in the host process.
+Leave room above the configured budget when setting an OS or container memory limit.
 
-Operations whose result size is predictable from their inputs are **pre-checked before allocating**, above a 100 KB
-threshold, including integer multiplication, division and `divmod`, left shift, integer power, sequence repeat
-(`'x' * n`), `str.replace` / `bytes.replace`, `re.sub`, `re.escape`, the `str` case methods, the padding methods,
-deque rotation and slicing, materialising an iterator into a container, f-string, `str.format()` or `%` formatting with
-a dynamic width or precision, and the `binascii` and `base64` conversions that can outgrow their input.
-So `'x' * 10**12` fails immediately rather than after consuming the machine's memory.
+Monty can reject oversized operations before allocating, for example `'x' * 10**12`, or while building a large result, such as `repr()` or `json.dumps()` output.
+The worker can still terminate if memory use rises too quickly to report a soft `MemoryError`.
+This can happen while handling large inputs, type checking, or restoring a snapshot into a checkout with a smaller budget.
+Leave room for values crossing to the host: a result or callback argument may need several times its size while it is being transferred.
 
-Containers a program grows one element at a time are pre-checked as well, at the point the buffer would reallocate
-rather than on every push: `list.append` and `list.insert`, `deque.append` and `deque.appendleft`, `set.add`, and
-assigning a new dict key.
-So are the value buffers a single call fills: the argument pack behind `f(*args)`, the array `json.loads` parses, the
-text `json.dumps` and `json.dump` build, the pieces `str.split`, `bytes.split` and `re.split` collect, the matches
-`re.finditer` builds, the list `re.findall` builds for a pattern with at most one capture group, and a `str` case
-mapping that outgrows its input (`'ΐ'.upper()` is three characters).
-A wider `findall` allocates a tuple per match and is not covered — see [the limitations note](limitations/resource_limits.md).
-
-A few integer operations carry their own caps regardless of `max_memory`:
-
-- `base ** exp` with an exponent above `u32::MAX` raises `OverflowError`, except for bases 0, 1 and -1.
-- `int(s, base)` rejects strings over 4,300 digits before the quadratic BigInt parse when the base is not a power of
-    two, matching CPython's `sys.int_info.default_max_str_digits`.
+A local subprocess worker that exits out of memory reports `MemoryError` and loses the session; WebAssembly reports [`MontyCrashedError`][pydantic_monty.MontyCrashedError].
+An allocation failure can also terminate a worker with no configured memory limit.
+Avoid budgets near 4 GiB on WebAssembly, where they may not be enforced.
+For remote sessions, the server enforces the limit.
+For direct Rust interpreter use, [configure the allocator](quickstart/rust.md#resource-limits) before setting `max_memory`.
 
 ## Time
 
-Both duration limits count **execution time**.
+Both duration limits count the time Monty spends executing sandbox code.
+A feed can span many turns: its budget starts at each `feed_run`, while the turn budget starts again each time execution resumes after a host round trip.
+If both budgets are exceeded at the same check, Monty reports the feed limit.
+A turn that finishes after its budget expires can return `TimeoutError` instead of its result or the exception raised by the sandbox code.
+There is no lifetime execution budget for a session, and sandbox code cannot inspect the remaining budget.
 
-Wall mode counts elapsed time while the VM runs. It is the default.
-CPU mode uses the executing thread's CPU counter. It is supported only on Linux.
-Native OS counters exclude scheduling delays, CPU throttling, and work on other threads.
-Virtualized counters can approximate CPU consumption. gVisor can still misattribute time and report coarse samples.
-Local subprocess pools on macOS and Windows reject CPU mode, as do WebAssembly workers, which have no thread CPU counter.
-A remote client on any platform can still use a Linux server's CPU clock.
-Workers reject CPU configuration if the initial thread CPU counter read fails.
-If the counter later fails or reverses during execution, Monty conservatively charges elapsed time for that window.
+Initial parsing and compilation do not count toward execution time, but compilation by `eval()` and `exec()` does.
+If a feed starts executing, its compiled code counts toward `max_memory` for the rest of the session, even if it raises.
+An `await` that does not consult the host stays within the current turn; a host name lookup starts a new turn on resume even if it did not resolve the name.
+Rust's `MontyRepl::call_function` starts a new feed and a new turn.
 
-Cooperative checks reuse a CPU sample for at most 1 ms of elapsed time.
-A smaller remaining budget shortens that interval when the execution window starts.
-The VM takes a fresh sample at every execution boundary, even for shorter windows.
-Limit detection can overshoot by the polling interval, OS counter resolution, and work between checks.
+Waiting for host functions, OS callbacks or [sleeps](#sleep) does not spend either duration budget.
+Set deadlines on host callbacks separately if you need to bound how long they can wait.
 
-- The clock runs only while the interpreter executes bytecode or its native builtins.
-- It is paused while execution is suspended waiting on the host — a [host function](host-functions.md) that takes a
-    minute costs nothing, and neither does a `time.sleep()` or `asyncio.sleep()`, which the host waits out.
-    Under the default `'system'` sleep mode the pool charges those sleeps to `max_total_sleep_secs` instead, refusing
-    a sleep that would take the total over with an uncatchable `TimeoutError`; each is also a suspension, so
-    `max_suspensions` bounds a sleeping loop as well. Under `'call_host'` the host waits uncharged, and a `'zero'`
-    sleep does not suspend at all. See [security](security.md#waiting).
-- There is no way for sandboxed code to observe a budget or the time remaining.
-    `os_policy={'process_time': 'elapsed'}` exposes this same execution clock as `time.process_time()`; the
-    default `'zero'` keeps it hidden.
-
-They read the same clock and differ only in when it restarts:
-
-| Key                      | Restarts            | Bounds                                            |
-| ------------------------ | ------------------- | ------------------------------------------------- |
-| `max_feed_duration_secs` | at each feed        | one feed, spanning every host round trip it makes |
-| `max_turn_duration_secs` | at each host answer | the stretch of code between two host round trips  |
-
-So a turn's time is also charged to its feed, and whichever budget is tightest fires first.
-When one check blows both, the feed limit is reported.
-
-There is no cumulative per-session budget: every limit restarts, so a long-lived session is bounded per request rather
-than over its lifetime.
-Cap what a session may cost in total from the host side, by counting the execution time each turn reports and ending
-the checkout yourself.
-
-`max_feed_duration_secs` is serialized into [snapshots](snapshots.md), so a restored session resumes that budget rather
-than restarting from zero.
-Older snapshots retain their recorded consumption, including previously charged elapsed time.
-The snapshot stores its clock. Loading with a different configured clock fails.
-Snapshots without a clock field use wall time. No consumed budget is reset or estimated backwards.
-A snapshot is only ever taken between turns, so `max_turn_duration_secs` has nothing to carry.
-
-Reach for `max_feed_duration_secs` to keep a long-lived session responsive per request, and
-`max_turn_duration_secs` to bound one uninterrupted stretch of sandbox code, so a host driving the session gets control
-back after a bounded amount of execution. Use `request_timeout` for a wall deadline.
-Neither bounds how long a host callback itself may take: the clock is paused for exactly that, and a host that needs
-to bound its own waiting wants `request_timeout`.
-
-Exceeding either raises `TimeoutError` in the sandbox.
-The next feed resets both clocks, so the worker keeps serving the session — but a time limit stops the sandbox
-mid-operation, leaving no guarantees about its heap.
-Discard the session rather than feeding it again; see
-[after a terminal resource error](limitations/resource_limits.md#after-a-terminal-resource-error).
+[Snapshots](snapshots.md) preserve time already spent in an unfinished feed.
+They do not preserve a turn's time budget because they are taken between turns.
 
 ### Host-side backstops
 
-The in-sandbox check runs at interpreter checkpoints, so it cannot catch code that wedges the interpreter itself.
-Native operations are not guaranteed to poll the clock and can exceed a duration budget without stopping cooperatively.
-If a host-side deadline expires first, the worker is terminated instead of raising a cooperative `TimeoutError`,
-and the session is lost.
-Host-side deadlines cover these cases:
+Native operations can run past a duration limit before Monty raises `TimeoutError`.
+The pool can terminate a worker if either of these deadlines expires first:
 
-- **`request_timeout`** on the pool is a hard per-turn deadline.
-    A worker that exceeds it is killed and the call raises [`MontyCrashedError`][pydantic_monty.MontyCrashedError] with `timed_out=True`.
-    Each resume after a host-function or mount call starts a new deadline, so a program that suspends often can outlive
-    any single timeout.
-    This deadline does not set the sleep cap: default system sleeps return normally after at most ten seconds,
-    without a warning, even when sandbox code asks for longer, unless the capped delay would exceed `max_total_sleep_secs`.
-    Configure `sleep_system_max` (`sleepSystemMax` in JavaScript) in the session's OS policy to change that cap.
-    See [waiting](security.md#waiting).
-- **A duration backstop per limit.** For each duration budget a session sets, the worker reports its consumed time on
-    every protocol turn. The host uses the selected execution clock for the remaining budget plus grace.
-    Local CPU supervision reads the child's OS counter rather than trusting its reported time.
+- **`request_timeout`** is a wall-time deadline for one turn, not the entire feed.
+    If it expires, the host receives [`MontyCrashedError`][pydantic_monty.MontyCrashedError] with `timed_out=True`.
+    Set a feed duration limit as well for code that suspends repeatedly.
+- **Duration backstops** give the worker time to raise `TimeoutError` before the pool terminates it.
+    Configure the grace period with `feed_duration_limit_grace` and `turn_duration_limit_grace` (`feedDurationLimitGrace` and `turnDurationLimitGrace` in JavaScript).
+    Each defaults to 1 second; `None` (`null` in JavaScript) disables that backstop without disabling the sandbox limit or `request_timeout`.
 
-The grace is what the sandbox gets to raise `TimeoutError` itself and keep the session alive; missing it costs the
-session, so set it well above how long a checkpoint may be away.
-Each grace defaults to 1 second and is a pool option: `feed_duration_limit_grace` and `turn_duration_limit_grace`
-in Python, `feedDurationLimitGrace` and `turnDurationLimitGrace` in JavaScript.
-`None` (`null` in JavaScript) disables that backstop, leaving only the in-sandbox check and `request_timeout`.
-
-The explicit `request_timeout` always uses wall time. CPU mode does not derive wall deadlines from CPU budgets.
-
-Set a duration limit for untrusted code that may suspend repeatedly; `request_timeout` alone does not bound the
-overall call.
-These deadlines are polled: synchronous host telemetry callbacks and decoding a large reply can delay enforcement.
-Neither deadline covers [host mount I/O](filesystem.md#io-timeouts-and-cancellation).
+Neither backstop covers [host mount I/O](filesystem.md#io-timeouts-and-cancellation).
+The [system sleep cap](security.md#waiting) is separate from `request_timeout`.
 
 ### CPU execution clock
 
-Select `Monty(execution_clock='cpu', request_timeout=2)` in Python,
-`Monty.create({executionClock: 'cpu', requestTimeout: 2})` in JavaScript,
-or `PoolConfig::execution_clock = ExecutionClock::Cpu` in Rust.
-The pool applies this policy to every session. Session limits select numeric budgets, not clocks.
-Wall time remains the default. CPU mode requires a Linux subprocess worker and a finite local pool `request_timeout`.
-Local subprocess pools on macOS and Windows and WebAssembly workers reject CPU mode.
+The default execution clock is wall time.
+CPU mode counts time spent executing rather than time spent waiting to be scheduled, and is supported by Linux subprocess workers only.
+If the worker loses access to its CPU clock during execution, it charges elapsed time for the affected interval.
+A snapshot must be resumed with the same clock; legacy snapshots use wall time.
 
-The subprocess pool independently measures child process CPU, including compilation and protocol work during execution turns.
-It stops measuring at each completion or suspension. Host callback time is outside the window.
-The existing feed and turn grace settings use CPU time in this mode.
-Feed consumption and grace do not renew on resume.
+Select `Monty(execution_clock='cpu', request_timeout=2)` in Python, `Monty.create({executionClock: 'cpu', requestTimeout: 2})` in JavaScript, or set the clock and timeout on [`PoolConfig`](api/rust/monty-pool.md#poolconfig) in Rust.
+A local CPU-mode pool needs a finite `request_timeout` and access to `/proc`.
+For remote sessions the server selects the clock and the client cannot override it.
+A CPU-mode server requires a finite client `request_timeout`; Python and Node default to 10 seconds, and Rust has no default.
+The timeout remains a wall-time deadline even in CPU mode and can expire first under contention.
+Use a client that supports CPU mode to avoid premature wall-time backstops.
 
-When a CPU backstop is active, the pool polls the child's CPU clock every 5 ms during execution turns.
-CPU exhaustion kills and reaps the worker. The explicit wall deadline handles blocked workers.
-A supervisor clock failure discards the worker instead of weakening enforcement.
-CPU mode needs `/proc` mounted for the pool's own PID namespace, as in a standard container; spawning a worker fails
-otherwise.
-The pool records the child's start time at spawn and checks it before acting on a reading, so another process's CPU
-time never decides a kill or charges the feed; a reused PID counts as a clock failure.
-OS counter resolution and scheduling can delay detection. This is approximate accounting, not a hard overshoot guarantee.
+## Sleep
 
-Restore starts from the trusted snapshot's saved VM consumption and takes a fresh OS baseline.
-Snapshots do not store protocol CPU or spent CPU grace separately.
-For remote sessions, the server's pool or profile selects the clock beside the actual child.
-Clients do not select or override it. The server reports its clock with the configuration reply.
-The client uses that metadata to avoid deriving wall deadlines from CPU budgets.
-Use clients that understand the clock metadata with CPU-mode server profiles for this noisy-neighbor protection.
-Older clients ignore this metadata and can retain premature wall-time backstops under contention.
-Default wall-mode servers remain compatible with those clients.
-A CPU-mode server requires a finite client `request_timeout`, independent of its own supervisor deadline.
-Python and Node remote clients default to 10 seconds. Rust clients have no default deadline.
-Choose this wall deadline for the expected budgets and scheduling delays.
-It can expire before a CPU budget under severe contention. CPU accounting does not extend it.
-A missing clock means a legacy wall-time server. Unknown clock values fail configuration.
-Local CPU pools require the worker to acknowledge CPU mode before executing code.
-A remote client cannot independently measure a remote process.
-See [`PoolConfig`](api/rust/monty-pool.md#poolconfig) for the pool settings.
+`max_total_sleep_secs` limits cumulative sleep in system sleep mode.
+A sleep counts for its capped duration before the host waits, even if an `asyncio.sleep()` is cancelled early.
+A sleep that would exceed the budget raises an uncatchable `TimeoutError` and reports the total including the refused sleep.
+Snapshots preserve the amount already spent.
+Sleeps in `'call_host'` mode and sleeps during a non-suspending Rust `MontyRun::run` do not count.
+See [sleep modes](limitations/time.md) for behavior visible to sandbox code.
 
 ## Recursion
 
-Python-level call depth defaults to **1000 frames**; the 1001st nested call raises `RecursionError`.
-Internal Python frames implementing builtins do not count toward this limit; user callbacks still do.
-Unlike the memory and time limits, `RecursionError` is catchable inside the sandbox, matching CPython.
-Sandboxed code cannot raise the ceiling — `sys.setrecursionlimit` is not available in production builds.
+`max_recursion_depth` bounds nested Python calls.
+The default is 1000; sandbox code cannot change it with `sys.setrecursionlimit()`.
+`RecursionError` is catchable and does not invalidate a session.
 
-Each `await` boundary counts as one frame, so `await` chains do not amplify depth.
-
-Synchronous consumers such as `list(map(f, xs))`, `sorted(key=...)`, `min`/`max(key=...)`, and recursive
-`__repr__`/`__str__` calls re-enter on the native Rust stack rather than the heap-allocated frame stack.
-Those are capped independently at a lower fixed depth, so Monty raises `RecursionError` before a native stack overflow
-could abort the process.
+Synchronous callbacks have a lower, fixed limit, including callbacks passed to `map`, `filter`, `sorted`, `min` and `max`, and recursive `__repr__` and `__str__` calls.
+Descriptor binding and other internal calls also have a separate limit of 1024 active calls per task.
+Deeply nested operations such as comparison, `repr()` and `copy.deepcopy()` can terminate a worker before raising `RecursionError`, especially in WebAssembly.
+Set a lower `max_recursion_depth` to help the recursion check fire first.
 
 ## Suspensions
 
-`max_suspensions` counts external calls, host-object method calls and construction, lazy attribute lookups, `os`
-callbacks (the sleeps among them in every mode but `'zero'`, the clock only under `'call_host'`), name lookups and
-future-resolution events.
-Each call to an [async host function](host-functions.md#starting-calls-without-waiting) counts too, though it starts
-without a suspension.
-Once a session has started `max_suspensions` such calls, the next one suspends, so the limit still ends a loop that
-never awaits them.
-When those calls start without suspending, the pool also caps the arguments they hold on the host: within a feed,
-calls whose results it has not yet sent back may hold at most a quarter of its per-frame decode budget between them
-(256 MiB by default; `max_decode_bytes` sets the budget on [`AsyncMontyRemote`][pydantic_monty.AsyncMontyRemote]).
-A call past that never reaches the host: the pool discards the worker, so unlike a `MemoryError` from `max_memory`,
-the session cannot run later feeds.
-These host round trips are outside `max_memory`; each [`ClassType`](host-objects.md) construction with `init=True` also
-adds an instance-store entry.
-Because the duration limits pause during suspensions, a snippet could otherwise retry rejected calls indefinitely.
+`max_suspensions` bounds host interactions over a checkout, including host functions and objects, OS calls, name lookups and future resolution.
+Each attempt to import an uncached [module from a file](limitations/modules.md#modules-from-files) and each round trip to resolve futures counts separately.
+[Async host functions started without waiting](host-functions.md#starting-calls-without-waiting) also count.
+The first interaction over budget is not sent to the host; it ends the feed with an uncatchable `RuntimeError`.
+Sandbox code cannot inspect the remaining count.
 
-The pool enforces the limit per checkout; the default is 1000, and a host that needs more sets a larger number.
-A host driving the interpreter directly counts suspensions and calls `abort` itself; the limit only travels in the
-[`ResourceTracker`](api/rust/monty-types.md#resourcetracker), see the [Rust quickstart](quickstart/rust.md).
-The first suspension over the budget aborts the feed with an uncatchable
-`RuntimeError: suspension limit 3 exceeded` at the call site.
-The session stays consistent and can be dumped; later feeds run until they suspend.
-Restoring a dump preserves the limit but resets the count to zero; a `max_suspensions` set on the restoring checkout
-caps the dump's, so a worker cannot report a looser one.
+Async calls whose results the host has not yet sent back share a per-feed argument budget of 256 MiB by default.
+The budget is a quarter of the per-frame decode budget (`max_decode_bytes` on [`AsyncMontyRemote`][pydantic_monty.AsyncMontyRemote]).
+A call over that budget does not reach the host and ends the session.
+
+Restoring a snapshot resets the count but keeps the saved limit, capped by any limit set on the restoring checkout.
+A host driving the interpreter directly must [enforce the count itself](quickstart/rust.md#host-functions-and-pausing).
 
 ## Worker recycling
 
-Local pools replace a worker after 1000 checkouts, bounding how long a slow leak or a compromised worker survives.
-Set `max_checkouts_per_worker` (`maxCheckoutsPerWorker` in JavaScript) to change the count: `0` and `1` both give
-every session a fresh worker, and `None` (`null`) never recycles.
-Remote checkouts are single-use, so the count does not apply to them.
+Local pools replace workers after 1000 checkouts by default.
+Use `max_checkouts_per_worker` (`maxCheckoutsPerWorker` in JavaScript) to change the count: `0` and `1` give every checkout a fresh worker; `None` (`null`) disables recycling.
+Remote checkouts are single-use, so the setting does not apply.
 
 ## Import stubs
 
-Each import-stubs reply has a 64 MiB estimated storage budget, independent of its encoded frame size.
-The client and worker check this budget before copying sources or constructing file paths.
-It covers module names, source text, generated file paths and entry structures, including spare vector capacity.
-`None` entries create no files and do not count.
-
-A module such as `a.b.c` needs ancestor packages `a/__init__.pyi` and `a/b/__init__.pyi` as well as its own stub.
-The estimate charges each module and all its ancestors as package paths, even when paths are shared or already supplied.
-Shared source strings and duplicate entries also count separately.
-This conservative estimate prevents compact replies from expanding into large collections of files and copied sources.
-It excludes temporary string copies and the type checker's database and analysis allocations, so it does not cap peak or total session memory.
-
+An import-stubs reply has a separate 64 MiB estimated storage budget for module names, source text and generated paths.
+Shared text and duplicate entries count separately; `None` entries are free.
 A type-checked feed can discover up to 128 module candidates and read up to 16 MiB of `.pyi` and `.py` source.
-The worker requests files from the host through OS calls that count toward `max_suspensions`.
+Requests for those files count toward `max_suspensions`.
 
 ## What is not covered
 
-- **Compilation time.** Parsing and bytecode compilation happen before the VM exists and are not charged to the duration
-    budget; memory retained by compiled code does count toward `max_memory` in workers.
-    Compilation has its own structural caps (AST nesting at 200 levels, bytecode operand sizes, comprehension nesting, and
-    a 1,024-copy cap on `finally` expansion that raises `SyntaxError`).
-    The nesting cap is also checked before parsing for sources over 4 KiB, because the parser grows its native stack
-    outside the allocator's accounting; see [source nesting depth](limitations/language.md#source-nesting-depth).
-    A host accepting untrusted source should still isolate compilation, as the subprocess and WebAssembly runtimes do.
-    Source compiled at runtime by `eval()` / `exec()` is charged against the duration budget.
-    Once a snippet starts executing, its compilation products stay allocated for the rest of the session;
-    snippets rejected before execution retain none of them (see [eval_exec.md](limitations/eval_exec.md)).
-- **Protocol decoding.** Protobuf frames have a separate cumulative allocation budget, covering generated messages
-    and decoded values before allocation; see [message limits](limitations/host-values.md#message-size).
-    It applies per frame, not to total host memory or subsequent host conversions.
-    [Import stubs](#import-stubs) have a separate budget for storage created after decoding.
-- **Print collectors.** [`CollectString`][pydantic_monty.CollectString] and [`CollectStreams`][pydantic_monty.CollectStreams] live in the host process, so their 10 MiB default cap is
-    separate from `max_memory`.
-- **Mount memory.** Each [mount](filesystem.md) has its own `memory_usage_limit`, defaulting to [`DEFAULT_MEMORY_USAGE_LIMIT`](api/rust/monty-fs.md#default_memory_usage_limit), shared between
-    retained overlay data and transient results.
-- **`json.loads` nesting**, capped at 200 levels independently of the recursion limit.
-- **`tomllib` nesting**, capped at 100 levels of inline arrays and tables, and at 1,000 parts per dotted key,
-    both independently of `max_recursion_depth` (see [tomllib.md](limitations/tomllib.md)).
-- **Host entropy.** Python's `AbstractOS.urandom()` raises `MemoryError` before allocating when a request exceeds
-    `max_urandom_bytes`, 1 MiB by default (`OSAccess(max_urandom_bytes=...)`).
-    A custom entropy callback allocates in the host process, so it must apply its own cap.
-- **`OSAccess` files.** [`MemoryFile`][pydantic_monty.MemoryFile] content lives in the host process; `OSAccess` caps all of
-    it at `max_total_file_bytes` (50 MB) by default (see [write limits](limitations/filesystem.md#write-limits)).
-- **The host instance store.** Every [`ClassInstance`][pydantic_monty.ClassInstance]/[`ClassType`][pydantic_monty.ClassType] wrapper sent into a session (nested wrappers,
-    `init=True` constructions and `convert_value` wraps included) is retained in the host process until the session
-    ends; re-sending a wrapper with the same id reuses its entry, distinct wrappers accumulate; see
-    [host objects](host-objects.md#values-returned-by-methods).
+- **Messages and host-side allocations:** Protocol [message limits](limitations/host-values.md#message-size) are separate.
+    Memory retained by [host objects](host-objects.md#values-returned-by-methods), host callbacks and print collectors does not count toward `max_memory`.
+    [`CollectString`][pydantic_monty.CollectString] and [`CollectStreams`][pydantic_monty.CollectStreams] default to a 10 MiB cap.
+- **Filesystem and entropy:** [Mounts](filesystem.md) have their own memory limits.
+    Python's [`OSAccess`][pydantic_monty.OSAccess] defaults to a 50 MB cap on in-memory files and a 1 MiB cap per entropy request.
+    Custom host callbacks must apply their own limits.
+- **Format-specific limits:** [JSON](limitations/json.md) and [TOML](limitations/tomllib.md) nesting limits apply independently of `max_recursion_depth`.
 
 ## After a limit fires
 
-A memory or time limit is **terminal**.
-Sandboxed code cannot catch it, and once it fires **no guarantees are made about heap state or reference counts** — the
-heap may hold orphaned objects with wrong refcounts.
-Discard the session rather than continuing to run code in it.
-`max_suspensions` also raises uncatchably, but ends the feed cleanly.
-The session remains usable until code suspends again.
+Sandbox code cannot catch memory or time limit errors.
+Discard the session after either error, even if the checkout still accepts another feed: Monty does not guarantee that session state remains valid.
+If the worker was terminated, the session is already lost.
 
-The pool does **not** do this for you.
-The checkout stays open and accepts further `feed_run` calls.
-Both duration budgets restart, so a later feed runs — against a heap that a trip still leaves untrustworthy.
-After a `max_memory` trip a later feed may likewise quietly succeed against a heap you can no longer trust.
-Ending the session is your job.
-A caught `RecursionError` is the exception; it does not invalidate anything and execution may continue.
-
-Full details, including the exact pre-check thresholds, live in
-[`limitations/resource_limits.md`](limitations/resource_limits.md).
+A suspension-limit error ends only the feed; the session remains usable but cannot suspend again.
+A caught `RecursionError` does not stop execution.

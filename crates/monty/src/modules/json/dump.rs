@@ -5,7 +5,7 @@
 //! the whole document first and hands it to the file object in one write
 //! (see [`FileTarget`]).
 
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
 use super::fp::FileTarget;
 use crate::{
@@ -256,16 +256,16 @@ pub(super) fn call_dump(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
 /// Serializes `obj` to JSON text under `config`, calling `default` (when not
 /// `None`) for values no JSON type covers.
 fn encode(obj: &Value, config: &JsonDumpsConfig, default: &Value, vm: &mut VM<'_>) -> RunResult<String> {
-    let mut output = String::new();
-    let mut active_containers = Vec::new();
     let mut encoder = Encoder {
-        out: &mut output,
+        out: StringBuilder::new(vm.heap.tracker()),
         config,
         default,
-        active_containers: &mut active_containers,
+        active_containers: Vec::new(),
         vm,
     };
-    encoder.serialize_value(obj, 0)?;
+    let result = encoder.serialize_value(obj, 0);
+    let output = encoder.out.finish_raw()?;
+    result?;
     Ok(output)
 }
 
@@ -445,11 +445,11 @@ fn json_separator_to_string(value: &Value, role: &str, vm: &VM<'_>) -> RunResult
 /// call needs to bump it by one for the descent and restore it on return,
 /// which is exactly what a stack-passed parameter does for free.
 struct Encoder<'a, 'h> {
-    out: &'a mut String,
+    out: StringBuilder<'h>,
     config: &'a JsonDumpsConfig,
     /// The `default=` callable, or `None` when unserializable values raise.
     default: &'a Value,
-    active_containers: &'a mut Vec<HeapId>,
+    active_containers: Vec<HeapId>,
     vm: &'a mut VM<'h>,
 }
 
@@ -487,39 +487,21 @@ impl<'h> Encoder<'_, 'h> {
     /// helpers for strings, long integers, lists, tuples, and dicts.
     fn serialize_value(&mut self, value: &Value, depth: usize) -> RunResult<()> {
         let view = value.py_value(self.vm);
-        // Strings size their own check, and containers check per item.
-        if matches!(
-            view,
-            PyValue::None | PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_)
-        ) {
-            self.check_output_growth(0)?;
-        }
         match view {
-            PyValue::None => {
-                self.out.push_str("null");
-                Ok(())
-            }
-            PyValue::Bool(true) => {
-                self.out.push_str("true");
-                Ok(())
-            }
-            PyValue::Bool(false) => {
-                self.out.push_str("false");
-                Ok(())
-            }
-            PyValue::Int(integer) => integer.write_decimal(self.out, self.vm),
-            PyValue::Float(value) => serialize_float(value, self.out, self.config),
+            PyValue::None => Ok(self.out.push_str("null")?),
+            PyValue::Bool(true) => Ok(self.out.push_str("true")?),
+            PyValue::Bool(false) => Ok(self.out.push_str("false")?),
+            PyValue::Int(integer) => integer.write_decimal(&mut self.out, self.vm),
+            PyValue::Float(value) => serialize_float(value, &mut self.out, self.config),
             PyValue::Str(string) => {
-                self.check_output_growth(string.as_str(self.vm).len())?;
-                write_json_string(string.as_str(self.vm), self.out, self.config.ensure_ascii());
-                Ok(())
+                write_json_string(string.as_str(self.vm), &mut self.out, self.config.ensure_ascii())
             }
             PyValue::List(list) => self.with_entered_container(list.id(), |enc| {
                 let iter = list.iter(enc.vm)?;
                 defer_drop_mut!(iter, enc);
-                enc.serialize_array(depth, |enc, depth| {
+                enc.serialize_array(depth, |enc, depth, index| {
                     if let Some(item) = iter.next(enc.vm)? {
-                        enc.serialize_value(item, depth)?;
+                        enc.serialize_array_item(item, depth, index)?;
                         Ok(true)
                     } else {
                         Ok(false)
@@ -529,9 +511,9 @@ impl<'h> Encoder<'_, 'h> {
             PyValue::Tuple(tuple) => self.with_entered_container(tuple.id(), |enc| {
                 let iter = tuple.iter(enc.vm)?;
                 defer_drop_mut!(iter, enc);
-                enc.serialize_array(depth, |enc, depth| {
+                enc.serialize_array(depth, |enc, depth, index| {
                     if let Some(item) = iter.next(enc.vm)? {
-                        enc.serialize_value(item, depth)?;
+                        enc.serialize_array_item(item, depth, index)?;
                         Ok(true)
                     } else {
                         Ok(false)
@@ -597,39 +579,39 @@ impl<'h> Encoder<'_, 'h> {
     fn serialize_array(
         &mut self,
         depth: usize,
-        mut write_next: impl FnMut(&mut Self, usize) -> RunResult<bool>,
+        mut write_next: impl FnMut(&mut Self, usize, usize) -> RunResult<bool>,
     ) -> RunResult<()> {
-        self.out.push('[');
-        let pretty = self.config.indent.is_some();
-        let mut wrote_any = false;
-        loop {
-            // Write the separator + indent BEFORE we know whether the next
-            // item exists; if `write_next` reports exhaustion we roll the
-            // cursor back.
-            let prefix_start = self.out.len();
-            if wrote_any {
-                self.out.push_str(&self.config.item_separator);
-            }
-            if pretty {
-                self.out.push('\n');
-                write_indent(self.out, self.config, depth + 1);
-            }
-            let body_start = self.out.len();
-            if !write_next(self, depth + 1)? {
-                self.out.truncate(prefix_start);
-                break;
-            }
-            debug_assert!(
-                self.out.len() > body_start,
-                "write_next reported true but wrote nothing"
-            );
-            wrote_any = true;
+        self.out.push('[')?;
+        let mut index = 0;
+        while write_next(self, depth + 1, index)? {
+            index += 1;
         }
-        if pretty && wrote_any {
-            self.out.push('\n');
-            write_indent(self.out, self.config, depth);
+        if index != 0 {
+            self.write_indent(depth)?;
         }
-        self.out.push(']');
+        Ok(self.out.push(']')?)
+    }
+
+    fn serialize_array_item(&mut self, item: &Value, depth: usize, index: usize) -> RunResult<()> {
+        self.write_item_prefix(depth, index)?;
+        self.serialize_value(item, depth)
+    }
+
+    fn write_item_prefix(&mut self, depth: usize, index: usize) -> RunResult<()> {
+        if index != 0 {
+            self.out.push_str(&self.config.item_separator)?;
+        }
+        self.write_indent(depth)
+    }
+
+    /// Writes a newline and indentation in pretty-print mode.
+    fn write_indent(&mut self, depth: usize) -> RunResult<()> {
+        if let Some(indent) = &self.config.indent {
+            self.out.push('\n')?;
+            for _ in 0..depth {
+                self.out.push_str(indent)?;
+            }
+        }
         Ok(())
     }
 
@@ -662,44 +644,17 @@ impl<'h> Encoder<'_, 'h> {
             sort_dict_entries(entries, self.vm)?;
         }
 
-        self.out.push('{');
-
-        let pretty = self.config.indent.is_some();
+        self.out.push('{')?;
         for (index, (key, value)) in entries.iter().enumerate() {
-            if index != 0 {
-                self.out.push_str(&self.config.item_separator);
-            }
-            if pretty {
-                self.out.push('\n');
-                write_indent(self.out, self.config, depth + 1);
-            }
-            write_json_key(key, self.out, self.config, self.vm)?;
-            self.out.push_str(&self.config.key_separator);
+            self.write_item_prefix(depth + 1, index)?;
+            write_json_key(key, &mut self.out, self.config, self.vm)?;
+            self.out.push_str(&self.config.key_separator)?;
             self.serialize_value(value, depth + 1)?;
         }
-        if pretty && !entries.is_empty() {
-            self.out.push('\n');
-            write_indent(self.out, self.config, depth);
+        if !entries.is_empty() {
+            self.write_indent(depth)?;
         }
-        self.out.push('}');
-        Ok(())
-    }
-
-    /// Preflights the output buffer's next doubling before writing a value of
-    /// about `value_len` bytes, so serializing a large document raises
-    /// `MemoryError` instead of reallocating past the limit's headroom.
-    /// Escaping that outgrows the margin is left to the allocator's hard limit.
-    fn check_output_growth(&mut self, value_len: usize) -> RunResult<()> {
-        const MARGIN: usize = 64;
-        let (len, capacity) = (self.out.len(), self.out.capacity());
-        let needed = len.saturating_add(value_len).saturating_add(MARGIN);
-        if needed > capacity {
-            // `String::reserve` grows to at least double the capacity.
-            let target = needed.max(capacity.saturating_mul(2));
-            self.vm.heap.tracker().check_allocation(target - capacity)?;
-            self.out.reserve(needed - len);
-        }
-        Ok(())
+        Ok(self.out.push('}')?)
     }
 
     /// Runs `f` while `heap_id` is marked active for cycle detection.
@@ -781,66 +736,22 @@ fn is_json_key_allowed(value: &Value, vm: &VM<'_>) -> bool {
 
 /// Serializes a dict key by applying CPython's JSON key coercions.
 ///
-/// Non-string supported key types are rendered to their JSON string form first,
-/// then escaped as a JSON string token.
-fn write_json_key(key: &Value, out: &mut String, config: &JsonDumpsConfig, vm: &VM<'_>) -> RunResult<()> {
-    let ensure_ascii = config.ensure_ascii();
-    match key.py_value(vm) {
-        PyValue::None => write_json_ascii_key("null", out),
-        PyValue::Bool(true) => write_json_ascii_key("true", out),
-        PyValue::Bool(false) => write_json_ascii_key("false", out),
-        PyValue::Int(integer) => {
-            out.push('"');
-            integer.write_decimal(out, vm)?;
-            out.push('"');
-        }
-        PyValue::Float(value) => serialize_float_key(value, out, config)?,
-        PyValue::Str(value) => write_json_string(value.as_str(vm), out, ensure_ascii),
+fn write_json_key(key: &Value, out: &mut StringBuilder<'_>, config: &JsonDumpsConfig, vm: &VM<'_>) -> RunResult<()> {
+    let value = key.py_value(vm);
+    if let PyValue::Str(value) = value {
+        return write_json_string(value.as_str(vm), out, config.ensure_ascii());
+    }
+
+    out.push('"')?;
+    match value {
+        PyValue::None => out.push_str("null")?,
+        PyValue::Bool(true) => out.push_str("true")?,
+        PyValue::Bool(false) => out.push_str("false")?,
+        PyValue::Int(integer) => integer.write_decimal(out, vm)?,
+        PyValue::Float(value) => serialize_float(value, out, config)?,
         _ => return Err(ExcType::json_invalid_key_error(&key.py_type_name(vm))),
     }
-    Ok(())
-}
-
-/// Writes an already-ASCII JSON object key without going through the string
-/// escaper.
-///
-/// Coerced keys such as `None`, booleans, and numeric reprs are always ASCII
-/// and require no escaping, so this avoids building intermediate `String`
-/// values on the dict-key hot path.
-fn write_json_ascii_key(value: &str, out: &mut String) {
-    out.push('"');
-    out.push_str(value);
-    out.push('"');
-}
-
-/// Serializes a float value as a quoted JSON object key, respecting `allow_nan`.
-///
-/// Non-finite values (NaN, +/-Infinity) are emitted as their Python repr
-/// (`NaN`, `Infinity`, `-Infinity`) when `allow_nan` is enabled. When disabled,
-/// the same `ValueError` raised for non-finite float *values* applies to keys
-/// too, matching CPython's behavior.
-fn serialize_float_key(value: f64, out: &mut String, config: &JsonDumpsConfig) -> RunResult<()> {
-    out.push('"');
-    if value.is_nan() {
-        if !config.allow_nan() {
-            return Err(ExcType::json_nan_error("nan"));
-        }
-        out.push_str("NaN");
-    } else if value == f64::INFINITY {
-        if !config.allow_nan() {
-            return Err(ExcType::json_nan_error("inf"));
-        }
-        out.push_str("Infinity");
-    } else if value == f64::NEG_INFINITY {
-        if !config.allow_nan() {
-            return Err(ExcType::json_nan_error("-inf"));
-        }
-        out.push_str("-Infinity");
-    } else {
-        write_json_float_text(value, out);
-    }
-    out.push('"');
-    Ok(())
+    Ok(out.push('"')?)
 }
 
 /// Serializes a float using JSON's number and NaN rules.
@@ -848,48 +759,20 @@ fn serialize_float_key(value: f64, out: &mut String, config: &JsonDumpsConfig) -
 /// Finite floats use CPython-compatible `json` float formatting, including the
 /// switch to exponent notation for very small or very large magnitudes while
 /// still preserving a decimal point for whole-valued non-exponent outputs.
-fn serialize_float(value: f64, out: &mut String, config: &JsonDumpsConfig) -> RunResult<()> {
-    if value.is_nan() {
-        if config.allow_nan() {
-            out.push_str("NaN");
-            Ok(())
-        } else {
-            Err(ExcType::json_nan_error("nan"))
-        }
+fn serialize_float(value: f64, out: &mut StringBuilder<'_>, config: &JsonDumpsConfig) -> RunResult<()> {
+    let (token, name) = if value.is_nan() {
+        ("NaN", "nan")
     } else if value == f64::INFINITY {
-        if config.allow_nan() {
-            out.push_str("Infinity");
-            Ok(())
-        } else {
-            Err(ExcType::json_nan_error("inf"))
-        }
+        ("Infinity", "inf")
     } else if value == f64::NEG_INFINITY {
-        if config.allow_nan() {
-            out.push_str("-Infinity");
-            Ok(())
-        } else {
-            Err(ExcType::json_nan_error("-inf"))
-        }
+        ("-Infinity", "-inf")
     } else {
-        write_json_float_text(value, out);
-        Ok(())
-    }
-}
-
-/// Writes a finite float as CPython's `json` does, which is `float.__repr__`.
-fn write_json_float_text(value: f64, out: &mut String) {
-    write!(out, "{}", FormatFloat(value)).expect("writing to String cannot fail");
-}
-
-/// Writes indentation for pretty-printed JSON output.
-///
-/// The `indent` string is repeated once for each nesting level, matching
-/// CPython's behavior for both numeric and string indentation.
-fn write_indent(out: &mut String, config: &JsonDumpsConfig, depth: usize) {
-    if let Some(indent) = &config.indent {
-        for _ in 0..depth {
-            out.push_str(indent);
-        }
+        return Ok(write!(out, "{}", FormatFloat(value))?);
+    };
+    if config.allow_nan() {
+        Ok(out.push_str(token)?)
+    } else {
+        Err(ExcType::json_nan_error(name))
     }
 }
 
@@ -902,8 +785,8 @@ fn write_indent(out: &mut String, config: &JsonDumpsConfig, depth: usize) {
 /// When `ensure_ascii` is enabled, non-ASCII code points (bytes >= 0x80) are
 /// emitted as `\uXXXX` escapes using surrogate pairs for supplementary-plane
 /// characters.
-fn write_json_string(value: &str, out: &mut String, ensure_ascii: bool) {
-    out.push('"');
+fn write_json_string(value: &str, out: &mut StringBuilder<'_>, ensure_ascii: bool) -> RunResult<()> {
+    out.push('"')?;
     let bytes = value.as_bytes();
     let mut start = 0;
     let mut i = 0;
@@ -913,15 +796,15 @@ fn write_json_string(value: &str, out: &mut String, ensure_ascii: bool) {
 
         if ensure_ascii && byte >= 0x7F {
             // Flush the safe ASCII run accumulated so far.
-            out.push_str(&value[start..i]);
+            out.push_str(&value[start..i])?;
             if byte == 0x7F {
                 // DEL (0x7F) is a control character that CPython escapes.
-                out.push_str("\\u007f");
+                out.push_str("\\u007f")?;
                 i += 1;
             } else {
                 // Decode the full character at this position and emit \uXXXX escapes.
                 let ch = value[i..].chars().next().expect("valid UTF-8");
-                write_json_escape_for_non_ascii(ch, out);
+                write_json_escape_for_non_ascii(ch, out)?;
                 i += ch.len_utf8();
             }
             start = i;
@@ -936,20 +819,17 @@ fn write_json_string(value: &str, out: &mut String, ensure_ascii: bool) {
         }
 
         // Flush the safe run before this byte.
-        out.push_str(&value[start..i]);
+        out.push_str(&value[start..i])?;
 
-        // Write the escape sequence.
         match escape {
-            b'b' => out.push_str("\\b"),
-            b't' => out.push_str("\\t"),
-            b'n' => out.push_str("\\n"),
-            b'f' => out.push_str("\\f"),
-            b'r' => out.push_str("\\r"),
-            b'"' => out.push_str("\\\""),
-            b'\\' => out.push_str("\\\\"),
-            b'u' => {
-                write!(out, "\\u{:04x}", u32::from(byte)).expect("writing to String cannot fail");
-            }
+            b'b' => out.push_str("\\b")?,
+            b't' => out.push_str("\\t")?,
+            b'n' => out.push_str("\\n")?,
+            b'f' => out.push_str("\\f")?,
+            b'r' => out.push_str("\\r")?,
+            b'"' => out.push_str("\\\"")?,
+            b'\\' => out.push_str("\\\\")?,
+            b'u' => write!(out, "\\u{:04x}", u32::from(byte))?,
             _ => unreachable!(),
         }
 
@@ -958,8 +838,8 @@ fn write_json_string(value: &str, out: &mut String, ensure_ascii: bool) {
     }
 
     // Flush the final safe run.
-    out.push_str(&value[start..]);
-    out.push('"');
+    out.push_str(&value[start..])?;
+    Ok(out.push('"')?)
 }
 
 /// Byte lookup table for JSON string escaping.
@@ -998,14 +878,14 @@ static ESCAPE_TABLE: [u8; 256] = {
 ///
 /// Code points above `U+FFFF` are encoded as UTF-16 surrogate pairs to match
 /// CPython's `ensure_ascii=True` behavior.
-fn write_json_escape_for_non_ascii(ch: char, out: &mut String) {
+fn write_json_escape_for_non_ascii(ch: char, out: &mut StringBuilder<'_>) -> fmt::Result {
     let code = ch as u32;
     if code <= 0xFFFF {
-        write!(out, "\\u{code:04x}").expect("writing to String cannot fail");
+        write!(out, "\\u{code:04x}")
     } else {
         let code = code - 0x1_0000;
         let high = 0xD800 + (code >> 10);
         let low = 0xDC00 + (code & 0x3FF);
-        write!(out, "\\u{high:04x}\\u{low:04x}").expect("writing to String cannot fail");
+        write!(out, "\\u{high:04x}\\u{low:04x}")
     }
 }

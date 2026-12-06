@@ -28,13 +28,11 @@
 //! and [`push_str`](StringBuilder::push_str), which return [`ResourceError`]
 //! directly. Callers that need to plug into `fmt::Write`-based machinery
 //! (`write!`, `format_args!`, the existing `py_repr_fmt` recursion) use the
-//! builder's [`fmt::Write`] impl, which captures any [`ResourceError`] into
-//! an internal slot since `fmt::Error` is payload-free. The stored error is
-//! surfaced automatically by [`finish`](StringBuilder::finish), so the
-//! tracker error reaches the caller even when the intermediate
-//! `fmt::Error` is swallowed by a downstream formatter.
+//! builder's [`fmt::Write`] impl, which stores any [`ResourceError`] because
+//! `fmt::Error` is payload-free. Check [`finish_raw`](StringBuilder::finish_raw)
+//! before propagating the formatter's result to recover the original error.
 
-use std::{fmt, iter, mem};
+use std::{fmt, iter};
 
 use monty_types::{ResourceError, ResourceTracker};
 
@@ -42,7 +40,6 @@ use crate::{exception_private::RunResult, heap::Heap, value::Value};
 
 /// Resource-tracked builder for a `String`.
 ///
-/// Holds an inner `String`, its tracker, and the capacity approved so far.
 /// Growth is preflighted against real allocator usage before reserving.
 ///
 /// Typical use:
@@ -56,8 +53,6 @@ use crate::{exception_private::RunResult, heap::Heap, value::Value};
 pub struct StringBuilder<'t> {
     inner: String,
     tracker: &'t ResourceTracker,
-    /// Capacity already approved by the tracker.
-    approved_capacity: usize,
     /// Tracker error captured during a [`fmt::Write`] call. `fmt::Error` is
     /// payload-free, so we stash the real error here and surface it via
     /// [`finish`](Self::finish) or [`finish_raw`](Self::finish_raw). Direct
@@ -75,18 +70,15 @@ impl<'t> StringBuilder<'t> {
         Self {
             inner: String::new(),
             tracker,
-            approved_capacity: 0,
             pending_error: None,
         }
     }
 
     /// Existing capacity is already tracker-accounted; only later growth needs preflight.
     pub fn from_existing(inner: String, tracker: &'t ResourceTracker) -> Self {
-        let approved_capacity = inner.capacity();
         Self {
             inner,
             tracker,
-            approved_capacity,
             pending_error: None,
         }
     }
@@ -101,7 +93,6 @@ impl<'t> StringBuilder<'t> {
         Ok(Self {
             inner: String::with_capacity(capacity),
             tracker,
-            approved_capacity: capacity,
             pending_error: None,
         })
     }
@@ -142,26 +133,28 @@ impl<'t> StringBuilder<'t> {
     ///
     /// If a prior [`fmt::Write`] call captured a tracker error, that error is
     /// returned instead of the partial string.
-    pub fn finish(mut self, heap: &Heap) -> RunResult<Value> {
-        if let Some(e) = self.pending_error.take() {
-            return Err(e.into());
-        }
-        Ok(Value::from_str(mem::take(&mut self.inner), heap))
+    pub fn finish(self, heap: &Heap) -> RunResult<Value> {
+        Ok(Value::from_str(self.finish_raw()?, heap))
     }
 
     /// Consumes the builder and returns the raw `String`.
     ///
     /// Like [`finish`](Self::finish), this surfaces a tracker error captured by
     /// `fmt::Write` instead of returning the partial string.
-    pub fn finish_raw(mut self) -> RunResult<String> {
-        if let Some(e) = self.pending_error.take() {
-            return Err(e.into());
+    pub fn finish_raw(self) -> RunResult<String> {
+        match self.pending_error {
+            Some(e) => Err(e.into()),
+            None => Ok(self.inner),
         }
-        Ok(mem::take(&mut self.inner))
     }
 
     fn ensure(&mut self, needed: usize) -> Result<(), ResourceError> {
-        approve_growth(&mut self.approved_capacity, needed, self.tracker)
+        let capacity = self.inner.capacity();
+        if needed > capacity {
+            let target = growth_capacity(capacity, needed, self.tracker)?;
+            self.inner.reserve_exact(target - self.inner.len());
+        }
+        Ok(())
     }
 }
 
@@ -170,19 +163,12 @@ impl<'t> StringBuilder<'t> {
 pub struct BytesBuilder<'t> {
     inner: Vec<u8>,
     tracker: &'t ResourceTracker,
-    /// Capacity already approved by the tracker.
-    approved_capacity: usize,
 }
 
 impl<'t> BytesBuilder<'t> {
     /// Existing capacity is already tracker-accounted; only later growth needs preflight.
     pub fn from_existing(inner: Vec<u8>, tracker: &'t ResourceTracker) -> Self {
-        let approved_capacity = inner.capacity();
-        Self {
-            inner,
-            tracker,
-            approved_capacity,
-        }
+        Self { inner, tracker }
     }
 
     /// Creates a builder with `capacity` bytes reserved up front, after one tracker check.
@@ -192,14 +178,13 @@ impl<'t> BytesBuilder<'t> {
         Ok(Self {
             inner: Vec::with_capacity(capacity),
             tracker,
-            approved_capacity: capacity,
         })
     }
 
     /// Appends a byte slice after checking any required capacity increase.
     pub fn push_slice(&mut self, bytes: &[u8]) -> Result<(), ResourceError> {
         let needed = self.inner.len().saturating_add(bytes.len());
-        approve_growth(&mut self.approved_capacity, needed, self.tracker)?;
+        self.ensure(needed)?;
         self.inner.extend_from_slice(bytes);
         Ok(())
     }
@@ -214,7 +199,7 @@ impl<'t> BytesBuilder<'t> {
             chunk += 1;
             let take = remaining.min(FILL_CHUNK);
             let needed = self.inner.len().saturating_add(take);
-            approve_growth(&mut self.approved_capacity, needed, self.tracker)?;
+            self.ensure(needed)?;
             self.inner.resize(needed, byte);
             remaining -= take;
         }
@@ -225,18 +210,23 @@ impl<'t> BytesBuilder<'t> {
     pub fn finish(self) -> Vec<u8> {
         self.inner
     }
+
+    fn ensure(&mut self, needed: usize) -> Result<(), ResourceError> {
+        let capacity = self.inner.capacity();
+        if needed > capacity {
+            let target = growth_capacity(capacity, needed, self.tracker)?;
+            self.inner.reserve_exact(target - self.inner.len());
+        }
+        Ok(())
+    }
 }
 
-/// Approves growth to `needed` bytes against the tracker, doubling the
-/// approved capacity like `Vec` so an n-byte build incurs O(log n) checks.
-fn approve_growth(approved: &mut usize, needed: usize, tracker: &ResourceTracker) -> Result<(), ResourceError> {
-    if needed > *approved {
-        let new_capacity = approved.saturating_mul(2).max(needed);
-        tracker.check_allocation(new_capacity - *approved)?;
-        check_string_capacity(new_capacity)?;
-        *approved = new_capacity;
-    }
-    Ok(())
+/// Computes the capacity to reserve so the checked and actual growth agree.
+fn growth_capacity(capacity: usize, needed: usize, tracker: &ResourceTracker) -> Result<usize, ResourceError> {
+    let target = capacity.saturating_mul(2).max(needed).max(8);
+    tracker.check_allocation(target - capacity)?;
+    check_string_capacity(target)?;
+    Ok(target)
 }
 
 const MAX_STRING_CAPACITY: usize = isize::MAX as usize;

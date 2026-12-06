@@ -1065,6 +1065,21 @@ fn json_large_indent_preserves_the_worker() {
     }
 }
 
+#[test]
+fn json_empty_arrays_do_not_write_indent() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    assert_eq!(
+        child.feed_complete("import json\njson.dumps([], indent=700_000)"),
+        MontyObject::string("[]"),
+    );
+    assert_eq!(
+        child.feed_complete("json.dumps((), indent=700_000)"),
+        MontyObject::string("[]"),
+    );
+    child.shutdown();
+}
+
 /// Crossing the interpreter's soft limit raises an ordinary session error
 /// rather than killing the worker, and unwinding releases the incomplete result.
 #[test]
@@ -1431,10 +1446,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("x = [None] * 40_000\nx += x", 1_964_739),
         ("t = (None,) * 40_000\nt + t", 1_324_867),
         ("x = [None] * 40_000\nx.copy()", 1_324_869),
-        // A container repr polls the limits between items: crossing the memory
-        // limit raises rather than truncating the way a timeout does.
+        // Container repr preflights output growth.
         ("x = [None] * 50_000\nlen(repr(x))", 1_107_067),
-        // The other container reprs poll the same way, each from its own loop.
         (
             "s = 'x' * 200\nd = dict.fromkeys(range(5_000), s)\nlen(repr(d))",
             1_495_614,
@@ -1534,7 +1547,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             1_245_188,
         ),
         // The json encoder preflights each doubling of its output buffer.
-        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_169_048),
+        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_104_832),
         // `randbytes` charges its word buffer and the byte buffer it fills.
         ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_249_543),
         // A `range` population can be as long as `i64::MAX` while costing nothing,
@@ -1673,8 +1686,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
     ];
 
-    // A dataclass repr polls between fields, so it needs more fields than a
-    // literal case should spell out.
+    // A large dataclass exercises repeated growth of the repr buffer.
     let fields = (0..200)
         .map(|i| format!("    f{i}: object\n"))
         .collect::<Vec<_>>()
@@ -1701,6 +1713,22 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("a = [None] * 1_000_000\na += range(1_000_000)", 24 * 1024 * 1024),
         (
             "from collections import deque\nd = deque([None] * 500_000)\nd *= 4",
+            24 * 1024 * 1024,
+        ),
+        // A few large repr writes can hit the ceiling before the container polls.
+        (
+            "s = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\nrepr([C(), C(), C()])",
+            24 * 1024 * 1024,
+        ),
+        // JSON escaping, even for a single scalar or key, can amplify the input.
+        ("import json\njson.dumps('\\0' * (6 * 1024 * 1024))", 24 * 1024 * 1024),
+        (
+            "import json\njson.dumps({'\\0' * (6 * 1024 * 1024): 1})",
+            24 * 1024 * 1024,
+        ),
+        // Indentation writes also grow the output independently of its values.
+        (
+            "import json\njson.dumps([[[1]]], indent=6 * 1024 * 1024)",
             24 * 1024 * 1024,
         ),
         // The line buffer's next doubling would land past the hard headroom.

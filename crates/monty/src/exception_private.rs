@@ -3705,10 +3705,8 @@ impl From<FormatError> for RunError {
 impl From<fmt::Error> for RunError {
     /// Converts a `fmt::Error` into a `RunError`.
     ///
-    /// In practice, writing to a `String` buffer never fails, so `fmt::Error` only
-    /// arises from our explicit error returns (e.g. INT_MAX_STR_DIGITS checks in
-    /// `py_repr_fmt`). This impl exists so `write!()?` in `py_repr_fmt` auto-converts
-    /// when the method returns `RunResult<()>`.
+    /// A fallible writer can carry more specific information. In particular,
+    /// `StringBuilder::finish_raw` returns the original resource error.
     fn from(err: fmt::Error) -> Self {
         Self::internal(format!("unexpected formatting error: {err}"))
     }

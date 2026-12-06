@@ -266,15 +266,6 @@ impl HeapItem for Union {
     }
 }
 
-impl<'h> HeapObjectRead<'h, Union> {
-    /// The union's repr as a plain string, for error messages that name it.
-    fn repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
-        let mut repr = String::new();
-        self.py_repr_fmt(&mut repr, vm, &mut LazyHeapSet::default())?;
-        Ok(repr)
-    }
-}
-
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::Union.into()
@@ -397,7 +388,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     /// A union has no type variables to fill, so `(int | str)[bytes]` fails
     /// as it does for a generic alias.
     fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        let repr = self.repr_string(vm)?;
+        let repr = self.py_repr_string(vm)?;
         Err(ExcType::type_error_not_generic_class(&repr))
     }
 }
