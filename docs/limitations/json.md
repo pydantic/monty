@@ -112,8 +112,6 @@ distinguishes what was expected at that point (`Expecting value`,
 Inside the sandbox the exception is message-only: the `msg`, `doc`, `pos`,
 `lineno` and `colno` attributes CPython sets are not available. When a
 sandbox `JSONDecodeError` surfaces to the host (e.g. via `pydantic_monty`),
-it is rebuilt as a real `json.JSONDecodeError` with all five attributes from
-a structured payload attached at raise time, except that documents larger
-than 64 KiB are not carried, in which case `doc` is `''`. A `JSONDecodeError`
-raised manually inside the sandbox has no payload and surfaces as a plain
-`ValueError` carrying the message.
+it is rebuilt as a real `json.JSONDecodeError` with all five attributes, except that `doc` is `''` for documents
+larger than 64 KiB. A `JSONDecodeError` raised manually inside the sandbox surfaces as a plain `ValueError` carrying
+its message.

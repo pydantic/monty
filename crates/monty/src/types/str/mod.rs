@@ -35,7 +35,7 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{check_estimated_size, check_replace_size, collect_checked, push_checked, repeated_len},
-    str_format::str_format,
+    str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
     types::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
@@ -1557,6 +1557,15 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         str_format(&template, args, vm)
     }
 
+    #[pymethod(FormatMap)]
+    fn format_map(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let args = args.reject_kwargs("str.format_map", vm.heap)?;
+        let mapping = args.get_one_arg("str.format_map", vm.heap)?;
+        defer_drop!(mapping, vm);
+        let template = copy_format_template(s.as_str(vm), &vm.heap.tracker)?;
+        str_format_map(&template, mapping, vm)
+    }
+
     /// Implements Python's `str.encode(encoding='utf-8', errors='strict')` method.
     ///
     /// Returns an encoded version of the string as a bytes object. Encoding-name
@@ -2265,8 +2274,7 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
-        HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let vm = &mut VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
             let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap);
             defer_drop!(value, vm);
             let args = ArgValues::One(value.clone_with_heap(vm.heap));

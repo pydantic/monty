@@ -743,6 +743,34 @@ def test_wrapper_nested_in_eager_attrs(monty_run: RunMonty):
 # === MontyClassProxy stand-ins for sandbox-defined classes ===
 
 
+def test_sandbox_class_type_round_trips(session: MontySession):
+    proxy = session.feed_run('class Point:\n    pass\nPoint')
+    assert session.feed_run('value is Point', inputs={'value': proxy}) is True
+    assert isinstance(proxy, MontyClassTypeProxy)
+
+    exported_type, instance = session.feed_run('Point, Point()')
+    assert exported_type == proxy
+    assert isinstance(instance, MontyClassProxy)
+    assert instance.name == 'Point'
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        pytest.param('Point', id='class-only'),
+        pytest.param('Point()', id='instance-only'),
+        pytest.param('Point, Point()', id='class-first'),
+        pytest.param('Point(), Point', id='instance-first'),
+    ],
+)
+def test_missing_function_with_sandbox_class_arguments(monty_run: RunMonty, args: str):
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(f'class Point:\n    pass\nmissing({args})')
+    inner = exc_info.value.exception()
+    assert type(inner) is NameError
+    assert str(inner) == "name 'missing' is not defined"
+
+
 def test_sandbox_class_returns_proxy(monty_run: RunMonty):
     code = 'class Foo:\n    def __init__(self, a: int):\n        self.a = a\nFoo(1)'
     result = monty_run(code)

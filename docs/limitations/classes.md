@@ -151,48 +151,25 @@ order and error wording, but with these divergences:
     keep the original name while instances see the member. `Foo.__qualname__`
     defaults to the bare class name (not a dotted path for nested classes) unless
     `__qualname__` is bound in the class's own namespace.
-- **Recursive/deep `__repr__`/`__str__` raises `RecursionError` earlier than
-    CPython.** A `__repr__` (or `__str__`) that reprs `self`, or a deep chain of
-    instances whose reprs nest (e.g. a long linked list), re-enters the
-    interpreter on the native Rust call stack once per nesting level, unlike
-    ordinary Python-level recursion, which lives on a heap-allocated frame stack
-    and is bounded at 1000 by the normal recursion limit. A native stack overflow
-    would abort the native process (the caller for direct Rust use, otherwise the worker) or trap a WASM worker.
-    This native re-entry is capped independently at a much lower, fixed depth, raising a catchable `RecursionError` once exceeded. So
-    infinite `__repr__` recursion raises `RecursionError` (matching CPython's
-    outcome, though not its exact depth), but a deep-but-finite chain that
-    CPython's default 1000-frame limit would still render may raise
-    `RecursionError` in Monty. The same cap applies to synchronous callback
-    evaluation such as `list(map(f, xs))`, `list(filter(f, xs))`, `sorted()`/`list.sort(key=...)`,
-    `min()`/`max(key=...)`, arithmetic and subscript dunders, and exotic `__init__` recursion.
-    A chain of callable instances stored as class-level `__call__` members also has this cap;
-    descriptor-mediated chains instead use the separate internal-frame cap, and
-    ordinary Python-function `__call__` recursion uses the normal frame limit
-    (see the "Recursion" section of [resource_limits.md](resource_limits.md)).
-- **Comprehensions in the class body** can see class variables, because Monty
-    inlines comprehensions into the enclosing scope. In CPython a comprehension
-    has its own scope that skips the class scope, so only the *leftmost iterable*
-    is evaluated in class scope and the body cannot see class variables
-    (`[n + offset for n in nums]` referencing a class variable `offset` raises
-    `NameError` in CPython but succeeds in Monty).
+- **Recursive `__repr__` and `__str__` raise `RecursionError` sooner than in CPython.**
+    For example, Monty may reject a nested repr of a long linked list that CPython can render.
+    The same fixed limit applies to synchronous callbacks (such as `sorted(key=...)`), arithmetic and subscript
+    dunders, and chains of callable instances stored as class-level `__call__` members.
+    Descriptor-mediated chains have [a separate limit](resource_limits.md#recursion); recursion through a Python
+    function used as `__call__` counts against the ordinary Python recursion limit.
 - **Same-name collision is rejected, not resolved.** When an enclosing-function
     local and a class variable share a name *and* a method or nested class
     captures the enclosing one (e.g. `def f(): x = 1; class Outer: x = 2; class Inner: y = x`),
-    CPython keeps the two distinct (a class-dict entry vs. a closure cell).
-    Monty maps one name to a single slot and so cannot represent both; it raises
-    `NotImplementedError` at compile time ("class member 'x' that shadows a
-    captured variable of the same name from an enclosing scope") rather than
-    miscompiling. Distinct names work fine.
+    CPython keeps the two distinct. Monty raises `NotImplementedError` at compile time:
+    "class member 'x' that shadows a captured variable of the same name from an enclosing scope".
 
 ## Crossing the host boundary (`pydantic_monty` / `@pydantic/monty`)
 
 A sandbox-defined class **instance** crosses out structurally: the host
 receives a read-only `MontyClassProxy` with `.name`, `.is_dataclass`, `.id`
 and `.attributes` (the instance `__dict__`, converted; the JS package spells
-these `.name` / `.isDataclass` / `.id` / `.attributes`). The host cannot call
-methods on it — the methods are defined only inside the sandbox, and the proxy holds
-no live object. The instance and its class carry worker-generated uuids (stored
-on the heap objects, so stable across crossings and dump/restore). Passing the
+these `.name` / `.isDataclass` / `.id` / `.attributes`). The host cannot call methods on the proxy.
+The instance and class UUIDs are stable across crossings and dump/restore. Passing the
 proxy back into the sandbox (as an input or an external-function result) hands
 over the **original object** — `back is foo` and `isinstance(back, Foo)` hold —
 with these divergences:
@@ -361,19 +338,17 @@ value). Divergences from real CPython objects:
     Each separate feed or call allocates its own proxy, so `a is b` across feeds is `False` even though the two are
     equal (same class uuid + attrs).
 - **Instance ids are per wrapper; class ids are per process** (host
-    classes) — Python keys class ids by `module.qualname` in
-    `pydantic_monty.class_instance.type_id_cache`, JS by class object — so
+    classes) — Python keys class ids by `module.qualname`, JS by class object — so
     instances of the same host class compare equal by type across sessions in
     one process. In a fresh process the ids differ unless pinned explicitly
-    (`ClassType(..., id=...)`, or pre-seeding the cache) — required when
+    (`ClassType(..., id=...)`) — required when
     restoring a dump there. Because the Python key is the name, two distinct
     class objects sharing a `module.qualname` (a class redefined in a notebook
     cell, or built by a factory function) get the same default id, and sending
     both into one session raises `ValueError` rather than silently aliasing
     them — give one an explicit `id`. JS validates an explicit `id` as a
     canonical uuid and stores it lowercased, so `wrapper.id` may differ in case
-    from the value passed. Sandbox-defined uuids live in the heap and survive
-    dump/restore.
+    from the value passed.
 - **Inheritance is not modelled**: a host class's bases are not sent, so
     base-class attributes and methods are not consulted, and `__bases__`
     raises `AttributeError`.
@@ -435,8 +410,6 @@ every construction request. Divergences:
     with the number of eager class attrs): a non-empty set replaces the
     sandbox copy, an empty set leaves it alone, so re-sending cannot clear it;
     a re-send also overwrites the class name and `is_dataclass` flag.
-- Dumps written before the shared-type-object layout (dump format version 8)
-    are rejected on load.
 
 ## What does NOT exist for user code
 
@@ -500,20 +473,16 @@ every construction request. Divergences:
 - Attribute-access hooks are **never** dispatched: `__getattr__`,
     `__getattribute__`, `__setattr__`, `__delattr__`, and `__del__`. A missing
     attribute always raises the default `AttributeError` even when the class
-    defines `__getattr__`, and attribute writes always go straight to the
-    instance `__dict__`. The one exception is the `__setattr__` that
+    defines `__getattr__`. The one exception is the `__setattr__` that
     `@dataclass(frozen=True)` generates, which assignment honours (see
     [dataclasses.md](dataclasses.md)).
     `object.__setattr__` exists (see below) and, since there are no hooks to skip, differs from a plain `obj.x = v` only on a
     `@dataclass(frozen=True)` instance, which it writes to and `obj.x = v`
     refuses — the same escape hatch CPython's generated `__init__` uses. On a
     class object it does not write at all, where `Foo.x = v` sets a class member.
-- Introspection attributes other than `__name__`, `__qualname__`, `__module__`, `__doc__`, `__annotations__`
-    and `obj.__class__`: `Foo.__dict__`, `obj.__dict__`,
-    `Foo.__annotate__` of a compiled class
-    (a `type()` namespace may bind its own; see [typing.md](typing.md#annotations)), and explicit
-    `obj.__repr__()` / `obj.__str__()` calls when the class defines none, all
-    raise `AttributeError`.
+- `Foo.__dict__` and `obj.__dict__` raise `AttributeError`, as do explicit `obj.__repr__()` and `obj.__str__()`
+    calls when the class does not define those methods.
+    See [typing.md](typing.md#annotations) for `Foo.__annotate__`.
 - Class-body statements other than a `def`, a nested `class`, a simple
     `name [: T] = <expr>` variable assignment, `del`, `pass`, `...`, or a docstring,
     e.g. `if`/`for`/`while` in the class body, or tuple/multiple assignment
