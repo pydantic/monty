@@ -173,22 +173,21 @@ impl Type {
     /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
     /// there is no such member so the caller raises [`Self::attribute_error`].
     pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
         Some(match attr.as_str(vm) {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
-            "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(type_value).collect(), vm.heap),
-            "__mro__" => Tuple::allocate(self.mro().map(type_value).collect(), vm.heap),
+            "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(Value::from).collect(), vm.heap),
+            "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
-            "__class__" => type_value(Self::Type),
+            "__class__" => Value::from(Self::Type),
             "mro" if self == Self::Type => Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
             "mro" => BoundMethod::allocate(
-                type_value(self),
+                Value::from(self),
                 Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
                 vm.heap,
             ),
-            "__init_subclass__" => bind_init_subclass(type_value(self), self.class_constant(attr, vm)?, vm.heap),
+            "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
             _ => py_attrs::read_member(self, attr, None, vm)?,
         })
     }

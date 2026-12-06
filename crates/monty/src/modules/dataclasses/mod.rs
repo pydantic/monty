@@ -28,7 +28,6 @@ use self::{
 };
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -80,7 +79,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     );
     module.set_attr(
         StaticStrings::FrozenInstanceError,
-        Value::Builtin(Builtins::Type(Type::FrozenInstanceError)),
+        Value::from(Type::FrozenInstanceError),
         vm,
     );
     module.set_attr(

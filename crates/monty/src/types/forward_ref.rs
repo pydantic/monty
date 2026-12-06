@@ -458,10 +458,10 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
                 Value::Bool(is_class),
                 Value::Bool(forwardref),
                 Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EvalHint)),
-                Value::Builtin(Builtins::Type(Type::ForwardRef)),
+                Value::from(Type::ForwardRef),
                 Value::Builtin(Builtins::Function(BuiltinsFunctions::Isinstance)),
-                Value::Builtin(Builtins::Type(Type::Exception)),
-                Value::Builtin(Builtins::Type(Type::SyntaxError)),
+                Value::from(Type::Exception),
+                Value::from(Type::SyntaxError),
             ],
         )
     }

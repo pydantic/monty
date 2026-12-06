@@ -246,6 +246,12 @@ impl From<bool> for Value {
     }
 }
 
+impl From<Type> for Value {
+    fn from(ty: Type) -> Self {
+        Self::Builtin(Builtins::Type(ty))
+    }
+}
+
 impl<'h> PyTrait<'h> for Value {
     /// Forwards to the inherent [`Value::py_type_name`], so generic `PyTrait`
     /// callers also see the real class name of a named tuple or host instance.

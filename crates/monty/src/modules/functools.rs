@@ -60,11 +60,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         Value::ModuleFunction(ModuleFunctions::Functools(FunctoolsFunctions::Reduce)),
         vm,
     );
-    module.set_attr(
-        StaticStrings::Partial,
-        Value::Builtin(Builtins::Type(Type::Partial)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Partial, Value::from(Type::Partial), vm);
 
     module.set_attr(
         StaticStrings::Cache,
@@ -125,10 +121,10 @@ fn call_reduce(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             iterable,
             initial.unwrap_or(Value::None),
             Value::Bool(has_initial),
-            Value::Builtin(Builtins::Type(Type::Iterator)),
+            Value::from(Type::Iterator),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::Type(Type::StopIteration)),
-            Value::Builtin(Builtins::Type(Type::TypeError)),
+            Value::from(Type::StopIteration),
+            Value::from(Type::TypeError),
         ],
     )
 }

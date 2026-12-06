@@ -168,7 +168,7 @@ impl VM<'_> {
                 descriptor::attribute_helper(),
                 subject.clone_with_heap(this.heap),
                 name.clone_with_heap(this.heap),
-                Value::Builtin(Builtins::Type(ExcType::AttributeError.into())),
+                Value::from(Type::AttributeError),
             ],
         )?;
         this.current_frame_mut().result = FrameResult::MatchAttr;
@@ -186,7 +186,7 @@ impl VM<'_> {
                 cls.clone_with_heap(this.heap),
                 kwd_names.clone_with_heap(this.heap),
                 Value::Int(i64::try_from(nargs).expect("pattern count is a byte")),
-                Value::Builtin(Builtins::Type(ExcType::AttributeError.into())),
+                Value::from(Type::AttributeError),
             ],
         )?
         else {

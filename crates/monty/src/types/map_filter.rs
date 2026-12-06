@@ -66,7 +66,7 @@ impl MapFilter {
                     function,
                     iterables,
                     Value::Bool(strict),
-                    Value::Builtin(Builtins::Type(Type::Iterator)),
+                    Value::from(Type::Iterator),
                     Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BuildMap)),
                 ],
             )
@@ -88,7 +88,7 @@ impl MapFilter {
                 [
                     function,
                     iterable,
-                    Value::Builtin(Builtins::Type(Type::Iterator)),
+                    Value::from(Type::Iterator),
                     Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BuildFilter)),
                 ],
             )
@@ -192,7 +192,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
                     iterators.clone_with_heap(vm),
                     Value::Bool(*strict),
                     Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-                    Value::Builtin(Builtins::Type(Type::StopIteration)),
+                    Value::from(Type::StopIteration),
                     Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::MapLengthError)),
                 ];
                 vm.call_frozen_exact(FrozenFunction::MapNext, args).map(Some)

@@ -1131,7 +1131,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
             } else {
                 // Start with `type`. A base can supply a more derived metaclass.
-                let type_const = self.code.add_const(Value::Builtin(Builtins::Type(Type::Type)))?;
+                let type_const = self.code.add_const(Value::from(Type::Type))?;
                 self.code.emit_u16(Opcode::LoadConst, type_const)?;
             }
             // A metaclass conflict must raise before the class body runs.
@@ -3745,9 +3745,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let skip_jump = self.code.emit_jump(Opcode::JumpIfTrue)?;
 
         // Raise AssertionError
-        let exc_idx = self
-            .code
-            .add_const(Value::Builtin(Builtins::Type(Type::AssertionError)))?;
+        let exc_idx = self.code.add_const(Value::from(Type::AssertionError))?;
         self.code.emit_u16(Opcode::LoadConst, exc_idx)?;
 
         if let Some(msg_expr) = msg {

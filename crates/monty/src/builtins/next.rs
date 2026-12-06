@@ -52,7 +52,7 @@ pub fn builtin_next(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             iterator,
             default,
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::Type(Type::StopIteration)),
+            Value::from(Type::StopIteration),
         ],
     )
 }

@@ -930,8 +930,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 Value::from_str(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
-            _ if attr.as_str(vm) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
-            _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::Builtin(Builtins::Type(Type::Tuple)), vm.heap),
+            _ if attr.as_str(vm) == "__class__" => Value::from(Type::Type),
+            _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::from(Type::Tuple), vm.heap),
             _ if attr.as_str(vm) == "__mro__" => {
                 let items = TypeRef::Class(self.id())
                     .mro(vm.heap)

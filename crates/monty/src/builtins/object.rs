@@ -65,7 +65,7 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
 
 impl<'h> HeapObjectRead<'h, Object> {
     fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        let class = Value::Builtin(Builtins::Type(Type::Object));
+        let class = Value::from(Type::Object);
         if attr.as_str(vm) == "__class__" {
             return Some(class);
         }

@@ -43,17 +43,9 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
 
     // `typing.Union` is the type of `int | None` (one object with
     // `types.UnionType` since 3.14), so it is a real type rather than a marker.
-    module.set_attr(
-        StaticStrings::UnionType,
-        Value::Builtin(Builtins::Type(Type::Union)),
-        vm,
-    );
+    module.set_attr(StaticStrings::UnionType, Value::from(Type::Union), vm);
     // `typing.ForwardRef is annotationlib.ForwardRef` in CPython.
-    module.set_attr(
-        StaticStrings::ForwardRef,
-        Value::Builtin(Builtins::Type(Type::ForwardRef)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ForwardRef, Value::from(Type::ForwardRef), vm);
 
     // Export all typing markers as module attributes
     for ss in MARKER_ATTRS {
@@ -698,22 +690,22 @@ fn resolve_hints(
             cache,
             Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EvalHint)),
             Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AliasWith)),
-            Value::Builtin(Builtins::Type(Type::ForwardRef)),
+            Value::from(Type::ForwardRef),
             Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::TypeRepr)),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Isinstance)),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
-            Value::Builtin(Builtins::Type(Type::Str)),
-            Value::Builtin(Builtins::Type(Type::Tuple)),
-            Value::Builtin(Builtins::Type(Type::Dict)),
+            Value::from(Type::Str),
+            Value::from(Type::Tuple),
+            Value::from(Type::Dict),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Repr)),
-            Value::Builtin(Builtins::Type(Type::GenericAlias)),
+            Value::from(Type::GenericAlias),
             Value::Marker(Marker(StaticStrings::Literal)),
-            Value::Builtin(Builtins::Type(Type::Union)),
-            Value::Builtin(Builtins::Type(Type::NoneType)),
-            Value::Builtin(Builtins::Type(Type::Exception)),
-            Value::Builtin(Builtins::Type(Type::NotImplementedError)),
-            Value::Builtin(Builtins::Type(Type::SyntaxError)),
-            Value::Builtin(Builtins::Type(Type::ValueError)),
+            Value::from(Type::Union),
+            Value::from(Type::NoneType),
+            Value::from(Type::Exception),
+            Value::from(Type::NotImplementedError),
+            Value::from(Type::SyntaxError),
+            Value::from(Type::ValueError),
         ],
     )
 }

@@ -71,7 +71,7 @@ impl TypeRef {
     #[must_use]
     pub(crate) fn to_value(self, heap: &Heap) -> Value {
         match self {
-            Self::Native(ty) => Value::Builtin(Builtins::Type(ty)),
+            Self::Native(ty) => Value::from(ty),
             Self::Class(id) => {
                 heap.inc_ref(id);
                 Value::Ref(id)

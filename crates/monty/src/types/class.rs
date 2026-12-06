@@ -488,7 +488,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
 /// `cls.__bases__`: the declared bases, or `(object,)` for a class with none.
 fn bases_tuple(class: &Class, heap: &Heap) -> Value {
     let items = if class.bases.is_empty() {
-        smallvec![Value::Builtin(Builtins::Type(Type::Object))]
+        smallvec![Value::from(Type::Object)]
     } else {
         class.bases.iter().map(|base| base.borrow().to_value(heap)).collect()
     };

@@ -6,7 +6,6 @@
 
 use crate::{
     args::ArgValues,
-    builtins::Builtins,
     bytecode::VM,
     exception_private::{ExcType, RunResult},
     intern::StaticStrings,
@@ -68,16 +67,8 @@ const ROUNDING_NAMES: [StaticStrings; 8] = [
 /// Creates the `decimal` module.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::DecimalMod, vm.interns);
-    module.set_attr(
-        StaticStrings::DecimalType,
-        Value::Builtin(Builtins::Type(Type::Decimal)),
-        vm,
-    );
-    module.set_attr(
-        StaticStrings::ContextType,
-        Value::Builtin(Builtins::Type(Type::DecimalContext)),
-        vm,
-    );
+    module.set_attr(StaticStrings::DecimalType, Value::from(Type::Decimal), vm);
+    module.set_attr(StaticStrings::ContextType, Value::from(Type::DecimalContext), vm);
     for (name, function) in [
         (StaticStrings::Getcontext, DecimalFunctions::Getcontext),
         (StaticStrings::Setcontext, DecimalFunctions::Setcontext),
@@ -87,7 +78,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Decimal(function)), vm);
     }
     for (name, exc_type) in EXCEPTIONS {
-        module.set_attr(name, Value::Builtin(Builtins::Type(Type::from(exc_type))), vm);
+        module.set_attr(name, Value::from(Type::from(exc_type)), vm);
     }
     for (name, rounding) in ROUNDING_NAMES.into_iter().zip(Rounding::ALL) {
         module.set_attr(name, Value::from_str(rounding.name(), vm.heap), vm);

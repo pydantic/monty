@@ -93,7 +93,7 @@ impl NativeMethod {
         Some(match name {
             "__name__" => Value::InternString(self.name),
             "__qualname__" => self.qualname(self.owner.dunder_name(), vm),
-            "__objclass__" => TypeRef::Native(self.owner).to_value(vm.heap),
+            "__objclass__" => Value::from(self.owner),
             _ => return None,
         })
     }
@@ -123,11 +123,7 @@ pub(crate) fn read_member<'h>(ty: Type, attr: &PyStr<'h>, instance: Option<&Valu
     let (owner, definition) = ty.lookup_static_attr(key)?;
     let receiver = match definition {
         AttrDef::Value(get) => return instance.is_none().then(|| get(vm)),
-        AttrDef::ClassMethod(_) => Some(
-            instance
-                .map_or(TypeRef::Native(ty), |value| value.py_class(vm))
-                .to_value(vm.heap),
-        ),
+        AttrDef::ClassMethod(_) => Some(instance.map_or(Value::from(ty), |value| value.py_class(vm).to_value(vm.heap))),
         AttrDef::Method(_) => instance.map(|value| value.clone_with_heap(vm)),
     };
     Some(native_method_value(owner, key, receiver, vm))
