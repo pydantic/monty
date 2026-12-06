@@ -191,8 +191,9 @@ pub(super) fn call(vm: &mut VM<'_>, functions: OsPathFunctions, args: ArgValues)
 
 /// `os.path.join(a, *p)` argument shape.
 #[derive(FromArgs)]
-#[from_args(name = "join")]
+#[from_args(name = "join", style = def)]
 struct JoinArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerA")]
     a: Value,
     #[from_args(varargs)]
     p: Vec<Value>,
@@ -226,6 +227,7 @@ fn join(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "split", style = def)]
 struct SplitArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -242,6 +244,7 @@ fn split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "splitext", style = def)]
 struct SplitextArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -258,6 +261,7 @@ fn splitext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "splitdrive", style = def)]
 struct SplitdriveArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -269,18 +273,11 @@ fn splitdrive(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     Ok(text.allocate_pair(b"", &text.bytes, vm.heap))
 }
 
-/// `os.path.splitroot(p)` argument shape — CPython's is the C
-/// `posix._path_splitroot_ex`, whose clinic wording the errors keep.
-#[derive(FromArgs)]
-#[from_args(name = "_path_splitroot_ex", style = c_named, at_most_total)]
-struct SplitrootArgs {
-    p: Value,
-}
-
 /// Implementation of `os.path.splitroot(p)`: `(drive, root, tail)` with an
 /// always-empty drive.
 fn splitroot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let SplitrootArgs { p } = SplitrootArgs::from_args(args, vm)?;
+    let name = "posix._path_splitroot_ex";
+    let p = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?;
     defer_drop!(p, vm);
     let text = PathText::extract(p, vm, |type_name| {
         ExcType::type_error_os_path("_path_splitroot_ex", "path", C_PATH_ACCEPTS, type_name)
@@ -298,6 +295,7 @@ fn splitroot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "basename", style = def)]
 struct BasenameArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -313,6 +311,7 @@ fn basename(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "dirname", style = def)]
 struct DirnameArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -328,6 +327,7 @@ fn dirname(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "isabs", style = def)]
 struct IsabsArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerS")]
     s: Value,
 }
 
@@ -461,6 +461,7 @@ fn commonpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "commonprefix", style = def)]
 struct CommonprefixArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerM")]
     m: Value,
 }
 
@@ -592,7 +593,9 @@ fn isdevdrive(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "samestat", style = def)]
 struct SamestatArgs {
+    #[from_args(pos_only, static_string = "S1")]
     s1: Value,
+    #[from_args(pos_only, static_string = "S2")]
     s2: Value,
 }
 
@@ -749,7 +752,9 @@ pub(crate) fn lexists_reply(value: &MontyObject, path: String) -> Result<Reshape
 #[derive(FromArgs)]
 #[from_args(name = "samefile", style = def)]
 struct SamefileArgs {
+    #[from_args(pos_only, static_string = "F1")]
     f1: Value,
+    #[from_args(pos_only, static_string = "F2")]
     f2: Value,
 }
 
@@ -859,6 +864,7 @@ fn predicate(
 #[derive(FromArgs)]
 #[from_args(name = "getsize", style = def)]
 struct GetsizeArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
 }
 
@@ -873,6 +879,7 @@ fn getsize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 #[derive(FromArgs)]
 #[from_args(name = "getmtime", style = def)]
 struct GetmtimeArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
 }
 
@@ -887,6 +894,7 @@ fn getmtime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 #[derive(FromArgs)]
 #[from_args(name = "getatime", style = def)]
 struct GetatimeArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
 }
 
@@ -901,6 +909,7 @@ fn getatime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 #[derive(FromArgs)]
 #[from_args(name = "getctime", style = def)]
 struct GetctimeArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
 }
 
@@ -980,6 +989,7 @@ pub(crate) fn stat_field_reply(value: &MontyObject, field: StatField) -> Result<
 #[derive(FromArgs)]
 #[from_args(name = "realpath", style = def)]
 struct RealpathArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
     #[from_args(kw_only, default = LaxBool::new(false))]
     strict: LaxBool,

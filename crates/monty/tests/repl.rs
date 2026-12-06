@@ -1760,7 +1760,7 @@ fn repl_frozen_iteration_host_errors() {
       File "<python-input-1>", line 1, in <module>
         iter(Broken())
         ~~~~~~~~~~~~~~
-    TypeError: iter() returned non-iterator of type 'list'
+    TypeError: Broken.__iter__() must return an iterator, not list
 
     Traceback (most recent call last):
       File "<python-input-1>", line 1, in <module>

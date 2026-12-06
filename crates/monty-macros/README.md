@@ -85,6 +85,8 @@ are all incompatible.
 
 ### Modifiers
 
+- `name = dynamic` — pass the function name as a third `&'static str` argument to
+  `from_args(args, vm, name)` when several functions share a signature.
 - `at_most_total` — pre-count positionals + kwargs against all named parameters,
   including keyword-only parameters, before dispatch (`{name}() takes at most N arguments (M given)`).
   This is a per-function empirical fact, not derivable from the fields or

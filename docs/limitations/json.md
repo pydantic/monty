@@ -17,7 +17,7 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
 - `parse_float`, `parse_int`, and `parse_constant` are the only keyword arguments accepted.
     The callbacks are called synchronously and cannot perform host I/O or call external functions (see [classes.md](classes.md)).
     Callable instances are always truthy in Monty, so their `__bool__` or `__len__` cannot select the default parser.
-    Passing `cls`, `object_hook`, or `object_pairs_hook` raises
+    Passing `cls`, `object_hook`, `object_pairs_hook`, or `array_hook` raises
     `TypeError: JSONDecoder.__init__() got an unexpected keyword argument '...'`.
 - Nesting depth is capped at 200 levels; deeper inputs raise
     `json.JSONDecodeError`.
@@ -81,6 +81,7 @@ Supported kwargs, with CPython semantics: `indent`, `sort_keys`,
 `ensure_ascii`, `allow_nan`, `separators`, `skipkeys`, `default`.
 
 Monty accepts a list, tuple, or named tuple for `separators`. CPython can unpack other iterables as well.
+An `indent` outside the index range can produce a different `OverflowError` message, as with [string repetition](builtins.md#behavioural-divergences).
 
 `default` is called synchronously, with the restrictions of a synchronous call (see [classes.md](classes.md)): a
 callback that calls an external function or does host I/O raises `NotImplementedError`.

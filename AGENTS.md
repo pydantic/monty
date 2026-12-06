@@ -18,7 +18,7 @@ Project goals:
 - **Simplicity**: Clean, understandable implementation focused on a Python subset
 - **Snapshotting and iteration**: Plan is to allow code to be iteratively executed and snapshotted at each function call
 - **Cross-platform**: Runs on Linux, macOS, and Windows (and any other OS that can run Rust)
-- Targets the latest stable version of Python, currently Python 3.14
+- Targets the latest stable version of Python, currently Python 3.15
 
 ## `monty-types` — shared boundary types
 
@@ -917,6 +917,7 @@ Unknown keys, wrong types and malformed blocks are errors, and every key default
 - `mount-fs = true` to mount a fixture directory: `/mnt` for Monty, a real temp dir for CPython, `root` in both;
     modules written there import on both sides (it is first on CPython's `sys.path`; write every file before the first import)
 - `skip-cpython-windows = true` to skip the CPython side on Windows (POSIX path semantics)
+- `cpython-requires-decimal = true` for cases that assert `_decimal` semantics rather than `_pydecimal` fallback behavior
 - `cpython-main-module = true` to set `__name__ = '__main__'` on CPython only
 - `gc-interval = <N>` to override the GC interval
 - `timezone = 'Europe/London'` to run the case in an IANA zone rather than the UTC default:
@@ -1143,7 +1144,7 @@ where they are. Change one and you must change all of them:
 ### Reviewer Notes
 
 Monty implements a limited subset of CPython.
-Its behaviour should match CPython 3.14 except where documented in `limitations`.
+Its behaviour should match CPython 3.15 except where documented in `limitations`.
 
 The list of stdlib modules in `docs/limitations/index.md` must be updated if a new standard library module is implemented.
 

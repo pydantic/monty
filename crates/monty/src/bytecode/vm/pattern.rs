@@ -140,7 +140,7 @@ impl VM<'_> {
         defer_drop!(cls, this);
         defer_drop!(subject, this);
         if !is_class_object(cls, this) {
-            return Err(ExcType::type_error("called match pattern must be a class"));
+            return Err(ExcType::type_error("class pattern must refer to a class"));
         }
         if !isinstance_check(subject, cls, this)? {
             this.push(Value::None);

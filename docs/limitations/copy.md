@@ -86,9 +86,6 @@ receive CPython's private `_keep_alive` entry (the list CPython stores under
 entry than CPython's would, and reusing one memo dict across separate
 `deepcopy` calls is unsupported — within a single call, sources are pinned.
 
-`deepcopy`'s third parameter, CPython's private `_nil` sentinel, is accepted
-for signature compatibility and ignored.
-
 Passing a `memo` that is neither a dict nor `None` raises
 `TypeError: deepcopy() memo must be a dict or None, not <type>`, where CPython
 fails later and less clearly (`AttributeError: 'int' object has no attribute 'get'`).

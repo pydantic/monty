@@ -287,7 +287,7 @@ fn parse_count(digits: &[char]) -> RunResult<Option<i128>> {
     let value = text.parse::<isize>().ok().and_then(|n| i64::try_from(n).ok());
     match value {
         Some(n) => Ok(Some(i128::from(n))),
-        None => Err(ExcType::overflow_error("cannot fit 'int' into an index-sized integer")),
+        None => Err(ExcType::overflow_error("Python int too large to convert to C ssize_t")),
     }
 }
 

@@ -416,11 +416,11 @@ fn globals_dict(globals: &Value, builtin: Builtin, vm: &mut VM<'_>) -> RunResult
                         Some(Type::List | Type::Tuple | Type::Str | Type::Bytes | Type::Range | Type::Deque)
                     ) =>
                 {
-                    ExcType::type_error("globals must be a real dict; try eval(expr, {}, mapping)")
+                    ExcType::type_error("globals must be a real dict or a frozendict; try eval(expr, {}, mapping)")
                 }
-                Builtin::Eval => ExcType::type_error("globals must be a dict"),
+                Builtin::Eval => ExcType::type_error("globals must be a dict or a frozendict"),
                 Builtin::Exec => ExcType::type_error(format!(
-                    "exec() globals must be a dict, not {}",
+                    "exec() globals must be a dict or a frozendict, not {}",
                     ty.name(vm.heap, vm.interns)
                 )),
             })

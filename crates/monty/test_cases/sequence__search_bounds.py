@@ -94,7 +94,7 @@ for call in (
         call()
         assert False, 'expected TypeError'
     except TypeError as exc:
-        assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+        assert str(exc) == 'slice indices must be integers or have an __index__ method'
 
 for call in (
     lambda: [1, 2, 3].index(2, 'x'),

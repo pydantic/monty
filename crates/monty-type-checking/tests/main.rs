@@ -101,6 +101,23 @@ assert_type(asyncio.run(main()), int)
 }
 
 #[test]
+fn commonprefix_is_deprecated() {
+    let code = r"
+import os
+from pathlib import Path
+from typing import LiteralString, assert_type
+
+assert_type(os.path.commonprefix(['ab', 'ac']), LiteralString)
+assert_type(os.path.commonprefix([Path('ab'), 'ac']), str)
+";
+    let diagnostic = check_concise(code, "deprecated.py").expect("expected deprecation warnings");
+    assert_snapshot!(diagnostic, @"
+    deprecated.py:6:13: warning[deprecated] The overload of `commonprefix` is deprecated: Use os.path.commonpath() for longest path prefix.
+    deprecated.py:7:13: warning[deprecated] The overload of `commonprefix` is deprecated: Use os.path.commonpath() for longest path prefix.
+    ");
+}
+
+#[test]
 fn narrowed_stdlib_stubs_reject_unsupported_calls() {
     let code = r"
 import asyncio

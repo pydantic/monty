@@ -91,17 +91,17 @@ try:
     eval('x', [])
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'globals must be a real dict; try eval(expr, {}, mapping)'
+    assert str(e) == 'globals must be a real dict or a frozendict; try eval(expr, {}, mapping)'
 try:
     eval('x', 1)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'globals must be a dict'
+    assert str(e) == 'globals must be a dict or a frozendict'
 try:
     exec('x', [])
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'exec() globals must be a dict, not list'
+    assert str(e) == 'exec() globals must be a dict or a frozendict, not list'
 try:
     eval('x', {}, 3)
     assert False, 'expected TypeError'

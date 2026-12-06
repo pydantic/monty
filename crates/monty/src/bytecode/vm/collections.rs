@@ -241,7 +241,7 @@ impl VM<'_> {
                 .collect()
         } else {
             let type_name = mapping.py_type_name(this).to_string();
-            return Err(ExcType::type_error_kwargs_not_mapping(func_name, &type_name));
+            return Err(ExcType::type_error_kwargs_not_mapping(&type_name));
         };
 
         // Merge into the dict, validating string keys
