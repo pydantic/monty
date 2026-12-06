@@ -27,7 +27,7 @@ checkpoints and raises `MemoryError` after crossing it. The caller gives this
 crate a higher hard budget, leaving room for exception machinery and allocations
 between checkpoints; this crate adds the worker baseline and ends the worker if
 that ceiling is crossed. `None` lifts the hard ceiling. See
-[resource limits](https://pydantic.dev/docs/monty/resource-limits/#memory) for how each outcome is reported to the host.
+[resource limits](https://pydantic.dev/docs/monty/concepts/resource-limits/#memory) for how each outcome is reported to the host.
 
 ## Ending the process
 

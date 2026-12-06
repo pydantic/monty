@@ -262,8 +262,10 @@ See [errno limitations](../limitations/errno.md) for differences from host CPyth
 
 ### Resource limits
 
-For in-process use, `max_memory` has no effect unless the executable installs [`monty-alloc`](https://docs.rs/monty-alloc) as its global allocator and arms the hard ceiling.
-Call `monty_alloc::set_hard_limit` with a ceiling from `monty_types::memory_limit_with_headroom` before running with `max_memory`.
+For in-process use, add `monty-alloc` as a dependency if you plan to set `max_memory`.
+Before running with a memory budget, follow the [`monty-alloc` setup example](https://docs.rs/monty-alloc/latest/monty_alloc/#monty-alloc) to install the global allocator and arm its hard ceiling.
+
+This example sets only a time limit:
 
 ```rust
 use std::time::Duration;

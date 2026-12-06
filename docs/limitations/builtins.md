@@ -126,9 +126,9 @@ These raise `NameError`:
     or a tuple of those. Passing a host-supplied dataclass / namedtuple as the
     second argument raises `TypeError`.
 - **`iter()`** — see [iter.md](iter.md) for iterator and `iter(callable, sentinel)` divergences.
-- **`pow(base, exp)` and `base ** exp` with integer operands** raise `OverflowError: exponent too large` for exponents above 4,294,967,295, except for bases 0, 1 and -1.
-- **`pow(base, exp, mod)`** does not support negative exponents.
-    Large modular powers can run past the [execution-time budget](../resource-limits.md#time) before Monty stops them.
+- **`pow(base, exp)` and `base ** exp` with integer operands** raise `OverflowError: exponent too large` for positive exponents above `2**64 - 1`, except for bases 0, 1 and -1.
+    Within that range, an oversized result can still exceed the [memory budget](../resource-limits.md#memory).
+- **`pow(base, exp, mod)`** with large operands can run past the [execution-time budget](../resource-limits.md#time) before Monty stops it.
 - **`pow(base, exp)` and `**` with float operands and a real result** — overflow raises
     `OverflowError` like CPython, always worded
     `(34, 'Numerical result out of range')` (glibc's `strerror(ERANGE)`; CPython

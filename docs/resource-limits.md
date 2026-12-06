@@ -68,8 +68,9 @@ Native operations that run in linear time over existing inputs may skip time che
 
 ## Memory
 
-`max_memory` covers session allocations in the worker, including compiled code, temporary values and type checking.
-It does not cap total process memory or memory in the host process.
+`max_memory` counts live bytes requested through the worker's allocator for the session, including compiled code, temporary values and type checking.
+Prewarmed type-checker state is outside the session budget.
+The limit does not cover memory outside the allocator, such as thread stacks, or memory in the host process.
 Leave room above the configured budget when setting an OS or container memory limit.
 
 Monty can reject oversized operations before allocating, for example `'x' * 10**12`, or while building a large result, such as `repr()` or `json.dumps()` output.
@@ -80,7 +81,8 @@ Leave room for values crossing to the host: a result or callback argument may ne
 A local subprocess worker that exits out of memory reports `MemoryError` and loses the session; WebAssembly reports [`MontyCrashedError`][pydantic_monty.MontyCrashedError].
 An allocation failure can also terminate a worker with no configured memory limit.
 Avoid budgets near 4 GiB on WebAssembly, where they may not be enforced.
-For remote sessions, the server enforces the limit.
+For remote sessions, the client forwards `max_memory` but cannot enforce or verify it.
+Confirm the server's memory policy before relying on the limit.
 For direct Rust interpreter use, [configure the allocator](quickstart/rust.md#resource-limits) before setting `max_memory`.
 
 ## Time
@@ -108,7 +110,7 @@ Native operations can run past a duration limit before Monty raises `TimeoutErro
 The pool can terminate a worker if either of these deadlines expires first:
 
 - **`request_timeout`** is a wall-time deadline for one turn, not the entire feed.
-    If it expires, the host receives [`MontyCrashedError`][pydantic_monty.MontyCrashedError] with `timed_out=True`.
+    If it expires, Python raises [`MontyCrashedError`][pydantic_monty.MontyCrashedError] with `timed_out=True`, JavaScript raises `MontyCrashedError` with `timedOut: true`, and Rust returns [`PoolError::Timeout`](api/rust/monty-pool.md#poolerror).
     Set a feed duration limit as well for code that suspends repeatedly.
 - **Duration backstops** give the worker time to raise `TimeoutError` before the pool terminates it.
     Configure the grace period with `feed_duration_limit_grace` and `turn_duration_limit_grace` (`feedDurationLimitGrace` and `turnDurationLimitGrace` in JavaScript).

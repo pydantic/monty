@@ -87,7 +87,7 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
 ## Compilation size limits
 
 - Source larger than 4,294,967,295 UTF-8 bytes raises `SyntaxError`.
-- Monty also limits the number of distinct names per scope, explicit call arguments and unpacking targets at each level.
+- Monty limits each scope to 65,535 distinct names, each call to 255 explicit positional and 255 explicit keyword arguments, and each unpacking level to 255 targets.
     See [comprehensions](comprehensions.md) and [pattern matching](match.md#parse-time-checks) for their separate limits.
 - A `finally` block that needs more than 1,024 copies of its body at compile time raises `SyntaxError`.
     CPython has no equivalent limit.
