@@ -500,6 +500,10 @@ fn is_json_number_byte(byte: u8) -> bool {
 /// `jiter` exposes the error byte index; [`error_coordinates`] converts it to
 /// the character-based `pos`/`lineno`/`colno` CPython reports.
 fn json_error_to_run_error(error: &JiterError, bytes: &[u8]) -> RunError {
+    if let Some((message, index)) = malformed_token_error(&error.error_type, bytes, error.index) {
+        let (pos, line, column) = error_coordinates(bytes, index);
+        return ExcType::json_decode_error(message, bytes, line, column, pos);
+    }
     let (message, index) = match &error.error_type {
         JiterErrorType::JsonError(JsonErrorType::KeyMustBeAString) => (
             "Expecting property name enclosed in double quotes".to_owned(),
@@ -547,11 +551,107 @@ fn json_error_to_run_error(error: &JiterError, bytes: &[u8]) -> RunError {
             (message.to_owned(), index)
         }
         JiterErrorType::JsonError(JsonErrorType::TrailingCharacters) => ("Extra data".to_owned(), error.index),
+        JiterErrorType::JsonError(JsonErrorType::ControlCharacterWhileParsingString) => {
+            ("Invalid control character at".to_owned(), error.index)
+        }
         JiterErrorType::JsonError(error_type) => (error_type.to_string(), error.index),
         JiterErrorType::WrongType { .. } => (error.error_type.to_string(), error.index),
     };
     let (pos, line, column) = error_coordinates(bytes, index);
     ExcType::json_decode_error(&message, bytes, line, column, pos)
+}
+
+/// CPython's error for a malformed number or literal such as `01`, `1.`, `-`,
+/// `nul` or `nan`, which `jiter` reports where its own scanner stops, in its own words.
+///
+/// CPython's scanner takes the longest valid number (or a complete `null`,
+/// `true`, `false`, `NaN`, `Infinity`, `-Infinity`) at the token start as the
+/// value and reports what follows it: `Extra data` for a top-level value,
+/// `Expecting ',' delimiter` inside an array or object. When nothing valid
+/// starts there it reports `Expecting value` at the token start.
+fn malformed_token_error(error_type: &JiterErrorType, bytes: &[u8], index: usize) -> Option<(&'static str, usize)> {
+    if !matches!(
+        error_type,
+        JiterErrorType::JsonError(
+            JsonErrorType::InvalidNumber
+                | JsonErrorType::ExpectedSomeIdent
+                | JsonErrorType::EofWhileParsingValue
+                | JsonErrorType::ExpectedSomeValue
+        )
+    ) {
+        return None;
+    }
+    let index = index.min(bytes.len());
+    let start = bytes[..index]
+        .iter()
+        .rposition(|&byte| !is_json_token_byte(byte))
+        .map_or(0, |i| i + 1);
+    let end = bytes[start..]
+        .iter()
+        .position(|&byte| !is_json_token_byte(byte))
+        .map_or(bytes.len(), |i| start + i);
+    let token = &bytes[start..end];
+    let first = *token.first()?;
+    let value_len = if first == b'-' || first.is_ascii_digit() {
+        match json_number_prefix_len(token) {
+            0 if token.starts_with(b"-Infinity") => 9,
+            len => len,
+        }
+    } else if first.is_ascii_alphabetic() {
+        [&b"null"[..], b"true", b"false", b"NaN", b"Infinity"]
+            .into_iter()
+            .find(|literal| token.starts_with(literal))
+            .map_or(0, <[u8]>::len)
+    } else {
+        return None;
+    };
+    if value_len == 0 {
+        return Some(("Expecting value", start));
+    }
+    let is_top_level = bytes[..start]
+        .iter()
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
+    let message = if is_top_level {
+        "Extra data"
+    } else {
+        "Expecting ',' delimiter"
+    };
+    Some((message, start + value_len))
+}
+
+/// Returns whether `byte` can be part of a JSON number or literal token.
+fn is_json_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
+}
+
+/// Length of the longest JSON number at the start of `token`, following
+/// CPython's `-?(?:0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?`; 0 when none matches.
+fn json_number_prefix_len(token: &[u8]) -> usize {
+    let digits_from = |from: usize| {
+        token
+            .get(from..)
+            .map_or(0, |rest| rest.iter().take_while(|byte| byte.is_ascii_digit()).count())
+    };
+    let mut len = usize::from(token.first() == Some(&b'-'));
+    match token.get(len) {
+        Some(b'0') => len += 1,
+        Some(b'1'..=b'9') => len += digits_from(len),
+        _ => return 0,
+    }
+    if token.get(len) == Some(&b'.') {
+        let fraction = digits_from(len + 1);
+        if fraction > 0 {
+            len += 1 + fraction;
+        }
+    }
+    if matches!(token.get(len), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(token.get(len + 1), Some(b'+' | b'-')));
+        let exponent = digits_from(len + 1 + sign);
+        if exponent > 0 {
+            len += 1 + sign + exponent;
+        }
+    }
+    len
 }
 
 /// CPython-style error coordinates `(pos, lineno, colno)` for a byte offset
