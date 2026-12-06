@@ -69,6 +69,12 @@ for function, args, kwargs, message in [
     (math.fma, (1, 2, 3, 4), {}, 'fma expected 3 arguments, got 4'),
     (math.fma, (), {'x': 1, 'y': 2, 'z': 3}, 'math.fma() takes no keyword arguments'),
     (math.fma, ('bad', 2, 3), {'x': 1}, 'math.fma() takes no keyword arguments'),
+    (math.nextafter, (1.0,), {}, 'nextafter() takes exactly 2 positional arguments (1 given)'),
+    (math.nextafter, (1.0, 2.0, 3), {}, 'nextafter() takes exactly 2 positional arguments (3 given)'),
+    (math.nextafter, (), {'x': 1.0, 'y': 2.0}, 'nextafter() takes exactly 2 positional arguments (0 given)'),
+    (math.nextafter, (1.0, 2.0), {'x': 1.0}, "nextafter() got an unexpected keyword argument 'x'"),
+    (math.nextafter, (1.0, 2.0, 3), {'steps': 1}, 'nextafter() takes at most 3 arguments (4 given)'),
+    (math.nextafter, (1.0, 2.0), {'steps': 1, 'bogus': 1}, 'nextafter() takes at most 3 arguments (4 given)'),
 ]:
     try:
         function(*args, **kwargs)

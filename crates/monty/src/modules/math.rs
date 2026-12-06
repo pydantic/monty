@@ -790,16 +790,89 @@ struct IscloseArgs {
     abs_tol: Value,
 }
 
-/// `math.nextafter(x, y)` — returns the next float after x towards y.
+/// `math.nextafter(x, y, /, *, steps=None)` — returns the float `steps` floats
+/// after `x` towards `y` (one step when `steps` is `None`).
+///
+/// `steps` must be a non-negative integer (`ValueError` otherwise); a count
+/// larger than any float distance stops at `y`, as in CPython.
 fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (x_val, y_val) = args.get_two_args("math.nextafter", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(y_val, vm);
+    let NextafterArgs { x, y, steps } = NextafterArgs::from_args(args, vm)?;
+    defer_drop!(x, vm);
+    defer_drop!(y, vm);
+    defer_drop!(steps, vm);
 
-    let x = value_to_float(x_val, vm)?;
-    let y = value_to_float(y_val, vm)?;
+    let x = value_to_float(x, vm)?;
+    let y = value_to_float(y, vm)?;
+    if matches!(steps, Value::None) {
+        return Ok(Value::Float(libm::nextafter(x, y)));
+    }
 
-    Ok(Value::Float(libm::nextafter(x, y)))
+    let steps = value_to_bigint(steps, vm)?;
+    if steps.is_negative() {
+        return Err(SimpleException::new_msg(ExcType::ValueError, "steps must be a non-negative integer").into());
+    }
+    // Any count beyond `u64` already covers every float between `x` and `y`.
+    let steps = steps.to_u64().unwrap_or(u64::MAX);
+    Ok(Value::Float(nextafter_steps(x, y, steps)))
+}
+
+/// Argument shape for `math.nextafter(x, y, /, *, steps=None)`.
+///
+/// `steps` is held as a raw `Value` so the body converts it after `x` and `y`,
+/// matching CPython's error order.
+#[derive(FromArgs)]
+#[from_args(name = "nextafter", style = c_named, at_most_total)]
+struct NextafterArgs {
+    #[from_args(pos_only)]
+    x: Value,
+    #[from_args(pos_only)]
+    y: Value,
+    #[from_args(kw_only, default = Value::None)]
+    steps: Value,
+}
+
+/// Moves `x` by `steps` floats towards `y`, stopping at `y`.
+///
+/// A port of CPython's `math_nextafter_impl`: finite floats of one sign are
+/// ordered like their bit patterns, so a step is one unit of the magnitude's
+/// bits, and crossing zero continues from the other sign's zero.
+fn nextafter_steps(x: f64, y: f64, steps: u64) -> f64 {
+    const SIGN_BIT: u64 = 1 << 63;
+
+    if steps == 0 || x.is_nan() {
+        return x;
+    }
+    if y.is_nan() {
+        return y;
+    }
+    let (ux, uy) = (x.to_bits(), y.to_bits());
+    if ux == uy {
+        return x;
+    }
+    let ax = ux & !SIGN_BIT;
+    let ay = uy & !SIGN_BIT;
+
+    if (ux ^ uy) & SIGN_BIT != 0 {
+        // Opposite signs: `ax + ay` cannot overflow, neither has the sign bit.
+        if ax + ay <= steps {
+            y
+        } else if ax < steps {
+            // `<` rather than `<=`: landing exactly on zero keeps `x`'s sign.
+            f64::from_bits((uy & SIGN_BIT) | (steps - ax))
+        } else {
+            f64::from_bits(ux - steps)
+        }
+    } else if ax > ay {
+        if ax - ay >= steps {
+            f64::from_bits(ux - steps)
+        } else {
+            y
+        }
+    } else if ay - ax >= steps {
+        f64::from_bits(ux + steps)
+    } else {
+        y
+    }
 }
 
 /// `math.ulp(x)` — returns the value of the least significant bit of x.
