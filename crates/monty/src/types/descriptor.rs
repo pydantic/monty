@@ -523,7 +523,12 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         .namespace()
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
-        .map(|(name, member)| Tuple::two(member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap), vm.heap))
+        .map(|(name, member)| {
+            Tuple::two(
+                [member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
+                vm.heap,
+            )
+        })
         .collect::<TupleVec>();
     if members.is_empty() {
         run_init_subclass(*id, kwargs, vm)?;

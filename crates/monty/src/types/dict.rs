@@ -2006,8 +2006,7 @@ impl_dict_iterator!(
                 entry.map(|entry| {
                     entry.map(|entry| {
                         Tuple::two(
-                            entry.key.clone_with_heap(vm.heap),
-                            entry.value.clone_with_heap(vm.heap),
+                            [entry.key.clone_with_heap(vm.heap), entry.value.clone_with_heap(vm.heap)],
                             vm.heap,
                         )
                     })
@@ -2238,7 +2237,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         let entry = this.table.pop_last().expect("dict is not empty");
 
         // Create tuple (key, value)
-        Ok(Tuple::two(entry.key, entry.value, vm.heap))
+        Ok(Tuple::two([entry.key, entry.value], vm.heap))
     }
 
     #[pyclassmethod(Fromkeys)]

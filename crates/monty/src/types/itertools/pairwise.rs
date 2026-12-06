@@ -127,7 +127,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     // a re-entrant call may have moved it on since `first` was cloned.
     let displaced = pairwise.previous.replace(retained);
     displaced.drop_with(vm);
-    Ok(Some(Tuple::two(first, second, vm.heap)))
+    Ok(Some(Tuple::two([first, second], vm.heap)))
 }
 
 /// Advances the source, releasing it and `previous` once it stops.

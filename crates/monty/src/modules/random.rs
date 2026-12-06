@@ -318,7 +318,7 @@ fn getstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
     });
     let internal = Tuple::allocate(items, vm.heap);
     let gauss_next = gauss_next.map_or(Value::None, Value::Float);
-    Ok(Tuple::three(Value::Int(3), internal, gauss_next, vm.heap))
+    Ok(Tuple::three([Value::Int(3), internal, gauss_next], vm.heap))
 }
 
 /// `setstate(state)` — a Python `def` wrapping the C `setstate`.

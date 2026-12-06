@@ -289,9 +289,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
                 let this = self.get(vm.heap);
                 let (start, stop, step) = this.indices(len_usize)?;
                 Ok(CallResult::Value(Tuple::three(
-                    Value::Int(start),
-                    Value::Int(stop),
-                    Value::Int(step),
+                    [Value::Int(start), Value::Int(stop), Value::Int(step)],
                     vm.heap,
                 )))
             }

@@ -283,9 +283,11 @@ fn splitroot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     })?;
     let (root, tail) = posix::splitroot(&text.bytes);
     Ok(Tuple::three(
-        text.allocate(Vec::new(), vm.heap),
-        text.allocate(root.to_vec(), vm.heap),
-        text.allocate(tail.to_vec(), vm.heap),
+        [
+            text.allocate(Vec::new(), vm.heap),
+            text.allocate(root.to_vec(), vm.heap),
+            text.allocate(tail.to_vec(), vm.heap),
+        ],
         vm.heap,
     ))
 }
@@ -1223,8 +1225,10 @@ impl PathText {
     /// A two-tuple of [`Self::allocate`]d results, for `split` and friends.
     fn allocate_pair(&self, first: &[u8], second: &[u8], heap: &Heap) -> Value {
         Tuple::two(
-            self.allocate(first.to_vec(), heap),
-            self.allocate(second.to_vec(), heap),
+            [
+                self.allocate(first.to_vec(), heap),
+                self.allocate(second.to_vec(), heap),
+            ],
             heap,
         )
     }

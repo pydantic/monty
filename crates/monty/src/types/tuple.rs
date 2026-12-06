@@ -104,12 +104,12 @@ impl Tuple {
     }
 
     /// Takes ownership of two items and allocates their tuple.
-    pub(crate) fn two(first: Value, second: Value, heap: &Heap) -> Value {
+    pub(crate) fn two([first, second]: [Value; 2], heap: &Heap) -> Value {
         Self::allocate(smallvec![first, second], heap)
     }
 
     /// Takes ownership of three items and allocates their tuple.
-    pub(crate) fn three(first: Value, second: Value, third: Value, heap: &Heap) -> Value {
+    pub(crate) fn three([first, second, third]: [Value; 3], heap: &Heap) -> Value {
         Self::allocate(smallvec![first, second, third], heap)
     }
 

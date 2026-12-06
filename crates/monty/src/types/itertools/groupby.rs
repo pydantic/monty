@@ -175,7 +175,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     groupby.current_grouper = Some(grouper_id);
     let previous_target = groupby.target_key.replace(target);
     previous_target.drop_with(vm);
-    Ok(Some(Tuple::two(yielded, Value::Ref(grouper_id), vm.heap)))
+    Ok(Some(Tuple::two([yielded, Value::Ref(grouper_id)], vm.heap)))
 }
 
 /// Hands out the read-ahead item if it belongs to this group, reading one in

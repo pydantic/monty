@@ -1546,7 +1546,7 @@ fn bytes_partition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mu
     let sep_val = Bytes::allocate(sep_found, vm.heap);
     let after_val = Bytes::allocate(after, vm.heap);
 
-    Ok(Tuple::three(before_val, sep_val, after_val, vm.heap))
+    Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
 }
 
 /// Implements Python's `bytes.rpartition(sep)` method.
@@ -1571,7 +1571,7 @@ fn bytes_rpartition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     let sep_val = Bytes::allocate(sep_found, vm.heap);
     let after_val = Bytes::allocate(after, vm.heap);
 
-    Ok(Tuple::three(before_val, sep_val, after_val, vm.heap))
+    Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
 }
 
 // =============================================================================

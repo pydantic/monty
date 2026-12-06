@@ -2338,7 +2338,7 @@ pub(crate) fn int_divmod_tuple(lhs: i64, rhs: i64, heap: &Heap) -> RunResult<Val
     if rhs == 0 {
         Err(ExcType::zero_division().into())
     } else if let Some((quotient, remainder)) = floor_divmod(lhs, rhs) {
-        Ok(Tuple::two(Value::Int(quotient), Value::Int(remainder), heap))
+        Ok(Tuple::two([Value::Int(quotient), Value::Int(remainder)], heap))
     } else {
         Ok(bigint_divmod_tuple(&BigInt::from(lhs), &BigInt::from(rhs), heap))
     }
@@ -2352,7 +2352,7 @@ pub(crate) fn float_divmod_tuple(lhs: f64, rhs: f64, heap: &Heap) -> RunResult<V
         Err(ExcType::zero_division().into())
     } else {
         let (quotient, remainder) = py_float_divmod(lhs, rhs);
-        Ok(Tuple::two(Value::Float(quotient), Value::Float(remainder), heap))
+        Ok(Tuple::two([Value::Float(quotient), Value::Float(remainder)], heap))
     }
 }
 

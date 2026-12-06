@@ -237,7 +237,7 @@ impl<'h> PyInt<'h> {
 
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
-        Tuple::two(self.to_value(vm.heap), Value::Int(1), vm.heap)
+        Tuple::two([self.to_value(vm.heap), Value::Int(1)], vm.heap)
     }
 
     /// Implements `int.to_bytes(length=1, byteorder='big', *, signed=False)`.
@@ -1688,7 +1688,7 @@ pub(crate) fn bigint_divmod_tuple(lhs: &BigInt, rhs: &BigInt, heap: &Heap) -> Va
     let (quotient, remainder) = lhs.div_mod_floor(rhs);
     let quotient = LongInt::new(quotient).into_value(heap);
     let remainder = LongInt::new(remainder).into_value(heap);
-    Tuple::two(quotient, remainder, heap)
+    Tuple::two([quotient, remainder], heap)
 }
 
 impl From<BigInt> for LongInt {

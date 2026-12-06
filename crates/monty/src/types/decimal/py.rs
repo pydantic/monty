@@ -681,7 +681,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 this.divmod(&other, ctx)
             }
         })?;
-        Ok(Some(Tuple::two(decimal_value(q, vm), decimal_value(r, vm), vm.heap)))
+        Ok(Some(Tuple::two([decimal_value(q, vm), decimal_value(r, vm)], vm.heap)))
     }
 
     /// `self ** other [% modulus]`, or reflected `other ** self [% modulus]`.
@@ -779,8 +779,10 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::AsIntegerRatio => {
                 let (n, den) = d.as_integer_ratio(&Ctx::new(DecContext::DEFAULT, vm.heap.tracker()))?;
                 Tuple::two(
-                    LongInt::new(n).into_value(vm.heap),
-                    LongInt::new(den).into_value(vm.heap),
+                    [
+                        LongInt::new(n).into_value(vm.heap),
+                        LongInt::new(den).into_value(vm.heap),
+                    ],
                     vm.heap,
                 )
             }
@@ -802,7 +804,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::DunderReduce => {
                 let text = Value::from_str(d.to_sci_string(false, true), vm.heap);
                 let args = Tuple::one(text, vm.heap);
-                Tuple::two(Value::Builtin(Builtins::Type(Type::Decimal)), args, vm.heap)
+                Tuple::two([Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
             }
             DecimalMethod::DunderComplex => {
                 let real = d.to_f64()?;
@@ -1018,7 +1020,7 @@ impl OpResult {
             Self::Decimal(d) => decimal_value(d, vm),
             Self::Bool(b) => Value::Bool(b),
             Self::Str(s) => Value::from_str(s, vm.heap),
-            Self::Pair(a, b) => Tuple::two(decimal_value(a, vm), decimal_value(b, vm), vm.heap),
+            Self::Pair(a, b) => Tuple::two([decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
         }
     }
 }

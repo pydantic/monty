@@ -43,7 +43,7 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (result, vm) = result_guard.as_parts_mut();
 
     while let Some(item) = iter.py_next(vm)? {
-        result.push(Tuple::two(Value::Int(index), item, vm.heap));
+        result.push(Tuple::two([Value::Int(index), item], vm.heap));
         index += 1;
     }
 

@@ -114,8 +114,7 @@ fn set_zone_constants(module: &mut Module, vm: &mut VM<'_>) {
     module.set_attr(StaticStrings::Altzone, west(&constants.daylight_zone), vm);
     module.set_attr(StaticStrings::Daylight, Value::Int(i64::from(constants.daylight)), vm);
     let tzname = Tuple::two(
-        name(&constants.standard, vm),
-        name(&constants.daylight_zone, vm),
+        [name(&constants.standard, vm), name(&constants.daylight_zone, vm)],
         vm.heap,
     );
     module.set_attr(StaticStrings::Tzname, tzname, vm);
