@@ -1,8 +1,9 @@
 Expose TestCase and SkipTest from the mounted unittest package without importing discovery or runner modules.
+Declare main for type checking the suites' guarded entry points without exposing it at runtime.
 
 --- a/unittest/__init__.py
 +++ b/unittest/__init__.py
-@@ -44,37 +44,8 @@
+@@ -44,37 +44,14 @@
  SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
  """
  
@@ -12,9 +13,15 @@ Expose TestCase and SkipTest from the mounted unittest package without importing
 -           'expectedFailure', 'TextTestResult', 'installHandler',
 -           'registerResult', 'removeResult', 'removeHandler',
 -           'addModuleCleanup', 'doModuleCleanups', 'enterModuleContext']
++from typing import TYPE_CHECKING
++
 +from unittest.case import SkipTest, TestCase
 +
 +__all__ = ['SkipTest', 'TestCase']
++
++if TYPE_CHECKING:
++    def main() -> None:
++        ...
  
  __unittest = True
 -

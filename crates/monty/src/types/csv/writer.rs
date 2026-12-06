@@ -27,8 +27,9 @@ use crate::{
         io::{is_memory_stream, is_native_stream},
         iter::collect_owned_iterable,
         sequence::SequenceItems,
+        str::PyStr,
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
 };
 
 /// A `_csv.writer`: the target, its `write` callable and the dialect.
@@ -86,7 +87,7 @@ pub(crate) fn write_method(target: &Value, vm: &mut VM<'_>) -> RunResult<Option<
     if is_native_stream(target, vm.heap) {
         return Ok(Some(Value::None));
     }
-    let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::Write));
+    let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Write));
     match target.py_getattr(&name, vm) {
         Ok(CallResult::Value(method)) if method.is_callable(vm) => Ok(Some(method)),
         Ok(result) => {
@@ -145,7 +146,7 @@ pub(super) fn writerows<'h>(obj: &HeapRead<'h, CsvObject>, args: ArgValues, vm: 
         if rows.is_empty() {
             Ok(CallResult::Value(Value::None))
         } else {
-            let lines = StringBuilder::from_existing(lines, &vm.heap.tracker).finish(vm.heap)?;
+            let lines = StringBuilder::from_existing(lines, vm.heap.tracker()).finish(vm.heap)?;
             write_line(target, write, lines, vm).map(discard_write_result)
         }
     } else {
@@ -231,7 +232,7 @@ pub(crate) fn format_row(
     let mut number = String::new();
     for (index, item) in items.iter().enumerate() {
         // A `None` field skips the polled character loop, so poll per field as well.
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let mut quoted = match dialect.quoting {
             Quoting::Nonnumeric => !is_number(item, vm),
             Quoting::All => true,
@@ -240,7 +241,7 @@ pub(crate) fn format_row(
             Quoting::Minimal | Quoting::None => false,
         };
         field_buffer.clear();
-        let tracker = &vm.heap.tracker;
+        let tracker = vm.heap.tracker();
         match item {
             Value::None => {}
             // `str()` of an int or float is written to a stack or scratch buffer: the
@@ -271,20 +272,20 @@ pub(crate) fn format_row(
                     text.as_str(vm).expect("py_str returns str"),
                     &mut quoted,
                     &mut field_buffer,
-                    &vm.heap.tracker,
+                    vm.heap.tracker(),
                 )?;
             }
         }
-        record_len += append_field(dialect, &field_buffer, quoted, index > 0, out, &vm.heap.tracker)?;
+        record_len += append_field(dialect, &field_buffer, quoted, index > 0, out, vm.heap.tracker())?;
     }
     // A lone empty field would write as an empty line, which reads back as no record at all.
     if items.len() == 1 && record_len == 0 {
         if matches!(dialect.quoting, Quoting::None | Quoting::Strings | Quoting::Notnull) {
             return Err(ExcType::csv_error("single empty field record must be quoted"));
         }
-        append_field(dialect, "", true, false, out, &vm.heap.tracker)?;
+        append_field(dialect, "", true, false, out, vm.heap.tracker())?;
     }
-    let mut builder = StringBuilder::from_existing(mem::take(out), &vm.heap.tracker);
+    let mut builder = StringBuilder::from_existing(mem::take(out), vm.heap.tracker());
     builder.push_str(&dialect.lineterminator)?;
     *out = builder.finish_raw()?;
     Ok(())
@@ -412,7 +413,7 @@ fn row_items(row: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
     let (output, vm) = fields.as_parts_mut();
     if let Some(items) = SequenceItems::from_value(row, vm.heap) {
         vm.heap
-            .tracker
+            .tracker()
             .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
         output.reserve_exact(items.len());
         items.extend_cloned(output, vm.heap)?;

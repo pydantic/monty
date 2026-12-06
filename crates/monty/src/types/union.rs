@@ -22,9 +22,9 @@ use crate::{
     intern::StaticStrings,
     types::{
         LazyHeapSet, PyTrait, Tuple, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
-        tuple::allocate_tuple,
+        str::PyStr, tuple::allocate_tuple,
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
 };
 
 /// A union of two or more members, such as `int | None`.
@@ -126,7 +126,7 @@ impl Union {
         let mut guard = DropGuard::new(Vec::new(), vm);
         let (flat, vm) = guard.as_parts_mut();
         for (index, member) in members.iter().enumerate() {
-            vm.heap.tracker.check_memory_time_every(index)?;
+            vm.heap.tracker().check_memory_time_every(index)?;
             let member = member.clone_with_heap(vm);
             defer_drop!(member, vm);
             match tuple_items_of_union(member, vm)? {
@@ -197,7 +197,7 @@ fn push_unique(flat: &mut Vec<Value>, member: &Value, vm: &mut VM<'_>) -> RunRes
     // The scan is linear per member, so a wide union polls the time limit here
     // rather than only in the outer construction loop.
     for (index, existing) in flat.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(index)?;
+        vm.heap.tracker().check_memory_time_every(index)?;
         if existing.py_eq(member, vm)? {
             return Ok(());
         }
@@ -236,7 +236,7 @@ fn tuple_items(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> 
     };
     let items = tuple.as_slice();
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
     Ok(Some(items.iter().map(|item| item.clone_with_heap(vm.heap)).collect()))
 }
@@ -305,7 +305,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
         for member in mine {
             let mut found = false;
             for (index, candidate) in theirs.iter().enumerate() {
-                vm.heap.tracker.check_memory_time_every(index)?;
+                vm.heap.tracker().check_memory_time_every(index)?;
                 if member.py_eq(candidate, vm)? {
                     found = true;
                     break;
@@ -329,7 +329,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
         defer_drop!(members, vm);
         let mut combined = members.len() as u64;
         for (index, member) in members.iter().enumerate() {
-            vm.heap.tracker.check_memory_time_every(index)?;
+            vm.heap.tracker().check_memory_time_every(index)?;
             let Some(hash) = member.py_hash(vm)? else {
                 return Ok(None);
             };
@@ -375,8 +375,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     /// `__args__`, `__origin__` (the `typing.Union` type) and `__parameters__`
     /// (always `()`); nothing is delegated, so any other name is an
     /// `AttributeError` on the union.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        match attr.static_string(vm.interns) {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        match attr.static_string(vm) {
             Some(StaticStrings::DunderArgs) => Ok(Some(CallResult::Value(self.get(vm.heap).args(vm.heap)))),
             Some(StaticStrings::DunderOrigin) => {
                 Ok(Some(CallResult::Value(Value::Builtin(Builtins::Type(Type::Union)))))

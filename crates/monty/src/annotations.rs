@@ -16,7 +16,7 @@ use crate::{
     heap_data::FunctionDefaults,
     intern::{FunctionId, StaticStrings},
     modules::ModuleFunctions,
-    types::{Dict, dict},
+    types::{Dict, dict, str::PyStr},
     value::Value,
 };
 
@@ -36,14 +36,14 @@ def __monty_class_annotations(cls, annotate, classdict, call_annotate, cache):
 /// `f.__annotate__`, `f.__annotations__`, `f.__defaults__` and `f.__kwdefaults__`
 /// of a `def`, the only attributes Monty's functions have (see `limitations/language.md`);
 /// `None` for any other name. `globals` is the exec dict the `def` was made under, if any.
-pub(crate) fn function_getattr(
+pub(crate) fn function_getattr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
     defaults: &[Value],
-    attr: &str,
-    vm: &mut VM<'_>,
+    attr: &PyStr<'h>,
+    vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
-    match attr {
+    match attr.as_str(vm) {
         "__defaults__" => {
             let sig = &vm.interns.get_function(func_id).signature;
             Some(Ok(CallResult::Value(sig.defaults_tuple(defaults, vm.heap))))
@@ -60,13 +60,13 @@ pub(crate) fn function_getattr(
 
 /// Calls a function attribute (`f.__annotate__(format)`, etc.).
 /// `None` for any unknown attribute name.
-pub(crate) fn function_call_attr(
+pub(crate) fn function_call_attr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
     defaults: &[Value],
-    attr: &str,
+    attr: &PyStr<'h>,
     args: ArgValues,
-    vm: &mut VM<'_>,
+    vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
     // The guard releases `args` when there is no attribute or computing it fails.
     let mut args_guard = DropGuard::new(args, vm);
@@ -273,7 +273,7 @@ pub(crate) fn cache_class_annotations_helper(args: ArgValues, vm: &mut VM<'_>) -
     if !matches!(annotations, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
         let type_name = annotations.py_type_name(vm);
         return Err(ExcType::type_error(format!(
-            "__annotate__ returned non-dict of type '{type_name}'"
+            "__annotate__() must return a dict, not {type_name}"
         )));
     }
     set_class_attr(

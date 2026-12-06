@@ -29,6 +29,7 @@ fn feed() -> pb::ClientRequest {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         traceparent: None,
     }

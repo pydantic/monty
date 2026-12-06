@@ -57,6 +57,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `textwrap`      | [vendored](#vendored-cpython-modules) |
 | `this`          | [vendored](#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                    |
+| `token`         | [vendored](#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)              |
 | `typing`        | [typing.md](typing.md)                |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)      |
@@ -84,15 +85,6 @@ Common modules that are *not* importable in Monty (non-exhaustive):
 excluded because they would breach the sandbox. Others (`enum`, `operator`)
 are unimplemented and may appear over time.
 
-Some available modules cover only part of their CPython surface: `functools`
-implements only `reduce`, `partial`, `lru_cache`, and `cache`, `copy` only `copy()` and `deepcopy()`,
-`time` everything but `tzset` and the `clock_*` family, `hashlib` everything but `file_digest()` and `scrypt()`,
-`io` the in-memory streams, `open()` and its constants but not the ABCs or `FileIO` (see [io.md](io.md)),
-and `collections` only the four types above; `tomllib` all three of its names, with the argument and exception differences listed in [tomllib.md](tomllib.md).
-The absent names are missing from
-the module namespace rather than stubbed, so they fail type checking as well as
-raising `AttributeError` at runtime; see each module's page for the specifics.
-
 ## Modules the type checker resolves but the runtime does not
 
 `abc`, `enum`, `types`, `typing_extensions`, `_collections_abc` and `_typeshed` support the vendored
@@ -103,8 +95,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run CPython 3.14's own `Lib/*.py`, copied from the
-release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features they use do.
+`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.15's own `Lib/*.py`,
+copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
+they use do.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
@@ -155,13 +148,13 @@ pure-Python functions accept.
 
 - Its functions are Python functions with Python's argument errors and `repr()`, and accept keyword arguments:
     `heapq.heappush(heap=h, item=1)` works where CPython raises `TypeError: _heapq.heappush() takes no keyword arguments`.
+
 - The heap is not checked to be a `list`: a tuple raises `AttributeError: 'tuple' object has no attribute 'append'`
     from `heappush` (CPython: `TypeError: heappush() argument 1 must be list, not tuple`), and any mutable sequence works.
+
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
-`heapq` is also patched because Monty's native iterators have no `__next__` attribute:
-`merge` keeps each input's iterator in its heap entry and calls `next()` on it where CPython binds `it.__next__`.
-The only visible difference is that `merge` ignores a `__next__` assigned on an iterator instance, which CPython calls.
+- `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
 
 ## Star imports
 
@@ -248,7 +241,9 @@ Differences from CPython:
     `(name.py, line N)` suffix.
 - No bytecode is cached: each session compiles every module it imports.
     The source of an imported module stays allocated for the rest of the session, counted against `max_memory`.
-- The type checker does not read module files, so a type-checked feed that imports a file module fails with
-    `import-not-found`.
-    [Module stubs](../type-checking.md) come only with host modules, which would shadow the file; feed such code with
-    `skip_type_check=True`.
+- [Type checking file imports](../type-checking.md#imports-from-mounted-files) uses the working directory at the start
+    of the feed and the directory containing each package's `__init__.py` or `__init__.pyi`.
+    It checks local stubs, not PEP 561 `-stubs` packages or installed-package metadata.
+    It does not follow changes made by `os.chdir()` or assignments to `__path__` in the feed, or discover imports in
+    dynamically compiled code.
+    A script named `main.py` cannot type-check a mounted `import main` that resolves to `main.py`; use a different script name.

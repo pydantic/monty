@@ -356,7 +356,7 @@ try:
     os.urandom(-1)
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'negative argument not allowed'
+    assert str(exc) == 'size cannot be negative'
 try:
     os.urandom(1.5)
     assert False, 'expected TypeError'

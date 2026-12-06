@@ -23,10 +23,10 @@ use crate::{
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     expressions::Identifier,
-    heap::{DropGuard, DropWithContext, Heap},
+    heap::{DropGuard, DropWithContext, HeapReader},
     intern::{Interns, StringId},
     resource_checks::check_estimated_size,
-    types::{Dict, allocate_tuple, dict},
+    types::{Dict, allocate_tuple, dict, str::PyStr},
     value::{VALUE_SIZE, Value},
 };
 
@@ -357,7 +357,7 @@ impl Signature {
             // `SmallVec` whose `extend` rounds up to the next power of two. Unchecked,
             // `f(*t)` on a big tuple clears the hard-limit headroom in one allocation.
             let slots = pos_iter.len().checked_next_power_of_two().unwrap_or(usize::MAX);
-            check_estimated_size(slots.saturating_mul(VALUE_SIZE), &vm.heap.tracker)?;
+            check_estimated_size(slots.saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
             namespace[namespace_base + total_positional_params] = allocate_tuple(pos_iter.collect(), vm.heap);
         }
 
@@ -376,14 +376,14 @@ impl Signature {
             let mut value_guard = DropGuard::new(value, vm);
             let vm = value_guard.ctx();
 
-            let Some(keyword_name) = key.as_either_str(vm.heap) else {
+            let Some(keyword_name) = PyStr::from_value(key, vm) else {
                 return Err(ExcType::type_error("keywords must be strings"));
             };
 
             // Try positional-or-keyword params
             if let Some(args) = &self.args {
                 for (i, &param_id) in args.iter().enumerate() {
-                    if keyword_name.matches(param_id, vm.interns) {
+                    if keyword_name.matches(param_id, vm) {
                         let ns_idx = pos_param_count + i;
                         if !matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
                             let func = vm.interns.get_str(func_name.name_id);
@@ -400,7 +400,7 @@ impl Signature {
             // Try keyword-only params
             if let Some(kwargs) = &self.kwargs {
                 for (i, &param_id) in kwargs.iter().enumerate() {
-                    if keyword_name.matches(param_id, vm.interns) {
+                    if keyword_name.matches(param_id, vm) {
                         let ns_idx = total_positional_params + var_args_offset + i;
                         if !matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
                             let func = vm.interns.get_str(func_name.name_id);
@@ -415,6 +415,7 @@ impl Signature {
             }
 
             if let Some(excess_kwargs) = excess_kwargs {
+                drop(keyword_name);
                 // Consume both value and key into **kwargs dict
                 let (value, _) = value_guard.into_parts();
                 let (key, vm) = key_guard.into_parts();
@@ -423,7 +424,7 @@ impl Signature {
             }
 
             let func = vm.interns.get_str(func_name.name_id);
-            let key_str = keyword_name.as_str(vm.interns);
+            let key_str = keyword_name.as_str(vm);
             let pos_only = self.pos_args.iter().flatten().map(|&id| vm.interns.get_str(id));
             return Err(keyword_args
                 .positional_only_error(func, key_str, pos_only, vm)
@@ -591,7 +592,7 @@ impl Signature {
     }
 
     /// Builds `f.__defaults__`: a tuple of positional default values, or `None` when none exist.
-    pub(crate) fn defaults_tuple(&self, defaults: &[Value], heap: &Heap) -> Value {
+    pub(crate) fn defaults_tuple(&self, defaults: &[Value], heap: &HeapReader<'_>) -> Value {
         let count = self.pos_defaults_count + self.arg_defaults_count;
         if count == 0 || defaults.len() < count {
             Value::None

@@ -90,9 +90,9 @@ check(TypeError, "open_code() argument 'path' must be str, not int", lambda: io.
 check(TypeError, "open_code() missing required argument 'path' (pos 1)", lambda: io.open_code())
 
 # === text_encoding ===
-assert io.text_encoding(None) == 'locale'
+assert io.text_encoding(None) == 'utf-8'
 assert io.text_encoding('latin-1') == 'latin-1'
-assert io.text_encoding(None, 3) == 'locale'
+assert io.text_encoding(None, 3) == 'utf-8'
 assert io.text_encoding(1) == 1
 check(TypeError, 'text_encoding expected at least 1 argument, got 0', lambda: io.text_encoding())
 check(TypeError, '_io.text_encoding() takes no keyword arguments', lambda: io.text_encoding(encoding=None))

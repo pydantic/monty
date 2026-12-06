@@ -15,16 +15,10 @@ description: "A secure Python sandbox written in Rust for code written by AI. St
   <a href="https://logfire.pydantic.dev/docs/join-slack/"><img src="https://img.shields.io/badge/Slack-Join%20Slack-4A154B?logo=slack" alt="Join Slack"></a>
 </p>
 
-!!! success "🎉 Monty v1.0.0 is released"
-
-    Monty has reached its first stable release, and we now consider it ready for production use
-    (although it is provided "as is" without any warranty, as per the [license](https://github.com/pydantic/monty/blob/main/LICENSE)).
-    See the [v1.0.0 release notes on GitHub](https://github.com/pydantic/monty/releases/tag/v1.0.0) for what's changed.
-
 A minimal, secure Python sandbox written in Rust for code written by AI.
 
 Monty avoids the latency, complexity and cost of a container based sandbox for running LLM generated code.
-It comes in two forms: **OSS Monty**, the MIT licensed Python 3.14 sandbox you install as a package, and
+It comes in two forms: **OSS Monty**, the MIT licensed Python 3.15 sandbox you install as a package, and
 [**Commercial Support**](server.md), the server that runs the same sandbox behind a gRPC stream as a service.
 
 ## Latency

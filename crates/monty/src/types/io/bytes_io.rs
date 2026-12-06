@@ -20,8 +20,8 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, List, PyTrait, Type, TypeRef, bytes::allocate_bytes},
-    value::{EitherStr, VALUE_SIZE, Value},
+    types::{LazyHeapSet, List, PyTrait, Type, TypeRef, bytes::allocate_bytes, str::PyStr},
+    value::{VALUE_SIZE, Value},
 };
 
 /// The state of one `io.BytesIO`.
@@ -60,7 +60,7 @@ impl BytesIo {
     /// What `copy.copy` builds: the data and position; a closed stream refuses.
     pub(crate) fn copy(&self, vm: &VM<'_>) -> RunResult<Self> {
         ensure_open(self)?;
-        vm.heap.tracker.check_allocation(self.buf.len())?;
+        vm.heap.tracker().check_allocation(self.buf.len())?;
         Ok(Self {
             buf: self.buf.clone(),
             ..*self
@@ -188,8 +188,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIo> {
         Ok(CallResult::Value(Value::None))
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        Ok((attr.static_string(vm.interns) == Some(StaticStrings::Closed))
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok((attr.static_string(vm) == Some(StaticStrings::Closed))
             .then(|| CallResult::Value(Value::Bool(self.get(vm.heap).closed))))
     }
 }
@@ -329,7 +329,7 @@ fn check_open<'h>(this: &HeapObjectRead<'h, BytesIo>, name: &str, args: ArgValue
 impl<'h> HeapObjectRead<'h, BytesIo> {
     /// A new `bytes` of the buffer's `range`, preflighted since the stream can be most of the budget.
     fn copy_out(&self, range: Range<usize>, vm: &VM<'h>) -> RunResult<Value> {
-        vm.heap.tracker.check_allocation(range.len())?;
+        vm.heap.tracker().check_allocation(range.len())?;
         Ok(allocate_bytes(self.get(vm.heap).buf[range].to_vec(), vm.heap))
     }
 
@@ -362,7 +362,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
         let (lines, vm) = lines_guard.as_parts_mut();
         let mut total = 0usize;
         loop {
-            vm.heap.tracker.check_memory_time_every(lines.len())?;
+            vm.heap.tracker().check_memory_time_every(lines.len())?;
             let line = self.get_mut(vm.heap).readline(None);
             if line.is_empty() {
                 break;
@@ -370,7 +370,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
             total += line.len();
             // Short lines cost no heap entry, so the poll alone misses the list's own doubling.
             vm.heap
-                .tracker
+                .tracker()
                 .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
             lines.push(self.copy_out(line, vm)?);
             if hint.is_some_and(|hint| hint > 0 && total >= hint) {
@@ -389,7 +389,9 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
         ensure_open(self.get(vm.heap))?;
         let data = copy_payload(bytes.as_slice(vm), vm)?;
         let stream = self.get(vm.heap);
-        vm.heap.tracker.check_pending_allocation(stream.write_growth(&data)?)?;
+        vm.heap
+            .tracker()
+            .check_pending_allocation(stream.write_growth(&data)?)?;
         self.get_mut(vm.heap).write(&data);
         Ok(position_value(data.len()))
     }
@@ -481,7 +483,7 @@ fn bytes_payload(value: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
 
 /// A copy of `data`, preflighted since a payload can be most of the budget.
 fn copy_payload(data: &[u8], vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    vm.heap.tracker.check_allocation(data.len())?;
+    vm.heap.tracker().check_allocation(data.len())?;
     Ok(data.to_vec())
 }
 

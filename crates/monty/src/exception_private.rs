@@ -21,9 +21,9 @@ use crate::{
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
         long_int::INT_MAX_STR_DIGITS,
-        str::{StringRepr, string_repr_fmt},
+        str::{PyStr, StringRepr, string_repr_fmt},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Result type alias for operations that can produce a runtime error.
@@ -82,9 +82,14 @@ pub(crate) trait ExcTypeExt: Sized {
     /// a `py_call_attr` fall-through leaks a reference per call — something
     /// sandboxed code can repeat in a loop.
     #[must_use]
-    fn attribute_error_method(type_name: impl Display, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunError {
+    fn attribute_error_method<'h>(
+        type_name: impl Display,
+        attr: &PyStr<'h>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunError {
         args.drop_with(vm);
-        Self::attribute_error(type_name, attr.as_str(vm.interns))
+        Self::attribute_error(type_name, attr.as_str(vm))
     }
 
     /// Creates an AttributeError for a missing attribute on a class object.
@@ -1090,22 +1095,16 @@ pub(crate) trait ExcTypeExt: Sized {
 
     /// Creates a TypeError for **kwargs argument that is not a mapping.
     ///
-    /// Matches CPython's format: `{name}() argument after ** must be a mapping, not {type_name}`
     #[must_use]
-    fn type_error_kwargs_not_mapping(name: &str, type_name: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name}() argument after ** must be a mapping, not {type_name}"),
-        )
-        .into()
+    fn type_error_kwargs_not_mapping(type_name: &str) -> RunError {
+        Self::type_error(format!("Value after ** must be a mapping, not {type_name}"))
     }
 
     /// Creates a TypeError for `{**x}` dict-literal unpacking where `x` is not a mapping.
     ///
     /// Matches CPython's format: `'{type_name}' object is not a mapping`
     ///
-    /// Note: this differs from [`type_error_kwargs_not_mapping`] which is used for
-    /// function-call `**kwargs` and includes the function name in the message.
+    /// Unlike [`Self::type_error_kwargs_not_mapping`], this is for literals rather than calls.
     #[must_use]
     fn type_error_not_mapping(type_: &str) -> RunError {
         SimpleException::new_msg(ExcType::TypeError, format!("'{type_}' object is not a mapping")).into()
@@ -1364,7 +1363,7 @@ pub(crate) trait ExcTypeExt: Sized {
     /// Creates the ValueError `itertools.tee` raises for a negative `n`.
     #[must_use]
     fn tee_negative_n() -> RunError {
-        Self::value_error("n must be >= 0")
+        Self::value_error("n cannot be negative")
     }
 
     /// Creates the ValueError `itertools.product` raises for a negative `repeat`.
@@ -1466,15 +1465,13 @@ pub(crate) trait ExcTypeExt: Sized {
     }
 
     /// Creates a TypeError for a user `__iter__` returning a non-iterator.
-    ///
-    /// Matches CPython's format: `TypeError: iter() returned non-iterator of type '{type}'`
     #[must_use]
-    fn type_error_iter_returned_non_iterator(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("iter() returned non-iterator of type '{type_}'"),
-        )
-        .into()
+    fn type_error_iter_returned_non_iterator(iterable: Option<&str>, result: &str) -> RunError {
+        Self::type_error(if let Some(iterable) = iterable {
+            format!("{iterable}.__iter__() must return an iterator, not {result}")
+        } else {
+            format!("iter() returned non-iterator of type '{result}'")
+        })
     }
 
     /// Creates a TypeError for non-iterable type in PEP 448 `*value` literal unpack.
@@ -1512,8 +1509,13 @@ pub(crate) trait ExcTypeExt: Sized {
 
     /// Reports an invalid result from an integer conversion hook.
     #[must_use]
-    fn type_error_non_int_return(dunder: &str, type_: &str) -> RunError {
-        Self::type_error(format!("{dunder} returned non-int (type {type_})"))
+    fn type_error_bad_dunder_return(
+        owner: impl fmt::Display,
+        dunder: &str,
+        expected: &str,
+        got: impl fmt::Display,
+    ) -> RunError {
+        Self::type_error(format!("{owner}.{dunder}() must return {expected}, not {got}"))
     }
 
     /// Reports a non-numeric argument to a real-valued math function.
@@ -1597,18 +1599,6 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn value_error_slice_step_zero() -> RunError {
         SimpleException::new_msg(ExcType::ValueError, "slice step cannot be zero").into()
-    }
-
-    /// Creates a TypeError for slice indices that are not integers or None.
-    ///
-    /// Matches CPython's format: `TypeError: slice indices must be integers or None or have an __index__ method`
-    #[must_use]
-    fn type_error_slice_indices() -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            "slice indices must be integers or None or have an __index__ method",
-        )
-        .into()
     }
 
     /// Creates a RuntimeError for dict mutation during iteration.
@@ -1744,13 +1734,6 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("too many values to unpack (expected {expected}, got {actual})")
         };
         SimpleException::new_msg(ExcType::ValueError, message).into()
-    }
-
-    /// C's `PyArg_ParseTuple` arity error for a fixed-arity method: `function takes
-    /// exactly 2 arguments (1 given)`.
-    fn type_error_function_exact(expected: usize, actual: usize) -> RunError {
-        let plural = if expected == 1 { "argument" } else { "arguments" };
-        Self::type_error(format!("function takes exactly {expected} {plural} ({actual} given)"))
     }
 
     /// Creates an IndexError for list index out of range (getitem).
@@ -2170,6 +2153,11 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::OverflowError, msg).into()
     }
 
+    /// `OverflowError: Python int too large for C size_t`, from Argument Clinic.
+    fn overflow_c_size_t() -> RunError {
+        Self::overflow_error("Python int too large for C size_t")
+    }
+
     /// `OverflowError: Python int too large for C unsigned long`, from Argument
     /// Clinic's `unsigned_long` converter on an int beyond `u64`.
     #[must_use]
@@ -2246,18 +2234,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(
             ExcType::TypeError,
             format!("'{type_}' object cannot be interpreted as an integer"),
-        )
-        .into()
-    }
-
-    /// The `TypeError` CPython's `_PyTime_FromSecondsObject` raises for a
-    /// non-numeric length (`time.sleep`): `'{type}' object cannot be
-    /// interpreted as an integer or float`.
-    #[must_use]
-    fn type_error_not_integer_or_float(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("'{type_}' object cannot be interpreted as an integer or float"),
         )
         .into()
     }
@@ -2358,6 +2334,14 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("sequence item {index}: expected str instance, {item_type} found"),
         )
         .into()
+    }
+
+    /// Creates a TypeError when a bytes join encounters an incompatible item.
+    #[must_use]
+    fn type_error_bytes_join_item(index: usize, item_type: &str) -> RunError {
+        Self::type_error(format!(
+            "sequence item {index}: expected a bytes-like object, {item_type} found"
+        ))
     }
 
     /// Creates a TypeError for `str.translate()` when a mapping returns something other than an int, `None` or str.
@@ -2715,6 +2699,17 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::RePatternError, msg).into()
     }
 
+    /// Creates the mixed `str`/`bytes` error raised by regex matching.
+    #[must_use]
+    fn re_subject_mismatch(bytes_pattern: bool) -> RunError {
+        let msg = if bytes_pattern {
+            "cannot use a bytes pattern on a string-like object"
+        } else {
+            "cannot use a string pattern on a bytes-like object"
+        };
+        Self::type_error(msg)
+    }
+
     /// Creates a `json.JSONDecodeError` with CPython-compatible location suffix,
     /// formatted as `{message}: line {line} column {column} (char {index})`.
     ///
@@ -2853,14 +2848,9 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
-    /// Creates a TypeError for slice indices that are not integers, where `None`
-    /// is *not* accepted either.
-    ///
-    /// Used by `index()`-style bounds (`deque.index`), which — unlike real slicing —
-    /// treat an explicit `None` as a bad argument rather than "use the default".
-    /// Matches CPython's format: `TypeError: slice indices must be integers or have an __index__ method`
+    /// Creates a TypeError for an invalid slice index or sequence-search bound.
     #[must_use]
-    fn type_error_slice_indices_no_none() -> RunError {
+    fn type_error_slice_indices() -> RunError {
         SimpleException::new_msg(
             ExcType::TypeError,
             "slice indices must be integers or have an __index__ method",
@@ -3370,19 +3360,10 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         Type::from(self.get(vm.heap).exc_type).into()
     }
 
-    /// Gets an attribute from this exception: `args` (a tuple of the message or
-    /// `StopIteration` value, if any), `__cause__`, `__context__`,
-    /// `__suppress_context__` and `StopIteration.value`. Returns `None` for all
-    /// other attributes.
-    pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<CallResult> {
-        // Interned names match by ID; `args` and `value` can also arrive as dynamic strings.
-        let name = attr
-            .static_string(vm.interns)
-            .or_else(|| match attr.as_str(vm.interns) {
-                "args" => Some(StaticStrings::Args),
-                "value" => Some(StaticStrings::Value),
-                _ => None,
-            });
+    /// Gets `args`, exception chaining attributes and `StopIteration.value`.
+    /// Returns `None` for all other attributes.
+    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
+        let name = attr.static_string(vm);
         let exc = self.get(vm.heap);
         let value = match name {
             Some(StaticStrings::DunderCause) => chained_value(exc.cause(), vm),

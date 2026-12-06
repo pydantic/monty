@@ -23,8 +23,9 @@ use crate::{
         LazyHeapSet, Type, TypeRef,
         list::repr_items_fmt,
         slice::{normalize_sequence_index, value_to_i64_bound},
+        str::PyStr,
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
 };
 
 /// `deque([iterable[, maxlen]])` — both positional-or-keyword, both defaulted.
@@ -324,7 +325,7 @@ impl<'h> HeapRead<'h, Deque> {
     /// Clones every item, incrementing refcounts — used by `copy`, `+` and `*`.
     fn clone_all_items(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
         let len = self.get(vm.heap).len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
             let item = self.get(vm.heap).items[i].clone_with_heap(vm.heap);
@@ -397,13 +398,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         Type::Deque.into()
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
         let type_name = self.py_type(vm).name(vm.heap, vm.interns);
-        if name.static_string(vm.interns) == Some(StaticStrings::Maxlen) {
+        if name.static_string(vm) == Some(StaticStrings::Maxlen) {
             Err(ExcType::attribute_error_not_writable("maxlen", &type_name))
         } else {
-            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm.interns)))
+            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
         }
     }
 
@@ -414,8 +415,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         Ok(CallResult::Value(iterator))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).len()))
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
@@ -616,7 +617,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         let maxlen = self.get(vm.heap).maxlen;
         let len = self.get(vm.heap).items.len();
         vm.heap
-            .tracker
+            .tracker()
             .check_allocation(if count == 0 { 0 } else { len.saturating_mul(VALUE_SIZE) })?;
         let source = if count == 0 {
             Vec::new()
@@ -642,9 +643,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         self.py_mul_impl(other, vm)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         // `maxlen` is the deque's only data attribute (read-only in CPython).
-        if attr.static_string(vm.interns) == Some(StaticStrings::Maxlen) {
+        if attr.static_string(vm) == Some(StaticStrings::Maxlen) {
             let value = match self.get(vm.heap).maxlen() {
                 Some(max) => Value::Int(i64::try_from(max).expect("maxlen fits in i64")),
                 None => Value::None,
@@ -841,7 +842,7 @@ pub(crate) fn deque_extend<'h>(
         // the estimate at what it can actually keep.
         let hint = iter.iter_size_hint(vm);
         let retained = deque.get(vm.heap).maxlen().map_or(hint, |maxlen| hint.min(maxlen));
-        check_estimated_size(retained.saturating_mul(VALUE_SIZE), &vm.heap.tracker)?;
+        check_estimated_size(retained.saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
         while let Some(item) = iter.py_next(vm)? {
             deque_push(deque, item, end, vm)?;
         }
@@ -878,7 +879,7 @@ fn repeat_deque(source: Vec<Value>, maxlen: Option<usize>, count: usize, vm: &mu
         // `Value` slots against the tracker and poll the time limit while building
         // — else the suffix could allocate/spin before the final `allocate` checks.
         let kept = len.saturating_mul(count).min(max);
-        check_repeat_size(mem::size_of::<Value>(), kept, &vm.heap.tracker)?;
+        check_repeat_size(mem::size_of::<Value>(), kept, vm.heap.tracker())?;
         // `Vec::new()` (not `with_capacity(kept)`): the check above is the real
         // guard, and reserving an attacker-sized capacity would itself abort.
         // The guard releases the clones built so far if the time poll trips.
@@ -888,18 +889,18 @@ fn repeat_deque(source: Vec<Value>, maxlen: Option<usize>, count: usize, vm: &mu
             for i in 0..kept {
                 let (items, vm) = result.as_parts_mut();
                 items.push(source[(start + i % len) % len].clone_with_heap(vm.heap));
-                vm.heap.tracker.check_time_every(i)?;
+                vm.heap.tracker().check_time_every(i)?;
             }
         }
         result.into_inner()
     } else {
         let total = repeated_len(len, count, mem::size_of::<Value>())?;
-        check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, &vm.heap.tracker)?;
+        check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, vm.heap.tracker())?;
         let mut result = DropGuard::new(try_vec_with_capacity(total)?, vm);
         for rep in 0..count {
             let (items, vm) = result.as_parts_mut();
             items.extend(source.iter().map(|v| v.clone_with_heap(vm.heap)));
-            vm.heap.tracker.check_time_every(rep)?;
+            vm.heap.tracker().check_time_every(rep)?;
         }
         result.into_inner()
     };
@@ -920,11 +921,11 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Deque> {
         let (copy, vm) = guard.as_parts_mut();
         memo.insert(source, copy, vm)?;
         let len = self.get(vm.heap).len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let state = self.get(vm.heap).state();
         for index in 0.. {
             let (_, vm) = guard.as_parts_mut();
-            vm.heap.tracker.check_time_every(index)?;
+            vm.heap.tracker().check_time_every(index)?;
             // As `DequeIterator` does, and for the reason the list loop re-reads
             // its length: a structural mutation mid-walk invalidates the walk.
             if self.get(vm.heap).state() != state {

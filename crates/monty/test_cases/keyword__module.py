@@ -8,7 +8,7 @@ assert keyword.__all__ == ['iskeyword', 'issoftkeyword', 'kwlist', 'softkwlist']
 assert len(kwlist) == 35
 assert kwlist[:5] == ['False', 'None', 'True', 'and', 'as']
 assert 'async' in kwlist
-assert softkwlist == ['_', 'case', 'match', 'type']
+assert softkwlist == ['_', 'case', 'lazy', 'match', 'type']
 
 # === Predicates ===
 assert iskeyword('for') is True

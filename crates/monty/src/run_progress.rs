@@ -18,7 +18,7 @@ use crate::{
     bytecode::{ExecutionState, FrameExit, PendingImport, PendingLookupEffect, SuspendedExecution, VM, VMSnapshot},
     defer_drop_mut,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, Heap, HeapReader},
+    heap::{DropGuard, DropWithContext, Heap, TrackedHeap},
     intern::Interns,
     object_bridge::MontyObjectExt,
     os_dispatch::{PendingEffect, PostConversionEffect, SleepDestination, release_pending_effect},
@@ -58,9 +58,11 @@ impl RunProgress {
             Self::FunctionCall(FunctionCall { snapshot, .. })
             | Self::OsCall(OsCall { snapshot, .. })
             | Self::NameLookup(NameLookup { snapshot, .. }) => {
-                Some((&mut snapshot.heap, &mut snapshot.executor.tables.interns))
+                Some((&mut snapshot.heap.heap, &mut snapshot.executor.tables.interns))
             }
-            Self::ResolveFutures(ResolveFutures { heap, executor, .. }) => Some((heap, &mut executor.tables.interns)),
+            Self::ResolveFutures(ResolveFutures { heap, executor, .. }) => {
+                Some((&mut heap.heap, &mut executor.tables.interns))
+            }
             Self::Complete(_) => None,
         }
     }
@@ -608,7 +610,7 @@ pub(crate) fn answer_unserved_lookups(mut result: RunResult<FrameExit>, vm: &mut
                     class_name,
                     type_object,
                 };
-                (scope, name.into_string(vm.interns), effect)
+                (scope, name, effect)
             }
             other => return Ok(other),
         };
@@ -652,7 +654,8 @@ pub struct ResolveFutures {
     /// Persistent state and suspended VM execution.
     vm_state: SuspendedExecution,
     /// The heap containing all allocated objects.
-    heap: Heap,
+    #[serde(deserialize_with = "crate::dump_upgrade::names::deserialize_heap")]
+    heap: TrackedHeap,
     /// The pending call_ids that this snapshot is waiting on.
     pending_call_ids: Vec<u32>,
     /// Where the main task's blocked `await` is in the source.
@@ -664,7 +667,7 @@ impl ResolveFutures {
     fn new(
         executor: Executor,
         vm_state: SuspendedExecution,
-        heap: Heap,
+        heap: TrackedHeap,
         pending_call_ids: Vec<u32>,
         position: SourceRange,
     ) -> Self {
@@ -727,7 +730,7 @@ impl ResolveFutures {
         let SuspendedExecution { state, snapshot } = vm_state;
         let mut state_guard = DropGuard::new(state, &mut heap);
         let (state, heap_ref) = state_guard.as_parts_mut();
-        let snapshot = HeapReader::with(heap_ref, &mut (&mut executor, state), |reader, (executor, state)| {
+        let snapshot = heap_ref.with(&mut (&mut executor, state), |reader, (executor, state)| {
             let mut vm = VM::restore(
                 snapshot,
                 state,
@@ -830,7 +833,8 @@ pub(crate) struct Snapshot {
     /// Persistent state and suspended VM execution.
     pub(crate) vm_state: SuspendedExecution,
     /// The heap containing all allocated objects.
-    pub(crate) heap: Heap,
+    #[serde(deserialize_with = "crate::dump_upgrade::names::deserialize_heap")]
+    pub(crate) heap: TrackedHeap,
 }
 
 impl Snapshot {
@@ -986,7 +990,7 @@ pub(crate) fn resume_with_result(
 fn resume_run(
     mut executor: Executor,
     suspended: SuspendedExecution,
-    mut heap: Heap,
+    mut heap: TrackedHeap,
     print: PrintWriter<'_>,
     execute: impl FnOnce(&mut VM<'_>) -> RunResult<FrameExit>,
 ) -> Result<RunProgress, MontyException> {
@@ -1008,28 +1012,24 @@ pub(crate) fn resume_vm(
     snapshot: VMSnapshot,
     executor: &mut Executor,
     state: &mut ExecutionState,
-    heap: &mut Heap,
+    heap: &mut TrackedHeap,
     print: PrintWriter<'_>,
     execute: impl FnOnce(&mut VM<'_>) -> Result<FrameExit, RunError>,
 ) -> (ConvertedExit, Option<VMSnapshot>) {
-    HeapReader::with(
-        heap,
-        &mut (executor, state, print),
-        |reader, (executor, state, print)| {
-            let mut vm = VM::restore(
-                snapshot,
-                state,
-                &mut executor.tables,
-                &executor.program,
-                reader,
-                print.reborrow(),
-            );
-            let result = execute(&mut vm);
-            let converted = convert_frame_exit(result, &mut vm);
-            let vm_state = check_snapshot_from_converted(&converted, vm);
-            (converted, vm_state)
-        },
-    )
+    heap.with(&mut (executor, state, print), |reader, (executor, state, print)| {
+        let mut vm = VM::restore(
+            snapshot,
+            state,
+            &mut executor.tables,
+            &executor.program,
+            reader,
+            print.reborrow(),
+        );
+        let result = execute(&mut vm);
+        let converted = convert_frame_exit(result, &mut vm);
+        let vm_state = check_snapshot_from_converted(&converted, vm);
+        (converted, vm_state)
+    })
 }
 
 pub use monty_types::{ExtFunctionResult, NameLookupResult};
@@ -1130,10 +1130,9 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
             ..
         }) => {
             let position = vm.suspension_position();
-            let name = function_name.into_string(vm.interns);
             match vm.export_on_clock(|vm| args.into_call_args(vm)) {
                 Ok(args) => ConvertedExit::FunctionCall {
-                    function_name: name,
+                    function_name,
                     args,
                     call_id: call_id.raw(),
                     object_id: None,
@@ -1169,10 +1168,9 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
             object_id,
         }) => {
             let position = vm.suspension_position();
-            let name = method_name.into_string(vm.interns);
             match vm.export_on_clock(|vm| args.into_call_args(vm)) {
                 Ok(args) => ConvertedExit::FunctionCall {
-                    function_name: name,
+                    function_name: method_name,
                     args,
                     call_id: call_id.raw(),
                     object_id: Some(object_id),
@@ -1216,7 +1214,7 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
             // consume the effect (or the next `convert_frame_exit` releases it).
             vm.pending_lookup_effect = effect;
             ConvertedExit::NameLookup {
-                name: name.into_string(vm.interns),
+                name,
                 scope: LookupScope::Attr {
                     object_id,
                     class_name,
@@ -1249,7 +1247,7 @@ pub(crate) fn build_run_progress(
     converted: ConvertedExit,
     vm_state: Option<SuspendedExecution>,
     executor: Executor,
-    heap: Heap,
+    heap: TrackedHeap,
 ) -> Result<RunProgress, MontyException> {
     let Some(vm_state) = vm_state else {
         return match converted {

@@ -48,7 +48,7 @@ use crate::{exception_private::RunResult, heap::Heap, value::Value};
 /// Typical use:
 ///
 /// ```ignore
-/// let mut builder = StringBuilder::with_capacity(cap, &vm.heap.tracker)?;
+/// let mut builder = StringBuilder::with_capacity(cap, vm.heap.tracker())?;
 /// builder.push_str(prefix)?;
 /// for _ in 0..pad { builder.push(fill)?; }
 /// builder.finish(vm.heap)
@@ -120,6 +120,16 @@ impl<'t> StringBuilder<'t> {
         self.ensure(needed)?;
         self.inner.push_str(s);
         Ok(())
+    }
+
+    /// Appends formatted text, surfacing any resource error immediately.
+    pub fn push_fmt(&mut self, args: fmt::Arguments<'_>) -> RunResult<()> {
+        let result = fmt::Write::write_fmt(self, args);
+        if let Some(error) = self.pending_error.take() {
+            Err(error.into())
+        } else {
+            result.map_err(Into::into)
+        }
     }
 
     /// Appends `count` copies of `c`, in chunks with the tracker's clock polled
@@ -219,6 +229,16 @@ impl<'t> BytesBuilder<'t> {
             remaining -= take;
         }
         Ok(())
+    }
+
+    /// Returns the number of bytes written.
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Whether no bytes have been written.
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
     }
 
     /// Consumes the builder and returns the bytes.
