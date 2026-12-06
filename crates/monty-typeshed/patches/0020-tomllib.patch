@@ -2,7 +2,7 @@ Exclude the unsupported parse_float callback and require a binary file for load(
 
 --- a/tomllib.pyi
 +++ b/tomllib.pyi
-@@ -1,26 +1,12 @@
+@@ -1,27 +1,12 @@
 -import sys
 -from _typeshed import SupportsRead
 -from collections.abc import Callable
@@ -21,15 +21,16 @@ Exclude the unsupported parse_float callback and require a binary file for load(
 -        pos: int
 -        lineno: int
 -        colno: int
++# Inside the sandbox the exception is message-only: the `msg` / `doc` / `pos` /
++# `lineno` / `colno` attributes CPython 3.14 adds are not available.
++class TOMLDecodeError(ValueError): ...
+ 
 -        @overload
 -        def __init__(self, msg: str, doc: str, pos: int) -> None: ...
 -        @overload
 -        @deprecated("Deprecated since Python 3.14. Set the 'msg', 'doc' and 'pos' arguments only.")
 -        def __init__(self, msg: str | type = ..., doc: str | type = ..., pos: int | type = ..., *args: Any) -> None: ...
-+# Inside the sandbox the exception is message-only: the `msg` / `doc` / `pos` /
-+# `lineno` / `colno` attributes CPython 3.14 adds are not available.
-+class TOMLDecodeError(ValueError): ...
- 
+-
 -else:
 -    class TOMLDecodeError(ValueError): ...
 -

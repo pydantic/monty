@@ -9,7 +9,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  import _sitebuiltins
  import _typeshed
  import sys
-@@ -16,7 +17,6 @@
+@@ -17,7 +18,6 @@
      OpenTextMode,
      ReadableBuffer,
      SupportsAdd,
@@ -17,64 +17,80 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
      SupportsAnext,
      SupportsDivMod,
      SupportsFlush,
-@@ -32,7 +32,6 @@
+@@ -37,8 +37,7 @@
  )
- from collections.abc import Awaitable, Callable, Iterable, Iterator, MutableSet, Reversible, Set as AbstractSet, Sized
+ from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator, MutableSet, Set as AbstractSet, Sized
  from io import BufferedRandom, BufferedReader, BufferedWriter, FileIO, TextIOWrapper
 -from os import PathLike
- from types import CellType, CodeType, GenericAlias, TracebackType
+-from types import CellType, CodeType, EllipsisType, GenericAlias, NotImplementedType, TracebackType, UnionType
++from types import CellType, CodeType, GenericAlias, TracebackType
  
  # mypy crashes if any of {ByteString, Sequence, MutableSequence, Mapping, MutableMapping}
-@@ -146,41 +145,29 @@
+ # are imported from collections.abc in builtins.pyi
+@@ -156,20 +155,16 @@
      @property
      def __func__(self) -> Callable[_P, _R_co]: ...
      @property
 -    def __isabstractmethod__(self) -> bool: ...
+-    def __init__(self, f: Callable[_P, _R_co], /) -> None: ...
+-
+-    @overload
+-    def __get__(self, instance: None, owner: type, /) -> Callable[_P, _R_co]: ...
+-    @overload
+-    def __get__(self, instance: _T, owner: type[_T] | None = None, /) -> Callable[_P, _R_co]: ...
+-
 +    def __name__(self) -> str: ...
-+    @property
-+    def __wrapped__(self) -> Callable[_P, _R_co]: ...
-     def __init__(self, f: Callable[_P, _R_co], /) -> None: ...
-     @overload
-     def __get__(self, instance: None, owner: type, /) -> Callable[_P, _R_co]: ...
-     @overload
-     def __get__(self, instance: _T, owner: type[_T] | None = None, /) -> Callable[_P, _R_co]: ...
--    if sys.version_info >= (3, 10):
--        __name__: str
--        __qualname__: str
--        @property
--        def __wrapped__(self) -> Callable[_P, _R_co]: ...
--        def __call__(self, *args: _P.args, **kwargs: _P.kwargs) -> _R_co: ...
+     @property
+     def __wrapped__(self) -> Callable[_P, _R_co]: ...
++    def __init__(self, f: Callable[_P, _R_co], /) -> None: ...
++
++    @overload
++    def __get__(self, instance: None, owner: type, /) -> Callable[_P, _R_co]: ...
++    @overload
++    def __get__(self, instance: _T, owner: type[_T] | None = None, /) -> Callable[_P, _R_co]: ...
+     def __call__(self, *args: _P.args, **kwargs: _P.kwargs) -> _R_co: ...
 -    if sys.version_info >= (3, 14):
 -        def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
 -        __annotate__: AnnotateFunc | None
-+    def __call__(self, *args: _P.args, **kwargs: _P.kwargs) -> _R_co: ...
  
  @disjoint_base
  class classmethod(Generic[_T, _P, _R_co]):
+@@ -178,19 +173,15 @@
      @property
      def __func__(self) -> Callable[Concatenate[type[_T], _P], _R_co]: ...
      @property
 -    def __isabstractmethod__(self) -> bool: ...
+-    def __init__(self, f: Callable[Concatenate[type[_T], _P], _R_co], /) -> None: ...
+-
+-    @overload
+-    def __get__(self, instance: _T, owner: type[_T] | None = None, /) -> Callable[_P, _R_co]: ...
+-    @overload
+-    def __get__(self, instance: None, owner: type[_T], /) -> Callable[_P, _R_co]: ...
+-
 +    def __name__(self) -> str: ...
-+    @property
-+    def __wrapped__(self) -> Callable[Concatenate[type[_T], _P], _R_co]: ...
-     def __init__(self, f: Callable[Concatenate[type[_T], _P], _R_co], /) -> None: ...
-     @overload
-     def __get__(self, instance: _T, owner: type[_T] | None = None, /) -> Callable[_P, _R_co]: ...
-     @overload
-     def __get__(self, instance: None, owner: type[_T], /) -> Callable[_P, _R_co]: ...
--    if sys.version_info >= (3, 10):
--        __name__: str
--        __qualname__: str
--        @property
--        def __wrapped__(self) -> Callable[Concatenate[type[_T], _P], _R_co]: ...
+     @property
+     def __wrapped__(self) -> Callable[Concatenate[type[_T], _P], _R_co]: ...
 -    if sys.version_info >= (3, 14):
 -        def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
 -        __annotate__: AnnotateFunc | None
++    def __init__(self, f: Callable[Concatenate[type[_T], _P], _R_co], /) -> None: ...
++
++    @overload
++    def __get__(self, instance: _T, owner: type[_T] | None = None, /) -> Callable[_P, _R_co]: ...
++    @overload
++    def __get__(self, instance: None, owner: type[_T], /) -> Callable[_P, _R_co]: ...
  
  @disjoint_base
  class type:
-@@ -765,206 +752,9 @@
+@@ -247,7 +238,6 @@
+     ) -> _typeshed.Self: ...
+ 
+     def __call__(self, *args: Any, **kwds: Any) -> Any: ...
+-    def __subclasses__(self: type[_T]) -> list[type[_T]]: ...
+     # Note: the documentation doesn't specify what the return type is, the standard
+     # implementation seems to be returning a list.
+     def mro(self) -> list[type]: ...
+@@ -873,223 +863,9 @@
  
      def __buffer__(self, flags: int, /) -> memoryview: ...
  
@@ -86,6 +102,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    def __init__(self, ints: Iterable[SupportsIndex] | SupportsIndex | ReadableBuffer, /) -> None: ...
 -    @overload
 -    def __init__(self, string: str, /, encoding: str, errors: str = "strict") -> None: ...
+-
 -    def append(self, item: SupportsIndex, /) -> None: ...
 -    def capitalize(self) -> bytearray: ...
 -    def center(self, width: SupportsIndex, fillchar: bytes = b" ", /) -> bytearray: ...
@@ -128,7 +145,12 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    def remove(self, value: int, /) -> None: ...
 -    def removeprefix(self, prefix: ReadableBuffer, /) -> bytearray: ...
 -    def removesuffix(self, suffix: ReadableBuffer, /) -> bytearray: ...
--    def replace(self, old: ReadableBuffer, new: ReadableBuffer, count: SupportsIndex = -1, /) -> bytearray: ...
+-    if sys.version_info >= (3, 15):
+-        def replace(self, old: ReadableBuffer, new: ReadableBuffer, /, count: SupportsIndex = -1) -> bytearray: ...
+-
+-    else:
+-        def replace(self, old: ReadableBuffer, new: ReadableBuffer, count: SupportsIndex = -1, /) -> bytearray: ...
+-
 -    def rfind(
 -        self, sub: ReadableBuffer | SupportsIndex, start: SupportsIndex | None = None, end: SupportsIndex | None = None, /
 -    ) -> int: ...
@@ -152,8 +174,12 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    def swapcase(self) -> bytearray: ...
 -    def title(self) -> bytearray: ...
 -    def translate(self, table: ReadableBuffer | None, /, delete: bytes = b"") -> bytearray: ...
+-    if sys.version_info >= (3, 15):
+-        def take_bytes(self, n: int | None = None, /) -> bytes: ...
+-
 -    def upper(self) -> bytearray: ...
 -    def zfill(self, width: SupportsIndex, /) -> bytearray: ...
+-
 -    if sys.version_info >= (3, 14):
 -        @classmethod
 -        def fromhex(cls, string: str | ReadableBuffer, /) -> Self: ...
@@ -166,14 +192,17 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    def __len__(self) -> int: ...
 -    def __iter__(self) -> Iterator[int]: ...
 -    __hash__: ClassVar[None]  # type: ignore[assignment]
+-
 -    @overload
 -    def __getitem__(self, key: SupportsIndex, /) -> int: ...
 -    @overload
 -    def __getitem__(self, key: slice[SupportsIndex | None], /) -> bytearray: ...
+-
 -    @overload
 -    def __setitem__(self, key: SupportsIndex, value: SupportsIndex, /) -> None: ...
 -    @overload
 -    def __setitem__(self, key: slice[SupportsIndex | None], value: Iterable[SupportsIndex] | bytes, /) -> None: ...
+-
 -    def __delitem__(self, key: SupportsIndex | slice[SupportsIndex | None], /) -> None: ...
 -    def __add__(self, value: ReadableBuffer, /) -> bytearray: ...
 -    # The superclass wants us to accept Iterable[int], but that fails at runtime.
@@ -181,7 +210,9 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    def __mul__(self, value: SupportsIndex, /) -> bytearray: ...
 -    def __rmul__(self, value: SupportsIndex, /) -> bytearray: ...
 -    def __imul__(self, value: SupportsIndex, /) -> Self: ...
--    def __mod__(self, value: Any, /) -> bytes: ...
+-    # The format string chooses the conversion, including numbers and %a/%r (PEP 461).
+-    def __mod__(self, value: Any, /) -> bytearray: ...
+-    def __rmod__(self, value: bytearray, /) -> bytearray: ...
 -    # Incompatible with Sequence.__contains__
 -    def __contains__(self, key: SupportsIndex | ReadableBuffer, /) -> bool: ...  # type: ignore[override]
 -    def __eq__(self, value: object, /) -> bool: ...
@@ -230,11 +261,12 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    def __enter__(self) -> Self: ...
 -    def __exit__(
 -        self,
--        exc_type: type[BaseException] | None,  # noqa: PYI036 # This is the module declaring BaseException
+-        exc_type: type[BaseException] | None,  # ruff: ignore[bad-exit-annotation] # This is the module declaring BaseException
 -        exc_val: BaseException | None,
 -        exc_tb: TracebackType | None,
 -        /,
 -    ) -> None: ...
+-
 -    @overload
 -    def cast(self, format: Literal["c", "@c"], shape: list[int] | tuple[int, ...] = ...) -> memoryview[bytes]: ...
 -    @overload
@@ -242,27 +274,27 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    @overload
 -    def cast(self, format: Literal["?"], shape: list[int] | tuple[int, ...] = ...) -> memoryview[bool]: ...
 -    @overload
--    def cast(self, format: _IntegerFormats, shape: list[int] | tuple[int, ...] = ...) -> memoryview: ...
+-    def cast(self, format: _IntegerFormats, shape: list[int] | tuple[int, ...] = ...) -> memoryview[int]: ...
+-
 -    @overload
 -    def __getitem__(self, key: SupportsIndex | tuple[SupportsIndex, ...], /) -> _I: ...
 -    @overload
 -    def __getitem__(self, key: slice[SupportsIndex | None], /) -> memoryview[_I]: ...
+-
 -    def __contains__(self, x: object, /) -> bool: ...
 -    def __iter__(self) -> Iterator[_I]: ...
 -    def __len__(self) -> int: ...
 -    def __eq__(self, value: object, /) -> bool: ...
 -    def __hash__(self) -> int: ...
+-
 -    @overload
 -    def __setitem__(self, key: slice[SupportsIndex | None], value: ReadableBuffer, /) -> None: ...
 -    @overload
 -    def __setitem__(self, key: SupportsIndex | tuple[SupportsIndex, ...], value: _I, /) -> None: ...
--    if sys.version_info >= (3, 10):
--        def tobytes(self, order: Literal["C", "F", "A"] | None = "C") -> bytes: ...
--    else:
--        def tobytes(self, order: Literal["C", "F", "A"] | None = None) -> bytes: ...
 -
+-    def tobytes(self, order: Literal["C", "F", "A"] | None = "C") -> bytes: ...
 -    def tolist(self) -> list[int]: ...
--    def toreadonly(self) -> memoryview: ...
+-    def toreadonly(self) -> memoryview[_I]: ...
 -    def release(self) -> None: ...
 -    def hex(self, sep: str | bytes = ..., bytes_per_sep: SupportsIndex = 1) -> str: ...
 -    def __buffer__(self, flags: int, /) -> memoryview: ...
@@ -270,6 +302,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    if sys.version_info >= (3, 14):
 -        def index(self, value: object, start: SupportsIndex = 0, stop: SupportsIndex = sys.maxsize, /) -> int: ...
 -        def count(self, value: object, /) -> int: ...
+-
 -    else:
 -        # These are inherited from the Sequence ABC, but don't actually exist on memoryview.
 -        # See https://github.com/python/cpython/issues/125420
@@ -281,7 +314,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @final
  class bool(int):
-@@ -1064,57 +854,6 @@
+@@ -1205,57 +981,6 @@
      def count(self, value: Any, /) -> int: ...
      def index(self, value: Any, start: SupportsIndex = 0, stop: SupportsIndex = sys.maxsize, /) -> int: ...
      def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
@@ -307,9 +340,8 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    if sys.version_info >= (3, 14):
 -        __annotate__: AnnotateFunc | None
 -    __kwdefaults__: dict[str, Any] | None
--    if sys.version_info >= (3, 10):
--        @property
--        def __builtins__(self) -> dict[str, Any]: ...
+-    @property
+-    def __builtins__(self) -> dict[str, Any]: ...
 -    if sys.version_info >= (3, 12):
 -        __type_params__: tuple[TypeVar | ParamSpec | TypeVarTuple, ...]
 -
@@ -324,6 +356,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -            closure: tuple[CellType, ...] | None = None,
 -            kwdefaults: dict[str, object] | None = None,
 -        ) -> Self: ...
+-
 -    else:
 -        def __new__(
 -            cls,
@@ -339,131 +372,197 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class list(MutableSequence[_T]):
-@@ -1386,76 +1125,18 @@
+@@ -1672,131 +1397,18 @@
+ def all(iterable: Iterable[object], /) -> bool: ...
  def any(iterable: Iterable[object], /) -> bool: ...
  def ascii(obj: object, /) -> str: ...
- def bin(number: SupportsIndex, /) -> str: ...
+-
+-if sys.version_info >= (3, 15):
+-    def bin(integer: SupportsIndex, /) -> str: ...
+-
+-else:
+-    def bin(number: SupportsIndex, /) -> str: ...
+-
 -def breakpoint(*args: Any, **kws: Any) -> None: ...
 -def callable(obj: object, /) -> TypeIs[Callable[..., object]]: ...
++def bin(number: SupportsIndex, /) -> str: ...
  def chr(i: SupportsIndex, /) -> str: ...
- 
- if sys.version_info >= (3, 10):
--    def aiter(async_iterable: SupportsAiter[_SupportsAnextT_co], /) -> _SupportsAnextT_co: ...
-     @type_check_only
-     class _SupportsSynchronousAnext(Protocol[_AwaitableT_co]):
-         def __anext__(self) -> _AwaitableT_co: ...
- 
--    @overload
--    # `anext` is not, in fact, an async function. When default is not provided
--    # `anext` is just a passthrough for `obj.__anext__`
--    # See discussion in #7491 and pure-Python implementation of `anext` at https://github.com/python/cpython/blob/ea786a882b9ed4261eafabad6011bc7ef3b5bf94/Lib/test/test_asyncgen.py#L52-L80
--    def anext(i: _SupportsSynchronousAnext[_AwaitableT], /) -> _AwaitableT: ...
--    @overload
--    async def anext(i: SupportsAnext[_T], default: _VT, /) -> _T | _VT: ...
+-def aiter(async_iterable: SupportsAiter[_SupportsAnextT_co], /) -> _SupportsAnextT_co: ...
+-
+-@type_check_only
+-class _SupportsSynchronousAnext(Protocol[_AwaitableT_co]):
+-    def __anext__(self) -> _AwaitableT_co: ...
+-
+-@overload
+-# `anext` is not, in fact, an async function. When default is not provided
+-# `anext` is just a passthrough for `obj.__anext__`
+-# See discussion in #7491 and pure-Python implementation of `anext` at https://github.com/python/cpython/blob/ea786a882b9ed4261eafabad6011bc7ef3b5bf94/Lib/test/test_asyncgen.py#L52-L80
+-def anext(i: _SupportsSynchronousAnext[_AwaitableT], /) -> _AwaitableT: ...
+-@overload
+-async def anext(i: SupportsAnext[_T], default: _VT, /) -> _T | _VT: ...
 -
 -# compile() returns a CodeType, unless the flags argument includes PyCF_ONLY_AST (=1024),
 -# in which case it returns ast.AST. We have overloads for flag 0 (the default) and for
 -# explicitly passing PyCF_ONLY_AST. We fall back to Any for other values of flags.
--@overload
--def compile(
--    source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
--    filename: str | bytes | PathLike[Any],
--    mode: str,
--    flags: Literal[0],
--    dont_inherit: bool = False,
--    optimize: int = -1,
--    *,
--    _feature_version: int = -1,
--) -> CodeType: ...
--@overload
--def compile(
--    source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
--    filename: str | bytes | PathLike[Any],
--    mode: str,
--    *,
--    dont_inherit: bool = False,
--    optimize: int = -1,
--    _feature_version: int = -1,
--) -> CodeType: ...
--@overload
--def compile(
--    source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
--    filename: str | bytes | PathLike[Any],
--    mode: str,
--    flags: Literal[1024],
--    dont_inherit: bool = False,
--    optimize: int = -1,
--    *,
--    _feature_version: int = -1,
--) -> _ast.AST: ...
--@overload
--def compile(
--    source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
--    filename: str | bytes | PathLike[Any],
--    mode: str,
--    flags: int,
--    dont_inherit: bool = False,
--    optimize: int = -1,
--    *,
--    _feature_version: int = -1,
--) -> Any: ...
--
+-if sys.version_info >= (3, 15):
+-    @overload
+-    def compile(
+-        source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
+-        filename: str | bytes | PathLike[Any],
+-        mode: str,
+-        flags: Literal[0],
+-        dont_inherit: bool = False,
+-        optimize: int = -1,
+-        *,
+-        module: str | None = None,
+-        _feature_version: int = -1,
+-    ) -> CodeType: ...
+-    @overload
+-    def compile(
+-        source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
+-        filename: str | bytes | PathLike[Any],
+-        mode: str,
+-        *,
+-        dont_inherit: bool = False,
+-        optimize: int = -1,
+-        module: str | None = None,
+-        _feature_version: int = -1,
+-    ) -> CodeType: ...
+-    @overload
+-    def compile(
+-        source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
+-        filename: str | bytes | PathLike[Any],
+-        mode: str,
+-        flags: Literal[1024],
+-        dont_inherit: bool = False,
+-        optimize: int = -1,
+-        *,
+-        module: str | None = None,
+-        _feature_version: int = -1,
+-    ) -> _ast.AST: ...
+-    @overload
+-    def compile(
+-        source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
+-        filename: str | bytes | PathLike[Any],
+-        mode: str,
+-        flags: int,
+-        dont_inherit: bool = False,
+-        optimize: int = -1,
+-        *,
+-        module: str | None = None,
+-        _feature_version: int = -1,
+-    ) -> Any: ...
+-else:
+-    @overload
+-    def compile(
+-        source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
+-        filename: str | bytes | PathLike[Any],
+-        mode: str,
+-        flags: Literal[0],
+-        dont_inherit: bool = False,
+-        optimize: int = -1,
+-        *,
+-        _feature_version: int = -1,
+-    ) -> CodeType: ...
+-    @overload
+-    def compile(
+-        source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
+-        filename: str | bytes | PathLike[Any],
+-        mode: str,
+-        *,
+-        dont_inherit: bool = False,
+-        optimize: int = -1,
+-        _feature_version: int = -1,
+-    ) -> CodeType: ...
+-    @overload
+-    def compile(
+-        source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
+-        filename: str | bytes | PathLike[Any],
+-        mode: str,
+-        flags: Literal[1024],
+-        dont_inherit: bool = False,
+-        optimize: int = -1,
+-        *,
+-        _feature_version: int = -1,
+-    ) -> _ast.AST: ...
+-    @overload
+-    def compile(
+-        source: str | ReadableBuffer | _ast.Module | _ast.Expression | _ast.Interactive,
+-        filename: str | bytes | PathLike[Any],
+-        mode: str,
+-        flags: int,
+-        dont_inherit: bool = False,
+-        optimize: int = -1,
+-        *,
+-        _feature_version: int = -1,
+-    ) -> Any: ...
++
++if sys.version_info >= (3, 10):
++    @type_check_only
++    class _SupportsSynchronousAnext(Protocol[_AwaitableT_co]):
++        def __anext__(self) -> _AwaitableT_co: ...
+ 
  copyright: _sitebuiltins._Printer
  credits: _sitebuiltins._Printer
  
  def delattr(obj: object, name: str, /) -> None: ...
 -def dir(o: object = ..., /) -> list[str]: ...
-+
+ 
  @overload
  def divmod(x: SupportsDivMod[_T_contra, _T_co], y: _T_contra, /) -> _T_co: ...
- @overload
-@@ -1540,7 +1221,6 @@
+@@ -1902,8 +1514,6 @@
  def getattr(o: object, name: str, default: dict[Any, Any], /) -> Any | dict[Any, Any]: ...
  @overload
  def getattr(o: object, name: str, default: _T, /) -> Any | _T: ...
+-
 -def globals() -> dict[str, Any]: ...
  def hasattr(obj: object, name: str, /) -> bool: ...
  def hash(obj: object, /) -> int: ...
  
-@@ -1548,7 +1228,6 @@
+@@ -1916,8 +1526,6 @@
+     def hex(number: SupportsIndex, /) -> str: ...
  
- def hex(number: SupportsIndex, /) -> str: ...
  def id(obj: object, /) -> int: ...
 -def input(prompt: object = "", /) -> str: ...
+-
  @type_check_only
  class _GetItemIterable(Protocol[_T_co]):
      def __getitem__(self, i: int, /) -> _T_co: ...
-@@ -1574,6 +1253,7 @@
- license: _sitebuiltins._Printer
- 
- def locals() -> dict[str, Any]: ...
-+
- @disjoint_base
- class map(Generic[_S]):
-     # 3.14 adds `strict` argument.
-@@ -1910,8 +1590,6 @@
+@@ -2291,8 +1899,6 @@
  @overload
  def round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T: ...
  
 -# See https://github.com/python/typeshed/pull/6292#discussion_r748875189
 -# for why arg 3 of `setattr` should be annotated with `Any` and not `object`
  def setattr(obj: object, name: str, value: Any, /) -> None: ...
+ 
+ if sys.version_info >= (3, 15):
+@@ -2305,8 +1911,8 @@
+         def __deepcopy__(self, memo: Any, /) -> sentinel: ...
+         # `other` can be any legal form for unions.
+         # `x | x` creates a `sentinel` instance if `x` is a sentinel, not a `UnionType` instance.
+-        def __or__(self, other: Any, /) -> UnionType | sentinel: ...
+-        def __ror__(self, other: Any, /) -> UnionType | sentinel: ...
++        def __or__(self, other: Any, /) -> types.UnionType | sentinel: ...
++        def __ror__(self, other: Any, /) -> types.UnionType | sentinel: ...
+ 
  @overload
  def sorted(
-@@ -1939,12 +1617,6 @@
+@@ -2333,13 +1939,6 @@
+ def sum(iterable: Iterable[_SupportsSumNoDefaultT], /) -> _SupportsSumNoDefaultT | Literal[0]: ...
  @overload
  def sum(iterable: Iterable[_AddableT1], /, start: _AddableT2) -> _AddableT1 | _AddableT2: ...
- 
+-
 -# The argument to `vars()` has to have a `__dict__` attribute, so the second overload can't be annotated with `object`
 -# (A "SupportsDunderDict" protocol doesn't work)
 -@overload
 -def vars(object: type, /) -> types.MappingProxyType[str, Any]: ...
 -@overload
 -def vars(object: Any = ..., /) -> dict[str, Any]: ...
+ 
  @disjoint_base
  class zip(Generic[_T_co]):
-     if sys.version_info >= (3, 10):
-@@ -2027,17 +1699,6 @@
+@@ -2386,29 +1985,18 @@
      def __iter__(self) -> Self: ...
      def __next__(self) -> _T_co: ...
  
@@ -476,24 +575,36 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    fromlist: Sequence[str] | None = (),
 -    level: int = 0,
 -) -> types.ModuleType: ...
+-
+-if sys.version_info >= (3, 15):
+-    def __lazy_import__(
+-        name: str,
+-        globals: Mapping[str, object] | None = None,
+-        locals: Mapping[str, object] | None = None,
+-        fromlist: Sequence[str] | None = (),
+-        level: int = 0,
+-    ) -> types.LazyImportType: ...
+-
 -def __build_class__(func: Callable[[], CellType | Any], name: str, /, *bases: Any, metaclass: Any = ..., **kwds: Any) -> Any: ...
 -
- if sys.version_info >= (3, 10):
-     from types import EllipsisType, NotImplementedType
+-Ellipsis: EllipsisType
+-NotImplemented: NotImplementedType
++if sys.version_info >= (3, 10):
++    from types import EllipsisType, NotImplementedType
++
++    # Backwards compatibility hack for folks who relied on the ellipsis type
++    # existing in typeshed in Python 3.9 and earlier.
++    ellipsis = EllipsisType
++
++    Ellipsis: EllipsisType
++    NotImplemented: NotImplementedType
++else:
++
++    Ellipsis: ellipsis
  
-@@ -2048,11 +1709,6 @@
-     Ellipsis: EllipsisType
-     NotImplemented: NotImplementedType
- else:
--    # Actually the type of Ellipsis is <type 'ellipsis'>, but since it's
--    # not exposed anywhere under that name, we make it private here.
--    @final
--    @type_check_only
--    class ellipsis: ...
- 
-     Ellipsis: ellipsis
- 
-@@ -2082,7 +1738,6 @@
+ @disjoint_base
+ class BaseException:
+@@ -2430,7 +2018,6 @@
          __notes__: list[str]
          def add_note(self, note: str, /) -> None: ...
  
@@ -501,9 +612,9 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class KeyboardInterrupt(BaseException): ...
  
  @disjoint_base
-@@ -2123,17 +1778,9 @@
- else:
-     class AttributeError(Exception): ...
+@@ -2467,17 +2054,9 @@
+     name: str | None
+     obj: object
  
 -class BufferError(Exception): ...
 -class EOFError(Exception): ...
@@ -518,11 +629,11 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -        name_from: str | None  # undocumented
 +    def __init__(self, message: str = "", /) -> None: ...
  
- class LookupError(Exception): ...
- class MemoryError(Exception): ...
-@@ -2147,9 +1794,7 @@
- else:
-     class NameError(Exception): ...
+ if sys.version_info >= (3, 15):
+     class ImportCycleError(ImportError): ...
+@@ -2490,9 +2069,7 @@
+     def __init__(self, *args: object, name: str | None = None) -> None: ...
+     name: str | None
  
 -class ReferenceError(Exception): ...
  class RuntimeError(Exception): ...
@@ -530,7 +641,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class SyntaxError(Exception):
-@@ -2181,10 +1826,8 @@
+@@ -2522,10 +2099,8 @@
      # If you provide more than two arguments, it still creates the SyntaxError, but
      # the arguments from the info tuple are not parsed. This form is omitted.
  
@@ -541,7 +652,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class OverflowError(ArithmeticError): ...
  class ZeroDivisionError(ArithmeticError): ...
  class ModuleNotFoundError(ImportError): ...
-@@ -2195,136 +1838,25 @@
+@@ -2536,140 +2111,25 @@
  class BlockingIOError(OSError):
      characters_written: int
  
@@ -603,9 +714,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -class UnicodeWarning(Warning): ...
 -class BytesWarning(Warning): ...
 -class ResourceWarning(Warning): ...
--
--if sys.version_info >= (3, 10):
--    class EncodingWarning(Warning): ...
+-class EncodingWarning(Warning): ...
 +
 +@disjoint_base
 +class UnicodeDecodeError(ValueError):
@@ -630,6 +739,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -        def message(self) -> str: ...
 -        @property
 -        def exceptions(self) -> tuple[_BaseExceptionT_co | BaseExceptionGroup[_BaseExceptionT_co], ...]: ...
+-
 -        @overload
 -        def subgroup(
 -            self, matcher_value: type[_ExceptionT] | tuple[type[_ExceptionT], ...], /
@@ -642,6 +752,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -        def subgroup(
 -            self, matcher_value: Callable[[_BaseExceptionT_co | Self], bool], /
 -        ) -> BaseExceptionGroup[_BaseExceptionT_co] | None: ...
+-
 -        @overload
 -        def split(
 -            self, matcher_value: type[_ExceptionT] | tuple[type[_ExceptionT], ...], /
@@ -654,11 +765,13 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -        def split(
 -            self, matcher_value: Callable[[_BaseExceptionT_co | Self], bool], /
 -        ) -> tuple[BaseExceptionGroup[_BaseExceptionT_co] | None, BaseExceptionGroup[_BaseExceptionT_co] | None]: ...
+-
 -        # In reality it is `NonEmptySequence`:
 -        @overload
 -        def derive(self, excs: Sequence[_ExceptionT], /) -> ExceptionGroup[_ExceptionT]: ...
 -        @overload
 -        def derive(self, excs: Sequence[_BaseExceptionT], /) -> BaseExceptionGroup[_BaseExceptionT]: ...
+-
 -        def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
 -
 -    class ExceptionGroup(BaseExceptionGroup[_ExceptionT_co], Exception):
@@ -666,6 +779,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -        def __init__(self, message: str, exceptions: Sequence[_ExceptionT_co], /) -> None: ...
 -        @property
 -        def exceptions(self) -> tuple[_ExceptionT_co | ExceptionGroup[_ExceptionT_co], ...]: ...
+-
 -        # We accept a narrower type, but that's OK.
 -        @overload  # type: ignore[override]
 -        def subgroup(
@@ -675,6 +789,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -        def subgroup(
 -            self, matcher_value: Callable[[_ExceptionT_co | Self], bool], /
 -        ) -> ExceptionGroup[_ExceptionT_co] | None: ...
+-
 -        @overload  # type: ignore[override]
 -        def split(
 -            self, matcher_value: type[_ExceptionT] | tuple[type[_ExceptionT], ...], /

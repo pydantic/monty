@@ -2,11 +2,10 @@ Expose Monty's clocks, calendar conversions and struct_time without unsupported 
 
 --- a/time.pyi
 +++ b/time.pyi
-@@ -1,54 +1,22 @@
+@@ -1,51 +1,22 @@
 -import sys
--from _typeshed import structseq
--from typing import Any, Final, Literal, Protocol, SupportsFloat, SupportsIndex, final, type_check_only
--from typing_extensions import TypeAlias
+-from _typeshed import FloatInt, structseq
+-from typing import Any, Final, Literal, Protocol, SupportsFloat, SupportsIndex, TypeAlias, final, type_check_only
 +# Monty's `time` module: the clocks, `sleep()`, the conversion functions and the
 +# four zone constants it implements at runtime (see `crates/monty/src/modules/time.rs`).
 +# Upstream typeshed's `stdlib/time.pyi` is not vendored: `tzset`,
@@ -17,10 +16,9 @@ Expose Monty's clocks, calendar conversions and struct_time without unsupported 
 -_TimeTuple: TypeAlias = tuple[int, int, int, int, int, int, int, int, int]
 -
 -if sys.version_info >= (3, 15):
--    # anticipate on https://github.com/python/cpython/pull/139224
 -    _SupportsFloatOrIndex: TypeAlias = SupportsFloat | SupportsIndex
 -else:
--    # before, time functions only accept (subclass of) float, *not* SupportsFloat
+-    # time functions only accept float, *not* SupportsFloat
 -    _SupportsFloatOrIndex: TypeAlias = float | SupportsIndex
 -
 +timezone: int
@@ -62,15 +60,14 @@ Expose Monty's clocks, calendar conversions and struct_time without unsupported 
 -# https://github.com/python/typeshed/pull/6560#discussion_r767162532
 -@final
 -class struct_time(structseq[Any | int], _TimeTuple):
--    if sys.version_info >= (3, 10):
--        __match_args__: Final = ("tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday", "tm_isdst")
+-    __match_args__: Final = ("tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday", "tm_isdst")
 +    Unlike CPython's, `tm_gmtoff` and `tm_zone` are tuple items too, so `len()`
 +    is 11, and `time.struct_time` is not available as a name at runtime.
 +    """
  
      @property
      def tm_year(self) -> int: ...
-@@ -68,52 +36,28 @@
+@@ -65,52 +36,28 @@
      def tm_yday(self) -> int: ...
      @property
      def tm_isdst(self) -> int: ...
@@ -102,7 +99,7 @@ Expose Monty's clocks, calendar conversions and struct_time without unsupported 
 -    adjustable: bool
 -    implementation: str
 -    monotonic: bool
--    resolution: float
+-    resolution: FloatInt
 -
 -def get_clock_info(name: Literal["monotonic", "perf_counter", "process_time", "time", "thread_time"], /) -> _ClockInfo: ...
 +def time_ns() -> int: ...
@@ -115,7 +112,7 @@ Expose Monty's clocks, calendar conversions and struct_time without unsupported 
 -if sys.platform != "win32":
 -    def clock_getres(clk_id: int, /) -> float: ...  # Unix only
 -    def clock_gettime(clk_id: int, /) -> float: ...  # Unix only
--    def clock_settime(clk_id: int, time: float, /) -> None: ...  # Unix only
+-    def clock_settime(clk_id: int, time: FloatInt, /) -> None: ...  # Unix only
 -
 -if sys.platform != "win32":
 -    def clock_gettime_ns(clk_id: int, /) -> int: ...

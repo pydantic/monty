@@ -2,7 +2,7 @@ Do not re-export type_repr: Monty does not expose it in annotationlib.
 
 --- a/typing_extensions.pyi
 +++ b/typing_extensions.pyi
-@@ -151,7 +151,6 @@
+@@ -156,7 +156,6 @@
      "TypeGuard",
      "TypeIs",
      "TYPE_CHECKING",
@@ -10,7 +10,7 @@ Do not re-export type_repr: Monty does not expose it in annotationlib.
      "Never",
      "NoReturn",
      "ReadOnly",
-@@ -629,7 +628,7 @@
+@@ -659,7 +658,7 @@
  if sys.version_info >= (3, 14):
      from typing import evaluate_forward_ref as evaluate_forward_ref
  
@@ -19,11 +19,12 @@ Do not re-export type_repr: Monty does not expose it in annotationlib.
  else:
      class Format(enum.IntEnum):
          VALUE = 1
-@@ -697,7 +696,6 @@
+@@ -728,8 +727,6 @@
          format: Format | None = None,
          _recursive_guard: Container[str] = ...,
      ) -> AnnotationForm: ...
+-
 -    def type_repr(value: object) -> str: ...
  
  # PEP 661
- class Sentinel:
+ if sys.version_info >= (3, 15):

@@ -133,7 +133,6 @@ functools._CacheInfo
 hashlib.HASH
 hashlib.HASHXOF
 itertools._tee()
-datetime.date(2026, 1, 1).timetuple()
 datetime.datetime(2026, 1, 1).utctimetuple()
 tomllib.load(CustomReader())
 io.IOBase
@@ -160,17 +159,16 @@ asyncio.run(main(), debug=True)
     unsupported.py:29:1: error[missing-attribute] Module `hashlib` has no member `HASH`
     unsupported.py:30:1: error[missing-attribute] Module `hashlib` has no member `HASHXOF`
     unsupported.py:31:1: error[missing-argument] No argument provided for required parameter `_unavailable` of constructor `_tee.__new__`
-    unsupported.py:32:1: error[missing-attribute] Object of type `date` has no attribute `timetuple`
-    unsupported.py:33:1: error[missing-attribute] Object of type `datetime` has no attribute `utctimetuple`
-    unsupported.py:34:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
-    unsupported.py:35:1: error[missing-attribute] Module `io` has no member `IOBase`
-    unsupported.py:36:1: error[missing-attribute] Module `io` has no member `TextIOBase`
-    unsupported.py:37:1: error[missing-attribute] Module `io` has no member `FileIO`
-    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
-    unsupported.py:39:1: error[missing-attribute] Module `io` has no member `Reader`
-    unsupported.py:42:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
-    unsupported.py:43:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
-    unsupported.py:45:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
+    unsupported.py:32:1: error[missing-attribute] Object of type `datetime[None]` has no attribute `utctimetuple`
+    unsupported.py:33:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
+    unsupported.py:34:1: error[missing-attribute] Module `io` has no member `IOBase`
+    unsupported.py:35:1: error[missing-attribute] Module `io` has no member `TextIOBase`
+    unsupported.py:36:1: error[missing-attribute] Module `io` has no member `FileIO`
+    unsupported.py:37:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
+    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `Reader`
+    unsupported.py:41:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
+    unsupported.py:42:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
+    unsupported.py:44:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
     ");
 }
 
