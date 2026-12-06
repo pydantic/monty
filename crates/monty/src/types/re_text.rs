@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Visitor};
 use crate::{
     bytecode::VM,
     exception_private::RunResult,
-    heap::Heap,
+    heap::{Heap, HeapReader},
     types::{
         bytes::{allocate_bytes, bytes_repr_fmt},
         str::{InlineStr, string_repr_fmt},
@@ -77,9 +77,9 @@ impl<'a> ReInput<'a> {
     }
 
     /// Copies this slice into a Python value, preflighting any heap buffer.
-    pub(crate) fn to_value(self, heap: &Heap) -> RunResult<Value> {
+    pub(crate) fn to_value(self, heap: &HeapReader<'_>) -> RunResult<Value> {
         if self.is_bytes() || self.len() > InlineStr::CAPACITY {
-            heap.tracker.check_allocation(self.len())?;
+            heap.tracker().check_allocation(self.len())?;
         }
         Ok(self.copy_value(heap))
     }

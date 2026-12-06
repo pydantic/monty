@@ -197,7 +197,7 @@ fn check_scan_buffer(
 /// Buffers of other element types call [`ResourceTracker::check_growth`] directly.
 #[cold]
 pub(crate) fn check_value_buffer_growth(vm: &mut VM<'_>, len: usize, capacity: usize, item: Value) -> RunResult<Value> {
-    match vm.heap.tracker.check_growth(len, capacity, VALUE_SIZE) {
+    match vm.heap.tracker().check_growth(len, capacity, VALUE_SIZE) {
         Ok(()) => Ok(item),
         Err(err) => {
             item.drop_with(vm);

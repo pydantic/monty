@@ -754,7 +754,7 @@ impl NativeSession {
         )
     }
 
-    /// Reads one candidate file of a pending `import` call through this
+    /// Reads a candidate for a pending `import` or `import_stubs` through this
     /// feed's mounts without resuming the worker. Resolves to
     /// `{kind: 'moduleText', text}`, `{kind: 'moduleMissing'}`,
     /// `{kind: 'moduleReadError', excType, message}`, or `{kind: 'notMounted'}`

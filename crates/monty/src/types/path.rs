@@ -27,7 +27,7 @@ use crate::{
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     types::{
-        LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
+        CmpOrder, LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
         dir_scan::{glob_call, walk_call},
         str::{PyStr, StringRepr},
     },
@@ -578,6 +578,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
             return Ok(None);
         };
         Ok(Some(self.get(vm.heap).path == other.get(vm.heap).path))
+    }
+
+    /// Orders by `/`-separated parts, as CPython does, so `/a/b` sorts before `/a-b`.
+    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        let (a, b) = (self.get(vm.heap).as_str(), other.get(vm.heap).as_str());
+        Ok(CmpOrder::Ordered(a.split('/').cmp(b.split('/'))))
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

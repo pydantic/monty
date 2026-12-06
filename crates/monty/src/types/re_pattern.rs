@@ -25,7 +25,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{HEAP_ENTRY_SIZE, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{HEAP_ENTRY_SIZE, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
     py_attrs::PyAttrs,
@@ -230,7 +230,7 @@ impl RePattern {
     }
 
     /// Finds a single match, keeping up to seven capture spans on the stack.
-    fn find_match(&self, regex: &Regex, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
+    fn find_match(&self, regex: &Regex, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
         let Some(captures) = regex.captures(&text).map_err(ExcType::re_pattern_error)? else {
             return Ok(Value::None);
         };
@@ -239,7 +239,7 @@ impl RePattern {
     }
 
     /// Builds a match from spans and keeps its original subject alive by refcount.
-    fn build_match(&self, spans: &[Option<Span>], subject: &Value, byte_offsets: bool, heap: &Heap) -> Value {
+    fn build_match(&self, spans: &[Option<Span>], subject: &Value, byte_offsets: bool, heap: &HeapReader<'_>) -> Value {
         let m = ReMatch::from_spans(spans, subject.clone_with_heap(heap), byte_offsets, &self.compiled);
         Value::allocate(m, heap)
     }
@@ -248,7 +248,7 @@ impl RePattern {
     ///
     /// `subject` is the subject `Value` (stored by the match); `text` is its
     /// borrowed contents. Returns a `ReMatch` heap object, or `Value::None`.
-    pub fn search(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
+    pub fn search(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
         self.find_match(&self.compiled, subject, text, heap)
     }
 
@@ -259,8 +259,8 @@ impl RePattern {
     /// anchor forces the engine to try all alternatives at position 0.
     ///
     /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
-    pub fn match_start(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
-        self.find_match(self.match_regex(&heap.tracker)?, subject, text, heap)
+    pub fn match_start(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
+        self.find_match(self.match_regex(heap.tracker())?, subject, text, heap)
     }
 
     /// `pattern.fullmatch(string)` — match the entire string.
@@ -270,21 +270,21 @@ impl RePattern {
     /// anchors force the engine to try all alternatives for a full-string match.
     ///
     /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
-    pub fn fullmatch(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
-        self.find_match(self.fullmatch_regex(&heap.tracker)?, subject, text, heap)
+    pub fn fullmatch(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
+        self.find_match(self.fullmatch_regex(heap.tracker())?, subject, text, heap)
     }
 
     /// Returns matches, one capture per match, or tuples of captures, depending on the group count.
-    pub fn findall(&self, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
+    pub fn findall(&self, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
         let groups = self.compiled.captures_len() - 1;
         let mut spans = Vec::new();
         if groups == 0 {
-            for span in self.matches(&text, &heap.tracker) {
+            for span in self.matches(&text, heap.tracker()) {
                 check_slice_growth(&spans, heap)?;
                 spans.push(Some(span?));
             }
         } else {
-            for captures in self.captures(&text, &heap.tracker) {
+            for captures in self.captures(&text, heap.tracker()) {
                 for capture in captures?.iter().skip(1) {
                     check_slice_growth(&spans, heap)?;
                     spans.push(Some(capture.unwrap_or((0, 0))));
@@ -310,8 +310,9 @@ impl RePattern {
                 ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm))
             }
         })?;
-        let heap: &Heap = vm.heap;
-        let replacement = Replacement::parse(repl, &self.compiled, &heap.tracker)?;
+        let heap = &*vm.heap;
+        let tracker = heap.tracker();
+        let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
         let text = self.subject_input(subject, vm, invalid_subject)?;
         let Some(count) = count else {
             return Ok(subject.clone_with_heap(heap));
@@ -319,19 +320,19 @@ impl RePattern {
         let limit = if count == 0 { usize::MAX } else { count };
         let bytes = text.as_bytes();
         let mixed = repl.is_bytes() != text.is_bytes();
-        let mut output = BytesBuilder::from_existing(Vec::new(), &heap.tracker);
+        let mut output = BytesBuilder::from_existing(Vec::new(), tracker);
         let mut last_end = 0;
         let mut mixed_at = None;
-        for (i, caps) in self.captures(&text, &heap.tracker).take(limit).enumerate() {
-            heap.tracker.check_time_every(i)?;
+        for (i, caps) in self.captures(&text, tracker).take(limit).enumerate() {
+            tracker.check_time_every(i)?;
             let caps = caps?;
             let (start, end) = full_span(&caps);
             if mixed {
-                check_mixed_expansion(&replacement, &caps, repl.is_bytes(), &heap.tracker)?;
+                check_mixed_expansion(&replacement, &caps, repl.is_bytes(), tracker)?;
                 mixed_at.get_or_insert(usize::from(start != 0));
             } else {
                 output.push_slice(&bytes[last_end..start])?;
-                append_replacement(&replacement, &caps, bytes, &mut output, &heap.tracker)?;
+                append_replacement(&replacement, &caps, bytes, &mut output, tracker)?;
             }
             last_end = end;
         }
@@ -346,7 +347,7 @@ impl RePattern {
     }
 
     /// Splits at most `maxsplit` times, retaining capture groups (`None` for unmatched groups).
-    pub fn split(&self, text: ReInput<'_>, maxsplit: i64, heap: &Heap) -> RunResult<Value> {
+    pub fn split(&self, text: ReInput<'_>, maxsplit: i64, heap: &HeapReader<'_>) -> RunResult<Value> {
         let limit = match maxsplit.cmp(&0) {
             Ordering::Less => 0,
             Ordering::Equal => usize::MAX,
@@ -360,13 +361,13 @@ impl RePattern {
         };
         let mut last_end = 0;
         if self.compiled.captures_len() == 1 {
-            for span in self.matches(&text, &heap.tracker).take(limit) {
+            for span in self.matches(&text, heap.tracker()).take(limit) {
                 let (start, end) = span?;
                 push_piece(Some((last_end, start)))?;
                 last_end = end;
             }
         } else {
-            for caps in self.captures(&text, &heap.tracker).take(limit) {
+            for caps in self.captures(&text, heap.tracker()).take(limit) {
                 let caps = caps?;
                 let (start, end) = full_span(&caps);
                 push_piece(Some((last_end, start)))?;
@@ -390,13 +391,13 @@ impl RePattern {
     /// see the whole cost, and a scan error leaves no half-built match objects behind.
     /// The build pass that follows is preflighted as a whole, since it cannot stop
     /// part way without leaking the matches it has built.
-    pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
+    pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
         let stride = self.compiled.captures_len();
         let mut spans = Vec::new();
-        for (count, caps) in self.captures(&text, &heap.tracker).enumerate() {
+        for (count, caps) in self.captures(&text, heap.tracker()).enumerate() {
             let caps = caps?;
-            heap.tracker.check_time_every(count)?;
-            heap.tracker
+            heap.tracker().check_time_every(count)?;
+            heap.tracker()
                 .check_growth(spans.len() + stride - 1, spans.capacity(), size_of::<Option<Span>>())?;
             spans.reserve(stride);
             spans.extend(caps.iter());
@@ -409,7 +410,7 @@ impl RePattern {
             .flatten()
             .fold((0, 0), |(count, len), name| (count + 1, len + name.len()));
         let per_match = VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len);
-        heap.tracker.check_allocation(count.saturating_mul(per_match))?;
+        heap.tracker().check_allocation(count.saturating_mul(per_match))?;
         // Every match shares one refcounted subject reference, not a copy each.
         let byte_offsets = text.byte_offsets();
         let results = spans
@@ -521,15 +522,20 @@ fn method_subject_error(subject: &Value, vm: &VM<'_>) -> RunError {
 }
 
 /// Preflights the span buffer's growth while scanning, before the output list exists.
-fn check_slice_growth(spans: &Vec<Option<Span>>, heap: &Heap) -> RunResult<()> {
-    heap.tracker.check_time_every(spans.len())?;
+fn check_slice_growth(spans: &Vec<Option<Span>>, heap: &HeapReader<'_>) -> RunResult<()> {
+    heap.tracker().check_time_every(spans.len())?;
     Ok(heap
-        .tracker
+        .tracker()
         .check_growth(spans.len(), spans.capacity(), size_of::<Option<Span>>())?)
 }
 
 /// Preflights the list, any tuple rows, and the copied payloads before allocating Python values.
-fn allocate_slices(text: ReInput<'_>, spans: &[Option<Span>], groups: usize, heap: &Heap) -> RunResult<Value> {
+fn allocate_slices(
+    text: ReInput<'_>,
+    spans: &[Option<Span>],
+    groups: usize,
+    heap: &HeapReader<'_>,
+) -> RunResult<Value> {
     let mut size = spans.len().saturating_mul(VALUE_SIZE);
     if groups > 1 {
         size = size.saturating_add((spans.len() / groups).saturating_mul(HEAP_ENTRY_SIZE + VALUE_SIZE));
@@ -540,7 +546,7 @@ fn allocate_slices(text: ReInput<'_>, spans: &[Option<Span>], groups: usize, hea
             size = size.saturating_add(HEAP_ENTRY_SIZE).saturating_add(len);
         }
     }
-    heap.tracker.check_allocation(size)?;
+    heap.tracker().check_allocation(size)?;
     let copy = |span: &Option<Span>| span.map_or(Value::None, |(start, end)| text.slice(start, end).copy_value(heap));
     let results = if groups > 1 {
         spans

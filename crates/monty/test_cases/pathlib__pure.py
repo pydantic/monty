@@ -203,6 +203,23 @@ assert str(Path('/a/b/..')) == '/a/b/..'
 assert str(Path('/a/./b/../c')) == '/a/b/../c'
 assert str(Path('/a///b')) == '/a/b'
 
+# === ordering ===
+assert sorted([Path('/data/b.txt'), Path('/data/a.txt')]) == [Path('/data/a.txt'), Path('/data/b.txt')]
+assert Path('a') < Path('b')
+assert Path('b') > Path('a')
+assert Path('a') <= Path('a')
+assert Path('a') >= Path('a')
+assert max(Path('/x/1'), Path('/x/2')) == Path('/x/2')
+# compared part by part, not as strings: '/a/b' < '/a-b' although '/' > '-'
+assert Path('/a/b') < Path('/a-b')
+assert Path('/a') < Path('/a/b')
+assert Path('/z') < Path('a')
+try:
+    Path('a') < 'b'
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "'<' not supported between instances of 'PosixPath' and 'str'"
+
 # === repr ===
 r = repr(Path('/usr/bin'))
 assert r == "PosixPath('/usr/bin')", f'repr should be PosixPath, got {r}'

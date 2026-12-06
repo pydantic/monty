@@ -23,7 +23,7 @@ use crate::{
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     expressions::Identifier,
-    heap::{DropGuard, DropWithContext, Heap},
+    heap::{DropGuard, DropWithContext, HeapReader},
     intern::{Interns, StringId},
     resource_checks::check_estimated_size,
     types::{Dict, allocate_tuple, dict, str::PyStr},
@@ -357,7 +357,7 @@ impl Signature {
             // `SmallVec` whose `extend` rounds up to the next power of two. Unchecked,
             // `f(*t)` on a big tuple clears the hard-limit headroom in one allocation.
             let slots = pos_iter.len().checked_next_power_of_two().unwrap_or(usize::MAX);
-            check_estimated_size(slots.saturating_mul(VALUE_SIZE), &vm.heap.tracker)?;
+            check_estimated_size(slots.saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
             namespace[namespace_base + total_positional_params] = allocate_tuple(pos_iter.collect(), vm.heap);
         }
 
@@ -592,7 +592,7 @@ impl Signature {
     }
 
     /// Builds `f.__defaults__`: a tuple of positional default values, or `None` when none exist.
-    pub(crate) fn defaults_tuple(&self, defaults: &[Value], heap: &Heap) -> Value {
+    pub(crate) fn defaults_tuple(&self, defaults: &[Value], heap: &HeapReader<'_>) -> Value {
         let count = self.pos_defaults_count + self.arg_defaults_count;
         if count == 0 || defaults.len() < count {
             Value::None

@@ -209,7 +209,9 @@ pub(super) fn call(vm: &mut VM<'_>, function: ReFunctions, args: ArgValues) -> R
 fn call_compile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReCompileArgs { pattern, flags } = ReCompileArgs::from_args(args, vm)?;
     match resolve_pattern(pattern, flags, vm)? {
-        ResolvedPattern::Cached(compiled) => Ok(Value::allocate(compiled.clone_for_python(&vm.heap.tracker)?, vm.heap)),
+        ResolvedPattern::Cached(compiled) => {
+            Ok(Value::allocate(compiled.clone_for_python(vm.heap.tracker())?, vm.heap))
+        }
         // Ownership of the extracted value transfers straight to the caller,
         // so the refcount taken at argument extraction is the caller's.
         ResolvedPattern::Heap(value) => Ok(value),
@@ -468,7 +470,7 @@ impl PatternArg {
         let mut guard = DropGuard::new(value, vm);
         let (value, vm) = guard.as_parts();
         if let Some(input) = ReInput::from_value(value, vm) {
-            vm.heap.tracker.check_allocation(input.len())?;
+            vm.heap.tracker().check_allocation(input.len())?;
             let pattern = match input {
                 ReInput::Str(s) => ReText::Str(s.to_owned()),
                 ReInput::Bytes(b) => ReText::Bytes(b.to_vec()),
@@ -671,7 +673,7 @@ fn resolve_pattern(pattern: Value, flags: Value, vm: &mut VM<'_>) -> RunResult<R
         PatternArg::Source(pattern) => Ok(ResolvedPattern::Cached(vm.re_pattern_cache.get_or_compile(
             pattern,
             flags.get(),
-            &vm.heap.tracker,
+            vm.heap.tracker(),
         )?)),
         PatternArg::Compiled(value) => {
             if flags.get() == 0 {
@@ -712,7 +714,7 @@ fn call_escape(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if escapes == 0 {
         return Ok(pattern.clone_with_heap(vm.heap));
     }
-    let mut result = BytesBuilder::with_capacity(bytes.len().saturating_add(escapes), &vm.heap.tracker)?;
+    let mut result = BytesBuilder::with_capacity(bytes.len().saturating_add(escapes), vm.heap.tracker())?;
     for &b in bytes {
         if should_escape(b) {
             result.push_slice(b"\\")?;

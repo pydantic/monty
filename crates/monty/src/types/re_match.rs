@@ -12,7 +12,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple, re_text::ReInput, str::PyStr},
@@ -153,7 +153,12 @@ impl ReMatch {
     }
 
     /// A capture spanning the entire subject can return the original immutable value.
-    fn capture_value(&self, subject: ReInput<'_>, (start, end): (usize, usize), heap: &Heap) -> RunResult<Value> {
+    fn capture_value(
+        &self,
+        subject: ReInput<'_>,
+        (start, end): (usize, usize),
+        heap: &HeapReader<'_>,
+    ) -> RunResult<Value> {
         if start == 0 && end == subject.len() {
             Ok(self.subject.clone_with_heap(heap))
         } else {
@@ -380,7 +385,7 @@ fn resolve_group_arg(m: &ReMatch, val: &Value, vm: &VM<'_>) -> RunResult<Value> 
 /// Many `re.Match` methods accept an optional group number that defaults to 0.
 /// This helper extracts the argument, validates it is an integer (or string for
 /// named groups), and returns the group number.
-fn extract_optional_group_arg(args: ArgValues, name: &str, default: i64, heap: &mut Heap) -> RunResult<i64> {
+fn extract_optional_group_arg(args: ArgValues, name: &str, default: i64, heap: &mut HeapReader<'_>) -> RunResult<i64> {
     let opt = args.get_zero_one_arg(name, heap)?;
     match opt {
         None => Ok(default),
