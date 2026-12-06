@@ -26,6 +26,20 @@ pub fn string_repr_fmt(s: &str, f: &mut impl Write) -> fmt::Result {
         '\''
     };
     f.write_char(quote)?;
+    let mut remaining = s;
+    while remaining.len() > REPR_CHUNK_BYTES {
+        let (chunk, rest) = remaining.split_at(remaining.floor_char_boundary(REPR_CHUNK_BYTES));
+        write_repr_chunk(chunk, quote, f)?;
+        remaining = rest;
+    }
+    write_repr_chunk(remaining, quote, f)?;
+    f.write_char(quote)
+}
+
+/// Bound the text scanned between writes so a capped sink can stop formatting early.
+const REPR_CHUNK_BYTES: usize = 4 * 1024;
+
+fn write_repr_chunk(s: &str, quote: char, f: &mut impl Write) -> fmt::Result {
     let mut start = 0;
     for (index, c) in s.char_indices() {
         let escape = match c {
@@ -52,7 +66,7 @@ pub fn string_repr_fmt(s: &str, f: &mut impl Write) -> fmt::Result {
     if start < s.len() {
         f.write_str(&s[start..])?;
     }
-    f.write_char(quote)
+    Ok(())
 }
 
 /// Whether `c` is escaped numerically in a Python `repr` — i.e. it is not

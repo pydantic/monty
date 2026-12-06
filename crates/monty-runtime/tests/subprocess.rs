@@ -1546,8 +1546,9 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "s = 'a' + 'b' * 240_000\nlen(s.translate({97: 'x' * 240_000}))",
             1_245_188,
         ),
-        // The json encoder preflights each doubling of its output buffer.
-        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_104_832),
+        // The JSON encoder preflights each doubling of its output buffer.
+        // Center the estimate between the observed Linux and macOS accounting.
+        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_105_348),
         // `randbytes` charges its word buffer and the byte buffer it fills.
         ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_249_543),
         // A `range` population can be as long as `i64::MAX` while costing nothing,
@@ -1695,7 +1696,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         "from dataclasses import dataclass\ns = 'x' * 6_000\n@dataclass\nclass C:\n{fields}c = C(*([s] * 200))\nlen(repr(c))"
     );
     let cases = cases.map(|(code, expected)| (code.to_owned(), expected));
-    for (code, expected) in cases.into_iter().chain([(dataclass, 1_736_989)]) {
+    for (code, expected) in cases.into_iter().chain([(dataclass, 1_249_564)]) {
         let code = code.as_str();
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(1024 * 1024));
