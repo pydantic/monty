@@ -122,6 +122,16 @@ impl<'t> StringBuilder<'t> {
         Ok(())
     }
 
+    /// Appends formatted text, surfacing any resource error immediately.
+    pub fn push_fmt(&mut self, args: fmt::Arguments<'_>) -> RunResult<()> {
+        let result = fmt::Write::write_fmt(self, args);
+        if let Some(error) = self.pending_error.take() {
+            Err(error.into())
+        } else {
+            result.map_err(Into::into)
+        }
+    }
+
     /// Appends `count` copies of `c`, in chunks with the tracker's clock polled
     /// between them so a wide padding request stays interruptible.
     pub fn push_repeated(&mut self, c: char, count: usize) -> Result<(), ResourceError> {

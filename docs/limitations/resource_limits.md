@@ -47,7 +47,7 @@ Snippets rejected before execution retain none of their compilation products (se
     `base64` conversion that can outgrow its input — including `base64.a85decode`,
     where Ascii85's `z` (and `y` with `foldspaces=True`) stands for a whole
     four-byte word.
-    Latin-1 decoding, `re.escape` and the `str` case methods (`lower`, `upper`,
+    ASCII and Latin-1 encoding, Latin-1 decoding, `re.escape` and the `str` case methods (`lower`, `upper`,
     `casefold`, `capitalize`, `title`, `swapcase`) are pre-checked too; a case mapping
     that outgrows its input (`'ΐ'.upper()` is three characters) is checked
     as the result grows.

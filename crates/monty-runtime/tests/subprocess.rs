@@ -1710,6 +1710,29 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("s = 'ΐ' * (4 * 1024 * 1024)\ns.upper()", 24 * 1024 * 1024),
         ("import re\nre.escape(' ' * (10 * 1024 * 1024))", 24 * 1024 * 1024),
         ("import re\nre.escape(b'#' * (9 * 1024 * 1024))", 24 * 1024 * 1024),
+        // The pattern copy and the tokenizer are checked separately.
+        (
+            "import re\np = b'x' * (15 * 1024 * 1024)\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\np = b'x' * (7 * 1024 * 1024)\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
+        // The class members fit but escaping each high byte outgrows the remaining budget.
+        (
+            "import re\np = b'[' + b'\\xff' * (1024 * 1024) + b']'\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
+        // A long replacement name can exhaust the budget while scanning or formatting the error.
+        (
+            "import re\nr = rb'\\g<' + b'\\xff' * (4 * 1024 * 1024)\nre.sub(b'x', r, b'x')",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nr = rb'\\g<' + b'\\xff' * (2 * 1024 * 1024) + b'>'\nre.sub(b'x', r, b'x')",
+            24 * 1024 * 1024,
+        ),
         (
             "import re\nre.sub(b'(.*)', rb'\\1' * 8, b'x' * (6 * 1024 * 1024))",
             24 * 1024 * 1024,
@@ -1744,6 +1767,9 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "('Ā' * (2 * 1024 * 1024)).encode('latin-1', 'namereplace')",
             24 * 1024 * 1024,
         ),
+        // Both single-byte encoders copy all-ASCII input while it is still live.
+        ("s = 'x' * (15 * 1024 * 1024)\ns.encode('ascii')", 24 * 1024 * 1024),
+        ("s = 'x' * (15 * 1024 * 1024)\ns.encode('latin-1')", 24 * 1024 * 1024),
         // Latin-1 can double the size of the input when decoded to UTF-8.
         (
             "src = b'\\xff' * (11 * 1024 * 1024)\nsrc.decode('latin-1')",

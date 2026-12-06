@@ -109,8 +109,8 @@ impl RePattern {
     /// # Errors
     ///
     /// Returns `re.PatternError` if the pattern is invalid.
-    pub fn compile(pattern: ReText, flags: u16) -> RunResult<Self> {
-        let source = re_syntax::translate(pattern.as_input(), flags)?;
+    pub fn compile(pattern: ReText, flags: u16, tracker: &ResourceTracker) -> RunResult<Self> {
+        let source = re_syntax::translate(pattern.as_input(), flags, tracker)?;
         Self::compile_inner(pattern, &source, flags, None).map_err(ExcType::re_pattern_error)
     }
 
@@ -120,8 +120,9 @@ impl RePattern {
         pattern: ReText,
         flags: u16,
         delegate_size_limit: usize,
+        tracker: &ResourceTracker,
     ) -> Result<Self, BoundedCompileError> {
-        let source = re_syntax::translate(pattern.as_input(), flags).map_err(BoundedCompileError::Invalid)?;
+        let source = re_syntax::translate(pattern.as_input(), flags, tracker).map_err(BoundedCompileError::Invalid)?;
         Self::compile_inner(pattern, &source, flags, Some(delegate_size_limit)).map_err(|err| {
             if is_size_limit_error(&err) {
                 BoundedCompileError::TooBig
@@ -132,11 +133,12 @@ impl RePattern {
     }
 
     /// Copies a module-cache entry into a standalone Python pattern with its own retry cache.
-    pub(crate) fn clone_for_python(&self) -> Self {
-        Self {
+    pub(crate) fn clone_for_python(&self, tracker: &ResourceTracker) -> RunResult<Self> {
+        tracker.check_allocation(self.pattern.as_input().len())?;
+        Ok(Self {
             compiled_nonempty: Some(OnceCell::new()),
             ..self.clone()
-        }
+        })
     }
 
     /// True when this was compiled from exactly `(pattern, flags)`.
@@ -174,29 +176,29 @@ impl RePattern {
     /// The pattern is translated again rather than kept, since cached patterns should stay small.
     /// Wrapping a pattern that already compiled essentially never fails, so any
     /// error surfaces (as `re.PatternError`) at `match()` rather than `re.compile()`.
-    fn match_regex(&self) -> RunResult<&Regex> {
+    fn match_regex(&self, tracker: &ResourceTracker) -> RunResult<&Regex> {
         if let Some(regex) = self.compiled_match.get() {
             return Ok(regex);
         }
-        let compiled = self.compile_anchored("")?;
+        let compiled = self.compile_anchored("", tracker)?;
         // `set` only fails on a concurrent init, impossible on the single-threaded VM.
         let _ = self.compiled_match.set(compiled);
         Ok(self.compiled_match.get().expect("cell was just initialised"))
     }
 
     /// Returns the `\A(?:pattern)\z` regex for `fullmatch()`, compiling on first use.
-    fn fullmatch_regex(&self) -> RunResult<&Regex> {
+    fn fullmatch_regex(&self, tracker: &ResourceTracker) -> RunResult<&Regex> {
         if let Some(regex) = self.compiled_fullmatch.get() {
             return Ok(regex);
         }
-        let compiled = self.compile_anchored("\\z")?;
+        let compiled = self.compile_anchored("\\z", tracker)?;
         let _ = self.compiled_fullmatch.set(compiled);
         Ok(self.compiled_fullmatch.get().expect("cell was just initialised"))
     }
 
     /// Compiles an anchored variant with the same mode and limits as the original regex.
-    fn compile_anchored(&self, suffix: &str) -> RunResult<Regex> {
-        let source = re_syntax::translate(self.pattern.as_input(), self.flags)?;
+    fn compile_anchored(&self, suffix: &str, tracker: &ResourceTracker) -> RunResult<Regex> {
+        let source = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
         regex_builder(
             &anchored_source(&source, suffix),
             self.flags,
@@ -258,7 +260,7 @@ impl RePattern {
     ///
     /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
     pub fn match_start(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
-        self.find_match(self.match_regex()?, subject, text, heap)
+        self.find_match(self.match_regex(&heap.tracker)?, subject, text, heap)
     }
 
     /// `pattern.fullmatch(string)` — match the entire string.
@@ -269,7 +271,7 @@ impl RePattern {
     ///
     /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
     pub fn fullmatch(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
-        self.find_match(self.fullmatch_regex()?, subject, text, heap)
+        self.find_match(self.fullmatch_regex(&heap.tracker)?, subject, text, heap)
     }
 
     /// Returns matches, one capture per match, or tuples of captures, depending on the group count.
@@ -277,12 +279,12 @@ impl RePattern {
         let groups = self.compiled.captures_len() - 1;
         let mut spans = Vec::new();
         if groups == 0 {
-            for span in self.matches(&text) {
+            for span in self.matches(&text, &heap.tracker) {
                 check_slice_growth(&spans, heap)?;
                 spans.push(Some(span?));
             }
         } else {
-            for captures in self.captures(&text) {
+            for captures in self.captures(&text, &heap.tracker) {
                 for capture in captures?.iter().skip(1) {
                     check_slice_growth(&spans, heap)?;
                     spans.push(Some(capture.unwrap_or((0, 0))));
@@ -320,7 +322,7 @@ impl RePattern {
         let mut output = BytesBuilder::from_existing(Vec::new(), &heap.tracker);
         let mut last_end = 0;
         let mut mixed_at = None;
-        for (i, caps) in self.captures(&text).take(limit).enumerate() {
+        for (i, caps) in self.captures(&text, &heap.tracker).take(limit).enumerate() {
             heap.tracker.check_time_every(i)?;
             let caps = caps?;
             let (start, end) = full_span(&caps);
@@ -358,13 +360,13 @@ impl RePattern {
         };
         let mut last_end = 0;
         if self.compiled.captures_len() == 1 {
-            for span in self.matches(&text).take(limit) {
+            for span in self.matches(&text, &heap.tracker).take(limit) {
                 let (start, end) = span?;
                 push_piece(Some((last_end, start)))?;
                 last_end = end;
             }
         } else {
-            for caps in self.captures(&text).take(limit) {
+            for caps in self.captures(&text, &heap.tracker).take(limit) {
                 let caps = caps?;
                 let (start, end) = full_span(&caps);
                 push_piece(Some((last_end, start)))?;
@@ -391,7 +393,7 @@ impl RePattern {
     pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &Heap) -> RunResult<Value> {
         let stride = self.compiled.captures_len();
         let mut spans = Vec::new();
-        for (count, caps) in self.captures(&text).enumerate() {
+        for (count, caps) in self.captures(&text, &heap.tracker).enumerate() {
             let caps = caps?;
             heap.tracker.check_time_every(count)?;
             heap.tracker
@@ -418,19 +420,28 @@ impl RePattern {
     }
 
     /// Visits matches without collecting captures.
-    fn matches<'a>(&'a self, text: &'a ReInput<'a>) -> impl Iterator<Item = RunResult<Span>> + 'a {
-        self.scan(text, |regex, input| regex.find_input(input), |span| *span)
+    fn matches<'a>(
+        &'a self,
+        text: &'a ReInput<'a>,
+        tracker: &'a ResourceTracker,
+    ) -> impl Iterator<Item = RunResult<Span>> + 'a {
+        self.scan(text, tracker, |regex, input| regex.find_input(input), |span| *span)
     }
 
     /// Visits captures with Python's empty-match progression.
-    fn captures<'a>(&'a self, text: &'a ReInput<'a>) -> impl Iterator<Item = RunResult<ReCaptures<'a>>> + 'a {
-        self.scan(text, Regex::captures_input, full_span)
+    fn captures<'a>(
+        &'a self,
+        text: &'a ReInput<'a>,
+        tracker: &'a ResourceTracker,
+    ) -> impl Iterator<Item = RunResult<ReCaptures<'a>>> + 'a {
+        self.scan(text, tracker, Regex::captures_input, full_span)
     }
 
     /// After an empty match, retry a non-empty match at the same position before advancing.
     fn scan<'a, T: 'a>(
         &'a self,
         text: &'a ReInput<'a>,
+        tracker: &'a ResourceTracker,
         search: impl Fn(&Regex, RegexInput<'a, ReInput<'a>>) -> Result<Option<T>, RegexError> + 'a,
         span: impl Fn(&T) -> Span + 'a,
     ) -> impl Iterator<Item = RunResult<T>> + 'a {
@@ -447,7 +458,7 @@ impl RePattern {
                         }
                         after_empty = false;
                         if nonempty.is_none() {
-                            nonempty = Some(self.nonempty_regex()?);
+                            nonempty = Some(self.nonempty_regex(tracker)?);
                         }
                         if let Some(Some(regex)) = &nonempty
                             && let Some(found) =
@@ -474,12 +485,12 @@ impl RePattern {
     }
 
     /// Standalone patterns retain their retry across scans; module-cache entries do not.
-    fn nonempty_regex(&self) -> RunResult<Option<Rc<Regex>>> {
+    fn nonempty_regex(&self, tracker: &ResourceTracker) -> RunResult<Option<Rc<Regex>>> {
         let cache = self.compiled_nonempty.as_ref();
         if let Some(regex) = cache.and_then(OnceCell::get) {
             return Ok(regex.clone());
         }
-        let regex = self.compile_nonempty()?.map(Rc::new);
+        let regex = self.compile_nonempty(tracker)?.map(Rc::new);
         if let Some(cache) = cache {
             cache.get_or_init(|| regex.clone());
         }
@@ -487,8 +498,8 @@ impl RePattern {
     }
 
     /// A pattern that can only match empty needs no retry engine.
-    fn compile_nonempty(&self) -> RunResult<Option<Regex>> {
-        let source = re_syntax::translate(self.pattern.as_input(), self.flags)?;
+    fn compile_nonempty(&self, tracker: &ResourceTracker) -> RunResult<Option<Regex>> {
+        let source = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
         match regex_builder(&source, self.flags, None, self.pattern.is_bytes())
             .find_not_empty(true)
             .build()
@@ -801,7 +812,7 @@ impl Serialize for RePattern {
 impl<'de> Deserialize<'de> for RePattern {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (pattern, flags): (ReText, u16) = Deserialize::deserialize(deserializer)?;
-        Self::compile(pattern, flags).map_err(|e| de::Error::custom(format!("{e:?}")))
+        Self::compile(pattern, flags, &ResourceTracker::default()).map_err(|e| de::Error::custom(format!("{e:?}")))
     }
 }
 

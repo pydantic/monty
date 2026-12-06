@@ -288,6 +288,7 @@ fn encode_single_byte(
 ) -> RunResult<Vec<u8>> {
     // Both codecs leave ASCII unchanged.
     if s.is_ascii() {
+        tracker.check_allocation(s.len())?;
         return Ok(s.as_bytes().to_vec());
     }
     let mut handler = LazyHandler::new(errors);

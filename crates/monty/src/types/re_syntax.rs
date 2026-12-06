@@ -7,21 +7,17 @@
 //! messages and positions, and emits an equivalent pattern built only from syntax both engines agree on.
 //! Literal punctuation is emitted as `\x{..}`, so nothing in the output can be read as an extension.
 
-use std::{
-    borrow::Cow,
-    collections::HashMap,
-    fmt::{self, Write},
-};
+use std::{borrow::Cow, collections::HashMap, fmt};
 
 use fancy_regex::Regex;
 use monty_types::ResourceTracker;
 
 use crate::{
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
-    string_builder::BytesBuilder,
+    string_builder::{BytesBuilder, StringBuilder},
     types::{
-        bytes::bytes_repr,
+        bytes::bytes_repr_fmt,
         re_text::ReInput,
         str::{StringRepr, str_isidentifier},
     },
@@ -54,8 +50,8 @@ const MAX_NESTING: usize = 64;
 ///
 /// `re.PatternError` with CPython's message for an invalid pattern, `OverflowError` for a repeat count
 /// that is too large and `ValueError` for incompatible flags.
-pub(crate) fn translate(pattern: ReInput<'_>, flags: u16) -> RunResult<String> {
-    let mut translator = Translator::new(pattern, flags)?;
+pub(crate) fn translate(pattern: ReInput<'_>, flags: u16, tracker: &ResourceTracker) -> RunResult<String> {
+    let mut translator = Translator::new(pattern, flags, tracker)?;
     translator.parse_sub(flags & VERBOSE != 0, 0)?;
     translator.finish()
 }
@@ -78,8 +74,7 @@ impl<'a> Replacement<'a> {
             });
         }
 
-        tracker.check_allocation(bytes.len().saturating_mul(size_of::<char>()))?;
-        let mut source = Tokenizer::new(input)?;
+        let mut source = Tokenizer::new(input, tracker)?;
         let mut literals = BytesBuilder::from_existing(Vec::new(), tracker);
         let mut groups = Vec::new();
         let mut names = None;
@@ -89,8 +84,7 @@ impl<'a> Replacement<'a> {
             i += 1;
             match replacement_item(token, &mut source, pattern, &mut names, tracker)? {
                 ReplacementItem::Group(group) => {
-                    tracker.check_growth(groups.len(), groups.capacity(), size_of::<(usize, usize)>())?;
-                    groups.push((literals.len(), group));
+                    push_checked(&mut groups, (literals.len(), group), tracker)?;
                 }
                 ReplacementItem::Literal(token) => {
                     if matches!(token, Token::Escape(_)) {
@@ -121,7 +115,7 @@ enum ReplacementItem {
 /// Reads a replacement item and resolves capture names and numbers eagerly.
 fn replacement_item<'p>(
     token: Token,
-    source: &mut Tokenizer,
+    source: &mut Tokenizer<'_>,
     pattern: &'p Regex,
     names: &mut Option<ReplacementNames<'p>>,
     tracker: &ResourceTracker,
@@ -142,10 +136,13 @@ fn replacement_item<'p>(
                 Some(names) => names,
                 None => names.insert(ReplacementNames::new(pattern, tracker)?),
             };
-            names
-                .group(&name)
-                .map(ReplacementItem::Group)
-                .ok_or_else(|| ExcType::index_error(format!("unknown group name {}", StringRepr(&name))))
+            if let Some(group) = names.group(&name) {
+                Ok(ReplacementItem::Group(group))
+            } else {
+                let mut message = StringBuilder::new(tracker);
+                message.push_fmt(format_args!("unknown group name {}", StringRepr(&name)))?;
+                Err(SimpleException::new(ExcType::IndexError, Some(message.finish_raw()?)).into())
+            }
         }
         Token::Escape(c @ '0'..='9') => replacement_number(c, source, pattern.captures_len()),
         Token::Escape(c) => Ok(ReplacementItem::Literal(match c {
@@ -174,8 +171,7 @@ impl<'p> ReplacementNames<'p> {
         let mut entries = Vec::new();
         for (index, name) in pattern.capture_names().enumerate() {
             if let Some(name) = name {
-                tracker.check_growth(entries.len(), entries.capacity(), size_of::<(&str, usize)>())?;
-                entries.push((name, index));
+                push_checked(&mut entries, (name, index), tracker)?;
             }
         }
         entries.sort_unstable_by_key(|&(name, _)| name);
@@ -190,7 +186,7 @@ impl<'p> ReplacementNames<'p> {
 }
 
 /// A leading zero or three octal digits give an octal escape; otherwise read up to two decimal digits.
-fn replacement_number(first: char, source: &mut Tokenizer, captures: usize) -> RunResult<ReplacementItem> {
+fn replacement_number(first: char, source: &mut Tokenizer<'_>, captures: usize) -> RunResult<ReplacementItem> {
     let mut digits = first.to_string();
     let octal = if first == '0' {
         digits.push_str(&source.get_while(2, is_octal_digit)?);
@@ -217,11 +213,11 @@ fn replacement_number(first: char, source: &mut Tokenizer, captures: usize) -> R
 }
 
 /// A numbered replacement reference must address an existing capture, including group 0.
-fn replacement_group(source: &Tokenizer, digits: &str, offset: usize, captures: usize) -> RunResult<usize> {
+fn replacement_group(source: &Tokenizer<'_>, digits: &str, offset: usize, captures: usize) -> RunResult<usize> {
     match digits.parse::<usize>() {
         Ok(group) if group < captures => Ok(group),
         _ => Err(source.error(
-            format!("invalid group reference {}", digits.trim_start_matches('0')),
+            format_args!("invalid group reference {}", digits.trim_start_matches('0')),
             offset,
         )),
     }
@@ -265,23 +261,31 @@ impl fmt::Display for Token {
 }
 
 /// A port of CPython's `re._parser.Tokenizer`: one token of lookahead over the pattern's characters.
-struct Tokenizer {
+struct Tokenizer<'t> {
     chars: Vec<char>,
+    tracker: &'t ResourceTracker,
     is_bytes: bool,
     /// Index just past `next`.
     index: usize,
     next: Option<Token>,
 }
 
-impl Tokenizer {
-    fn new(pattern: ReInput<'_>) -> RunResult<Self> {
-        let (chars, is_bytes) = match pattern {
-            ReInput::Str(s) => (s.chars().collect(), false),
-            ReInput::Bytes(b) => (b.iter().copied().map(char::from).collect(), true),
+impl<'t> Tokenizer<'t> {
+    fn new(pattern: ReInput<'_>, tracker: &'t ResourceTracker) -> RunResult<Self> {
+        let count = match pattern {
+            ReInput::Str(s) => s.chars().count(),
+            ReInput::Bytes(b) => b.len(),
         };
+        tracker.check_allocation(count.saturating_mul(size_of::<char>()))?;
+        let mut chars = Vec::with_capacity(count);
+        match pattern {
+            ReInput::Str(s) => chars.extend(s.chars()),
+            ReInput::Bytes(b) => chars.extend(b.iter().copied().map(char::from)),
+        }
         let mut tokenizer = Self {
             chars,
-            is_bytes,
+            tracker,
+            is_bytes: pattern.is_bytes(),
             index: 0,
             next: None,
         };
@@ -342,38 +346,44 @@ impl Tokenizer {
 
     /// Consumes up to `n` plain characters matching `accept`.
     fn get_while(&mut self, n: usize, accept: impl Fn(char) -> bool) -> RunResult<String> {
-        let mut result = String::new();
+        let mut result = StringBuilder::new(self.tracker);
         for _ in 0..n {
             match self.next_char() {
                 Some(c) if accept(c) => {
-                    result.push(c);
+                    result.push(c)?;
                     self.advance()?;
                 }
                 _ => break,
             }
         }
-        Ok(result)
+        result.finish_raw()
     }
 
     /// Consumes tokens up to and including `terminator`, returning the text before it.
     ///
     /// `name` describes the text for the "missing ..." errors.
     fn get_until(&mut self, terminator: char, name: &str) -> RunResult<String> {
-        let mut result = String::new();
+        let mut result = StringBuilder::new(self.tracker);
         let mut len = 0;
+        let mut i = 0;
         loop {
+            self.tracker.check_time_every(i)?;
+            i += 1;
             match self.get()? {
-                None if result.is_empty() => return Err(self.error(format!("missing {name}"), 0)),
-                None => return Err(self.error(format!("missing {terminator}, unterminated name"), len)),
+                None if len == 0 => return Err(self.error(format_args!("missing {name}"), 0)),
+                None => return Err(self.error(format_args!("missing {terminator}, unterminated name"), len)),
                 Some(Token::Char(c)) if c == terminator => {
-                    return if result.is_empty() {
-                        Err(self.error(format!("missing {name}"), 1))
+                    return if len == 0 {
+                        Err(self.error(format_args!("missing {name}"), 1))
                     } else {
-                        Ok(result)
+                        result.finish_raw()
                     };
                 }
                 Some(token) => {
-                    result.push_str(&token.to_string());
+                    if matches!(token, Token::Escape(_)) {
+                        result.push('\\')?;
+                    }
+                    result.push(token.char())?;
                     len += token.len();
                 }
             }
@@ -382,19 +392,27 @@ impl Tokenizer {
 
     /// Rejects a group name that is not an identifier.
     fn check_group_name(&self, name: &str, offset: usize) -> RunResult<()> {
-        if str_isidentifier(name) && (!self.is_bytes || name.is_ascii()) {
+        if (!self.is_bytes || name.is_ascii()) && str_isidentifier(name) {
             Ok(())
         } else {
-            let repr = if self.is_bytes {
-                let bytes: Vec<u8> = name.chars().map(|c| u8::try_from(c).expect("byte pattern")).collect();
-                bytes_repr(&bytes)[1..].to_owned()
+            let count = name.chars().count();
+            if self.is_bytes {
+                self.tracker.check_allocation(count)?;
+                let mut bytes = Vec::with_capacity(count);
+                bytes.extend(name.chars().map(|c| u8::try_from(c).expect("byte pattern")));
+                let mut repr = StringBuilder::new(self.tracker);
+                let _ = bytes_repr_fmt(&bytes, &mut repr);
+                let repr = repr.finish_raw()?;
+                Err(self.error(
+                    format_args!("bad character in group name {}", &repr[1..]),
+                    count + offset,
+                ))
             } else {
-                StringRepr(name).to_string()
-            };
-            Err(self.error(
-                format!("bad character in group name {repr}"),
-                name.chars().count() + offset,
-            ))
+                Err(self.error(
+                    format_args!("bad character in group name {}", StringRepr(name)),
+                    count + offset,
+                ))
+            }
         }
     }
 
@@ -406,14 +424,18 @@ impl Tokenizer {
     /// A `re.PatternError` at `pos`, formatted as CPython's `PatternError.__init__` does.
     fn error_at(&self, msg: impl fmt::Display, pos: usize) -> RunError {
         let before = &self.chars[..pos.min(self.chars.len())];
-        let msg = if self.chars.contains(&'\n') {
+        let mut message = StringBuilder::new(self.tracker);
+        let result = if self.chars.contains(&'\n') {
             let line = before.iter().filter(|&&c| c == '\n').count() + 1;
             let column = before.iter().rposition(|&c| c == '\n').map_or(pos + 1, |i| pos - i);
-            format!("{msg} at position {pos} (line {line}, column {column})")
+            message.push_fmt(format_args!("{msg} at position {pos} (line {line}, column {column})"))
         } else {
-            format!("{msg} at position {pos}")
+            message.push_fmt(format_args!("{msg} at position {pos}"))
         };
-        ExcType::re_pattern_error(msg)
+        match result.and_then(|()| message.finish_raw()) {
+            Ok(msg) => SimpleException::new(ExcType::RePatternError, Some(msg)).into(),
+            Err(error) => error,
+        }
     }
 }
 
@@ -475,9 +497,9 @@ enum ClassItem {
 }
 
 /// Parser state, a port of CPython's `re._parser.State` plus the output being built.
-struct Translator {
-    source: Tokenizer,
-    out: String,
+struct Translator<'t> {
+    source: Tokenizer<'t>,
+    out: StringBuilder<'t>,
     /// The `flags=` argument plus any global inline flags.
     flags: u16,
     /// Widths of closed groups by number; `None` while open. Index 0 stands for the whole pattern.
@@ -492,12 +514,11 @@ struct Translator {
     depth: usize,
 }
 
-impl Translator {
-    fn new(pattern: ReInput<'_>, flags: u16) -> RunResult<Self> {
-        let len = pattern.len();
+impl<'t> Translator<'t> {
+    fn new(pattern: ReInput<'_>, flags: u16, tracker: &'t ResourceTracker) -> RunResult<Self> {
         Ok(Self {
-            source: Tokenizer::new(pattern)?,
-            out: String::with_capacity(len),
+            source: Tokenizer::new(pattern, tracker)?,
+            out: StringBuilder::with_capacity(pattern.len(), tracker)?,
             flags,
             group_widths: vec![None],
             group_names: HashMap::new(),
@@ -534,7 +555,7 @@ impl Translator {
         }
         match self.lookbehind_error {
             Some((_, msg)) => Err(ExcType::re_pattern_error(msg)),
-            None => Ok(self.out),
+            None => self.out.finish_raw(),
         }
     }
 
@@ -548,7 +569,7 @@ impl Translator {
             if !self.source.matches('|')? {
                 return Ok(width);
             }
-            self.out.push('|');
+            self.out.push('|')?;
             first = false;
             if nested == 0 {
                 verbose = self.flags & VERBOSE != 0;
@@ -560,7 +581,8 @@ impl Translator {
     ///
     /// `first` is true only for the first top-level branch, where global flags are allowed.
     fn parse(&mut self, mut verbose: bool, nested: usize, first: bool) -> RunResult<Width> {
-        let mut items: Vec<Item> = Vec::new();
+        let mut items = Vec::new();
+        let tracker = self.source.tracker;
         while let Some(this) = self.source.next {
             if matches!(this, Token::Char('|' | ')')) {
                 break;
@@ -577,28 +599,28 @@ impl Translator {
                 }
             }
             match this {
-                Token::Escape(c) => items.push(self.escape(c)?),
+                Token::Escape(c) => push_checked(&mut items, self.escape(c)?, tracker)?,
                 Token::Char('[') => {
                     self.class()?;
-                    items.push(Item::UNIT);
+                    push_checked(&mut items, Item::UNIT, tracker)?;
                 }
                 Token::Char(c @ ('*' | '+' | '?' | '{')) => self.repeat(c, &mut items)?,
                 Token::Char('.') => {
-                    self.out.push('.');
-                    items.push(Item::UNIT);
+                    self.out.push('.')?;
+                    push_checked(&mut items, Item::UNIT, tracker)?;
                 }
                 Token::Char('(') => match self.group(verbose, nested, first && items.is_empty())? {
-                    GroupOutcome::Item(item) => items.push(item),
+                    GroupOutcome::Item(item) => push_checked(&mut items, item, tracker)?,
                     GroupOutcome::Nothing => {}
                     GroupOutcome::GlobalFlags => verbose = self.flags & VERBOSE != 0,
                 },
                 Token::Char(c @ ('^' | '$')) => {
-                    self.out.push(c);
-                    items.push(Item::AT);
+                    self.out.push(c)?;
+                    push_checked(&mut items, Item::AT, tracker)?;
                 }
                 Token::Char(c) => {
-                    push_literal(&mut self.out, u32::from(c), self.source.is_bytes);
-                    items.push(Item::UNIT);
+                    push_literal(&mut self.out, u32::from(c), self.source.is_bytes)?;
+                    push_checked(&mut items, Item::UNIT, tracker)?;
                 }
             }
         }
@@ -608,14 +630,14 @@ impl Translator {
     /// Handles an escape outside a class, port of `_escape`.
     fn escape(&mut self, c: char) -> RunResult<Item> {
         Ok(match c {
-            'A' => self.push_at("\\A"),
-            'b' => self.push_at("\\b"),
-            'B' => self.push_at("\\B"),
+            'A' => self.push_at("\\A")?,
+            'b' => self.push_at("\\b")?,
+            'B' => self.push_at("\\B")?,
             // CPython's `\Z` is the end of the string; `fancy-regex`'s also allows trailing newlines.
-            'z' | 'Z' => self.push_at("\\z"),
+            'z' | 'Z' => self.push_at("\\z")?,
             'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
-                self.out.push('\\');
-                self.out.push(c);
+                self.out.push('\\')?;
+                self.out.push(c)?;
                 Item::UNIT
             }
             '1'..='9' => return self.numbered_escape(c),
@@ -629,7 +651,7 @@ impl Translator {
                     None if c.is_ascii_alphabetic() => return Err(self.source.error(format!("bad escape \\{c}"), 2)),
                     None => u32::from(c),
                 };
-                push_literal(&mut self.out, cp, self.source.is_bytes);
+                push_literal(&mut self.out, cp, self.source.is_bytes)?;
                 Item::UNIT
             }
         })
@@ -650,7 +672,7 @@ impl Translator {
                     let msg = format!("octal escape value \\{digits} outside of range 0-0o377");
                     return Err(self.source.error(msg, digits.len() + 1));
                 }
-                push_literal(&mut self.out, cp, self.source.is_bytes);
+                push_literal(&mut self.out, cp, self.source.is_bytes)?;
                 return Ok(Item::UNIT);
             }
         }
@@ -664,7 +686,7 @@ impl Translator {
             return Err(self.source.error("cannot refer to an open group", digits.len() + 1));
         }
         self.check_lookbehind_group(group)?;
-        Ok(self.push_backref(group))
+        self.push_backref(group)
     }
 
     /// The escapes that mean the same character inside and outside a class.
@@ -710,8 +732,10 @@ impl Translator {
         if let Some(c) = unicode_names2::character(&name) {
             Ok(u32::from(c))
         } else {
-            let msg = format!("undefined character name {}", StringRepr(&name));
-            Err(self.source.error(msg, name.chars().count() + 4))
+            Err(self.source.error(
+                format_args!("undefined character name {}", StringRepr(&name)),
+                name.chars().count() + 4,
+            ))
         }
     }
 
@@ -719,7 +743,8 @@ impl Translator {
     fn class(&mut self) -> RunResult<()> {
         let here = self.source.tell() - 1;
         let negate = self.source.matches('^')?;
-        let mut members: Vec<ClassItem> = Vec::new();
+        let mut members = Vec::new();
+        let tracker = self.source.tracker;
         loop {
             let Some(this) = self.source.get()? else {
                 return Err(self
@@ -731,7 +756,7 @@ impl Translator {
             }
             let first = self.class_member(this)?;
             if !self.source.matches('-')? {
-                members.push(first);
+                push_checked(&mut members, first, tracker)?;
                 continue;
             }
             let Some(that) = self.source.get()? else {
@@ -740,21 +765,22 @@ impl Translator {
                     .error("unterminated character set", self.source.tell() - here));
             };
             if that == Token::Char(']') {
-                members.push(first);
-                members.push(ClassItem::Literal(u32::from('-')));
+                push_checked(&mut members, first, tracker)?;
+                push_checked(&mut members, ClassItem::Literal(u32::from('-')), tracker)?;
                 break;
             }
             let second = self.class_member(that)?;
             match (first, second) {
-                (ClassItem::Literal(lo), ClassItem::Literal(hi)) if lo <= hi => members.push(ClassItem::Range(lo, hi)),
+                (ClassItem::Literal(lo), ClassItem::Literal(hi)) if lo <= hi => {
+                    push_checked(&mut members, ClassItem::Range(lo, hi), tracker)?;
+                }
                 _ => {
                     let msg = format!("bad character range {this}-{that}");
                     return Err(self.source.error(msg, this.len() + 1 + that.len()));
                 }
             }
         }
-        push_class(&mut self.out, negate, &members, self.source.is_bytes);
-        Ok(())
+        push_class(&mut self.out, negate, &members, self.source.is_bytes, tracker)
     }
 
     /// One class member from its first token, port of `_class_escape` for escapes.
@@ -796,9 +822,8 @@ impl Translator {
             _ => self.brace_bounds(here)?,
         };
         let Some((min, max)) = bounds else {
-            push_literal(&mut self.out, u32::from('{'), self.source.is_bytes);
-            items.push(Item::UNIT);
-            return Ok(());
+            push_literal(&mut self.out, u32::from('{'), self.source.is_bytes)?;
+            return push_checked(items, Item::UNIT, self.source.tracker);
         };
         let offset = self.source.tell() - here + 1;
         let Some(item) = items.last_mut().filter(|item| item.kind != ItemKind::At) else {
@@ -807,11 +832,11 @@ impl Translator {
         if item.kind == ItemKind::Repeat {
             return Err(self.source.error("multiple repeat", offset));
         }
-        self.out.push_str(&quantifier(min, max));
+        self.out.push_str(&quantifier(min, max))?;
         if self.source.matches('?')? {
-            self.out.push('?');
+            self.out.push('?')?;
         } else if self.source.matches('+')? {
-            self.out.push('+');
+            self.out.push('+')?;
         }
         let (lo, hi) = item.width;
         let hi = if max == MAXREPEAT && hi != 0 {
@@ -832,17 +857,18 @@ impl Translator {
             return Ok(None);
         }
         let lo = self.source.get_while(usize::MAX, |c| c.is_ascii_digit())?;
-        let hi = if self.source.matches(',')? {
-            self.source.get_while(usize::MAX, |c| c.is_ascii_digit())?
-        } else {
-            lo.clone()
-        };
+        let hi = self
+            .source
+            .matches(',')?
+            .then(|| self.source.get_while(usize::MAX, |c| c.is_ascii_digit()))
+            .transpose()?;
+        let hi = hi.as_deref().unwrap_or(&lo);
         if !self.source.matches('}')? {
             self.source.seek(here)?;
             return Ok(None);
         }
         let min = if lo.is_empty() { 0 } else { repeat_count(&lo)? };
-        let max = if hi.is_empty() { MAXREPEAT } else { repeat_count(&hi)? };
+        let max = if hi.is_empty() { MAXREPEAT } else { repeat_count(hi)? };
         if max < min {
             return Err(self
                 .source
@@ -852,18 +878,18 @@ impl Translator {
     }
 
     /// Emits a zero-width anchor.
-    fn push_at(&mut self, anchor: &str) -> Item {
-        self.out.push_str(anchor);
-        Item::AT
+    fn push_at(&mut self, anchor: &str) -> RunResult<Item> {
+        self.out.push_str(anchor)?;
+        Ok(Item::AT)
     }
 
     /// Emits a reference to the closed group `group`; it matches what the group matched.
-    fn push_backref(&mut self, group: usize) -> Item {
-        write!(self.out, "\\k<{group}>").expect("writing to a String is infallible");
-        Item {
+    fn push_backref(&mut self, group: usize) -> RunResult<Item> {
+        self.out.push_fmt(format_args!("\\k<{group}>"))?;
+        Ok(Item {
             kind: ItemKind::Other,
             width: self.group_widths[group].expect("referenced group is closed"),
-        }
+        })
     }
 
     /// True when `group` exists and has been closed.
@@ -885,15 +911,19 @@ impl Translator {
     /// Numbers a new capturing group, rejecting a repeated name.
     fn open_group(&mut self, name: Option<&str>) -> RunResult<usize> {
         let group = self.group_widths.len();
-        self.group_widths.push(None);
+        let tracker = self.source.tracker;
+        push_checked(&mut self.group_widths, None, tracker)?;
         if let Some(name) = name {
             if let Some(&previous) = self.group_names.get(name) {
-                let msg = format!(
-                    "redefinition of group name {} as group {group}; was group {previous}",
-                    StringRepr(name)
-                );
-                return Err(self.source.error(msg, name.chars().count() + 1));
+                return Err(self.source.error(
+                    format_args!(
+                        "redefinition of group name {} as group {group}; was group {previous}",
+                        StringRepr(name)
+                    ),
+                    name.chars().count() + 1,
+                ));
             }
+            tracker.check_allocation(name.len())?;
             self.group_names.insert(name.to_owned(), group);
         }
         Ok(group)
@@ -917,7 +947,7 @@ impl Translator {
         let start = self.source.tell() - 1;
         if !self.source.matches('?')? {
             let group = self.open_group(None)?;
-            self.out.push('(');
+            self.out.push('(')?;
             return self.group_body(start, verbose, nested, Some(group));
         }
         let Some(token) = self.source.get()? else {
@@ -926,7 +956,7 @@ impl Translator {
         match token {
             Token::Char('P') => self.python_extension(start, verbose, nested),
             Token::Char(':') => {
-                self.out.push_str("(?:");
+                self.out.push_str("(?:")?;
                 self.group_body(start, verbose, nested, None)
             }
             Token::Char('#') => loop {
@@ -941,7 +971,7 @@ impl Translator {
             Token::Char(c @ ('=' | '!' | '<')) => self.lookaround(c, start, verbose, nested),
             Token::Char('(') => self.conditional(start, verbose, nested),
             Token::Char('>') => {
-                self.out.push_str("(?>");
+                self.out.push_str("(?>")?;
                 self.group_body(start, verbose, nested, None)
             }
             Token::Char(c) if c == '-' || flag_bit(c).is_some() => self.flag_group(c, start, verbose, nested, first),
@@ -973,7 +1003,7 @@ impl Translator {
     /// Consumes and emits the `)` closing the construct opened at `start`.
     fn close(&mut self, start: usize) -> RunResult<()> {
         if self.source.matches(')')? {
-            self.out.push(')');
+            self.out.push(')')?;
             Ok(())
         } else {
             let offset = self.source.tell() - start;
@@ -987,21 +1017,22 @@ impl Translator {
             let name = self.source.get_until('>', "group name")?;
             self.source.check_group_name(&name, 1)?;
             let group = self.open_group(Some(&name))?;
-            write!(self.out, "(?P<{name}>").expect("writing to a String is infallible");
+            self.out.push_fmt(format_args!("(?P<{name}>"))?;
             self.group_body(start, verbose, nested, Some(group))
         } else if self.source.matches('=')? {
             let name = self.source.get_until(')', "group name")?;
             self.source.check_group_name(&name, 1)?;
             let offset = name.chars().count() + 1;
             let Some(&group) = self.group_names.get(&name) else {
-                let msg = format!("unknown group name {}", StringRepr(&name));
-                return Err(self.source.error(msg, offset));
+                return Err(self
+                    .source
+                    .error(format_args!("unknown group name {}", StringRepr(&name)), offset));
             };
             if !self.is_closed(group) {
                 return Err(self.source.error("cannot refer to an open group", offset));
             }
             self.check_lookbehind_group(group)?;
-            Ok(GroupOutcome::Item(self.push_backref(group)))
+            Ok(GroupOutcome::Item(self.push_backref(group)?))
         } else {
             match self.source.get()? {
                 None => Err(self.source.error("unexpected end of pattern", 0)),
@@ -1034,7 +1065,7 @@ impl Translator {
             (false, _) => "(?!",
             (true, '=') => "(?<=",
             (true, _) => "(?<!",
-        });
+        })?;
         let width = self.nested(start, |this| this.parse_sub(verbose, nested + 1))?;
         if outermost {
             self.lookbehind_groups = None;
@@ -1070,29 +1101,36 @@ impl Translator {
                 return Err(self.source.error("bad group number", offset));
             }
             if number >= MAXGROUPS {
-                let msg = format!("invalid group reference {}", name.trim_start_matches('0'));
-                return Err(self.source.error(msg, offset));
+                return Err(self.source.error(
+                    format_args!("invalid group reference {}", name.trim_start_matches('0')),
+                    offset,
+                ));
             }
             // Repeats are kept rather than searched for: `finish` reports the first entry, so this matches
             // CPython's first-position dict without making many conditionals quadratic.
-            self.groupref_pos.push((number, self.source.tell() - offset));
+            push_checked(
+                &mut self.groupref_pos,
+                (number, self.source.tell() - offset),
+                self.source.tracker,
+            )?;
             usize::try_from(number).expect("below MAXGROUPS")
         } else {
             self.source.check_group_name(&name, 1)?;
             let Some(&group) = self.group_names.get(&name) else {
-                let msg = format!("unknown group name {}", StringRepr(&name));
-                return Err(self.source.error(msg, offset));
+                return Err(self
+                    .source
+                    .error(format_args!("unknown group name {}", StringRepr(&name)), offset));
             };
             group
         };
         self.check_lookbehind_group(group)?;
-        write!(self.out, "(?({group})").expect("writing to a String is infallible");
+        self.out.push_fmt(format_args!("(?({group})"))?;
         let (yes, no) = self.nested(start, |this| {
             let yes = this.parse(verbose, nested + 1, false)?;
             if !this.source.matches('|')? {
                 return Ok((yes, None));
             }
-            this.out.push('|');
+            this.out.push('|')?;
             let no = this.parse(verbose, nested + 1, false)?;
             if this.source.next == Some(Token::Char('|')) {
                 return Err(this.source.error("conditional backref with more than two branches", 0));
@@ -1131,13 +1169,13 @@ impl Translator {
             }
             Some((add, del)) => {
                 let (on, off) = (flag_letters(add), flag_letters(del));
-                self.out.push_str("(?");
-                self.out.push_str(&on);
+                self.out.push_str("(?")?;
+                self.out.push_str(&on)?;
                 if !off.is_empty() {
-                    self.out.push('-');
-                    self.out.push_str(&off);
+                    self.out.push('-')?;
+                    self.out.push_str(&off)?;
                 }
-                self.out.push(':');
+                self.out.push(':')?;
                 let verbose = (verbose || add & VERBOSE != 0) && del & VERBOSE == 0;
                 self.group_body(start, verbose, nested, None)
             }
@@ -1193,7 +1231,7 @@ impl Translator {
             self.flags |= add;
             let letters = flag_letters(add);
             if !letters.is_empty() {
-                write!(self.out, "(?{letters})").expect("writing to a String is infallible");
+                self.out.push_fmt(format_args!("(?{letters})"))?;
             }
             return Ok(None);
         }
@@ -1281,28 +1319,37 @@ fn repeat_count(digits: &str) -> RunResult<u64> {
         .ok_or_else(|| ExcType::overflow_error("the repetition number is too large"))
 }
 
+/// Appends one parser entry, preflighting a resize when necessary.
+fn push_checked<T>(items: &mut Vec<T>, item: T, tracker: &ResourceTracker) -> RunResult<()> {
+    tracker.check_growth(items.len(), items.capacity(), size_of::<T>())?;
+    items.push(item);
+    Ok(())
+}
+
 /// Appends `cp` as a literal, in a form `fancy-regex` cannot read as syntax.
-fn push_literal(out: &mut String, cp: u32, is_bytes: bool) {
-    match char::from_u32(cp) {
-        Some(c) => push_literal_char(out, c, is_bytes),
+fn push_literal(out: &mut StringBuilder<'_>, cp: u32, is_bytes: bool) -> RunResult<()> {
+    if let Some(c) = char::from_u32(cp) {
+        push_literal_char(out, c, is_bytes)
+    } else {
         // A surrogate: no Monty string contains one, so the literal never matches.
-        None => out.push_str("[^\\s\\S]"),
+        Ok(out.push_str("[^\\s\\S]")?)
     }
 }
 
-/// Appends `\x{..}` for `c`.
-fn push_hex(out: &mut String, c: char) {
-    write!(out, "\\x{{{:x}}}", u32::from(c)).expect("writing to a String is infallible");
-}
-
 /// Appends a character class; surrogates are dropped, since no Monty string contains one.
-fn push_class(out: &mut String, negate: bool, members: &[ClassItem], is_bytes: bool) {
-    let mut body = String::new();
+fn push_class(
+    out: &mut StringBuilder<'_>,
+    negate: bool,
+    members: &[ClassItem],
+    is_bytes: bool,
+    tracker: &ResourceTracker,
+) -> RunResult<()> {
+    let mut body = StringBuilder::new(tracker);
     for &member in members {
         match member {
             ClassItem::Literal(cp) => {
                 if let Some(c) = char::from_u32(cp) {
-                    push_literal_char(&mut body, c, is_bytes);
+                    push_literal_char(&mut body, c, is_bytes)?;
                 }
             }
             ClassItem::Range(lo, hi) => {
@@ -1311,39 +1358,42 @@ fn push_class(out: &mut String, negate: bool, members: &[ClassItem], is_bytes: b
                 if let (Some(lo), Some(hi)) = (char::from_u32(lo), char::from_u32(hi))
                     && lo <= hi
                 {
-                    push_literal_char(&mut body, lo, is_bytes);
-                    body.push('-');
-                    push_literal_char(&mut body, hi, is_bytes);
+                    push_literal_char(&mut body, lo, is_bytes)?;
+                    body.push('-')?;
+                    push_literal_char(&mut body, hi, is_bytes)?;
                 }
             }
             ClassItem::Category(c) => {
-                body.push('\\');
-                body.push(c);
+                body.push('\\')?;
+                body.push(c)?;
             }
         }
     }
+    let body = body.finish_raw()?;
     match (body.is_empty(), negate) {
         // Only surrogates: the class matches nothing, or anything when negated.
-        (true, false) => out.push_str("[^\\s\\S]"),
-        (true, true) => out.push_str("[\\s\\S]"),
+        (true, false) => out.push_str("[^\\s\\S]")?,
+        (true, true) => out.push_str("[\\s\\S]")?,
         (false, _) => {
-            out.push('[');
+            out.push('[')?;
             if negate {
-                out.push('^');
+                out.push('^')?;
             }
-            out.push_str(&body);
-            out.push(']');
+            out.push_str(&body)?;
+            out.push(']')?;
         }
     }
+    Ok(())
 }
 
 /// Escapes syntax and emits high bytes as hex, since raw literals in the engine's source are UTF-8.
-fn push_literal_char(out: &mut String, c: char, is_bytes: bool) {
+fn push_literal_char(out: &mut StringBuilder<'_>, c: char, is_bytes: bool) -> RunResult<()> {
     if c.is_ascii_alphanumeric() || c == '_' || (!is_bytes && !c.is_ascii()) {
-        out.push(c);
+        out.push(c)?;
     } else {
-        push_hex(out, c);
+        out.push_fmt(format_args!("\\x{{{:x}}}", u32::from(c)))?;
     }
+    Ok(())
 }
 
 /// The quantifier for `{min,max}`, using the short forms where they apply.

@@ -34,6 +34,7 @@
 use std::rc::Rc;
 
 use ahash::RandomState;
+use monty_types::ResourceTracker;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -41,7 +42,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, DropWithContext, Heap},
+    heap::{ContainsHeap, DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::ModuleFunctions,
     string_builder::BytesBuilder,
@@ -208,7 +209,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: ReFunctions, args: ArgValues) -> R
 fn call_compile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReCompileArgs { pattern, flags } = ReCompileArgs::from_args(args, vm)?;
     match resolve_pattern(pattern, flags, vm)? {
-        ResolvedPattern::Cached(compiled) => Ok(Value::allocate(compiled.clone_for_python(), vm.heap)),
+        ResolvedPattern::Cached(compiled) => Ok(Value::allocate(compiled.clone_for_python(&vm.heap.tracker)?, vm.heap)),
         // Ownership of the extracted value transfers straight to the caller,
         // so the refcount taken at argument extraction is the caller's.
         ResolvedPattern::Heap(value) => Ok(value),
@@ -464,18 +465,18 @@ impl PatternArg {
     /// Coerces the raw `pattern` value, consuming it on every path (the
     /// `Compiled` variant transfers ownership in rather than dropping).
     fn extract(value: Value, vm: &mut VM<'_>) -> RunResult<Self> {
-        if let Some(text) = value.as_str(vm) {
-            let pattern = text.to_owned();
-            value.drop_with(vm);
-            Ok(Self::Source(ReText::Str(pattern)))
-        } else if let Some(bytes) = value.as_bytes(vm) {
-            let pattern = bytes.to_vec();
-            value.drop_with(vm);
-            Ok(Self::Source(ReText::Bytes(pattern)))
+        let mut guard = DropGuard::new(value, vm);
+        let (value, vm) = guard.as_parts();
+        if let Some(input) = ReInput::from_value(value, vm) {
+            vm.heap.tracker.check_allocation(input.len())?;
+            let pattern = match input {
+                ReInput::Str(s) => ReText::Str(s.to_owned()),
+                ReInput::Bytes(b) => ReText::Bytes(b.to_vec()),
+            };
+            Ok(Self::Source(pattern))
         } else if value.py_type_heap(vm.heap) == Type::RePattern {
-            Ok(Self::Compiled(value))
+            Ok(Self::Compiled(guard.into_inner()))
         } else {
-            value.drop_with(vm);
             Err(ExcType::type_error("first argument must be string or compiled pattern"))
         }
     }
@@ -588,12 +589,12 @@ impl RePatternCache {
     /// a miss. Nothing is retained for a compile error, or for a pattern over
     /// [`CACHED_PATTERN_LIMIT`] / [`CACHED_SIZE_LIMIT`] — those compile uncached. The
     /// backing store is allocated here, on the first cacheable call.
-    fn get_or_compile(&mut self, pattern: ReText, flags: u16) -> RunResult<Rc<RePattern>> {
+    fn get_or_compile(&mut self, pattern: ReText, flags: u16, tracker: &ResourceTracker) -> RunResult<Rc<RePattern>> {
         let source = pattern.as_input();
         // Checked before the store is touched, so a run that only ever uses
         // oversized patterns never allocates the slots at all.
         if source.len() > CACHED_PATTERN_LIMIT {
-            return Ok(Rc::new(RePattern::compile(pattern, flags)?));
+            return Ok(Rc::new(RePattern::compile(pattern, flags, tracker)?));
         }
 
         let (entries, hash_builder) = self
@@ -626,10 +627,10 @@ impl RePatternCache {
 
         // A pattern that exceeds the delegate limit still works at the engine's defaults,
         // but it does not enter the cache.
-        let compiled = match RePattern::compile_bounded(pattern.clone(), flags, CACHED_SIZE_LIMIT) {
+        let compiled = match RePattern::compile_bounded(pattern.clone(), flags, CACHED_SIZE_LIMIT, tracker) {
             Ok(compiled) => compiled,
             Err(BoundedCompileError::TooBig) => {
-                return Ok(Rc::new(RePattern::compile(pattern, flags)?));
+                return Ok(Rc::new(RePattern::compile(pattern, flags, tracker)?));
             }
             Err(BoundedCompileError::Invalid(err)) => return Err(err),
         };
@@ -667,9 +668,11 @@ fn resolve_pattern(pattern: Value, flags: Value, vm: &mut VM<'_>) -> RunResult<R
         }
     };
     match pattern {
-        PatternArg::Source(pattern) => Ok(ResolvedPattern::Cached(
-            vm.re_pattern_cache.get_or_compile(pattern, flags.get())?,
-        )),
+        PatternArg::Source(pattern) => Ok(ResolvedPattern::Cached(vm.re_pattern_cache.get_or_compile(
+            pattern,
+            flags.get(),
+            &vm.heap.tracker,
+        )?)),
         PatternArg::Compiled(value) => {
             if flags.get() == 0 {
                 Ok(ResolvedPattern::Heap(value))
@@ -737,7 +740,7 @@ mod tests {
     }
 
     fn compile_text(cache: &mut RePatternCache, pattern: &str, flags: u16) -> RunResult<Rc<RePattern>> {
-        cache.get_or_compile(ReText::Str(pattern.to_owned()), flags)
+        cache.get_or_compile(ReText::Str(pattern.to_owned()), flags, &ResourceTracker::default())
     }
 
     #[test]
