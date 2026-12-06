@@ -90,6 +90,9 @@ These valid CPython patterns raise `re.PatternError` with a message from `fancy-
 Groups nested 64 or more deep raise `re.PatternError: pattern too deeply nested`; CPython accepts a few hundred
 levels.
 
+With a [memory limit](../resource-limits.md#memory), Monty can refuse a pattern with `MemoryError` based on the estimated
+parser memory, even if the compiled pattern would be small.
+
 In `str` patterns, `\s` follows Unicode's `White_Space` property, so it does not match `\x1c`–`\x1f`, which CPython's `\s` does.
 Case-insensitive backreferences in `str` patterns compare by Unicode case folding, so `(?i)(σ)\1` matches `Σς`, which CPython does not.
 

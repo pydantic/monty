@@ -89,6 +89,8 @@ This includes caller-chosen iteration counts and potentially endless iterators.
 Polling is not required where runtime overhead or implementation complexity outweighs the benefit.
 In particular, replacing an uninterruptible library call solely to add checkpoints is not required; the duration
 backstop may terminate the worker instead.
+For example, regex scans check the deadline before and after retrying a search at the same position as an empty match,
+but cannot interrupt the regex engine mid-search.
 Algorithmic inefficiency is a separate concern from cooperative limit enforcement.
 
 ## Memory
@@ -121,6 +123,7 @@ So are the value buffers a single call fills: the argument pack behind `f(*args)
 text `json.dumps` and `json.dump` build, the pieces `str.split`, `bytes.split` and `re.split` collect, the results
 `re.finditer` and `re.findall` build, and a `str` case mapping that outgrows its input (`'ΐ'.upper()` is three characters).
 Monty also checks the tokenizer, translated regex pattern and replacement-name buffers before allocating or growing them.
+It estimates the regex engine's parser memory before compiling a pattern, including variants compiled on first use.
 
 A few integer operations carry their own caps regardless of `max_memory`:
 

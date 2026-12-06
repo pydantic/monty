@@ -44,7 +44,7 @@ const MAX_NESTING: usize = 64;
 /// Translates a CPython regex `pattern` into `fancy-regex` syntax, validating it as CPython does.
 ///
 /// `flags` are the `flags=` argument; they are not applied to the output, only checked for consistency
-/// with inline flags (the caller prefixes the flag groups itself).
+/// with inline flags (the caller configures the engine's defaults).
 ///
 /// # Errors
 ///
