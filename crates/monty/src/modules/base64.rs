@@ -188,7 +188,7 @@ fn call_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(s, vm);
     defer_drop!(altchars, vm);
 
-    let mut encoded = b64_encode(s.try_as_bytes(vm)?, &vm.heap.tracker)?;
+    let mut encoded = b64_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
     if !matches!(altchars, Value::None) {
         // CPython asserts on the raw object's length before `bytes.maketrans`
         // type-checks it, so a 1-byte `str` is an AssertionError, not a TypeError.
@@ -224,7 +224,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_standard_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let StandardB64EncodeArgs { s } = StandardB64EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let encoded = b64_encode(s.try_as_bytes(vm)?, &vm.heap.tracker)?;
+    let encoded = b64_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
@@ -241,7 +241,7 @@ fn call_standard_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 fn call_urlsafe_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let UrlsafeB64EncodeArgs { s } = UrlsafeB64EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let mut encoded = b64_encode(s.try_as_bytes(vm)?, &vm.heap.tracker)?;
+    let mut encoded = b64_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
     translate(&mut encoded, b"+/", b"-_");
     Ok(allocate_bytes(encoded, vm.heap))
 }
@@ -258,7 +258,7 @@ fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
 fn call_b32encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B32EncodeArgs { s } = B32EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let encoded = b32_encode(s.try_as_bytes(vm)?, B32_ALPHABET, &vm.heap.tracker)?;
+    let encoded = b32_encode(s.try_as_bytes(vm)?, B32_ALPHABET, vm.heap.tracker())?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
@@ -290,7 +290,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_b32hexencode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B32HexEncodeArgs { s } = B32HexEncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let encoded = b32_encode(s.try_as_bytes(vm)?, B32HEX_ALPHABET, &vm.heap.tracker)?;
+    let encoded = b32_encode(s.try_as_bytes(vm)?, B32HEX_ALPHABET, vm.heap.tracker())?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
@@ -314,7 +314,7 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_b16encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B16EncodeArgs { s } = B16EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let encoded = b16_encode(s.try_as_bytes(vm)?, &vm.heap.tracker)?;
+    let encoded = b16_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
@@ -345,10 +345,10 @@ fn call_encodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         .len()
         .div_ceil(usize::from(MAX_BIN_SIZE))
         .saturating_mul(usize::from(MAX_LINE_SIZE) + 1);
-    check_estimated_size(capacity, &vm.heap.tracker)?;
+    check_estimated_size(capacity, vm.heap.tracker())?;
     let mut encoded = Vec::with_capacity(capacity);
     for chunk in data.chunks(usize::from(MAX_BIN_SIZE)) {
-        encoded.extend_from_slice(&b64_encode(chunk, &vm.heap.tracker)?);
+        encoded.extend_from_slice(&b64_encode(chunk, vm.heap.tracker())?);
         encoded.push(b'\n');
     }
     Ok(allocate_bytes(encoded, vm.heap))
@@ -373,7 +373,7 @@ fn call_b85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(pad, vm);
 
     let pad = pad.py_bool(vm)?;
-    let encoded = b85_encode(b.try_as_bytes(vm)?, B85_ALPHABET, pad, &vm.heap.tracker)?;
+    let encoded = b85_encode(b.try_as_bytes(vm)?, B85_ALPHABET, pad, vm.heap.tracker())?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
@@ -391,7 +391,7 @@ fn call_z85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Z85EncodeArgs { s } = Z85EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
 
-    let encoded = b85_encode(s.try_as_bytes(vm)?, Z85_ALPHABET, false, &vm.heap.tracker)?;
+    let encoded = b85_encode(s.try_as_bytes(vm)?, Z85_ALPHABET, false, vm.heap.tracker())?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
@@ -433,7 +433,7 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         0
     };
-    let mut encoded = a85_encode(input.as_slice(vm), keep_padding, fold, framing, &vm.heap.tracker)?;
+    let mut encoded = a85_encode(input.as_slice(vm), keep_padding, fold, framing, vm.heap.tracker())?;
 
     if adobe {
         encoded.splice(0..0, *A85_ADOBE_START);
@@ -442,7 +442,7 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // result — so the opening marker counts towards the first line.
     if wrapcol.py_bool(vm)? {
         let width = a85_wrapcol(wrapcol, if adobe { 2 } else { 1 }, vm)?;
-        encoded = a85_wrap(&encoded, width, adobe, &vm.heap.tracker)?;
+        encoded = a85_wrap(&encoded, width, adobe, vm.heap.tracker())?;
     }
     if adobe {
         encoded.extend_from_slice(A85_ADOBE_END);
@@ -474,17 +474,17 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let data = &input.as_slice(vm)[body];
     let capacity = a85_decoded_size(data, fold);
     let input_copy_size = if ignorechars.is_some() { data.len() } else { 0 };
-    check_estimated_size(capacity.saturating_add(input_copy_size), &vm.heap.tracker)?;
+    check_estimated_size(capacity.saturating_add(input_copy_size), vm.heap.tracker())?;
     let decoded = if let Some(ignore) = ignorechars.as_ref() {
         // Python membership may re-enter the VM while the decoder scans its input.
         let owned = data.to_vec();
         a85_decode(&owned, fold, capacity, |i, byte| {
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             ignore.py_contains(&Value::Int(i64::from(byte)), vm)
         })?
     } else {
         a85_decode(data, fold, capacity, |i, byte| {
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             Ok(matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b))
         })?
     };

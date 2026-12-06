@@ -169,7 +169,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
     }
     let mut steps = 0;
     while lo < hi {
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let mid = lo + (hi - lo) / 2;
         let item = a.py_getitem(&Value::Int(mid), vm)?;
@@ -216,7 +216,7 @@ fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
         if i >= a_len.min(b_len) {
             return Ok(a_len < b_len);
         }
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         let index = Value::Int(i64::try_from(i).expect("sequence index fits i64"));
         let av = a.py_getitem(&index, vm)?;
         defer_drop!(av, vm);

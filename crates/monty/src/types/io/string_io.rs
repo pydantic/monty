@@ -96,9 +96,11 @@ impl StringIo {
                     ));
                 };
                 let text = text.as_str(vm);
-                vm.heap.tracker.check_allocation(stream.translation_cost(text))?;
+                vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
                 let text = stream.translate(text.to_owned());
-                vm.heap.tracker.check_pending_allocation(stream.write_growth(&text)?)?;
+                vm.heap
+                    .tracker()
+                    .check_pending_allocation(stream.write_growth(&text)?)?;
                 stream.write(&text);
                 stream.seek_to(0);
             }
@@ -112,7 +114,7 @@ impl StringIo {
     /// copy's `newlines` reports the endings of that text, not the writes seen.
     pub(crate) fn copy(&self, vm: &VM<'_>) -> RunResult<Self> {
         ensure_open(self)?;
-        vm.heap.tracker.check_allocation(self.buf.len())?;
+        vm.heap.tracker().check_allocation(self.buf.len())?;
         let mut seen = SeenNewlines::default();
         if self.newline.is_universal() {
             seen.record(&self.buf);
@@ -500,7 +502,7 @@ fn open_capability<'h>(
 impl<'h> HeapObjectRead<'h, StringIo> {
     /// A new `str` of the buffer's byte `range`, preflighted since the stream can be most of the budget.
     fn copy_out(&self, range: Range<usize>, vm: &VM<'h>) -> RunResult<Value> {
-        vm.heap.tracker.check_allocation(range.len())?;
+        vm.heap.tracker().check_allocation(range.len())?;
         Ok(Value::from_str(self.get(vm.heap).buf[range].to_owned(), vm.heap))
     }
 
@@ -537,7 +539,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         let (lines, vm) = lines_guard.as_parts_mut();
         let mut total: i64 = 0;
         loop {
-            vm.heap.tracker.check_memory_time_every(lines.len())?;
+            vm.heap.tracker().check_memory_time_every(lines.len())?;
             let line = self.get_mut(vm.heap).readline(None);
             if line.is_empty() {
                 break;
@@ -545,7 +547,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
             let length = i64::try_from(self.get(vm.heap).buf[line.clone()].chars().count()).unwrap_or(i64::MAX);
             // Short lines cost no heap entry, so the poll alone misses the list's own doubling.
             vm.heap
-                .tracker
+                .tracker()
                 .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
             lines.push(self.copy_out(line, vm)?);
             if hint > 0 {
@@ -576,12 +578,12 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         let text = text.as_str(vm);
         let stream = self.get(vm.heap);
         ensure_open(stream)?;
-        vm.heap.tracker.check_allocation(stream.translation_cost(text))?;
+        vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
         let text = text.to_owned();
         let written = position_value(text.chars().count());
         let text = self.get_mut(vm.heap).translate(text);
         let growth = self.get(vm.heap).write_growth(&text)?;
-        vm.heap.tracker.check_pending_allocation(growth)?;
+        vm.heap.tracker().check_pending_allocation(growth)?;
         self.get_mut(vm.heap).write(&text);
         Ok(written)
     }

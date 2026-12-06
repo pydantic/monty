@@ -61,7 +61,7 @@ impl ModuleCache {
             source: None,
         };
         if let Some(old) = self.0.insert(name, cached) {
-            heap.heap_mut().dec_ref(old.module);
+            heap.dec_ref(old.module);
         }
     }
 
@@ -95,7 +95,7 @@ impl ModuleCache {
     pub fn remove_failed(&mut self, name: &str, module: HeapId, heap: &mut impl ContainsHeap) {
         if self.0.get(name).is_some_and(|cached| cached.module == module) {
             self.0.remove(name);
-            heap.heap_mut().dec_ref(module);
+            heap.dec_ref(module);
         }
     }
 
@@ -104,7 +104,7 @@ impl ModuleCache {
     pub fn remove_unfinished(&mut self, heap: &mut impl ContainsHeap) {
         self.0.retain(|_, cached| {
             if cached.initializing {
-                heap.heap_mut().dec_ref(cached.module);
+                heap.dec_ref(cached.module);
             }
             !cached.initializing
         });
@@ -114,7 +114,7 @@ impl ModuleCache {
 impl<C: ContainsHeap> DropWithContext<C> for ModuleCache {
     fn drop_with(self, ctx: &mut C) {
         for cached in self.0.into_values() {
-            ctx.heap_mut().dec_ref(cached.module);
+            ctx.dec_ref(cached.module);
         }
     }
 }

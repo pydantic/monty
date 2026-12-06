@@ -250,7 +250,7 @@ fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     }
     // `ssize_t` is the platform's word, so a 32-bit target rejects here as CPython does.
     let len = usize::try_from(size).map_err(|_| ExcType::overflow_c_ssize_t())?;
-    vm.heap.tracker.check_allocation(len)?;
+    vm.heap.tracker().check_allocation(len)?;
     Ok(CallResult::OsCallWithEffect {
         call: OsFunctionCall::Urandom(UrandomArgs { size: len as u64 }),
         effect: PreConversionEffect::UrandomLength { size: len }.into(),

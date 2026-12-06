@@ -69,7 +69,7 @@ const EMPTY_TUPLE_ID: HeapId = HeapId(0);
 /// entry is either [`Black`](Self::Black) (live, not part of any suspected cycle)
 /// or [`Purple`](Self::Purple) (a candidate cycle root discovered by `dec_ref`,
 /// awaiting investigation). [`Gray`](Self::Gray) and [`White`](Self::White) are
-/// transient states used only during a [`Heap::collect_cycles`] call.
+/// transient states used only during a [`HeapReader::collect_cycles`] call.
 ///
 /// The encoding fits in a single byte and is serialized as part of every
 /// [`HeapEntry`]: a snapshot taken with cycles pending must round-trip through
@@ -109,6 +109,7 @@ pub(crate) enum CcColor {
 /// for their lifetime, see the safety notes in `HeapRead::get` for how that is guaranteed.
 pub(crate) struct HeapReader<'a> {
     pub(crate) heap: &'a mut Heap,
+    tracker: &'a ResourceTracker,
     /// Makes the lifetime `'a` invariant.
     phantom: PhantomData<fn(&'a ()) -> &'a ()>,
 }
@@ -123,14 +124,17 @@ impl HeapReader<'_> {
     /// `&mut D` passed to this function. This rebranding lets callers (most notably the
     /// `VM`) hold borrows whose lifetime matches the `HeapReader`'s invariant brand `'a`,
     /// which is what allows the `VM` to be parameterized by a single lifetime.
+    /// The tracker shares that lifetime without borrowing from the arena.
     pub fn with<R, D: ?Sized>(
         heap: &mut Heap,
+        tracker: &ResourceTracker,
         data: &mut D,
         f: impl for<'a> FnOnce(&'a mut HeapReader<'a>, &'a mut D) -> R,
     ) -> R {
         f(
             &mut HeapReader {
                 heap: &mut *heap,
+                tracker,
                 phantom: PhantomData,
             },
             data,
@@ -139,6 +143,139 @@ impl HeapReader<'_> {
 }
 
 impl<'a> HeapReader<'a> {
+    /// Decrements the reference count and frees the value (plus children) once it hits zero.
+    ///
+    /// This is the low-level release operation for an owned raw `HeapId`. Ordinary
+    /// control flow should instead keep local ownership in `Value::Ref` and use
+    /// `defer_drop!` or `DropGuard`. Heap-stored owners declare child references in
+    /// `HeapItem::py_dec_ref_ids`; direct calls are appropriate in cleanup for other
+    /// structures that own raw IDs.
+    ///
+    /// Uses an iterative work stack instead of recursion to avoid Rust stack overflow
+    /// when freeing deeply nested containers (e.g., a list nested 10,000 levels deep).
+    /// This is analogous to CPython's "trashcan" mechanism for safe deallocation.
+    ///
+    /// Implements the candidate-enrollment side of Bacon–Rajan trial deletion: any
+    /// GC-tracked entry whose refcount survives the decrement gets flagged
+    /// [`Purple`](CcColor::Purple), so the next [`HeapReader::collect_cycles`]
+    /// can investigate it. Entries that drop to zero are freed immediately on the
+    /// existing fast path; if such an entry was Purple, the heap-wide
+    /// `purple_count` is rebalanced so it stays in sync with the actual number
+    /// of Purple entries.
+    ///
+    /// # Panics
+    /// Panics if the value ID is invalid, the value has already been freed, or
+    /// the refcount would reach zero while active `HeapRead` readers exist.
+    pub fn dec_ref(&mut self, id: HeapId) {
+        let mut current_id = id;
+        // A fresh Vec is deliberate: it costs nothing unless children are
+        // actually pushed, whereas pooling it on the Heap was measured
+        // (CodSpeed, PR #536) to add take/restore traffic to every call.
+        let mut work_stack = Vec::new();
+        loop {
+            // Using `HeapPtr` avoids the possibility of aliasing with live borrows
+            // held by `HeapRead` handles.
+            let ptr = self.read_ptr(current_id);
+            let heap_entry = ptr.entry(self);
+            if heap_entry.refcount.get() > 1 {
+                heap_entry.refcount.update(|r| r - 1);
+
+                let is_gc_tracked = ptr.data(self).is_gc_tracked();
+                if is_gc_tracked && heap_entry.color.get() != CcColor::Purple {
+                    // The refcount survived — a newly unreachable cycle could
+                    // now be hiding. Flag it as a candidate for the next `collect_cycles`.
+                    heap_entry.color.set(CcColor::Purple);
+                    self.heap.purple_count += 1;
+                }
+            } else {
+                debug_assert!(
+                    current_id != EMPTY_TUPLE_ID,
+                    "HeapReader::dec_ref: empty-tuple singleton's heap-owned refcount must never reach zero",
+                );
+                assert!(
+                    heap_entry.readers.get() == 0,
+                    "HeapReader::dec_ref: cannot free HeapId({}) with {} active reader(s)",
+                    current_id.index(),
+                    heap_entry.readers.get(),
+                );
+                // If the entry was a pending cycle candidate, decrement
+                // `purple_count` to reflect that it is leaving the heap before
+                // the collector reaches it.
+                if heap_entry.color.get() == CcColor::Purple {
+                    self.heap.purple_count -= 1;
+                }
+                // Remove weak-index entries before the slot becomes available for reuse.
+                let weak_key = Heap::weak_index_key(ptr.data(self));
+                self.heap.remove_weak_index_entry(weak_key, current_id);
+
+                // It is not possible to free from `HeapPtr` because it is created through
+                // a &self borrow on `StableHeap`. At least this repeated lookup is already
+                // on the slow path.
+                let mut value = self.heap.entries.entry(current_id).expect("already looked up").free();
+
+                // Collect child IDs and push onto work stack for iterative processing
+                py_dec_ref_ids_for_data(value.data.0.get_mut(), &mut work_stack);
+            }
+
+            let Some(next_id) = work_stack.pop() else {
+                break;
+            };
+            current_id = next_id;
+        }
+    }
+
+    /// Checks whether the session is due for automatic cycle collection.
+    pub fn should_gc(&self) -> bool {
+        self.heap.should_gc(self.tracker)
+    }
+
+    /// Runs Bacon–Rajan trial-deletion cycle collection.
+    ///
+    /// Walks every entry currently flagged [`Purple`](CcColor::Purple) (the
+    /// candidates accumulated by `dec_ref`) and frees any references that turn
+    /// out to live entirely inside an unreachable cycle. Refcount math itself
+    /// proves liveness — entries reachable from outside the candidate set
+    /// (including those held only on the Rust stack and those with active
+    /// `HeapRead` readers) survive automatically because their refcount or
+    /// reader count remains non-zero — so no explicit root walk is required.
+    ///
+    /// Phases:
+    ///
+    /// 1. **`MarkRoots`** — single linear pass over `entries` that finds
+    ///    Purple entries, runs `MarkGray` on each, and collects the resulting
+    ///    seed list. Purple entries reached transitively by an earlier seed's
+    ///    `MarkGray` turn Gray and are correctly skipped, so each cycle root
+    ///    is only seeded once.
+    /// 2. **`Scan`** — for each seed, decide whether the subtree is alive
+    ///    (`s.refcount > 0 || s.readers > 0`, resurrect to Black) or condemned
+    ///    (mark White and recurse).
+    /// 3. **`CollectWhite`** — free White entries iteratively. Child
+    ///    refcounts were already balanced by `MarkGray`/`ScanBlack`, so this
+    ///    phase does **not** call `dec_ref` on children — it only walks them
+    ///    to free transitively.
+    ///
+    /// All four phases iterate via explicit work stacks instead of recursion
+    /// (the textbook formulation is recursive); a 10 000-deep nested cycle
+    /// must collect without a Rust stack overflow.
+    ///
+    /// Returns the number of unreachable entries that were freed during the sweep.
+    ///
+    /// # Caller Responsibility
+    /// The caller should check [`HeapReader::should_gc`] before calling
+    /// this method. With `purple_count == 0` the function returns immediately
+    /// without touching the heap.
+    pub fn collect_cycles(&mut self) -> usize {
+        if self.heap.purple_count == 0 {
+            return 0;
+        }
+        self.collect_cycles_inner()
+    }
+
+    /// Borrows the tracker independently of subsequent heap mutations.
+    pub fn tracker(&self) -> &'a ResourceTracker {
+        self.tracker
+    }
+
     /// Resolves a `HeapId` to a stable, branded [`HeapPtr<'a>`] for its entry.
     ///
     /// The returned `HeapPtr` can be used for efficient repeated access to the same entry
@@ -217,12 +354,48 @@ impl<'a> HeapReader<'a> {
     }
 }
 
+#[cfg(test)]
+impl Heap {
+    /// Releases a test reference without execution state.
+    fn dec_ref(&mut self, id: HeapId) {
+        HeapReader::with(self, &ResourceTracker::default(), &mut (), |reader, ()| {
+            reader.dec_ref(id);
+        });
+    }
+
+    /// Runs the collector in tests without execution state.
+    fn collect_cycles(&mut self) -> usize {
+        HeapReader::with(self, &ResourceTracker::default(), &mut (), |reader, ()| {
+            reader.collect_cycles()
+        })
+    }
+}
+
+#[cfg(test)]
+impl ContainsHeap for Heap {
+    fn heap(&self) -> &Heap {
+        self
+    }
+    fn dec_ref(&mut self, id: HeapId) {
+        self.dec_ref(id);
+    }
+
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R {
+        HeapReader::with(self, &ResourceTracker::default(), &mut (), |reader, ()| f(reader))
+    }
+}
+
 impl ContainsHeap for HeapReader<'_> {
     fn heap(&self) -> &Heap {
-        self.heap.heap()
+        self.heap
     }
-    fn heap_mut(&mut self) -> &mut Heap {
-        self.heap.heap_mut()
+
+    fn dec_ref(&mut self, id: HeapId) {
+        HeapReader::dec_ref(self, id);
+    }
+
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R {
+        f(self)
     }
 }
 
@@ -838,7 +1011,7 @@ impl<'a> HeapPtr<'a> {
 /// collector (see [`CcColor`]). Outside of a running collection, every live
 /// entry is either Black (uninteresting) or Purple (a cycle-root candidate
 /// queued for investigation); Gray and White are transient states only seen
-/// during [`Heap::collect_cycles`]. Cell-typed for symmetry with `refcount`
+/// during [`HeapReader::collect_cycles`]. Cell-typed for symmetry with `refcount`
 /// — every write goes through an `&mut Heap` path (`dec_ref` and the
 /// collector's `mark_gray`/`scan`/`scan_black`).
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -926,14 +1099,11 @@ impl<'de> serde::Deserialize<'de> for UnsafeHeapData {
 /// roots — refcount math itself proves reachability and values held only on
 /// the Rust stack are correctly preserved by their non-zero refcount.
 ///
-/// Owns the [`ResourceTracker`] that enforces memory/time limits and schedules
-/// GC; unconfigured limits reduce every check to a single predictable branch.
+/// The execution state owns the resource tracker separately from the arena.
 #[derive(Debug)]
 pub(crate) struct Heap {
     /// Paged storage for heap entries with integrated free list.
     entries: StableHeap<HeapEntry>,
-    /// Resource tracker for enforcing limits and scheduling GC.
-    pub tracker: ResourceTracker,
     /// Number of entries currently flagged [`Purple`](CcColor::Purple) — i.e.,
     /// suspected cycle roots awaiting collection.
     ///
@@ -988,20 +1158,70 @@ pub(crate) struct Heap {
     host_type_index: BTreeMap<MontyUuid, HeapId>,
 }
 
-impl serde::Serialize for Heap {
+/// The arena and tracker owned by a session or suspended run.
+///
+/// Stores both in the original `Heap` dump record for snapshot compatibility.
+#[derive(Debug)]
+pub(crate) struct TrackedHeap {
+    pub(crate) heap: Heap,
+    pub(crate) tracker: ResourceTracker,
+}
+
+impl TrackedHeap {
+    /// Creates execution storage with the given tracker and initial heap capacity.
+    pub(crate) fn new(capacity: usize, tracker: ResourceTracker) -> Self {
+        Self {
+            heap: Heap::new(capacity),
+            tracker,
+        }
+    }
+
+    /// Runs an operation with the session's arena and tracker branded together.
+    pub(crate) fn with<R, D: ?Sized>(
+        &mut self,
+        data: &mut D,
+        f: impl for<'a> FnOnce(&'a mut HeapReader<'a>, &'a mut D) -> R,
+    ) -> R {
+        HeapReader::with(&mut self.heap, &self.tracker, data, f)
+    }
+}
+
+impl Deref for TrackedHeap {
+    type Target = Heap;
+
+    fn deref(&self) -> &Heap {
+        &self.heap
+    }
+}
+
+impl ContainsHeap for TrackedHeap {
+    fn heap(&self) -> &Heap {
+        &self.heap
+    }
+
+    fn dec_ref(&mut self, id: HeapId) {
+        self.with_reader(|reader| reader.dec_ref(id));
+    }
+
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R {
+        self.with(&mut (), |reader, ()| f(reader))
+    }
+}
+
+impl serde::Serialize for TrackedHeap {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut state = serializer.serialize_struct("Heap", 6)?;
-        state.serialize_field("entries", &self.entries)?;
+        state.serialize_field("entries", &self.heap.entries)?;
         state.serialize_field("tracker", &self.tracker)?;
-        state.serialize_field("purple_count", &self.purple_count)?;
-        state.serialize_field("allocations_since_gc", &self.allocations_since_gc.get())?;
-        state.serialize_field("timezone_utc", &self.timezone_utc)?;
-        state.serialize_field("decimal_contexts", &self.decimal_contexts)?;
+        state.serialize_field("purple_count", &self.heap.purple_count)?;
+        state.serialize_field("allocations_since_gc", &self.heap.allocations_since_gc.get())?;
+        state.serialize_field("timezone_utc", &self.heap.timezone_utc)?;
+        state.serialize_field("decimal_contexts", &self.heap.decimal_contexts)?;
         state.end()
     }
 }
 
-impl<'de> serde::Deserialize<'de> for Heap {
+impl<'de> serde::Deserialize<'de> for TrackedHeap {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
         struct HeapFields {
@@ -1021,17 +1241,19 @@ impl<'de> serde::Deserialize<'de> for Heap {
             host_type_index,
         } = restore_entries(&mut entries).map_err(D::Error::custom)?;
         Ok(Self {
-            entries,
             tracker: fields.tracker,
-            purple_count: fields.purple_count,
-            allocations_since_gc: Cell::new(fields.allocations_since_gc),
-            #[cfg(feature = "test-hooks")]
-            gc_disabled: false,
-            timezone_utc: fields.timezone_utc,
-            decimal_contexts: fields.decimal_contexts,
-            ext_function_cache,
-            boundary_index,
-            host_type_index,
+            heap: Heap {
+                entries,
+                purple_count: fields.purple_count,
+                allocations_since_gc: Cell::new(fields.allocations_since_gc),
+                #[cfg(feature = "test-hooks")]
+                gc_disabled: false,
+                timezone_utc: fields.timezone_utc,
+                decimal_contexts: fields.decimal_contexts,
+                ext_function_cache,
+                boundary_index,
+                host_type_index,
+            },
         })
     }
 }
@@ -1133,13 +1355,10 @@ const GC_INTERVAL: usize = if cfg!(feature = "memory-model-checks") {
 };
 
 impl Heap {
-    /// Creates a new heap with the given resource tracker.
-    ///
-    /// Use this to create heaps with custom resource limits or GC scheduling.
-    pub fn new(capacity: usize, tracker: ResourceTracker) -> Self {
+    /// Creates an arena with capacity for the expected globals.
+    pub fn new(capacity: usize) -> Self {
         let this = Self {
             entries: StableHeap::with_capacity(capacity),
-            tracker,
             purple_count: 0,
             allocations_since_gc: Cell::new(0),
             #[cfg(feature = "test-hooks")]
@@ -1188,7 +1407,7 @@ impl Heap {
     }
 
     /// Returns the number of GC-tracked allocations since the last cycle
-    /// collection. Reset to zero by [`collect_cycles`](Self::collect_cycles).
+    /// collection. Reset to zero by [`HeapReader::collect_cycles`].
     ///
     /// Used by `run_ref_counts` to expose the GC trigger metric to tests:
     /// a value much smaller than the configured `gc_interval` after many
@@ -1394,89 +1613,6 @@ impl Heap {
         value.refcount.update(|r| r + 1);
     }
 
-    /// Decrements the reference count and frees the value (plus children) once it hits zero.
-    ///
-    /// This is the low-level release operation for an owned raw `HeapId`. Ordinary
-    /// control flow should instead keep local ownership in `Value::Ref` and use
-    /// `defer_drop!` or `DropGuard`. Heap-stored owners declare child references in
-    /// `HeapItem::py_dec_ref_ids`; direct calls are appropriate in cleanup for other
-    /// structures that own raw IDs.
-    ///
-    /// Uses an iterative work stack instead of recursion to avoid Rust stack overflow
-    /// when freeing deeply nested containers (e.g., a list nested 10,000 levels deep).
-    /// This is analogous to CPython's "trashcan" mechanism for safe deallocation.
-    ///
-    /// Implements the candidate-enrollment side of Bacon–Rajan trial deletion: any
-    /// GC-tracked entry whose refcount survives the decrement gets flagged
-    /// [`Purple`](CcColor::Purple), so the next [`collect_cycles`](Self::collect_cycles)
-    /// can investigate it. Entries that drop to zero are freed immediately on the
-    /// existing fast path; if such an entry was Purple, the heap-wide
-    /// `purple_count` is rebalanced so it stays in sync with the actual number
-    /// of Purple entries.
-    ///
-    /// # Panics
-    /// Panics if the value ID is invalid, the value has already been freed, or
-    /// the refcount would reach zero while active `HeapRead` readers exist.
-    pub fn dec_ref(&mut self, id: HeapId) {
-        HeapReader::with(self, &mut (), |reader, ()| {
-            let mut current_id = id;
-            // A fresh Vec is deliberate: it costs nothing unless children are
-            // actually pushed, whereas pooling it on the Heap was measured
-            // (CodSpeed, PR #536) to add take/restore traffic to every call.
-            let mut work_stack = Vec::new();
-            loop {
-                // Using `HeapPtr` avoids the possibility of aliasing with live borrows
-                // held by `HeapRead` handles.
-                let ptr = reader.read_ptr(current_id);
-                let heap_entry = ptr.entry(reader);
-                if heap_entry.refcount.get() > 1 {
-                    heap_entry.refcount.update(|r| r - 1);
-
-                    let is_gc_tracked = ptr.data(reader).is_gc_tracked();
-                    if is_gc_tracked && heap_entry.color.get() != CcColor::Purple {
-                        // The refcount survived — a newly unreachable cycle could
-                        // now be hiding. Flag it as a candidate for the next `collect_cycles`.
-                        heap_entry.color.set(CcColor::Purple);
-                        reader.heap.purple_count += 1;
-                    }
-                } else {
-                    debug_assert!(
-                        current_id != EMPTY_TUPLE_ID,
-                        "Heap::dec_ref: empty-tuple singleton's heap-owned refcount must never reach zero",
-                    );
-                    assert!(
-                        heap_entry.readers.get() == 0,
-                        "Heap::dec_ref: cannot free HeapId({}) with {} active reader(s)",
-                        current_id.index(),
-                        heap_entry.readers.get(),
-                    );
-                    // If the entry was a pending cycle candidate, decrement
-                    // `purple_count` to reflect that it is leaving the heap before
-                    // the collector reaches it.
-                    if heap_entry.color.get() == CcColor::Purple {
-                        reader.heap.purple_count -= 1;
-                    }
-                    // Remove weak-index entries before the slot becomes available for reuse.
-                    let weak_key = Self::weak_index_key(ptr.data(reader));
-                    reader.heap.remove_weak_index_entry(weak_key, current_id);
-
-                    // It is not possible to free from `HeapPtr` because it is created through
-                    // a &self borrow on `StableHeap`. At least this repeated lookup is already
-                    // on the slow path.
-                    let mut value = reader.heap.entries.entry(current_id).expect("already looked up").free();
-
-                    // Collect child IDs and push onto work stack for iterative processing
-                    py_dec_ref_ids_for_data(value.data.0.get_mut(), &mut work_stack);
-                }
-
-                let Some(next_id) = work_stack.pop() else {
-                    break;
-                };
-                current_id = next_id;
-            }
-        });
-    }
-
     /// Returns an immutable reference to the heap data stored at the given ID. This can be more efficient
     /// than `.read()` for short-lived borrows that need read-only access (avoids reader bookkeeping).
     ///
@@ -1527,9 +1663,9 @@ impl Heap {
     ///
     /// Always returns false when [`disable_gc`](Self::disable_gc) has been
     /// called without a matching [`enable_gc`](Self::enable_gc); explicit
-    /// [`collect_cycles`](Self::collect_cycles) calls still run regardless.
+    /// [`HeapReader::collect_cycles`] calls still run regardless.
     #[inline]
-    pub fn should_gc(&self) -> bool {
+    fn should_gc(&self, tracker: &ResourceTracker) -> bool {
         #[cfg(feature = "test-hooks")]
         if self.gc_disabled {
             return false;
@@ -1537,14 +1673,14 @@ impl Heap {
         if self.purple_count == 0 {
             return false;
         }
-        let interval = self.tracker.gc_interval().unwrap_or(GC_INTERVAL);
+        let interval = tracker.gc_interval().unwrap_or(GC_INTERVAL);
         (self.allocations_since_gc.get() as usize) >= interval
     }
 
     /// Suppresses automatic garbage collection until [`enable_gc`](Self::enable_gc)
     /// is called.
     ///
-    /// Explicit [`collect_cycles`](Self::collect_cycles) calls still run while
+    /// Explicit [`HeapReader::collect_cycles`] calls still run while
     /// disabled, so a script can build a known amount of garbage and then time
     /// exactly one collection pass.
     #[cfg(feature = "test-hooks")]
@@ -1558,51 +1694,6 @@ impl Heap {
     #[cfg(feature = "test-hooks")]
     pub fn enable_gc(&mut self) {
         self.gc_disabled = false;
-    }
-
-    /// Runs Bacon–Rajan trial-deletion cycle collection.
-    ///
-    /// Walks every entry currently flagged [`Purple`](CcColor::Purple) (the
-    /// candidates accumulated by `dec_ref`) and frees any references that turn
-    /// out to live entirely inside an unreachable cycle. Refcount math itself
-    /// proves liveness — entries reachable from outside the candidate set
-    /// (including those held only on the Rust stack and those with active
-    /// `HeapRead` readers) survive automatically because their refcount or
-    /// reader count remains non-zero — so no explicit root walk is required.
-    ///
-    /// Phases:
-    ///
-    /// 1. **`MarkRoots`** — single linear pass over `entries` that finds
-    ///    Purple entries, runs `MarkGray` on each, and collects the resulting
-    ///    seed list. Purple entries reached transitively by an earlier seed's
-    ///    `MarkGray` turn Gray and are correctly skipped, so each cycle root
-    ///    is only seeded once.
-    /// 2. **`Scan`** — for each seed, decide whether the subtree is alive
-    ///    (`s.refcount > 0 || s.readers > 0`, resurrect to Black) or condemned
-    ///    (mark White and recurse).
-    /// 3. **`CollectWhite`** — free White entries iteratively. Child
-    ///    refcounts were already balanced by `MarkGray`/`ScanBlack`, so this
-    ///    phase does **not** call `dec_ref` on children — it only walks them
-    ///    to free transitively.
-    ///
-    /// All four phases iterate via explicit work stacks instead of recursion
-    /// (the textbook formulation is recursive); a 10 000-deep nested cycle
-    /// must collect without a Rust stack overflow.
-    ///
-    /// Returns the number of unreachable entries that were freed during the sweep.
-    ///
-    /// # Caller Responsibility
-    /// The caller should check [`should_gc`](Self::should_gc) before calling
-    /// this method. With `purple_count == 0` the function returns immediately
-    /// without touching the heap.
-    pub fn collect_cycles(&mut self) -> usize {
-        if self.purple_count == 0 {
-            return 0;
-        }
-        // The mark/scan phases work in terms of `HeapPtr<'a>` to avoid re-indexing
-        // paged storage on every entry access; the brand `'a` comes from the
-        // surrounding `HeapReader::with` scope.
-        HeapReader::with(self, &mut (), |reader, ()| reader.collect_cycles_inner())
     }
 
     fn collect_white(&mut self, roots: Vec<HeapId>) -> usize {
@@ -1647,12 +1738,12 @@ impl Heap {
 /// Implemented on [`HeapReader<'a>`] so the work stacks can carry
 /// [`HeapPtr<'a>`] instead of [`HeapId`]: once an entry is reached, every
 /// subsequent access is a pointer deref rather than a paged-storage lookup.
-/// Entered only via [`Heap::collect_cycles`], which establishes the brand `'a`
-/// through [`HeapReader::with`]. [`Heap::collect_white`] is intentionally kept
+/// Entered only via [`HeapReader::collect_cycles`] using the reader's existing
+/// brand. [`Heap::collect_white`] is intentionally kept
 /// in `HeapId` space because freeing a slot requires consulting the free list,
 /// which is keyed by id.
 impl<'a> HeapReader<'a> {
-    /// Implementation of [`Heap::collect_cycles`]. Phase 1 (discover Purple
+    /// Implementation of [`HeapReader::collect_cycles`]. Phase 1 (discover Purple
     /// roots and `mark_gray` their subtrees), Phase 2 (`scan`), and Phase 3
     /// (`collect_white`) run sequentially. After `scan` the `HeapPtr` work
     /// stack is drained, so no branded pointer escapes into Phase 3.
@@ -1805,7 +1896,7 @@ impl<'a> HeapReader<'a> {
 /// Implemented on [`HeapReader`] because reading an entry's children needs
 /// [`HeapPtr::data`]. It borrows the cycle collector's [`for_each_child_id`] to
 /// walk edges but is not part of collection: nothing here mutates the heap, and
-/// it is reached only from `run_ref_counts`, never from [`Heap::collect_cycles`].
+/// it is reached only from `run_ref_counts`, never from [`HeapReader::collect_cycles`].
 #[cfg(feature = "ref-count-return")]
 impl HeapReader<'_> {
     /// Returns live heap entries unreachable from `roots`, with each entry's type
@@ -2541,7 +2632,7 @@ mod tests {
 
     #[test]
     fn cstack_only_cycle_survives_collection() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         let id = alloc_self_cycle(&heap);
 
         // Simulate a Rust-side local `Value::Ref` binding by bumping the
@@ -2572,7 +2663,7 @@ mod tests {
 
     #[test]
     fn heap_read_rooted_cycle_survives_collection() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         let id = alloc_self_cycle(&heap);
 
         // Bump `readers` manually to mimic a live `HeapRead` pointing into
@@ -2605,7 +2696,7 @@ mod tests {
         // here is safe for the duration of the test.
     }
 
-    /// Regression test for a soundness gap in [`Heap::dec_ref`]'s trial-deletion
+    /// Regression test for a soundness gap in [`HeapReader::dec_ref`]'s trial-deletion
     /// candidate-enrollment path.
     ///
     /// The surviving-refcount branch calls `heap_entry.data.0.get_mut()` to
@@ -2623,14 +2714,14 @@ mod tests {
     /// `dec_ref` on the same `HeapId` while the list reader is still live).
     #[test]
     fn dec_ref_must_not_invalidate_live_heap_read() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         let id = heap.allocate(HeapData::List(List::new(vec![])));
         // Bump refcount so `dec_ref` enters the non-freeing branch where
         // the offending `data.0.get_mut()` lives. `List` is GC-tracked, so
         // `is_gc_tracked` returns true and the branch is fully exercised.
         heap.inc_ref(id);
 
-        HeapReader::with(&mut heap, &mut (), |heap, ()| {
+        HeapReader::with(&mut heap, &ResourceTracker::default(), &mut (), |heap, ()| {
             let HeapReadOutput::List(list) = heap.read(id) else {
                 unreachable!()
             };
@@ -2649,7 +2740,7 @@ mod tests {
     fn isolated_simple_cycle_is_collected() {
         // Sanity check: a self-reference cycle with no external rooting
         // gets collected on the next `collect_cycles` call.
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         let id = alloc_self_cycle(&heap);
         // After alloc_self_cycle: rc = 2 (allocate's 1 + self-ref's 1).
         // Drop the caller's reference. rc 2 → 1, marks Purple.
@@ -2666,7 +2757,7 @@ mod tests {
         // collector. Its refcount stays ≥ 1 forever (initial heap-owned
         // ref), which is what keeps it alive — verify the collector does
         // not accidentally free it even after spurious Purple flagging.
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         // Fake a dec_ref event that would mark the empty tuple Purple.
         heap.inc_ref(EMPTY_TUPLE_ID);
         heap.dec_ref(EMPTY_TUPLE_ID);
@@ -2684,7 +2775,7 @@ mod tests {
         // collector must survive serde round-trips. Otherwise a cycle that
         // becomes garbage just before snapshot would leak permanently after
         // restore (the post-restore VM would never re-touch it).
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         let id = alloc_self_cycle(&heap);
         // Drop the caller's external ref so the entry is genuinely
         // unreachable except via its self-pointer. dec_ref flags Purple.
@@ -2693,8 +2784,14 @@ mod tests {
         assert_eq!(heap.entries.get(id).color.get(), CcColor::Purple);
 
         // Round-trip through the dump codec.
-        let bytes = minicbor_serde::to_vec(&heap).expect("serialize");
-        let mut restored: Heap = minicbor_serde::from_slice(&bytes).expect("deserialize");
+        let saved = TrackedHeap {
+            heap,
+            tracker: ResourceTracker::default(),
+        };
+        let bytes = minicbor_serde::to_vec(&saved).expect("serialize");
+        let mut restored = minicbor_serde::from_slice::<TrackedHeap>(&bytes)
+            .expect("deserialize")
+            .heap;
 
         // `purple_count` and the per-entry color must round-trip.
         assert_eq!(restored.purple_count, 1);
@@ -2721,7 +2818,7 @@ mod tests {
         // refcount-underflow `debug_assert`; in release it wraps the
         // refcount to `usize::MAX` and `scan` resurrects the cycle —
         // either way, the cycle is not collected.
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         let (p_id, a_id) = alloc_dup_child_cycle(&heap);
         // After construction: P.rc = 2, A.rc = 4.
 
@@ -2752,7 +2849,7 @@ mod tests {
         // the cycle. If `mark_black` over-incremented during resurrection,
         // dropping the pin leaves the refcounts artificially high and the
         // cycle leaks.
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         let (p_id, a_id) = alloc_dup_child_cycle(&heap);
         // After construction: P.rc = 2, A.rc = 4.
 
@@ -2784,7 +2881,7 @@ mod tests {
     /// multiplicity: under-tracing here would let a live object be collected.
     #[test]
     fn callable_iterator_traces_callable_and_sentinel() {
-        let heap = Heap::new(16, ResourceTracker::default());
+        let heap = Heap::new(16);
         let c = heap.allocate(HeapData::List(List::new(vec![])));
         let s = heap.allocate(HeapData::List(List::new(vec![])));
 
@@ -2819,7 +2916,7 @@ mod tests {
     /// (`for_each_child_id`) and the free phase (`py_dec_ref_ids`) together.
     #[test]
     fn callable_iterator_cycle_is_collected() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
         let sentinel = heap.allocate(HeapData::List(List::new(vec![])));
         let list = heap.allocate(HeapData::List(List::new(vec![])));
         heap.inc_ref(list);
@@ -2831,7 +2928,7 @@ mod tests {
 
         // Close the cycle: the callable list references the iterator back.
         heap.inc_ref(iter);
-        HeapReader::with(&mut heap, &mut (), |reader, ()| {
+        HeapReader::with(&mut heap, &ResourceTracker::default(), &mut (), |reader, ()| {
             let HeapReadOutput::List(l) = reader.read(list) else {
                 unreachable!("just allocated a list")
             };

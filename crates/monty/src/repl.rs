@@ -27,7 +27,7 @@ use crate::{
     bytecode::{ExecutionState, FrameExit, SuspendedExecution, VM, VMSnapshot},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult},
-    heap::{DropWithContext, Heap, HeapData, HeapReader},
+    heap::{DropWithContext, Heap, HeapData, TrackedHeap},
     intern::{Interns, StringId},
     name_map::NameMap,
     object_bridge::{MontyGraphExt, MontyObjectExt},
@@ -91,7 +91,7 @@ pub struct MontyRepl {
     /// applies to every later feed, as in CPython's interactive mode.
     future_annotations: bool,
     /// Persistent heap across snippets.
-    heap: Heap,
+    heap: TrackedHeap,
     /// Globals and environment shared by every snippet.
     state: ExecutionState,
 }
@@ -99,7 +99,7 @@ pub struct MontyRepl {
 impl MontyRepl {
     /// The session heap and interns, for a dump upgrade of an idle session.
     pub(crate) fn heap_and_interns(&mut self) -> (&mut Heap, &mut Interns) {
-        (&mut self.heap, &mut self.interns)
+        (&mut self.heap.heap, &mut self.interns)
     }
 
     /// Creates an empty REPL session with no code parsed or executed.
@@ -109,7 +109,7 @@ impl MontyRepl {
     /// The [`CompileOptions`] apply to every snippet fed to the session.
     #[must_use]
     pub fn new(script_name: &str, resource_tracker: ResourceTracker, options: CompileOptions) -> Self {
-        let heap = Heap::new(0, resource_tracker);
+        let heap = TrackedHeap::new(0, resource_tracker);
 
         Self {
             script_name: Arc::from(script_name),
@@ -307,8 +307,7 @@ impl MontyRepl {
         this.ensure_globals_size(executor.namespace_size());
 
         this.heap.tracker.on_feed_start();
-        match HeapReader::with(
-            &mut this.heap,
+        match this.heap.with(
             &mut (&mut executor, &mut this.state, print),
             |reader, (executor, state, print)| {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
@@ -385,8 +384,7 @@ impl MontyRepl {
         self.ensure_globals_size(executor.namespace_size());
 
         self.heap.tracker.on_feed_start();
-        let result = HeapReader::with(
-            &mut self.heap,
+        let result = self.heap.with(
             &mut (&mut executor, &mut self.state, print),
             |reader, (executor, state, print)| {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
@@ -467,8 +465,7 @@ impl MontyRepl {
         self.ensure_globals_size(executor.namespace_size());
         // A host-driven call is its own unit of work, so it opens a fresh feed.
         self.heap.tracker.on_feed_start();
-        let result = HeapReader::with(
-            &mut self.heap,
+        let result = self.heap.with(
             &mut (&mut executor, &mut self.state, print),
             |reader, (executor, state, print)| {
                 let vm = &mut VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
@@ -679,7 +676,7 @@ impl ReplProgress {
             | Self::OsCall(ReplOsCall { snapshot, .. })
             | Self::NameLookup(ReplNameLookup { snapshot, .. })
             | Self::ResolveFutures(ReplResolveFutures { snapshot, .. }) => {
-                (&mut snapshot.repl.heap, &mut snapshot.executor.tables.interns)
+                (&mut snapshot.repl.heap.heap, &mut snapshot.executor.tables.interns)
             }
             Self::Complete { repl, .. } => repl.heap_and_interns(),
         }

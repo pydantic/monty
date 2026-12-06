@@ -148,7 +148,7 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value
     defer_drop!(sep, vm);
 
     let separator = hex_separator(sep.as_ref(), vm)?;
-    let encoded = hex_encode(data.try_as_bytes(vm)?, separator, bytes_per_sep, &vm.heap.tracker)?;
+    let encoded = hex_encode(data.try_as_bytes(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
 
@@ -178,7 +178,7 @@ fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Resolved before encoding so the newline is reserved with the rest, which
     // is also where CPython's Argument Clinic `p` converter reads it.
     let newline = newline.py_bool(vm)?;
-    let mut encoded = b64_encode_reserving(data.try_as_bytes(vm)?, usize::from(newline), &vm.heap.tracker)?;
+    let mut encoded = b64_encode_reserving(data.try_as_bytes(vm)?, usize::from(newline), vm.heap.tracker())?;
     if newline {
         encoded.push(b'\n');
     }
@@ -278,7 +278,7 @@ fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         istext: istext.py_bool(vm)?,
         header: header.py_bool(vm)?,
     };
-    let encoded = qp_encode(data.try_as_bytes(vm)?, options, &vm.heap.tracker)?;
+    let encoded = qp_encode(data.try_as_bytes(vm)?, options, vm.heap.tracker())?;
     Ok(allocate_bytes(encoded, vm.heap))
 }
 

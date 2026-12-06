@@ -276,7 +276,7 @@ fn store_result(cache: &Value, key: Value, value: &Value, vm: &mut VM<'_>) -> Ru
         }
         Ok(())
     } else {
-        cache.get(vm.heap).cache.check_growth(&vm.heap.tracker)?;
+        cache.get(vm.heap).cache.check_growth(vm.heap.tracker())?;
         let (key, vm) = key_guard.into_parts();
         insert_new(&mut cache, key, hash, value, vm);
         Ok(())

@@ -44,7 +44,7 @@ impl VM<'_> {
 
         // Estimate keys, values, hashes and index storage, including unused buckets.
         let entry_bytes = 2 * VALUE_SIZE + size_of::<u64>() + 3 * size_of::<usize>();
-        check_estimated_size(count.saturating_mul(entry_bytes), &this.heap.tracker)?;
+        check_estimated_size(count.saturating_mul(entry_bytes), this.heap.tracker())?;
 
         // Exact sizing avoids spare slots; for example, five pairs would otherwise reserve eight.
         let mut dict_guard = DropGuard::new(Dict::with_capacity(count), this);
@@ -468,7 +468,7 @@ impl VM<'_> {
             if count > this.stack.capacity() - this.stack.len() {
                 let capacity = this.stack.len().saturating_add(count);
                 this.heap
-                    .tracker
+                    .tracker()
                     .check_allocation(capacity.saturating_mul(VALUE_SIZE))?;
                 this.stack.reserve_exact(count);
             }

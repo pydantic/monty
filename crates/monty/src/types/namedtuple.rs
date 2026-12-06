@@ -38,7 +38,10 @@ use crate::{
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
+    heap::{
+        DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
+        HeapReader,
+    },
     intern::{Interns, StaticStrings, StringId},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::{MethodCall, PyAttrs, native_method_value},
@@ -260,7 +263,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
     /// `MemoryError` instead of bursting past the allocator's hard limit.
     pub(crate) fn cloned_items(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
         let len = self.get(vm.heap).len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         Ok((0..len).map(|i| self.clone_item(i, vm)).collect())
     }
 
@@ -357,7 +360,7 @@ impl<'a, 'h> NamedTupleIter<'a, 'h> {
     pub(crate) fn next<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<&'i Value>> {
         // Drop the previously-yielded item (no-op when `current` is `Undefined`).
         mem::replace(&mut self.current, Value::Undefined).drop_with(vm.heap);
-        vm.heap.tracker.check_time_every(self.index)?;
+        vm.heap.tracker().check_time_every(self.index)?;
         let items = &self.tuple.get(vm.heap).items;
         if self.index >= items.len() {
             return Ok(None);
@@ -484,7 +487,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             return Ok(Some(vm.heap.get_empty_tuple()));
         }
         let total = repeated_len(len, count, mem::size_of::<Value>())?;
-        check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, &vm.heap.tracker)?;
+        check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, vm.heap.tracker())?;
         let mut items = TupleVec::new();
         items
             .try_reserve_exact(total)
@@ -497,7 +500,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             for value in self.get(vm.heap).as_vec() {
                 items.push(value.clone_with_heap(vm.heap));
             }
-            vm.heap.tracker.check_time_every(rep)?;
+            vm.heap.tracker().check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
         Ok(Some(allocate_tuple(items, vm.heap)))
@@ -1292,7 +1295,7 @@ fn build_namedtuple(
 }
 
 /// Retains names for a new tuple or class without copying their text.
-fn clone_names(names: &[EitherStr], heap: &Heap) -> Vec<EitherStr> {
+fn clone_names(names: &[EitherStr], heap: &HeapReader<'_>) -> Vec<EitherStr> {
     names.iter().map(|name| name.clone_with_heap(heap)).collect()
 }
 

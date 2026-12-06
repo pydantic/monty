@@ -11,7 +11,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::Heap,
+    heap::{Heap, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{LongInt, TypeRef, allocate_tuple, long_int::bigint_true_divide},
@@ -71,7 +71,7 @@ pub(crate) fn round_bigint(n: &BigInt, k: u64, heap: &Heap) -> Value {
 }
 
 /// Rounds a float, returning an integer only when precision is omitted or `None`.
-pub(crate) fn round_float(value: f64, digits: Option<i64>, heap: &Heap) -> RunResult<Value> {
+pub(crate) fn round_float(value: f64, digits: Option<i64>, heap: &HeapReader<'_>) -> RunResult<Value> {
     if let Some(digits) = digits {
         round_float_to_digits(value, digits, heap).map(Value::Float)
     } else {
@@ -95,7 +95,7 @@ fn bankers_round(value: f64) -> f64 {
 }
 
 /// Rounds the exact binary value on a decimal grid before converting back to `f64`.
-fn round_float_to_digits(value: f64, digits: i64, heap: &Heap) -> RunResult<f64> {
+fn round_float_to_digits(value: f64, digits: i64, heap: &HeapReader<'_>) -> RunResult<f64> {
     // Beyond binary64's decimal precision bounds, rounding cannot change a finite value
     // or must produce zero. Bound the powers before handling arbitrary-sized precision.
     if !value.is_finite() || value == 0.0 || digits > 323 {
@@ -133,7 +133,7 @@ fn round_float_to_digits(value: f64, digits: i64, heap: &Heap) -> RunResult<f64>
         quotient += 1u8;
     }
     let rounded = if digits >= 0 {
-        bigint_true_divide(&quotient, &factor, &heap.tracker)?
+        bigint_true_divide(&quotient, &factor, heap.tracker())?
     } else {
         (quotient * factor)
             .to_f64()

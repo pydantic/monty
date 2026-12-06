@@ -59,7 +59,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
             // `normcase` runs `os.fspath` on both, so a `Path` is accepted and a bad type gets its wording.
             let name = Text::from_path_like(name, vm)?;
             let pat = Text::from_path_like(pat, vm)?;
-            Ok(Value::Bool(fnmatchcase(&name, &pat, &vm.heap.tracker)?))
+            Ok(Value::Bool(fnmatchcase(&name, &pat, vm.heap.tracker())?))
         }
         FnmatchFunctions::Fnmatchcase => {
             let FnmatchcaseArgs { name, pat } = FnmatchcaseArgs::from_args(args, vm)?;
@@ -68,7 +68,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
             // The pattern compiles first, then the subject gets `re`'s wording.
             let pat = Text::from_pattern(pat, vm)?;
             let name = Text::from_subject(name, vm)?;
-            Ok(Value::Bool(fnmatchcase(&name, &pat, &vm.heap.tracker)?))
+            Ok(Value::Bool(fnmatchcase(&name, &pat, vm.heap.tracker())?))
         }
         FnmatchFunctions::Filter => {
             let FilterArgs { names, pat } = FilterArgs::from_args(args, vm)?;
@@ -137,10 +137,10 @@ fn filter(names: Value, pat: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         let (item, vm) = item_guard.as_parts_mut();
         // The source may yield without running bytecode, and every name is copied,
         // so the drain polls the limits itself as `list()` does.
-        vm.heap.tracker.check_memory_time_every(seen)?;
+        vm.heap.tracker().check_memory_time_every(seen)?;
         seen += 1;
         let name = Text::from_subject(item, vm)?;
-        if matches(&tokens, &pattern_subject(&name, &pat)?.chars, &vm.heap.tracker)? {
+        if matches(&tokens, &pattern_subject(&name, &pat)?.chars, vm.heap.tracker())? {
             out.push(item_guard.into_inner());
         }
     }

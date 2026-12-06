@@ -717,7 +717,7 @@ fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<
     // a capacity that overflows.
     if replacement && !pool.is_empty() {
         let bytes = index_bytes(r).ok_or_else(ExcType::allocation_too_large)?;
-        check_estimated_size(bytes.saturating_add(r.saturating_mul(VALUE_SIZE)), &vm.heap.tracker)?;
+        check_estimated_size(bytes.saturating_add(r.saturating_mul(VALUE_SIZE)), vm.heap.tracker())?;
     }
     let (pool, vm) = pool_guard.into_parts();
     let iter = ItertoolsIter::Combinations(Box::new(Combinations::new(pool, r, replacement)));
@@ -814,7 +814,7 @@ fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // pays.
     let (pools, vm) = pools_guard.as_parts_mut();
     if pools.iter().all(|pool| !pool.is_empty()) {
-        check_estimated_size(slots.saturating_mul(size_of::<usize>() + VALUE_SIZE), &vm.heap.tracker)?;
+        check_estimated_size(slots.saturating_mul(size_of::<usize>() + VALUE_SIZE), vm.heap.tracker())?;
     }
     let (pools, vm) = pools_guard.into_parts();
     let iter = ItertoolsIter::Product(Box::new(Product::new(pools, slots)));
@@ -958,7 +958,7 @@ fn tee_n(value: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
         .checked_mul(per_consumer)
         .filter(|bytes| *bytes <= isize::MAX.cast_unsigned())
         .ok_or_else(ExcType::allocation_too_large)?;
-    check_estimated_size(bytes, &vm.heap.tracker)?;
+    check_estimated_size(bytes, vm.heap.tracker())?;
     Ok(n)
 }
 

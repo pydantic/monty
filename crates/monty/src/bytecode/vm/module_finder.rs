@@ -314,9 +314,9 @@ impl VM<'_> {
         }
         let source = Arc::from(file.source);
         // Compiling is execution: it counts against the time limits.
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.run_file_module(name, &file.path, &source);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         match result {
             Ok(()) => self.run_external(),
             Err(err) => self.resume_with_exception(err),

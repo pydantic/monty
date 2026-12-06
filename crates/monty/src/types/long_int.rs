@@ -308,11 +308,11 @@ impl<'h> PyInt<'h> {
             return Err(ExcType::overflow_error("int too big to convert"));
         }
 
-        check_repeat_size(length, 1, &vm.heap.tracker)?;
+        check_repeat_size(length, 1, vm.heap.tracker())?;
         let mut buf = try_vec_with_capacity(length)?;
 
         if length > 0 {
-            let tracker = &vm.heap.tracker;
+            let tracker = vm.heap.tracker();
             match self {
                 Self::Small(v) => {
                     let fill = if *v < 0 { 0xff_u8 } else { 0x00_u8 };
@@ -824,7 +824,7 @@ pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) ->
     if as_bool {
         for chunk in slice.chunks(BYTE_CONV_CHUNK) {
             if slice.len() >= BYTE_CONV_CHUNK {
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
             }
             if chunk.iter().any(|&b| b != 0) {
                 return Ok(Value::Bool(true));
@@ -862,7 +862,7 @@ pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) ->
     // Preflight peak allocation: big-endian and signed decode allocate temporary
     // reversed and negated byte buffers alongside the BigInt digit vector.
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(slice.len().saturating_mul(3).saturating_add(8))?;
     let big = match (order, signed) {
         (ByteOrder::Big, false) => BigInt::from_bytes_be(num_bigint::Sign::Plus, slice),
@@ -917,7 +917,7 @@ fn bigint_repr_fmt(value: &BigInt, f: &mut impl Write) -> RunResult<()> {
 fn multiply_bigint(lhs: &BigInt, other: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
     let result = match other {
         Value::Int(rhs) => {
-            check_mult_size(lhs.bits(), i64_bits(*rhs), &vm.heap.tracker)?;
+            check_mult_size(lhs.bits(), i64_bits(*rhs), vm.heap.tracker())?;
             Some(LongInt::new(lhs * rhs).into_value(vm.heap))
         }
         Value::Bool(rhs) => Some(if *rhs {
@@ -927,7 +927,7 @@ fn multiply_bigint(lhs: &BigInt, other: &Value, vm: &VM<'_>) -> RunResult<Option
         }),
         Value::Float(rhs) => Some(Value::Float(bigint_to_f64_checked(lhs)? * rhs)),
         _ if let Some(rhs) = other.as_long_int(vm) => {
-            check_mult_size(lhs.bits(), rhs.bits(), &vm.heap.tracker)?;
+            check_mult_size(lhs.bits(), rhs.bits(), vm.heap.tracker())?;
             Some(LongInt::new(lhs * rhs).into_value(vm.heap))
         }
         _ => None,
@@ -1060,7 +1060,7 @@ impl LongInt {
     /// Left-shifts an immediate integer, promoting only when the result requires it.
     pub(crate) fn left_shift_i64(value: i64, shift: u64, vm: &VM<'_>) -> RunResult<Value> {
         let bits = u64::from(value.unsigned_abs().bit_width());
-        check_lshift_size(bits, shift, &vm.heap.tracker)?;
+        check_lshift_size(bits, shift, vm.heap.tracker())?;
         if value == 0 {
             Ok(Value::Int(0))
         } else if let Ok(shift) = u32::try_from(shift)
@@ -1482,7 +1482,7 @@ fn modular_pow(base: &BigInt, exponent: &Value, modulus: &Value, vm: &VM<'_>) ->
     // Reducing first keeps the base non-negative and no larger than the modulus.
     let base = base.mod_floor(&modulus_abs);
     let base = if exponent.is_negative() {
-        modular_inverse(base, &modulus_abs, &heap.tracker)?
+        modular_inverse(base, &modulus_abs, heap.tracker())?
     } else {
         base
     };
@@ -1493,7 +1493,7 @@ fn modular_pow(base: &BigInt, exponent: &Value, modulus: &Value, vm: &VM<'_>) ->
     let result = if work <= MODPOW_UNPOLLED_WORK {
         base.modpow(exponent, modulus_mag)
     } else {
-        polled_modpow(base, exponent, modulus_mag, &heap.tracker)?
+        polled_modpow(base, exponent, modulus_mag, heap.tracker())?
     };
     let mut result = BigInt::from(result);
     if modulus.is_negative() && !result.is_zero() {
@@ -1547,7 +1547,7 @@ fn polled_modpow(
 }
 
 /// Raises one arbitrary-precision integer to another.
-fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &Heap) -> RunResult<Option<Value>> {
+fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &HeapReader<'_>) -> RunResult<Option<Value>> {
     if exponent.is_negative() {
         // CPython hands off to `float_pow`, converting both operands before its zero-base check.
         Ok(Some(float_pow_value(
@@ -1562,7 +1562,7 @@ fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &Heap) -> RunResul
     } else if *base == BigInt::from(-1) {
         Ok(Some(Value::Int(if (exponent % 2i32).is_zero() { 1 } else { -1 })))
     } else if let Some(exponent) = exponent.to_u64() {
-        check_pow_size(base.bits(), exponent, &heap.tracker)?;
+        check_pow_size(base.bits(), exponent, heap.tracker())?;
         Ok(Some(LongInt::new(bigint_pow(base.clone(), exponent)).into_value(heap)))
     } else {
         Err(ExcType::overflow_exponent_too_large())
