@@ -493,6 +493,14 @@ assert isinstance(re.search(r'\w+', 'hello'), re.Match)
 assert str(type(re.compile(r'\d+'))) == "<class 're.Pattern'>"
 assert str(type(re.search(r'\w+', 'hello'))) == "<class 're.Match'>"
 
+# === match uses the first position even with multiline and backtracking ===
+p = re.compile(r'^(?P<x>é)\1', re.MULTILINE)
+assert p.search('\néé').span() == (1, 3)
+assert p.match('\néé') is None
+m = p.match('éé\n')
+assert m.span() == (0, 2)
+assert m.groupdict() == {'x': 'é'}
+
 # === fullmatch with alternation ===
 # fullmatch must try all alternatives to find a full-string match,
 # not just pick the first alternative that matches somewhere
@@ -562,7 +570,6 @@ assert m.group(1) is None
 assert m.group(2) == 'bbb'
 
 # === match and fullmatch of a pattern that ends in a VERBOSE comment ===
-# match() and fullmatch() wrap the pattern, so a trailing `#` comment must not hide the end of the wrapper
 m = re.match(r'(?x)a # comment', 'ab')
 assert m is not None
 assert m.group() == 'a'

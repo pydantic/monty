@@ -30,7 +30,6 @@ fn lazy_engines_preflight_the_ast() {
     let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(64 * 1024));
 
     for result in [
-        pattern.match_regex(&tracker).map(|_| ()),
         pattern.fullmatch_regex(&tracker).map(|_| ()),
         pattern.nonempty_regex(&tracker).map(|_| ()),
     ] {

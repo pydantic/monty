@@ -1,5 +1,13 @@
 import re
 
+# === match ===
+p = re.compile(b'\xff|(\x80\xff)', re.MULTILINE)
+assert p.search(b'\n\xff').span() == (1, 2)
+assert p.match(b'\n\xff') is None
+m = re.match(p, b'\x80\xff\n')
+assert m.span() == (0, 2)
+assert m.groups() == (b'\x80\xff',)
+
 # === findall ===
 # Plain bytes cases from CPython Lib/test/test_re.py::ReTests.test_re_findall.
 subject = b'a:b::c:::d'

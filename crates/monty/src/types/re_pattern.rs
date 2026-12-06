@@ -60,27 +60,13 @@ pub(crate) struct RePattern {
     pattern: ReText,
     /// Python regex flags bitmask (IGNORECASE=2, MULTILINE=8, DOTALL=16, VERBOSE=64, ASCII=256).
     flags: u16,
-    /// The compiled Rust regex, unanchored.
+    /// The compiled regex used for both unanchored searches and `match()`.
     compiled: Regex,
-    /// The regex anchored with `\A(?:...)` for `match()`, compiled lazily on first
-    /// use (most patterns are only ever `search`/`split`/`sub`ed).
-    ///
-    /// Uses `\A` (absolute start anchor) instead of `^` so the MULTILINE flag
-    /// doesn't cause it to match at line boundaries. This correctly handles
-    /// alternations — e.g. `match('b|ab', 'ab')` must match `ab`, not fail
-    /// because the engine found only `b` starting at position 1.
-    compiled_match: OnceCell<Regex>,
-    /// The regex anchored with `\A(?:...)\z` for `fullmatch()`, compiled lazily on
-    /// first use (see `compiled_match`).
-    ///
-    /// Uses `\A`/`\z` (absolute anchors) instead of `^`/`$` so the MULTILINE flag
-    /// doesn't cause them to match at line boundaries. This correctly handles
-    /// alternations — e.g. `fullmatch('a|ab', 'ab')` must match `ab`, not fail
-    /// because the engine found `a` first.
+    /// Lazy `\A(?:pattern)\z` variant for `fullmatch()`.
     compiled_fullmatch: OnceCell<Regex>,
     /// Lazy non-empty retry for a standalone pattern; `None` keeps it local to each scan.
     compiled_nonempty: Option<OnceCell<Option<Rc<Regex>>>>,
-    /// The `delegate_size_limit` also applies to the lazy anchored variants.
+    /// The `delegate_size_limit` also applies to the lazy `fullmatch()` variant.
     /// `None` uses the engine's default limit. Restored patterns use that default.
     delegate_size_limit: Option<usize>,
 }
@@ -104,7 +90,7 @@ pub(crate) enum BoundedCompileError {
 impl RePattern {
     /// Creates a compiled pattern from a Python regex source and flags.
     ///
-    /// The anchored variants used by `match` and `fullmatch` compile on first use.
+    /// The `fullmatch` variant compiles on first use.
     ///
     /// # Errors
     ///
@@ -118,7 +104,7 @@ impl RePattern {
     }
 
     /// Compiles a module-cache entry with an approximate size limit per delegated
-    /// regex. The anchored variants inherit the limit; empty-match retries are scan-local.
+    /// regex. The `fullmatch` variant inherits the limit; empty-match retries are scan-local.
     pub(crate) fn compile_bounded(
         pattern: ReText,
         flags: u16,
@@ -160,25 +146,10 @@ impl RePattern {
             pattern,
             flags,
             compiled,
-            compiled_match: OnceCell::new(),
             compiled_fullmatch: OnceCell::new(),
             compiled_nonempty: delegate_size_limit.is_none().then(OnceCell::new),
             delegate_size_limit,
         }
-    }
-
-    /// Returns the `\A(?:pattern)` regex for `match()`, compiling it on first use.
-    ///
-    /// The pattern is translated again rather than kept, since cached patterns should stay small.
-    /// The wrapped pattern must fit the remaining budget at `match()` time.
-    fn match_regex(&self, tracker: &ResourceTracker) -> RunResult<&Regex> {
-        if let Some(regex) = self.compiled_match.get() {
-            return Ok(regex);
-        }
-        let compiled = self.compile_anchored("", tracker)?;
-        // `set` only fails on a concurrent init, impossible on the single-threaded VM.
-        let _ = self.compiled_match.set(compiled);
-        Ok(self.compiled_match.get().expect("cell was just initialised"))
     }
 
     /// Returns the `\A(?:pattern)\z` regex for `fullmatch()`, compiling on first use.
@@ -186,18 +157,11 @@ impl RePattern {
         if let Some(regex) = self.compiled_fullmatch.get() {
             return Ok(regex);
         }
-        let compiled = self.compile_anchored("\\z", tracker)?;
-        let _ = self.compiled_fullmatch.set(compiled);
-        Ok(self.compiled_fullmatch.get().expect("cell was just initialised"))
-    }
-
-    /// Compiles an anchored variant with the same mode and limits as the original regex.
-    fn compile_anchored(&self, suffix: &str, tracker: &ResourceTracker) -> RunResult<Regex> {
         let source = {
             let translated = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
-            anchored_source(&translated, suffix, tracker)?
+            fullmatch_source(&translated, tracker)?
         };
-        regex_options(
+        let compiled = regex_options(
             source.len(),
             self.flags,
             self.delegate_size_limit,
@@ -205,7 +169,9 @@ impl RePattern {
             tracker,
         )?
         .build(source)
-        .map_err(ExcType::re_pattern_error)
+        .map_err(ExcType::re_pattern_error)?;
+        let _ = self.compiled_fullmatch.set(compiled);
+        Ok(self.compiled_fullmatch.get().expect("cell was just initialised"))
     }
 
     /// Borrows a subject of the same kind as the pattern.
@@ -229,12 +195,19 @@ impl RePattern {
     }
 
     /// Finds a single match, keeping up to seven capture spans on the stack.
-    fn find_match(&self, regex: &Regex, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        let Some(captures) = regex.captures(&text).map_err(ExcType::re_pattern_error)? else {
+    fn find_match(
+        &self,
+        regex: &Regex,
+        subject: &Value,
+        input: RegexInput<'_, ReInput<'_>>,
+        heap: &HeapReader<'_>,
+    ) -> RunResult<Value> {
+        let byte_offsets = input.haystack().byte_offsets();
+        let Some(captures) = regex.captures_input(input).map_err(ExcType::re_pattern_error)? else {
             return Ok(Value::None);
         };
         let spans: SmallVec<[Option<Span>; 8]> = captures.iter().collect();
-        Ok(self.build_match(&spans, subject, text.byte_offsets(), heap))
+        Ok(self.build_match(&spans, subject, byte_offsets, heap))
     }
 
     /// Builds a match from spans and keeps its original subject alive by refcount.
@@ -248,18 +221,12 @@ impl RePattern {
     /// `subject` is the subject `Value` (stored by the match); `text` is its
     /// borrowed contents. Returns a `ReMatch` heap object, or `Value::None`.
     pub fn search(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        self.find_match(&self.compiled, subject, text, heap)
+        self.find_match(&self.compiled, subject, RegexInput::new(&text), heap)
     }
 
-    /// `pattern.match(string)` — match anchored at the start of the string.
-    ///
-    /// Uses a pre-compiled `\A(?:pattern)` regex to correctly handle alternations.
-    /// For example, `match('b|ab', 'ab')` correctly matches `ab` because the
-    /// anchor forces the engine to try all alternatives at position 0.
-    ///
-    /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
+    /// `pattern.match(string)` — match at the start of the string.
     pub fn match_start(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        self.find_match(self.match_regex(heap.tracker())?, subject, text, heap)
+        self.find_match(&self.compiled, subject, RegexInput::new(&text).anchored(true), heap)
     }
 
     /// `pattern.fullmatch(string)` — match the entire string.
@@ -270,7 +237,8 @@ impl RePattern {
     ///
     /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
     pub fn fullmatch(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        self.find_match(self.fullmatch_regex(heap.tracker())?, subject, text, heap)
+        let regex = self.fullmatch_regex(heap.tracker())?;
+        self.find_match(regex, subject, RegexInput::new(&text), heap)
     }
 
     /// Returns matches, one capture per match, or tuples of captures, depending on the group count.
@@ -757,21 +725,16 @@ pub(crate) fn extract_count(val: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
     }
 }
 
-/// Returns `\A(?:pattern)` followed by `suffix`: the anchored source for `match()` and `fullmatch()`.
-///
-/// A `(?x)` pattern can end in a `#` comment, which runs to the next line break and would hide the closing `)`.
-/// So the group closes on a new line.
-/// If VERBOSE is off at the end of the pattern, the `(?x)` before the line break makes it whitespace, not a literal.
-/// The group's `)` ends that flag, so it does not apply to `suffix`.
-fn anchored_source(pattern: &str, suffix: &str, tracker: &ResourceTracker) -> RunResult<String> {
+/// Wraps all alternatives in absolute anchors. The newline ends any trailing
+/// verbose comment, and `(?x)` keeps it from becoming a literal otherwise.
+fn fullmatch_source(pattern: &str, tracker: &ResourceTracker) -> RunResult<String> {
     const PREFIX: &str = "\\A(?:";
-    const CLOSE: &str = "(?x)\n)";
-    let len = pattern.len().saturating_add(PREFIX.len() + CLOSE.len() + suffix.len());
+    const SUFFIX: &str = "(?x)\n)\\z";
+    let len = pattern.len().saturating_add(PREFIX.len() + SUFFIX.len());
     let mut source = StringBuilder::with_capacity(len, tracker)?;
     source.push_str(PREFIX)?;
     source.push_str(pattern)?;
-    source.push_str(CLOSE)?;
-    source.push_str(suffix)?;
+    source.push_str(SUFFIX)?;
     source.finish_raw()
 }
 

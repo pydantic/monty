@@ -1722,6 +1722,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import re\np = b'x' * (7 * 1024 * 1024)\nre.compile(p)",
             24 * 1024 * 1024,
         ),
+        // The named-group table's next rehash needs both bucket arrays live at once.
+        (
+            "import re\np = ''.join([f'(?P<g{i}>)' for i in range(114_689)])\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
         // Empty alternatives fit in the translated source but expand into an engine AST.
         (
             "import re\np = b'|' * (2 * 1024 * 1024)\nre.compile(p)",

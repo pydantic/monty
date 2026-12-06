@@ -122,7 +122,7 @@ assigning a new dict key.
 So are the value buffers a single call fills: the argument pack behind `f(*args)`, the array `json.loads` parses, the
 text `json.dumps` and `json.dump` build, the pieces `str.split`, `bytes.split` and `re.split` collect, the results
 `re.finditer` and `re.findall` build, and a `str` case mapping that outgrows its input (`'ΐ'.upper()` is three characters).
-Monty also checks the tokenizer, translated regex pattern and replacement-name buffers before allocating or growing them.
+Monty also checks the regex tokenizer, translated pattern, named-capture table, and replacement-name buffers before allocating or growing them.
 It estimates the regex engine's parser memory before compiling a pattern, including variants compiled on first use.
 
 A few integer operations carry their own caps regardless of `max_memory`:

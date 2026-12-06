@@ -7,14 +7,16 @@
 //! messages and positions, and emits an equivalent pattern built only from syntax both engines agree on.
 //! Literal punctuation is emitted as `\x{..}`, so nothing in the output can be read as an extension.
 
-use std::{borrow::Cow, collections::HashMap, fmt};
+use std::{borrow::Cow, fmt, hash::RandomState};
 
 use fancy_regex::Regex;
+use hashbrown::HashMap;
 use monty_types::ResourceTracker;
 
 use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
+    resource_checks::hash_table_growth,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         bytes::bytes_repr_fmt,
@@ -504,7 +506,7 @@ struct Translator<'t> {
     flags: u16,
     /// Widths of closed groups by number; `None` while open. Index 0 stands for the whole pattern.
     group_widths: Vec<Option<Width>>,
-    group_names: HashMap<String, usize>,
+    group_names: HashMap<String, usize, RandomState>,
     /// Number of groups when the outermost enclosing lookbehind opened.
     lookbehind_groups: Option<usize>,
     /// Groups named by numbered conditionals and where, in order, repeats included; checked once all groups are known.
@@ -521,7 +523,7 @@ impl<'t> Translator<'t> {
             out: StringBuilder::with_capacity(pattern.len(), tracker)?,
             flags,
             group_widths: vec![None],
-            group_names: HashMap::new(),
+            group_names: HashMap::default(),
             lookbehind_groups: None,
             groupref_pos: Vec::new(),
             lookbehind_error: None,
@@ -923,8 +925,10 @@ impl<'t> Translator<'t> {
                     name.chars().count() + 1,
                 ));
             }
-            tracker.check_allocation(name.len())?;
-            self.group_names.insert(name.to_owned(), group);
+            let names = &mut self.group_names;
+            let growth = hash_table_growth(names.len(), names.capacity(), names.allocation_size());
+            tracker.check_allocation(name.len().saturating_add(growth))?;
+            names.insert(name.to_owned(), group);
         }
         Ok(group)
     }
@@ -1412,3 +1416,7 @@ fn quantifier(min: u64, max: u64) -> String {
 fn add_widths(a: Width, b: Width) -> Width {
     ((a.0 + b.0).min(MAXWIDTH), (a.1 + b.1).min(MAXWIDTH))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/re_syntax.rs"]
+mod tests;
