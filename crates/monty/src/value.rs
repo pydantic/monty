@@ -139,7 +139,7 @@ impl<'h> ValueRead<'h, '_> {
         match self {
             Self::Immediate(value) => Err(ExcType::type_error_not_iterator(&value.py_type_name(vm))),
             Self::Heap { value, steps } => {
-                vm.heap.tracker.check_memory_time_every(*steps)?;
+                vm.heap.tracker().check_memory_time_every(*steps)?;
                 *steps += 1;
                 value.next_sync(vm)
             }
@@ -1735,7 +1735,7 @@ impl Value {
     #[inline]
     pub fn drop_with(self, heap: &mut impl ContainsHeap) {
         if let Self::Ref(id) = self {
-            heap.heap_mut().dec_ref(id);
+            heap.dec_ref(id);
         }
     }
     /// With `memory-model-checks` enabled, `Ref` variants are replaced with `Dereferenced` and
@@ -1745,7 +1745,7 @@ impl Value {
     pub fn drop_with(mut self, heap: &mut impl ContainsHeap) {
         let old = mem::replace(&mut self, Self::Dereferenced);
         if let Self::Ref(id) = &old {
-            heap.heap_mut().dec_ref(*id);
+            heap.dec_ref(*id);
             mem::forget(old);
         }
     }
@@ -2257,6 +2257,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        heap::TrackedHeap,
         run::{Program, SessionTables},
         types::{LongInt, str::allocate_string_on_heap},
     };
@@ -2268,7 +2269,7 @@ mod tests {
 
     #[test]
     fn inline_string_capacity_is_fifteen_utf8_bytes() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         for text in ["123456789012345", "ééééééabc"] {
             let value = Value::from_str(text.to_owned(), &heap);
             assert!(matches!(value, Value::InlineString(_)));
@@ -2298,8 +2299,8 @@ mod tests {
     ///
     /// This bypasses `LongInt::into_value()` which would demote i64-fitting values.
     /// Used to test defensive code paths that handle LongInt-as-index scenarios.
-    fn create_heap_with_longint(value: BigInt) -> (Heap, HeapId) {
-        let heap = Heap::new(16, ResourceTracker::default());
+    fn create_heap_with_longint(value: BigInt) -> (TrackedHeap, HeapId) {
+        let heap = TrackedHeap::new(16, ResourceTracker::default());
         let long_int = LongInt::new(value);
         let heap_id = heap.allocate(HeapData::LongInt(long_int));
         (heap, heap_id)
@@ -2307,7 +2308,7 @@ mod tests {
 
     #[test]
     fn clone_either_str_keeps_inline_text_inline() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let value = Value::from_str("abcdefghijklmno".to_owned(), &heap);
 
         let name = value.clone_either_str(&heap).unwrap();
@@ -2319,7 +2320,7 @@ mod tests {
 
     #[test]
     fn inline_attribute_names_resolve_without_inserting() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {

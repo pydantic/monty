@@ -237,11 +237,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             if let Value::Float(value) = result {
                 Ok(Some(*value))
             } else {
-                Err(ExcType::type_error(format!(
-                    "{}.__float__ returned non-float (type {})",
+                Err(ExcType::type_error_bad_dunder_return(
                     self.py_type_name(vm),
+                    "__float__",
+                    "a float",
                     result.py_type_name(vm),
-                )))
+                ))
             }
         } else {
             Ok(None)
@@ -714,12 +715,13 @@ fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'
     if result.is_str(vm.heap) {
         Ok(Some(result))
     } else {
-        let exc = ExcType::type_error(format!(
-            "{dunder} returned non-string (type {})",
-            result.py_type_name(vm)
-        ));
-        result.drop_with(vm);
-        Err(exc)
+        defer_drop!(result, vm);
+        Err(ExcType::type_error_bad_dunder_return(
+            class_name(instance_class(self_id, vm), vm.heap, vm.interns),
+            dunder,
+            "a str",
+            result.py_type_name(vm),
+        ))
     }
 }
 
@@ -749,7 +751,12 @@ fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> Ru
                 Ok(Some(result))
             } else {
                 defer_drop!(result, vm);
-                Err(ExcType::type_error_non_int_return(dunder, &result.py_type_name(vm)))
+                Err(ExcType::type_error_bad_dunder_return(
+                    class_name(instance_class(self_id, vm), vm.heap, vm.interns),
+                    dunder,
+                    "an int",
+                    result.py_type_name(vm),
+                ))
             }
         }
     }
@@ -1072,7 +1079,7 @@ mod tests {
     use monty_types::{CompileOptions, PrintWriter, ResourceTracker};
 
     use super::*;
-    use crate::{bytecode::FrameExit, heap::HeapReader, run::Executor};
+    use crate::{bytecode::FrameExit, heap::TrackedHeap, run::Executor};
 
     struct FailingWriter;
 
@@ -1094,31 +1101,27 @@ mod tests {
 
     fn assert_repr_write_fails(source: &str) {
         let mut executor = Executor::new(source.to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut state = executor.execution_state();
 
-        HeapReader::with(
-            &mut heap,
-            &mut (&mut executor, &mut state),
-            |reader, (executor, state)| {
-                let vm = &mut VM::new(
-                    state,
-                    &mut executor.tables,
-                    &executor.program,
-                    reader,
-                    PrintWriter::Disabled,
-                );
-                let FrameExit::Return(value) = vm.run_external().unwrap() else {
-                    unreachable!("the program returns its instance")
-                };
-                defer_drop!(value, vm);
-                assert!(
-                    value
-                        .py_repr_fmt(&mut FailingWriter, vm, &mut LazyHeapSet::default())
-                        .is_err()
-                );
-            },
-        );
+        heap.with(&mut (&mut executor, &mut state), |reader, (executor, state)| {
+            let vm = &mut VM::new(
+                state,
+                &mut executor.tables,
+                &executor.program,
+                reader,
+                PrintWriter::Disabled,
+            );
+            let FrameExit::Return(value) = vm.run_external().unwrap() else {
+                unreachable!("the program returns its instance")
+            };
+            defer_drop!(value, vm);
+            assert!(
+                value
+                    .py_repr_fmt(&mut FailingWriter, vm, &mut LazyHeapSet::default())
+                    .is_err()
+            );
+        });
         state.clear_heap_values(&mut heap);
     }
 }

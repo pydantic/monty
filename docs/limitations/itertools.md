@@ -14,16 +14,12 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
 
 - **`repeat.__length_hint__()` raises `AttributeError`.** CPython exposes the
     number of remaining yields through it (`repeat(9, 3).__length_hint__() == 3`).
-    Monty uses the remaining count internally to size the target of `list()` /
-    `tuple()`, but does not expose it as a Python-visible attribute.
 - **`count` and `repeat` objects are unhashable.** `hash(itertools.count())`
     raises `TypeError: unhashable type: 'itertools.count'`, where CPython falls
     back to identity hashing.
     The other `itertools` adaptors and built-in container iterators are also unhashable.
-- **`count` accepts only `int`, `float`, `complex` and `bool`.** CPython accepts anything
-    satisfying `PyNumber_Check` (e.g. `Decimal`, `Fraction`). Monty has
-    no other numeric types, so the same `TypeError: a number is required` covers
-    them all.
+- **`count` accepts only `int`, `float`, `complex` and `bool`.** Other types, including `Decimal`, raise
+    `TypeError: a number is required`; CPython also accepts `Decimal` and `Fraction`.
 - **Nested-cycle `repr()` unwinds one level earlier.** For a container that
     reaches back to the `repeat` holding it, Monty prints `repeat([...])` where
     CPython prints `repeat([repeat([...])])`. This is Monty's general cycle
@@ -37,25 +33,16 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     See [classes.md](classes.md) and [iter.md](iter.md) for related special-method restrictions.
 - **`zip_longest` names the rejected keyword.** A bad keyword raises
     `zip_longest() got an unexpected keyword argument 'bogus'`, where CPython
-    raises `zip_longest() got an unexpected keyword argument` with no name —
-    CPython hand-rolls that check rather than going through a parser family, and
-    is alone in omitting it. Every other adaptor's wording matches.
-- **A re-entrant `zip_longest` stops instead of padding forever.** A source
-    that steps the same `zip_longest` from inside its own `__next__` can exhaust
-    the remaining slots before the outer round reaches them. Both agree on the
-    row that outer round yields; from the next one on Monty raises
-    `StopIteration`, having seen every slot go spent, while CPython drives its
-    `numactive` count below zero and so yields an all-`fillvalue` tuple on every
-    later `next()`, without end. Only re-entrancy reaches this: an ordinary
-    source cannot run while the adaptor that owns it is mid-round.
+    raises `zip_longest() got an unexpected keyword argument` with no name.
+- **A re-entrant `zip_longest` stops instead of padding forever.** If a source exhausts the same `zip_longest` from
+    inside its own `__next__`, Monty stops after yielding the current row. CPython keeps yielding all-`fillvalue`
+    tuples.
 - **Crossing the host boundary loses the repr.** A `count` / `repeat` object
     returned to the host arrives as `<itertools.count object>` /
     `<itertools.repeat object>` rather than its in-sandbox `repr()`
-    (`count(0)`, `repeat(7, 3)`). Monty represents all iterators this way rather
-    than recursing into what they hold.
-- **`batched`'s `n` is bounded by the worker's pointer width**, so the wasm
-    worker raises `OverflowError: Python int too large to convert to C ssize_t`
-    for `n` at or above `2**31`, where CPython accepts it.
+    (`count(0)`, `repeat(7, 3)`).
+- **On 32-bit WebAssembly**, `batched` raises `OverflowError: Python int too large to convert to C ssize_t`
+    for `n` at or above `2**31`, where 64-bit CPython accepts it.
 - **`batched`'s type cannot cross to a host below Python 3.12**, which is where
     `itertools.batched` was added. Returning `type(itertools.batched(...))` to
     such a host raises
@@ -84,13 +71,6 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     a source whose key never changes (`groupby(repeat(1))`) makes the second
     `next()` scan forever, and is stopped by a duration limit rather than
     running to completion.
-- **The combinatoric iterators collect their input at construction.** CPython
-    does the same (its `pool` is a tuple built by `PySequence_Tuple`), so
-    `combinations`, `combinations_with_replacement`, `permutations` and
-    `product` all consume the whole iterable before the first `next()` and
-    raise there for a non-iterable or a raising source. The consequence worth
-    naming is that an infinite input never returns: `permutations(count())`
-    runs until a resource limit trips on both engines.
 - **`product`'s `repeat` and `combinations_with_replacement`'s `r` are
     preflighted against `max_memory`.** Each sizes a result wider than the input
     it was given, so under a memory limit a large value
@@ -99,16 +79,9 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     exempt, since it empties the product before anything is sized.
 - **An `r` too large to build indices for yields nothing instead of raising.**
     `combinations('a', 2**62)` and `permutations('a', 2**62)` are empty
-    iterators in Monty, because an `r` past the pool is known to yield nothing
-    before any vector is sized. CPython allocates the vector first and so
-    raises `MemoryError`. The two calls that genuinely need the vector agree
-    with CPython: `combinations_with_replacement('a', 2**62)` raises
-    `MemoryError`, and `product('ab', repeat=2**62)` raises
-    `OverflowError: repeat argument too large`. All four are 64-bit worker
-    behaviour: like `batched`'s `n`, `r` and `repeat` are bounded by the
-    worker's pointer width, so the wasm worker raises
-    `OverflowError: Python int too large to convert to C ssize_t` for anything
-    at or above `2**31` before reaching any of it.
+    iterators on 64-bit workers; CPython raises `MemoryError`.
+    On 32-bit WebAssembly, `r` or `repeat` at or above `2**31` raises
+    `OverflowError: Python int too large to convert to C ssize_t`.
 - **`product` names a rejected keyword instead of counting keywords.** Two
     keywords where one is unknown (`product([1], repeat=2, bogus=1)`) raise
     `product() got an unexpected keyword argument 'bogus'`, where CPython

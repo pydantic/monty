@@ -1,6 +1,6 @@
 # String formatting
 
-Monty implements CPython 3.14's format mini-language for f-string
+Monty implements CPython's format mini-language for f-string
 interpolations, `str.format()` replacement fields and the `format()`
 builtin. `str.format()` supports
 positional and keyword fields, automatic and manual numbering, attribute and
@@ -65,10 +65,8 @@ does.
 
 ## `repr` of non-printable Unicode
 
-`repr` escapes non-printable code points via the `unicode-general-category`
-crate, whose Unicode version may lag CPython's, so a code point assigned in a
-newer Unicode release than the crate ships could be escaped by Monty while
-CPython prints it literally, or the reverse. Common text is unaffected.
+Monty and CPython can disagree on which code points `repr()` escapes.
+This can happen when a code point's category differs between [Unicode versions](unicodedata.md#behavioural-notes).
 
 ## Width / precision bounds
 

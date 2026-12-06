@@ -41,7 +41,7 @@ pub(super) fn table_into_value(table: TomlTable, vm: &mut VM<'_>) -> RunResult<V
             Step::Descend => match stack.last_mut().expect("Descend follows a push") {
                 Frame::List { items, values } => match items.next() {
                     Some(item) => {
-                        vm.heap.tracker.check_memory_time_every(values.len())?;
+                        vm.heap.tracker().check_memory_time_every(values.len())?;
                         next = Step::Convert(item);
                         continue;
                     }
@@ -53,7 +53,7 @@ pub(super) fn table_into_value(table: TomlTable, vm: &mut VM<'_>) -> RunResult<V
                     pending_key,
                 } => match entries.next() {
                     Some((key, item)) => {
-                        vm.heap.tracker.check_memory_time_every(dict.len())?;
+                        vm.heap.tracker().check_memory_time_every(dict.len())?;
                         *pending_key = Some(Value::from_str(key, vm.heap));
                         next = Step::Convert(item);
                         continue;
@@ -98,7 +98,7 @@ impl Frame {
     fn open(node: TomlValue, vm: &mut VM<'_>) -> RunResult<Result<Self, Value>> {
         let scalar = match node {
             TomlValue::Array(items) => {
-                vm.heap.tracker.check_allocation(items.len() * VALUE_SIZE)?;
+                vm.heap.tracker().check_allocation(items.len() * VALUE_SIZE)?;
                 let values = Vec::with_capacity(items.len());
                 return Ok(Ok(Self::List {
                     items: items.into_iter(),

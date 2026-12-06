@@ -19,6 +19,7 @@ use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     builtins::open::builtin_open,
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
@@ -190,15 +191,6 @@ impl Path {
     #[must_use]
     pub fn anchor(&self) -> &str {
         self.root()
-    }
-
-    /// Checks if the path is reserved (Windows DOS device names).
-    ///
-    /// For POSIX paths, this always returns `false`.
-    #[must_use]
-    #[expect(clippy::unused_self, reason = "mirrors Path method signature")]
-    pub fn is_reserved(&self) -> bool {
-        false
     }
 
     /// Returns `true` if this path matches the given glob pattern.
@@ -580,6 +572,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         Ok(Some(self.get(vm.heap).path == other.get(vm.heap).path))
     }
 
+    /// Orders by `/`-separated parts, as CPython does, so `/a/b` sorts before `/a-b`.
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else if let Some(other) = other.get_as::<Path>(vm.heap) {
+            let (a, b) = (self.get(vm.heap).as_str(), other.as_str());
+            Ok(op.apply(Some(a.split('/').cmp(b.split('/')))))
+        } else {
+            Ok(Value::NotImplemented)
+        }
+    }
+
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         let p = self.get(vm.heap);
         if let Some(cached) = p.cached_hash.get() {
@@ -695,12 +699,6 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         };
         let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
         Ok(Value::Bool(matched))
-    }
-
-    #[pymethod(IsReserved)]
-    fn is_reserved<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("is_reserved", vm.heap)?;
-        Ok(Value::Bool(this.get(vm.heap).is_reserved()))
     }
 
     #[pymethod(Joinpath)]

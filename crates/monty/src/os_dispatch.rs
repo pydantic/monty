@@ -33,7 +33,7 @@ use crate::{
     bytecode::{CallResult, PendingImport, VM},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReader},
     intern::{Interns, StaticStrings},
     modules::{
         os::{PathArgError, check_mode},
@@ -225,7 +225,7 @@ impl PreConversionEffect {
             Self::ListdirNames => listdir_names(value),
             Self::RenamePath { target } | Self::ReplacePath { target } => Ok(MontyObject::path(target)),
             Self::Unlink { .. } => Ok(MontyObject::none()),
-            Self::IterdirPaths { path } => iterdir_paths(value, &path, &vm.heap.tracker),
+            Self::IterdirPaths { path } => iterdir_paths(value, &path, vm.heap.tracker()),
             Self::UrandomLength { size } => urandom_reply(value, size),
             Self::Chdir { path, spelled } => {
                 check_chdir_stat(&value, &spelled)?;
@@ -243,7 +243,7 @@ impl PreConversionEffect {
                 second,
             } => samefile_second_reply(&value, &first, &first_identity, &second, vm.cwd),
             Self::ExpandUser { tail, is_bytes } => expand_user_reply(&value, &tail, is_bytes),
-            Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, &vm.heap.tracker),
+            Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, vm.heap.tracker()),
         };
         reply.map(Reshaped::Value)
     }
@@ -421,7 +421,7 @@ impl PostConversionEffect {
     pub(crate) fn release(self, heap: &mut impl ContainsHeap) {
         match self {
             Self::FileNext { file_id, default } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
                 default.drop_with(heap);
             }
             Self::BufferStore { file_id }
@@ -429,14 +429,14 @@ impl PostConversionEffect {
             | Self::BufferLoad { file_id }
             | Self::FileSeekEnd { file_id, .. }
             | Self::WritePosition { file_id, .. } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
             }
             Self::LoadThenCall {
                 file_id,
                 callable,
                 args,
             } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
                 callable.drop_with(heap);
                 args.drop_with(heap);
             }
@@ -449,7 +449,7 @@ impl PostConversionEffect {
             }
             Self::SeedRandom { target, retry } => {
                 if let RandomTarget::Instance(id) = target {
-                    heap.heap_mut().dec_ref(id);
+                    heap.dec_ref(id);
                 }
                 retry.drop_with(heap);
             }
@@ -711,7 +711,7 @@ fn extract_str_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
     interns: &Interns,
 ) -> RunResult<PathStringDataArgs> {
     let data = arg_or_missing_data(method, args, heap)?;
@@ -739,7 +739,7 @@ fn extract_bytes_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
     interns: &Interns,
 ) -> RunResult<PathBytesDataArgs> {
     let data = arg_or_missing_data(method, args, heap)?;
@@ -869,7 +869,7 @@ fn build_path_unlink(path: MontyPath, args: ArgValues, vm: &mut VM<'_>) -> RunRe
 
 /// Pulls the single `data` arg out of `args`, raising the CPython-style
 /// `missing 1 required positional argument: 'data'` error when absent.
-fn arg_or_missing_data(method: &'static str, args: ArgValues, heap: &mut Heap) -> RunResult<Value> {
+fn arg_or_missing_data(method: &'static str, args: ArgValues, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     if matches!(args, ArgValues::Empty) {
         return Err(ExcType::type_error(format!(
             "Path.{method}() missing 1 required positional argument: 'data'"

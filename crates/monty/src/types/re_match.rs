@@ -19,7 +19,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
@@ -393,7 +393,7 @@ fn resolve_group_arg(m: &ReMatch, val: &Value, vm: &VM<'_>) -> RunResult<Value> 
 /// Many `re.Match` methods accept an optional group number that defaults to 0.
 /// This helper extracts the argument, validates it is an integer (or string for
 /// named groups), and returns the group number.
-fn extract_optional_group_arg(args: ArgValues, name: &str, default: i64, heap: &mut Heap) -> RunResult<i64> {
+fn extract_optional_group_arg(args: ArgValues, name: &str, default: i64, heap: &mut HeapReader<'_>) -> RunResult<i64> {
     let opt = args.get_zero_one_arg(name, heap)?;
     match opt {
         None => Ok(default),

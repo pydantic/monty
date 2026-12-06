@@ -70,7 +70,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     // `n` because a batch keeps at most that many however long the source. A
     // hint-less source gets no estimate and falls back to the hard limit.
     let hint = source.read(vm).iter_size_hint(vm);
-    check_estimated_size(hint.min(n).saturating_mul(VALUE_SIZE), &vm.heap.tracker)?;
+    check_estimated_size(hint.min(n).saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
 
     // Still not preallocated to `n`: the preflight above bounds an exact-hint
     // source, but `n` is an arbitrary user integer and a hint-less source gets
@@ -83,7 +83,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         // as well as time because a hint-less source (`count()`) gets no
         // preflight above, and a Rust-side source reaches no checkpoint of its
         // own. `batch.len()` is monotonic, so it keys the amortization.
-        vm.heap.tracker.check_memory_time_every(batch.len())?;
+        vm.heap.tracker().check_memory_time_every(batch.len())?;
         let Some(item) = next_source(source, vm)? else {
             break;
         };

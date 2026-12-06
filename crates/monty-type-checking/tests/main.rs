@@ -1,9 +1,10 @@
-use std::thread;
+use std::{collections::BTreeMap, thread};
 
 use insta::assert_snapshot;
 use monty_type_checking::{ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports};
 use monty_types::{
-    CHECKER_MODULE_NAMES, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckingConfig, TypeCheckingFormat,
+    CHECKER_MODULE_NAMES, ModuleFile, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckingConfig,
+    TypeCheckingFormat,
 };
 
 /// Type-checks one snippet with a throwaway checker, rendered in `Full`.
@@ -97,6 +98,23 @@ assert_type(asyncio.run(main()), int)
 ";
     let diagnostics = check_concise(code, "supported.py");
     assert_eq!(diagnostics, None);
+}
+
+#[test]
+fn commonprefix_is_deprecated() {
+    let code = r"
+import os
+from pathlib import Path
+from typing import LiteralString, assert_type
+
+assert_type(os.path.commonprefix(['ab', 'ac']), LiteralString)
+assert_type(os.path.commonprefix([Path('ab'), 'ac']), str)
+";
+    let diagnostic = check_concise(code, "deprecated.py").expect("expected deprecation warnings");
+    assert_snapshot!(diagnostic, @"
+    deprecated.py:6:13: warning[deprecated] The overload of `commonprefix` is deprecated: Use os.path.commonpath() for longest path prefix.
+    deprecated.py:7:13: warning[deprecated] The overload of `commonprefix` is deprecated: Use os.path.commonpath() for longest path prefix.
+    ");
 }
 
 #[test]
@@ -539,6 +557,27 @@ fn script_colliding_with_stubs_is_rejected() {
             format!("script `{script_name}` collides with the type stubs file `type_stubs.pyi`"),
         );
     }
+}
+
+#[test]
+fn previously_discovered_source_does_not_make_a_missing_package_resolve() {
+    let mut checker = TypeChecker::default();
+    let code = SourceFile::new("import pkg", "main.py");
+    let packages = BTreeMap::from([(
+        "pkg".to_owned(),
+        ModuleFile {
+            path: "/mnt/pkg/__init__.py".to_owned(),
+            source: String::new(),
+        },
+    )]);
+    assert!(
+        checker
+            .run_with_imports(&code, &TypeCheckContext::default(), &packages, concise())
+            .unwrap()
+            .is_none()
+    );
+    let diagnostics = checker.run(&code, None, concise()).unwrap().unwrap().to_string();
+    assert_snapshot!(diagnostics, @"main.py:1:8: error[import-not-found] Cannot resolve imported module `pkg`");
 }
 
 // Host module stubs and the import prelude

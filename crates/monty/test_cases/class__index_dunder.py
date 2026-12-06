@@ -109,13 +109,13 @@ try:
     [1, 2, 3][BadReturn()]
     assert False, 'expected __index__ returning str to raise'
 except TypeError as exc:
-    assert str(exc) == '__index__ returned non-int (type str)'
+    assert str(exc) == 'BadReturn.__index__() must return an int, not str'
 
 try:
     'abc'[BadReturn() :]
     assert False, 'expected __index__ returning str to raise in a slice'
 except TypeError as exc:
-    assert str(exc) == '__index__ returned non-int (type str)'
+    assert str(exc) == 'BadReturn.__index__() must return an int, not str'
 
 # === a class without __index__ is still rejected ===
 
@@ -128,7 +128,7 @@ try:
     'abc'[NoIndex() :]
     assert False, 'expected a class without __index__ to raise'
 except TypeError as exc:
-    assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+    assert str(exc) == 'slice indices must be integers or have an __index__ method'
 
 try:
     range(NoIndex())

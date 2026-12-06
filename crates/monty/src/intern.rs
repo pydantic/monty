@@ -2352,7 +2352,7 @@ pub enum StaticStrings {
     #[strum(serialize = "Copyright (c) Pydantic Services Inc. 2026 to present")]
     MontyCopyright,
     /// Value of `sys.version`.
-    #[strum(serialize = "3.14.0 (Monty)")]
+    #[strum(serialize = "3.15.2 (Monty)")]
     MontyVersionString,
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]
@@ -2393,9 +2393,6 @@ pub enum StaticStrings {
     NextToward,
     /// `math.nextafter()` function.
     Nextafter,
-    /// `_nil` parameter of `copy.deepcopy()`, CPython's private sentinel.
-    #[strum(serialize = "_nil")]
-    NilSentinel,
     /// `re.NOFLAG` flag
     #[strum(serialize = "NOFLAG")]
     NoFlag,
@@ -2484,6 +2481,8 @@ pub enum StaticStrings {
     /// `pad` parameter of `base64.b85encode()`.
     #[strum(serialize = "pad")]
     Pad,
+    /// `padded=` in the URL-safe Base64 codecs.
+    Padded,
     /// `itertools.pairwise()` function.
     Pairwise,
     /// `os.pardir` constant name.

@@ -464,8 +464,6 @@ runs the factory again.
 An import of a module absent from `external_modules` reads its `.py` file from the working directory
 (see [importing modules](filesystem.md#importing-modules)) and raises `ModuleNotFoundError` without one; the sandbox's
 own modules, `json` or `math`, are never looked up here.
-Every `import` of a host module asks again: the sandbox caches only modules read from files, and a module bound by an
-earlier feed is a plain global.
 Each import sends the entry the mapping holds at that moment, so replacing an entry changes what the next import
 binds, while a module's own `attrs` never change after construction.
 The bound value is a module object: `type(tools)` is `module`, a missing attribute raises
@@ -502,8 +500,7 @@ A host driving suspensions itself answers both like any other OS call.
 It also answers `typing.get_type_hints`, whose arguments are `('function', name)` or `('class', id)`, with a dict of
 hints; `NOT_HANDLED` gives `{}` (see [type hints](limitations/host-values.md#type-hints)).
 In Rust, `ImportArgs::candidates` lists the files to read and `find_module_file` runs the search; reply with
-`ExtFunctionResult::ModuleFile` only to an `import` with a non-empty search path, which a worker from a release before
-file imports never sends.
+`ExtFunctionResult::ModuleFile` only to an `import` with a non-empty search path.
 To type-check code that imports a host module, give the entry its `stubs`; see
 [type checking](type-checking.md#declaring-what-the-host-provides).
 

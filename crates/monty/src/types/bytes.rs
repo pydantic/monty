@@ -1,4 +1,4 @@
-use std::{array, cell::Cell, ffi::c_int, fmt::Write, ops, str};
+use std::{array, cell::Cell, fmt::Write, ops, str};
 
 use memchr::memmem::{Finder, FinderRev};
 use monty_macros::pyattrs;
@@ -186,7 +186,7 @@ impl Bytes {
                 let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
                 let encoding = encoding.as_str(vm);
                 let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-                codec.encode(s.as_str(vm), errors, &vm.heap.tracker)?
+                codec.encode(s.as_str(vm), errors, vm.heap.tracker())?
             }
             (Some(PyValue::Bytes(_)), None, None) => return Ok(source.as_ref().unwrap().clone_with_heap(vm.heap)),
             (Some(PyValue::Str(_)), None, _) => return Err(ExcType::type_error_string_without_encoding()),
@@ -227,7 +227,7 @@ fn bytes_from_count(count: i64, vm: &VM<'_>) -> RunResult<Vec<u8>> {
     // very large `n` would attempt the native allocation directly
     // and abort the host on failure rather than raising MemoryError.
     // Mirrors the guard already used by `bytes.ljust`/`zfill`/`*`.
-    check_repeat_size(size, 1, &vm.heap.tracker)?;
+    check_repeat_size(size, 1, vm.heap.tracker())?;
     Ok(vec![0u8; size])
 }
 
@@ -261,7 +261,7 @@ fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<
 pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     defer_drop!(iterator, vm);
     let mut iterator = iterator.read(vm);
-    let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, &vm.heap.tracker)?;
+    let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, vm.heap.tracker())?;
     let mut bytes = Vec::with_capacity(preallocation_hint);
 
     while let Some(item) = iterator.py_next(vm)? {
@@ -278,10 +278,10 @@ pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> R
                     .ok_or_else(ExcType::value_error_bytes_range)?,
             }
         };
-        vm.heap.tracker.check_growth(bytes.len(), bytes.capacity(), 1)?;
+        vm.heap.tracker().check_growth(bytes.len(), bytes.capacity(), 1)?;
         bytes.push(byte);
-        check_estimated_size(bytes.len(), &vm.heap.tracker)
-            .and_then(|()| vm.heap.tracker.check_time_every(bytes.len()))?;
+        check_estimated_size(bytes.len(), vm.heap.tracker())
+            .and_then(|()| vm.heap.tracker().check_time_every(bytes.len()))?;
     }
 
     Ok(bytes)
@@ -303,9 +303,9 @@ struct BytesInitArgs {
 }
 
 /// Concatenates two byte strings into a tracked heap value.
-pub(crate) fn concat_bytes(lhs: &[u8], rhs: &[u8], heap: &Heap) -> Result<Value, ResourceError> {
+pub(crate) fn concat_bytes(lhs: &[u8], rhs: &[u8], heap: &HeapReader<'_>) -> Result<Value, ResourceError> {
     let result_len = lhs.len().saturating_add(rhs.len());
-    check_repeat_size(result_len, 1, &heap.tracker)?;
+    check_repeat_size(result_len, 1, heap.tracker())?;
     let mut result = Vec::with_capacity(result_len);
     result.extend_from_slice(lhs);
     result.extend_from_slice(rhs);
@@ -318,7 +318,7 @@ pub(crate) fn concat_bytes(lhs: &[u8], rhs: &[u8], heap: &Heap) -> Result<Value,
 /// allocator refuses, where `slice::repeat` would panic or abort with no memory limit set.
 fn repeat_bytes(value: &[u8], count: usize, vm: &VM<'_>) -> RunResult<Option<Value>> {
     let total = repeated_len(value.len(), count, 1).map_err(|_| ExcType::repeated_bytes_too_long())?;
-    check_repeat_size(value.len(), count, &vm.heap.tracker)?;
+    check_repeat_size(value.len(), count, vm.heap.tracker())?;
     let mut repeated = try_vec_with_capacity(total)?;
     if total > 0 {
         repeated.extend_from_slice(value);
@@ -441,7 +441,7 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let template = copy_bytes_template(self.as_slice(vm), &vm.heap.tracker)?;
+        let template = copy_bytes_template(self.as_slice(vm), vm.heap.tracker())?;
         percent_format_bytes(&template, other, vm).map(Some)
     }
 }
@@ -535,7 +535,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
 
     /// `bytes % args` is printf-style formatting, see `percent_format`.
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let template = copy_bytes_template(self.get(vm.heap).as_slice(), &vm.heap.tracker)?;
+        let template = copy_bytes_template(self.get(vm.heap).as_slice(), vm.heap.tracker())?;
         percent_format_bytes(&template, other, vm).map(Some)
     }
 }
@@ -598,9 +598,9 @@ const SCAN_CHUNK: usize = 64 * 1024;
 /// Callers must handle the empty needle: it would spin [`count_non_overlapping`].
 /// Repeated scans for the same needle should build one [`Finder`] via
 /// [`finder_for`] and call [`find_with`] instead — see their docstrings.
-fn find_subsequence(haystack: &[u8], needle: &[u8], heap: &Heap) -> Result<Option<usize>, ResourceError> {
+fn find_subsequence(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<Option<usize>, ResourceError> {
     match finder_for(needle, haystack) {
-        Some(finder) => find_with(&finder, haystack, heap),
+        Some(finder) => find_with(&finder, haystack, tracker),
         None => Ok(None),
     }
 }
@@ -634,13 +634,13 @@ fn rfinder_for<'n>(needle: &'n [u8], haystack: &[u8]) -> Option<FinderRev<'n>> {
 /// Takes the [`Finder`] by reference because constructing one runs Two-Way
 /// preprocessing over the needle; callers scanning in a loop (counting,
 /// splitting, replacing) build it once rather than per match.
-fn find_with(finder: &Finder<'_>, haystack: &[u8], heap: &Heap) -> Result<Option<usize>, ResourceError> {
+fn find_with(finder: &Finder<'_>, haystack: &[u8], tracker: &ResourceTracker) -> Result<Option<usize>, ResourceError> {
     let needle_len = finder.needle().len();
     debug_assert!(needle_len > 0, "callers must handle the empty needle");
     let stride = SCAN_CHUNK.max(needle_len);
     let mut start = 0;
     while start < haystack.len() {
-        heap.tracker.check_time()?;
+        tracker.check_time()?;
         let end = start
             .saturating_add(stride + needle_len.saturating_sub(1))
             .min(haystack.len());
@@ -655,9 +655,13 @@ fn find_with(finder: &Finder<'_>, haystack: &[u8], heap: &Heap) -> Result<Option
 /// Finds the last occurrence of `needle` in `haystack`.
 ///
 /// The mirror of [`find_subsequence`]; [`rfind_with`] is the reusable form.
-fn rfind_subsequence(haystack: &[u8], needle: &[u8], heap: &Heap) -> Result<Option<usize>, ResourceError> {
+fn rfind_subsequence(
+    haystack: &[u8],
+    needle: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Option<usize>, ResourceError> {
     match rfinder_for(needle, haystack) {
-        Some(finder) => rfind_with(&finder, haystack, heap),
+        Some(finder) => rfind_with(&finder, haystack, tracker),
         None => Ok(None),
     }
 }
@@ -666,13 +670,17 @@ fn rfind_subsequence(haystack: &[u8], needle: &[u8], heap: &Heap) -> Result<Opti
 ///
 /// The mirror of [`find_with`], walking chunks from the end; the same
 /// preprocessing-reuse rationale applies.
-fn rfind_with(finder: &FinderRev<'_>, haystack: &[u8], heap: &Heap) -> Result<Option<usize>, ResourceError> {
+fn rfind_with(
+    finder: &FinderRev<'_>,
+    haystack: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Option<usize>, ResourceError> {
     let needle_len = finder.needle().len();
     debug_assert!(needle_len > 0, "callers must handle the empty needle");
     let stride = SCAN_CHUNK.max(needle_len);
     let mut end = haystack.len();
     while end > 0 {
-        heap.tracker.check_time()?;
+        tracker.check_time()?;
         let start = end.saturating_sub(stride + needle_len.saturating_sub(1));
         if let Some(pos) = finder.rfind(&haystack[start..end]) {
             return Ok(Some(start + pos));
@@ -683,13 +691,13 @@ fn rfind_with(finder: &FinderRev<'_>, haystack: &[u8], heap: &Heap) -> Result<Op
 }
 
 /// Counts non-overlapping occurrences of `needle` in `haystack`.
-fn count_non_overlapping(haystack: &[u8], needle: &[u8], heap: &Heap) -> Result<usize, ResourceError> {
+fn count_non_overlapping(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<usize, ResourceError> {
     let Some(finder) = finder_for(needle, haystack) else {
         return Ok(0);
     };
     let mut count = 0;
     let mut pos = 0;
-    while let Some(found) = find_with(&finder, &haystack[pos..], heap)? {
+    while let Some(found) = find_with(&finder, &haystack[pos..], tracker)? {
         count += 1;
         pos += found + needle.len();
     }
@@ -712,7 +720,7 @@ fn bytes_count<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         // Empty subsequence: count positions between each byte plus 1
         slice.len() + 1
     } else {
-        count_non_overlapping(slice, &sub, vm.heap)?
+        count_non_overlapping(slice, &sub, vm.heap.tracker())?
     };
 
     let count_i64 = i64::try_from(count).expect("count exceeds i64::MAX");
@@ -735,7 +743,7 @@ fn bytes_find<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<
         // Empty subsequence: always found at start position
         Some(0)
     } else {
-        find_subsequence(slice, &sub, vm.heap)?
+        find_subsequence(slice, &sub, vm.heap.tracker())?
     };
 
     let idx = match result {
@@ -761,7 +769,7 @@ fn bytes_index<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         // Empty subsequence: always found at start position
         Some(0)
     } else {
-        find_subsequence(slice, &sub, vm.heap)?
+        find_subsequence(slice, &sub, vm.heap.tracker())?
     };
 
     match result {
@@ -962,7 +970,7 @@ fn bytes_rfind<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         // Empty subsequence: always found at end position
         Some(slice.len())
     } else {
-        rfind_subsequence(slice, &sub, vm.heap)?
+        rfind_subsequence(slice, &sub, vm.heap.tracker())?
     };
 
     let idx = match result {
@@ -987,7 +995,7 @@ fn bytes_rindex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
     let result = if sub.is_empty() {
         Some(slice.len())
     } else {
-        rfind_subsequence(slice, &sub, vm.heap)?
+        rfind_subsequence(slice, &sub, vm.heap.tracker())?
     };
 
     match result {
@@ -1145,29 +1153,29 @@ fn bytes_split<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
                 return Err(ExcType::value_error_empty_separator());
             }
             if maxsplit < 0 {
-                bytes_split_by_seq(bytes, sep, vm.heap)?
+                bytes_split_by_seq(bytes, sep, vm.heap.tracker())?
             } else {
                 let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_splitn_by_seq(bytes, sep, max + 1, vm.heap)?
+                bytes_splitn_by_seq(bytes, sep, max + 1, vm.heap.tracker())?
             }
         }
         None => {
             if maxsplit < 0 {
-                bytes_split_whitespace(bytes, &vm.heap.tracker)?
+                bytes_split_whitespace(bytes, vm.heap.tracker())?
             } else {
                 let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_splitn_whitespace(bytes, max, &vm.heap.tracker)?
+                bytes_splitn_whitespace(bytes, max, vm.heap.tracker())?
             }
         }
     };
 
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(parts.len().saturating_mul(VALUE_SIZE))?;
     // `with_capacity` allocates directly; `reserve` on the empty guarded `Vec` takes the grow path.
     *list_items = Vec::with_capacity(parts.len());
     for (i, part) in parts.into_iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         list_items.push(allocate_bytes(part.to_vec(), vm.heap));
     }
 
@@ -1194,29 +1202,29 @@ fn bytes_rsplit<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
             }
             if maxsplit < 0 {
                 // From the right even when unlimited: overlapping matches pair up differently.
-                bytes_rsplitn_by_seq(bytes, sep, usize::MAX, vm.heap)?
+                bytes_rsplitn_by_seq(bytes, sep, usize::MAX, vm.heap.tracker())?
             } else {
                 let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_rsplitn_by_seq(bytes, sep, max + 1, vm.heap)?
+                bytes_rsplitn_by_seq(bytes, sep, max + 1, vm.heap.tracker())?
             }
         }
         None => {
             if maxsplit < 0 {
-                bytes_split_whitespace(bytes, &vm.heap.tracker)?
+                bytes_split_whitespace(bytes, vm.heap.tracker())?
             } else {
                 let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_rsplitn_whitespace(bytes, max, &vm.heap.tracker)?
+                bytes_rsplitn_whitespace(bytes, max, vm.heap.tracker())?
             }
         }
     };
 
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(parts.len().saturating_mul(VALUE_SIZE))?;
     // `with_capacity` allocates directly; `reserve` on the empty guarded `Vec` takes the grow path.
     *list_items = Vec::with_capacity(parts.len());
     for (i, part) in parts.into_iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         list_items.push(allocate_bytes(part.to_vec(), vm.heap));
     }
 
@@ -1266,24 +1274,33 @@ struct BytesRsplitArgs {
 }
 
 /// Splits bytes by a separator sequence.
-fn bytes_split_by_seq<'a>(bytes: &'a [u8], sep: &[u8], heap: &Heap) -> Result<Vec<&'a [u8]>, ResourceError> {
+fn bytes_split_by_seq<'a>(
+    bytes: &'a [u8],
+    sep: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Vec<&'a [u8]>, ResourceError> {
     let Some(finder) = finder_for(sep, bytes) else {
         return Ok(vec![bytes]);
     };
     let mut parts = Vec::new();
     let mut start = 0;
 
-    while let Some(pos) = find_with(&finder, &bytes[start..], heap)? {
-        push_checked(&mut parts, &bytes[start..start + pos], &heap.tracker)?;
+    while let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
+        push_checked(&mut parts, &bytes[start..start + pos], tracker)?;
         start = start + pos + sep.len();
     }
-    push_checked(&mut parts, &bytes[start..], &heap.tracker)?;
+    push_checked(&mut parts, &bytes[start..], tracker)?;
 
     Ok(parts)
 }
 
 /// Splits bytes by a separator sequence, returning at most n parts.
-fn bytes_splitn_by_seq<'a>(bytes: &'a [u8], sep: &[u8], n: usize, heap: &Heap) -> Result<Vec<&'a [u8]>, ResourceError> {
+fn bytes_splitn_by_seq<'a>(
+    bytes: &'a [u8],
+    sep: &[u8],
+    n: usize,
+    tracker: &ResourceTracker,
+) -> Result<Vec<&'a [u8]>, ResourceError> {
     // `maxsplit=0` (`n == 1`) permits no splits, so return before `finder_for`
     // preprocesses the separator — that runs ahead of any `check_time()`.
     if n <= 1 {
@@ -1297,15 +1314,15 @@ fn bytes_splitn_by_seq<'a>(bytes: &'a [u8], sep: &[u8], n: usize, heap: &Heap) -
     let mut count = 0;
 
     while count + 1 < n {
-        if let Some(pos) = find_with(&finder, &bytes[start..], heap)? {
-            push_checked(&mut parts, &bytes[start..start + pos], &heap.tracker)?;
+        if let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
+            push_checked(&mut parts, &bytes[start..start + pos], tracker)?;
             start = start + pos + sep.len();
             count += 1;
         } else {
             break;
         }
     }
-    push_checked(&mut parts, &bytes[start..], &heap.tracker)?;
+    push_checked(&mut parts, &bytes[start..], tracker)?;
 
     Ok(parts)
 }
@@ -1315,7 +1332,7 @@ fn bytes_rsplitn_by_seq<'a>(
     bytes: &'a [u8],
     sep: &[u8],
     n: usize,
-    heap: &Heap,
+    tracker: &ResourceTracker,
 ) -> Result<Vec<&'a [u8]>, ResourceError> {
     // `maxsplit=0` (`n == 1`) permits no splits, so return before `rfinder_for`
     // preprocesses the separator — that runs ahead of any `check_time()`.
@@ -1330,15 +1347,15 @@ fn bytes_rsplitn_by_seq<'a>(
     let mut count = 0;
 
     while count + 1 < n {
-        if let Some(pos) = rfind_with(&finder, &bytes[..end], heap)? {
-            push_checked(&mut parts, &bytes[pos + sep.len()..end], &heap.tracker)?;
+        if let Some(pos) = rfind_with(&finder, &bytes[..end], tracker)? {
+            push_checked(&mut parts, &bytes[pos + sep.len()..end], tracker)?;
             end = pos;
             count += 1;
         } else {
             break;
         }
     }
-    push_checked(&mut parts, &bytes[..end], &heap.tracker)?;
+    push_checked(&mut parts, &bytes[..end], tracker)?;
     parts.reverse();
 
     Ok(parts)
@@ -1450,7 +1467,7 @@ fn bytes_splitlines<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     let len = bytes.len();
 
     while start < len {
-        vm.heap.tracker.check_memory_time_every(lines.len())?;
+        vm.heap.tracker().check_memory_time_every(lines.len())?;
 
         let mut end = start;
         let mut line_end = start;
@@ -1528,7 +1545,7 @@ fn bytes_partition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mu
     }
 
     let bytes = bytes.get(vm.heap);
-    let (before, sep_found, after) = match find_subsequence(bytes, sep, vm.heap)? {
+    let (before, sep_found, after) = match find_subsequence(bytes, sep, vm.heap.tracker())? {
         Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
         None => (bytes.to_vec(), Vec::new(), Vec::new()),
     };
@@ -1556,7 +1573,7 @@ fn bytes_rpartition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     }
 
     let bytes = bytes.get(vm.heap);
-    let (before, sep_found, after) = match rfind_subsequence(bytes, sep, vm.heap)? {
+    let (before, sep_found, after) = match rfind_subsequence(bytes, sep, vm.heap.tracker())? {
         Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
         None => (Vec::new(), Vec::new(), bytes.to_vec()),
     };
@@ -1582,13 +1599,14 @@ fn bytes_replace<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut 
 
     let bytes = bytes.get(vm.heap);
 
-    check_replace_size(bytes.len(), old.len(), new.len(), count, &vm.heap.tracker)?;
+    let tracker = vm.heap.tracker();
+    check_replace_size(bytes.len(), old.len(), new.len(), count, tracker)?;
 
     let result = if count < 0 {
-        bytes_replace_all(bytes, &old, &new, vm.heap)?
+        bytes_replace_all(bytes, &old, &new, tracker)?
     } else {
         let n = usize::try_from(count).unwrap_or(usize::MAX);
-        bytes_replace_n(bytes, &old, &new, n, vm.heap)?
+        bytes_replace_n(bytes, &old, &new, n, tracker)?
     };
 
     Ok(allocate_bytes(result, vm.heap))
@@ -1609,9 +1627,11 @@ fn parse_bytes_replace_args(_method: &str, args: ArgValues, vm: &mut VM<'_>) -> 
 
 /// Argument shape for `bytes.replace(old, new, count=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "replace")]
+#[from_args(name = "replace", style = c_named, at_most_total)]
 struct BytesReplaceArgs {
+    #[from_args(pos_only)]
     old: Value,
+    #[from_args(pos_only)]
     new: Value,
     #[from_args(default = Value::Int(-1))]
     count: Value,
@@ -1621,12 +1641,17 @@ struct BytesReplaceArgs {
 ///
 /// Checks the time limits periodically during potentially long replacement
 /// operations on large byte sequences.
-fn bytes_replace_all(bytes: &[u8], old: &[u8], new: &[u8], heap: &Heap) -> Result<Vec<u8>, ResourceError> {
+fn bytes_replace_all(
+    bytes: &[u8],
+    old: &[u8],
+    new: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Vec<u8>, ResourceError> {
     if old.is_empty() {
         // Empty pattern: insert new before each byte and at the end
         let mut result = Vec::with_capacity(bytes.len() + new.len() * (bytes.len() + 1));
         for (i, &b) in bytes.iter().enumerate() {
-            heap.tracker.check_memory_time_every(i)?;
+            tracker.check_memory_time_every(i)?;
             result.extend_from_slice(new);
             result.push(b);
         }
@@ -1636,8 +1661,8 @@ fn bytes_replace_all(bytes: &[u8], old: &[u8], new: &[u8], heap: &Heap) -> Resul
         let mut result = Vec::new();
         let mut start = 0;
         let mut matches = 0usize;
-        while let Some(pos) = find_with(&finder, &bytes[start..], heap)? {
-            heap.tracker.check_memory_time_every(matches)?;
+        while let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
+            tracker.check_memory_time_every(matches)?;
             matches += 1;
             result.extend_from_slice(&bytes[start..start + pos]);
             result.extend_from_slice(new);
@@ -1646,7 +1671,7 @@ fn bytes_replace_all(bytes: &[u8], old: &[u8], new: &[u8], heap: &Heap) -> Resul
         result.extend_from_slice(&bytes[start..]);
         Ok(result)
     } else {
-        replace_nothing(bytes, heap)
+        replace_nothing(bytes, tracker)
     }
 }
 
@@ -1655,8 +1680,8 @@ fn bytes_replace_all(bytes: &[u8], old: &[u8], new: &[u8], heap: &Heap) -> Resul
 /// Polls before copying: the callers reaching here skip the scan loop, and
 /// with it the `check_time()` it would have run first, so without this a
 /// no-match `replace` over a large input would never touch the clock.
-fn replace_nothing(bytes: &[u8], heap: &Heap) -> Result<Vec<u8>, ResourceError> {
-    heap.tracker.check_time()?;
+fn replace_nothing(bytes: &[u8], tracker: &ResourceTracker) -> Result<Vec<u8>, ResourceError> {
+    tracker.check_time()?;
     Ok(bytes.to_vec())
 }
 
@@ -1664,18 +1689,24 @@ fn replace_nothing(bytes: &[u8], heap: &Heap) -> Result<Vec<u8>, ResourceError> 
 ///
 /// Checks the time limits periodically during potentially long replacement
 /// operations on large byte sequences.
-fn bytes_replace_n(bytes: &[u8], old: &[u8], new: &[u8], n: usize, heap: &Heap) -> Result<Vec<u8>, ResourceError> {
+fn bytes_replace_n(
+    bytes: &[u8],
+    old: &[u8],
+    new: &[u8],
+    n: usize,
+    tracker: &ResourceTracker,
+) -> Result<Vec<u8>, ResourceError> {
     // `count=0` permits no replacements, so return before `finder_for`
     // preprocesses `old` — that runs ahead of any `check_time()`.
     if n == 0 {
-        return replace_nothing(bytes, heap);
+        return replace_nothing(bytes, tracker);
     }
     if old.is_empty() {
         // Empty pattern: insert new before each byte (up to n times)
         let mut result = Vec::new();
         let mut count = 0;
         for (i, &b) in bytes.iter().enumerate() {
-            heap.tracker.check_memory_time_every(i)?;
+            tracker.check_memory_time_every(i)?;
             if count < n {
                 result.extend_from_slice(new);
                 count += 1;
@@ -1691,8 +1722,8 @@ fn bytes_replace_n(bytes: &[u8], old: &[u8], new: &[u8], n: usize, heap: &Heap) 
         let mut start = 0;
         let mut count = 0;
         while count < n {
-            heap.tracker.check_memory_time_every(count)?;
-            if let Some(pos) = find_with(&finder, &bytes[start..], heap)? {
+            tracker.check_memory_time_every(count)?;
+            if let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
                 result.extend_from_slice(&bytes[start..start + pos]);
                 result.extend_from_slice(new);
                 start = start + pos + old.len();
@@ -1704,7 +1735,7 @@ fn bytes_replace_n(bytes: &[u8], old: &[u8], new: &[u8], n: usize, heap: &Heap) 
         result.extend_from_slice(&bytes[start..]);
         Ok(result)
     } else {
-        replace_nothing(bytes, heap)
+        replace_nothing(bytes, tracker)
     }
 }
 
@@ -1720,7 +1751,7 @@ fn bytes_center<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
     let result = if width <= len {
         bytes.to_vec()
     } else {
-        check_repeat_size(width, 1, &vm.heap.tracker)?;
+        check_repeat_size(width, 1, vm.heap.tracker())?;
         let total_pad = width - len;
         // CPython puts the odd fill unit on the left only when `width` is also odd.
         let left_pad = total_pad / 2 + (total_pad & width & 1);
@@ -1751,7 +1782,7 @@ fn bytes_ljust<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
     let result = if width <= len {
         bytes.to_vec()
     } else {
-        check_repeat_size(width, 1, &vm.heap.tracker)?;
+        check_repeat_size(width, 1, vm.heap.tracker())?;
         let pad = width - len;
         let mut result = Vec::with_capacity(width);
         result.extend_from_slice(bytes);
@@ -1776,7 +1807,7 @@ fn bytes_rjust<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
     let result = if width <= len {
         bytes.to_vec()
     } else {
-        check_repeat_size(width, 1, &vm.heap.tracker)?;
+        check_repeat_size(width, 1, vm.heap.tracker())?;
         let pad = width - len;
         let mut result = Vec::with_capacity(width);
         for _ in 0..pad {
@@ -1852,7 +1883,7 @@ fn bytes_zfill<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
     let result = if width <= len {
         bytes.to_vec()
     } else {
-        check_repeat_size(width, 1, &vm.heap.tracker)?;
+        check_repeat_size(width, 1, vm.heap.tracker())?;
         let pad = width - len;
         let mut result = Vec::with_capacity(width);
 
@@ -1901,17 +1932,17 @@ fn bytes_expandtabs<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     let mut column: usize = 0;
 
     for (i, &b) in src.iter().enumerate() {
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         if b == b'\t' {
             if tabsize > 0 {
                 let spaces = tabsize - (column % tabsize);
                 for _ in 0..spaces {
-                    push_checked(&mut result, b' ', &vm.heap.tracker)?;
+                    push_checked(&mut result, b' ', vm.heap.tracker())?;
                 }
                 column = column.saturating_add(spaces);
             }
         } else {
-            push_checked(&mut result, b, &vm.heap.tracker)?;
+            push_checked(&mut result, b, vm.heap.tracker())?;
             if b == b'\n' || b == b'\r' {
                 column = 0;
             } else {
@@ -2089,12 +2120,7 @@ fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<c
 
     let bytes_per_sep = match bytes_per_sep {
         Value::None => 1,
-        bps_value => {
-            // CPython parses `bytes_per_sep` with the `i` format (C int), so values outside
-            // c_int range raise OverflowError before any computation happens.
-            let raw = bps_value.as_int(vm)?;
-            c_int::try_from(raw).map_err(|_| ExcType::overflow_c_int())?.into()
-        }
+        bps_value => bps_value.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?,
     };
 
     Ok((Some(sep_char), bytes_per_sep))
@@ -2338,7 +2364,7 @@ pub(crate) fn bytes_contains(container: &[u8], item: &Value, vm: &VM<'_>) -> Run
         Value::InternBytes(_) | Value::Ref(_) => {
             let needle = extract_bytes_only(item, vm)?;
             // An empty needle is in everything, and `find_subsequence` rejects it.
-            return Ok(needle.is_empty() || find_subsequence(container, needle, vm.heap)?.is_some());
+            return Ok(needle.is_empty() || find_subsequence(container, needle, vm.heap.tracker())?.is_some());
         }
         other => {
             return Err(ExcType::type_error(format!(
@@ -2788,11 +2814,11 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
         };
 
         let src = bytes.get(vm.heap);
-        check_repeat_size(src.len(), 1, &vm.heap.tracker)?;
+        check_repeat_size(src.len(), 1, vm.heap.tracker())?;
         let mut result = Vec::with_capacity(src.len());
 
         for chunk in src.chunks(SCAN_CHUNK) {
-            vm.heap.tracker.check_time()?;
+            vm.heap.tracker().check_time()?;
             match (&table_arr, has_delete) {
                 (None, false) => result.extend_from_slice(chunk),
                 (None, true) => {
@@ -2836,7 +2862,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 
         let mut table: [u8; 256] = array::from_fn(|i| u8::try_from(i).unwrap_or(0));
         for (i, (&f, &t)) in frm.iter().zip(to.iter()).enumerate() {
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             table[usize::from(f)] = t;
         }
 

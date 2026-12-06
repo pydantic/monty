@@ -2,14 +2,6 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
 
 --- a/test/test_compare.py
 +++ b/test/test_compare.py
-@@ -1,6 +1,6 @@
- """Test equality and order comparisons."""
- import unittest
--from test.support import ALWAYS_EQ
-+from test.support import ALWAYS_EQ  # ty: ignore[import-not-found]
- from decimal import Decimal
- 
- 
 @@ -133,6 +133,8 @@
          comparison methods implemented. See assert_total_order().
          """
@@ -41,12 +33,6 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
  
 --- a/test/test_sort.py
 +++ b/test/test_sort.py
-@@ -1,4 +1,4 @@
--from test import support
-+from test import support  # ty: ignore[missing-module-member]
- import random
- import unittest
- 
 @@ -14,7 +14,7 @@
  
      orig = raw[:]   # save input in case of error
@@ -100,24 +86,6 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
          data = 'The quick Brown fox Jumped over The lazy Dog'.split()
          copy = data[:]
          random.shuffle(data)
-@@ -205,7 +205,7 @@
- 
-     def test_baddecorator(self):
-         data = 'The quick Brown fox Jumped over The lazy Dog'.split()
--        self.assertRaises(TypeError, data.sort, key=lambda x,y: 0)
-+        self.assertRaises(TypeError, data.sort, key=lambda x,y: 0)  # ty: ignore[invalid-argument-type]
- 
-     def test_stability(self):
-         data = [(random.randrange(100), i) for i in range(200)]
-@@ -251,7 +251,7 @@
-             def __del__(self):
-                 del data[:]
-                 data[:] = list(range(20))
--        self.assertRaises(RuntimeError, data.sort, key=SortKiller)
-+        self.assertRaises(RuntimeError, data.sort, key=SortKiller)  # ty: ignore[invalid-argument-type]
-         ## major honking subtlety: we *can't* do:
-         ##
-         ## self.assertEqual(data, dup)
 @@ -268,7 +268,7 @@
          self.assertEqual(data, list(range(99,-1,-1)))
  
@@ -127,15 +95,6 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
          data = [(random.randrange(100), i) for i in range(200)]
          copy1 = data[:]
          copy2 = data[:]
-@@ -319,7 +319,7 @@
-                                [0.0, 'foo'],
-                                [('foo',), 'foo']]
-         for L in heterogeneous_lists:
--            self.assertRaises(TypeError, L.sort)
-+            self.assertRaises(TypeError, L.sort)  # ty: ignore[invalid-argument-type]
-             self.assertRaises(TypeError, [(x,) for x in L].sort)
-             self.assertRaises(TypeError, [((x,),) for x in L].sort)
- 
 @@ -331,7 +331,7 @@
              check_against_PyObject_RichCompareBool(self, L)
  

@@ -163,6 +163,8 @@ CPython's `TypeError`. The pure functions, `expanduser` and `expandvars` take `b
     always returned unchanged, since the sandbox has no password database to fall back on.
 - `expandvars` reads `os.environ` through the host, ignoring entries whose key or value is not `str`. A `bytes`
     path is matched against that same `str` environment encoded as UTF-8, where CPython reads `os.environb`.
+- `commonprefix()` does not emit CPython 3.15's deprecation warning.
+    For a shared directory prefix, use `commonpath()`.
 - `commonprefix` on lists whose elements cannot be ordered reports the lists
     (`'<' not supported between instances of 'list' and 'list'`) where CPython names the elements; this is Monty's
     general list-comparison wording.

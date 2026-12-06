@@ -233,7 +233,7 @@ pub(crate) fn localcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 
 /// Arguments of `decimal.Context(...)`.
 #[derive(FromArgs)]
-#[from_args(name = "Context", style = c)]
+#[from_args(name = "Context", style = c_named)]
 struct ContextArgs {
     #[from_args(default = Value::None)]
     prec: Value,

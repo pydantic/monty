@@ -481,10 +481,9 @@ class MontyClassProxy:
 
 @final
 class MontyClassTypeProxy:
-    """Read-only proxy for a host class the session has no class object for: a
-    `ClassType`, or `type(x)` of a `ClassInstance`, returned after a session
-    restore. It keeps the class `id`, so passed back in it is the same sandbox
-    type object. Proxies compare and hash by `id`.
+    """Read-only proxy for a sandbox-defined class or an unregistered host class.
+
+    Passing it back resolves the class by `id`. Proxies compare and hash by `id`.
     """
 
     @property
@@ -840,7 +839,8 @@ class Monty:
                 which the pool enforces itself.
             type_check: Type-check each fed snippet before executing it; each
                 successfully executed snippet is appended to the accumulated
-                context used for type-checking subsequent snippets.
+                context used for type-checking subsequent snippets. Feeds with
+                mounts prefer `.pyi` to `.py` when checking static imports.
             type_check_stubs: Stub declarations made available to type checking.
                 A host module's own stub is the `stubs` of its `ExternalModule`
                 in `external_modules`.

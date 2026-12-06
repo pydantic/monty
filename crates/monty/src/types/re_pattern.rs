@@ -24,7 +24,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{HEAP_ENTRY_SIZE, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{HEAP_ENTRY_SIZE, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
     py_attrs::PyAttrs,
@@ -197,7 +197,7 @@ impl RePattern {
         spans: &[Option<(usize, usize)>],
         subject: &Value,
         all_ascii: bool,
-        heap: &Heap,
+        heap: &HeapReader<'_>,
     ) -> Value {
         let m = ReMatch::from_spans(text, spans, subject.clone_with_heap(heap), all_ascii, &self.compiled);
         Value::allocate(m, heap)
@@ -212,7 +212,7 @@ impl RePattern {
         text: &str,
         caps: &fancy_regex::Captures<'_, str>,
         subject: &Value,
-        heap: &Heap,
+        heap: &HeapReader<'_>,
     ) -> Value {
         let spans: SmallVec<[Option<(usize, usize)>; 8]> =
             caps.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect();
@@ -223,7 +223,7 @@ impl RePattern {
     ///
     /// `subject` is the subject `Value` (stored by the match); `text` is its
     /// borrowed contents. Returns a `ReMatch` heap object, or `Value::None`.
-    pub fn search(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
+    pub fn search(&self, subject: &Value, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
         match self.compiled.captures(text) {
             Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
             Ok(None) => Ok(Value::None),
@@ -238,7 +238,7 @@ impl RePattern {
     /// anchor forces the engine to try all alternatives at position 0.
     ///
     /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
-    pub fn match_start(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
+    pub fn match_start(&self, subject: &Value, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
         match self.match_regex()?.captures(text) {
             Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
             Ok(None) => Ok(Value::None),
@@ -253,7 +253,7 @@ impl RePattern {
     /// anchors force the engine to try all alternatives for a full-string match.
     ///
     /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
-    pub fn fullmatch(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
+    pub fn fullmatch(&self, subject: &Value, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
         match self.fullmatch_regex()?.captures(text) {
             Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
             Ok(None) => Ok(Value::None),
@@ -272,7 +272,7 @@ impl RePattern {
     /// so only the scan can fail: a scan abandoned half way through a list of heap
     /// values could not release them, since `dec_ref` needs `&mut Heap` while the
     /// match iterator borrows the compiled pattern out of it.
-    pub fn findall(&self, text: &str, heap: &Heap) -> RunResult<Value> {
+    pub fn findall(&self, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
         let cap_count = self.compiled.captures_len();
 
         match cap_count {
@@ -323,7 +323,7 @@ impl RePattern {
     /// after each match, bailing out immediately if the budget is exceeded. This
     /// avoids both false rejections from conservative pre-estimates and untracked
     /// Rust heap allocations from delegating to `fancy_regex::replace_all()`.
-    pub fn sub(&self, repl: &str, text: &str, count: usize, heap: &Heap) -> RunResult<Value> {
+    pub fn sub(&self, repl: &str, text: &str, count: usize, heap: &HeapReader<'_>) -> RunResult<Value> {
         // Translate Python-style backreferences (\1, \2) to regex crate style ($1, $2)
         let rust_repl = translate_replacement(repl)?;
         let effective_count = if count == 0 { usize::MAX } else { count };
@@ -338,7 +338,7 @@ impl RePattern {
             caps.expand(rust_repl.as_ref(), &mut result);
             last_end = m.end();
             // Check running size: current result + remaining unprocessed text.
-            check_estimated_size(result.len() + (text.len() - last_end), &heap.tracker)?;
+            check_estimated_size(result.len() + (text.len() - last_end), heap.tracker())?;
         }
 
         result.push_str(&text[last_end..]);
@@ -352,7 +352,7 @@ impl RePattern {
     /// splits occur and the remainder of the string is returned as the final
     /// element; if it is negative, no splits occur at all (CPython's split loop
     /// runs zero times), returning the whole subject as a single element.
-    pub fn split(&self, text: &str, maxsplit: i64, heap: &Heap) -> RunResult<Value> {
+    pub fn split(&self, text: &str, maxsplit: i64, heap: &HeapReader<'_>) -> RunResult<Value> {
         if self.compiled.captures_len() > 1 {
             return self.split_with_groups(text, maxsplit, heap);
         }
@@ -372,7 +372,7 @@ impl RePattern {
 
     /// [`RePattern::split`] for a pattern with capture groups, whose text CPython puts after
     /// the piece before each match: one entry per group, `None` for a group that didn't take part.
-    fn split_with_groups(&self, text: &str, maxsplit: i64, heap: &Heap) -> RunResult<Value> {
+    fn split_with_groups(&self, text: &str, maxsplit: i64, heap: &HeapReader<'_>) -> RunResult<Value> {
         let limit = match maxsplit.cmp(&0) {
             Ordering::Less => 0,
             Ordering::Equal => usize::MAX,
@@ -406,15 +406,15 @@ impl RePattern {
     /// see the whole cost, and a scan error leaves no half-built match objects behind.
     /// The build pass that follows is preflighted as a whole, since it cannot stop
     /// part way without leaking the matches it has built.
-    pub fn finditer(&self, subject: &Value, text: &str, heap: &Heap) -> RunResult<Value> {
+    pub fn finditer(&self, subject: &Value, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
         let stride = self.compiled.captures_len();
         let mut spans: Vec<Option<(usize, usize)>> = Vec::new();
         let mut text_len = 0usize;
         for (count, caps) in self.compiled.captures_iter(text).enumerate() {
             let caps = caps.map_err(ExcType::re_pattern_error)?;
             // `check_slice_growth` for a push of `stride` spans at once.
-            heap.tracker.check_time_every(count)?;
-            heap.tracker.check_growth(
+            heap.tracker().check_time_every(count)?;
+            heap.tracker().check_growth(
                 spans.len() + stride - 1,
                 spans.capacity(),
                 mem::size_of::<Option<(usize, usize)>>(),
@@ -435,7 +435,7 @@ impl RePattern {
             .flatten()
             .fold((0, 0), |(count, len), name| (count + 1, len + name.len()));
         let per_match = VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len);
-        heap.tracker
+        heap.tracker()
             .check_allocation(count.saturating_mul(per_match).saturating_add(text_len))?;
         // Every match shares one refcounted subject reference, not a copy each.
         let all_ascii = text.is_ascii();
@@ -458,10 +458,10 @@ fn push_spans(caps: &fancy_regex::Captures<'_, str>, spans: &mut Vec<Option<(usi
 /// A scan buffer grows as long as the subject allows with no instruction checkpoint
 /// in between, so without this its doubling can clear the allocator's hard-limit
 /// headroom and kill the worker. Also polls the time limit, amortized with `check_time_every`.
-fn check_slice_growth<T>(slices: &Vec<T>, heap: &Heap) -> RunResult<()> {
-    heap.tracker.check_time_every(slices.len())?;
+fn check_slice_growth<T>(slices: &Vec<T>, heap: &HeapReader<'_>) -> RunResult<()> {
+    heap.tracker().check_time_every(slices.len())?;
     Ok(heap
-        .tracker
+        .tracker()
         .check_growth(slices.len(), slices.capacity(), mem::size_of::<T>())?)
 }
 
@@ -471,7 +471,7 @@ fn check_slice_growth<T>(slices: &Vec<T>, heap: &Heap) -> RunResult<()> {
 /// result list exists, so the check on that list comes too late.
 fn collect_slices<'t>(
     pieces: impl Iterator<Item = Result<&'t str, RegexError>>,
-    heap: &Heap,
+    heap: &HeapReader<'_>,
 ) -> RunResult<Vec<&'t str>> {
     let mut collected = Vec::new();
     for piece in pieces {
@@ -485,15 +485,17 @@ fn collect_slices<'t>(
 ///
 /// Fallible only before the first allocation, so no half-built list of heap
 /// values can be stranded by a refused one.
-fn allocate_str_list(slices: &[&str], heap: &Heap) -> RunResult<Value> {
-    heap.tracker.check_allocation(slices.len().saturating_mul(VALUE_SIZE))?;
+fn allocate_str_list(slices: &[&str], heap: &HeapReader<'_>) -> RunResult<Value> {
+    heap.tracker()
+        .check_allocation(slices.len().saturating_mul(VALUE_SIZE))?;
     let results = slices.iter().map(|s| Value::from_str(*s, heap)).collect();
     Ok(Value::allocate(List::new(results), heap))
 }
 
 /// [`allocate_str_list`] for a split with capture groups, where a missing group becomes `None`.
-fn allocate_optional_str_list(pieces: &[Option<&str>], heap: &Heap) -> RunResult<Value> {
-    heap.tracker.check_allocation(pieces.len().saturating_mul(VALUE_SIZE))?;
+fn allocate_optional_str_list(pieces: &[Option<&str>], heap: &HeapReader<'_>) -> RunResult<Value> {
+    heap.tracker()
+        .check_allocation(pieces.len().saturating_mul(VALUE_SIZE))?;
     let results = pieces
         .iter()
         .map(|piece| piece.map_or(Value::None, |s| Value::from_str(s, heap)))
@@ -502,9 +504,9 @@ fn allocate_optional_str_list(pieces: &[Option<&str>], heap: &Heap) -> RunResult
 }
 
 /// [`allocate_str_list`] for rows of `groups` slices, one tuple per row.
-fn allocate_tuple_list(flat: &[&str], groups: usize, heap: &Heap) -> RunResult<Value> {
+fn allocate_tuple_list(flat: &[&str], groups: usize, heap: &HeapReader<'_>) -> RunResult<Value> {
     let rows = flat.len() / groups;
-    heap.tracker.check_allocation(rows.saturating_mul(VALUE_SIZE))?;
+    heap.tracker().check_allocation(rows.saturating_mul(VALUE_SIZE))?;
     let results = flat
         .chunks_exact(groups)
         .map(|row| {

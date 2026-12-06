@@ -18,8 +18,8 @@
 
 use std::{
     borrow::Cow,
-    collections::HashSet,
-    mem,
+    collections::{BTreeMap, BTreeSet, HashSet},
+    iter, mem,
     time::{Duration, Instant},
 };
 
@@ -27,20 +27,27 @@ use monty::{
     CheckedSource, Dump, MontyRepl, ReplProgress, ReplStartError, Session, SessionRef, dump,
     type_check_nesting_exception,
 };
-use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, scan_imports};
+use monty_type_checking::{
+    ImportFiles, ImportSearch, MAX_IMPORT_MODULES, MAX_IMPORT_SOURCE_BYTES, SourceFile, TypeCheckContext, TypeChecker,
+    scan_imports,
+};
 use monty_types::{
     AssertMessageAnnotations, CHECKER_MODULE_NAMES, CompileOptions, ExcType, ExecutionClock, ExtFunctionResult,
-    IMPORT_STUBS_CALL_ID, ModuleStub, MontyException, MontyObject, NamedValues, OsFunctionCall, OsPolicy, PrintStream,
-    PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker, SANDBOX_MODULE_NAMES, SOURCE_SCAN_THRESHOLD,
-    SourceRange, TypeCheckState, TypeCheckingConfig, measure_into_baseline, release_from_baseline,
+    IMPORT_STUBS_CALL_ID, ModuleFile, ModuleStub, MontyException, MontyObject, NamedValues, OsFunctionCall, OsPolicy,
+    PrintStream, PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker, SANDBOX_MODULE_NAMES,
+    SOURCE_SCAN_THRESHOLD, SourceRange, TypeCheckState, TypeCheckingConfig, measure_into_baseline,
+    release_from_baseline,
 };
 
 use super::{
     BudgetVec, DEFAULT_PRINT_FLUSH_INTERVAL, FrameError, FrameReader, MAX_FRAME_LEN, ProtoConvertError,
     WireFunctionCall, check_protocol_version, exceeds_max_frame_len, ext_result_from_proto, future_results_from_proto,
-    import_stubs_from_answer, named_values_from_proto, os_call_from_proto, os_call_to_proto, pb, write_frame,
+    named_values_from_proto, os_call_from_proto, os_call_to_proto, pb, write_frame,
 };
-use crate::{convert::limits::micros_field, wire::uuid_to_pb};
+use crate::{
+    convert::{import_stub_offers, limits::micros_field},
+    wire::uuid_to_pb,
+};
 
 /// First client protocol version that can service `OsCall.write_bytes_at`.
 ///
@@ -202,17 +209,28 @@ enum SessionState {
     /// Mid-feed, waiting for a resume request. Never holds
     /// `ReplProgress::Complete` — completion ends the turn immediately.
     Suspended(Box<ReplProgress>),
-    /// A feed awaiting host stubs before type checking.
-    AwaitingStubs(Box<PendingFeed>),
+    /// A feed awaiting an import answer before type checking.
+    AwaitingTypeCheck(Box<PendingFeed>, TypeCheckRequest),
 }
 
-/// A feed held until the client answers `import_stubs`.
+/// The outstanding request of a feed that has not started running.
+enum TypeCheckRequest {
+    Stubs(Vec<String>),
+    File(ImportSearch),
+}
+
+/// A feed held until its type-check dependencies are resolved.
 struct PendingFeed {
     repl: Box<MontyRepl>,
     code: String,
     inputs: NamedValues,
-    /// Requested modules, in source order.
-    asked: Vec<String>,
+    imports: Option<ImportFiles>,
+    /// A file lookup waiting for its root's host stub reply.
+    next_search: Option<ImportSearch>,
+    /// Whether to ask the host for files that are not already cached by the VM.
+    search_files: bool,
+    /// The prelude replays prior bindings and only resolves already-loaded sources.
+    replaying_imports: bool,
 }
 
 /// All state of one protocol worker: the current REPL session plus the
@@ -461,7 +479,7 @@ impl Worker {
             SessionState::Configured(None) => SessionBudget::default(),
             SessionState::Ready(repl) => self.tracker_budget(repl.tracker()),
             SessionState::Suspended(progress) => self.tracker_budget(progress.tracker()),
-            SessionState::AwaitingStubs(pending) => self.tracker_budget(pending.repl.tracker()),
+            SessionState::AwaitingTypeCheck(pending, _) => self.tracker_budget(pending.repl.tracker()),
         }
     }
 
@@ -535,13 +553,13 @@ impl Worker {
         ) {
             event.feed_suspended = Some(matches!(
                 self.state,
-                SessionState::Suspended(_) | SessionState::AwaitingStubs(_)
+                SessionState::Suspended(_) | SessionState::AwaitingTypeCheck(..)
             ));
         }
         let tracker = match &self.state {
             SessionState::Ready(repl) => repl.tracker(),
             SessionState::Suspended(progress) => progress.tracker(),
-            SessionState::AwaitingStubs(pending) => pending.repl.tracker(),
+            SessionState::AwaitingTypeCheck(pending, _) => pending.repl.tracker(),
             // no repl materialized yet → no tracker to report
             SessionState::Configured(_) => return,
         };
@@ -626,7 +644,7 @@ impl Worker {
         let config = match &mut self.state {
             SessionState::Configured(config) => config.take(),
             // already materialized (or mid-feed) — nothing to do here
-            SessionState::Ready(_) | SessionState::Suspended(_) | SessionState::AwaitingStubs(_) => return Ok(()),
+            SessionState::Ready(_) | SessionState::Suspended(_) | SessionState::AwaitingTypeCheck(..) => return Ok(()),
         };
         let Some(config) = config else {
             return Err(Box::new(protocol_violation("session has not been configured")));
@@ -670,6 +688,9 @@ impl Worker {
             committed_imports: String::new(),
             pending_imports: String::new(),
             asked_modules: Vec::new(),
+            offered_modules: BTreeSet::new(),
+            pending_module_files: BTreeMap::new(),
+            cached_type_files: BTreeMap::new(),
         });
         // Missing field means an older client; the feature defaults to on.
         let options = CompileOptions {
@@ -737,45 +758,56 @@ impl Worker {
             return error_event_from(&error);
         }
         if type_checked && let Some(state) = &mut self.type_check {
-            let imports = scan_imports(&code);
+            let snippet_imports = scan_imports(&code);
             state.pending_snippet = Some(code.clone());
-            state.pending_imports = imports.prelude;
-            // Each answer is final for the session, even if it contains no stub.
-            let unasked = |name: &str| {
+            state.pending_imports = snippet_imports.prelude;
+            let search_files = feed.resolve_type_check_imports;
+            let imports = (search_files || repl.has_cached_file_modules() || !state.cached_type_files.is_empty())
+                .then(ImportFiles::default);
+            // Each host stub answer is final for the session. File misses are not.
+            let mut unasked = snippet_imports.modules.into_iter().filter(|module| {
+                let name = module.name.as_str();
                 !SANDBOX_MODULE_NAMES.contains(&name)
                     && !CHECKER_MODULE_NAMES.contains(&name)
                     && !state.asked_modules.iter().any(|asked| asked == name)
-            };
-            // TODO(site-packages): resolve modules imported from `.py` files against
-            // the same files the import reads, rather than only host stubs.
-            if let Some(first) = imports.modules.iter().find(|module| unasked(&module.name)) {
-                let asked: Vec<String> = imports
-                    .modules
-                    .iter()
-                    .filter(|module| unasked(&module.name))
-                    .map(|module| module.name.clone())
-                    .collect();
+                    && !repl.is_file_module_cached(name)
+            });
+            let ask_stubs = unasked.next().map(|first| {
                 let position = SourceRange::new(
                     &repl.next_script_name(),
                     first.range.start().to_u32(),
                     first.range.end().to_u32(),
                 );
-                let ask = OsFunctionCall::ImportStubs(asked.clone());
-                self.state = SessionState::AwaitingStubs(Box::new(PendingFeed {
-                    repl,
-                    code,
-                    inputs,
-                    asked,
-                }));
-                return event(pb::worker_event::Kind::OsCall(os_call_to_proto(
-                    IMPORT_STUBS_CALL_ID,
-                    ask,
-                    false,
-                    &position,
-                )));
+                let asked = iter::once(first.name)
+                    .chain(unasked.map(|module| module.name))
+                    .collect();
+                (asked, position)
+            });
+            if imports.is_none() && ask_stubs.is_none() {
+                return self.start_feed(repl, checked, inputs, true, sink);
             }
+            let mut pending = Box::new(PendingFeed {
+                repl,
+                code,
+                inputs,
+                imports,
+                next_search: None,
+                search_files,
+                replaying_imports: false,
+            });
+            if let Some(imports) = &mut pending.imports
+                && let Err(message) = imports.scan(&pending.code, None)
+            {
+                return self.fail_pending_feed(pending, &type_check_import_error(message));
+            }
+            if let Some((asked, position)) = ask_stubs {
+                self.request_type_check_stubs(pending, asked, &position)
+            } else {
+                self.resolve_type_check_files(pending, sink)
+            }
+        } else {
+            self.start_feed(repl, checked, inputs, false, sink)
         }
-        self.start_feed(repl, checked, inputs, type_checked, sink)
     }
 
     /// Optionally type-checks, injects inputs and executes to the turn-ending event.
@@ -792,6 +824,16 @@ impl Worker {
             self.discard_pending_snippet();
             return event;
         }
+        if let Some(state) = &mut self.type_check {
+            state
+                .pending_module_files
+                .retain(|module, file| file.is_stub() || !repl.is_file_module_cached(module));
+            if let Err(exc) = retain_type_files(state) {
+                self.state = SessionState::Ready(repl);
+                self.discard_pending_snippet();
+                return error_event_from(&exc);
+            }
+        }
         let mut print = ProtoPrint::new(sink, self.print_flush_interval);
         let result = repl.feed_start_checked(checked, inputs, PrintWriter::Callback(&mut print));
         let event = self.drive(result, &mut print);
@@ -799,66 +841,93 @@ impl Worker {
         event
     }
 
-    /// Records the stubs and starts the pending feed; an exception answer ends it before execution.
-    fn handle_resume_stubs(&mut self, resume: pb::ResumeCall, sink: &mut dyn EventSink) -> pb::WorkerEvent {
-        if resume.call_id != IMPORT_STUBS_CALL_ID {
-            return protocol_violation(&format!(
-                "ResumeCall call_id {} does not match {IMPORT_STUBS_CALL_ID}",
-                resume.call_id
-            ));
-        }
-        let Some(wire_result) = resume.result else {
-            return protocol_violation("ResumeCall has no result");
-        };
-        let SessionState::AwaitingStubs(pending) = &self.state else {
-            unreachable!("checked by the caller");
-        };
-        let not_handled = matches!(wire_result.kind, Some(pb::ext_function_result::Kind::NotHandled(_)));
-        let result = if not_handled {
-            ExtFunctionResult::NotFound(String::new())
-        } else {
-            match ext_result_from_proto(wire_result, resume.values) {
-                Ok(result) => result,
-                Err(err) => return protocol_violation(&format!("invalid result: {err}")),
-            }
-        };
-        let stubs = match result {
-            ExtFunctionResult::Return(answer) => match import_stubs_from_answer(&answer, &pending.asked) {
-                Ok(stubs) => stubs,
-                Err(message) => return protocol_violation(&message),
-            },
-            ExtFunctionResult::NotFound(_) => Vec::new(),
-            ExtFunctionResult::Future(_) => {
-                return protocol_violation("import_stubs cannot be answered with a future");
-            }
-            ExtFunctionResult::ModuleFile(_) => {
-                return protocol_violation("import_stubs cannot be answered with a module file");
-            }
-            ExtFunctionResult::Error(exc) => {
-                let SessionState::AwaitingStubs(pending) =
-                    mem::replace(&mut self.state, SessionState::Configured(None))
-                else {
-                    unreachable!("checked above");
+    /// Suspends the preflight to ask the host what modules and stubs it provides.
+    fn request_type_check_stubs(
+        &mut self,
+        pending: Box<PendingFeed>,
+        asked: Vec<String>,
+        position: &SourceRange,
+    ) -> pb::WorkerEvent {
+        let ask = OsFunctionCall::ImportStubs(asked.clone());
+        self.state = SessionState::AwaitingTypeCheck(pending, TypeCheckRequest::Stubs(asked));
+        event(pb::worker_event::Kind::OsCall(os_call_to_proto(
+            IMPORT_STUBS_CALL_ID,
+            ask,
+            false,
+            position,
+        )))
+    }
+
+    /// Reuses loaded sources and retained type files before asking the host.
+    fn resolve_type_check_files(&mut self, mut pending: Box<PendingFeed>, sink: &mut dyn EventSink) -> pb::WorkerEvent {
+        if let Some(imports) = &mut pending.imports {
+            let state = self.type_check.as_ref().expect("file discovery in a type-checked feed");
+            loop {
+                let search = pending
+                    .next_search
+                    .take()
+                    .or_else(|| imports.next_search(pending.repl.cwd()));
+                let Some(search) = search else {
+                    if pending.replaying_imports {
+                        break;
+                    }
+                    pending.replaying_imports = true;
+                    if let Err(message) = imports.scan(&state.committed_imports, None) {
+                        return self.fail_pending_feed(pending, &type_check_import_error(message));
+                    }
+                    continue;
                 };
-                return self.fail_pending_feed(*pending, &exc);
-            }
-        };
-        let SessionState::AwaitingStubs(pending) = mem::replace(&mut self.state, SessionState::Configured(None)) else {
-            unreachable!("checked above");
-        };
-        for stub in stubs {
-            if !self.module_stubs.iter().any(|known| known.module() == stub.module()) {
-                self.module_stubs.push(stub);
+                let loaded = pending.repl.cached_module_source(&search.args.module);
+                let retained = state.cached_type_files.get(&search.args.module).filter(|file| {
+                    if let Some((path, _)) = loaded {
+                        // The runtime cache takes precedence except for the loaded file's own stub.
+                        file.is_stub() && file.path.strip_suffix('i') == Some(path)
+                    } else {
+                        search.args.candidates_with_stubs(true).any(|path| path == file.path)
+                    }
+                });
+                let file = retained.cloned().or_else(|| {
+                    loaded.map(|(path, source)| ModuleFile {
+                        path: path.to_owned(),
+                        source: source.to_owned(),
+                    })
+                });
+                if let Some(file) = file {
+                    if let Err(exc) = add_type_check_file(imports, search.args.module, file) {
+                        return self.fail_pending_feed(pending, &exc);
+                    }
+                } else if pending.search_files
+                    && !pending.replaying_imports
+                    && !pending.repl.is_file_module_cached(&search.args.module)
+                {
+                    let root = search.args.module.split('.').next().expect("module has a root");
+                    if state.offered_modules.contains(root) {
+                        continue;
+                    }
+                    let position = SourceRange::new(&pending.repl.next_script_name(), 0, 0);
+                    if !state.asked_modules.iter().any(|name| name == root) {
+                        let asked = vec![root.to_owned()];
+                        pending.next_search = Some(search);
+                        return self.request_type_check_stubs(pending, asked, &position);
+                    }
+                    let ask = OsFunctionCall::ImportTypeFile(search.args.clone());
+                    self.state = SessionState::AwaitingTypeCheck(pending, TypeCheckRequest::File(search));
+                    return event(pb::worker_event::Kind::OsCall(os_call_to_proto(
+                        IMPORT_STUBS_CALL_ID,
+                        ask,
+                        false,
+                        &position,
+                    )));
+                }
             }
         }
-        let PendingFeed {
-            repl,
-            code,
-            inputs,
-            asked,
-        } = *pending;
+        let files = match pending.imports.take().map(ImportFiles::into_files).transpose() {
+            Ok(files) => files.unwrap_or_default(),
+            Err(exc) => return self.fail_pending_feed(pending, &exc),
+        };
+        let PendingFeed { repl, code, inputs, .. } = *pending;
         if let Some(state) = &mut self.type_check {
-            state.asked_modules.extend(asked);
+            state.pending_module_files = files;
         }
         // already found within the bound on arrival, so this cannot fail
         let checked = match repl.check_source(&code) {
@@ -872,8 +941,89 @@ impl Worker {
         self.start_feed(repl, checked, inputs, true, sink)
     }
 
+    /// Applies a preflight reply. Malformed replies leave the request pending.
+    fn handle_resume_type_check(&mut self, resume: pb::ResumeCall, sink: &mut dyn EventSink) -> pb::WorkerEvent {
+        let SessionState::AwaitingTypeCheck(pending, request) = &mut self.state else {
+            unreachable!("checked by the caller");
+        };
+        if resume.call_id != IMPORT_STUBS_CALL_ID {
+            return protocol_violation(&format!(
+                "ResumeCall call_id {} does not match {IMPORT_STUBS_CALL_ID}",
+                resume.call_id
+            ));
+        }
+        let Some(wire_result) = resume.result else {
+            return protocol_violation("ResumeCall has no result");
+        };
+        let result = if matches!(wire_result.kind, Some(pb::ext_function_result::Kind::NotHandled(_))) {
+            ExtFunctionResult::NotFound(String::new())
+        } else {
+            match ext_result_from_proto(wire_result, resume.values) {
+                Ok(result) => result,
+                Err(err) => return protocol_violation(&format!("invalid result: {err}")),
+            }
+        };
+        let failure = match (request, result) {
+            (
+                TypeCheckRequest::Stubs(asked),
+                result @ (ExtFunctionResult::Return(_) | ExtFunctionResult::NotFound(_)),
+            ) => {
+                let state = self.type_check.as_mut().expect("stub request in a type-checked feed");
+                if let ExtFunctionResult::Return(answer) = result {
+                    let stubs = match import_stub_offers(&answer, asked, &mut state.offered_modules) {
+                        Ok(stubs) => stubs,
+                        Err(message) => return protocol_violation(&message),
+                    };
+                    for stub in stubs {
+                        if !self.module_stubs.iter().any(|known| known.module() == stub.module()) {
+                            self.module_stubs.push(stub);
+                        }
+                    }
+                }
+                state.asked_modules.append(asked);
+                None
+            }
+            (TypeCheckRequest::Stubs(_), ExtFunctionResult::Future(_)) => {
+                return protocol_violation("import_stubs cannot be answered with a future");
+            }
+            (TypeCheckRequest::Stubs(_), ExtFunctionResult::ModuleFile(_)) => {
+                return protocol_violation("import_stubs cannot be answered with a module file");
+            }
+            (TypeCheckRequest::File(search), ExtFunctionResult::ModuleFile(file)) => {
+                if !search.args.candidates_with_stubs(true).any(|path| path == file.path) {
+                    return protocol_violation("type-check import answered with a path outside its candidates");
+                }
+                let imports = pending.imports.as_mut().expect("file discovery in progress");
+                add_type_check_file(imports, mem::take(&mut search.args.module), file).err()
+            }
+            (TypeCheckRequest::File(_), ExtFunctionResult::Future(_)) => {
+                return protocol_violation("type-check import cannot be answered with a future");
+            }
+            (TypeCheckRequest::File(search), ExtFunctionResult::Error(exc)) => pending
+                .imports
+                .as_mut()
+                .expect("file discovery in progress")
+                .record_read_error(search, exc)
+                .err(),
+            (TypeCheckRequest::Stubs(_), ExtFunctionResult::Error(exc)) => Some(exc),
+            (TypeCheckRequest::File(_), ExtFunctionResult::NotFound(_)) => None,
+            (TypeCheckRequest::File(_), ExtFunctionResult::Return(_)) => {
+                return protocol_violation("type-check import must be answered with a module file or not-found");
+            }
+        };
+        let SessionState::AwaitingTypeCheck(pending, _) = mem::replace(&mut self.state, SessionState::Configured(None))
+        else {
+            unreachable!("checked above");
+        };
+        if let Some(exc) = failure {
+            self.fail_pending_feed(pending, &exc)
+        } else {
+            self.resolve_type_check_files(pending, sink)
+        }
+    }
+
     /// Returns the exception and readies the session after a feed fails before execution.
-    fn fail_pending_feed(&mut self, pending: PendingFeed, exc: &MontyException) -> pb::WorkerEvent {
+    fn fail_pending_feed(&mut self, pending: Box<PendingFeed>, exc: &MontyException) -> pb::WorkerEvent {
         self.state = SessionState::Ready(pending.repl);
         self.discard_pending_snippet();
         error_event_from(exc)
@@ -884,14 +1034,15 @@ impl Worker {
         if let Some(state) = &mut self.type_check {
             state.pending_snippet = None;
             state.pending_imports.clear();
+            state.pending_module_files.clear();
         }
     }
 
     /// Answers a suspended external function or OS call with the client's
     /// result, checking the `call_id` matches, then resumes execution.
     fn handle_resume_call(&mut self, resume: pb::ResumeCall, sink: &mut dyn EventSink) -> pb::WorkerEvent {
-        if matches!(self.state, SessionState::AwaitingStubs(_)) {
-            return self.handle_resume_stubs(resume, sink);
+        if matches!(self.state, SessionState::AwaitingTypeCheck(..)) {
+            return self.handle_resume_type_check(resume, sink);
         }
         let expected_call_id = match &self.state {
             SessionState::Suspended(progress) => match progress.as_ref() {
@@ -937,7 +1088,24 @@ impl Worker {
         let mut print = ProtoPrint::new(sink, self.print_flush_interval);
         let outcome = match *progress {
             ReplProgress::FunctionCall(call) => call.resume(result, PrintWriter::Callback(&mut print)),
-            ReplProgress::OsCall(call) => call.resume(result, PrintWriter::Callback(&mut print)),
+            ReplProgress::OsCall(call) => {
+                if let OsFunctionCall::Import(import) = &call.function_call
+                    && let Some(state) = &mut self.type_check
+                    && let Some(expected) = state
+                        .pending_module_files
+                        .get(&import.module)
+                        .filter(|file| !file.is_stub())
+                    && !matches!(result, ExtFunctionResult::Error(_) | ExtFunctionResult::NotFound(_))
+                    && !matches!(&result, ExtFunctionResult::ModuleFile(file) if file == expected)
+                {
+                    state.cached_type_files.remove(&import.module);
+                    let exc =
+                        type_check_import_error(format!("module '{}' changed after type checking", import.module));
+                    call.abort(exc, PrintWriter::Callback(&mut print))
+                } else {
+                    call.resume(result, PrintWriter::Callback(&mut print))
+                }
+            }
             _ => unreachable!("checked above"),
         };
         let event = self.drive(outcome, &mut print);
@@ -977,7 +1145,7 @@ impl Worker {
         // Guard against a corrupt `Complete` state instead of crashing.
         let suspended = matches!(&self.state, SessionState::Suspended(progress)
             if !matches!(progress.as_ref(), ReplProgress::Complete { .. }));
-        if !suspended && !matches!(self.state, SessionState::AwaitingStubs(_)) {
+        if !suspended && !matches!(self.state, SessionState::AwaitingTypeCheck(..)) {
             return protocol_violation("AbortFeed without a suspended feed");
         }
         let Some(exception) = abort.exception else {
@@ -989,8 +1157,7 @@ impl Worker {
         };
         let progress = match mem::replace(&mut self.state, SessionState::Configured(None)) {
             SessionState::Suspended(progress) => progress,
-            // a feed held for its stubs never started, so there is nothing to unwind
-            SessionState::AwaitingStubs(pending) => return self.fail_pending_feed(*pending, &exc),
+            SessionState::AwaitingTypeCheck(pending, _) => return self.fail_pending_feed(pending, &exc),
             _ => unreachable!("checked above"),
         };
         let mut print = ProtoPrint::new(sink, self.print_flush_interval);
@@ -1062,11 +1229,12 @@ impl Worker {
             SessionState::Ready(repl) => SessionRef::Idle(repl),
             SessionState::Suspended(progress) => SessionRef::Suspended(progress),
             // the feed is not yet part of the session, so the dump could not carry it
-            SessionState::AwaitingStubs(_) => {
-                return error_event(
-                    ExcType::RuntimeError,
-                    "cannot dump while a feed awaits its module stubs",
-                );
+            SessionState::AwaitingTypeCheck(_, request) => {
+                let message = match request {
+                    TypeCheckRequest::Stubs(_) => "cannot dump while a feed awaits its module stubs",
+                    TypeCheckRequest::File(_) => "cannot dump while a feed awaits a module source for type checking",
+                };
+                return error_event(ExcType::RuntimeError, message);
             }
             SessionState::Configured(_) => unreachable!("ensure_repl materialized the repl or errored"),
         };
@@ -1176,9 +1344,17 @@ impl Worker {
         // name so the client can report it without parsing the opaque dump.
         if matches!(self.state, SessionState::Ready(_) | SessionState::Suspended(_)) {
             self.script_name = script_name;
-            // the dump's stubs, not this worker's `Configure`: the session was checked against them
+            // The dump's stubs, not this worker's `Configure`: the session was checked against them.
             self.module_stubs = module_stubs;
-            self.type_check = type_check;
+            self.type_check = type_check.map(|mut state| {
+                // Before offers were recorded, only the modules with stubs were recoverable.
+                state.offered_modules.extend(
+                    self.module_stubs
+                        .iter()
+                        .filter_map(|stub| stub.module().split('.').next().map(str::to_owned)),
+                );
+                state
+            });
             event.restored_script_name = Some(self.script_name.clone());
         }
         event
@@ -1210,7 +1386,6 @@ impl Worker {
         };
         match result {
             Ok(ReplProgress::Complete { repl, value }) => {
-                self.state = SessionState::Ready(Box::new(repl));
                 if let Some(state) = &mut self.type_check
                     && let Some(snippet) = state.pending_snippet.take()
                 {
@@ -1229,7 +1404,12 @@ impl Worker {
                     state.committed_imports = joined;
                     state.committed_stubs.push('\n');
                     state.committed_stubs.push_str(&snippet);
+                    state.pending_module_files.clear();
+                    state
+                        .cached_type_files
+                        .retain(|name, file| file.is_stub() || repl.cached_module_source(name).is_none());
                 }
+                self.state = SessionState::Ready(Box::new(repl));
                 complete_event(value)
             }
             Ok(ReplProgress::OsCall(mut call)) => {
@@ -1307,7 +1487,12 @@ impl Worker {
         let type_checker = self
             .type_checker
             .get_or_insert_with(|| self.warm_checker.take().unwrap_or_default());
-        match type_checker.run_with(&SourceFile::new(code, &self.script_name), &context, state.config) {
+        match type_checker.run_with_imports(
+            &SourceFile::new(code, &self.script_name),
+            &context,
+            &state.pending_module_files,
+            state.config,
+        ) {
             Ok(None) => None,
             Ok(Some(diagnostics)) => Some(event(pb::worker_event::Kind::TypingError(pb::TypingError {
                 diagnostics: diagnostics.to_string(),
@@ -1337,6 +1522,40 @@ impl Worker {
         self.feed_async_functions.clear();
         self.calls_streamed = 0;
     }
+}
+
+/// Retains stubs and sources that may not be loaded by runtime imports.
+fn retain_type_files(state: &mut TypeCheckState) -> Result<(), MontyException> {
+    let pending = &state.pending_module_files;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let (count, bytes) = state
+        .cached_type_files
+        .iter()
+        .filter(|(name, _)| !pending.contains_key(*name))
+        .chain(pending)
+        .fold((0, 0_usize), |(count, bytes), (_, file)| {
+            (count + 1, bytes.saturating_add(file.source.len()))
+        });
+    if count > MAX_IMPORT_MODULES || bytes > MAX_IMPORT_SOURCE_BYTES {
+        return Err(type_check_import_error(
+            "mounted type file cache exceeds 128 files or 16 MiB of source",
+        ));
+    }
+    state.cached_type_files.extend(pending.clone());
+    Ok(())
+}
+
+/// Guards imported source before either the discovery visitor or ty parses it.
+fn add_type_check_file(imports: &mut ImportFiles, module: String, file: ModuleFile) -> Result<(), MontyException> {
+    type_check_nesting_exception(&file.source, &file.path, SOURCE_SCAN_THRESHOLD)?;
+    imports.add(module, file).map_err(type_check_import_error)
+}
+
+/// Reports a file discovery or source consistency error before running the module.
+fn type_check_import_error(message: impl Into<String>) -> MontyException {
+    MontyException::new(ExcType::RuntimeError, Some(message.into()))
 }
 
 /// Wraps an event kind into a `WorkerEvent` with zeroed timing fields;

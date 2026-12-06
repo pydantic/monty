@@ -33,8 +33,10 @@ impl ExecutionState {
 
     /// Releases the session's owned heap references before its heap is dropped.
     pub(crate) fn clear_heap_values(&mut self, heap: &mut impl ContainsHeap) {
-        mem::take(&mut self.globals).drop_with(heap);
-        mem::take(&mut self.modules).drop_with(heap);
+        heap.with_reader(|reader| {
+            mem::take(&mut self.globals).drop_with(reader);
+            mem::take(&mut self.modules).drop_with(reader);
+        });
     }
 }
 

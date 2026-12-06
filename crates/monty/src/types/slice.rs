@@ -141,8 +141,7 @@ impl Slice {
 /// Used for slice construction from both the `slice()` builtin and
 /// `[start:stop:step]` syntax, and for the `start`/`end` arguments of the
 /// sequence searches (`str.find`, `bytes.startswith`, ...) that accept `None`
-/// for the same purpose — CPython gives them all the same converter, hence the
-/// same "or None" in the `TypeError`.
+/// for the same purpose.
 pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<i64>> {
     match value {
         Value::None => Ok(None),
@@ -153,11 +152,9 @@ pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<O
     }
 }
 
-/// [`value_to_option_i64`] for the `index()` searches that do **not** accept
-/// `None` (`list.index`, `tuple.index`, `deque.index`), whose `TypeError` drops
-/// the "or None" because they have no bound to leave unset.
+/// Converts a bound for searches that do not accept `None`, such as `list.index`.
 pub(crate) fn value_to_i64_bound(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
-    saturating_slice_index(value, vm)?.ok_or_else(ExcType::type_error_slice_indices_no_none)
+    saturating_slice_index(value, vm)?.ok_or_else(ExcType::type_error_slice_indices)
 }
 
 /// [`value_to_option_i64`] normalized against a sequence length, which is the
@@ -348,7 +345,7 @@ pub(crate) fn slice_collect_iterator<Iter: DoubleEndedIterator + Clone, U, T: Fr
 
     let mut i = 0usize;
     let final_collect_op = |item| -> RunResult<U> {
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         i += 1;
         Ok(collect_map(item))
     };

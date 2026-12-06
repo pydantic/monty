@@ -70,7 +70,7 @@ pub fn sort_values(values: &mut [Value], key_fn: Option<&Value>, reverse: bool, 
         // Each key call re-enters `run()` with a fresh dispatch countdown, so a
         // short key reaches no checkpoint: this is the pass's only clock poll.
         for (i, item) in values.iter().enumerate() {
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             let item = item.clone_with_heap(vm);
             keys.push(vm.evaluate_function(f, ArgValues::One(item))?);
         }
@@ -126,7 +126,7 @@ pub fn sort_indices_by<'h>(
 ) -> RunResult<()> {
     if indices.len() >= SHORT_SORT_LEN {
         // Run scratch can grow geometrically to at most one full index buffer.
-        vm.heap.tracker.check_allocation(size_of_val(indices))?;
+        vm.heap.tracker().check_allocation(size_of_val(indices))?;
     }
     with_reversal(indices, reverse, |indices| {
         let mut cmp = Comparer::new(vm);
@@ -142,7 +142,7 @@ const SHORT_SORT_LEN: usize = 64;
 fn identity_permutation(len: usize, vm: &VM<'_>) -> RunResult<SmallVec<[usize; 32]>> {
     if len > 32 {
         vm.heap
-            .tracker
+            .tracker()
             .check_allocation(len.saturating_mul(size_of::<usize>()))?;
     }
     let mut indices = SmallVec::with_capacity(len);
@@ -235,7 +235,7 @@ impl<'v, 'h> Comparer<'v, 'h> {
     #[inline(always)]
     fn lt(&mut self, lt: impl FnOnce(&mut VM<'h>) -> RunResult<bool>) -> Result<bool, SortAborted> {
         self.count += 1;
-        let lt = match self.vm.heap.tracker.check_time_every(self.count) {
+        let lt = match self.vm.heap.tracker().check_time_every(self.count) {
             Ok(()) => lt(self.vm),
             Err(e) => Err(e.into()),
         };
