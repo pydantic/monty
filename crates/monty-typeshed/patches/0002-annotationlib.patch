@@ -67,39 +67,7 @@ Describe the annotation formats and helpers that Monty implements.
 -        def __init__(
 -            self, arg: str, *, module: str | None = None, owner: object = None, is_argument: bool = True, is_class: bool = False
 -        ) -> None: ...
-+@final
-+class ForwardRef:
-+    __forward_is_argument__: bool
-+    __forward_is_class__: bool
-+    __forward_module__: str | None
-+    __owner__: object
-+    def __init__(
-+        self,
-+        arg: str,
-+        *,
-+        module: str | None = None,
-+        owner: object = None,
-+        is_argument: bool = True,
-+        is_class: bool = False,
-+    ) -> None: ...
-+    def evaluate(
-+        self,
-+        *,
-+        globals: dict[str, Any] | None = None,
-+        locals: dict[str, Any] | None = None,
-+        type_params: tuple[Any, ...] | None = None,
-+        owner: object = None,
-+        format: Format = ...,
-+    ) -> Any: ...
-+    @property
-+    def __forward_arg__(self) -> str: ...
-+    @property
-+    def __resolved_str__(self) -> str: ...
-+    def __eq__(self, other: object) -> bool: ...
-+    def __hash__(self) -> int: ...
-+    def __or__(self, other: Any) -> types.UnionType: ...
-+    def __ror__(self, other: Any) -> types.UnionType: ...
- 
+-
 -        @overload
 -        def evaluate(
 -            self,
@@ -150,7 +118,39 @@ Describe the annotation formats and helpers that Monty implements.
 -        def __hash__(self) -> int: ...
 -        def __or__(self, other: Any) -> types.UnionType: ...
 -        def __ror__(self, other: Any) -> types.UnionType: ...
--
++@final
++class ForwardRef:
++    __forward_is_argument__: bool
++    __forward_is_class__: bool
++    __forward_module__: str | None
++    __owner__: object
++    def __init__(
++        self,
++        arg: str,
++        *,
++        module: str | None = None,
++        owner: object = None,
++        is_argument: bool = True,
++        is_class: bool = False,
++    ) -> None: ...
++    def evaluate(
++        self,
++        *,
++        globals: dict[str, Any] | None = None,
++        locals: dict[str, Any] | None = None,
++        type_params: tuple[Any, ...] | None = None,
++        owner: object = None,
++        format: Format = ...,
++    ) -> Any: ...
++    @property
++    def __forward_arg__(self) -> str: ...
++    @property
++    def __resolved_str__(self) -> str: ...
++    def __eq__(self, other: object) -> bool: ...
++    def __hash__(self) -> int: ...
++    def __or__(self, other: Any) -> types.UnionType: ...
++    def __ror__(self, other: Any) -> types.UnionType: ...
+ 
 -    @overload
 -    def call_evaluate_function(evaluate: EvaluateFunc, format: Literal[Format.STRING], *, owner: object = None) -> str: ...
 -    @overload

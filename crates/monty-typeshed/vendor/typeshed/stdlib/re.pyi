@@ -11,28 +11,22 @@ __all__ = [
     "fullmatch",
     "search",
     "sub",
-    "subn",
     "split",
     "findall",
     "finditer",
     "compile",
-    "purge",
     "escape",
     "error",
     "A",
     "I",
-    "L",
     "M",
     "S",
     "X",
-    "U",
     "ASCII",
     "IGNORECASE",
-    "LOCALE",
     "MULTILINE",
     "DOTALL",
     "VERBOSE",
-    "UNICODE",
     "Match",
     "Pattern",
 ]
@@ -42,7 +36,7 @@ if sys.version_info < (3, 13):
     __all__ += ["template"]
 
 if sys.version_info >= (3, 11):
-    __all__ += ["NOFLAG", "RegexFlag"]
+    __all__ += ["NOFLAG"]
 
 if sys.version_info >= (3, 13):
     __all__ += ["PatternError"]

@@ -1,9 +1,11 @@
-"""Monty's `fnmatch`: the four functions, without 3.14's `filterfalse` or `__all__`.
+"""Monty's `fnmatch`: the four functions, without 3.14's `filterfalse`.
 `fnmatch()` converts both arguments with `os.fspath`, and `filter()` converts its pattern."""
 
 from collections.abc import Iterable
 from os import PathLike
 from typing import AnyStr
+
+__all__ = ["filter", "fnmatch", "fnmatchcase", "translate"]
 
 def fnmatch(name: AnyStr | PathLike[AnyStr], pat: AnyStr | PathLike[AnyStr]) -> bool: ...
 def fnmatchcase(name: AnyStr, pat: AnyStr) -> bool: ...

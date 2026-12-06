@@ -19,13 +19,10 @@ from typing_extensions import Never, Self, deprecated
 
 _PathT = TypeVar("_PathT", bound=PurePath)
 
-__all__ = ["PurePath", "PurePosixPath", "PureWindowsPath", "Path", "PosixPath", "WindowsPath"]
+__all__ = ["Path"]
 
 if sys.version_info >= (3, 14):
     from pathlib.types import PathInfo
-
-if sys.version_info >= (3, 13):
-    __all__ += ["UnsupportedOperation"]
 
 class PurePath(PathLike[str]):
     if sys.version_info < (3, 15):

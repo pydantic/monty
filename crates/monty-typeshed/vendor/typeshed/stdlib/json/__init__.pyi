@@ -6,7 +6,7 @@ from typing import Any, Literal
 from .decoder import JSONDecodeError as JSONDecodeError, JSONDecoder as JSONDecoder
 from .encoder import JSONEncoder as JSONEncoder
 
-__all__ = ["dump", "dumps", "load", "loads", "JSONDecoder", "JSONDecodeError", "JSONEncoder"]
+__all__ = ["dump", "dumps", "load", "loads", "JSONDecodeError"]
 
 def dumps(
     obj: Any,

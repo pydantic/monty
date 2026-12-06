@@ -12,7 +12,7 @@ Exclude the unsupported parse_float callback and require a binary file for load(
 +from typing import Any, BinaryIO
  
 -__all__ = ("loads", "load", "TOMLDecodeError")
-+__all__ = ('loads', 'load', 'TOMLDecodeError')
++__all__ = ["loads", "load", "TOMLDecodeError"]
  
 -if sys.version_info >= (3, 14):
 -    class TOMLDecodeError(ValueError):

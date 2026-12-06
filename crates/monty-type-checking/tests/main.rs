@@ -50,10 +50,12 @@ result = add(1, 2)
 fn narrowed_stdlib_stubs_accept_supported_calls() {
     let code = r"
 import asyncio
+import base64
 import csv
 import functools
 import hashlib
 import itertools
+import os
 import random
 import sys
 import time
@@ -61,6 +63,11 @@ import tomllib
 from typing import Any, Literal, assert_type
 
 assert_type(sys.platform, Literal['monty'])
+assert_type(asyncio.__all__, list[str])
+assert_type(base64.__all__, list[str])
+assert_type(os.path.__all__, list[str])
+assert_type(next(os.scandir()).name, str)
+assert_type(next(os.walk('.')), tuple[str, list[str], list[str]])
 assert_type(time.localtime()[0], int)
 assert_type(time.localtime()[10], str | None)
 assert_type(random.choices([1, 2], cum_weights=(float(i) for i in [1, 2])), list[int])
@@ -77,10 +84,8 @@ assert_type(identity.cache_info().hits, int)
 assert_type(identity(3), int)
 
 for _, group in itertools.groupby([1, 2]):
-    assert isinstance(group, itertools._grouper)
     assert_type(next(group), int)
-assert isinstance(itertools.tee([1, 2])[0], itertools._tee)
-assert isinstance(None, itertools._tee_dataobject) is False
+assert_type(next(itertools.tee([1, 2])[0]), int)
 
 async def main() -> int:
     task = asyncio.create_task(asyncio.sleep(0, int('1')))
@@ -132,7 +137,7 @@ functools._lru_cache_wrapper
 functools._CacheInfo
 hashlib.HASH
 hashlib.HASHXOF
-itertools._tee()
+itertools._tee
 datetime.datetime(2026, 1, 1).utctimetuple()
 tomllib.load(CustomReader())
 io.IOBase
@@ -158,7 +163,7 @@ asyncio.run(main(), debug=True)
     unsupported.py:28:1: error[missing-attribute] Module `functools` has no member `_CacheInfo`
     unsupported.py:29:1: error[missing-attribute] Module `hashlib` has no member `HASH`
     unsupported.py:30:1: error[missing-attribute] Module `hashlib` has no member `HASHXOF`
-    unsupported.py:31:1: error[missing-argument] No argument provided for required parameter `_unavailable` of constructor `_tee.__new__`
+    unsupported.py:31:1: error[missing-attribute] Module `itertools` has no member `_tee`
     unsupported.py:32:1: error[missing-attribute] Object of type `datetime[None]` has no attribute `utctimetuple`
     unsupported.py:33:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
     unsupported.py:34:1: error[missing-attribute] Module `io` has no member `IOBase`

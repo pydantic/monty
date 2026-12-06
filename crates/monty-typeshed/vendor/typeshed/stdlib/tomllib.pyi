@@ -1,7 +1,7 @@
 # Modified from python/typeshed's stdlib/tomllib.pyi to exclude parse_float.
 from typing import Any, BinaryIO
 
-__all__ = ('loads', 'load', 'TOMLDecodeError')
+__all__ = ["loads", "load", "TOMLDecodeError"]
 
 # Inside the sandbox the exception is message-only: the `msg` / `doc` / `pos` /
 # `lineno` / `colno` attributes CPython 3.14 adds are not available.

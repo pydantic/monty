@@ -344,8 +344,8 @@ class SupportsGetItemViewable(Protocol[_KT, _VT_co]):
 ReadOnlyBuffer: TypeAlias = Buffer  # stable
 # Anything that implements the read-write buffer interface.
 WriteableBuffer: TypeAlias = Buffer
-# Same as WriteableBuffer, but also includes read-only buffer types (like bytes).
-ReadableBuffer: TypeAlias = Buffer  # stable
+# Monty only accepts bytes as readable buffers.
+ReadableBuffer: TypeAlias = bytes
 
 class SliceableBuffer(Buffer, Protocol):
     def __getitem__(self, slice: slice[SupportsIndex | None], /) -> Sequence[int]: ...

@@ -5,10 +5,7 @@ from time import _StructTime
 from typing import Any, ClassVar, Final, Generic, Literal, SupportsIndex, TypeAlias, TypeVar, final, overload, type_check_only
 from typing_extensions import CapsuleType, Never, Self, deprecated, disjoint_base
 
-if sys.version_info >= (3, 11):
-    __all__ = ("date", "datetime", "time", "timedelta", "timezone", "tzinfo", "MINYEAR", "MAXYEAR", "UTC")
-else:
-    __all__ = ("date", "datetime", "time", "timedelta", "timezone", "tzinfo", "MINYEAR", "MAXYEAR")
+__all__ = ["date", "datetime", "time", "timedelta", "timezone"]
 
 MINYEAR: Final = 1
 MAXYEAR: Final = 9999

@@ -2,7 +2,7 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 
 --- a/os/__init__.pyi
 +++ b/os/__init__.pyi
-@@ -1,870 +1,54 @@
+@@ -1,870 +1,95 @@
 -import sys
 -from _typeshed import (
 -    AnyStr_co,
@@ -49,10 +49,12 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 -    type_check_only,
 -)
 -from typing_extensions import LiteralString, Never, Self, Unpack, deprecated
++from collections.abc import Iterator
 +from typing import AnyStr, Callable, Protocol, TypeAlias, TypeVar, final, overload, runtime_checkable
  
 -from . import path as _path
 +from _typeshed import AnyStr_co, structseq
++from _typeshed._monty import _ScandirIterator
  
 -# Re-export common definitions from os.path to reduce duplication
 -from .path import (
@@ -67,7 +69,7 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 -)
 +from . import path as path
  
--__all__ = [
+ __all__ = [
 -    "F_OK",
 -    "O_APPEND",
 -    "O_CREAT",
@@ -182,7 +184,36 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 -    "waitstatus_to_exitcode",
 -    "walk",
 -    "write",
--]
++    'altsep',
++    'chdir',
++    'curdir',
++    'defpath',
++    'devnull',
++    'environ',
++    'extsep',
++    'fspath',
++    'getcwd',
++    'getcwdb',
++    'getenv',
++    'linesep',
++    'listdir',
++    'makedirs',
++    'mkdir',
++    'name',
++    'pardir',
++    'path',
++    'pathsep',
++    'remove',
++    'rename',
++    'replace',
++    'rmdir',
++    'scandir',
++    'sep',
++    'stat',
++    'unlink',
++    'urandom',
++    'walk',
+ ]
 -if sys.version_info >= (3, 14):
 -    # reload_environ was added to __all__ in Python 3.14.1
 -    __all__ += ["readinto", "reload_environ"]
@@ -545,11 +576,15 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 -    __all__ += ["get_blocking", "set_blocking"]
 -if sys.platform != "win32" or sys.version_info >= (3, 11):
 -    __all__ += ["EX_OK"]
-+_T = TypeVar('_T')
-+environ: dict[str, str]
  
 -# This unnecessary alias is to work around various errors
 -path = _path
++_T = TypeVar('_T')
++environ: dict[str, str]
+ 
+-_T = TypeVar("_T")
+-_T1 = TypeVar("_T1")
+-_T2 = TypeVar("_T2")
 +# POSIX path constants — the sandbox path model is POSIX on every host.
 +sep: str
 +altsep: str | None
@@ -562,9 +597,7 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 +name: str
 +devnull: str
  
--_T = TypeVar("_T")
--_T1 = TypeVar("_T1")
--_T2 = TypeVar("_T2")
+-# ----- os variables -----
 +@overload
 +def getenv(key: str) -> str | None: ...
 +@overload
@@ -573,6 +606,13 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 +def getcwdb() -> bytes: ...
 +def chdir(path: str | PathLike[str]) -> None: ...
 +def listdir(path: str | PathLike[str] | None = None) -> list[str]: ...
++def scandir(path: str | PathLike[str] | None = None) -> _ScandirIterator: ...
++def walk(
++    top: str | PathLike[str],
++    topdown: bool = True,
++    onerror: Callable[[OSError], object] | None = None,
++    followlinks: bool = False,
++) -> Iterator[tuple[str, list[str], list[str]]]: ...
 +def stat(path: str | PathLike[str], *, dir_fd: int | None = None, follow_symlinks: bool = True) -> stat_result: ...
 +def mkdir(path: str | PathLike[str], mode: int = 0o777, *, dir_fd: int | None = None) -> None: ...
 +def makedirs(name: str | PathLike[str], mode: int = 0o777, exist_ok: bool = False) -> None: ...
@@ -593,8 +633,6 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 +@overload
 +def fspath(path: PathLike[AnyStr]) -> AnyStr: ...
  
--# ----- os variables -----
--
 -error = OSError
 -
 -supports_bytes_environ: bool
@@ -917,7 +955,7 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
  @final
  class stat_result(structseq[float], tuple[int, int, int, int, int, int, int, float, float, float]):
      # The constructor of this class takes an iterable of variable length (though it must be at least 10).
-@@ -877,74 +61,58 @@
+@@ -877,74 +102,58 @@
      # st_uid, st_gid, st_size, st_atime, st_mtime, st_ctime.
      #
      # More items may be added at the end by some implementations.
@@ -1038,7 +1076,7 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
  
  # mypy and pyright object to this being both ABC and Protocol.
  # At runtime it inherits from ABC and is not a Protocol, but it will be
-@@ -955,947 +123,4 @@
+@@ -955,947 +164,4 @@
      @abstractmethod
      def __fspath__(self) -> AnyStr_co: ...
  
@@ -1988,15 +2026,57 @@ Describe Monty's host-backed os subset and make os.path always use POSIX semanti
 -        def lchmod(path: StrOrBytesPath, mode: int) -> None: ...
 --- a/os/path.pyi
 +++ b/os/path.pyi
-@@ -1,8 +1,3 @@
+@@ -1,8 +1,46 @@
 -import sys
--
++# `os.path` is `posixpath` on every host: the sandbox path model is POSIX, so
++# upstream's `sys.platform` switch to `ntpath` must never apply.
++from posixpath import *
+ 
 -if sys.platform == "win32":
 -    from ntpath import *
 -    from ntpath import __all__ as __all__
 -else:
 -    from posixpath import *
 -    from posixpath import __all__ as __all__
-+# `os.path` is `posixpath` on every host: the sandbox path model is POSIX, so
-+# upstream's `sys.platform` switch to `ntpath` must never apply.
-+from posixpath import *
++__all__ = [
++    'abspath',
++    'altsep',
++    'basename',
++    'commonpath',
++    'commonprefix',
++    'curdir',
++    'defpath',
++    'devnull',
++    'dirname',
++    'exists',
++    'expanduser',
++    'expandvars',
++    'extsep',
++    'getatime',
++    'getctime',
++    'getmtime',
++    'getsize',
++    'isabs',
++    'isdevdrive',
++    'isdir',
++    'isfile',
++    'isjunction',
++    'islink',
++    'ismount',
++    'join',
++    'lexists',
++    'normcase',
++    'normpath',
++    'pardir',
++    'pathsep',
++    'realpath',
++    'relpath',
++    'samefile',
++    'samestat',
++    'sep',
++    'split',
++    'splitdrive',
++    'splitext',
++    'splitroot',
++    'supports_unicode_filenames',
++]

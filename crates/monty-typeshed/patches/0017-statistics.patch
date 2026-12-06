@@ -2,7 +2,7 @@ Keep the statistics functions and argument shapes Monty implements.
 
 --- a/statistics.pyi
 +++ b/statistics.pyi
-@@ -1,161 +1,27 @@
+@@ -1,20 +1,16 @@
 -import sys
 -from _typeshed import FloatInt, SupportsRichComparisonT
 -from collections.abc import Callable, Hashable, Iterable, Sequence, Sized
@@ -13,36 +13,38 @@ Keep the statistics functions and argument shapes Monty implements.
 +"""Monty's `statistics`: the common descriptive functions on `int`/`float` data.
 +`NormalDist`, `kde`, `kde_random`, `geometric_mean`, `harmonic_mean`, `median_grouped`, `covariance`,
 +`correlation` and `linear_regression` are not provided."""
- 
--__all__ = [
--    "StatisticsError",
--    "covariance",
--    "correlation",
--    "fmean",
--    "geometric_mean",
--    "linear_regression",
--    "mean",
--    "harmonic_mean",
--    "pstdev",
--    "pvariance",
--    "stdev",
--    "variance",
--    "median",
--    "median_low",
--    "median_high",
--    "median_grouped",
--    "mode",
--    "multimode",
--    "NormalDist",
--    "quantiles",
--]
++
 +from collections.abc import Hashable, Iterable
 +from typing import Literal, SupportsFloat, TypeVar
++
++from _typeshed import SupportsRichComparisonT
+ 
+ __all__ = [
+     "StatisticsError",
+-    "covariance",
+-    "correlation",
+     "fmean",
+-    "geometric_mean",
+-    "linear_regression",
+     "mean",
+-    "harmonic_mean",
+     "pstdev",
+     "pvariance",
+     "stdev",
+@@ -22,140 +18,26 @@
+     "median",
+     "median_low",
+     "median_high",
+-    "median_grouped",
+     "mode",
+     "multimode",
+-    "NormalDist",
+     "quantiles",
+ ]
  
 -if sys.version_info >= (3, 13):
 -    __all__ += ["kde", "kde_random"]
-+from _typeshed import SupportsRichComparisonT
- 
+-
 -# Most functions in this module accept homogeneous collections of one of these types
 -_Number: TypeAlias = float | int | Decimal | Fraction
 -_NumberT = TypeVar("_NumberT", float, int, Decimal, Fraction)

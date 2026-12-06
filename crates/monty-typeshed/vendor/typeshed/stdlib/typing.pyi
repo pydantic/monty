@@ -40,121 +40,45 @@ if sys.version_info >= (3, 14):
     from annotationlib import Format
 
 __all__ = [
-    "AbstractSet",
     "Annotated",
     "Any",
-    "AnyStr",
-    "AsyncContextManager",
-    "AsyncGenerator",
-    "AsyncIterable",
-    "AsyncIterator",
-    "Awaitable",
-    "BinaryIO",
     "Callable",
-    "ChainMap",
     "ClassVar",
-    "Collection",
-    "Concatenate",
-    "Container",
-    "ContextManager",
-    "Coroutine",
-    "Counter",
-    "DefaultDict",
-    "Deque",
     "Dict",
     "Final",
     "ForwardRef",
     "FrozenSet",
     "Generator",
     "Generic",
-    "Hashable",
-    "IO",
-    "ItemsView",
     "Iterable",
     "Iterator",
-    "KeysView",
     "List",
     "Literal",
     "Mapping",
-    "MappingView",
-    "Match",
-    "MutableMapping",
-    "MutableSequence",
-    "MutableSet",
-    "NamedTuple",
-    "NewType",
     "NoReturn",
     "Optional",
-    "OrderedDict",
-    "ParamSpec",
-    "ParamSpecArgs",
-    "ParamSpecKwargs",
-    "Pattern",
     "Protocol",
-    "Reversible",
     "Sequence",
     "Set",
-    "Sized",
-    "SupportsAbs",
-    "SupportsBytes",
-    "SupportsComplex",
-    "SupportsFloat",
-    "SupportsIndex",
-    "SupportsInt",
-    "SupportsRound",
-    "Text",
-    "TextIO",
     "Tuple",
     "Type",
-    "TypeAlias",
-    "TypeGuard",
     "TypeVar",
-    "TypedDict",
     "Union",
-    "ValuesView",
     "TYPE_CHECKING",
     "cast",
-    "final",
-    "get_args",
-    "get_origin",
     "get_type_hints",
-    "is_typeddict",
-    "no_type_check",
-    "overload",
-    "runtime_checkable",
 ]
-
-if sys.version_info < (3, 15):
-    __all__ += ["ByteString", "no_type_check_decorator"]
-
-if sys.version_info >= (3, 14):
-    __all__ += ["evaluate_forward_ref"]
 
 if sys.version_info >= (3, 15):
     __all__ += ["NoExtraItems", "TypeForm", "disjoint_base"]
 
 if sys.version_info >= (3, 11):
     __all__ += [
-        "LiteralString",
         "Never",
-        "NotRequired",
-        "Required",
         "Self",
-        "TypeVarTuple",
-        "Unpack",
         "assert_never",
         "assert_type",
-        "clear_overloads",
-        "dataclass_transform",
-        "get_overloads",
-        "reveal_type",
     ]
-
-if sys.version_info >= (3, 12):
-    __all__ += ["TypeAliasType", "override"]
-
-if sys.version_info >= (3, 13):
-    __all__ += ["get_protocol_members", "is_protocol", "NoDefault", "TypeIs", "ReadOnly"]
 
 # We can't use this name here because it leads to issues with mypy, likely
 # due to an import cycle. Below instead we use Any with a comment.

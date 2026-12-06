@@ -2,7 +2,7 @@ Keep the supported functools functions and model Monty's callable wrappers.
 
 --- a/functools.pyi
 +++ b/functools.pyi
-@@ -1,188 +1,34 @@
+@@ -1,188 +1,36 @@
 -import sys
 -import types
 -from _typeshed import SupportsAllComparisons, SupportsItems
@@ -78,10 +78,12 @@ Keep the supported functools functions and model Monty's callable wrappers.
 -else:
 -    @overload
 -    def reduce(function: Callable[[_T, _S], _T], iterable: Iterable[_S], initial: _T, /) -> _T: ...
++__all__ = ['cache', 'lru_cache', 'partial', 'reduce']
+ 
 +_T = TypeVar('_T')
 +_P = ParamSpec('_P')
 +_S = TypeVar('_S')
- 
++
 +@overload
 +def reduce(function: Callable[[_T, _S], _T], iterable: Iterable[_S], /, initial: _T) -> _T: ...
  @overload
@@ -215,7 +217,7 @@ Keep the supported functools functions and model Monty's callable wrappers.
  class partial(Generic[_T]):
      @property
      def func(self) -> Callable[..., _T]: ...
-@@ -192,125 +38,11 @@
+@@ -192,125 +40,11 @@
      def keywords(self) -> dict[str, Any]: ...
      def __new__(cls, func: Callable[..., _T], /, *args: Any, **kwargs: Any) -> Self: ...
      def __call__(self, /, *args: Any, **kwargs: Any) -> _T: ...
