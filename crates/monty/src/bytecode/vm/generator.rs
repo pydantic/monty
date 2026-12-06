@@ -12,7 +12,11 @@ use std::{fmt::Write, mem};
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
-use super::{CallFrame, VM, exceptions::CaughtException, namespace::function_namespace};
+use super::{
+    CallFrame, VM,
+    exceptions::{CaughtException, PendingException},
+    namespace::function_namespace,
+};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, FrameExit},
@@ -470,12 +474,12 @@ impl VM<'_> {
         }
         let exception = ExceptionValue::stop_iteration(value, self);
         let exception = Value::allocate(exception, self.heap);
-        let error = self.make_exception(&exception, false);
+        let raised = self.raised_exception(exception, false);
         if should_return {
-            exception.drop_with(self);
-            return Some(error);
+            Some(raised.into_run_error(self))
+        } else {
+            self.handle_pending_exception(PendingException::Raised(raised))
         }
-        self.handle_exception_with_value(error, Some(exception))
     }
 
     /// Executes `Yield` in `YIELD_FROM` mode on `[iterator, sent]`.

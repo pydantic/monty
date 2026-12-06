@@ -328,6 +328,7 @@ impl Dict {
         match self.kind.0.as_deref_mut() {
             Some(DictSpecial::Default(slot)) => mem::replace(slot, factory),
             None | Some(DictSpecial::Counter) => {
+                // drop-lint: ignore f1bb033633f9da14 — Neither old kind can own a factory.
                 self.kind = DictKind::defaultdict(factory);
                 None
             }
@@ -630,10 +631,9 @@ impl<'h> HeapReadMut<'h, Dict> {
         self.set_with(key, value, vm, GrowthCheck::Skip)
     }
 
-    /// Sets an interned-string key with no VM and no memory preflight, for a dump
-    /// upgrade that runs before any VM exists. Keys match by string content alone,
-    /// so this suits only a dict whose keys are all strings, such as a class namespace.
-    /// Returns the replaced value for the caller to drop.
+    /// Sets an interned-string key without a VM or memory preflight, returning the old value.
+    /// Only use on dicts with string keys: the probe compares string content without calling Python.
+    /// Callers enforcing memory limits must account for storage growth separately.
     pub(crate) fn set_interned_str(
         &self,
         key: StringId,
@@ -1034,6 +1034,7 @@ impl<'a> IntoIterator for &'a Dict {
 }
 
 /// Iterator over owned (key, value) pairs from a consumed dict.
+// drop-lint: ignore 8ba09faa5d33c6b1,0208a43f01dd40f4 — Both constructor bodies return the whole iterator.
 pub(crate) struct DictIntoIter(vec::IntoIter<DictEntry>);
 
 impl DictIntoIter {
@@ -1061,6 +1062,7 @@ impl IntoIterator for Dict {
     type Item = (Value, Value);
     type IntoIter = DictIntoIter;
     fn into_iter(mut self) -> Self::IntoIter {
+        // drop-lint: ignore bdd255017c8512b3 — The returned wrapper takes the entire iterator.
         DictIntoIter(self.table.take_entries().into_iter())
     }
 }
@@ -1599,6 +1601,7 @@ impl HeapItem for Dict {
             return;
         }
         // Only called on a dict being freed, so its entries can be taken.
+        // drop-lint: ignore 9e4c38198de329c1 — The loop hands off and marks every owning key and value.
         for entry in &mut self.table.take_entries() {
             if let Value::Ref(id) = &entry.key {
                 stack.push(*id);

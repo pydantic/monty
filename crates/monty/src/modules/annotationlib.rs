@@ -73,6 +73,7 @@ fn format_class(vm: &mut VM<'_>) -> Value {
         let key = Value::InternString(vm.interns.intern_static(name));
         // Module construction is infallible: interned keys always hash, and a
         // handful of entries needs no growth preflight.
+        // drop-lint: ignore 07fd2e2404122eeb — Distinct keys in a fresh dict never replace a value.
         namespace
             .set_without_growth_check(key, value, vm)
             .expect("class attribute keys are interned, so hashing cannot fail");

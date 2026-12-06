@@ -371,6 +371,7 @@ impl SetStorage {
     ///
     /// Only called on a set being freed, so its entries can be taken.
     fn collect_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        // drop-lint: ignore 65fb67e24257e853 — Each entry hands off and marks its ref before the buffer drops.
         for entry in &mut self.table.take_entries() {
             if let Value::Ref(id) = &entry.value {
                 stack.push(*id);

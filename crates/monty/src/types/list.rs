@@ -194,6 +194,7 @@ impl<'h> HeapReadMut<'h, List> {
             let list = self.get_mut(vm.heap);
             list.contains_refs |= items.iter().any(|item| matches!(item, Value::Ref(_)));
             let start = usize::try_from(start).expect("positive slice start is non-negative");
+            // drop-lint: ignore 8b9b15aa15d20e58,72ed55d36455f324 — Splice transfers replacements and collects removals for cleanup.
             let removed: Vec<Value> = list.items.splice(start..start + count, items.drain(..)).collect();
             removed.drop_with(vm);
         }

@@ -358,6 +358,7 @@ impl HeapItem for LruCache {
         if let Some(func) = &mut self.func {
             func.py_dec_ref_ids(stack);
         }
+        // drop-lint: ignore 5d6a488f9bdb3e9a — Both fields hand off and mark their refs before entry drops.
         for mut entry in self.cache.take_entries() {
             entry.key.py_dec_ref_ids(stack);
             entry.value.py_dec_ref_ids(stack);

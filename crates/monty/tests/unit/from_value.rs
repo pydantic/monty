@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::VM,
-    defer_drop,
+    defer_drop, defer_drop_mut,
     heap::{Heap, HeapData},
     intern::{CompileInterns, Interns},
     py_attrs::AttrDef,
@@ -109,6 +109,20 @@ fn borrow_bytes_from_intern_table_or_heap() {
     assert_eq!(allocated.as_bytes_heap(&heap, &interns), Some(&b"allocated"[..]));
     assert_eq!(Value::None.as_bytes_heap(&heap, &interns), None);
     allocated.drop_with(&mut heap);
+}
+
+#[test]
+fn extract_into_releases_replaced_value() {
+    with_test_vm(|vm| {
+        let original = Value::allocate(List::new(Vec::new()), vm.heap);
+        defer_drop!(original, vm);
+        let slot = Some(original.clone_with_heap(vm.heap));
+        defer_drop_mut!(slot, vm);
+        Value::extract_into(Value::Int(42), slot, vm, ArgErrCtx::Plain).unwrap();
+        assert!(matches!(slot, Some(Value::Int(42))));
+        #[cfg(feature = "ref-count-return")]
+        assert_eq!(vm.heap.heap().get_refcount(original.ref_id().unwrap()), 1);
+    });
 }
 
 #[test]

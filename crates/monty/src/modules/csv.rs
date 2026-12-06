@@ -142,6 +142,7 @@ fn load_then_call(
         .and_then(|value| value.read_as::<OpenFile>(vm.heap))
         .filter(|file| file.needs_buffer_load(vm))
     else {
+        // drop-lint: ignore 3187bcae7e1d8afb — Both callers pass an immediate builtin callable.
         return Err(args);
     };
     let effect = PostConversionEffect::LoadThenCall {
@@ -431,11 +432,10 @@ pub(crate) fn dict_writer_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
     let extrasaction = extrasaction.unwrap_or_else(|| static_str(StaticStrings::Raise, vm));
     let dialect = dialect.unwrap_or_else(|| excel_name(vm));
     // Everything is guarded before the first fallible step, so any rejection releases it all.
-    let dialect_arg = dialect.clone_with_heap(vm.heap);
     let mut owned = DropGuard::new(
         (
             [fieldnames, restval, extrasaction],
-            forwarded_args(f, dialect_arg, args, kwds),
+            forwarded_args(f, dialect, args, kwds),
         ),
         vm,
     );

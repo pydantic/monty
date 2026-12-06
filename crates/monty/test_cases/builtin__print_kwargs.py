@@ -32,3 +32,5 @@ try:
     assert False, 'expected TypeError'
 except TypeError as exc:
     assert str(exc) == 'end must be None or a string, not int'
+
+assert print('x', flush=[2**70]) is None

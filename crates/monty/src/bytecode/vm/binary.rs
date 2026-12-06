@@ -227,7 +227,7 @@ impl VM<'_> {
         };
 
         if let Some(result) = result {
-            // Both operands are immediate values, so neither needs heap cleanup.
+            // drop-lint: ignore 97c35419561940f0 — Both matched stack operands are immediate.
             self.stack[len - 2] = result;
             self.stack.truncate(len - 1);
             true
@@ -253,7 +253,7 @@ impl VM<'_> {
         };
 
         if let Some(result) = result {
-            // Both operands are immediate values, so neither needs heap cleanup.
+            // drop-lint: ignore 35e9598959a572c6 — Both matched stack operands are immediate.
             self.stack[len - 2] = result;
             self.stack.truncate(len - 1);
             true

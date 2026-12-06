@@ -172,12 +172,13 @@ pub(crate) trait FromValue: Sized {
 
     /// Coerce `value` into `Self` and store it in `slot`, applying `ctx`'s
     /// CPython `_PyArg_BadArgument` wording to `WrongType` failures.
-    ///
-    /// This is what `#[derive(FromArgs)]` calls for every positional/keyword
-    /// argument in the general binder loop.
+    /// On success, releases any previous value in `slot`.
     #[inline]
     fn extract_into(value: Value, slot: &mut Option<Self>, vm: &mut VM<'_>, ctx: ArgErrCtx) -> RunResult<()> {
-        *slot = Some(Self::extract(value, vm, ctx)?);
+        let extracted = Self::extract(value, vm, ctx)?;
+        if let Some(previous) = slot.replace(extracted) {
+            previous.drop_extracted(vm);
+        }
         Ok(())
     }
 }

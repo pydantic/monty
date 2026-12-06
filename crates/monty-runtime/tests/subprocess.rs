@@ -2417,6 +2417,15 @@ fn reading_partial_args_cannot_kill_the_worker() {
     child.shutdown();
 }
 
+#[test]
+fn csv_reader_releases_fields_when_growth_is_refused() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    let (_, event) = child.feed("import csv\nnext(csv.reader(['abcdefghijklmnopqrstuvwxyz,' * 20_000]))");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    child.shutdown();
+}
+
 /// A hint-less source gets no preflight, so only the fill loop's own memory
 /// poll can stop `batched` short of the hard limit. Where that poll lands
 /// depends on how far the batch's `Vec` has doubled, so this pins the property

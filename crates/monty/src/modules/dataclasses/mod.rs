@@ -361,35 +361,24 @@ fn build_dataclass_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value, 
     // CPython's own message and the Monty-only guards can only fire after.
     validate_fields(vm, fields)?;
     let (fields, vm) = guard.into_parts();
-    allocate_fields_dict(vm, fields)
+    Ok(allocate_fields_dict(vm, fields))
 }
 
-/// Allocates the dict `__dataclass_fields__` holds, consuming the collected
-/// fields. The dict owns every `Field` from its first insertion, so a failure
-/// part-way releases them with it.
-fn allocate_fields_dict(vm: &mut VM<'_>, fields: Vec<Value>) -> RunResult<Value> {
-    let dict = vm.heap.allocate_as(Dict::with_capacity(fields.len()));
-    let mut guard = DropGuard::new(dict, vm);
-    let (dict, vm) = guard.as_parts_mut();
-    let dict = dict.read(vm.heap);
+/// Builds `__dataclass_fields__` from the collected fields and their interned names.
+fn allocate_fields_dict(vm: &mut VM<'_>, fields: Vec<Value>) -> Value {
+    let mut attrs = Dict::with_capacity(fields.len());
+    let dict = vm.heap.protect_mut(&mut attrs);
     for field_value in fields {
-        // Consumed rather than matched: the reference moves into the dict below,
-        // so the original must not also be released.
-        let Some(field_id) = field_value.into_ref_id() else {
-            unreachable!("collection produces only heap fields")
-        };
+        let field_id = field_value.ref_id().expect("collection produces only heap fields");
         let name = field_at_id(vm.heap, field_id)
             .expect("collection produces only `Field`s")
             .name()
             .expect("collection adopts every field");
-        // One `field()` object bound under two names is adopted twice and keyed
-        // by the second, so a replacement does happen — CPython collapses the
-        // pair the same way. A dict rejected by the memory limit releases the
-        // field it was handed.
-        let replaced = dict.set(Value::InternString(name), Value::Ref(field_id), vm)?;
+        // An aliased field can replace an earlier entry under its adopted name.
+        let replaced = dict.set_interned_str(name, field_value, vm.heap, vm.interns);
         replaced.drop_with(vm);
     }
-    Ok(guard.into_inner().into_value())
+    Value::allocate(attrs, vm.heap)
 }
 
 /// Writes `__dataclass_fields__` into the class namespace, taking ownership of

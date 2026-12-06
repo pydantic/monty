@@ -857,6 +857,7 @@ impl<'h> VM<'h> {
         assert!(namespace_size >= N, "frozen function has too few local slots");
         let stack_base = vm.stack.len();
         vm.stack.extend(args);
+        // drop-lint: ignore cbc0aba746c1d9df — The N appended arguments fit in namespace_size.
         vm.stack.resize_with(stack_base + namespace_size, || Value::Undefined);
         let frame = CallFrame::new_function(
             &func.code,

@@ -510,6 +510,7 @@ fn none_to_none_type(key: Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Val
         let mut converted = smallvec![];
         for index in 0..count {
             let item = items.clone_item(index, vm);
+            // drop-lint: ignore 6d15c05909512956 — Only Value::None is discarded by the replacement.
             converted.push(if index < limit && matches!(item, Value::None) {
                 none_type()
             } else {

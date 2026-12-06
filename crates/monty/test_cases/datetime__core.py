@@ -73,6 +73,8 @@ identity_dt = datetime.datetime(2024, 1, 1, 12, 0, 0, tzinfo=identity_tz)
 assert identity_dt.tzinfo is identity_tz
 assert identity_dt.tzinfo is identity_dt.tzinfo
 assert (identity_dt + datetime.timedelta(seconds=1)).tzinfo is identity_tz
+assert (datetime.timedelta(seconds=1) + identity_dt).tzinfo is identity_tz
+assert (identity_dt - datetime.timedelta(seconds=1)).tzinfo is identity_tz
 
 # === arithmetic ===
 assert datetime.date(2024, 1, 10) + datetime.timedelta(days=5) == datetime.date(2024, 1, 15)
@@ -1897,3 +1899,9 @@ try:
     assert False
 except TypeError as e:
     assert str(e) == 'date.toordinal() takes no arguments (1 given)'
+
+try:
+    datetime.timezone([1], 'a long heap string of more than twenty bytes' + str(1))
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == 'timezone() argument 1 must be datetime.timedelta, not list'

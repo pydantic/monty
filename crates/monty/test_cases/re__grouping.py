@@ -273,6 +273,8 @@ m = re.search(r'(?P<first>\w+)?@(?P<second>\w+)', '@host')
 assert m is not None
 d = m.groupdict(default='N/A')
 assert d == {'first': 'N/A', 'second': 'host'}
+default_group = ['missing']
+assert m.groupdict(default=default_group)['first'] is default_group
 
 # groupdict error cases
 try:

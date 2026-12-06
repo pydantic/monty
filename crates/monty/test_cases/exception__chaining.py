@@ -47,6 +47,27 @@ except ValueError as e:
     assert e is _err
     assert _err.__cause__ is _cause
 
+
+# A bare raise in a generator keeps both objects when it reaches its caller.
+def _raise_from_generator(error, cause):
+    yield None
+    try:
+        raise error from cause
+    except ValueError as caught:
+        assert caught is error
+        raise
+
+
+_gen_error = ValueError('generator')
+_gen = _raise_from_generator(_gen_error, _cause)
+assert next(_gen) is None
+try:
+    next(_gen)
+    assert False, 'expected ValueError from generator'
+except ValueError as e:
+    assert e is _gen_error
+    assert e.__cause__ is _cause
+
 # raising the same instance again replaces its cause
 try:
     raise _err from KeyError('other')

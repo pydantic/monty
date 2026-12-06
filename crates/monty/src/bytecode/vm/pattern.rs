@@ -181,6 +181,7 @@ impl VM<'_> {
     #[cold]
     fn match_descriptor_class(&mut self, cls: &Value, kwd_names: &Value, nargs: usize) -> RunResult<()> {
         let this = self;
+        // drop-lint: ignore db2f0ee0ba832b0d — call_frozen_exact only succeeds with FramePushed.
         let CallResult::FramePushed = this.call_frozen_exact(
             FrozenFunction::DescriptorMatchClass,
             [

@@ -108,6 +108,7 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
         ));
     }
 
+    // drop-lint: ignore 4794b619881dbcd5,d2b47431b55920d0 — The sole positional was taken before the arity check.
     let mut dict = Dict::new();
     dict.make_counter();
     let mut counter = DropGuard::new(vm.heap.allocate_as(dict), vm);

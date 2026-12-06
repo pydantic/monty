@@ -14,12 +14,12 @@
 //! collections because each `Value::Ref` keeps the entry's refcount above zero,
 //! and trial deletion treats non-zero refcount as proof of liveness.
 
-use std::iter;
+use std::{iter, mem};
 
 use ahash::RandomState;
 
 use crate::{
-    heap::{ContainsHeap, HeapReader},
+    heap::{ContainsHeap, DropWithContext, HeapReader},
     value::Value,
 };
 
@@ -90,7 +90,14 @@ impl JsonStringCache {
     ///
     /// Called during `VM::drop()` before the heap is torn down.
     pub fn drop_all(&mut self, heap: &mut impl ContainsHeap) {
-        if let Some(inner) = &mut self.inner {
+        mem::take(self).drop_with(heap);
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for JsonStringCache {
+    fn drop_with(self, heap: &mut C) {
+        let Self { inner } = self;
+        if let Some(mut inner) = inner {
             for entry in &mut *inner.entries {
                 if let Some((_, _, value)) = entry.take() {
                     value.drop_with(heap);
@@ -151,6 +158,7 @@ impl CacheInner {
         let key = s.clone().into_boxed_str();
         let value = Value::from_str(s, heap.heap());
         let cached = value.clone_with_heap(heap);
+        // drop-lint: ignore 99553ee79858eb2a — The clone moves into a vacant slot in the guarded cache.
         self.entries[index] = Some((hash, key, cached));
         value
     }

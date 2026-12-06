@@ -447,6 +447,7 @@ pub(crate) fn run_init(vm: &mut VM<'_>, init: &Value, instance: Value, args: Arg
     let params = method.kind.params(vm.interns);
     // `self` is the new instance, already bound; its slot holds a placeholder.
     let slots = bind_def(&qualname, &params, true, args, vm)?;
+    // drop-lint: ignore f94b78b5a0b284c6 — Binding a receiver leaves a Some(Value::None) placeholder in slot zero.
     init_instance(method_id, instance_id, slots.into_iter().skip(1).collect(), vm)?;
     Ok(guard.into_inner())
 }
@@ -617,9 +618,11 @@ fn bind_def(
     // dropped here and only counted, since CPython binds keywords first: `P(1,
     // 2, 3, y=4)` is "multiple values for argument 'y'", not an arity error.
     let mut n_pos = first;
+    // drop-lint: ignore 9c19887108256785 — The unbounded range cannot exhaust before the positional iterator.
     for (slot, value) in (first..).zip(pos_iter) {
         n_pos += 1;
         match slots.get_mut(slot) {
+            // drop-lint: ignore 5ad3481a54602f47 — These increasing indices only visit still-empty slots.
             Some(unbound) => *unbound = Some(value),
             None => value.drop_with(vm),
         }

@@ -417,6 +417,7 @@ impl VM<'_> {
         for (key, value) in entries {
             let key = Value::from_str(key, self.heap);
             // Few string keys into an empty dict: hashing cannot fail and growth is negligible.
+            // drop-lint: ignore 768bfbe866fbcf80 — Distinct keys in a fresh dict never replace a value.
             dict.set_without_growth_check(key, value, self)
                 .expect("module dunder keys are strings, so hashing cannot fail");
         }

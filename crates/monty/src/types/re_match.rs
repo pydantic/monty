@@ -17,7 +17,7 @@ use smallvec::smallvec;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop_mut,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
@@ -489,9 +489,8 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
     fn groupdict<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let GroupdictArgs { default } = GroupdictArgs::from_args(args, vm)?;
         let default = default.unwrap_or(Value::None);
-        let result = m.get_groupdict(&default, vm)?;
-        default.drop_with(vm);
-        Ok(result)
+        defer_drop!(default, vm);
+        m.get_groupdict(default, vm)
     }
 
     #[pymethod(Start)]

@@ -135,7 +135,9 @@ fn run_min_max(
                 let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?;
                 defer_drop_mut!(result_key, vm);
 
-                for item in args.drain(..) {
+                let remaining = args.drain(..);
+                defer_drop_mut!(remaining, vm);
+                for item in remaining.by_ref() {
                     defer_drop_mut!(item, vm);
                     let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?;
                     defer_drop_mut!(item_key, vm);
@@ -149,16 +151,17 @@ fn run_min_max(
             Ok(result_guard.into_inner())
         } else {
             let mut result_guard = DropGuard::new(first_arg, vm);
-            let (result, vm) = result_guard.as_parts_mut();
-
-            for item in args.drain(..) {
-                defer_drop_mut!(item, vm);
-
-                if candidate_wins(result, item, is_min, vm)? {
-                    mem::swap(result, item);
+            {
+                let (result, vm) = result_guard.as_parts_mut();
+                let remaining = args.drain(..);
+                defer_drop_mut!(remaining, vm);
+                for item in remaining.by_ref() {
+                    defer_drop_mut!(item, vm);
+                    if candidate_wins(result, item, is_min, vm)? {
+                        mem::swap(result, item);
+                    }
                 }
             }
-
             Ok(result_guard.into_inner())
         }
     }
