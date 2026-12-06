@@ -1093,7 +1093,9 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
         // Only the tools fixture is available as a host module.
         OsFunctionCall::Import(args) if args.module == "tools" => FixtureRegistry::make_tools_module().into(),
         OsFunctionCall::Import(_) => ExtFunctionResult::NotFound(call.name().to_owned()),
-        OsFunctionCall::ImportStubs(_) => unreachable!("{} is asked only by a type-checking worker", call.name()),
+        OsFunctionCall::ImportStubs(_) | OsFunctionCall::ImportTypeFile(_) => {
+            unreachable!("{} is asked only by a type-checking worker", call.name())
+        }
         OsFunctionCall::GetTypeHints(target) => fixture_type_hints(target).into(),
         // Fixed bytes for `os.urandom()`; fixtures assert invariants because CPython reads real entropy.
         OsFunctionCall::Urandom(args) => MontyObject::bytes(fixture_entropy(args.size)).into(),

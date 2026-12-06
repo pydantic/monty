@@ -3,24 +3,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
 
 --- a/test/test_base64.py
 +++ b/test/test_base64.py
-@@ -4,7 +4,7 @@
- import string
- import sys
- import os
--from test.support import cpython_only, check_impl_detail
-+from test.support import cpython_only, check_impl_detail  # ty: ignore[import-not-found]
- 
- if sys.platform != 'monty':
-     from array import array
-@@ -15,7 +15,7 @@
- class LazyImportTest(unittest.TestCase):
-     @cpython_only
-     def test_lazy_import(self):
--        from test.support.import_helper import ensure_lazy_imports
-+        from test.support.import_helper import ensure_lazy_imports  # ty: ignore[import-not-found]
- 
-         ensure_lazy_imports("base64", {"re", "getopt"})
- 
 @@ -30,9 +30,9 @@
          self.assertRaises(TypeError, f, [])
  
@@ -120,15 +102,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertEqual(f(int_data), f(bytes_data))
  
  
-@@ -188,7 +188,7 @@
-         # Test with arbitrary alternative characters
-         eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=b'*$'), b'01a*b$cd')
-         self.check_encode_type_errors(base64.b64encode)
--        self.assertRaises(TypeError, base64.b64encode, b"", altchars="*$")
-+        self.assertRaises(TypeError, base64.b64encode, b"", altchars="*$")  # ty: ignore[invalid-argument-type]
-         # Test standard alphabet
-         eq(base64.standard_b64encode(b"www.python.org"), b"d3d3LnB5dGhvbi5vcmc=")
-         eq(base64.standard_b64encode(b"a"), b"YQ==")
 @@ -208,9 +208,9 @@
  
      def test_b64encode_buffers(self):
@@ -153,96 +126,8 @@ The type checker sees CPython-only methods even when Monty excludes them.
             b'\x01\x02\xab\xcd\xef')
          eq(base64.b16decode(array('B', b"0102abcdef"), True),
             b'\x01\x02\xab\xcd\xef')
-@@ -948,11 +948,11 @@
-             }
- 
-         for data, res in tests.items():
--            eq(base64.a85encode(data), res, data)
--            eq(base64.a85encode(data, adobe=False), res, data)
--            eq(base64.a85encode(data, adobe=True), b'<~' + res + b'~>', data)
--
--        self.assertRaises(TypeError, base64.a85encode, "")
-+            eq(base64.a85encode(data), res, data)  # ty: ignore[invalid-argument-type]
-+            eq(base64.a85encode(data, adobe=False), res, data)  # ty: ignore[invalid-argument-type]
-+            eq(base64.a85encode(data, adobe=True), b'<~' + res + b'~>', data)  # ty: ignore[invalid-argument-type]
-+
-+        self.assertRaises(TypeError, base64.a85encode, "")  # ty: ignore[invalid-argument-type]
- 
-         eq(base64.a85encode(b' '*8, foldspaces=True, adobe=False), b'yy')
-         eq(base64.a85encode(b' '*7, foldspaces=True, adobe=False), b'y+<Vd')
-@@ -1101,13 +1101,13 @@
-             }
- 
-         for data, res in tests.items():
--            eq(base64.a85decode(data), res, data)
--            eq(base64.a85decode(data, adobe=False), res, data)
--            eq(base64.a85decode(data.decode("ascii"), adobe=False), res, data)
--            eq(base64.a85decode(b'<~' + data + b'~>', adobe=True), res, data)
--            eq(base64.a85decode(data + b'~>', adobe=True), res, data)
-+            eq(base64.a85decode(data), res, data)  # ty: ignore[invalid-argument-type]
-+            eq(base64.a85decode(data, adobe=False), res, data)  # ty: ignore[invalid-argument-type]
-+            eq(base64.a85decode(data.decode("ascii"), adobe=False), res, data)  # ty: ignore[invalid-argument-type]
-+            eq(base64.a85decode(b'<~' + data + b'~>', adobe=True), res, data)  # ty: ignore[invalid-argument-type]
-+            eq(base64.a85decode(data + b'~>', adobe=True), res, data)  # ty: ignore[invalid-argument-type]
-             eq(base64.a85decode('<~%s~>' % data.decode("ascii"), adobe=True),
--               res, data)
-+               res, data)  # ty: ignore[invalid-argument-type]
- 
-         eq(base64.a85decode(b'yy', foldspaces=True, adobe=False), b' '*8)
-         eq(base64.a85decode(b'y+<Vd', foldspaces=True, adobe=False), b' '*7)
-@@ -1247,11 +1247,11 @@
-     def test_a85decode_errors(self):
-         illegal = (set(range(32)) | set(range(118, 256))) - set(b' \t\n\r\v')
-         for c in illegal:
--            with self.assertRaises(ValueError, msg=bytes([c])):
-+            with self.assertRaises(ValueError, msg=bytes([c])):  # ty: ignore[no-matching-overload]
-                 base64.a85decode(b'!!!!' + bytes([c]))
--            with self.assertRaises(ValueError, msg=bytes([c])):
-+            with self.assertRaises(ValueError, msg=bytes([c])):  # ty: ignore[no-matching-overload]
-                 base64.a85decode(b'!!!!' + bytes([c]), adobe=False)
--            with self.assertRaises(ValueError, msg=bytes([c])):
-+            with self.assertRaises(ValueError, msg=bytes([c])):  # ty: ignore[no-matching-overload]
-                 base64.a85decode(b'<~!!!!' + bytes([c]) + b'~>', adobe=True)
- 
-         self.assertRaises(ValueError, base64.a85decode,
-@@ -1291,7 +1291,7 @@
-                   list(range(128, 256))
-         for c in illegal:
-             b = bytes([c])
--            with self.assertRaises(ValueError, msg=b):
-+            with self.assertRaises(ValueError, msg=b):  # ty: ignore[no-matching-overload]
-                 base64.b85decode(b'0000' + b)
-             self.assertEqual(base64.b85decode(b'0000' + b, ignorechars=b),
-                              b'\x00\x00\x00')
-@@ -1310,7 +1310,7 @@
-                   list(range(128, 256))
-         for c in illegal:
-             b = bytes([c])
--            with self.assertRaises(ValueError, msg=b):
-+            with self.assertRaises(ValueError, msg=b):  # ty: ignore[no-matching-overload]
-                 base64.z85decode(b'0000' + b)
-             self.assertEqual(base64.z85decode(b'0000' + b, ignorechars=b),
-                              b'\x00\x00\x00')
-@@ -1389,7 +1389,7 @@
-                         base64.a85decode,
-                         base64.z85decode)
-         for f in decode_funcs:
--            self.assertRaises(ValueError, f, 'with non-ascii \xcb')
-+            self.assertRaises(ValueError, f, 'with non-ascii \xcb')  # ty: ignore[invalid-argument-type]
- 
-     def test_ErrorHeritage(self):
-         self.assertIsSubclass(binascii.Error, ValueError)
 --- a/test/test_binascii.py
 +++ b/test/test_binascii.py
-@@ -4,7 +4,7 @@
- import binascii
- import re
- import sys
--from test.support import bigmemtest, _1G, _4G, check_impl_detail
-+from test.support import bigmemtest, _1G, _4G, check_impl_detail  # ty: ignore[import-not-found]
- 
- if sys.platform != 'monty':
-     from test.support.hypothesis_helper import hypothesis
 @@ -132,7 +132,7 @@
              a = binascii.b2a_base64(b)
              lines.append(a)
@@ -279,26 +164,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      @given(lambda: hypothesis.given(
          binary=hypothesis.strategies.binary(max_size=45),
-@@ -1344,8 +1344,8 @@
-         crc = binascii.crc_hqx(self.type2test(b" this string."), crc)
-         self.assertEqual(crc, 14290)
- 
--        self.assertRaises(TypeError, binascii.crc_hqx)
--        self.assertRaises(TypeError, binascii.crc_hqx, self.type2test(b''))
-+        self.assertRaises(TypeError, binascii.crc_hqx)  # ty: ignore[missing-argument]
-+        self.assertRaises(TypeError, binascii.crc_hqx, self.type2test(b''))  # ty: ignore[missing-argument]
- 
-         for crc in 0, 1, 0x1234, 0x12345, 0x12345678, -1:
-             self.assertEqual(binascii.crc_hqx(self.type2test(b''), crc),
-@@ -1356,7 +1356,7 @@
-         crc = binascii.crc32(self.type2test(b" this string."), crc)
-         self.assertEqual(crc, 1571220330)
- 
--        self.assertRaises(TypeError, binascii.crc32)
-+        self.assertRaises(TypeError, binascii.crc32)  # ty: ignore[missing-argument]
- 
-     def test_hex(self):
-         # test hexlification
 @@ -1412,7 +1412,7 @@
  
          # A test for SF bug 534347 (segfaults without the proper fix)
@@ -308,24 +173,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
          except TypeError:
              pass
          else:
-@@ -1434,7 +1434,7 @@
-         self.assertEqual(a2b_qp(type2test(b'_')), b'_')
-         self.assertEqual(a2b_qp(type2test(b'_'), header=True), b' ')
- 
--        self.assertRaises(TypeError, b2a_qp, foo="bar")
-+        self.assertRaises(TypeError, b2a_qp, foo="bar")  # ty: ignore[missing-argument, unknown-argument]
-         self.assertEqual(a2b_qp(type2test(b"=00\r\n=00")), b"\x00\r\n\x00")
-         self.assertEqual(b2a_qp(type2test(b"\xff\r\n\xff\n\xff")),
-                          b"=FF\r\n=FF\r\n=FF")
-@@ -1545,7 +1545,7 @@
-             except Exception as err:
-                 self.fail('{}("test") raises {!r}'.format(func, err))
-         # crc_hqx needs 2 arguments
--        self.assertRaises(TypeError, binascii.crc_hqx, "test", 0)
-+        self.assertRaises(TypeError, binascii.crc_hqx, "test", 0)  # ty: ignore[invalid-argument-type]
- 
-     def test_unicode_a2b(self):
-         # Unicode strings are accepted by a2b_* functions.
 @@ -1614,9 +1614,9 @@
          self.assertConversion(binary, converted, restored, newline=newline)
  
@@ -349,12 +196,12 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  pass
          except TypeError:
              pass
-@@ -153,25 +153,25 @@
+@@ -153,21 +153,21 @@
          self.assertIs(not False, True)
  
      def test_invert_warnings(self):
 -        with self.assertWarns(DeprecationWarning):
-+        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
              # We need to put the bool in a variable, because the constant
              # ~False is evaluated at compile time due to constant folding;
              # consequently the DeprecationWarning would be issued during
@@ -362,24 +209,19 @@ The type checker sees CPython-only methods even when Monty excludes them.
              false = False
              self.assertEqual(~false, -1)
 -        with self.assertWarns(DeprecationWarning):
-+        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
              # also check that the warning is issued in case of constant
              # folding at compile time
              self.assertEqual(eval("~False"), -1)
 -        with self.assertWarns(DeprecationWarning):
-+        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
              true = True
              self.assertEqual(~true, -2)
 -        with self.assertWarns(DeprecationWarning):
-+        with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
              self.assertEqual(eval("~True"), -2)
  
      def test_convert(self):
--        self.assertRaises(TypeError, bool, 42, 42)
-+        self.assertRaises(TypeError, bool, 42, 42)  # ty: ignore[too-many-positional-arguments]
-         self.assertIs(bool(10), True)
-         self.assertIs(bool(1), True)
-         self.assertIs(bool(-1), True)
 @@ -182,7 +182,7 @@
  
      def test_keyword_args(self):
@@ -400,15 +242,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_isinstance(self):
          self.assertIs(isinstance(True, bool), True)
-@@ -254,7 +254,7 @@
-         self.assertIs(True ^ True, False)
- 
-     def test_fileclosed(self):
--        from test.support import os_helper
-+        from test.support import os_helper  # ty: ignore[import-not-found]
- 
-         try:
-             with open(os_helper.TESTFN, "w", encoding="utf-8") as f:
 @@ -270,7 +270,7 @@
              self.assertIs(bool(t), True)
  
@@ -443,15 +276,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertEqual(pickle.dumps(True, protocol=1), b"I01\n.")
 --- a/test/test_copy.py
 +++ b/test/test_copy.py
-@@ -3,7 +3,7 @@
- import copy
- import sys
- import unittest
--from test import support
-+from test import support  # ty: ignore[missing-module-member]
- 
- if sys.platform != 'monty':
-     import abc
 @@ -20,8 +20,8 @@
      # Attempt full line coverage of copy.py from top to bottom
  
@@ -915,15 +739,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertEqual(list(i), [1, 2, 0])
 --- a/test/test_json/test_decode.py
 +++ b/test/test_json/test_decode.py
-@@ -2,7 +2,7 @@
- from io import StringIO
- from typing import TYPE_CHECKING
- from test.test_json import PyTest, CTest
--from test import support
-+from test import support  # ty: ignore[missing-module-member]
- 
- 
- if TYPE_CHECKING:
 @@ -74,7 +74,7 @@
  
  
@@ -959,17 +774,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
          mock_decode.assert_called_once()
  
  
---- a/test/test_json/test_dump.py
-+++ b/test/test_json/test_dump.py
-@@ -2,7 +2,7 @@
- from typing import TYPE_CHECKING
- from test.test_json import PyTest, CTest
- 
--from test.support import bigmemtest, _1G
-+from test.support import bigmemtest, _1G  # ty: ignore[import-not-found]
- 
- if TYPE_CHECKING:
-     from test.test_json import _JSONTestCase
 --- a/test/test_json/test_unicode.py
 +++ b/test/test_json/test_unicode.py
 @@ -104,7 +104,7 @@
@@ -1012,42 +816,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
      unittest.main()
 --- a/test/test_range.py
 +++ b/test/test_range.py
-@@ -3,7 +3,7 @@
- import unittest
- import sys
- import itertools
--from test.support import ALWAYS_EQ
-+from test.support import ALWAYS_EQ  # ty: ignore[import-not-found]
- 
- # pure Python implementations (3 args only), for comparison
- def pyrange(start, stop, step):
-@@ -73,17 +73,17 @@
-         self.assertNotIn(-b, seq)
-         self.assertEqual(len(seq), 2)
- 
--        self.assertRaises(TypeError, range)
--        self.assertRaises(TypeError, range, 1, 2, 3, 4)
-+        self.assertRaises(TypeError, range)  # ty: ignore[missing-argument]
-+        self.assertRaises(TypeError, range, 1, 2, 3, 4)  # ty: ignore[too-many-positional-arguments]
-         self.assertRaises(ValueError, range, 1, 2, 0)
- 
--        self.assertRaises(TypeError, range, 0.0, 2, 1)
--        self.assertRaises(TypeError, range, 1, 2.0, 1)
--        self.assertRaises(TypeError, range, 1, 2, 1.0)
--        self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)
--
--        self.assertRaises(TypeError, range, 0, "spam")
--        self.assertRaises(TypeError, range, 0, 42, "spam")
-+        self.assertRaises(TypeError, range, 0.0, 2, 1)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 1, 2.0, 1)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 1, 2, 1.0)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)  # ty: ignore[invalid-argument-type]
-+
-+        self.assertRaises(TypeError, range, 0, "spam")  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0, 42, "spam")  # ty: ignore[invalid-argument-type]
- 
-         self.assertEqual(len(range(0, sys.maxsize, sys.maxsize-1)), 2)
- 
 @@ -95,13 +95,13 @@
                  TypeError,
                  "range expected at least 1 argument, got 0"
@@ -1064,68 +832,24 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_large_operands(self):
          x = range(10**20, 10**20+10, 3)
-@@ -245,26 +245,26 @@
-             x[expected_len]
- 
-     def test_invalid_invocation(self):
--        self.assertRaises(TypeError, range)
--        self.assertRaises(TypeError, range, 1, 2, 3, 4)
-+        self.assertRaises(TypeError, range)  # ty: ignore[missing-argument]
-+        self.assertRaises(TypeError, range, 1, 2, 3, 4)  # ty: ignore[too-many-positional-arguments]
-         self.assertRaises(ValueError, range, 1, 2, 0)
--        self.assertRaises(TypeError, range, 1., 1., 1.)
--        self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)
--        self.assertRaises(TypeError, range, 0, "spam")
--        self.assertRaises(TypeError, range, 0, 42, "spam")
-+        self.assertRaises(TypeError, range, 1., 1., 1.)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 1e100, 1e101, 1e101)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0, "spam")  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0, 42, "spam")  # ty: ignore[invalid-argument-type]
-         # Exercise various combinations of bad arguments, to check
-         # refcounting logic
--        self.assertRaises(TypeError, range, 0.0)
--        self.assertRaises(TypeError, range, 0, 0.0)
--        self.assertRaises(TypeError, range, 0.0, 0)
--        self.assertRaises(TypeError, range, 0.0, 0.0)
--        self.assertRaises(TypeError, range, 0, 0, 1.0)
--        self.assertRaises(TypeError, range, 0, 0.0, 1)
--        self.assertRaises(TypeError, range, 0, 0.0, 1.0)
--        self.assertRaises(TypeError, range, 0.0, 0, 1)
--        self.assertRaises(TypeError, range, 0.0, 0, 1.0)
--        self.assertRaises(TypeError, range, 0.0, 0.0, 1)
--        self.assertRaises(TypeError, range, 0.0, 0.0, 1.0)
-+        self.assertRaises(TypeError, range, 0.0)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0, 0.0)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0.0, 0)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0.0, 0.0)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0, 0, 1.0)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0, 0.0, 1)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0, 0.0, 1.0)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0.0, 0, 1)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0.0, 0, 1.0)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0.0, 0.0, 1)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, range, 0.0, 0.0, 1.0)  # ty: ignore[invalid-argument-type]
- 
-     def test_invalid_invocation_large_operand(self):
-         a = int(10 * sys.maxsize)
-@@ -279,7 +279,7 @@
-         u = range(-2, 3)
-         self.assertEqual(u.count(0), 1)
-         self.assertEqual(u.index(0), 2)
--        self.assertRaises(TypeError, u.index)
-+        self.assertRaises(TypeError, u.index)  # ty: ignore[missing-argument]
- 
-         a = range(-2, 3)
-         self.assertEqual(a.index(0), 2)
-@@ -304,7 +304,7 @@
-                 return False
- 
+@@ -306,7 +306,7 @@
          a = range(4)
--        self.assertRaises(BadExc, a.index, BadCmp())
-+        self.assertRaises(BadExc, a.index, BadCmp())  # ty: ignore[invalid-argument-type]
+         self.assertRaises(BadExc, a.index, BadCmp())
  
-         self.assertEqual(range(10).index(ALWAYS_EQ), 0)
+-        self.assertEqual(range(10).index(ALWAYS_EQ), 0)
++        self.assertEqual(range(10).index(ALWAYS_EQ), 0)  # ty: ignore[invalid-argument-type]
  
+     def test_user_index_method(self):
+         bignum = 2*sys.maxsize
+@@ -362,7 +362,7 @@
+         self.assertEqual(len(range(sys.maxsize, sys.maxsize+10)), 10)
+ 
+     def test_count_user_equality(self):
+-        self.assertEqual(range(10).count(ALWAYS_EQ), 10)
++        self.assertEqual(range(10).count(ALWAYS_EQ), 10)  # ty: ignore[invalid-argument-type]
+ 
+     def test_repr(self):
+         self.assertEqual(repr(range(1)), 'range(0, 1)')
 @@ -370,7 +370,7 @@
          self.assertEqual(repr(range(1, 2, 3)), 'range(1, 2, 3)')
  
@@ -1222,18 +946,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_types(self):
          # Non-integer objects *equal* to any of the range's items are supposed
-@@ -588,9 +588,9 @@
-         # verify range iterators instances cannot be created by
-         # calling their type
-         rangeiter_type = type(iter(range(0)))
--        self.assertRaises(TypeError, rangeiter_type, 1, 3, 1)
-+        self.assertRaises(TypeError, rangeiter_type, 1, 3, 1)  # ty: ignore[too-many-positional-arguments]
-         long_rangeiter_type = type(iter(range(1 << 1000)))
--        self.assertRaises(TypeError, long_rangeiter_type, 1, 3, 1)
-+        self.assertRaises(TypeError, long_rangeiter_type, 1, 3, 1)  # ty: ignore[too-many-positional-arguments]
- 
-     def check_slices(self, r):
-         def check(start, stop, step=None):
 @@ -694,13 +694,13 @@
  
          # Order comparisons are not implemented for ranges.

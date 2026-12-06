@@ -2,15 +2,6 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
 
 --- a/test/test_shlex.py
 +++ b/test/test_shlex.py
-@@ -3,7 +3,7 @@
- import os
- import shlex
- import unittest
--from test.support import cpython_only
-+from test.support import cpython_only  # ty: ignore[import-not-found]
- 
- 
- # The original test data set was from shellwords, by Hartmut Goebel.
 @@ -164,7 +164,7 @@
  
      def testSplitNone(self):
@@ -46,17 +37,6 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
          self.assertEqual(shlex.quote(safeunquoted), safeunquoted)
          self.assertEqual(shlex.quote('test file name'), "'test file name'")
          for u in unsafe:
-@@ -340,8 +340,8 @@
-         for u in unsafe:
-             self.assertEqual(shlex.quote("test%s'name'" % u),
-                              "'test%s'\"'\"'name'\"'\"''" % u)
--        self.assertRaises(TypeError, shlex.quote, 42)
--        self.assertRaises(TypeError, shlex.quote, b"abc")
-+        self.assertRaises(TypeError, shlex.quote, 42)  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, shlex.quote, b"abc")  # ty: ignore[invalid-argument-type]
- 
-     def testJoin(self):
-         for split_command, command in [
 @@ -367,7 +367,7 @@
          shlex_instance = shlex.shlex(punctuation_chars=punctuation_chars)
          self.assertEqual(shlex_instance.punctuation_chars, punctuation_chars)
@@ -221,15 +201,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
  
          s = shlex.shlex("a")
          s.debug = 3
-@@ -598,14 +598,14 @@
- 
-     @cpython_only
-     def test_lazy_imports(self):
--        from test.support import import_helper
-+        from test.support import import_helper  # ty: ignore[import-not-found]
- 
-         import_helper.ensure_lazy_imports('shlex', {'collections', 're', 'os'})
- 
+@@ -605,7 +605,7 @@
  
  # Allow this test to be used with old shlex.py
  if not getattr(shlex, "split", None):

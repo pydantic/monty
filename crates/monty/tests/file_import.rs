@@ -362,6 +362,11 @@ fn unusual_answers() {
         "OSError: [Errno 5] Input/output error"
     );
 
+    assert_eq!(
+        resume_err(first_import("import foo"), module_file("/proj/foo.pyi", "")),
+        "RuntimeError: import of 'foo' cannot execute a type stub"
+    );
+
     // a module file answers only an import
     let progress = repl()
         .feed_start(

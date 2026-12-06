@@ -9,7 +9,7 @@ Keep the CPython 3.15 tests and defer CPython-only checks and setup on Monty.
 -import string
  import sys
  import os
- from test.support import cpython_only, check_impl_detail  # ty: ignore[import-not-found]
+ from test.support import cpython_only, check_impl_detail
  
  if sys.platform != 'monty':
 +    import string

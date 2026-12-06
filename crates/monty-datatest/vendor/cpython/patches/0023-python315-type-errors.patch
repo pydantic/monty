@@ -119,25 +119,25 @@ Mark CPython 3.15 APIs outside the Monty stubs and intentional invalid calls in 
          error = ("invalid character %a in Base64 data with %s "
                   "will be an error in future Python versions")
 -        with self.assertWarns(FutureWarning) as cm:
-+        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[unresolved-reference]
              r = base64.b64decode(b'++++', altchars=b'-_')
          self.assertEqual(r, b'\xfb\xef\xbe')
          self.assertEqual(str(cm.warning),
                           discarded % ('+', "altchars=b'-_' and validate=False"))
 -        with self.assertWarns(FutureWarning) as cm:
-+        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[unresolved-reference]
              r = base64.b64decode(b'////', altchars=b'-_')
          self.assertEqual(r, b'\xff\xff\xff')
          self.assertEqual(str(cm.warning),
                           discarded % ('/', "altchars=b'-_' and validate=False"))
 -        with self.assertWarns(DeprecationWarning) as cm:
-+        with self.assertWarns(DeprecationWarning) as cm:  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning) as cm:  # ty: ignore[unresolved-reference]
              r = base64.b64decode(b'++++', altchars=b'-_', validate=True)
          self.assertEqual(r, b'\xfb\xef\xbe')
          self.assertEqual(str(cm.warning),
                           error % ('+', "altchars=b'-_' and validate=True"))
 -        with self.assertWarns(DeprecationWarning) as cm:
-+        with self.assertWarns(DeprecationWarning) as cm:  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(DeprecationWarning) as cm:  # ty: ignore[unresolved-reference]
              r = base64.b64decode(b'////', altchars=b'-_', validate=True)
          self.assertEqual(r, b'\xff\xff\xff')
          self.assertEqual(str(cm.warning),
@@ -177,13 +177,13 @@ Mark CPython 3.15 APIs outside the Monty stubs and intentional invalid calls in 
          self.assertEqual(r, b'abc\xfb\xef\xbe\xff\xff\xff')
  
 -        with self.assertWarns(FutureWarning) as cm:
-+        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[unresolved-reference]
              self.assertEqual(base64.urlsafe_b64decode(b'++++'), b'\xfb\xef\xbe')
          self.assertEqual(str(cm.warning),
                           "invalid character '+' in URL-safe Base64 data "
                           "will be discarded in future Python versions")
 -        with self.assertWarns(FutureWarning) as cm:
-+        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[missing-attribute, unresolved-reference]
++        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[unresolved-reference]
              self.assertEqual(base64.urlsafe_b64decode(b'////'), b'\xff\xff\xff')
          self.assertEqual(str(cm.warning),
                           "invalid character '/' in URL-safe Base64 data "
@@ -217,15 +217,6 @@ Mark CPython 3.15 APIs outside the Monty stubs and intentional invalid calls in 
  
      def test_b32encode_buffers(self):
          self.check_other_types(base64.b32encode, b'abcd', b'MFRGGZA=')
-@@ -625,7 +625,7 @@
-         self.assertRaises(binascii.Error, base64.b32decode, b'MI023456')
-         self.assertRaises(ValueError, base64.b32decode, b'', map01=b'')
-         self.assertRaises(ValueError, base64.b32decode, b'', map01=b'LI')
--        self.assertRaises(TypeError, base64.b32decode, b'', map01=0)
-+        self.assertRaises(TypeError, base64.b32decode, b'', map01=0)  # ty: ignore[invalid-argument-type]
-         eq(base64.b32decode(b'MLO23456', map01=None), res_L)
-         self.assertRaises(binascii.Error, base64.b32decode, b'M1023456', map01=None)
- 
 @@ -648,11 +648,11 @@
          def check(data, expected):
              if b'=' in data:
@@ -434,7 +425,7 @@ Mark CPython 3.15 APIs outside the Monty stubs and intentional invalid calls in 
          eq(base64.z85decode(b'CZ6h*'), b"xx\x00\x00")
 @@ -1297,7 +1297,7 @@
              b = bytes([c])
-             with self.assertRaises(ValueError, msg=b):  # ty: ignore[no-matching-overload]
+             with self.assertRaises(ValueError, msg=b):
                  base64.b85decode(b'0000' + b)
 -            self.assertEqual(base64.b85decode(b'0000' + b, ignorechars=b),
 +            self.assertEqual(base64.b85decode(b'0000' + b, ignorechars=b),  # ty: ignore[unknown-argument]
@@ -443,22 +434,13 @@ Mark CPython 3.15 APIs outside the Monty stubs and intentional invalid calls in 
          self._common_test_ignorechars(base64.b85decode)
 @@ -1316,7 +1316,7 @@
              b = bytes([c])
-             with self.assertRaises(ValueError, msg=b):  # ty: ignore[no-matching-overload]
+             with self.assertRaises(ValueError, msg=b):
                  base64.z85decode(b'0000' + b)
 -            self.assertEqual(base64.z85decode(b'0000' + b, ignorechars=b),
 +            self.assertEqual(base64.z85decode(b'0000' + b, ignorechars=b),  # ty: ignore[unknown-argument]
                               b'\x00\x00\x00')
  
          self._common_test_ignorechars(base64.z85decode)
-@@ -1362,7 +1362,7 @@
-                 # loudly deprecating this behavior.
-                 wrapcol = 2
-             for line in encoded.splitlines(keepends=False):
--                self.assertLessEqual(len(line), wrapcol)
-+                self.assertLessEqual(len(line), wrapcol)  # ty: ignore[missing-attribute]
-         if adobe:
-             self.assertTrue(encoded.startswith(b'<~'))
-             self.assertTrue(encoded.endswith(b'~>'))
 --- a/test/test_binascii.py
 +++ b/test/test_binascii.py
 @@ -56,37 +56,37 @@
@@ -1363,15 +1345,15 @@ Mark CPython 3.15 APIs outside the Monty stubs and intentional invalid calls in 
              false = False
 -            self.assertEqual(~false, -1)
 +            self.assertEqual(~false, -1)  # ty: ignore[deprecated]
-         with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
+         with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
              # also check that the warning is issued in case of constant
              # folding at compile time
              self.assertEqual(eval("~False"), -1)
-         with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
+         with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
              true = True
 -            self.assertEqual(~true, -2)
 +            self.assertEqual(~true, -2)  # ty: ignore[deprecated]
-         with self.assertWarns(DeprecationWarning):  # ty: ignore[missing-attribute, unresolved-reference]
+         with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
              self.assertEqual(eval("~True"), -2)
  
 --- a/test/test_copy.py
