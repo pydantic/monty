@@ -288,7 +288,7 @@ Keep the collections classes and methods provided by Monty.
  
  @disjoint_base
  class deque(MutableSequence[_T]):
-@@ -301,7 +102,10 @@
+@@ -301,10 +102,13 @@
      def __init__(self, iterable: Iterable[_T], /) -> None: ...
  
      def copy(self) -> Self: ...
@@ -299,7 +299,11 @@ Keep the collections classes and methods provided by Monty.
 +    def elements(self) -> list[_T]: ...
      def most_common(self, n: int | None = None) -> list[tuple[_T, int]]: ...
      @classmethod
-     def fromkeys(cls, iterable: Any, v: int | None = None) -> Never: ...  # type: ignore[override]
+-    def fromkeys(cls, iterable: Any, v: int | None = None) -> Never: ...  # type: ignore[override]
++    def fromkeys(cls, iterable: Any, v: int | None = None) -> NoReturn: ...  # type: ignore[override]
+ 
+     @overload
+     def subtract(self, iterable: None = None, /) -> None: ...
 @@ -352,95 +156,6 @@
      if sys.version_info >= (3, 15):
          def __ixor__(self, other: Counter[_T]) -> Self: ...  # type: ignore[misc]

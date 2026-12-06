@@ -511,11 +511,14 @@ bad = change.field_diffs
     assert_snapshot!(diagnostics, @"main.py:3:7: error[missing-attribute] Object of type `Change` has no attribute `field_diffs`");
 }
 
-/// The narrowed `collections` stub must expose exactly what Monty implements at
-/// runtime — importing the four implemented names type-checks clean.
 #[test]
 fn collections_implemented_names_type_check() {
-    let code = "from collections import deque, Counter, defaultdict, namedtuple\n";
+    let code = r"
+from collections import deque, Counter, defaultdict, namedtuple
+from typing import Never, assert_type
+
+assert_type(Counter.fromkeys(['a']), Never)
+";
     let result = check(code, "main.py");
     assert!(result.is_none(), "expected no type errors, got: {result:?}");
 }

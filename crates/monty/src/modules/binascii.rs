@@ -426,6 +426,10 @@ struct A2bQpArgs {
 /// wraps modulo 2**32 rather than rejecting a value out of range — so a
 /// negative or huge `crc` seed is accepted, as CPython accepts it.
 fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
+    // A user-defined __index__ can re-enter dispatch with a fresh checkpoint countdown.
+    if value.is_instance(vm.heap) {
+        vm.heap.tracker().check_time()?;
+    }
     let index = value.py_index(vm)?;
     defer_drop!(index, vm);
     Ok(match index.py_value(vm) {

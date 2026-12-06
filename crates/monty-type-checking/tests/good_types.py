@@ -868,10 +868,13 @@ def annotated(x: int) -> str:
 forward = annotationlib.ForwardRef('Later', owner=annotated)
 assert_type(forward.__forward_arg__, str)
 assert_type(forward.__owner__, object)
+assert_type(annotationlib.Format.STRING, int)
 forward.evaluate(format=annotationlib.Format.STRING)
+forward.evaluate(format=4)
 annotationlib.get_annotations(annotated, format=annotationlib.Format.STRING)
-assert_type(annotationlib.get_annotations(annotated), dict[str, Any])
+assert_type(annotationlib.get_annotations(annotated, format=1), dict[str, Any])
 assert_type(get_type_hints(annotated, format=annotationlib.Format.FORWARDREF), dict[str, Any])
+assert_type(get_type_hints(annotated, format=4), dict[str, Any])
 
 # === typing.cast ===
 assert_type(cast(int, 'x'), int)
