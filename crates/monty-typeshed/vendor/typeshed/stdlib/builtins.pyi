@@ -105,10 +105,7 @@ _StopT_co = TypeVar("_StopT_co", covariant=True, default=_StartT_co)  # slice[A]
 # FIXME: https://github.com/python/typing/issues/213 (replace step=start|stop with step=start&stop)
 _StepT_co = TypeVar("_StepT_co", covariant=True, default=_StartT_co | _StopT_co)  # slice[A,B] -> slice[A, B, A|B]
 
-if sys.version_info >= (3, 15):
-    _TypeNamespace: TypeAlias = dict[str, Any] | frozendict[str, Any]
-else:
-    _TypeNamespace: TypeAlias = dict[str, Any]
+_TypeNamespace: TypeAlias = dict[str, Any]
 
 @disjoint_base
 class object:
@@ -673,24 +670,9 @@ class str(Sequence[str]):
     @overload
     def zfill(self, width: SupportsIndex, /) -> str: ...  # type: ignore[misc]
 
-    if sys.version_info >= (3, 15):
-        @staticmethod
-        @overload
-        def maketrans(
-            x: (
-                dict[int, _T]
-                | dict[str, _T]
-                | dict[str | int, _T]
-                | frozendict[int, _T]
-                | frozendict[str, _T]
-                | frozendict[str | int, _T]
-            ),
-            /,
-        ) -> dict[int, _T]: ...
-    else:
-        @staticmethod
-        @overload
-        def maketrans(x: dict[int, _T] | dict[str, _T] | dict[str | int, _T], /) -> dict[int, _T]: ...
+    @staticmethod
+    @overload
+    def maketrans(x: dict[int, _T] | dict[str, _T] | dict[str | int, _T], /) -> dict[int, _T]: ...
 
     @staticmethod
     @overload
@@ -1119,77 +1101,14 @@ class dict(MutableMapping[_KT, _VT]):
     def __reversed__(self) -> Iterator[_KT]: ...
     __hash__: ClassVar[None]  # type: ignore[assignment]
     def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
-    if sys.version_info >= (3, 15):
-        def __or__(self, value: dict[_T1, _T2] | frozendict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
-
-        @overload
-        def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
-        @overload
-        def __ror__(self, value: frozendict[_T1, _T2], /) -> frozendict[_KT | _T1, _VT | _T2]: ...
-
-    else:
-        def __or__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
-        def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
+    def __or__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
+    def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
 
     # dict.__ior__ should be kept roughly in line with MutableMapping.update()
     @overload  # type: ignore[misc]
     def __ior__(self, value: SupportsKeysAndGetItem[_KT, _VT], /) -> Self: ...
     @overload
     def __ior__(self, value: Iterable[tuple[_KT, _VT]], /) -> Self: ...
-
-if sys.version_info >= (3, 15):
-    @disjoint_base
-    class frozendict(Mapping[_KT, _VT_co]):
-        @overload
-        def __new__(cls, /) -> frozendict[Any, Any]: ...
-        @overload
-        def __new__(cls: type[frozendict[str, _VT]], /, **kwargs: _VT) -> frozendict[str, _VT]: ...
-        @overload
-        def __new__(cls, map: SupportsKeysAndGetItem[_KT, _VT], /) -> frozendict[_KT, _VT]: ...
-        @overload
-        def __new__(
-            cls: type[frozendict[str, _VT]], map: SupportsKeysAndGetItem[str, _VT], /, **kwargs: _VT
-        ) -> frozendict[str, _VT]: ...
-        @overload
-        def __new__(cls, iterable: Iterable[tuple[_KT, _VT]], /) -> frozendict[_KT, _VT]: ...
-        @overload
-        def __new__(
-            cls: type[frozendict[str, _VT]], iterable: Iterable[tuple[str, _VT]], /, **kwargs: _VT
-        ) -> frozendict[str, _VT]: ...
-
-        def copy(self) -> frozendict[_KT, _VT_co]: ...
-
-        @overload
-        @classmethod
-        def fromkeys(cls, iterable: Iterable[_T], value: None = None, /) -> frozendict[_T, Any | None]: ...
-        @overload
-        @classmethod
-        def fromkeys(cls, iterable: Iterable[_T], value: _S, /) -> frozendict[_T, _S]: ...
-
-        @overload  # type: ignore[override]
-        def get(self, key: _KT, default: None = None, /) -> _VT_co | None: ...
-        @overload
-        def get(self, key: _KT, default: _VT_co, /) -> _VT_co: ...  # type: ignore[misc] # pyright: ignore[reportGeneralTypeIssues] # Covariant type as parameter  # pyrefly: ignore [invalid-variance]
-        @overload
-        def get(self, key: _KT, default: _T, /) -> _VT_co | _T: ...
-
-        def keys(self) -> dict_keys[_KT, _VT_co]: ...
-        def values(self) -> dict_values[_KT, _VT_co]: ...
-        def items(self) -> dict_items[_KT, _VT_co]: ...
-        def __len__(self) -> int: ...
-        def __getitem__(self, key: _KT, /) -> _VT_co: ...
-        def __reversed__(self) -> Iterator[_KT]: ...
-        def __iter__(self) -> Iterator[_KT]: ...
-        def __eq__(self, value: object, /) -> bool: ...
-        def __ne__(self, value: object, /) -> bool: ...
-        def __hash__(self) -> int: ...
-        def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
-        def __or__(self, value: dict[_T1, _T2] | frozendict[_T1, _T2], /) -> frozendict[_KT | _T1, _VT_co | _T2]: ...
-
-        @overload
-        def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT_co | _T2]: ...
-        @overload
-        def __ror__(self, value: frozendict[_T1, _T2], /) -> frozendict[_KT | _T1, _VT_co | _T2]: ...
 
 @disjoint_base
 class set(MutableSet[_T]):
@@ -1417,15 +1336,7 @@ def divmod(x: _T_contra, y: SupportsRDivMod[_T_contra, _T_co], /) -> _T_co: ...
 
 # The `globals` argument to `eval` has to be `dict[str, Any]` rather than `dict[str, object]` due to invariance.
 # (The `globals` argument has to be a "real dict", rather than any old mapping, unlike the `locals` argument.)
-if sys.version_info >= (3, 15):
-    def eval(
-        source: str | ReadableBuffer | CodeType,
-        /,
-        globals: dict[str, Any] | frozendict[str, Any] | None = None,
-        locals: Mapping[str, object] | None = None,
-    ) -> Any: ...
-
-elif sys.version_info >= (3, 13):
+if sys.version_info >= (3, 13):
     def eval(
         source: str | ReadableBuffer | CodeType,
         /,
@@ -1442,17 +1353,7 @@ else:
     ) -> Any: ...
 
 # Comment above regarding `eval` applies to `exec` as well
-if sys.version_info >= (3, 15):
-    def exec(
-        source: str | ReadableBuffer | CodeType,
-        /,
-        globals: dict[str, Any] | frozendict[str, Any] | None = None,
-        locals: Mapping[str, object] | None = None,
-        *,
-        closure: tuple[CellType, ...] | None = None,
-    ) -> None: ...
-
-elif sys.version_info >= (3, 13):
+if sys.version_info >= (3, 13):
     def exec(
         source: str | ReadableBuffer | CodeType,
         /,
@@ -1888,19 +1789,6 @@ def round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T: ...
 
 def setattr(obj: object, name: str, value: Any, /) -> None: ...
 
-if sys.version_info >= (3, 15):
-    @final
-    class sentinel:
-        __name__: str
-        __module__: str
-        def __new__(cls, name: str, /, *, repr: str | None = None) -> sentinel: ...
-        def __copy__(self, /) -> sentinel: ...
-        def __deepcopy__(self, memo: Any, /) -> sentinel: ...
-        # `other` can be any legal form for unions.
-        # `x | x` creates a `sentinel` instance if `x` is a sentinel, not a `UnionType` instance.
-        def __or__(self, other: Any, /) -> types.UnionType | sentinel: ...
-        def __ror__(self, other: Any, /) -> types.UnionType | sentinel: ...
-
 @overload
 def sorted(
     iterable: Iterable[SupportsRichComparisonT], /, *, key: None = None, reverse: bool = False
@@ -2044,9 +1932,6 @@ class AttributeError(Exception):
 @disjoint_base
 class ImportError(Exception):
     def __init__(self, message: str = "", /) -> None: ...
-
-if sys.version_info >= (3, 15):
-    class ImportCycleError(ImportError): ...
 
 class LookupError(Exception): ...
 class MemoryError(Exception): ...

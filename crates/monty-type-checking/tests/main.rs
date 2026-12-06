@@ -182,6 +182,10 @@ async def main() -> None:
     await asyncio.gather(return_exceptions=False)
 
 asyncio.run(main(), debug=True)
+
+frozendict()
+sentinel('missing')
+raise ImportCycleError()
 ";
     assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @"
     unsupported.py:11:31: error[missing-module-member] Module `typing_extensions` has no member `type_repr`
@@ -205,6 +209,9 @@ asyncio.run(main(), debug=True)
     unsupported.py:41:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
     unsupported.py:42:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
     unsupported.py:44:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
+    unsupported.py:46:1: error[unresolved-reference] Name `frozendict` used when not defined
+    unsupported.py:47:1: error[unresolved-reference] Name `sentinel` used when not defined
+    unsupported.py:48:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
     ");
 }
 
