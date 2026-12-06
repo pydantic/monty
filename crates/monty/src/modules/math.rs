@@ -807,12 +807,25 @@ fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         return Ok(Value::Float(libm::nextafter(x, y)));
     }
 
-    let steps = value_to_bigint(steps, vm)?;
-    if steps.is_negative() {
-        return Err(SimpleException::new_msg(ExcType::ValueError, "steps must be a non-negative integer").into());
+    // A user-defined `__index__` can re-enter dispatch with a fresh checkpoint countdown.
+    if steps.is_instance(vm.heap) {
+        vm.heap.tracker().check_time()?;
     }
-    // Any count beyond `u64` already covers every float between `x` and `y`.
-    let steps = steps.to_u64().unwrap_or(u64::MAX);
+    let index = steps.py_index(vm)?;
+    defer_drop!(index, vm);
+    // Read a long int by reference rather than cloning it, and saturate:
+    // any count beyond `u64` already covers every float between `x` and `y`.
+    let steps = match index {
+        Value::Int(n) => u64::try_from(*n).ok(),
+        Value::Bool(b) => Some(u64::from(*b)),
+        _ => {
+            let n = index.as_long_int(vm).expect("py_index returned an integer");
+            (!n.is_negative()).then(|| n.to_u64().unwrap_or(u64::MAX))
+        }
+    };
+    let Some(steps) = steps else {
+        return Err(SimpleException::new_msg(ExcType::ValueError, "steps must be a non-negative integer").into());
+    };
     Ok(Value::Float(nextafter_steps(x, y, steps)))
 }
 

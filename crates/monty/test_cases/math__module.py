@@ -1261,6 +1261,24 @@ try:
 except TypeError as e:
     assert str(e) == 'must be real number, not str'
 
+
+# steps goes through __index__, like any other integer argument
+class Steps:
+    def __init__(self, n):
+        self.n = n
+
+    def __index__(self):
+        return self.n
+
+
+assert math.nextafter(1.0, 2.0, steps=Steps(2)) == 1.0000000000000004
+assert math.nextafter(1.0, 2.0, steps=Steps(2**80)) == 2.0
+try:
+    math.nextafter(1.0, 2.0, steps=Steps(-1))
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'steps must be a non-negative integer'
+
 # === math.ulp() ===
 assert math.ulp(1.0) == 2.220446049250313e-16
 assert math.ulp(-1.0) == 2.220446049250313e-16
