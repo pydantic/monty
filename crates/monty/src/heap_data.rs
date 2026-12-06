@@ -256,8 +256,8 @@ impl HeapData {
     #[inline]
     pub(crate) fn is_gc_tracked(&self) -> bool {
         match self {
-            // Tracked only when it owns a `StopIteration` value; a chained exception that owns one is tracked itself.
-            Self::Exception(exception) => exception.value.is_some(),
+            // A SystemExit can acquire a heap reference through a later assignment to .code.
+            Self::Exception(exception) => exception.value.is_some() || exception.exc_type() == ExcType::SystemExit,
             Self::Itertools(iter) => iter.is_gc_tracked(),
             Self::DirScan(scan) => scan.is_gc_tracked(),
             Self::List(_)
@@ -685,10 +685,9 @@ fn hash_func_id(func_id: FunctionId) -> HashValue {
 
 impl HeapItem for ExceptionValue {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        // The chain only holds exceptions; a `StopIteration` value can be anything.
         stack.extend(self.owned_chain_ids());
         if let Some(value) = &mut self.value {
-            value.py_dec_ref_ids(stack);
+            value.dec_ref_ids(stack);
         }
     }
 }

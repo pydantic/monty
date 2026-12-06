@@ -451,11 +451,23 @@ fn encode_node(node: &MontyNode, buf: &mut impl BufMut) {
             encode_int32(1, tz.offset_seconds, buf);
             encode_opt_str(2, tz.name.as_deref(), buf);
         }
-        MontyNode::Exception { exc_type, arg } => {
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            exit_code,
+        } => {
             let name = exc_type.to_string();
-            encode_message_key(tag::EXCEPTION, str_len(1, &name) + opt_str_len(2, arg.as_deref()), buf);
+            let status = exit_code.map(pb::SystemExitData::from);
+            encode_message_key(
+                tag::EXCEPTION,
+                exception_len(&name, arg.as_deref(), status.as_ref()),
+                buf,
+            );
             encode_str(1, &name, buf);
             encode_opt_str(2, arg.as_deref(), buf);
+            if let Some(status) = status {
+                encoding::message::encode(3, &status, buf);
+            }
         }
         MontyNode::Type(t) => encoding::message::encode(tag::TYPE, &builtin_type_to_pb(*t), buf),
         MontyNode::ClassType(class) => {
@@ -510,6 +522,10 @@ fn encode_node(node: &MontyNode, buf: &mut impl BufMut) {
     }
 }
 
+fn exception_len(name: &str, arg: Option<&str>, status: Option<&pb::SystemExitData>) -> usize {
+    str_len(1, name) + opt_str_len(2, arg) + status.map_or(0, |status| encoding::message::encoded_len(3, status))
+}
+
 /// Length of `node` as one `MontyNode.kind` oneof field (key + payload).
 /// Mirrors [`encode_node`] arm for arm.
 fn node_len(node: &MontyNode) -> usize {
@@ -539,9 +555,16 @@ fn node_len(node: &MontyNode) -> usize {
         MontyNode::Time(t) => submessage_len(tag::TIME, time_len(t)),
         MontyNode::TimeDelta(td) => encoding::message::encoded_len(tag::TIMEDELTA, &timedelta_to_proto(td)),
         MontyNode::TimeZone(tz) => submessage_len(tag::TIMEZONE, timezone_len(tz)),
-        MontyNode::Exception { exc_type, arg } => {
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            exit_code,
+        } => {
             let name = exc_type.to_string();
-            submessage_len(tag::EXCEPTION, str_len(1, &name) + opt_str_len(2, arg.as_deref()))
+            submessage_len(
+                tag::EXCEPTION,
+                exception_len(&name, arg.as_deref(), exit_code.map(pb::SystemExitData::from).as_ref()),
+            )
         }
         MontyNode::Type(t) => encoding::message::encoded_len(tag::TYPE, &builtin_type_to_pb(*t)),
         MontyNode::ClassType(class) => submessage_len(tag::TYPE, class_type_len(class)),
@@ -967,7 +990,15 @@ fn node_from_proto(node: pb::MontyNode) -> Result<MontyNode, DecodeError> {
         }),
         Kind::Exception(value) => {
             let (exc_type, arg) = exc_type_from_wire(value.exc_type, value.arg, decode_budget::charge)?;
-            MontyNode::Exception { exc_type, arg }
+            let exit_code = value
+                .system_exit
+                .filter(|_| exc_type == monty_types::ExcType::SystemExit)
+                .map(Into::into);
+            MontyNode::Exception {
+                exc_type,
+                arg,
+                exit_code,
+            }
         }
         Kind::BuiltinFunction(name) => MontyNode::BuiltinFunction(
             name.parse::<BuiltinsFunctions>()

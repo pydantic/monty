@@ -1,6 +1,7 @@
 use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
 
 use ahash::AHashSet;
+use monty_types::{ResourceLimits, ResourceTracker};
 
 use super::{Type, TypeRef};
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
     hash::HashValue,
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
     identity::Identity,
+    string_builder::StringBuilder,
     types::str::PyStr,
     value::Value,
 };
@@ -230,24 +232,22 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     }
 
     /// Returns the Python `repr()` string for this value as a heap `str` `Value`.
-    ///
-    /// Convenience wrapper around `py_repr_fmt` that allocates the result.
-    ///
-    /// TODO: the intermediate `String` here is *not* tracked, so recursive
-    /// `repr()` of nested containers can amplify into a multi-gigabyte
-    /// host-side buffer before `Value::from_str` consults the tracker.
-    /// `StringBuilder` is the canonical fix: now that `py_repr` returns a
-    /// `Value`, the builder can be `finish`ed here (outside the recursion),
-    /// but `py_repr_fmt` still borrows `&mut vm` while writing, so plugging it
-    /// in first needs `py_repr_fmt` to no longer need `&mut vm` while the
-    /// builder is alive. Today's per-type protections (`INT_MAX_STR_DIGITS`,
-    /// `check_repeat_size`, etc.) blunt the worst amplifications but don't
-    /// fully cover container `repr()`.
     fn py_repr(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        let mut s = String::new();
         let mut heap_ids = LazyHeapSet::default();
-        self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-        Ok(Value::from_str(s, vm.heap))
+        if let Some(limit) = vm.heap.tracker.max_memory() {
+            // The allocator's usage counter is shared. Holding just the memory limit leaves the VM
+            // available to Python __repr__ methods while the buffer grows.
+            let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(limit));
+            let mut output = StringBuilder::new(&tracker);
+            let result = self.py_repr_fmt(&mut output, vm, &mut heap_ids);
+            let text = output.finish_raw()?;
+            result?;
+            Ok(Value::from_str(text, vm.heap))
+        } else {
+            let mut text = String::new();
+            self.py_repr_fmt(&mut text, vm, &mut heap_ids)?;
+            Ok(Value::from_str(text, vm.heap))
+        }
     }
 
     /// Returns the Python `str()` string for this value.

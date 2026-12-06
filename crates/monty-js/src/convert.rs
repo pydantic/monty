@@ -139,7 +139,7 @@ fn decode_node<'e>(
         MontyNode::NamedTuple { values, .. } => create_js_tuple(&children(values), env),
         MontyNode::Dict(pairs) => create_js_map(pairs.iter().map(|(k, v)| (child(k), child(v))), budget, env),
         MontyNode::Set(items) | MontyNode::FrozenSet(items) => create_js_set(&children(items), budget, env),
-        MontyNode::Exception { exc_type, arg } => create_js_exception(*exc_type, arg.as_deref(), env),
+        MontyNode::Exception { exc_type, arg, .. } => create_js_exception(*exc_type, arg.as_deref(), env),
         MontyNode::Date(date) => create_js_date(date, env),
         MontyNode::DateTime(datetime) => create_js_datetime(datetime, env),
         MontyNode::Time(time) => create_js_time(time, env),
@@ -841,7 +841,11 @@ impl<'e> GraphEncoder<'e> {
                     .parse()
                     .map_err(|_| Error::from_reason(format!("Unknown exception type: {exc_type_str}")))?;
                 let arg = if message.is_empty() { None } else { Some(message) };
-                MontyNode::Exception { exc_type, arg }
+                MontyNode::Exception {
+                    exc_type,
+                    arg,
+                    exit_code: None,
+                }
             }
             "Date" => MontyNode::Date(MontyDate {
                 year: obj.get_named_property::<i32>("year")?,

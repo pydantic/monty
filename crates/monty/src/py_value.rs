@@ -563,6 +563,13 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         if let Self::Module(module) = self {
             return module.py_set_attr(name, value, vm);
         }
+        if let Self::Exception(exc) = self
+            && exc.get(vm.heap).exc_type() == ExcType::SystemExit
+            && name.as_str(vm) == "code"
+        {
+            exc.set_exit_code(value, vm);
+            return Ok(());
+        }
         forward_py_value!(
             self,
             |item| item.py_set_attr(name, value, vm),

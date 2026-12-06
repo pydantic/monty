@@ -74,6 +74,8 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 ## Standard library
 
+`sys.exit()` raises a catchable `SystemExit` and supplies the process status in the standalone [CLI](../cli.md).
+
 The following modules are present:
 
 | Module          | Divergences                                       |
@@ -154,7 +156,7 @@ Each links to the page that owns it, which is where the full account lives:
     `__bool__` and the `__getattr__` family are ignored silently, so an instance is always truthy
     ([classes.md](classes.md)).
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,
-    `create_task`, `wait`, `sleep`, `Task`, `InvalidStateError` and the three `wait` constants; everything else
+    `create_task`, `wait`, `sleep`, `Task`, `CancelledError`, `InvalidStateError` and the three `wait` constants; everything else
     does not exist ([asyncio.md](asyncio.md)).
 - **Only UTF-8, ASCII, UTF-16 and UTF-32 codecs exist.** `latin-1` and friends raise `LookupError`
     ([encoding.md](encoding.md)).

@@ -5,15 +5,18 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
-use smallvec::smallvec;
+use monty_types::{
+    ExcData, JsonErrorData, MontyException, ResourceError, ResourceTracker, StackFrame, SystemExitCode,
+    UnicodeErrorData, UnicodeErrorObject,
+};
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{DropWithContext, HeapId, HeapRead},
+    heap::{DropWithContext, HeapId, HeapRead, HeapReadMut},
     intern::{Interns, StaticStrings, StringId},
     parse::CodeRange,
     py_value::PyValue,
@@ -21,6 +24,7 @@ use crate::{
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
         long_int::INT_MAX_STR_DIGITS,
+        sequence::SequenceItems,
         str::{PyStr, StringRepr, string_repr_fmt},
     },
     value::Value,
@@ -3084,11 +3088,19 @@ pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
 }
 
 impl ExcTypeExt for ExcType {
-    /// Allocates an exception for constructors like `ValueError('message')`.
-    /// Currently supports zero or one string argument.
+    /// `StopIteration` takes an optional argument. `SystemExit` accepts any positional arguments.
     fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        if self == Self::StopIteration {
-            return stop_iteration_call(vm, args);
+        match self {
+            Self::StopIteration => return stop_iteration_call(vm, args),
+            Self::SystemExit => {
+                let args = args.reject_kwargs("SystemExit", vm.heap)?;
+                let items = match args {
+                    ArgValues::ArgsKargs { args, .. } => SmallVec::from_vec(args),
+                    inline => inline.into_parts().0.collect(),
+                };
+                return Ok(system_exit_value(vm, allocate_tuple(items, vm.heap)));
+            }
+            _ => {}
         }
         defer_drop!(args, vm);
         let exc = match args {
@@ -3126,36 +3138,155 @@ fn stop_iteration_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     };
     let exception = SimpleException::new(ExcType::StopIteration, message);
     Ok(Value::allocate(
-        ExceptionValue {
-            exception,
-            value: value.map(Box::new),
-        },
+        ExceptionValue::with_argument(exception, value),
         vm.heap,
     ))
 }
 
-/// A heap-resident exception: the exception itself, plus the arbitrary value a
-/// `StopIteration` carries, which a [`SimpleException`] cannot own.
-///
-/// The value keeps its identity, so `return obj` in a generator reaches
-/// `except StopIteration as e: e.value is obj`. Flattened so dumps written
-/// before the value existed still load.
+/// Constructs a `SystemExit` from its positional argument tuple, which can be a named tuple.
+pub(crate) fn system_exit_value(vm: &VM<'_>, args: Value) -> Value {
+    let args_id = args.into_ref_id().expect("exception args are a tuple");
+    let items = SequenceItems::from_tuple(vm.heap.get(args_id)).expect("exception args are a tuple");
+    let code = match items.len() {
+        0 => None,
+        1 => Some(items.clone_item(0, vm.heap)),
+        _ => Some(value_from_heap_id(Some(args_id), vm)),
+    };
+    let (message, data) = exit_status(code.as_ref(), vm);
+    Value::allocate(
+        ExceptionValue {
+            exception: SimpleException::new(ExcType::SystemExit, message).with_data(data),
+            value: Some(Box::new(ExceptionArgument::Exit {
+                args: args_id,
+                code: code.unwrap_or(Value::None),
+            })),
+        },
+        vm.heap,
+    )
+}
+
+fn exit_status(code: Option<&Value>, vm: &VM<'_>) -> (Option<String>, ExcData) {
+    match code.map(|value| value.py_value(vm)) {
+        None => (None, ExcData::None),
+        Some(PyValue::None) => (Some("None".to_owned()), ExcData::SystemExit(SystemExitCode::None)),
+        Some(PyValue::Bool(value)) => (
+            Some(if value { "True" } else { "False" }.to_owned()),
+            ExcData::SystemExit(SystemExitCode::Bool(value)),
+        ),
+        Some(PyValue::Int(value)) => {
+            let code = value.to_i64(vm).unwrap_or(-1);
+            (Some(code.to_string()), ExcData::SystemExit(SystemExitCode::Int(code)))
+        }
+        Some(PyValue::Str(_)) => (None, ExcData::None),
+        Some(_) => (Some(String::new()), ExcData::None),
+    }
+}
+
+/// Renders the status of an uncaught `SystemExit` carrying a non-scalar object.
+pub(crate) fn render_system_exit(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<String>> {
+    let Some(exc) = value.get_as::<ExceptionValue>(vm.heap) else {
+        return Ok(None);
+    };
+    if !matches!(exc.data, ExcData::None) {
+        return Ok(None);
+    }
+    let Some(code) = exc.value.as_deref().map(ExceptionArgument::value) else {
+        return Ok(None);
+    };
+    if matches!(code.py_value(vm), PyValue::None | PyValue::Str(_)) {
+        return Ok(None);
+    }
+    let code = code.clone_with_heap(vm.heap);
+    defer_drop!(code, vm);
+    let text = match code.py_str(vm) {
+        Ok(text) => text,
+        Err(RunError::Exc(_)) => return Ok(Some(String::new())),
+        Err(error) => return Err(error),
+    };
+    defer_drop!(text, vm);
+    let PyValue::Str(text) = text.py_value(vm) else {
+        return Ok(Some(String::new()));
+    };
+    let text = text.as_str(vm);
+    vm.heap.tracker.check_allocation(text.len())?;
+    Ok(Some(text.to_owned()))
+}
+
+/// The optional Python argument keeps its identity in handlers.
+/// Flattening preserves the serialized fields used by older dumps.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExceptionValue {
     #[serde(flatten)]
     pub(crate) exception: SimpleException,
-    /// Owned: the `StopIteration.value`, `None` when it was never given. Boxed
-    /// so the payload stays inside `HeapData`'s 64-bit size.
+    /// Boxed to keep the exception within the size of `HeapData`.
     #[serde(rename = "V", default, skip_serializing_if = "Option::is_none")]
-    pub(crate) value: Option<Box<Value>>,
+    pub(crate) value: Option<Box<ExceptionArgument>>,
+}
+
+/// Single arguments retain their original dump encoding. `SystemExit` owns its original args and mutable code.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum ExceptionArgument {
+    Exit { args: HeapId, code: Value },
+    Single(Value),
+}
+
+impl ExceptionArgument {
+    fn value(&self) -> &Value {
+        match self {
+            Self::Exit { code, .. } | Self::Single(code) => code,
+        }
+    }
+
+    pub(crate) fn dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        match self {
+            Self::Exit { args, code } => {
+                stack.push(*args);
+                code.py_dec_ref_ids(stack);
+            }
+            Self::Single(value) => value.py_dec_ref_ids(stack),
+        }
+    }
 }
 
 impl ExceptionValue {
-    /// A new reference to `StopIteration.value`: the stored value, else the message
-    /// of one built from text alone (raised by the host), else `None`.
-    pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
+    pub(crate) fn with_argument(exception: SimpleException, value: Option<Value>) -> Self {
+        Self {
+            exception,
+            value: value.map(|value| Box::new(ExceptionArgument::Single(value))),
+        }
+    }
+
+    pub(crate) fn owned_arg_ids(&self) -> impl Iterator<Item = HeapId> {
+        self.exit_args()
+            .into_iter()
+            .chain(self.value.as_ref().and_then(|arg| arg.value().ref_id()))
+    }
+
+    /// Copies the message for a raised or exported exception, including a heap-backed string exit code.
+    pub(crate) fn copy_message(&self, vm: &VM<'_>) -> RunResult<Option<String>> {
+        let exit_text = match self.value.as_deref() {
+            Some(ExceptionArgument::Exit { code, .. }) => code.as_str(vm),
+            _ => None,
+        };
+        let message = exit_text.or(self.arg.as_deref());
+        if let Some(text) = message {
+            vm.heap.tracker.check_allocation(text.len())?;
+        }
+        Ok(message.map(str::to_owned))
+    }
+
+    fn exit_args(&self) -> Option<HeapId> {
+        match self.value.as_deref() {
+            Some(ExceptionArgument::Exit { args, .. }) => Some(*args),
+            _ => None,
+        }
+    }
+
+    /// Returns the stored argument, the message of a text-only exception, or `None`.
+    pub(crate) fn argument_or_message(&self, vm: &VM<'_>) -> Value {
         match (&self.value, &self.exception.arg) {
-            (Some(value), _) => value.clone_with_heap(vm.heap),
+            (Some(value), _) => value.value().clone_with_heap(vm.heap),
             (None, Some(message)) => Value::from_str(message.as_str(), vm.heap),
             (None, None) => Value::None,
         }
@@ -3164,7 +3295,13 @@ impl ExceptionValue {
 
 impl From<SimpleException> for ExceptionValue {
     fn from(exception: SimpleException) -> Self {
-        Self { exception, value: None }
+        let value = match (exception.exc_type, &exception.data) {
+            (ExcType::SystemExit, ExcData::SystemExit(SystemExitCode::None)) => Some(Value::None),
+            (ExcType::SystemExit, ExcData::SystemExit(SystemExitCode::Bool(value))) => Some(Value::Bool(*value)),
+            (ExcType::SystemExit, ExcData::SystemExit(SystemExitCode::Int(value))) => Some(Value::Int(*value)),
+            _ => None,
+        };
+        Self::with_argument(exception, value)
     }
 }
 
@@ -3206,12 +3343,7 @@ pub(crate) struct SimpleException {
 /// rebuilt from a copy, such as after a nested synchronous call.
 impl Clone for SimpleException {
     fn clone(&self) -> Self {
-        Self {
-            exc_type: self.exc_type,
-            arg: self.arg.clone(),
-            data: self.data.clone(),
-            chain: None,
-        }
+        self.clone_with_message(self.arg.clone())
     }
 }
 
@@ -3248,6 +3380,11 @@ impl From<MontyException> for SimpleException {
 }
 
 impl SimpleException {
+    /// The heap exception retains ownership of its chained exceptions.
+    pub(crate) fn clone_with_message(&self, arg: Option<String>) -> Self {
+        Self::new(self.exc_type, arg).with_data(self.data.clone())
+    }
+
     /// Creates a new exception with the given type and optional argument message.
     #[must_use]
     pub fn new(exc_type: ExcType, arg: Option<String>) -> Self {
@@ -3296,6 +3433,17 @@ impl SimpleException {
     #[must_use]
     pub fn arg(&self) -> Option<&String> {
         self.arg.as_ref()
+    }
+
+    pub(crate) fn exit_code(&self) -> Option<SystemExitCode> {
+        match self.data {
+            ExcData::SystemExit(code) => Some(code),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_message(&mut self, message: String) {
+        self.arg = Some(message);
     }
 
     /// str() for an exception
@@ -3370,46 +3518,79 @@ impl SimpleException {
     }
 }
 
+impl<'h> HeapReadMut<'h, ExceptionValue> {
+    pub(crate) fn set_exit_code(&self, code: Value, vm: &mut VM<'h>) {
+        let (message, data) = exit_status(Some(&code), vm);
+        if let Some(ExceptionArgument::Exit { code: old, .. }) = self.get_mut(vm.heap).value.as_deref_mut() {
+            mem::replace(old, code).drop_with(vm);
+        } else {
+            // A text-only or scalar exception from the host has no argument tuple yet.
+            let args = self.args_tuple(vm).into_ref_id().expect("exception args are a tuple");
+            let old = self
+                .get_mut(vm.heap)
+                .value
+                .replace(Box::new(ExceptionArgument::Exit { args, code }));
+            if let Some(old) = old {
+                let ExceptionArgument::Single(value) = *old else {
+                    unreachable!()
+                };
+                value.drop_with(vm);
+            }
+        }
+        let exc = self.get_mut(vm.heap);
+        exc.arg = message;
+        exc.data = data;
+    }
+}
+
 impl<'h> HeapRead<'h, ExceptionValue> {
     pub(crate) fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         Type::from(self.get(vm.heap).exc_type).into()
     }
 
-    /// Gets `args`, exception chaining attributes and `StopIteration.value`.
-    /// Returns `None` for all other attributes.
+    /// Reads exception arguments, chaining attributes, or type-specific attributes.
     pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
         let name = attr.static_string(vm);
         let exc = self.get(vm.heap);
         let value = match name {
-            Some(StaticStrings::DunderCause) => chained_value(exc.cause(), vm),
-            Some(StaticStrings::DunderContext) => chained_value(exc.context(), vm),
+            Some(StaticStrings::DunderCause) => value_from_heap_id(exc.cause(), vm),
+            Some(StaticStrings::DunderContext) => value_from_heap_id(exc.context(), vm),
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
-            Some(StaticStrings::Args) => match &exc.value {
-                Some(value) => allocate_tuple(smallvec![value.clone_with_heap(vm.heap)], vm.heap),
-                None => args_tuple(exc.arg.as_deref(), vm),
-            },
-            Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
+            Some(StaticStrings::Args) => self.args_tuple(vm),
+            Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.argument_or_message(vm),
+            _ if exc.exc_type == ExcType::SystemExit && attr.as_str(vm) == "code" => exc.argument_or_message(vm),
             _ => return None,
         };
         Some(CallResult::Value(value))
     }
 
-    /// `repr(exc)`, formatting a `StopIteration` value with its own `repr`.
+    /// `repr(exc)`, formatting an owned argument with its own `repr`.
     pub(crate) fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        let Some(value) = self.stop_value(vm) else {
+        if let Some(id) = self.get(vm.heap).exit_args()
+            && SequenceItems::from_tuple(vm.heap.get(id))
+                .expect("exception args are a tuple")
+                .len()
+                != 1
+        {
+            write!(f, "{}", self.get(vm.heap).exc_type)?;
+            let args = value_from_heap_id(Some(id), vm);
+            defer_drop!(args, vm);
+            return args.py_repr_fmt(f, vm, heap_ids);
+        }
+        let Some(value) = self.argument_value(vm) else {
             return Ok(self.get(vm.heap).exception.py_repr_fmt(f)?);
         };
         defer_drop!(value, vm);
         // The value can hold the exception itself, or nest exceptions arbitrarily deep.
         let mut guard = vm.recursion_guard()?;
-        f.write_str("StopIteration(")?;
+        write!(f, "{}(", self.get(guard.heap).exc_type)?;
         value.py_repr_fmt(f, &mut guard, heap_ids)?;
         Ok(f.write_char(')')?)
     }
 
-    /// `str(exc)`: a `StopIteration` value's own `str`, else the message.
+    /// `str(exc)`: the owned argument's `str`, or the message.
     pub(crate) fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        let Some(value) = self.stop_value(vm) else {
+        let Some(value) = self.argument_value(vm) else {
             return Ok(Value::from_str(self.get(vm.heap).exception.py_str(), vm.heap));
         };
         defer_drop!(value, vm);
@@ -3417,12 +3598,28 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         value.py_str(&mut guard)
     }
 
-    /// A new reference to the `StopIteration` value, released before it is formatted.
-    fn stop_value(&self, vm: &VM<'h>) -> Option<Value> {
-        self.get(vm.heap)
-            .value
-            .as_ref()
-            .map(|value| value.clone_with_heap(vm.heap))
+    fn args_tuple(&self, vm: &VM<'h>) -> Value {
+        let exc = self.get(vm.heap);
+        if let Some(id) = exc.exit_args() {
+            value_from_heap_id(Some(id), vm)
+        } else if let Some(value) = &exc.value {
+            allocate_tuple(smallvec![value.value().clone_with_heap(vm.heap)], vm.heap)
+        } else {
+            args_tuple(exc.arg.as_deref(), vm)
+        }
+    }
+
+    fn argument_value(&self, vm: &VM<'h>) -> Option<Value> {
+        let exc = self.get(vm.heap);
+        if let Some(id) = exc.exit_args() {
+            let args = SequenceItems::from_tuple(vm.heap.get(id)).expect("exception args are a tuple");
+            return Some(match args.len() {
+                0 => Value::from_str("", vm.heap),
+                1 => args.clone_item(0, vm.heap),
+                _ => value_from_heap_id(Some(id), vm),
+            });
+        }
+        exc.value.as_ref().map(|arg| arg.value().clone_with_heap(vm.heap))
     }
 }
 
@@ -3435,8 +3632,8 @@ fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
     allocate_tuple(elements, vm.heap)
 }
 
-/// A new reference to a chained exception, or `None`.
-fn chained_value(id: Option<HeapId>, vm: &VM<'_>) -> Value {
+/// Returns an owned reference, or None for an absent link.
+fn value_from_heap_id(id: Option<HeapId>, vm: &VM<'_>) -> Value {
     match id {
         Some(id) => {
             vm.heap.inc_ref(id);
@@ -3593,7 +3790,7 @@ impl ExceptionRaise {
 /// Heap bytes a clone of `data` allocates for its boxed structured payload.
 fn exc_data_clone_size(data: &ExcData) -> usize {
     match data {
-        ExcData::None => 0,
+        ExcData::None | ExcData::SystemExit(_) => 0,
         ExcData::Unicode(data) => mem::size_of::<UnicodeErrorData>()
             .saturating_add(data.encoding.len())
             .saturating_add(data.reason.len())
@@ -3715,6 +3912,12 @@ impl From<fmt::Error> for RunError {
 }
 
 impl RunError {
+    /// Checks the live memory budget before copying the exception for delivery or replay.
+    pub(crate) fn checked_clone(&self, tracker: &ResourceTracker) -> Result<Self, ResourceError> {
+        tracker.check_allocation(self.clone_allocation_size())?;
+        Ok(self.clone())
+    }
+
     /// Heap bytes a clone allocates for its exception payload, excluding the inline value.
     pub(crate) fn clone_allocation_size(&self) -> usize {
         match self {
@@ -3812,5 +4015,49 @@ fn format_param_names(names: &[&str]) -> String {
             let rest: Vec<_> = names[..names.len() - 1].iter().map(|n| format!("'{n}'")).collect();
             format!("{}, and '{last}'", rest.join(", "))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use monty_types::ResourceLimits;
+
+    use super::*;
+    use crate::{
+        args::KwargsValues,
+        heap::Heap,
+        run::{Program, SessionTables},
+        types::{List, Tuple},
+    };
+
+    #[test]
+    fn system_exit_reuses_positional_storage() {
+        let mut heap = Heap::new(16, ResourceTracker::default());
+        Program::for_tests().with_test_vm(&mut heap, &mut SessionTables::default(), |vm| {
+            let items = vec![Value::Int(1), Value::Int(2), Value::Int(3)];
+            let buffer = items.as_ptr();
+            let args = ArgValues::from_parts(items, KwargsValues::Empty);
+            let exc = ExcType::SystemExit.call(vm, args).unwrap();
+            let args_id = exc.get_as::<ExceptionValue>(vm.heap).unwrap().exit_args().unwrap();
+            let tuple = vm.heap.read_as::<Tuple>(args_id).unwrap();
+            assert_eq!(tuple.get(vm.heap).as_slice().as_ptr(), buffer);
+            drop(tuple);
+            exc.drop_with(vm);
+        });
+    }
+
+    #[test]
+    fn exit_status_formatter_reports_growth_failure() {
+        let mut heap = Heap::new(16, ResourceTracker::default());
+        Program::for_tests().with_test_vm(&mut heap, &mut SessionTables::default(), |vm| {
+            let list = Value::allocate(List::new(vec![]), vm.heap);
+            let args = allocate_tuple(smallvec![list], vm.heap);
+            let exc = system_exit_value(vm, args);
+            // "[]" fits in three bytes, but the formatter's initial reservation does not.
+            vm.heap.tracker.tighten_limits(&ResourceLimits::default().max_memory(3));
+            let error = render_system_exit(&exc, vm).unwrap_err();
+            assert!(matches!(error, RunError::UncatchableExc(e) if e.exc.exc_type() == ExcType::MemoryError));
+            exc.drop_with(vm);
+        });
     }
 }

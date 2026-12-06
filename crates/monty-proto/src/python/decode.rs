@@ -8,7 +8,7 @@ use std::{
 };
 
 use monty_types::{
-    BuiltinsFunctions, MontyException, MontyObject,
+    BuiltinsFunctions, ExcData, MontyException, MontyObject,
     unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 use pyo3::{
@@ -192,8 +192,13 @@ impl<'a> Decoder<'a, '_> {
                 Ok(PyFrozenSet::new(py, self.children(items))?.into_any().unbind())
             }
             // the exception instance as a value (not raised)
-            MontyNode::Exception { exc_type, arg } => {
-                let exc = exc_monty_to_py(py, MontyException::new(*exc_type, arg.clone()));
+            MontyNode::Exception {
+                exc_type,
+                arg,
+                exit_code,
+            } => {
+                let data = exit_code.map_or(ExcData::None, ExcData::SystemExit);
+                let exc = exc_monty_to_py(py, MontyException::new(*exc_type, arg.clone()).with_data(data));
                 Ok(exc.into_value(py).into_any())
             }
             MontyNode::Date(date) => PyDate::new(py, date.year, date.month, date.day)

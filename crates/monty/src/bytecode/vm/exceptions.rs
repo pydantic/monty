@@ -4,13 +4,14 @@ use std::fmt::{self, Write};
 
 use monty_types::ResourceError;
 
-use super::VM;
+use super::{FrameResult, VM};
 use crate::{
     builtins::Builtins,
     bytecode::code::HandlerKind,
     defer_drop,
     exception_private::{
         ExcType, ExcTypeExt, ExceptionRaise, ExceptionValue, RawStackFrame, RunError, RunResult, SimpleException,
+        render_system_exit,
     },
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
@@ -61,10 +62,18 @@ enum ExceptionHandlingResult {
     /// The error should be returned to the VM caller.
     Unhandled(RunError),
     /// The newly activated task has an exception to handle before running bytecode.
-    NextTask(RunError),
+    NextTask(RunError, Option<Value>),
 }
 
 impl VM<'_> {
+    /// Records the call site where a child exit crosses back into the caller.
+    pub(super) fn add_exit_caller(&self, mut error: RunError) -> RunError {
+        if let RunError::Exc(raised) = &mut error {
+            raised.add_caller_frame(self.current_position(), self.current_frame_name(), false);
+        }
+        error
+    }
+
     /// Returns the current function name, or `<module>` outside a function.
     fn current_frame_name(&self) -> StringId {
         match self.current_frame().function_id {
@@ -134,7 +143,10 @@ impl VM<'_> {
     pub(super) fn make_exception(&mut self, exc_value: &Value, is_raise: bool) -> RunError {
         let simple_exc = match exc_value {
             // Exception instance on heap
-            value if let Some(exc) = value.get_as::<ExceptionValue>(self.heap) => exc.exception.clone(),
+            value if let Some(exc) = value.get_as::<ExceptionValue>(self.heap) => match exc.copy_message(self) {
+                Ok(message) => exc.clone_with_message(message),
+                Err(error) => return error,
+            },
             // Exception type (e.g., `raise ValueError` instead of `raise ValueError()`)
             // Instantiate with no message
             Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
@@ -447,7 +459,10 @@ impl VM<'_> {
             match self.handle_exception_step(error, raised.take()) {
                 ExceptionHandlingResult::Caught => return None,
                 ExceptionHandlingResult::Unhandled(error) => return Some(error),
-                ExceptionHandlingResult::NextTask(next_error) => error = next_error,
+                ExceptionHandlingResult::NextTask(next_error, value) => {
+                    error = next_error;
+                    raised = value;
+                }
             }
         }
     }
@@ -573,6 +588,24 @@ impl VM<'_> {
                 // No more frames - exception is unhandled
                 let is_spawned = this.is_spawned_task();
 
+                if let RunError::Exc(raised) = &mut error
+                    && raised.exc.exc_type() == ExcType::SystemExit
+                {
+                    if is_spawned {
+                        let (value, vm) = exc_guard.into_parts();
+                        return match vm.exit_event_loop(error, value) {
+                            Ok((error, value)) => ExceptionHandlingResult::NextTask(error, value),
+                            Err(error) => ExceptionHandlingResult::Unhandled(error),
+                        };
+                    }
+                    let (value, vm) = exc_guard.as_parts_mut();
+                    match render_system_exit(value, vm) {
+                        Ok(Some(message)) => raised.exc.set_message(message),
+                        Ok(None) => {}
+                        Err(error) => return ExceptionHandlingResult::Unhandled(error),
+                    }
+                }
+
                 // Drop exc_value before potentially switching tasks
                 drop(exc_guard);
 
@@ -583,16 +616,34 @@ impl VM<'_> {
                             // Switched to next task - continue execution
                             ExceptionHandlingResult::Caught
                         }
-                        Err(next_error) => ExceptionHandlingResult::NextTask(next_error),
+                        Err(next_error) => ExceptionHandlingResult::NextTask(next_error, None),
                     };
                 }
 
                 return ExceptionHandlingResult::Unhandled(error);
             }
 
+            if matches!(this.current_frame().result, FrameResult::AsyncioRunCleanup) {
+                let replacement =
+                    if error.is_catchable(ExcType::SystemExit) || error.is_catchable(ExcType::KeyboardInterrupt) {
+                        Some((error, exc_guard.into_parts().0))
+                    } else {
+                        drop(exc_guard);
+                        None
+                    };
+                let (error, value) = self.finish_exit_cleanup(replacement);
+                return ExceptionHandlingResult::NextTask(error, Some(value));
+            }
+
             // Get the caller's call-site offset before popping frame.
             // This is where the caller invoked the function that's failing.
             let call_offset = this.current_frame().call_offset;
+            if matches!(this.current_frame().result, FrameResult::AsyncioRun)
+                && !this.is_spawned_task()
+                && matches!(&error, RunError::Exc(raised) if raised.exc.exc_type() == ExcType::SystemExit)
+            {
+                this.scheduler.finish_event_loop(this.heap);
+            }
 
             // A raising module body must not stay cached; checked before the pop.
             let is_initializer = this.current_frame().is_initializer;

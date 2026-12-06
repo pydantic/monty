@@ -448,6 +448,7 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
+            Self::CancelledError => 174,
         }
     }
 
@@ -1228,6 +1229,8 @@ native_types! {
     StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
     MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
     Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
+    /// Cancellation delivered at an await.
+    CancelledError("asyncio.exceptions.CancelledError", BaseException).exc(ExcType::CancelledError),
 }
 
 #[cfg(test)]

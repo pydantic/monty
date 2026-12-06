@@ -20,7 +20,7 @@ use num_bigint::BigInt;
 
 use crate::{
     builtins::BuiltinsFunctions,
-    exceptions::ExcType,
+    exceptions::{ExcType, SystemExitCode},
     object::{
         MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType,
     },
@@ -97,6 +97,9 @@ pub enum MontyNode {
         exc_type: ExcType,
         /// Optional string argument passed to the exception constructor.
         arg: Option<String>,
+        /// Scalar exit status when the exception is `SystemExit`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<SystemExitCode>,
     },
     /// A builtin type object; a non-builtin class is a [`ClassType`](Self::ClassType) node.
     Type(MontyType),
@@ -411,12 +414,14 @@ impl PartialEq for MontyNode {
                 Self::Exception {
                     exc_type: a_type,
                     arg: a_arg,
+                    exit_code: a_code,
                 },
                 Self::Exception {
                     exc_type: b_type,
                     arg: b_arg,
+                    exit_code: b_code,
                 },
-            ) => a_type == b_type && a_arg == b_arg,
+            ) => a_type == b_type && a_arg == b_arg && a_code == b_code,
             (Self::Type(a), Self::Type(b)) => a == b,
             (Self::BuiltinFunction(a), Self::BuiltinFunction(b)) => a == b,
             (Self::FileHandle(a), Self::FileHandle(b)) => {

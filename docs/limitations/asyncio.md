@@ -5,8 +5,6 @@ external calls. The sandbox schedules its own tasks; host event loops execute ex
 
 ## Module surface
 
-The `asyncio` module exposes these functions, the `Task` type and one exception:
-
 - `asyncio.run(coro)` — runs a coroutine to completion. Returns the value
     the coroutine `return`s, or re-raises an exception from it.
 - `asyncio.create_task(coro, *, name=None)` — schedules a coroutine, or adopts
@@ -28,6 +26,7 @@ The `asyncio` module exposes these functions, the `Task` type and one exception:
     [below](#asynciosleep-waits-at-the-call-not-at-the-await).
 - `asyncio.Task` — the type returned by `create_task`; constructing one
     directly is not supported.
+- `asyncio.CancelledError` — raised in the main coroutine when a child exits the loop with `SystemExit`.
 - `asyncio.InvalidStateError` — raised by `Task.result()` and `Task.exception()`
     while the task is pending.
 - `asyncio.FIRST_COMPLETED`, `asyncio.FIRST_EXCEPTION` and
@@ -82,6 +81,12 @@ Each `exception()` call builds a new exception object, so
 
 `context=` and `eager_start=` are rejected as unexpected keyword arguments;
 `create_task` accepts only `name`.
+
+An uncaught `SystemExit` from a spawned task cancels the main coroutine at its await. Its cleanup runs before
+the original `SystemExit` reaches the caller of `asyncio.run()`, even if the main coroutine catches cancellation.
+A new `SystemExit` or `KeyboardInterrupt` raised during cleanup takes precedence.
+When `SystemExit` leaves `asyncio.run()`, Monty discards the other pending tasks without injecting `CancelledError`, so their pending `finally` blocks do
+not run.
 
 These `Task` attributes raise `AttributeError`: `cancelling`, `uncancel`,
 `set_result`, `set_exception`, `add_done_callback`, `remove_done_callback`,

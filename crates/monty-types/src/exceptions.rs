@@ -244,7 +244,7 @@ fn frames_are_identical(a: &StackFrame, b: &StackFrame) -> bool {
 /// `pydantic_monty/__init__.py`. Both are hand-written, so `monty-proto`'s `exc_type_bridges` test
 /// reads them and pins them here — adding a variant without wiring the bridges fails that test.
 /// Explicit discriminants are permanent exception-class identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x1e4e_16e0_f0a7_88c2)]
+#[monty_macros::explicit_discriminants(checksum = 0x9538_0d57_85ef_83b0)]
 #[derive(
     Debug,
     Clone,
@@ -454,11 +454,11 @@ pub enum ExcType {
     /// `Task.exception()` while the task is still pending.
     #[strum(serialize = "asyncio.exceptions.InvalidStateError")]
     InvalidStateError = 56,
+    /// Cancellation delivered to a suspended coroutine.
+    #[strum(serialize = "asyncio.exceptions.CancelledError")]
+    CancelledError = 58,
 }
-/// Structured payload attached to exception types whose CPython counterparts
-/// carry more than a message. Currently unicode and json decode errors have
-/// one; the enum leaves room for future variants (e.g. `OSError`'s
-/// `errno`/`filename`) without another field on every exception.
+/// Structured exception fields preserved across the host boundary.
 #[derive(Debug, Clone, Default, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ExcData {
     /// No structured payload — every exception type without a variant below.
@@ -471,6 +471,16 @@ pub enum ExcData {
     /// `json.JSONDecodeError` attribute fields. Boxed like
     /// [`ExcData::Unicode`] to keep the enum small.
     Json(Box<JsonErrorData>),
+    /// Scalar argument to a raised `SystemExit`.
+    SystemExit(SystemExitCode),
+}
+
+/// Arguments that map directly to a process exit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SystemExitCode {
+    None,
+    Bool(bool),
+    Int(i64),
 }
 
 impl ExcData {

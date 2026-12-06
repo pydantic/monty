@@ -240,6 +240,8 @@ pub struct Exception {
     pub exc_type: crate::budgeted_prost::alloc::string::String,
     #[prost(string, optional, tag = "2")]
     pub arg: ::core::option::Option<crate::budgeted_prost::alloc::string::String>,
+    #[prost(message, optional, tag = "3")]
+    pub system_exit: ::core::option::Option<SystemExitData>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, crate::budgeted_prost::Message)]
 #[prost(prost_path = "crate::budgeted_prost")]
@@ -381,7 +383,7 @@ pub struct RaisedException {
 #[derive(Clone, PartialEq, Eq, Hash, crate::budgeted_prost::Message)]
 #[prost(prost_path = "crate::budgeted_prost")]
 pub struct ExcData {
-    #[prost(oneof = "exc_data::Kind", tags = "1, 2")]
+    #[prost(oneof = "exc_data::Kind", tags = "1, 2, 3")]
     pub kind: ::core::option::Option<exc_data::Kind>,
 }
 /// Nested message and enum types in `ExcData`.
@@ -393,6 +395,26 @@ pub mod exc_data {
         Unicode(super::UnicodeErrorData),
         #[prost(message, tag = "2")]
         Json(super::JsonErrorData),
+        #[prost(message, tag = "3")]
+        SystemExit(super::SystemExitData),
+    }
+}
+/// An unset code represents an explicit None argument.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, crate::budgeted_prost::Message)]
+#[prost(prost_path = "crate::budgeted_prost")]
+pub struct SystemExitData {
+    #[prost(oneof = "system_exit_data::Code", tags = "1, 2")]
+    pub code: ::core::option::Option<system_exit_data::Code>,
+}
+/// Nested message and enum types in `SystemExitData`.
+pub mod system_exit_data {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, crate::budgeted_prost::Oneof)]
+    #[prost(prost_path = "crate::budgeted_prost")]
+    pub enum Code {
+        #[prost(bool, tag = "1")]
+        Boolean(bool),
+        #[prost(sint64, tag = "2")]
+        Integer(i64),
     }
 }
 /// CPython's UnicodeDecodeError/UnicodeEncodeError constructor fields

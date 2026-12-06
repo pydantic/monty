@@ -14,7 +14,7 @@ use smallvec::{SmallVec, smallvec};
 use super::{FrameNamespace, GeneratorRole, exceptions::CaughtException};
 use crate::{
     asyncio::{Awaiter, CallId, TaskId},
-    exception_private::RunResult,
+    exception_private::{RunError, RunResult},
     heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapReadOutput, HeapReader},
     intern::{FunctionId, StringId},
     value::Value,
@@ -142,6 +142,8 @@ impl Task {
 /// Selecting that task consumes its queue entry and resume result before bytecode can run.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Scheduler {
+    /// Child SystemExit saved while the main coroutine handles cancellation.
+    pub(super) pending_exit: Option<Box<(RunError, Value)>>,
     /// All tasks keyed by their `TaskId`.
     tasks: AHashMap<TaskId, Task>,
     /// Tasks ready to execute or raise a pending exception.
@@ -179,6 +181,7 @@ impl Scheduler {
         let mut tasks = AHashMap::new();
         tasks.insert(main_task_id, main_task);
         Self {
+            pending_exit: None,
             tasks,
             ready_queue: ReadyQueue::default(), // Main task is current, not in ready queue
             current_task: Some(main_task_id),
@@ -485,9 +488,25 @@ impl Scheduler {
         self.tasks.len()
     }
 
+    /// The main frames are back in the VM. Discard outstanding wakeups and keep call IDs unique.
+    pub fn finish_event_loop(&mut self, heap: &mut HeapReader<'_>) {
+        self.clear_tasks(heap);
+        self.ready_queue = ReadyQueue::default();
+        let main = TaskId::default();
+        self.tasks.insert(main, Task::new(main, None, None));
+        self.current_task = Some(main);
+    }
+
     /// Cleans up all scheduler resources: the pending-future inc_refs and
     /// every remaining task (via [`Scheduler::cancel_task`]).
     pub fn cleanup(&mut self, heap: &mut HeapReader<'_>) {
+        if let Some(exit) = self.pending_exit.take() {
+            exit.1.drop_with(heap);
+        }
+        self.clear_tasks(heap);
+    }
+
+    fn clear_tasks(&mut self, heap: &mut HeapReader<'_>) {
         // Release the inc_refs the scheduler holds on each pending future.
         for (_, future_id) in mem::take(&mut self.pending_externals) {
             heap.dec_ref(future_id);
@@ -502,6 +521,22 @@ impl Scheduler {
 /// Default for scheduler dumps written before automatic Task names existed.
 fn default_next_task_name() -> u32 {
     2
+}
+
+#[cfg(test)]
+mod tests {
+    use monty_types::ResourceTracker;
+
+    use super::*;
+
+    #[test]
+    fn finishing_event_loop_drops_stale_ready_slots() {
+        let mut scheduler = Scheduler::new();
+        scheduler.requeue_current();
+        let mut heap = Heap::new(0, ResourceTracker::default());
+        HeapReader::with(&mut heap, &mut (), |heap, ()| scheduler.finish_event_loop(heap));
+        assert!(scheduler.ready_queue.entries.is_empty());
+    }
 }
 
 impl Default for Scheduler {

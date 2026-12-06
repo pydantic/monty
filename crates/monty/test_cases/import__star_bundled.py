@@ -39,6 +39,7 @@ IMPLEMENTED = [
         asyncio,
         [
             'ALL_COMPLETED',
+            'CancelledError',
             'FIRST_COMPLETED',
             'FIRST_EXCEPTION',
             'InvalidStateError',

@@ -56,8 +56,6 @@ use crate::{exception_private::RunResult, heap::Heap, value::Value};
 pub struct StringBuilder<'t> {
     inner: String,
     tracker: &'t ResourceTracker,
-    /// Capacity already approved by the tracker.
-    approved_capacity: usize,
     /// Tracker error captured during a [`fmt::Write`] call. `fmt::Error` is
     /// payload-free, so we stash the real error here and surface it via
     /// [`finish`](Self::finish) or [`finish_raw`](Self::finish_raw). Direct
@@ -75,18 +73,15 @@ impl<'t> StringBuilder<'t> {
         Self {
             inner: String::new(),
             tracker,
-            approved_capacity: 0,
             pending_error: None,
         }
     }
 
     /// Existing capacity is already tracker-accounted; only later growth needs preflight.
     pub fn from_existing(inner: String, tracker: &'t ResourceTracker) -> Self {
-        let approved_capacity = inner.capacity();
         Self {
             inner,
             tracker,
-            approved_capacity,
             pending_error: None,
         }
     }
@@ -101,7 +96,6 @@ impl<'t> StringBuilder<'t> {
         Ok(Self {
             inner: String::with_capacity(capacity),
             tracker,
-            approved_capacity: capacity,
             pending_error: None,
         })
     }
@@ -161,7 +155,13 @@ impl<'t> StringBuilder<'t> {
     }
 
     fn ensure(&mut self, needed: usize) -> Result<(), ResourceError> {
-        approve_growth(&mut self.approved_capacity, needed, self.tracker)
+        let mut capacity = self.inner.capacity();
+        if needed > capacity {
+            // Match String's minimum nonempty capacity and reserve exactly what we checked.
+            approve_growth(&mut capacity, needed.max(8), self.tracker)?;
+            self.inner.reserve_exact(capacity - self.inner.len());
+        }
+        Ok(())
     }
 }
 

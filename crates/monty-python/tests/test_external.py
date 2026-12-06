@@ -456,6 +456,7 @@ def test_external_function_json_decode_error_missing_attributes(monty_run: RunMo
         (binascii.Error, 'binascii.Error'),
         (binascii.Incomplete, 'binascii.Incomplete'),
         (statistics.StatisticsError, 'statistics.StatisticsError'),
+        (asyncio.CancelledError, 'asyncio.exceptions.CancelledError'),
         (asyncio.InvalidStateError, 'asyncio.exceptions.InvalidStateError'),
     ],
 )
@@ -555,6 +556,7 @@ caught
         (json.JSONDecodeError, 'json.JSONDecodeError', ValueError),
         (re.error, 're.PatternError', Exception),
         (statistics.StatisticsError, 'statistics.StatisticsError', ValueError),
+        (asyncio.CancelledError, 'asyncio.CancelledError', BaseException),
         (asyncio.InvalidStateError, 'asyncio.InvalidStateError', Exception),
     ],
 )

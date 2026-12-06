@@ -1,8 +1,12 @@
 # Modified from python/typeshed's stdlib/sys/__init__.pyi for Monty's sys module.
-from typing import Any, Final, Literal, TextIO, final, type_check_only
+from typing import Any, Final, Literal, Never, TextIO, final, type_check_only
 
 from _typeshed import MaybeNone, structseq
 from typing_extensions import TypeAlias
+
+_ExitCode: TypeAlias = object
+
+def exit(status: object = None, /) -> Never: ...
 
 stdin: None
 __stdin__: None

@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from io import BufferedReader, BufferedWriter, BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
-from typing import Any, Literal, LiteralString, TextIO, assert_type, cast, get_type_hints
+from typing import Any, Literal, LiteralString, Never, TextIO, assert_type, cast, get_type_hints
 
 import annotationlib
 
@@ -347,6 +347,11 @@ assert_type(bk, None)
 
 
 # === Exception Types ===
+
+
+def stop_with_status(status: object) -> Never:
+    sys.exit(status)
+
 
 e1 = BaseException('error')
 e2 = Exception('error')

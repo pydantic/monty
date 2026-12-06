@@ -22,9 +22,9 @@ these built-ins; `raise MyClass()` on a plain user class raises
 Module-specific: `json.JSONDecodeError` and `tomllib.TOMLDecodeError` (subclasses of `ValueError`),
 `re.PatternError` / `re.error`, `io.UnsupportedOperation` (catchable as
 both `OSError` and `ValueError`, matching CPython's dual parentage),
-`dataclasses.FrozenInstanceError` (a subclass of `AttributeError`) and
-`asyncio.InvalidStateError` (a subclass of `Exception`). Hosts see the last one
-under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
+`dataclasses.FrozenInstanceError` (a subclass of `AttributeError`),
+`asyncio.InvalidStateError` (a subclass of `Exception`), and `asyncio.CancelledError` (a subclass of
+`BaseException`).
 
 ## Exception classes NOT implemented
 
@@ -41,18 +41,16 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 
 ## Constructor signature
 
-All exception constructors accept **zero or one string argument** only, except `StopIteration`, which accepts one
-argument of any type and keeps it as `.value`.
-Multi-argument forms used in CPython (e.g. `OSError(errno, strerror, filename)`,
-`UnicodeDecodeError(encoding, obj, start, end, reason)`) are
-not supported; passing more than one argument raises an internal error.
+Most exception constructors accept zero or one string argument.
+`StopIteration` accepts an optional argument of any type and stores it in `.value`.
+`SystemExit()` sets `.code` to `None`, `SystemExit(x)` sets it to `x`, and multiple arguments set it to the `.args` tuple.
 
 ## Attributes
 
-- `exc.args` — a tuple with 0 or 1 elements. Always a `tuple`, even when
-    empty.
+- `exc.args` contains the constructor arguments. Exceptions other than `SystemExit` accept at most one.
 
-- `str(exc)` — returns the single message string, or `""` if none.
+- Except for `KeyError`, `str(exc)` returns `""` for no arguments, the argument's string for one, and the tuple's string
+    for several.
 
 - `KeyError` always carries the missing key's `str()` text rather than the key
     itself, so `str(exc)` and `repr(exc)` quote non-string keys:
@@ -70,7 +68,7 @@ not supported; passing more than one argument raises an internal error.
 
 - The dotted exception classes — `json.JSONDecodeError`, `tomllib.TOMLDecodeError`, `re.PatternError`,
     `binascii.Error`, `binascii.Incomplete`, `_csv.Error`, `statistics.StatisticsError`,
-    `asyncio.exceptions.InvalidStateError` — repr under their qualified name:
+    `asyncio.exceptions.CancelledError`, `asyncio.exceptions.InvalidStateError` — repr under their qualified name:
     `binascii.Error('bad')` where CPython gives `Error('bad')`.
     `type(exc).__name__` and `str(type(exc))` match CPython.
 

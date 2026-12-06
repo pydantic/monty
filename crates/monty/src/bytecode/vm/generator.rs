@@ -556,7 +556,7 @@ impl VM<'_> {
     pub(super) fn end_yield_from_with(&mut self, stop: Value) {
         let result = match &stop {
             Value::Ref(id) => match self.heap.get(*id) {
-                HeapData::Exception(exception) => exception.stop_iteration_value(self),
+                HeapData::Exception(exception) => exception.argument_or_message(self),
                 _ => Value::None,
             },
             _ => Value::None,
@@ -580,14 +580,7 @@ impl ExceptionValue {
             PyValue::Str(string) => Some(string.as_str(vm).to_owned()),
             _ => None,
         };
-        let value = if matches!(value, Value::None) {
-            None
-        } else {
-            Some(Box::new(value))
-        };
-        Self {
-            exception: SimpleException::new(ExcType::StopIteration, message),
-            value,
-        }
+        let argument = (!matches!(value, Value::None)).then_some(value);
+        Self::with_argument(SimpleException::new(ExcType::StopIteration, message), argument)
     }
 }

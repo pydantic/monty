@@ -13,7 +13,7 @@ import pytest
 from conftest import RunMonty
 from inline_snapshot import snapshot
 
-from pydantic_monty import Monty, MontyError, MontyRuntimeError, MontySyntaxError
+from pydantic_monty import FunctionSnapshot, Monty, MontyComplete, MontyError, MontyRuntimeError, MontySyntaxError
 
 # === MontyRuntimeError tests ===
 
@@ -26,6 +26,123 @@ def test_zero_division_error(monty_run: RunMonty):
     # Check the inner exception
     inner = exc_info.value.exception()
     assert isinstance(inner, ZeroDivisionError)
+
+
+@pytest.mark.parametrize('args', [(), (None,), (False,), (7,), ('message',)])
+def test_host_system_exit(monty_run: RunMonty, args: tuple[object, ...]):
+    def stop():
+        raise SystemExit(*args)
+
+    code, received = monty_run(
+        'try:\n    stop()\nexcept SystemExit as exc:\n    result = exc.code, exc.args\nresult',
+        external_lookup={'stop': stop},
+    )
+    expected = SystemExit(*args)
+    assert type(code) is type(expected.code)
+    assert (code, received) == (expected.code, expected.args)
+
+
+@pytest.mark.parametrize('args', [(), (None,), (False,), (0,), (7,), ('7',)])
+def test_system_exit_as_value(monty_run: RunMonty, args: tuple[object, ...]):
+    expected = SystemExit(*args)
+    result = monty_run('SystemExit(*args)', inputs={'args': args})
+    assert isinstance(result, SystemExit)
+    assert type(result.code) is type(expected.code)
+    assert result.code == expected.code
+    assert result.args == args
+
+    code = monty_run('get_exit().code', external_lookup={'get_exit': lambda: expected})
+    assert type(code) is type(expected.code)
+    assert code == expected.code
+
+
+def test_host_exit_code_str_raises(monty_run: RunMonty):
+    class Status:
+        def __str__(self):
+            raise ValueError('bad status')
+
+    def stop():
+        raise SystemExit(Status())
+
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run('stop()', external_lookup={'stop': stop})
+    exc = caught.value.exception()
+    assert isinstance(exc, SystemExit)
+    assert exc.code == ''
+
+
+@pytest.mark.parametrize('code', [None, False, 7, 'message'])
+def test_reraise_host_system_exit_with_new_code(monty_run: RunMonty, code: object):
+    def stop():
+        raise SystemExit(code)
+
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run(
+            'try:\n    stop()\nexcept SystemExit as exc:\n    exc.code = 12\n    raise',
+            external_lookup={'stop': stop},
+        )
+    exc = caught.value.exception()
+    assert isinstance(exc, SystemExit)
+    assert exc.code == 12
+
+
+def test_system_exit_shares_string_status(pool: Monty):
+    with pool.checkout() as session:
+        session.feed_run("text = 'status' * 24; first = SystemExit(text); second = SystemExit(); second.code = text")
+        assert session.dump().count(b'status' * 24) == 1
+        assert session.feed_run('first.code is second.code')
+        assert session.feed_run('second').code == 'status' * 24
+
+
+def test_overflowing_system_exit_code_at_host_boundary(monty_run: RunMonty):
+    def stop():
+        raise SystemExit(2**100)
+
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run('stop()', external_lookup={'stop': stop})
+    exc = caught.value.exception()
+    assert isinstance(exc, SystemExit)
+    assert exc.code == -1
+
+
+def test_system_exit_arguments_survive_dump(pool: Monty):
+    with pool.checkout() as session:
+        session.feed_run("args = ['old']; status = ['new']; exc = SystemExit(args); exc.code = status")
+        dump = session.dump()
+    with pool.checkout() as restored:
+        restored.load_session(dump)
+        assert restored.feed_run('exc.args[0] is args and exc.code is status')
+
+
+def test_child_exit_survives_dump_during_cleanup(pool: Monty):
+    code = """
+import asyncio
+exit_error = SystemExit('child')
+async def child():
+    raise exit_error
+async def parent():
+    try:
+        await asyncio.create_task(child())
+    finally:
+        checkpoint()
+try:
+    asyncio.run(parent())
+except SystemExit as exc:
+    same = exc is exit_error
+same
+"""
+    with pool.checkout() as session:
+        pending = session.feed_start(code)
+        assert isinstance(pending, FunctionSnapshot)
+        assert pending.function_name == 'checkpoint'
+        dump = pending.dump()
+
+    with pool.checkout() as restored:
+        cleanup = restored.load_snapshot(dump)
+        assert isinstance(cleanup, FunctionSnapshot)
+        result = cleanup.resume({'return_value': None})
+        assert isinstance(result, MontyComplete)
+        assert result.output is True
 
 
 def test_value_error(monty_run: RunMonty):

@@ -7,13 +7,15 @@
 //! snapshots). The Python-facing `MontyError` class hierarchy stays in
 //! `pydantic-monty` — this module only maps values.
 
-use monty_types::{ExcData, ExcType, JsonErrorData, MontyException, UnicodeErrorObject, unstable::MontyNode};
+use monty_types::{
+    ExcData, ExcType, JsonErrorData, MontyException, SystemExitCode, UnicodeErrorObject, unstable::MontyNode,
+};
 use pyo3::{
     PyTypeCheck, PyTypeInfo,
     exceptions::{self},
     prelude::*,
     sync::PyOnceLock,
-    types::{PyBytes, PyString, PyTuple},
+    types::{PyBool, PyBytes, PyInt, PyString, PyTuple},
 };
 
 /// Converts Monty's `MontyException` to the matching Python exception value.
@@ -23,12 +25,20 @@ use pyo3::{
 pub fn exc_monty_to_py(py: Python<'_>, mut exc: MontyException) -> PyErr {
     let exc_type = exc.exc_type();
     let exc_data = exc.take_data();
-    let msg = exc.into_message().unwrap_or_default();
+    let message = exc.into_message();
+    let has_message = message.is_some();
+    let msg = message.unwrap_or_default();
 
     match exc_type {
         ExcType::Exception => exceptions::PyException::new_err(msg),
         ExcType::BaseException => exceptions::PyBaseException::new_err(msg),
-        ExcType::SystemExit => exceptions::PySystemExit::new_err(msg),
+        ExcType::SystemExit => match exc_data {
+            ExcData::SystemExit(SystemExitCode::None) => exceptions::PySystemExit::new_err((py.None(),)),
+            ExcData::SystemExit(SystemExitCode::Bool(value)) => exceptions::PySystemExit::new_err(value),
+            ExcData::SystemExit(SystemExitCode::Int(value)) => exceptions::PySystemExit::new_err(value),
+            _ if has_message => exceptions::PySystemExit::new_err(msg),
+            _ => exceptions::PySystemExit::new_err(()),
+        },
         ExcType::KeyboardInterrupt => exceptions::PyKeyboardInterrupt::new_err(msg),
         ExcType::ArithmeticError => exceptions::PyArithmeticError::new_err(msg),
         ExcType::OverflowError => exceptions::PyOverflowError::new_err(msg),
@@ -37,8 +47,17 @@ pub fn exc_monty_to_py(py: Python<'_>, mut exc: MontyException) -> PyErr {
         ExcType::IndexError => exceptions::PyIndexError::new_err(msg),
         ExcType::KeyError => exceptions::PyKeyError::new_err(msg),
         ExcType::RuntimeError => exceptions::PyRuntimeError::new_err(msg),
+        ExcType::CancelledError => {
+            if let Ok(cls) = asyncio_exception(py, "CancelledError")
+                && let Ok(instance) = if has_message { cls.call1((&msg,)) } else { cls.call0() }
+            {
+                PyErr::from_value(instance)
+            } else {
+                exceptions::PyBaseException::new_err(msg)
+            }
+        }
         ExcType::InvalidStateError => {
-            if let Ok(exc_cls) = get_asyncio_invalid_state_error(py)
+            if let Ok(exc_cls) = asyncio_exception(py, "InvalidStateError")
                 && let Ok(exc_instance) = exc_cls.call1((PyString::new(py, &msg),))
             {
                 PyErr::from_value(exc_instance)
@@ -185,22 +204,13 @@ fn get_decimal_module(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         .map(|m| m.bind(py))
 }
 
-/// Returns the cached host `asyncio.InvalidStateError` class.
-fn get_asyncio_invalid_state_error(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
-    static INVALID_STATE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-    INVALID_STATE
-        .get_or_try_init(py, || {
-            py.import("asyncio.exceptions")?
-                .getattr("InvalidStateError")
-                .map(pyo3::Bound::unbind)
-        })
-        .map(|cls| cls.bind(py))
-}
-
-/// Whether a host exception is an `asyncio.InvalidStateError` instance (an
-/// isinstance check, so subclasses match).
-fn is_asyncio_invalid_state_error(exc: &Bound<'_, exceptions::PyBaseException>) -> bool {
-    get_asyncio_invalid_state_error(exc.py()).is_ok_and(|cls| exc.is_instance(cls).unwrap_or(false))
+/// Looks up an exception class on CPython's asyncio.exceptions module.
+fn asyncio_exception<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+    MODULE
+        .get_or_try_init(py, || py.import("asyncio.exceptions").map(Bound::unbind))?
+        .bind(py)
+        .getattr(name)
 }
 
 /// The `ExcType` of a host `decimal` exception: its nearest class in the MRO that
@@ -321,17 +331,46 @@ fn toml_decode_error_to_py(py: Python<'_>, exc_data: ExcData, msg: String) -> Py
 pub fn exc_py_to_monty(py: Python<'_>, py_err: &PyErr) -> MontyException {
     let exc = py_err.value(py);
     let exc_type = py_err_to_exc_type(exc);
-    let arg = exception_arg(exc);
+    let (arg, exit_code) = exception_value_parts(exc, exc_type);
     // Since Python 3.14 `tomllib.TOMLDecodeError` defines the same five
     // attributes as `json.JSONDecodeError`, so both travel as the json payload;
     // older versions have none, and the extraction yields no payload.
     let data = if matches!(exc_type, ExcType::JsonDecodeError | ExcType::TomlDecodeError) {
         json_data_from_py(exc)
     } else {
-        ExcData::None
+        exit_code.map_or(ExcData::None, ExcData::SystemExit)
     };
 
     MontyException::new(exc_type, arg).with_data(data)
+}
+
+fn exception_value_parts(
+    exc: &Bound<'_, exceptions::PyBaseException>,
+    exc_type: ExcType,
+) -> (Option<String>, Option<SystemExitCode>) {
+    if exc_type != ExcType::SystemExit {
+        return (exception_arg(exc), None);
+    }
+    let Ok(code) = exc.getattr("code") else {
+        return (Some(String::new()), None);
+    };
+    let scalar = if code.is_none() {
+        if exc.getattr("args").and_then(|args| args.len()).ok() == Some(0) {
+            return (None, None);
+        }
+        Some(SystemExitCode::None)
+    } else if let Ok(value) = code.cast::<PyBool>() {
+        Some(SystemExitCode::Bool(value.is_true()))
+    } else if let Ok(value) = code.cast::<PyInt>() {
+        Some(SystemExitCode::Int(value.extract().unwrap_or(-1)))
+    } else {
+        None
+    };
+    // A non-scalar code still means failure when its __str__ raises.
+    let message = code
+        .str()
+        .map_or_else(|_| String::new(), |text| text.to_string_lossy().into_owned());
+    (Some(message), scalar)
 }
 
 /// The single argument the sandbox exception is raised with.
@@ -389,9 +428,12 @@ fn json_data_from_py(exc: &Bound<'_, exceptions::PyBaseException>) -> ExcData {
 #[must_use]
 pub fn exc_to_monty_node(exc: &Bound<'_, exceptions::PyBaseException>) -> MontyNode {
     let exc_type = py_err_to_exc_type(exc);
-    let arg = exception_arg(exc);
-
-    MontyNode::Exception { exc_type, arg }
+    let (arg, exit_code) = exception_value_parts(exc, exc_type);
+    MontyNode::Exception {
+        exc_type,
+        arg,
+        exit_code,
+    }
 }
 
 /// Maps a Python exception type to Monty's `ExcType` enum.
@@ -513,7 +555,9 @@ fn py_err_to_exc_type(exc: &Bound<'_, exceptions::PyBaseException>) -> ExcType {
         // last as it needs a python isinstance call against an imported class
         } else if is_re_pattern_error(exc) {
             ExcType::RePatternError
-        } else if is_asyncio_invalid_state_error(exc) {
+        } else if asyncio_exception(exc.py(), "InvalidStateError")
+            .is_ok_and(|cls| exc.is_instance(&cls).unwrap_or(false))
+        {
             ExcType::InvalidStateError
         } else if is_csv_error(exc) {
             ExcType::CsvError
@@ -525,6 +569,8 @@ fn py_err_to_exc_type(exc: &Bound<'_, exceptions::PyBaseException>) -> ExcType {
         ExcType::SystemExit
     } else if exceptions::PyKeyboardInterrupt::type_check(exc) {
         ExcType::KeyboardInterrupt
+    } else if asyncio_exception(exc.py(), "CancelledError").is_ok_and(|cls| exc.is_instance(&cls).unwrap_or(false)) {
+        ExcType::CancelledError
     // Catch-all for BaseException
     } else {
         ExcType::BaseException

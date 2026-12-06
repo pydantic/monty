@@ -781,6 +781,9 @@ pub enum StaticStrings {
     Cancel,
     /// `asyncio.Task.cancelled()` method.
     Cancelled,
+    /// asyncio cancellation exception.
+    #[strum(serialize = "CancelledError")]
+    CancelledError,
     /// `Decimal.canonical()` / `Context.canonical()`.
     Canonical,
     /// `capitalize()` method, shared by `str` and `bytes`.
@@ -3030,6 +3033,8 @@ pub enum StaticStrings {
     SymmetricDifferenceUpdate,
     /// Module name for `import sys`.
     Sys,
+    #[strum(serialize = "exit")]
+    SysExit,
     /// Named-tuple type name of `sys.flags`.
     #[strum(serialize = "sys.flags")]
     SysFlags,

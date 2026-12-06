@@ -457,12 +457,7 @@ impl<'h> PyTrait<'h> for Value {
                 vm.interns.intern_static(StaticStrings::NotImplementedRepr),
             )),
             Self::Int(i) => Ok(Self::from_str(itoa::Buffer::new().format(*i), vm.heap)),
-            _ => {
-                let mut s = String::new();
-                let mut heap_ids = LazyHeapSet::default();
-                self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-                Ok(Self::from_str(s, vm.heap))
-            }
+            _ => self.py_value(vm).py_repr(vm),
         }
     }
 

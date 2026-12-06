@@ -30,7 +30,7 @@ use num_traits::{ToPrimitive, Zero};
 
 use crate::{
     builtins::BuiltinsFunctions,
-    exceptions::ExcType,
+    exceptions::{ExcType, SystemExitCode},
     file_mode::FileMode,
     format::{FormatComplex, FormatFloat, StringRepr, bytes_repr_fmt, format_offset_timedelta_repr, string_repr_fmt},
     graph::{ClassEq, ClassHash, ClassTypeNode, GraphError, MontyGraph, MontyNode, NodeId},
@@ -178,7 +178,11 @@ impl MontyObject {
     /// An exception instance as a value (not raised), with its message.
     #[must_use]
     pub fn exception(exc_type: ExcType, arg: Option<String>) -> Self {
-        Self::leaf(MontyNode::Exception { exc_type, arg })
+        Self::leaf(MontyNode::Exception {
+            exc_type,
+            arg,
+            exit_code: None,
+        })
     }
 
     /// A host function the sandbox calls back by `name`.
@@ -804,11 +808,19 @@ impl<'a> ObjectRef<'a> {
                 }
                 f.write_char(')')
             }
-            MontyNode::Exception { exc_type, arg } => {
+            MontyNode::Exception {
+                exc_type,
+                arg,
+                exit_code,
+            } => {
                 let type_str: &'static str = exc_type.into();
                 write!(f, "{type_str}(")?;
-                if let Some(arg) = arg {
-                    string_repr_fmt(arg, f)?;
+                match (exit_code, arg) {
+                    (Some(SystemExitCode::None), _) => f.write_str("None")?,
+                    (Some(SystemExitCode::Bool(value)), _) => f.write_str(if *value { "True" } else { "False" })?,
+                    (Some(SystemExitCode::Int(value)), _) => write!(f, "{value}")?,
+                    (None, Some(arg)) => string_repr_fmt(arg, f)?,
+                    (None, None) => {}
                 }
                 f.write_char(')')
             }
