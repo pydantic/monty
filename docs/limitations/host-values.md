@@ -16,13 +16,15 @@ have their own identity rules.
 ## Lossy outputs
 
 Sandbox values without a host representation become strings rather than raising a conversion error.
-Examples include `object()` instances, sandbox-defined class objects, functions and compiled `re` patterns, which return
-their repr text.
+Examples include `object()` instances, functions and compiled `re` patterns, which return their repr text.
 Iterators return type placeholders, and a host-function proxy returned from the sandbox becomes its name.
 Python and JavaScript hosts cannot distinguish these from ordinary sandbox strings with the same text.
 Rust hosts can distinguish the corresponding `MontyNode` variants.
-Sandbox-defined class *instances* instead return structured proxies;
-see [classes](classes.md#crossing-the-host-boundary-pydantic_monty-pydanticmonty).
+
+Sandbox-defined class objects cross without class attributes.
+Passing a [`MontyClassTypeProxy`][pydantic_monty.MontyClassTypeProxy] back after its class has been freed raises
+[`MontyRuntimeError`][pydantic_monty.MontyRuntimeError].
+JavaScript receives a `Type` marker for the class and rejects it as an input.
 
 Builtin functions and type objects outside the data-type allowlist never resolve to the host's own objects.
 Python receives a read-only [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy] with `kind` and `name`,

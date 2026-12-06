@@ -11,14 +11,12 @@ The duration limits start when the VM executes, so parsing, preparation, and
 bytecode compilation do not consume them. In workers, allocations retained by
 compiled code do count toward `max_memory`; transient compilation allocations
 are released before execution reaches its first memory checkpoint.
-Compilation has separate structural caps for parser nesting, bytecode operand
-sizes, comprehension nesting, and repeated `finally` expansion. The parser
-grows its native stack outside the sandbox allocator, so a source over 4 KiB is
-scanned for nesting before it is parsed (see [language.md](language.md)). A code object
-requiring more than 1,024 emitted copies of `finally` bodies is rejected with
-`SyntaxError`; CPython has no equivalent limit. Production hosts should still
-isolate compilation when accepting untrusted source, as the subprocess and
-WebAssembly runtimes do.
+Compilation caps distinct names per scope, explicit call arguments, and unpacking targets per level.
+It also limits [source nesting](language.md#source-nesting-depth), [pattern size](match.md#parse-time-checks),
+comprehensions, and `finally` blocks.
+Code that needs more than 1,024 copies of `finally` bodies raises
+`SyntaxError`; CPython has no equivalent limit.
+Isolate compilation when accepting untrusted source, as the subprocess and WebAssembly runtimes do.
 
 Code compiled at runtime by `eval()` / `exec()` is the exception: it is parsed and compiled inside the VM,
 so that work is charged against `max_feed_duration` and `max_turn_duration`.
@@ -27,11 +25,7 @@ Snippets rejected before execution retain none of their compilation products (se
 
 ## Memory / size limits
 
-- Source code is limited to `u32::MAX` (4,294,967,295) UTF-8 bytes because parser offsets are 32 bits.
-    Oversized source raises `SyntaxError`.
-
-- Memory usage is measured by the worker's process-global allocator, while the
-    configured budget belongs to one session.
+- Source longer than 4,294,967,295 UTF-8 bytes raises `SyntaxError`.
 
 - Workers count bytes requested from their global allocator. Direct Rust users
     must install `monty-alloc` as the global allocator and arm its hard ceiling
@@ -52,8 +46,7 @@ Snippets rejected before execution retain none of their compilation products (se
     formatting (`"%*d" % (w, v)`, `"%.*f" % (p, v)`), and every `binascii` and
     `base64` conversion that can outgrow its input — including `base64.a85decode`,
     where Ascii85's `z` (and `y` with `foldspaces=True`) stands for a whole
-    four-byte word. Each of these reserves what it pre-checked, so the buffer
-    never grows past it.
+    four-byte word.
     `re.escape` and the `str` case methods (`lower`, `upper`, `casefold`,
     `capitalize`, `title`, `swapcase`) are pre-checked too; a case mapping
     that outgrows its input (`'ΐ'.upper()` is three characters) is checked
@@ -112,15 +105,9 @@ without one is unlimited.
 - **`max_memory` alone does not bound worker memory.** The hard ceiling includes
     the worker's baseline plus a fixed gap above the soft limit: a few MiB, more
     with type checking. Use `max_processes` and an OS-level limit to bound a host.
-- **Per session, but against a fixed baseline.** A worker serves many checkouts
-    and re-derives the cap for each session, always from the leanest the process
-    has been, plus process-wide typeshed and lint-registry initialization.
-    The session's type-checker database and caches are released on reset.
-    A worker started with `--prewarm-type-checker` (`PoolConfig::prewarm_type_checker`) instead keeps a checker with the
-    builtins resolved in its baseline, about 6 MiB, and rebuilds it after each type-checked session.
-    Other memory retained between sessions therefore consumes the headroom
-    rather than raising the cap, and a worker whose residue outgrows it is killed
-    and replaced rather than allowed to grow indefinitely.
+- **The worker's baseline does not grow to accommodate memory left by previous sessions.** That memory uses up
+    headroom and the pool replaces the worker if it exceeds the cap.
+    `--prewarm-type-checker` (`PoolConfig::prewarm_type_checker`) adds about 6 MiB to the baseline.
 - **Loading a dump makes no soft `max_memory` check.** Only the hard ceiling derived
     from the checkout's `max_memory` bounds it, so restoring a large dump into a
     checkout with a much smaller `max_memory` ends the worker rather than raising a
@@ -139,11 +126,7 @@ plain host OOM, or a request beyond the usable address space such as
 `' ' * (1 << 60)` — takes this same path: on a worker with an exit status the
 host sees that `MemoryError` with its session gone, and on wasm the same
 refusal traps, reported as `MontyCrashedError` per the bullet above. CPython
-raises a catchable `MemoryError` in-process and carries on. Monty cannot: the
-failure happens below the interpreter, where no Python-level exception can be
-raised, so the worker classifies the failure into a dedicated exit code and
-dies. Without that, the process would abort with `SIGABRT`, which is
-indistinguishable from a stack overflow.
+raises a catchable `MemoryError` in-process and carries on.
 
 ## Integer-specific caps
 
@@ -168,37 +151,23 @@ indistinguishable from a stack overflow.
     `max_recursion_depth`, but cannot remove it — unlike the time and memory
     limits, it has no "disabled" state.
 - Production sandbox code cannot change the recursion limit. Test builds may
-    expose `sys.setrecursionlimit()` as a lowering-only fixture hook; it cannot
-    raise the host-configured ceiling.
+    expose `sys.setrecursionlimit()`, but it cannot raise the host-configured ceiling.
 - Internal implementation calls, including descriptor binding and cache misses, have a separate cap of **1024 active frames
     per task**.
     They do not consume the Python call-depth budget, but exceeding this cap raises `RecursionError` even if the host
     configured a higher Python recursion limit.
 - Async stacks count toward the limit but each `await` boundary is treated
     as one frame, so `await`-chains do not amplify depth.
-- Callbacks evaluated synchronously by the interpreter itself re-enter on the
-    native Rust call stack rather than the heap-allocated frame stack used by
-    ordinary function calls. This includes consuming `map()` or `filter()` through native loops such as `list()`,
-    `sorted()`/`list.sort(key=...)`, `min()`/`max(key=...)`, recursive
-    `__repr__`/`__str__`, non-plain-function `__init__` values that recurse
-    during construction, and calling a `functools.partial`. Native re-entry is
-    capped independently at a lower fixed depth than the 1000-frame Python
-    limit, so Monty raises `RecursionError` before a native stack overflow would
-    abort the process. This cap also applies when a `map` callback such as `next` advances another map inline,
-    even if the outer map is driven by a `for` loop.
-    See the `__repr__`/`__str__` entry in [classes.md](classes.md) for
-    the main user-visible divergence this causes.
+- **Synchronous callbacks have a lower, fixed recursion limit.** It applies to callbacks in `list(map(...))`,
+    `list(filter(...))`, `sorted()`/`list.sort(key=...)`, `min()`/`max(key=...)`, recursive `__repr__` and `__str__`,
+    recursive `__init__` calls through callables other than plain functions, and nested `functools.partial` calls.
+    It also applies when a `map` callback advances another map inline, even if a `for` loop drives the outer map.
+    Exceeding it raises `RecursionError`.
 - Operations that walk a nested container in Rust — `==`, `<`, `repr()`,
     `hash()`, `isinstance()`, `json.dumps()`, `copy.deepcopy()` — charge one
     recursion level per level of nesting, but each level costs real native stack
-    (roughly 0.5-1.1 KiB, depending on the operation and the container). They are
-    not capped separately the way native re-entry above is, so on a worker with a
-    small stack a structure nested close to the 1000-frame limit can exhaust it
-    before `RecursionError` is raised. A wasm worker (1 MiB) reaches that point at
-    roughly 950 levels of nesting for the most expensive operations; the sandbox
-    is not breached, but the worker dies and the pool replaces it rather than the
-    session raising. Lowering `max_recursion_depth` moves the point at which the
-    limit fires ahead of the stack.
+    space. The worker can crash before raising `RecursionError`, notably on WebAssembly at roughly 950 levels
+    for the most expensive operations. Lowering `max_recursion_depth` can make the recursion check fire first.
 
 ## Suspensions
 
@@ -214,10 +183,8 @@ indistinguishable from a stack overflow.
 - `monty-pool` enforces it for `pydantic_monty`, the JavaScript napi pool and
     monty-server. The wasm worker pool and CLI also enforce it. A direct host
     must count suspensions and call `abort` itself.
-- The first suspension over budget is not returned to the caller. The host
-    uses one extra worker round trip to raise
-    `RuntimeError: suspension limit N exceeded` uncatchably at the
-    suspension point with a traceback.
+- The pool aborts the first suspension over budget before it reaches the caller, returning an uncatchable
+    `RuntimeError: suspension limit N exceeded` with a traceback at the suspension point.
 - The count persists for the checkout. Once spent, every later feed ends on
     its first suspension. Non-suspending feeds still run, the heap stays
     consistent, and the session can still be dumped.
