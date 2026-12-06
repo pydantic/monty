@@ -27,7 +27,7 @@ mod recursion;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{mem, sync::Arc};
+use std::{hint::cold_path, mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -2746,7 +2746,7 @@ impl<'h> VM<'h> {
             Value::Int(value) => self.push(Value::Int(value)),
             Value::Float(value) => self.push(Value::Float(value)),
             Value::Undefined => {
-                std::hint::cold_path();
+                cold_path();
                 let name = self.current_frame.code.local_name(slot);
                 return Err(self.unbound_local_error(slot, name));
             }
