@@ -116,6 +116,10 @@ pub(crate) enum Value {
     #[cfg(feature = "memory-model-checks")]
     #[serde(rename = "G")]
     Dereferenced,
+
+    /// Native backing for an ordinary instance. The enclosing instance supplies its identity.
+    #[serde(skip)]
+    PhantomObject,
 }
 
 /// Scoped view of a value that keeps a referenced heap entry open for repeated operations.
@@ -276,6 +280,7 @@ impl<'h> PyTrait<'h> for Value {
     fn py_type(&self, vm: &VM<'_>) -> TypeRef {
         match self {
             Self::Undefined => panic!("Cannot get type of undefined value"),
+            Self::PhantomObject => Type::Object.into(),
             Self::Ellipsis => Type::Ellipsis.into(),
             Self::NotImplemented => Type::NotImplementedType.into(),
             Self::None => Type::NoneType.into(),
@@ -305,6 +310,7 @@ impl<'h> PyTrait<'h> for Value {
         match self {
             // `Undefined` is a sentinel and is never equal to anything.
             Self::Undefined => Ok(Some(false)),
+            Self::PhantomObject => unreachable!("phantom object equality uses the enclosing instance"),
 
             Self::None => Ok(matches!(other, Self::None).then_some(true)),
             Self::Ellipsis => Ok(matches!(other, Self::Ellipsis).then_some(true)),
@@ -911,6 +917,10 @@ impl<C: ContainsHeap> DropWithContext<C> for Value {
 }
 
 impl Value {
+    pub(crate) fn is_phantom_object(&self) -> bool {
+        matches!(self, Self::PhantomObject)
+    }
+
     /// Allocates a heap payload and transfers its initial reference to the returned value.
     pub(crate) fn allocate<T: HeapPayload>(payload: T, heap: &Heap) -> Self {
         Self::Ref(heap.allocate(payload.into_heap_data()))
@@ -927,6 +937,7 @@ impl Value {
             Self::InternLongInt(id) => PyValue::Int(PyInt::Interned(*id)),
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap),
             Self::Undefined => PyValue::Undefined,
+            Self::PhantomObject => unreachable!("phantom object dispatch uses the enclosing instance"),
             Self::Ellipsis => PyValue::Ellipsis,
             Self::NotImplemented => PyValue::NotImplemented,
             Self::None => PyValue::None,
@@ -1056,6 +1067,7 @@ impl Value {
     pub(crate) fn py_type_shallow(&self) -> Type {
         match self {
             Self::Undefined | Self::None => Type::NoneType,
+            Self::PhantomObject => Type::Object,
             Self::Ellipsis => Type::Ellipsis,
             Self::NotImplemented => Type::NotImplementedType,
             Self::Bool(_) => Type::Bool,
@@ -1269,6 +1281,7 @@ impl Value {
             // dict and set entries persist their hash, so a hash tied to an
             // enum's declaration order would break lookups in older dumps.
             Self::Undefined => Ok(Some(hash_named("singleton", "Undefined"))),
+            Self::PhantomObject => unreachable!("phantom object hashing uses the enclosing instance"),
             Self::Ellipsis => Ok(Some(hash_named("singleton", "Ellipsis"))),
             Self::NotImplemented => Ok(Some(hash_named("singleton", "NotImplemented"))),
             Self::None => Ok(Some(hash_named("singleton", "None"))),
@@ -1979,6 +1992,7 @@ impl Value {
     fn copy_with_ref(&self, copy_ref: impl FnOnce(HeapId) -> Self) -> Self {
         match self {
             Self::Undefined => Self::Undefined,
+            Self::PhantomObject => Self::PhantomObject,
             Self::Ellipsis => Self::Ellipsis,
             Self::NotImplemented => Self::NotImplemented,
             Self::None => Self::None,
