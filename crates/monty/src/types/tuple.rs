@@ -53,6 +53,15 @@ const TUPLE_INLINE_CAPACITY: usize = 2;
 /// Storage type for tuple items. Uses SmallVec to inline small tuples.
 pub(crate) type TupleVec = SmallVec<[Value; TUPLE_INLINE_CAPACITY]>;
 
+/// Backing storage for a `TupleVec` reserved with `with_capacity(len)`.
+pub(crate) fn tuple_items_allocation_size(len: usize) -> usize {
+    if len <= TUPLE_INLINE_CAPACITY {
+        0
+    } else {
+        len.saturating_mul(VALUE_SIZE)
+    }
+}
+
 /// Python tuple value stored on the heap.
 ///
 /// Uses `SmallVec<[Value; 2]>` internally to avoid separate heap allocation

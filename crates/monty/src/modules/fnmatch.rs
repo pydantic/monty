@@ -157,14 +157,10 @@ fn fnmatchcase(name: &Text, pat: &Text, tracker: &ResourceTracker) -> RunResult<
 /// Checks that `name` and `pat` are both `str` or both `bytes`, raising `re`'s
 /// mixed-types errors otherwise, and lends `name` back.
 fn pattern_subject<'a>(name: &'a Text, pat: &Text) -> RunResult<&'a Text> {
-    match (name.is_bytes, pat.is_bytes) {
-        (true, false) => Err(ExcType::type_error(
-            "cannot use a string pattern on a bytes-like object",
-        )),
-        (false, true) => Err(ExcType::type_error(
-            "cannot use a bytes pattern on a string-like object",
-        )),
-        _ => Ok(name),
+    if name.is_bytes == pat.is_bytes {
+        Ok(name)
+    } else {
+        Err(ExcType::re_subject_mismatch(pat.is_bytes))
     }
 }
 
