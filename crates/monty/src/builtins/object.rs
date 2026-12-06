@@ -14,10 +14,11 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
+    identity::Identity,
     py_attrs::PyAttrs,
     types::{
-        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, str::PyStr,
-        r#type::bind_init_subclass,
+        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, py_trait::PyObjectIdentity,
+        str::PyStr, r#type::bind_init_subclass,
     },
     value::Value,
 };
@@ -63,30 +64,53 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
     })
 }
 
-impl<'h> HeapObjectRead<'h, Object> {
+/// The receiver of an inherited object slot owns its Python identity.
+pub(crate) enum PyObject<'h> {
+    Heap(HeapObjectRead<'h, Object>),
+    Subclass(HeapObjectRead<'h, Instance>),
+}
+
+impl PyObjectIdentity for PyObject<'_> {
+    fn py_identity(&self) -> Identity {
+        Identity::from_heap_id(self.id())
+    }
+}
+
+impl<'h> PyObject<'h> {
+    fn id(&self) -> HeapId {
+        match self {
+            Self::Heap(object) => object.id(),
+            Self::Subclass(instance) => instance.id(),
+        }
+    }
+
     fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        let class = Value::Builtin(Builtins::Type(Type::Object));
+        let class = self.py_type(vm);
         if attr.as_str(vm) == "__class__" {
-            return Some(class);
+            return Some(class.to_value(vm.heap));
         }
 
         let value = Type::Object.class_constant(attr, vm)?;
         // The table exposes unbound values. `__new__` stays unbound on instances.
         Some(match value {
             Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass)) => {
-                bind_init_subclass(class, value, vm.heap)
+                bind_init_subclass(class.to_value(vm.heap), value, vm.heap)
             }
             Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit | BuiltinsFunctions::ObjectSetattr)) => {
-                BoundMethod::allocate(self.clone_value(vm.heap), value, vm.heap)
+                vm.heap.inc_ref(self.id());
+                BoundMethod::allocate(Value::Ref(self.id()), value, vm.heap)
             }
             value => value,
         })
     }
 }
 
-impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
-    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
-        Type::Object.into()
+impl<'h> PyTrait<'h> for PyObject<'h> {
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        match self {
+            Self::Heap(_) => Type::Object.into(),
+            Self::Subclass(instance) => TypeRef::Class(instance.get(vm.heap).class()),
+        }
     }
 
     /// Uses the persisted heap ID so dict and set keys keep their hash after restore.

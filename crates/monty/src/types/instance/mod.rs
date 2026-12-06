@@ -8,12 +8,12 @@ use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
-    builtins::Builtins,
+    builtins::{Builtins, object::PyObject},
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    hash::{HashValue, identity_hash},
+    hash::HashValue,
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, heap_read_ref_as_field_mut,
@@ -24,6 +24,7 @@ use crate::{
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
+    py_value::PyValue,
     types::str::PyStr,
     value::Value,
 };
@@ -107,6 +108,15 @@ impl Instance {
 }
 
 impl<'h> HeapObjectRead<'h, Instance> {
+    pub(crate) fn native_view(&self, vm: &VM<'h>) -> PyValue<'h> {
+        match &self.get(vm.heap).native {
+            Value::PhantomObject => PyValue::Object(PyObject::Subclass(
+                vm.heap.read_as(self.id()).expect("instance receiver"),
+            )),
+            native => native.py_value(vm),
+        }
+    }
+
     /// Dispatches class-only `__iter__` for the frozen wrapper to validate after any suspension.
     pub(crate) fn call_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class_id = self.get(vm.heap).class();
@@ -451,8 +461,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
     /// Hashes an instance, following CPython's precedence: the class's
     /// `__hash__` is used, `__hash__ = None` is the unhashable opt-out, and
-    /// defining `__eq__` is the same opt-out implicitly. What is left hashes by
-    /// identity. A `@dataclass`-generated `__hash__` runs natively.
+    /// defining `__eq__` is the same opt-out implicitly. Otherwise, the instance
+    /// inherits the native base hash. A `@dataclass`-generated `__hash__` runs natively.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         let class_id = self.get(vm.heap).class();
         if let Some(field_names) = dataclasses::generated_fields(class_id, "__hash__", vm) {
@@ -467,12 +477,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
             Ok(None)
         } else {
-            Ok(Some(identity_hash(self.id())))
+            self.native_view(vm).py_hash(vm)
         }
     }
 
-    /// Dispatches to the class's `__repr__`, falling back to the
-    /// identity-bearing default representation. A `@dataclass`-generated one
+    /// Dispatches to the class's `__repr__` or inherits the native base representation.
+    /// A `@dataclass`-generated `__repr__`
     /// runs natively and shares `heap_ids`, so a field pointing back renders `...`.
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let self_id = self.id();
@@ -483,7 +493,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             defer_drop!(s, vm);
             Ok(f.write_str(s.as_str(vm).expect("__repr__ result is validated"))?)
         } else {
-            self.py_default_repr_fmt(f, vm)
+            self.native_view(vm).py_repr_fmt(f, vm, heap_ids)
         }
     }
 
