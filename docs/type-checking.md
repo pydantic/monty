@@ -187,8 +187,8 @@ In each search directory, the checker looks for a package before a module, prefe
 A stub-only module can resolve for type checking but still fail to import at runtime: Monty never runs a `.pyi` file.
 The checker does not report diagnostics for the bodies of imported modules, and host modules take precedence even without stubs.
 
-If the checker uses `.py` source, the first runtime load rejects a different path or source.
-After a mismatch, retry the import with the mount attached so the checker can read the current file.
+If the checker uses `.py` source, a different path or source at the first runtime load ends the feed with a `RuntimeError`.
+To retry, submit a new feed containing the import with the mount attached so the checker can read the current file.
 Later checks reuse loaded source, mounted stubs, and sources read only for type checking, including after restoring a snapshot.
 See [the file-module limitations](limitations/modules.md#modules-from-files) for imports that depend on runtime state.
 
