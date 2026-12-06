@@ -1125,18 +1125,15 @@ impl<'h> VM<'h> {
         self.scheduler.current_task_id().is_none_or(TaskId::is_main)
     }
 
-    /// Runs the VM from a host boundary, bracketing the loop with the
-    /// tracker's execution-clock hooks so the time limits measure
-    /// *execution* time only — the clock stops whenever this returns
-    /// (completion, error, or suspension at an external call).
-    ///
-    /// Every host turn must enter the loop through exactly one
-    /// `run_external` call, and it must NEVER nest: VM-internal re-entry
-    /// (task switches, `evaluate_function`) uses the raw private [`Self::run`]
-    /// instead, whose time is already inside the enclosing window.
+    /// Runs bytecode from a host boundary. VM-internal re-entry uses the raw run loop.
     pub(crate) fn run_external(&mut self) -> Result<FrameExit, RunError> {
+        self.run_host_turn(Self::run)
+    }
+
+    /// Charges execution through completion, suspension or an uncaught exception.
+    fn run_host_turn(&mut self, execute: impl FnOnce(&mut Self) -> RunResult<FrameExit>) -> RunResult<FrameExit> {
         self.heap.tracker.on_execution_start();
-        let result = self.run();
+        let result = execute(self);
         self.heap.tracker.on_execution_stop();
         self.finish_host_turn(result)
     }
@@ -1157,9 +1154,7 @@ impl<'h> VM<'h> {
         })
     }
 
-    /// Epilogue for every host-boundary execution window (here, and the
-    /// uncaught branch of `resume_with_exception`, which ends a turn without
-    /// entering the loop): re-checks both resource limits so an
+    /// Re-checks both resource limits at the host boundary so an
     /// overshoot that arose after the run loop's last amortized check — or
     /// was swallowed by a truncating caller (repr's `...[timeout]`) — cannot
     /// escape as a successful result. Consumes a discarded success so its
@@ -2409,13 +2404,18 @@ impl<'h> VM<'h> {
     /// Also clears any pending file effect so user code that catches a
     /// host-side OS exception can retry without stale in-flight state.
     pub fn resume_with_exception(&mut self, error: RunError) -> Result<FrameExit, RunError> {
+        self.run_host_turn(|vm| vm.resume_exception_on_clock(error))
+    }
+
+    /// Undo any pending file effect, then unwind or continue at the handler.
+    fn resume_exception_on_clock(&mut self, mut error: RunError) -> RunResult<FrameExit> {
         if let Some(effect) = self.pending_effect.take() {
             match effect {
                 // Resume on attempting to unlink missing file with unlink(missing_ok=True)
                 PendingEffect::Pre(PreConversionEffect::Unlink { missing_ok: true }) if matches!(&error, RunError::Exc(raise) if raise.exc.exc_type() == ExcType::FileNotFoundError) =>
                 {
                     self.push(Value::None);
-                    return self.run_external();
+                    return self.run();
                 }
                 PendingEffect::Post(
                     PostConversionEffect::BufferStore { file_id } | PostConversionEffect::JsonLoad { file_id },
@@ -2451,15 +2451,13 @@ impl<'h> VM<'h> {
                 ) => effect.release(self.heap),
                 // A walk or glob turns an `OSError` into its result, as CPython's
                 // do for a failed `scandir`; anything else still raises.
-                PendingEffect::Scan(effect) if effect.absorbs(&error) => {
-                    return match effect.apply(Err(error), self) {
-                        Ok(value) => {
-                            self.push(value);
-                            self.run_external()
-                        }
-                        Err(err) => self.resume_with_exception(err),
-                    };
-                }
+                PendingEffect::Scan(effect) if effect.absorbs(&error) => match effect.apply(Err(error), self) {
+                    Ok(value) => {
+                        self.push(value);
+                        return self.run();
+                    }
+                    Err(err) => error = err,
+                },
                 PendingEffect::Scan(effect) => effect.release(self.heap),
                 PendingEffect::Import(_) => {}
                 // Hold no state or heap references — nothing to roll back.
@@ -2471,16 +2469,12 @@ impl<'h> VM<'h> {
                 ) => {}
             }
         }
-        // Use the normal exception handling mechanism
-        // handle_exception returns None if caught, Some(error) if not caught
         if let Some(uncaught_error) = self.handle_exception(error) {
-            // The turn ends here without entering the run loop, so this is its
-            // only chance at the limit re-check every host turn ends with.
-            return self.finish_host_turn(Err(uncaught_error));
+            return Err(uncaught_error);
         }
         yield_if_parked!(self);
         // Exception was caught, continue execution
-        self.run_external()
+        self.run()
     }
 
     // ========================================================================

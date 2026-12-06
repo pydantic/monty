@@ -2167,6 +2167,9 @@ fn repl_start_runtime_error_during_external_call_preserves_repl_state() {
     let ReplStartError { mut repl, error } = *err;
     assert_eq!(error.exc_type(), ExcType::RuntimeError);
 
+    // The host exception ends this turn before another bytecode instruction runs.
+    assert!(!repl.tracker().turn_elapsed().is_zero());
+
     // Variable from before the error is still accessible.
     assert_eq!(feed_run_print(&mut repl, "z").unwrap(), MontyObject::int(99));
 }

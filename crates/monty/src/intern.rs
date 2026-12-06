@@ -781,6 +781,9 @@ pub enum StaticStrings {
     Cancel,
     /// `asyncio.Task.cancelled()` method.
     Cancelled,
+    /// asyncio cancellation exception.
+    #[strum(serialize = "CancelledError")]
+    CancelledError,
     /// `Decimal.canonical()` / `Context.canonical()`.
     Canonical,
     /// `capitalize()` method, shared by `str` and `bytes`.
@@ -3352,9 +3355,6 @@ pub enum StaticStrings {
     Zfill,
     /// `itertools.zip_longest()` function.
     ZipLongest,
-    /// asyncio cancellation exception.
-    #[strum(serialize = "CancelledError")]
-    CancelledError,
 }
 
 /// One immutable interned string with directly accessible dispatch metadata.

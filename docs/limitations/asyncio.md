@@ -5,8 +5,6 @@ external calls. The sandbox schedules its own tasks; host event loops execute ex
 
 ## Module surface
 
-The `asyncio` module exposes these functions, the `Task` type and one exception:
-
 - `asyncio.run(coro)` — runs a coroutine to completion. Returns the value
     the coroutine `return`s, or re-raises an exception from it.
 - `asyncio.create_task(coro, *, name=None)` — schedules a coroutine, or adopts

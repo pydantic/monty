@@ -22,9 +22,9 @@ these built-ins; `raise MyClass()` on a plain user class raises
 Module-specific: `json.JSONDecodeError` and `tomllib.TOMLDecodeError` (subclasses of `ValueError`),
 `re.PatternError` / `re.error`, `io.UnsupportedOperation` (catchable as
 both `OSError` and `ValueError`, matching CPython's dual parentage),
-`dataclasses.FrozenInstanceError` (a subclass of `AttributeError`) and
+`dataclasses.FrozenInstanceError` (a subclass of `AttributeError`),
 `asyncio.InvalidStateError` (a subclass of `Exception`), and `asyncio.CancelledError` (a subclass of
-`BaseException`). Hosts see the asyncio classes under their defining module, `asyncio.exceptions`.
+`BaseException`).
 
 ## Exception classes NOT implemented
 
