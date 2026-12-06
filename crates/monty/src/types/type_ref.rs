@@ -156,7 +156,6 @@ impl TypeRef {
     pub(crate) fn is_subclass_of(self, other: Self, heap: &Heap) -> bool {
         match (self, other) {
             _ if self == other => true,
-            (_, Self::Native(Type::Object)) => true,
             (Self::Native(ty), Self::Native(base)) => ty.is_subclass_of(base),
             // A native type never inherits from a class.
             (Self::Native(_), Self::Class(_)) => false,

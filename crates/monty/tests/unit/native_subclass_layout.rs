@@ -1,16 +1,16 @@
-use super::TypeDef;
+use super::{BuiltinsFunctions, TypeDef};
 
 #[test]
 fn native_subclasses_require_explicit_support() {
     let def = TypeDef::new("example", &[]).basetype();
-    assert!(!def.supports_subclassing);
+    assert_eq!(def.subclass_new, None);
 
-    let def = def.supports_subclassing();
-    assert!(def.supports_subclassing);
+    let def = def.subclass_new(BuiltinsFunctions::ObjectNew);
+    assert_eq!(def.subclass_new, Some(BuiltinsFunctions::ObjectNew));
 }
 
 #[test]
-#[should_panic(expected = "supports_subclassing requires basetype")]
+#[should_panic(expected = "subclass_new requires basetype")]
 fn native_subclass_layout_requires_basetype() {
-    TypeDef::new("example", &[]).supports_subclassing();
+    TypeDef::new("example", &[]).subclass_new(BuiltinsFunctions::ObjectNew);
 }
