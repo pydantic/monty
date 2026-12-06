@@ -1,19 +1,11 @@
 # Based on python/typeshed's `stdlib/functools.pyi`, stripped down to the
 # callables Monty actually implements at runtime.
 #
-# Everything else (`wraps`, `partialmethod`, `cached_property`,
-# `total_ordering`, `singledispatch`, `cmp_to_key`, `Placeholder`, …) is
-# deliberately absent so type checking rejects it up front, rather than passing
-# and then raising `AttributeError` at runtime.
-# Extend this in lockstep with `crates/monty/src/modules/functools.rs`.
-#
-# `partial` keeps upstream's `Generic[_T]`: `partial[int]` builds a generic
-# alias at runtime (see limitations/typing.md).
-#
 # The cache wrapper uses a `ParamSpec` instead of upstream's `*args: Hashable`
 # to preserve the wrapped signature. If the signature accepts an unhashable
 # argument, the call can pass type checking and still raise `TypeError`.
 
+import sys
 from collections.abc import Callable, Iterable
 from typing import Any, Generic, ParamSpec, TypeVar, overload
 
@@ -22,12 +14,17 @@ from typing_extensions import Self
 
 __all__ = ['cache', 'lru_cache', 'partial', 'reduce']
 
-_T = TypeVar('_T')
+_T = TypeVar("_T")
+_S = TypeVar("_S")
 _P = ParamSpec('_P')
-_S = TypeVar('_S')
 
-@overload
-def reduce(function: Callable[[_T, _S], _T], iterable: Iterable[_S], /, initial: _T) -> _T: ...
+if sys.version_info >= (3, 14):
+    @overload
+    def reduce(function: Callable[[_T, _S], _T], iterable: Iterable[_S], /, initial: _T) -> _T: ...
+else:
+    @overload
+    def reduce(function: Callable[[_T, _S], _T], iterable: Iterable[_S], initial: _T, /) -> _T: ...
+
 @overload
 def reduce(function: Callable[[_T, _T], _T], iterable: Iterable[_T], /) -> _T: ...
 

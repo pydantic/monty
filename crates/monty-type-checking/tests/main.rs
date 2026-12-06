@@ -76,6 +76,20 @@ assert_type(csv.reader(['a,b']).dialect.delimiter, str)
 assert_type(hashlib.sha256().copy().digest(), bytes)
 assert_type(hashlib.shake_128().hexdigest(3), str)
 
+class Seconds:
+    def __float__(self) -> float:
+        return 0.0
+
+assert_type(time.ctime(Seconds()), str)
+assert_type(time.gmtime(Seconds()).tm_year, int)
+assert_type(time.localtime(Seconds()).tm_year, int)
+assert_type(time.sleep(Seconds()), None)
+
+def add(acc: int, n: int) -> int:
+    return acc + n
+
+assert_type(functools.reduce(add, [1, 2], initial=0), int)
+
 @functools.cache
 def identity(n: int) -> int:
     return n

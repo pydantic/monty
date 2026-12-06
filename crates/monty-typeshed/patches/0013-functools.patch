@@ -2,8 +2,15 @@ Keep the supported functools functions and model Monty's callable wrappers.
 
 --- a/functools.pyi
 +++ b/functools.pyi
-@@ -1,188 +1,36 @@
--import sys
+@@ -1,52 +1,22 @@
++# Based on python/typeshed's `stdlib/functools.pyi`, stripped down to the
++# callables Monty actually implements at runtime.
++#
++# The cache wrapper uses a `ParamSpec` instead of upstream's `*args: Hashable`
++# to preserve the wrapped signature. If the signature accepts an unhashable
++# argument, the call can pass type checking and still raise `TypeError`.
++
+ import sys
 -import types
 -from _typeshed import SupportsAllComparisons, SupportsItems
 -from collections.abc import Callable, Hashable, Iterable, Sized
@@ -24,21 +31,8 @@ Keep the supported functools functions and model Monty's callable wrappers.
 -    type_check_only,
 -)
 -from typing_extensions import Self, disjoint_base
-+# Based on python/typeshed's `stdlib/functools.pyi`, stripped down to the
-+# callables Monty actually implements at runtime.
-+#
-+# Everything else (`wraps`, `partialmethod`, `cached_property`,
-+# `total_ordering`, `singledispatch`, `cmp_to_key`, `Placeholder`, …) is
-+# deliberately absent so type checking rejects it up front, rather than passing
-+# and then raising `AttributeError` at runtime.
-+# Extend this in lockstep with `crates/monty/src/modules/functools.rs`.
-+#
-+# `partial` keeps upstream's `Generic[_T]`: `partial[int]` builds a generic
-+# alias at runtime (see limitations/typing.md).
-+#
-+# The cache wrapper uses a `ParamSpec` instead of upstream's `*args: Hashable`
-+# to preserve the wrapped signature. If the signature accepts an unhashable
-+# argument, the call can pass type checking and still raise `TypeError`.
++from collections.abc import Callable, Iterable
++from typing import Any, Generic, ParamSpec, TypeVar, overload
  
 -__all__ = [
 -    "update_wrapper",
@@ -56,12 +50,14 @@ Keep the supported functools functions and model Monty's callable wrappers.
 -    "singledispatchmethod",
 -    "cache",
 -]
-+from collections.abc import Callable, Iterable
-+from typing import Any, Generic, ParamSpec, TypeVar, overload
++from _typeshed._monty import _lru_cache_wrapper
++from typing_extensions import Self
++
++__all__ = ['cache', 'lru_cache', 'partial', 'reduce']
  
--_T = TypeVar("_T")
+ _T = TypeVar("_T")
 -_T_co = TypeVar("_T_co", covariant=True)
--_S = TypeVar("_S")
+ _S = TypeVar("_S")
 -_PWrapped = ParamSpec("_PWrapped")
 -_RWrapped = TypeVar("_RWrapped")
 -_PWrapper = ParamSpec("_PWrapper")
@@ -69,23 +65,11 @@ Keep the supported functools functions and model Monty's callable wrappers.
 -_WrapperSelfT = TypeVar("_WrapperSelfT")
 -_PBound = ParamSpec("_PBound")
 -_CacheArgT_contra = TypeVar("_CacheArgT_contra", contravariant=True, default=Hashable)
-+from _typeshed._monty import _lru_cache_wrapper
-+from typing_extensions import Self
- 
--if sys.version_info >= (3, 14):
--    @overload
--    def reduce(function: Callable[[_T, _S], _T], iterable: Iterable[_S], /, initial: _T) -> _T: ...
--else:
--    @overload
--    def reduce(function: Callable[[_T, _S], _T], iterable: Iterable[_S], initial: _T, /) -> _T: ...
-+__all__ = ['cache', 'lru_cache', 'partial', 'reduce']
- 
-+_T = TypeVar('_T')
 +_P = ParamSpec('_P')
-+_S = TypeVar('_S')
-+
-+@overload
-+def reduce(function: Callable[[_T, _S], _T], iterable: Iterable[_S], /, initial: _T) -> _T: ...
+ 
+ if sys.version_info >= (3, 14):
+     @overload
+@@ -58,131 +28,6 @@
  @overload
  def reduce(function: Callable[[_T, _T], _T], iterable: Iterable[_T], /) -> _T: ...
  
@@ -217,7 +201,7 @@ Keep the supported functools functions and model Monty's callable wrappers.
  class partial(Generic[_T]):
      @property
      def func(self) -> Callable[..., _T]: ...
-@@ -192,125 +40,11 @@
+@@ -192,125 +37,11 @@
      def keywords(self) -> dict[str, Any]: ...
      def __new__(cls, func: Callable[..., _T], /, *args: Any, **kwargs: Any) -> Self: ...
      def __call__(self, /, *args: Any, **kwargs: Any) -> _T: ...
