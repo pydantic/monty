@@ -377,9 +377,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match attr.static_string(vm) {
             Some(StaticStrings::DunderArgs) => Ok(Some(CallResult::Value(self.get(vm.heap).args(vm.heap)))),
-            Some(StaticStrings::DunderOrigin) => {
-                Ok(Some(CallResult::Value(Value::from(Type::Union))))
-            }
+            Some(StaticStrings::DunderOrigin) => Ok(Some(CallResult::Value(Value::from(Type::Union)))),
             Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(Tuple::empty(vm.heap)))),
             _ => Ok(None),
         }

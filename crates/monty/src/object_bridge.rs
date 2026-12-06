@@ -1147,7 +1147,7 @@ fn import_node(
             Ok(Value::allocate(file, vm.heap))
         }
         MontyNode::Type(t) => Ok(Value::from(t.to_internal())),
-        MontyNode::BuiltinFunction(f) => Ok(Value::Builtin(Builtins::Function(f))),
+        MontyNode::BuiltinFunction(f) => Ok(Value::from(f)),
         MontyNode::Function { name, is_async, .. } => Ok(vm.heap.get_ext_function(&name, is_async)),
         MontyNode::Repr(_) => Err(InvalidInputError::invalid_type("'Repr' is not a valid input value")),
         MontyNode::Cycle(_) => Err(InvalidInputError::invalid_type("'Cycle' is not a valid input value")),

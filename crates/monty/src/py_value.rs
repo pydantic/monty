@@ -1076,7 +1076,7 @@ mod tests {
                 Value::None,
                 Value::Bool(true),
                 Value::Float(1.25),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
+                Value::from(BuiltinsFunctions::Len),
                 Value::from(Type::ValueError),
                 Value::from(Type::List),
                 Value::from(Type::Type),

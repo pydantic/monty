@@ -18,7 +18,6 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
-    modules::ModuleFunctions,
     types::{
         Dict, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
         instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
@@ -182,7 +181,7 @@ impl VM<'_> {
             FrozenFunction::DescriptorMatchClass,
             [
                 descriptor::attribute_helper(),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::MatchClassNames)),
+                Value::from(FrozenFunctions::MatchClassNames),
                 cls.clone_with_heap(this.heap),
                 kwd_names.clone_with_heap(this.heap),
                 Value::Int(i64::try_from(nargs).expect("pattern count is a byte")),

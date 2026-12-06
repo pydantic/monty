@@ -14,7 +14,6 @@ use crate::{
     function::Function,
     heap::DropGuard,
     intern::{CompileInterns, FunctionId},
-    modules::ModuleFunctions,
     parse::CodeRange,
     types::Type,
     value::Value,
@@ -133,9 +132,7 @@ fn catcher_code() -> Result<Code, CompileError> {
     code.emit(Opcode::Reraise)?;
     code.patch_jump(matched)?;
     code.emit(Opcode::Pop)?;
-    let finish = code.add_const(Value::ModuleFunction(ModuleFunctions::Frozen(
-        FrozenFunctions::EndForIter,
-    )))?;
+    let finish = code.add_const(Value::from(FrozenFunctions::EndForIter))?;
     code.emit_u16(Opcode::LoadConst, finish)?;
     code.emit_u8(Opcode::CallFunction, 0)?;
     Ok(code.build())

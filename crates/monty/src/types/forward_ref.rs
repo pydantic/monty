@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, FrameGlobals, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
@@ -29,7 +29,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    modules::{ModuleFunctions, StandardLib, typing},
+    modules::{StandardLib, typing},
     py_attrs::PyAttrs,
     types::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
@@ -457,9 +457,9 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
                 owner.clone_with_heap(vm),
                 Value::Bool(is_class),
                 Value::Bool(forwardref),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EvalHint)),
+                Value::from(FrozenFunctions::EvalHint),
                 Value::from(Type::ForwardRef),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Isinstance)),
+                Value::from(BuiltinsFunctions::Isinstance),
                 Value::from(Type::Exception),
                 Value::from(Type::SyntaxError),
             ],

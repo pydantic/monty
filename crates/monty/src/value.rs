@@ -12,11 +12,12 @@ use serde::de::Error as _;
 
 use crate::{
     annotations,
-    builtins::Builtins,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
+    frozen::FrozenFunctions,
     hash::{HashValue, hash_f64, hash_named, hash_one},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput,
@@ -249,6 +250,18 @@ impl From<bool> for Value {
 impl From<Type> for Value {
     fn from(ty: Type) -> Self {
         Self::Builtin(Builtins::Type(ty))
+    }
+}
+
+impl From<BuiltinsFunctions> for Value {
+    fn from(function: BuiltinsFunctions) -> Self {
+        Self::Builtin(Builtins::Function(function))
+    }
+}
+
+impl From<FrozenFunctions> for Value {
+    fn from(function: FrozenFunctions) -> Self {
+        Self::ModuleFunction(ModuleFunctions::Frozen(function))
     }
 }
 

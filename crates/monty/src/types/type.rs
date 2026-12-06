@@ -13,7 +13,7 @@ use super::native::Constructor;
 pub use super::native::Type;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -181,12 +181,8 @@ impl Type {
             "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
             "__class__" => Value::from(Self::Type),
-            "mro" if self == Self::Type => Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
-            "mro" => BoundMethod::allocate(
-                Value::from(self),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
-                vm.heap,
-            ),
+            "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
+            "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
             _ => py_attrs::read_member(self, attr, None, vm)?,
         })

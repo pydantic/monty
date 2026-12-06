@@ -32,22 +32,22 @@ impl<'h> PyAttrs<'h> for Object {
 
     #[pyvalue(DunderSetattr)]
     fn __setattr__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectSetattr))
+        Value::from(BuiltinsFunctions::ObjectSetattr)
     }
 
     #[pyvalue(DunderNew)]
     fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectNew))
+        Value::from(BuiltinsFunctions::ObjectNew)
     }
 
     #[pyvalue(DunderInit)]
     fn __init__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit))
+        Value::from(BuiltinsFunctions::ObjectInit)
     }
 
     #[pyvalue(DunderInitSubclass)]
     fn __init_subclass__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass))
+        Value::from(BuiltinsFunctions::ObjectInitSubclass)
     }
 }
 

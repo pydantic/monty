@@ -10,7 +10,7 @@ use crate::{
     annotations,
     args::ArgValues,
     boundary_uuid::create_uuid,
-    builtins::{Builtins, BuiltinsFunctions, type_},
+    builtins::{BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
@@ -473,11 +473,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 }
             } else if attr.as_str(vm) == "mro" {
                 vm.heap.inc_ref(class_id);
-                BoundMethod::allocate(
-                    Value::Ref(class_id),
-                    Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
-                    vm.heap,
-                )
+                BoundMethod::allocate(Value::Ref(class_id), Value::from(BuiltinsFunctions::TypeMro), vm.heap)
             } else {
                 return Ok(None);
             }

@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 use crate::{
     annotations::{self, empty_dict},
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions, eval_exec},
+    builtins::{BuiltinsFunctions, eval_exec},
     bytecode::{CallResult, MissingNames, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -669,7 +669,7 @@ fn resolve_hints(
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
     let cache = if source.cache {
-        Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CacheClassAnnotations))
+        Value::from(FrozenFunctions::CacheClassAnnotations)
     } else {
         Value::None
     };
@@ -686,18 +686,18 @@ fn resolve_hints(
             Value::Int(request.task.code()),
             Value::Bool(request.include_extras),
             Value::Bool(is_class),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CallAnnotate)),
+            Value::from(FrozenFunctions::CallAnnotate),
             cache,
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EvalHint)),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AliasWith)),
+            Value::from(FrozenFunctions::EvalHint),
+            Value::from(FrozenFunctions::AliasWith),
             Value::from(Type::ForwardRef),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::TypeRepr)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Isinstance)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
+            Value::from(FrozenFunctions::TypeRepr),
+            Value::from(BuiltinsFunctions::Isinstance),
+            Value::from(BuiltinsFunctions::Len),
             Value::from(Type::Str),
             Value::from(Type::Tuple),
             Value::from(Type::Dict),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Repr)),
+            Value::from(BuiltinsFunctions::Repr),
             Value::from(Type::GenericAlias),
             Value::Marker(Marker(StaticStrings::Literal)),
             Value::from(Type::Union),

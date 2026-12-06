@@ -7,7 +7,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::RunResult,
@@ -122,7 +122,7 @@ fn call_reduce(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             initial.unwrap_or(Value::None),
             Value::Bool(has_initial),
             Value::from(Type::Iterator),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+            Value::from(BuiltinsFunctions::Next),
             Value::from(Type::StopIteration),
             Value::from(Type::TypeError),
         ],

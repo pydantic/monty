@@ -17,7 +17,6 @@ use crate::{
     },
     intern::Interns,
     modules::{
-        ModuleFunctions,
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
@@ -480,8 +479,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             FrozenFunction::Iter,
             [
                 self.clone_value(vm.heap),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::GetIter)),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::ValidateIterator)),
+                Value::from(FrozenFunctions::GetIter),
+                Value::from(FrozenFunctions::ValidateIterator),
             ],
         )
     }

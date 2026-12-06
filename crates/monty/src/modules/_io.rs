@@ -10,7 +10,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
-    builtins::{Builtins, BuiltinsFunctions, open::builtin_open},
+    builtins::{BuiltinsFunctions, open::builtin_open},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -44,10 +44,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
             StaticStrings::UnsupportedOperation,
             Value::from(Type::UnsupportedOperation),
         ),
-        (
-            StaticStrings::Open,
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Open)),
-        ),
+        (StaticStrings::Open, Value::from(BuiltinsFunctions::Open)),
         (StaticStrings::OpenCode, function(IoFunctions::OpenCode)),
         (StaticStrings::TextEncoding, function(IoFunctions::TextEncoding)),
         (StaticStrings::StringIo, Value::from(Type::StringIo)),
