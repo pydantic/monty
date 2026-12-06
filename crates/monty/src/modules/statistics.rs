@@ -135,7 +135,10 @@ fn fmean(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         // CPython divides `fsum(data)` by `len(data)` when there is one, and otherwise counts the items.
         let mut data = DropGuard::new(data, vm);
         let (value, vm) = data.as_parts_mut();
-        let length = value.py_len_impl_sync(vm)?;
+        let length = match value.py_len_impl_sync(vm) {
+            Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::TypeError) => None,
+            result => result?,
+        };
         let (data, vm) = data.into_parts();
         let (data, n) = if let Some(n) = length {
             (data, n as f64)

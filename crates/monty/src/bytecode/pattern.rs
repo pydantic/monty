@@ -11,7 +11,7 @@ use std::mem;
 
 use super::{
     builder::JumpLabel,
-    compiler::{CompileError, Compiler},
+    compiler::{CompileError, Compiler, ExprResult},
     op::{MATCH_KEYS_REST, MATCH_KEYS_VALUES, MATCH_SHAPE_MAPPING, MATCH_SHAPE_MIN_LEN, Opcode},
 };
 use crate::{
@@ -96,8 +96,8 @@ impl<'a> Compiler<'a, '_> {
                 self.compile_store(name)?;
             }
             if let Some(guard) = &case.guard {
-                self.compile_expr(guard)?;
-                let label = self.code.emit_truth_jump(Opcode::JumpIfFalse)?;
+                self.compile_expr_result(guard, ExprResult::Truth)?;
+                let label = self.code.emit_jump(Opcode::JumpIfFalse)?;
                 pc.fail_at(0, label);
             }
             if !is_last_tested {
@@ -115,8 +115,8 @@ impl<'a> Compiler<'a, '_> {
             let case = &cases[tested];
             self.code.set_location(case.position, None);
             if let Some(guard) = &case.guard {
-                self.compile_expr(guard)?;
-                end_jumps.push(self.code.emit_truth_jump(Opcode::JumpIfFalse)?);
+                self.compile_expr_result(guard, ExprResult::Truth)?;
+                end_jumps.push(self.code.emit_jump(Opcode::JumpIfFalse)?);
             }
             self.compile_block(&case.body)?;
         }

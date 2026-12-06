@@ -1,3 +1,4 @@
+import io
 import json
 from collections import namedtuple
 
@@ -47,6 +48,46 @@ assert json.dumps({'z': 1}, sort_keys=True) == '{"z": 1}'
 
 # === sort_keys with indent ===
 assert json.dumps({'b': 1, 'a': 2}, sort_keys=True, indent=2) == ('{\n  "a": 2,\n  "b": 1\n}')
+
+
+# === Truth-testing flags follows the selected encoder path ===
+class Flag:
+    def __init__(self, name, result, calls):
+        self.name = name
+        self.result = result
+        self.calls = calls
+
+    def __bool__(self):
+        self.calls.append(self.name)
+        return self.result
+
+
+class BadFlag:
+    def __bool__(self):
+        raise ValueError('flag must not be tested')
+
+
+calls = []
+assert json.dumps('x', skipkeys=Flag('skip', True, calls), sort_keys=BadFlag(), allow_nan=BadFlag()) == '"x"'
+assert calls == ['skip']
+
+for value, expected in [('x', ['skip', 'ascii']), ({}, ['skip', 'ascii', 'sort', 'skip', 'nan'])]:
+    calls = []
+    json.dumps(
+        value,
+        skipkeys=Flag('skip', True, calls),
+        ensure_ascii=Flag('ascii', True, calls),
+        sort_keys=Flag('sort', False, calls),
+        allow_nan=Flag('nan', True, calls),
+    )
+    assert calls == expected
+
+file = io.StringIO()
+json.dump({}, file, skipkeys=True, sort_keys=BadFlag(), allow_nan=BadFlag())
+assert file.getvalue() == '{}'
+file = io.StringIO()
+json.dump({'x': 1}, file, skipkeys=True, indent=2, allow_nan=BadFlag())
+assert file.getvalue() == '{\n  "x": 1\n}'
 
 # === multiple refs to same object (not circular) ===
 shared = [1, 2]

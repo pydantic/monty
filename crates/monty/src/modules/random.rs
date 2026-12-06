@@ -36,6 +36,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     os_dispatch::{PostConversionEffect, urandom_reply_error},
+    resource_checks::try_vec_with_capacity,
     types::{
         List, LongInt, Module, PyTrait, Tuple, Type,
         bytes::allocate_bytes,
@@ -721,11 +722,12 @@ struct ChoiceArgs {
 fn choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let ChoiceArgs { seq } = ChoiceArgs::from_args(args, vm)?;
     defer_drop!(seq, vm);
-    let len = len_of(seq, vm)?;
+    let len = seq.py_len_sync(vm)?;
     if len == 0 {
         return Err(ExcType::index_error("Cannot choose from an empty sequence"));
     }
-    let index = target.with_generator(vm, |random, vm| random.rng().randbelow(len as u128, &vm.heap.tracker))?;
+    let bound = u128::try_from(len).expect("length is nonnegative");
+    let index = target.with_generator(vm, |random, vm| random.rng().randbelow(bound, &vm.heap.tracker))?;
     seq.py_getitem(&Value::Int(index_value(index)), vm)
 }
 
@@ -744,8 +746,9 @@ struct ShuffleArgs {
 fn shuffle(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let ShuffleArgs { x } = ShuffleArgs::from_args(args, vm)?;
     defer_drop_mut!(x, vm);
-    let len = len_of(x, vm)?;
+    let len = x.py_len_sync(vm)?;
     if let Some(list) = x.read_as::<List>(vm.heap) {
+        let len = usize::try_from(len).expect("list length fits usize");
         return target.with_generator(vm, |random, vm| {
             for i in (1..len).rev() {
                 vm.heap.tracker.check_time_every(i)?;
@@ -756,9 +759,12 @@ fn shuffle(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         });
     }
     for i in (1..len).rev() {
-        vm.heap.tracker.check_time_every(i)?;
-        let j = target.with_generator(vm, |random, vm| random.rng().randbelow(i as u128 + 1, &vm.heap.tracker))?;
-        swap_items(x, i64::try_from(i).expect("index fits i64"), index_value(j), vm)?;
+        #[expect(clippy::cast_possible_truncation, reason = "time polling uses only the low bits")]
+        let step = i.cast_unsigned() as usize;
+        vm.heap.tracker.check_time_every(step)?;
+        let bound = u128::try_from(i).expect("index is nonnegative") + 1;
+        let j = target.with_generator(vm, |random, vm| random.rng().randbelow(bound, &vm.heap.tracker))?;
+        swap_items(x, i, index_value(j), vm)?;
     }
     Ok(Value::None)
 }
@@ -804,7 +810,7 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
             "Population must be a sequence.  For dicts or sets, use sorted(d).",
         ));
     }
-    let n = len_of(population, vm)?;
+    let n = population.py_len_sync(vm)?;
     let k = k.as_int(vm)?;
 
     let picks = if matches!(counts, Value::None) {
@@ -812,7 +818,7 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
         collect_items(population, indices.into_iter(), vm)?
     } else {
         let cum_counts = cumulative_counts(counts, vm)?;
-        if cum_counts.len() != n {
+        if usize::try_from(n) != Ok(cum_counts.len()) {
             return Err(ExcType::value_error(
                 "The number of counts does not match the population",
             ));
@@ -822,11 +828,10 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
             return Err(ExcType::value_error("Counts must be non-negative"));
         }
         let total = i64::try_from(total).map_err(|_| ExcType::overflow_c_ssize_t())?;
-        let total = usize::try_from(total).map_err(|_| ExcType::overflow_c_ssize_t())?;
         let selections = sample_indices(target, total, k, vm)?;
         let indices = selections
             .into_iter()
-            .map(|s| bisect_right(&cum_counts, i128::try_from(s).expect("selection below total")));
+            .map(|s| i64::try_from(bisect_right(&cum_counts, i128::from(s))).expect("counts length fits i64"));
         collect_items(population, indices, vm)?
     };
     Ok(Value::allocate(List::new(picks), vm.heap))
@@ -834,11 +839,11 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
 
 /// The positions `sample` picks from a population of `n` — the whole
 /// algorithm from `random.py`, so the draws match CPython's.
-fn sample_indices(target: RandomTarget, n: usize, k: i64, vm: &mut VM<'_>) -> RunResult<Vec<usize>> {
-    let k = match usize::try_from(k) {
-        Ok(k) if k <= n => k,
-        _ => return Err(ExcType::value_error("Sample larger than population or is negative")),
-    };
+fn sample_indices(target: RandomTarget, n: i64, k: i64, vm: &mut VM<'_>) -> RunResult<Vec<i64>> {
+    if !(0..=n).contains(&k) {
+        return Err(ExcType::value_error("Sample larger than population or is negative"));
+    }
+    let k = usize::try_from(k).map_err(|_| ExcType::allocation_too_large())?;
     // `setsize = 21 + 4 ** ceil(log(k * 3, 4))` for k > 5: the point where a
     // k-sized set costs less than an n-sized pool.
     // `k` can be a `range` length near `i64::MAX`, so the arithmetic here must
@@ -856,41 +861,41 @@ fn sample_indices(target: RandomTarget, n: usize, k: i64, vm: &mut VM<'_>) -> Ru
         21
     };
     // The index buffer, the result list built from it, and the pool if used.
-    let pool_bytes = if n <= setsize {
-        n.saturating_mul(mem::size_of::<usize>())
-    } else {
-        0
-    };
+    let pool_size = usize::try_from(n).ok().filter(|&n| n <= setsize);
+    let pool_bytes = pool_size.unwrap_or(0).saturating_mul(mem::size_of::<i64>());
     vm.heap.tracker.check_allocation(
-        k.saturating_mul(VALUE_SIZE + mem::size_of::<usize>())
+        k.saturating_mul(VALUE_SIZE + mem::size_of::<i64>())
             .saturating_add(pool_bytes),
     )?;
 
     target.with_generator(vm, |random, vm| {
         let rng = random.rng();
-        let mut result = Vec::with_capacity(k);
-        if n <= setsize {
-            let mut pool: Vec<usize> = (0..n).collect();
+        let mut result = try_vec_with_capacity(k)?;
+        if let Some(pool_size) = pool_size {
+            let mut pool = try_vec_with_capacity(pool_size)?;
+            pool.extend(0..n);
             for i in 0..k {
                 vm.heap.tracker.check_time_every(i)?;
-                let j = index_value(rng.randbelow((n - i) as u128, &vm.heap.tracker)?);
-                let j = usize::try_from(j).expect("j < n");
+                let j = index_value(rng.randbelow((pool_size - i) as u128, &vm.heap.tracker)?);
+                let j = usize::try_from(j).expect("j < pool_size");
                 result.push(pool[j]);
-                pool[j] = pool[n - i - 1];
+                pool[j] = pool[pool_size - i - 1];
             }
         } else {
-            let mut selected = AHashSet::with_capacity(k);
+            let mut selected = AHashSet::new();
+            selected.try_reserve(k).map_err(|_| ExcType::allocation_too_large())?;
+            let bound = u128::try_from(n).expect("length is nonnegative");
             let mut attempts = 0usize;
             for i in 0..k {
                 vm.heap.tracker.check_time_every(i)?;
-                let mut j = index_value(rng.randbelow(n as u128, &vm.heap.tracker)?);
+                let mut j = index_value(rng.randbelow(bound, &vm.heap.tracker)?);
                 while selected.contains(&j) {
                     vm.heap.tracker.check_time_every(attempts)?;
                     attempts = attempts.wrapping_add(1);
-                    j = index_value(rng.randbelow(n as u128, &vm.heap.tracker)?);
+                    j = index_value(rng.randbelow(bound, &vm.heap.tracker)?);
                 }
                 selected.insert(j);
-                result.push(usize::try_from(j).expect("j < n"));
+                result.push(j);
             }
         }
         Ok(result)
@@ -942,7 +947,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
     defer_drop!(cum_weights, vm);
     defer_drop!(k, vm);
 
-    let n = len_of(population, vm)?;
+    let n = population.py_len_sync(vm)?;
     let cumulative = if matches!(cum_weights, Value::None) {
         if matches!(weights, Value::None) {
             None
@@ -971,30 +976,30 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
             "Cannot specify both weights and cumulative weights",
         ));
     };
-    let k = k.as_int(vm)?;
-    let k = usize::try_from(k).unwrap_or(0);
+    let k = usize::try_from(k.as_int(vm)?.max(0)).map_err(|_| ExcType::allocation_too_large())?;
     // The index buffer and the result list built from it.
     vm.heap
         .tracker
-        .check_allocation(k.saturating_mul(VALUE_SIZE + mem::size_of::<usize>()))?;
+        .check_allocation(k.saturating_mul(VALUE_SIZE + mem::size_of::<i64>()))?;
 
-    let indices: Vec<usize> = match cumulative {
+    let indices = match cumulative {
         None => {
             // `floor(random() * n)` with `n` as a float, as CPython computes it.
             let n_f = n as f64;
             target.with_generator(vm, |random, vm| {
                 let rng = random.rng();
-                let mut indices = Vec::with_capacity(k);
+                let mut indices = try_vec_with_capacity(k)?;
                 for i in 0..k {
                     vm.heap.tracker.check_time_every(i)?;
-                    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 <= floor < n")]
-                    indices.push((rng.random() * n_f).floor() as usize);
+                    #[expect(clippy::cast_possible_truncation, reason = "0 <= floor < n for nonempty populations")]
+                    let index = (rng.random() * n_f).floor() as i64;
+                    indices.push(index);
                 }
                 Ok::<_, RunError>(indices)
             })?
         }
         Some(cumulative) => {
-            if cumulative.len() != n {
+            if usize::try_from(n) != Ok(cumulative.len()) {
                 return Err(ExcType::value_error(
                     "The number of weights does not match the population",
                 ));
@@ -1009,13 +1014,14 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
             if !total.is_finite() {
                 return Err(ExcType::value_error("Total of weights must be finite"));
             }
-            let hi = n - 1;
+            let hi = cumulative.len() - 1;
             target.with_generator(vm, |random, vm| {
                 let rng = random.rng();
-                let mut indices = Vec::with_capacity(k);
+                let mut indices = try_vec_with_capacity(k)?;
                 for i in 0..k {
                     vm.heap.tracker.check_time_every(i)?;
-                    indices.push(bisect_right_f64(&cumulative, rng.random() * total, hi));
+                    let index = bisect_right_f64(&cumulative, rng.random() * total, hi);
+                    indices.push(i64::try_from(index).expect("weights length fits i64"));
                 }
                 Ok::<_, RunError>(indices)
             })?
@@ -1039,10 +1045,10 @@ fn cumulative_weights(weights: &Value, vm: &mut VM<'_>) -> RunResult<Vec<f64>> {
 }
 
 /// `population[i]` for each index, as owned values for a new list.
-fn collect_items(population: &Value, indices: impl Iterator<Item = usize>, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
+fn collect_items(population: &Value, indices: impl Iterator<Item = i64>, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
     let mut items: Vec<Value> = Vec::new();
     for index in indices {
-        match population.py_getitem(&Value::Int(i64::try_from(index).expect("index fits i64")), vm) {
+        match population.py_getitem(&Value::Int(index), vm) {
             Ok(item) => items.push(item),
             Err(err) => {
                 items.drop_with(vm);
@@ -1079,11 +1085,6 @@ fn is_sequence(ty: Type) -> bool {
         ty,
         Type::List | Type::Tuple | Type::Str | Type::Bytes | Type::Range | Type::Deque
     )
-}
-
-/// Python length narrowed to the indexing width used by the sampling algorithms.
-fn len_of(value: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
-    usize::try_from(value.py_len_sync(vm)?).map_err(|_| ExcType::overflow_c_ssize_t())
 }
 
 /// A `randbelow` result, which always fits the `i64` length it was drawn below.

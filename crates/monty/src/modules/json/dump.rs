@@ -32,6 +32,7 @@ struct JsonDumpsConfig {
     item_separator: String,
     key_separator: String,
     flags: u8,
+    deferred_flags: bool,
 }
 
 impl Default for JsonDumpsConfig {
@@ -46,6 +47,7 @@ impl Default for JsonDumpsConfig {
             item_separator: ", ".to_owned(),
             key_separator: ": ".to_owned(),
             flags: Self::ENSURE_ASCII | Self::ALLOW_NAN,
+            deferred_flags: false,
         }
     }
 }
@@ -84,13 +86,24 @@ impl JsonDumpsConfig {
     ///
     /// The `FromArgs` structs already bound the arguments and rejected unknown
     /// keywords. This translates the raw values into encoder options, raising in
-    /// CPython's order: `separators` is unpacked by `JSONEncoder.__init__`, then
-    /// `' ' * indent` and the separator types are checked as the encoder is built;
-    /// `checks` says how much of that a call reaches.
-    fn from_kwargs(kwargs: &EncoderKwargs, checks: EncoderChecks, vm: &mut VM<'_>) -> RunResult<Self> {
+    /// CPython's order, starting with the default-encoder predicate.
+    /// `dump()` defers the remaining flags to the encoder's use sites.
+    fn from_kwargs(kwargs: &EncoderKwargs, obj: &Value, dump: bool, vm: &mut VM<'_>) -> RunResult<Self> {
         let mut config = Self::default();
+        if !kwargs.skipkeys.py_bool_sync(vm)?
+            && kwargs.ensure_ascii.py_bool_sync(vm)?
+            && kwargs.allow_nan.py_bool_sync(vm)?
+            && matches!(kwargs.indent, Value::None)
+            && matches!(kwargs.separators, Value::None)
+            && matches!(kwargs.default_fn, Value::None)
+            && !kwargs.sort_keys.py_bool_sync(vm)?
+        {
+            return Ok(config);
+        }
 
+        let checks = EncoderChecks::for_call(obj, dump, vm);
         let separators_were_set = check_separators_shape(&kwargs.separators, vm)?;
+        config.flags = apply_bool_flag(config.flags, Self::ENSURE_ASCII, &kwargs.ensure_ascii, vm)?;
         if checks != EncoderChecks::Unpack {
             config.indent = parse_indent_value(&kwargs.indent, vm)?;
         }
@@ -102,10 +115,13 @@ impl JsonDumpsConfig {
             config.key_separator = key;
         }
 
-        config.flags = apply_bool_flag(config.flags, Self::SORT_KEYS, &kwargs.sort_keys, vm)?;
-        config.flags = apply_bool_flag(config.flags, Self::ENSURE_ASCII, &kwargs.ensure_ascii, vm)?;
-        config.flags = apply_bool_flag(config.flags, Self::ALLOW_NAN, &kwargs.allow_nan, vm)?;
-        config.flags = apply_bool_flag(config.flags, Self::SKIPKEYS, &kwargs.skipkeys, vm)?;
+        if dump {
+            config.deferred_flags = true;
+        } else if checks == EncoderChecks::All {
+            config.flags = apply_bool_flag(config.flags, Self::SORT_KEYS, &kwargs.sort_keys, vm)?;
+            config.flags = apply_bool_flag(config.flags, Self::SKIPKEYS, &kwargs.skipkeys, vm)?;
+            config.flags = apply_bool_flag(config.flags, Self::ALLOW_NAN, &kwargs.allow_nan, vm)?;
+        }
 
         if config.indent.is_some() && !separators_were_set {
             ",".clone_into(&mut config.item_separator);
@@ -197,8 +213,8 @@ pub(super) fn call_dumps(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         default_fn,
     };
     defer_drop!(kwargs, vm);
-    let config = JsonDumpsConfig::from_kwargs(kwargs, EncoderChecks::for_call(obj, false, vm), vm)?;
-    let output = encode(obj, &config, &kwargs.default_fn, vm)?;
+    let config = JsonDumpsConfig::from_kwargs(kwargs, obj, false, vm)?;
+    let output = encode(obj, &config, kwargs, vm)?;
     Ok(Value::from_str(output, vm.heap))
 }
 
@@ -235,7 +251,7 @@ pub(super) fn call_dump(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
         default_fn,
     };
     defer_drop!(kwargs, vm);
-    let config = JsonDumpsConfig::from_kwargs(kwargs, EncoderChecks::for_call(obj, true, vm), vm)?;
+    let config = JsonDumpsConfig::from_kwargs(kwargs, obj, true, vm)?;
 
     let early_target = if is_container(obj, vm) {
         Some(FileTarget::writer(fp, vm)?)
@@ -244,7 +260,7 @@ pub(super) fn call_dump(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
     };
     // Released if encoding fails, otherwise taken back to write to.
     let mut early_target = DropGuard::new(early_target, vm);
-    let output = encode(obj, &config, &kwargs.default_fn, early_target.ctx())?;
+    let output = encode(obj, &config, kwargs, early_target.ctx())?;
     let (early_target, vm) = early_target.into_parts();
     let target = match early_target {
         Some(target) => target,
@@ -255,13 +271,13 @@ pub(super) fn call_dump(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
 
 /// Serializes `obj` to JSON text under `config`, calling `default` (when not
 /// `None`) for values no JSON type covers.
-fn encode(obj: &Value, config: &JsonDumpsConfig, default: &Value, vm: &mut VM<'_>) -> RunResult<String> {
+fn encode(obj: &Value, config: &JsonDumpsConfig, kwargs: &EncoderKwargs, vm: &mut VM<'_>) -> RunResult<String> {
     let mut output = String::new();
     let mut active_containers = Vec::new();
     let mut encoder = Encoder {
         out: &mut output,
         config,
-        default,
+        kwargs,
         active_containers: &mut active_containers,
         vm,
     };
@@ -447,8 +463,7 @@ fn json_separator_to_string(value: &Value, role: &str, vm: &VM<'_>) -> RunResult
 struct Encoder<'a, 'h> {
     out: &'a mut String,
     config: &'a JsonDumpsConfig,
-    /// The `default=` callable, or `None` when unserializable values raise.
-    default: &'a Value,
+    kwargs: &'a EncoderKwargs,
     active_containers: &'a mut Vec<HeapId>,
     vm: &'a mut VM<'h>,
 }
@@ -504,7 +519,10 @@ impl<'h> Encoder<'_, 'h> {
                 Ok(())
             }
             PyValue::Int(integer) => integer.write_decimal(self.out, self.vm),
-            PyValue::Float(value) => serialize_float(value, self.out, self.config),
+            PyValue::Float(value) => {
+                let allow_nan = self.allow_float(value)?;
+                serialize_float(value, self.out, allow_nan)
+            }
             PyValue::Str(string) => {
                 self.check_output_growth(string.as_str(self.vm).len())?;
                 write_json_string(string.as_str(self.vm), self.out, self.config.ensure_ascii());
@@ -535,8 +553,11 @@ impl<'h> Encoder<'_, 'h> {
                 })
             }),
             PyValue::Dict(dict) => {
-                // Dict pre-materializes entries because `sort_keys` and
-                // `skipkeys` need to mutate the entries vector before output.
+                let sort_keys = if self.config.deferred_flags {
+                    !dict.get(self.vm.heap).is_empty() && self.kwargs.sort_keys.py_bool_sync(self.vm)?
+                } else {
+                    self.config.sort_keys()
+                };
                 let entries = self.collect_dict_entries(&dict);
                 let this = self;
                 defer_drop_mut!(entries, this);
@@ -544,7 +565,7 @@ impl<'h> Encoder<'_, 'h> {
                 // via the default dict iterator.
                 let token = this.vm.recursion_token()?;
                 defer_drop!(token, this);
-                this.with_entered_container(dict.id(), |enc| enc.serialize_dict(entries, depth))
+                this.with_entered_container(dict.id(), |enc| enc.serialize_dict(entries, depth, sort_keys))
             }
             _ => self.serialize_fallback(value, depth),
         }
@@ -555,7 +576,7 @@ impl<'h> Encoder<'_, 'h> {
     /// before `default` runs and stays marked while its replacement encodes, so a
     /// revisit raises `Circular reference detected` without calling `default` again.
     fn serialize_fallback(&mut self, value: &Value, depth: usize) -> RunResult<()> {
-        match (self.default, value) {
+        match (&self.kwargs.default_fn, value) {
             (Value::None, _) => Err(not_serializable(value, self.vm)),
             (_, Value::Ref(id)) => self.with_entered_container(*id, |enc| enc.serialize_default(value, depth)),
             // Immediates (a builtin function, say) have no heap identity to mark.
@@ -566,7 +587,9 @@ impl<'h> Encoder<'_, 'h> {
     /// Calls `default(value)` and encodes what it returns.
     fn serialize_default(&mut self, value: &Value, depth: usize) -> RunResult<()> {
         let argument = value.clone_with_heap(self.vm);
-        let replacement = self.vm.evaluate_function(self.default, ArgValues::One(argument))?;
+        let replacement = self
+            .vm
+            .evaluate_function(&self.kwargs.default_fn, ArgValues::One(argument))?;
         let this = self;
         defer_drop!(replacement, this);
         // A `default` that keeps returning fresh unserializable values recurses
@@ -647,38 +670,63 @@ impl<'h> Encoder<'_, 'h> {
     /// When `sort_keys=True`, entries are sorted using Python comparison
     /// semantics on the original keys so mixed incomparable key types raise
     /// the same style of `TypeError` as CPython.
-    fn serialize_dict(&mut self, entries: &mut Vec<(Value, Value)>, depth: usize) -> RunResult<()> {
-        if self.config.skipkeys() {
-            skip_disallowed_dict_keys(entries, self.vm);
-        } else if let Some((key, _)) = entries.iter().find(|(key, _)| !is_json_key_allowed(key, self.vm)) {
-            return Err(ExcType::json_invalid_key_error(&key.py_type_name(self.vm)));
+    fn serialize_dict(&mut self, entries: &mut Vec<(Value, Value)>, depth: usize, sort_keys: bool) -> RunResult<()> {
+        if !self.config.deferred_flags {
+            if self.config.skipkeys() {
+                skip_disallowed_dict_keys(entries, self.vm);
+            } else if let Some((key, _)) = entries.iter().find(|(key, _)| !is_json_key_allowed(key, self.vm)) {
+                return Err(ExcType::json_invalid_key_error(&key.py_type_name(self.vm)));
+            }
         }
-
-        if self.config.sort_keys() {
+        if sort_keys {
             sort_dict_entries(entries, self.vm)?;
         }
 
         self.out.push('{');
 
         let pretty = self.config.indent.is_some();
-        for (index, (key, value)) in entries.iter().enumerate() {
-            if index != 0 {
+        let mut wrote_any = false;
+        for (key, value) in entries.iter() {
+            if self.config.deferred_flags
+                && !is_json_key_allowed(key, self.vm)
+                && self.kwargs.skipkeys.py_bool_sync(self.vm)?
+            {
+                continue;
+            }
+            if wrote_any {
                 self.out.push_str(&self.config.item_separator);
             }
             if pretty {
                 self.out.push('\n');
                 write_indent(self.out, self.config, depth + 1);
             }
-            write_json_key(key, self.out, self.config, self.vm)?;
+            if let Value::Float(value) = key {
+                let allow_nan = self.allow_float(*value)?;
+                self.out.push('"');
+                serialize_float(*value, self.out, allow_nan)?;
+                self.out.push('"');
+            } else {
+                write_json_key(key, self.out, self.config.ensure_ascii(), self.vm)?;
+            }
             self.out.push_str(&self.config.key_separator);
             self.serialize_value(value, depth + 1)?;
+            wrote_any = true;
         }
-        if pretty && !entries.is_empty() {
+        if pretty && wrote_any {
             self.out.push('\n');
             write_indent(self.out, self.config, depth);
         }
         self.out.push('}');
         Ok(())
+    }
+
+    /// The Python encoder looks at `allow_nan` only for non-finite floats.
+    fn allow_float(&mut self, value: f64) -> RunResult<bool> {
+        if self.config.deferred_flags && !value.is_finite() {
+            self.kwargs.allow_nan.py_bool_sync(self.vm)
+        } else {
+            Ok(self.config.allow_nan())
+        }
     }
 
     /// Preflights the output buffer's next doubling before writing a value of
@@ -779,8 +827,7 @@ fn is_json_key_allowed(value: &Value, vm: &VM<'_>) -> bool {
 ///
 /// Non-string supported key types are rendered to their JSON string form first,
 /// then escaped as a JSON string token.
-fn write_json_key(key: &Value, out: &mut String, config: &JsonDumpsConfig, vm: &VM<'_>) -> RunResult<()> {
-    let ensure_ascii = config.ensure_ascii();
+fn write_json_key(key: &Value, out: &mut String, ensure_ascii: bool, vm: &VM<'_>) -> RunResult<()> {
     match key.py_value(vm) {
         PyValue::None => write_json_ascii_key("null", out),
         PyValue::Bool(true) => write_json_ascii_key("true", out),
@@ -790,7 +837,6 @@ fn write_json_key(key: &Value, out: &mut String, config: &JsonDumpsConfig, vm: &
             integer.write_decimal(out, vm)?;
             out.push('"');
         }
-        PyValue::Float(value) => serialize_float_key(value, out, config)?,
         PyValue::Str(value) => write_json_string(value.as_str(vm), out, ensure_ascii),
         _ => return Err(ExcType::json_invalid_key_error(&key.py_type_name(vm))),
     }
@@ -809,58 +855,28 @@ fn write_json_ascii_key(value: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Serializes a float value as a quoted JSON object key, respecting `allow_nan`.
-///
-/// Non-finite values (NaN, +/-Infinity) are emitted as their Python repr
-/// (`NaN`, `Infinity`, `-Infinity`) when `allow_nan` is enabled. When disabled,
-/// the same `ValueError` raised for non-finite float *values* applies to keys
-/// too, matching CPython's behavior.
-fn serialize_float_key(value: f64, out: &mut String, config: &JsonDumpsConfig) -> RunResult<()> {
-    out.push('"');
-    if value.is_nan() {
-        if !config.allow_nan() {
-            return Err(ExcType::json_nan_error("nan"));
-        }
-        out.push_str("NaN");
-    } else if value == f64::INFINITY {
-        if !config.allow_nan() {
-            return Err(ExcType::json_nan_error("inf"));
-        }
-        out.push_str("Infinity");
-    } else if value == f64::NEG_INFINITY {
-        if !config.allow_nan() {
-            return Err(ExcType::json_nan_error("-inf"));
-        }
-        out.push_str("-Infinity");
-    } else {
-        write_json_float_text(value, out);
-    }
-    out.push('"');
-    Ok(())
-}
-
 /// Serializes a float using JSON's number and NaN rules.
 ///
 /// Finite floats use CPython-compatible `json` float formatting, including the
 /// switch to exponent notation for very small or very large magnitudes while
 /// still preserving a decimal point for whole-valued non-exponent outputs.
-fn serialize_float(value: f64, out: &mut String, config: &JsonDumpsConfig) -> RunResult<()> {
+fn serialize_float(value: f64, out: &mut String, allow_nan: bool) -> RunResult<()> {
     if value.is_nan() {
-        if config.allow_nan() {
+        if allow_nan {
             out.push_str("NaN");
             Ok(())
         } else {
             Err(ExcType::json_nan_error("nan"))
         }
     } else if value == f64::INFINITY {
-        if config.allow_nan() {
+        if allow_nan {
             out.push_str("Infinity");
             Ok(())
         } else {
             Err(ExcType::json_nan_error("inf"))
         }
     } else if value == f64::NEG_INFINITY {
-        if config.allow_nan() {
+        if allow_nan {
             out.push_str("-Infinity");
             Ok(())
         } else {

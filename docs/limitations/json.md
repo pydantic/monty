@@ -16,7 +16,7 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
     CPython also detects UTF-16 and UTF-32 input, which Monty rejects with `json.JSONDecodeError`.
 - `parse_float`, `parse_int`, and `parse_constant` are the only keyword arguments accepted.
     The callbacks are called synchronously and cannot perform host I/O or call external functions (see [classes.md](classes.md)).
-    Callable instances are always truthy in Monty, so their `__bool__` or `__len__` cannot select the default parser.
+    Truth-testing a callback to select the default parser is also synchronous.
     Passing `cls`, `object_hook`, or `object_pairs_hook` raises
     `TypeError: JSONDecoder.__init__() got an unexpected keyword argument '...'`.
 - Nesting depth is capped at 200 levels; deeper inputs raise
@@ -81,6 +81,7 @@ Supported kwargs, with CPython semantics: `indent`, `sort_keys`,
 `ensure_ascii`, `allow_nan`, `separators`, `skipkeys`, `default`.
 
 Monty accepts a list, tuple, or named tuple for `separators`. CPython can unpack other iterables as well.
+Truth tests of encoder options cannot suspend in `dump` or `dumps`.
 
 `default` is called synchronously, with the restrictions of a synchronous call (see [classes.md](classes.md)): a
 callback that calls an external function or does host I/O raises `NotImplementedError`.

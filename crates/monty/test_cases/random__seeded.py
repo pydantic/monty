@@ -2,6 +2,7 @@
 # the fixture pins the MT19937 core, the seeding and the draw order of each
 # method. Nothing draws from an unseeded generator (that would need the host).
 import random
+import sys
 
 # === random() / getrandbits() / randbytes() ===
 random.seed(42)
@@ -53,6 +54,15 @@ assert random.choices('abc', weights=[1, 2, 3], k=6) == ['c', 'c', 'a', 'a', 'c'
 assert random.choices([1, 2, 3], cum_weights=[1.0, 1.5, 4.0], k=4) == [3, 3, 3, 2]
 assert random.choices([1, 2], k=0) == []
 assert random.choices([1, 2], k=-3) == []
+
+
+# === Logical population lengths and sampled indices can exceed 32 bits ===
+if sys.maxsize > 2**40:
+    wide = range(2**40)
+    assert random.Random(0).choice(wide) == 849735321549
+    assert random.Random(0).sample(wide, 3) == [849735321549, 87705687125, 1067347797602]
+    assert random.Random(0).choices(wide, k=3) == [928451644499, 833379679356, 462423343435]
+    assert random.Random(0).sample(['red', 'blue'], 2, counts=[2**40, 2**40]) == ['blue', 'red']
 
 
 # === real-valued distributions: same libm on the same platform, so compare

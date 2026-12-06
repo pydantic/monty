@@ -1,6 +1,7 @@
 import base64
 import binascii
 import random
+import sys
 
 
 class Sized:
@@ -37,7 +38,7 @@ def check_error(operation, value, error_type, message):
 
 
 # === Length validation and explicit calls ===
-for raw, expected in [(0, 0), (3, 3), (False, 0), (True, 1), (2**63 - 1, 2**63 - 1), (Index(4), 4)]:
+for raw, expected in [(0, 0), (3, 3), (False, 0), (True, 1), (sys.maxsize, sys.maxsize), (Index(4), 4)]:
     obj = Sized(raw)
     assert len(obj) == expected
     assert type(len(obj)) is int
@@ -47,7 +48,7 @@ for raw, expected in [(0, 0), (3, 3), (False, 0), (True, 1), (2**63 - 1, 2**63 -
 for operation in [len, bool]:
     for raw in [-1, -(10**100), Index(-1)]:
         check_error(operation, Sized(raw), ValueError, '__len__() should return >= 0')
-    for raw in [2**63, Index(10**100)]:
+    for raw in [sys.maxsize + 1, Index(10**100)]:
         check_error(operation, Sized(raw), OverflowError, "cannot fit 'int' into an index-sized integer")
     for raw, name in [('bad', 'str'), (None, 'NoneType'), (NotImplemented, 'NotImplementedType'), ([], 'list')]:
         check_error(operation, Sized(raw), TypeError, f"'{name}' object cannot be interpreted as an integer")
@@ -241,9 +242,8 @@ check_error(lambda obj: binascii.hexlify(b'a', obj), Sized(1), TypeError, 'sep m
 check_error(lambda obj: base64.b64encode(b'a', obj), Raising(), ValueError, 'length failed')
 
 # === Range lengths use the Python index width, not allocation size ===
-assert len(range(2**40)) == 2**40
-assert len(range(2**63 - 1)) == 2**63 - 1
-huge_range = range(-(2**63), 2**63 - 1)
+assert len(range(sys.maxsize)) == sys.maxsize
+huge_range = range(-sys.maxsize - 1, sys.maxsize)
 assert bool(huge_range) is True
 check_error(len, huge_range, OverflowError, 'Python int too large to convert to C ssize_t')
 

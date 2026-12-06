@@ -399,6 +399,8 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     Older releases reject the new dumps even if the new release can still read older dumps.
     Version 18 adds bytecode support for relative imports.
     Version 19 adds bytecode for suspendable truth tests and can still resume older supported dumps.
+    Code compiled before version 19 can call `__bool__` and `__len__` when testing truth, but those implicit tests cannot suspend; an attempted host call raises an error.
+    Recompile that code to let its truth tests suspend.
     Where the old data still holds everything the new meaning needs, the newer build upgrades older dumps as it loads
     them: version 14 builds load version 13 dumps from 1.0 and 1.1, generating the methods their dataclasses lack, and
     version 15 builds rebase the source positions of `eval()` code in version 13 and 14 dumps.
