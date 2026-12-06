@@ -29,8 +29,8 @@ use crate::{
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{LazyHeapSet, List, PyTrait, Type, TypeRef, str::PyStr},
-    value::{VALUE_SIZE, Value},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, list::ListBuilder, str::PyStr},
+    value::Value,
 };
 
 /// The state of one `io.StringIO`.
@@ -534,22 +534,18 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         if self.get(vm.heap).closed {
             return Err(ExcType::value_error_closed_file());
         }
-        // Guarded so a limit error mid-loop releases the lines built so far.
-        let mut lines_guard = DropGuard::new(Vec::new(), vm);
+        let tracker = vm.heap.tracker();
+        let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
         let mut total: i64 = 0;
         loop {
-            vm.heap.tracker().check_memory_time_every(lines.len())?;
+            tracker.check_memory_time_every(lines.len())?;
             let line = self.get_mut(vm.heap).readline(None);
             if line.is_empty() {
                 break;
             }
             let length = i64::try_from(self.get(vm.heap).buf[line.clone()].chars().count()).unwrap_or(i64::MAX);
-            // Short lines cost no heap entry, so the poll alone misses the list's own doubling.
-            vm.heap
-                .tracker()
-                .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
-            lines.push(self.copy_out(line, vm)?);
+            lines.push_with(|| self.copy_out(line, vm))?;
             if hint > 0 {
                 if length > hint - total {
                     break;
@@ -558,7 +554,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
             }
         }
         let (lines, vm) = lines_guard.into_parts();
-        Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(lines)))))
+        Ok(lines.finish(vm.heap))
     }
 
     /// `write(s, /)`: returns the length of `s`, before any newline translation.

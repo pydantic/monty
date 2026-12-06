@@ -1521,11 +1521,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
         ("import re\nre.finditer('ab', 'ab ' * 10_000)", 3_218_319),
         ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 4_597_165),
-        // A split's piece buffer is grown under the same checks as `re.split`'s.
+        // Splits check the result list's growth directly.
         ("('ab,' * 100_000).split(',')", 1_393_248),
         ("('ab,' * 100_000).rsplit(',')", 1_393_249),
-        ("(b'ab ' * 100_000).split()", 1_401_338),
-        ("(b'ab,' * 100_000).rsplit(b',')", 1_401_473),
+        ("(b'ab ' * 100_000).split()", 1_053_920),
+        ("(b'ab,' * 100_000).rsplit(b',')", 1_053_920),
         // Empty lines allocate no heap entry, so only the line buffer's growth check sees them.
         ("('\\n' * 200_000).splitlines()", 1_292_858),
         // `str.translate` grows its output through a builder on lookup misses too, not only for mapped values.
@@ -1705,6 +1705,9 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         // The line buffer's next doubling would land past the hard headroom.
         ("('\\n' * 2_000_000).splitlines()", 24 * 1024 * 1024),
+        ("(b'\\n' * 2_000_000).splitlines()", 24 * 1024 * 1024),
+        // A single tab can require many chunks of output.
+        ("b'\\t'.expandtabs(100_000_000)", 24 * 1024 * 1024),
         // Case methods and `re.escape` check their result before building it; a non-ASCII mapping that
         // outgrows its input (`'ΐ'.upper()` is 6 bytes from 2) is checked as it grows.
         ("s = 'x' * (16 * 1024 * 1024)\ns.lower()", 24 * 1024 * 1024),
@@ -2616,6 +2619,65 @@ fn native_value_buffers_stay_graceful() {
         let error = expect_error(event);
         assert_eq!(error.exc_type, "MemoryError", "{code}");
         assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
+        child.shutdown();
+    }
+}
+
+#[test]
+fn string_splits_fit_without_a_temporary_slice_buffer() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(22 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete("len(('a,' * 900_000).split(','))"),
+        MontyObject::int(900_001)
+    );
+    assert_eq!(
+        child.feed_complete("len(('a,' * 900_000).rsplit(','))"),
+        MontyObject::int(900_001)
+    );
+    child.shutdown();
+}
+
+#[test]
+fn file_readlines_checks_memory_before_advancing_the_file() {
+    for binary in [false, true] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        let mode = if binary { "rb" } else { "r" };
+        let (_, event) = child.feed(&format!("f = open('/file', '{mode}')\nf.readlines()"));
+        let pb::worker_event::Kind::OsCall(call) = event else {
+            panic!("expected Open, got {event:?}");
+        };
+        assert!(matches!(&call.call, Some(pb::os_call::Call::Open(args)) if args.mode == mode));
+        let (_, event) = child.resume_return(
+            call.call_id,
+            MontyObject::file_handle(MontyFileHandle {
+                path: "/file".to_owned(),
+                mode: FileMode::Read(binary),
+                position: 0,
+            }),
+        );
+        let pb::worker_event::Kind::OsCall(call) = event else {
+            panic!("expected a buffered read, got {event:?}");
+        };
+        let (read, data, first_line) = if binary {
+            (
+                pb::os_call::Call::ReadBytes("/file".to_owned()),
+                MontyObject::bytes(vec![b'\n'; 2_000_000]),
+                MontyObject::bytes(vec![b'\n']),
+            )
+        } else {
+            (
+                pb::os_call::Call::ReadText("/file".to_owned()),
+                MontyObject::string("\n".repeat(2_000_000)),
+                MontyObject::string("\n"),
+            )
+        };
+        assert_eq!(call.call, Some(read));
+        let (_, event) = child.resume_return(call.call_id, data);
+        assert_eq!(expect_error(event).exc_type, "MemoryError");
+        assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(0));
+        assert_eq!(child.feed_complete("f.readline()"), first_line);
         child.shutdown();
     }
 }

@@ -76,7 +76,8 @@ without one is unlimited.
     as is buffer growth a program drives one element at a time — `append`,
     `insert`, `add` or `d[k] = v` on a list, deque, set or dict, a parsed JSON
     array — and the argument buffers behind `f(*args)`, the pieces `str.split`,
-    `bytes.split` and `re.split` collect, and the matches `re.finditer` builds.
+    `bytes.split` and `re.split` collect, the lines from `splitlines()` and
+    `readlines()`, and the matches `re.finditer` builds.
     `re.findall` is covered only for a pattern with at most one capture group.
     A wider `findall` builds a tuple per match, and those accumulate between the
     checks on the result list itself, so a large enough subject still crosses the

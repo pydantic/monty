@@ -38,7 +38,7 @@ use std::{fmt, iter, mem};
 
 use monty_types::{ResourceError, ResourceTracker};
 
-use crate::{exception_private::RunResult, heap::Heap, value::Value};
+use crate::{exception_private::RunResult, heap::Heap, value::Value, vec_builder::VecBuilder};
 
 /// Resource-tracked builder for a `String`.
 ///
@@ -167,41 +167,26 @@ impl<'t> StringBuilder<'t> {
 
 /// Resource-tracked builder for a `Vec<u8>`: the [`StringBuilder`]
 /// counterpart for byte output, with the same preflighted 2× growth.
-pub struct BytesBuilder<'t> {
-    inner: Vec<u8>,
-    tracker: &'t ResourceTracker,
-    /// Capacity already approved by the tracker.
-    approved_capacity: usize,
-}
+pub struct BytesBuilder<'t>(VecBuilder<'t, u8>);
 
 impl<'t> BytesBuilder<'t> {
+    pub fn new(tracker: &'t ResourceTracker) -> Self {
+        Self(VecBuilder::new(tracker))
+    }
+
     /// Existing capacity is already tracker-accounted; only later growth needs preflight.
     pub fn from_existing(inner: Vec<u8>, tracker: &'t ResourceTracker) -> Self {
-        let approved_capacity = inner.capacity();
-        Self {
-            inner,
-            tracker,
-            approved_capacity,
-        }
+        Self(VecBuilder::from_existing(inner, tracker))
     }
 
     /// Creates a builder with `capacity` bytes reserved up front, after one tracker check.
     pub fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> Result<Self, ResourceError> {
-        tracker.check_allocation(capacity)?;
-        check_string_capacity(capacity)?;
-        Ok(Self {
-            inner: Vec::with_capacity(capacity),
-            tracker,
-            approved_capacity: capacity,
-        })
+        Ok(Self(VecBuilder::with_capacity(capacity, tracker)?))
     }
 
     /// Appends a byte slice after checking any required capacity increase.
     pub fn push_slice(&mut self, bytes: &[u8]) -> Result<(), ResourceError> {
-        let needed = self.inner.len().saturating_add(bytes.len());
-        approve_growth(&mut self.approved_capacity, needed, self.tracker)?;
-        self.inner.extend_from_slice(bytes);
-        Ok(())
+        self.0.extend_from_slice(bytes)
     }
 
     /// Appends `count` copies of `byte`, in chunks with the tracker's clock
@@ -210,12 +195,10 @@ impl<'t> BytesBuilder<'t> {
         let mut remaining = count;
         let mut chunk = 0;
         while remaining > 0 {
-            self.tracker.check_time_every(chunk)?;
+            self.0.tracker().check_time_every(chunk)?;
             chunk += 1;
             let take = remaining.min(FILL_CHUNK);
-            let needed = self.inner.len().saturating_add(take);
-            approve_growth(&mut self.approved_capacity, needed, self.tracker)?;
-            self.inner.resize(needed, byte);
+            self.0.extend_repeated(byte, take)?;
             remaining -= take;
         }
         Ok(())
@@ -223,7 +206,7 @@ impl<'t> BytesBuilder<'t> {
 
     /// Consumes the builder and returns the bytes.
     pub fn finish(self) -> Vec<u8> {
-        self.inner
+        self.0.into_vec()
     }
 }
 

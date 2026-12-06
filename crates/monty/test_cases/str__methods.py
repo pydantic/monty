@@ -312,11 +312,18 @@ assert 'a,b,c'.split(',') == ['a', 'b', 'c']
 assert 'a,b,c'.split(',', 1) == ['a', 'b,c']
 assert '  a  b  '.split() == ['a', 'b']
 assert 'hello'.split('x') == ['hello']
+assert 'aa<>bb<><>'.split('<>') == ['aa', 'bb', '', '']
+assert '　alpha beta  '.split(maxsplit=0) == ['alpha beta  ']
+assert '　alpha beta  '.split(maxsplit=1) == ['alpha', 'beta  ']
+assert '　  '.split(maxsplit=1) == []
 
 # rsplit()
 assert 'a b c'.rsplit() == ['a', 'b', 'c']
 assert 'a,b,c'.rsplit(',') == ['a', 'b', 'c']
 assert 'a,b,c'.rsplit(',', 1) == ['a,b', 'c']
+assert '<><>alpha<>beta<><>'.rsplit('<>') == ['', '', 'alpha', 'beta', '', '']
+assert '  alpha beta　'.rsplit(maxsplit=0) == ['  alpha beta']
+assert '　  '.rsplit(maxsplit=1) == []
 # Multi-byte whitespace must not panic on UTF-8 boundary (U+00A0, U+3000).
 assert 'hello world'.rsplit(maxsplit=1) == ['hello', 'world']
 assert 'a　b　c'.rsplit(maxsplit=1) == ['a　b', 'c']

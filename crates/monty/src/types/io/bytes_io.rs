@@ -20,8 +20,8 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, List, PyTrait, Type, TypeRef, bytes::allocate_bytes, str::PyStr},
-    value::{VALUE_SIZE, Value},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, bytes::allocate_bytes, list::ListBuilder, str::PyStr},
+    value::Value,
 };
 
 /// The state of one `io.BytesIO`.
@@ -357,28 +357,24 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
             Some(value) if value.as_long_int(vm).is_some() => return Err(ExcType::overflow_c_ssize_t()),
             Some(value) => return Err(ExcType::type_error_integer_argument_expected(&value.py_type_name(vm))),
         };
-        // Guarded so a limit error mid-loop releases the lines built so far.
-        let mut lines_guard = DropGuard::new(Vec::new(), vm);
+        let tracker = vm.heap.tracker();
+        let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
         let mut total = 0usize;
         loop {
-            vm.heap.tracker().check_memory_time_every(lines.len())?;
+            tracker.check_memory_time_every(lines.len())?;
             let line = self.get_mut(vm.heap).readline(None);
             if line.is_empty() {
                 break;
             }
             total += line.len();
-            // Short lines cost no heap entry, so the poll alone misses the list's own doubling.
-            vm.heap
-                .tracker()
-                .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
-            lines.push(self.copy_out(line, vm)?);
+            lines.push_with(|| self.copy_out(line, vm))?;
             if hint.is_some_and(|hint| hint > 0 && total >= hint) {
                 break;
             }
         }
         let (lines, vm) = lines_guard.into_parts();
-        Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(lines)))))
+        Ok(lines.finish(vm.heap))
     }
 
     /// Writes one `bytes` value, returning its length; the type is checked first.

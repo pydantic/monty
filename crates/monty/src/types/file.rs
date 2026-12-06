@@ -82,9 +82,10 @@ use monty_types::{
 };
 
 use super::{
-    LazyHeapSet, List, PyTrait, Type, TypeRef,
+    LazyHeapSet, PyTrait, Type, TypeRef,
     bytes::{Bytes, bytes_repr_fmt},
     io::{Newline, translate_newlines},
+    list::ListBuilder,
     str::allocate_string_on_heap,
 };
 use crate::{
@@ -1248,11 +1249,56 @@ fn compute_slice<'h>(file: &HeapReadMut<'h, OpenFile>, spec: ReadSpec, vm: &mut 
         (f.mode.is_binary(), buffer, position, byte_position, buffer_total)
     };
 
-    if binary {
-        compute_slice_binary(file, buffer_id, position, buffer_total, spec, vm)
-    } else {
-        compute_slice_text(file, buffer_id, position, byte_position, buffer_total, spec, vm)
+    match spec {
+        ReadSpec::Lines => compute_readlines(file, buffer_id, position, byte_position, buffer_total, vm),
+        _ if binary => compute_slice_binary(file, buffer_id, position, buffer_total, spec, vm),
+        _ => compute_slice_text(file, buffer_id, position, byte_position, buffer_total, spec, vm),
     }
+}
+
+/// Builds a list from the buffer's current position through EOF.
+fn compute_readlines<'h>(
+    file: &HeapReadMut<'h, OpenFile>,
+    buffer_id: HeapId,
+    position: usize,
+    byte_position: usize,
+    buffer_total: usize,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let tracker = vm.heap.tracker();
+    let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
+    let (lines, vm) = lines_guard.as_parts_mut();
+    let f = file.get(vm.heap);
+    let buffer_len = match (f.mode.is_binary(), vm.heap.get(buffer_id)) {
+        (false, HeapData::Str(buffer)) => {
+            let buffer = buffer.as_str();
+            let mut tail = &buffer[byte_position..];
+            while !tail.is_empty() {
+                tracker.check_memory_time_every(lines.len())?;
+                let (line, rest) = tail.split_at(f.newline.line_len(tail));
+                lines.push_with(|| Ok(Value::from_str(line, vm.heap)))?;
+                tail = rest;
+            }
+            buffer.len()
+        }
+        (true, HeapData::Bytes(buffer)) => {
+            let buffer = buffer.as_slice();
+            let mut tail = &buffer[position.min(buffer_total)..];
+            while !tail.is_empty() {
+                tracker.check_memory_time_every(lines.len())?;
+                let end = tail.iter().position(|b| *b == b'\n').map_or(tail.len(), |i| i + 1);
+                let (line, rest) = tail.split_at(end);
+                lines.push_with(|| Ok(Value::allocate(Bytes::new(line.to_vec()), vm.heap)))?;
+                tail = rest;
+            }
+            buffer.len()
+        }
+        (true, _) => return Err(RunError::internal("compute_slice_binary: buffer is not Bytes")),
+        (false, _) => return Err(RunError::internal("compute_slice_text: buffer is not a Str")),
+    };
+    let (lines, vm) = lines_guard.into_parts();
+    update_file_state(file, position.max(buffer_total), buffer_len, true, vm);
+    Ok(lines.finish(vm.heap))
 }
 
 /// Rebuilds the position cache when a loaded buffer has none: `buffer_meta`
@@ -1334,24 +1380,7 @@ fn compute_slice_text<'h>(
                 let new_byte_pos = byte_position + slice.len();
                 (value, new_pos, new_byte_pos, new_pos >= buffer_total)
             }
-            ReadSpec::Lines => {
-                let mut items: Vec<Value> = Vec::new();
-                let mut start = 0usize;
-                while start < tail.len() {
-                    let rest = &tail[start..];
-                    let end = newline.line_len(rest);
-                    let line = &rest[..end];
-                    items.push(Value::from_str(line.to_owned(), vm.heap));
-                    start += end;
-                }
-                // Past-EOF preservation: matches `ReadSpec::All`.
-                (
-                    Value::allocate(List::new(items), vm.heap),
-                    position.max(buffer_total),
-                    buffer.len(),
-                    true,
-                )
-            }
+            ReadSpec::Lines => unreachable!("handled by compute_readlines"),
             ReadSpec::Seek { offset, whence } => {
                 let target = resolve_seek_target_usize(offset, whence, position, buffer_total)?;
                 let target_usize = usize::try_from(target).map_err(|_| ExcType::overflow_c_ssize_t())?;
@@ -1439,22 +1468,7 @@ fn compute_slice_binary<'h>(
                     new_pos >= buffer_total,
                 )
             }
-            ReadSpec::Lines => {
-                let mut items: Vec<Value> = Vec::new();
-                let mut start = 0usize;
-                while start < tail.len() {
-                    let rest = &tail[start..];
-                    let end = rest.iter().position(|b| *b == b'\n').map_or(rest.len(), |i| i + 1);
-                    items.push(Value::allocate(Bytes::new(rest[..end].to_vec()), vm.heap));
-                    start += end;
-                }
-                // Past-EOF preservation: matches `ReadSpec::All`.
-                (
-                    Value::allocate(List::new(items), vm.heap),
-                    position.max(buffer_total),
-                    true,
-                )
-            }
+            ReadSpec::Lines => unreachable!("handled by compute_readlines"),
             ReadSpec::Seek { offset, whence } => {
                 // Seek resolves against the un-clamped position so
                 // `seek(0, 1)` from a past-EOF position uses the user-visible

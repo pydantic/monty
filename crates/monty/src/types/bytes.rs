@@ -88,15 +88,16 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{
-        check_estimated_size, check_repeat_size, check_replace_size, push_checked, repeated_len, try_vec_with_capacity,
+        check_estimated_size, check_repeat_size, check_replace_size, repeated_len, try_vec_with_capacity,
     },
+    string_builder::BytesBuilder,
     types::{
-        List,
         iter::checked_preallocation_hint,
+        list::ListBuilder,
         py_trait::PyObjectIdentity,
         slice::{SearchRange, search_range, slice_collect_iterator},
     },
-    value::{VALUE_SIZE, Value, eq_bytes},
+    value::{Value, eq_bytes},
 };
 
 // =============================================================================
@@ -1135,45 +1136,7 @@ fn bytes_split<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
     let BytesSplitArgs { sep, maxsplit } = BytesSplitArgs::from_args(args, vm)?;
     let (sep, maxsplit) = coerce_bytes_split_args(sep, maxsplit, vm)?;
 
-    // Guarded before the subject borrow, so a limit error mid-loop releases the pieces built so far.
-    let mut items_guard = DropGuard::new(Vec::new(), vm);
-    let (list_items, vm) = items_guard.as_parts_mut();
-    let bytes = bytes.get(vm.heap);
-    let parts: Vec<&[u8]> = match &sep {
-        Some(sep) => {
-            if sep.is_empty() {
-                return Err(ExcType::value_error_empty_separator());
-            }
-            if maxsplit < 0 {
-                bytes_split_by_seq(bytes, sep, vm.heap.tracker())?
-            } else {
-                let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_splitn_by_seq(bytes, sep, max + 1, vm.heap.tracker())?
-            }
-        }
-        None => {
-            if maxsplit < 0 {
-                bytes_split_whitespace(bytes, vm.heap.tracker())?
-            } else {
-                let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_splitn_whitespace(bytes, max, vm.heap.tracker())?
-            }
-        }
-    };
-
-    vm.heap
-        .tracker()
-        .check_allocation(parts.len().saturating_mul(VALUE_SIZE))?;
-    // `with_capacity` allocates directly; `reserve` on the empty guarded `Vec` takes the grow path.
-    *list_items = Vec::with_capacity(parts.len());
-    for (i, part) in parts.into_iter().enumerate() {
-        vm.heap.tracker().check_memory_time_every(i)?;
-        list_items.push(allocate_bytes(part.to_vec(), vm.heap));
-    }
-
-    let (list_items, vm) = items_guard.into_parts();
-    let list = List::new(list_items);
-    Ok(Value::allocate(list, vm.heap))
+    split_bytes(bytes, sep.as_deref(), maxsplit, false, vm)
 }
 
 /// Implements Python's `bytes.rsplit([sep[, maxsplit]])` method.
@@ -1183,46 +1146,7 @@ fn bytes_rsplit<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
     let BytesRsplitArgs { sep, maxsplit } = BytesRsplitArgs::from_args(args, vm)?;
     let (sep, maxsplit) = coerce_bytes_split_args(sep, maxsplit, vm)?;
 
-    // Guarded before the subject borrow, so a limit error mid-loop releases the pieces built so far.
-    let mut items_guard = DropGuard::new(Vec::new(), vm);
-    let (list_items, vm) = items_guard.as_parts_mut();
-    let bytes = bytes.get(vm.heap);
-    let parts: Vec<&[u8]> = match &sep {
-        Some(sep) => {
-            if sep.is_empty() {
-                return Err(ExcType::value_error_empty_separator());
-            }
-            if maxsplit < 0 {
-                // From the right even when unlimited: overlapping matches pair up differently.
-                bytes_rsplitn_by_seq(bytes, sep, usize::MAX, vm.heap.tracker())?
-            } else {
-                let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_rsplitn_by_seq(bytes, sep, max + 1, vm.heap.tracker())?
-            }
-        }
-        None => {
-            if maxsplit < 0 {
-                bytes_split_whitespace(bytes, vm.heap.tracker())?
-            } else {
-                let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_rsplitn_whitespace(bytes, max, vm.heap.tracker())?
-            }
-        }
-    };
-
-    vm.heap
-        .tracker()
-        .check_allocation(parts.len().saturating_mul(VALUE_SIZE))?;
-    // `with_capacity` allocates directly; `reserve` on the empty guarded `Vec` takes the grow path.
-    *list_items = Vec::with_capacity(parts.len());
-    for (i, part) in parts.into_iter().enumerate() {
-        vm.heap.tracker().check_memory_time_every(i)?;
-        list_items.push(allocate_bytes(part.to_vec(), vm.heap));
-    }
-
-    let (list_items, vm) = items_guard.into_parts();
-    let list = List::new(list_items);
-    Ok(Value::allocate(list, vm.heap))
+    split_bytes(bytes, sep.as_deref(), maxsplit, true, vm)
 }
 
 /// Coerces extracted `sep` / `maxsplit` `Value`s into the runtime shape used
@@ -1265,184 +1189,116 @@ struct BytesRsplitArgs {
     maxsplit: Value,
 }
 
-/// Splits bytes by a separator sequence.
-fn bytes_split_by_seq<'a>(
-    bytes: &'a [u8],
-    sep: &[u8],
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    let Some(finder) = finder_for(sep, bytes) else {
-        return Ok(vec![bytes]);
-    };
-    let mut parts = Vec::new();
-    let mut start = 0;
-
-    while let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
-        push_checked(&mut parts, &bytes[start..start + pos], tracker)?;
-        start = start + pos + sep.len();
+/// Builds the result without staging borrowed slices.
+fn split_bytes<'h>(
+    bytes: &impl HeapView<'h, [u8]>,
+    sep: Option<&[u8]>,
+    maxsplit: i64,
+    reverse: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let mut parts_guard = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
+    let (parts, vm) = parts_guard.as_parts_mut();
+    let bytes = bytes.get(vm.heap);
+    let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
+    match sep {
+        Some([]) => return Err(ExcType::value_error_empty_separator()),
+        Some(sep) => {
+            split_bytes_on_sep(bytes, sep, max, reverse, parts, vm.heap)?;
+            if reverse {
+                parts.reverse();
+            }
+        }
+        None if maxsplit < 0 => {
+            for part in bytes.split(|&b| is_py_whitespace(b)).filter(|part| !part.is_empty()) {
+                push_bytes_part(parts, part, vm.heap)?;
+            }
+        }
+        None => {
+            split_bytes_on_whitespace(bytes, max, reverse, parts, vm.heap)?;
+            if reverse {
+                parts.reverse();
+            }
+        }
     }
-    push_checked(&mut parts, &bytes[start..], tracker)?;
-
-    Ok(parts)
+    let (parts, vm) = parts_guard.into_parts();
+    Ok(parts.finish(vm.heap))
 }
 
-/// Splits bytes by a separator sequence, returning at most n parts.
-fn bytes_splitn_by_seq<'a>(
-    bytes: &'a [u8],
+/// Reuses one finder per split; rightmost matches matter when the separator overlaps itself.
+fn split_bytes_on_sep(
+    mut rest: &[u8],
     sep: &[u8],
-    n: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    // `maxsplit=0` (`n == 1`) permits no splits, so return before `finder_for`
-    // preprocesses the separator — that runs ahead of any `check_time()`.
-    if n <= 1 {
-        return Ok(vec![bytes]);
+    maxsplit: usize,
+    reverse: bool,
+    parts: &mut ListBuilder<'_>,
+    heap: &HeapReader<'_>,
+) -> RunResult<()> {
+    // Avoid preprocessing a separator that cannot be used.
+    if maxsplit > 0 {
+        let tracker = heap.tracker();
+        if reverse {
+            if let Some(finder) = rfinder_for(sep, rest) {
+                for _ in 0..maxsplit {
+                    let Some(pos) = rfind_with(&finder, rest, tracker)? else {
+                        break;
+                    };
+                    push_bytes_part(parts, &rest[pos + sep.len()..], heap)?;
+                    rest = &rest[..pos];
+                }
+            }
+        } else if let Some(finder) = finder_for(sep, rest) {
+            for _ in 0..maxsplit {
+                let Some(pos) = find_with(&finder, rest, tracker)? else {
+                    break;
+                };
+                push_bytes_part(parts, &rest[..pos], heap)?;
+                rest = &rest[pos + sep.len()..];
+            }
+        }
     }
-    let Some(finder) = finder_for(sep, bytes) else {
-        return Ok(vec![bytes]);
-    };
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut count = 0;
+    push_bytes_part(parts, rest, heap)
+}
 
-    while count + 1 < n {
-        if let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
-            push_checked(&mut parts, &bytes[start..start + pos], tracker)?;
-            start = start + pos + sep.len();
-            count += 1;
+/// Leaves the unsplit remainder intact once `maxsplit` is reached.
+fn split_bytes_on_whitespace(
+    mut rest: &[u8],
+    maxsplit: usize,
+    reverse: bool,
+    parts: &mut ListBuilder<'_>,
+    heap: &HeapReader<'_>,
+) -> RunResult<()> {
+    for count in 0..=maxsplit {
+        rest = if reverse {
+            bytes_strip_whitespace_end(rest)
         } else {
+            bytes_strip_whitespace_start(rest)
+        };
+        if rest.is_empty() {
             break;
         }
-    }
-    push_checked(&mut parts, &bytes[start..], tracker)?;
-
-    Ok(parts)
-}
-
-/// Splits bytes by a separator sequence from the right, returning at most n parts.
-fn bytes_rsplitn_by_seq<'a>(
-    bytes: &'a [u8],
-    sep: &[u8],
-    n: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    // `maxsplit=0` (`n == 1`) permits no splits, so return before `rfinder_for`
-    // preprocesses the separator — that runs ahead of any `check_time()`.
-    if n <= 1 {
-        return Ok(vec![bytes]);
-    }
-    let Some(finder) = rfinder_for(sep, bytes) else {
-        return Ok(vec![bytes]);
-    };
-    let mut parts = Vec::new();
-    let mut end = bytes.len();
-    let mut count = 0;
-
-    while count + 1 < n {
-        if let Some(pos) = rfind_with(&finder, &bytes[..end], tracker)? {
-            push_checked(&mut parts, &bytes[pos + sep.len()..end], tracker)?;
-            end = pos;
-            count += 1;
-        } else {
-            break;
-        }
-    }
-    push_checked(&mut parts, &bytes[..end], tracker)?;
-    parts.reverse();
-
-    Ok(parts)
-}
-
-/// Splits bytes by ASCII whitespace, filtering empty parts.
-fn bytes_split_whitespace<'a>(bytes: &'a [u8], tracker: &ResourceTracker) -> Result<Vec<&'a [u8]>, ResourceError> {
-    let mut parts = Vec::new();
-    let mut start = None;
-
-    for (i, &b) in bytes.iter().enumerate() {
-        if is_py_whitespace(b) {
-            if let Some(s) = start {
-                push_checked(&mut parts, &bytes[s..i], tracker)?;
-                start = None;
+        if count < maxsplit {
+            if reverse {
+                if let Some(pos) = rest.iter().rposition(|&b| is_py_whitespace(b)) {
+                    push_bytes_part(parts, &rest[pos + 1..], heap)?;
+                    rest = &rest[..pos];
+                    continue;
+                }
+            } else if let Some(pos) = rest.iter().position(|&b| is_py_whitespace(b)) {
+                push_bytes_part(parts, &rest[..pos], heap)?;
+                rest = &rest[pos + 1..];
+                continue;
             }
-        } else if start.is_none() {
-            start = Some(i);
         }
+        push_bytes_part(parts, rest, heap)?;
+        break;
     }
-
-    if let Some(s) = start {
-        push_checked(&mut parts, &bytes[s..], tracker)?;
-    }
-
-    Ok(parts)
+    Ok(())
 }
 
-/// Splits bytes by ASCII whitespace, returning at most maxsplit+1 parts.
-fn bytes_splitn_whitespace<'a>(
-    bytes: &'a [u8],
-    maxsplit: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    let mut parts = Vec::new();
-    let mut start = None;
-    let mut count = 0;
-
-    let trimmed = bytes_strip_whitespace_start(bytes);
-    let offset = bytes.len() - trimmed.len();
-
-    for (i, &b) in trimmed.iter().enumerate() {
-        if is_py_whitespace(b) {
-            if let Some(s) = start
-                && count < maxsplit
-            {
-                push_checked(&mut parts, &bytes[offset + s..offset + i], tracker)?;
-                count += 1;
-                start = None;
-            }
-        } else if start.is_none() {
-            start = Some(i);
-        }
-    }
-
-    if let Some(s) = start {
-        push_checked(&mut parts, &bytes[offset + s..], tracker)?;
-    }
-
-    Ok(parts)
-}
-
-/// Splits bytes by ASCII whitespace from the right, returning at most maxsplit+1 parts.
-fn bytes_rsplitn_whitespace<'a>(
-    bytes: &'a [u8],
-    maxsplit: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    let mut parts = Vec::new();
-    let mut end = None;
-    let mut count = 0;
-
-    let trimmed = bytes_strip_whitespace_end(bytes);
-
-    for i in (0..trimmed.len()).rev() {
-        let b = trimmed[i];
-        if is_py_whitespace(b) {
-            if let Some(e) = end
-                && count < maxsplit
-            {
-                push_checked(&mut parts, &trimmed[i + 1..e], tracker)?;
-                count += 1;
-                end = None;
-            }
-        } else if end.is_none() {
-            end = Some(i + 1);
-        }
-    }
-
-    if let Some(e) = end {
-        push_checked(&mut parts, &trimmed[..e], tracker)?;
-    }
-
-    parts.reverse();
-    Ok(parts)
+fn push_bytes_part(parts: &mut ListBuilder<'_>, part: &[u8], heap: &HeapReader<'_>) -> RunResult<()> {
+    heap.tracker().check_memory_time_every(parts.len())?;
+    parts.push_with(|| Ok(allocate_bytes(part.to_vec(), heap)))
 }
 
 /// Implements Python's `bytes.splitlines([keepends])` method.
@@ -1451,8 +1307,7 @@ fn bytes_rsplitn_whitespace<'a>(
 fn bytes_splitlines<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
     let keepends = parse_bytes_splitlines_args(args, vm)?;
 
-    let lines = Vec::new();
-    let mut lines_guard = DropGuard::new(lines, vm);
+    let mut lines_guard = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
     let (lines, vm) = lines_guard.as_parts_mut();
     let mut start = 0;
     let bytes = bytes.get(vm.heap);
@@ -1491,13 +1346,12 @@ fn bytes_splitlines<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
         } else {
             &bytes[start..line_end]
         };
-        lines.push(allocate_bytes(line.to_vec(), vm.heap));
+        lines.push_with(|| Ok(allocate_bytes(line.to_vec(), vm.heap)))?;
         start = end;
     }
 
     let (lines, vm) = lines_guard.into_parts();
-    let list = List::new(lines);
-    Ok(Value::allocate(list, vm.heap))
+    Ok(lines.finish(vm.heap))
 }
 
 /// Parses arguments for bytes.splitlines method.
@@ -1918,21 +1772,20 @@ fn bytes_expandtabs<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     };
 
     let src = bytes.get(vm.heap);
-    let mut result = Vec::new();
+    let tracker = vm.heap.tracker();
+    let mut result = BytesBuilder::new(tracker);
     let mut column: usize = 0;
 
     for (i, &b) in src.iter().enumerate() {
-        vm.heap.tracker().check_time_every(i)?;
+        tracker.check_time_every(i)?;
         if b == b'\t' {
             if tabsize > 0 {
                 let spaces = tabsize - (column % tabsize);
-                for _ in 0..spaces {
-                    push_checked(&mut result, b' ', vm.heap.tracker())?;
-                }
+                result.push_repeated(b' ', spaces)?;
                 column = column.saturating_add(spaces);
             }
         } else {
-            push_checked(&mut result, b, vm.heap.tracker())?;
+            result.push_slice(&[b])?;
             if b == b'\n' || b == b'\r' {
                 column = 0;
             } else {
@@ -1941,7 +1794,7 @@ fn bytes_expandtabs<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
         }
     }
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(allocate_bytes(result.finish(), vm.heap))
 }
 
 // =============================================================================

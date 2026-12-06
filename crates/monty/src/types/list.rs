@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, fmt::Write, mem};
 
 use monty_macros::pyattrs;
-use monty_types::ResourceError;
+use monty_types::{ResourceError, ResourceTracker};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -15,8 +15,8 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{
-        DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
-        HeapReadOutput, HeapReader,
+        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
+        HeapReadMut, HeapReadOutput, HeapReader,
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::PyAttrs,
@@ -29,7 +29,50 @@ use crate::{
         slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
     },
     value::{VALUE_SIZE, Value},
+    vec_builder::VecBuilder,
 };
+
+/// Builds a list of unknown length. Keep it in a `DropGuard` until it is finished.
+pub(crate) struct ListBuilder<'h> {
+    items: VecBuilder<'h, Value>,
+}
+
+impl<'h> ListBuilder<'h> {
+    pub(crate) fn new(tracker: &'h ResourceTracker) -> Self {
+        Self {
+            items: VecBuilder::new(tracker),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Checks growth after producing the item, so the check includes its allocations.
+    pub(crate) fn push(&mut self, value: Value, heap: &mut HeapReader<'h>) -> RunResult<()> {
+        let value = DropGuard::new(value, heap);
+        self.items.push_with(|| Ok(value.into_inner()))
+    }
+
+    /// Reserves space first when the source borrows the heap and cannot drop a rejected item.
+    pub(crate) fn push_with(&mut self, make_value: impl FnOnce() -> RunResult<Value>) -> RunResult<()> {
+        self.items.push_with(make_value)
+    }
+
+    pub(crate) fn reverse(&mut self) {
+        self.items.as_mut_slice().reverse();
+    }
+
+    pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
+        Value::allocate(List::new(self.items.into_vec()), heap)
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ListBuilder<'_> {
+    fn drop_with(self, ctx: &mut C) {
+        self.items.into_vec().drop_with(ctx);
+    }
+}
 
 /// Python list type, wrapping a Vec of Values.
 ///
