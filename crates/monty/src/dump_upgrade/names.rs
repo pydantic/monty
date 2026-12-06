@@ -8,7 +8,7 @@ use std::mem;
 use serde::{Deserialize, Deserializer};
 
 use crate::{
-    heap::{Heap, HeapData, HeapReadMut, HeapReadOutput, HeapReader},
+    heap::{HeapData, HeapReadMut, HeapReadOutput, HeapReader, TrackedHeap},
     intern::StringId,
     value::EitherStr,
 };
@@ -20,21 +20,21 @@ pub(crate) trait StoredNames {
 }
 
 /// Restores retained names for dump loading and direct serde deserialization alike.
-pub(crate) fn deserialize_heap<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Heap, D::Error> {
-    let mut heap = Heap::deserialize(deserializer)?;
+pub(crate) fn deserialize_heap<'de, D: Deserializer<'de>>(deserializer: D) -> Result<TrackedHeap, D::Error> {
+    let mut heap = TrackedHeap::deserialize(deserializer)?;
     upgrade(&mut heap);
     Ok(heap)
 }
 
 /// Replaces legacy text with owned string identities before exposing the restored session.
-fn upgrade(heap: &mut Heap) {
-    let ids = heap.ids_where(|data| {
+fn upgrade(heap: &mut TrackedHeap) {
+    let ids = heap.heap.ids_where(|data| {
         matches!(
             data,
             HeapData::Class(_) | HeapData::HostClassType(_) | HeapData::NamedTuple(_) | HeapData::NamedTupleClass(_)
         )
     });
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    heap.with(&mut (), |heap, ()| {
         for id in ids {
             match heap.read(id) {
                 HeapReadOutput::Class(value) => upgrade_names(&value, heap),

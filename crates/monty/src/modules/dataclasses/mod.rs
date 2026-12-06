@@ -511,7 +511,7 @@ fn install_generated_methods<'h>(
 
 /// Each field's `__init__` parameter: its name and the default or factory
 /// captured at decoration, as owned references for the method to hold.
-fn init_fields(fields_id: HeapId, heap: &Heap) -> Vec<(StringId, FieldInit)> {
+fn init_fields(fields_id: HeapId, heap: &HeapReader<'_>) -> Vec<(StringId, FieldInit)> {
     adopted_field_ids(fields_id, heap)
         .into_iter()
         .map(|(name, field_id)| {

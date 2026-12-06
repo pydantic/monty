@@ -3,4 +3,4 @@ def f(a, b):
 
 
 f(1, **42)
-# Raise=TypeError('f() argument after ** must be a mapping, not int')
+# Raise=TypeError('Value after ** must be a mapping, not int')

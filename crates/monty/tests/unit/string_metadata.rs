@@ -2,7 +2,7 @@ use monty_types::ResourceTracker;
 
 use super::*;
 use crate::{
-    heap::Heap,
+    heap::TrackedHeap,
     run::{Program, SessionTables},
     types::PyTrait,
     value::Value,
@@ -66,7 +66,7 @@ fn static_string_has_no_owned_lookup_key() {
 
 #[test]
 fn uncached_interned_character_lengths_are_recounted() {
-    let mut heap = Heap::new(16, ResourceTracker::default());
+    let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     let texts = ["ascii", "aé🦀", "e\u{301}"];

@@ -52,7 +52,7 @@ for operation in [len, bool]:
         check_error(operation, Sized(raw), OverflowError, "cannot fit 'int' into an index-sized integer")
     for raw, name in [('bad', 'str'), (None, 'NoneType'), (NotImplemented, 'NotImplementedType'), ([], 'list')]:
         check_error(operation, Sized(raw), TypeError, f"'{name}' object cannot be interpreted as an integer")
-    check_error(operation, Sized(Index('bad')), TypeError, '__index__ returned non-int (type str)')
+    check_error(operation, Sized(Index('bad')), TypeError, 'Index.__index__() must return an int, not str')
 
 assert Sized(-1).__len__() == -1
 
@@ -67,7 +67,7 @@ for raw, name in [
     ([], 'list'),
     (Sized(0), 'Sized'),
 ]:
-    check_error(bool, Truth(raw), TypeError, f'__bool__ should return bool, returned {name}')
+    check_error(bool, Truth(raw), TypeError, f'Truth.__bool__() must return a bool, not {name}')
 
 
 class Both:
@@ -90,7 +90,7 @@ class BadBool:
         raise ValueError('must not fall back')
 
 
-check_error(bool, BadBool(), TypeError, '__bool__ should return bool, returned int')
+check_error(bool, BadBool(), TypeError, 'BadBool.__bool__() must return a bool, not int')
 
 
 # === Missing hooks, noncallable hooks, and class-only lookup ===
@@ -170,7 +170,7 @@ class Container:
 
 assert (1 in Container(empty)) is False
 assert (1 in Container(full)) is True
-check_error(lambda obj: 1 in obj, Container(Truth(0)), TypeError, '__bool__ should return bool, returned int')
+check_error(lambda obj: 1 in obj, Container(Truth(0)), TypeError, 'Truth.__bool__() must return a bool, not int')
 
 
 class Equal:
@@ -220,7 +220,7 @@ class FreshInvalid:
 for _ in range(10):
     assert len(FreshIndex()) == 2
     check_error(len, FreshInvalid(), TypeError, "'list' object cannot be interpreted as an integer")
-    check_error(bool, FreshInvalid(), TypeError, '__bool__ should return bool, returned list')
+    check_error(bool, FreshInvalid(), TypeError, 'FreshInvalid.__bool__() must return a bool, not list')
 
 
 # === Length can mutate its receiver and re-enter other length operations ===
@@ -240,6 +240,18 @@ assert random.Random(42).choice(Mutating()) == 30
 check_error(lambda obj: binascii.hexlify(b'a', obj), Sized(2), ValueError, 'sep must be length 1.')
 check_error(lambda obj: binascii.hexlify(b'a', obj), Sized(1), TypeError, 'sep must be str or bytes.')
 check_error(lambda obj: base64.b64encode(b'a', obj), Raising(), ValueError, 'length failed')
+
+# === Codec flag conversion follows the CPython 3.15 argument order ===
+check_error(lambda obj: base64.b16decode(None, casefold=obj), Raising(), ValueError, 'truth failed')
+check_error(lambda obj: base64.b32hexdecode(b'a', casefold=obj), Raising(), ValueError, 'truth failed')
+check_error(lambda obj: base64.a85encode(b'abcd', pad=obj), Raising(), ValueError, 'truth failed')
+check_error(lambda obj: base64.a85decode(b'bad', adobe=True, foldspaces=obj), Raising(), ValueError, 'truth failed')
+check_error(
+    lambda obj: binascii.b2a_base64('bad', newline=obj),
+    Raising(),
+    TypeError,
+    "a bytes-like object is required, not 'str'",
+)
 
 # === Range lengths use the Python index width, not allocation size ===
 assert len(range(sys.maxsize)) == sys.maxsize

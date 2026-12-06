@@ -29,6 +29,12 @@ def __monty_call_and_validate(obj, get_value, validate):
     return validate(get_value(obj))
 ";
 
+/// Supplies the owner of a protocol method when validating its result.
+pub(crate) const CALL_AND_VALIDATE_WITH_RECEIVER_SOURCE: &str = r"
+def __monty_call_and_validate_with_receiver(obj, get_value, validate):
+    return validate(get_value(obj), obj)
+";
+
 /// Negates an arbitrary comparison result only after its truth test completes.
 pub(crate) const NOT_SOURCE: &str = r"
 def __monty_not(value, truth):
@@ -78,10 +84,12 @@ impl<'h> HeapObjectRead<'h, Instance> {
         validate: FrozenFunctions,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        vm.call_frozen_exact(
-            FrozenFunction::CallAndValidate,
-            [self.clone_value(vm.heap), helper(get), helper(validate)],
-        )
+        let function = if validate == FrozenFunctions::Bool {
+            FrozenFunction::CallAndValidate
+        } else {
+            FrozenFunction::CallAndValidateWithReceiver
+        };
+        vm.call_frozen_exact(function, [self.clone_value(vm.heap), helper(get), helper(validate)])
     }
 }
 
@@ -96,6 +104,9 @@ pub(crate) fn call_not(value: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
 
 /// Dispatches the private protocol and validation helpers captured by frozen frames.
 pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    if matches!(function, FrozenFunctions::ValidateBool | FrozenFunctions::ValidateIndex) {
+        return validate_hook_result(function, args, vm).map(CallResult::Value);
+    }
     let value = args.get_one_arg("truth protocol", vm.heap)?;
     defer_drop!(value, vm);
     match function {
@@ -127,16 +138,6 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
                 }
             })
         }
-        FrozenFunctions::ValidateBool => {
-            if let Value::Bool(value) = value {
-                Ok(CallResult::Value(Value::Bool(*value)))
-            } else {
-                Err(ExcType::type_error_non_bool_return(&value.py_type_name(vm)))
-            }
-        }
-        FrozenFunctions::ValidateIndex => {
-            validate_int_result(value.clone_with_heap(vm.heap), "__index__", vm).map(CallResult::Value)
-        }
         FrozenFunctions::ValidateLength => {
             // Negative lengths raise ValueError even when their magnitude exceeds i64.
             if matches!(value, Value::Int(n) if *n < 0) || value.as_long_int(vm).is_some_and(Signed::is_negative) {
@@ -148,6 +149,26 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
             }
         }
         _ => unreachable!("not a truth protocol helper"),
+    }
+}
+
+/// Validates a hook result. Older captured frames did not pass the receiver.
+fn validate_hook_result(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let (result, receiver) = args.get_one_two_args("truth protocol", vm.heap)?;
+    defer_drop!(receiver, vm);
+    let owner = receiver.as_ref().map(|receiver| receiver.py_type_name(vm));
+    if function == FrozenFunctions::ValidateIndex {
+        validate_int_result(result, "__index__", owner.as_deref(), vm)
+    } else if matches!(result, Value::Bool(_)) {
+        Ok(result)
+    } else {
+        defer_drop!(result, vm);
+        let got = result.py_type_name(vm);
+        Err(if let Some(owner) = owner {
+            ExcType::type_error_bad_dunder_return(owner, "__bool__", "a bool", got)
+        } else {
+            ExcType::type_error_non_bool_return(&got)
+        })
     }
 }
 

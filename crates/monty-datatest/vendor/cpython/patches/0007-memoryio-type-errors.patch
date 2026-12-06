@@ -2,8 +2,8 @@ Type-check test_memoryio against the stdlib stubs.
 Under TYPE_CHECKING, base the mixins on TestCase with the fixture attributes their subclasses set.
 Suppress missing API diagnostics in methods excluded from Monty runtime execution (bytearray, memoryview, BufferError, pickle, gc, weakref, array, sys.getrefcount, test.support helpers and the CPython-only setstate APIs).
 
---- a/test/test_memoryio.py
-+++ b/test/test_memoryio.py
+--- a/test/test_io/test_memoryio.py
++++ b/test/test_io/test_memoryio.py
 @@ -20,6 +20,17 @@
      from test import support
      import _pyio as pyio
@@ -40,7 +40,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
      def test_detach(self):
          buf = self.ioclass()
-@@ -428,7 +439,7 @@
+@@ -421,7 +432,7 @@
          # little hack to allow the PickleTestMemIO class to derive from
          # self.ioclass without having to define all combinations explicitly on
          # the module-level.
@@ -49,7 +49,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          PickleTestMemIO.__module__ = '__main__'
          PickleTestMemIO.__qualname__ = PickleTestMemIO.__name__
          __main__.PickleTestMemIO = PickleTestMemIO
-@@ -437,7 +448,7 @@
+@@ -430,7 +441,7 @@
  
          # We only support pickle protocol 2 and onward since we use extended
          # __reduce__ API of PEP 307 to provide pickling support.
@@ -58,7 +58,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          for proto in range(2, pickle.HIGHEST_PROTOCOL + 1):
              for obj in (memio, submemio):
                  obj2 = pickle.loads(pickle.dumps(obj, protocol=proto))
-@@ -470,9 +481,9 @@
+@@ -463,9 +474,9 @@
          self.assertEqual(bytes(buf), b"1234567890")
          # Trying to change the size of the BytesIO while a buffer is exported
          # raises a BufferError.
@@ -71,7 +71,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          self.assertFalse(memio.closed)
          # Mutating the buffer updates the BytesIO
          buf[3:6] = b"abc"
-@@ -481,7 +492,7 @@
+@@ -474,7 +485,7 @@
          # After the buffer gets released, we can resize and close the BytesIO
          # again
          del buf
@@ -80,7 +80,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          memio.truncate()
          memio.close()
          self.assertRaises(ValueError, memio.getbuffer)
-@@ -492,17 +503,17 @@
+@@ -485,17 +496,17 @@
          self.assertEqual(bytes(buf), b"")
          # Trying to change the size of the BytesIO while a buffer is exported
          # raises a BufferError.
@@ -103,7 +103,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
          memio = self.ioclass(b"1234567890")
          buf = memio.getbuffer()
-@@ -512,12 +523,12 @@
+@@ -505,12 +516,12 @@
          a = [buf]
          a.append(a)
          # The Python implementation emits an unraisable exception.
@@ -118,7 +118,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
              gc.collect()
          self.assertIsNone(memiowr())
          self.assertIsNone(bufwr())
-@@ -531,23 +542,23 @@
+@@ -524,23 +535,23 @@
          buf = self.buftype("1234567890")
          memio = self.ioclass(buf)
  
@@ -146,7 +146,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          a = array.array('b', b"hello world")
          memio = self.ioclass(buf)
          memio.readinto(a)
-@@ -555,7 +566,7 @@
+@@ -548,7 +559,7 @@
          memio.close()
          self.assertRaises(ValueError, memio.readinto, b)
          memio = self.ioclass(b"123")
@@ -155,7 +155,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          memio.seek(42)
          memio.readinto(b)
          self.assertEqual(b, b"")
-@@ -581,7 +592,7 @@
+@@ -574,7 +585,7 @@
          # Seek allows PY_SSIZE_T_MAX, read should handle that.
          # Past end of buffer read should always return 0 (EOF).
          self.assertEqual(sys.maxsize, memio.seek(sys.maxsize))
@@ -164,7 +164,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          self.assertEqual(0, memio.readinto(buf))
  
      def test_unicode(self):
-@@ -593,7 +604,7 @@
+@@ -586,7 +597,7 @@
  
      def test_bytes_array(self):
          buf = b"1234567890"
@@ -173,7 +173,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          a = array.array('b', list(buf))
          memio = self.ioclass(a)
          self.assertEqual(memio.getvalue(), buf)
-@@ -609,7 +620,7 @@
+@@ -602,7 +613,7 @@
          class B:
              def __buffer__(self, flags):
                  memio.close()
@@ -182,7 +182,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
          memio = self.ioclass()
          self.assertRaises(ValueError, memio.write, B())
-@@ -622,7 +633,7 @@
+@@ -615,7 +626,7 @@
          class B:
              def __buffer__(self, flags):
                  memio.close()
@@ -191,7 +191,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
          memio = self.ioclass()
          self.assertRaises(ValueError, memio.writelines, [B()])
-@@ -632,20 +643,20 @@
+@@ -625,20 +636,20 @@
              buf = None
              def __buffer__(self, flags):
                  self.buf = memio.getbuffer()
@@ -220,7 +220,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
      def test_write_mutating_buffer(self):
          # Test that buffer is exported only once during write().
-@@ -655,9 +666,9 @@
+@@ -648,9 +659,9 @@
              def __buffer__(self, flags):
                  self.count += 1
                  if self.count == 1:
@@ -232,7 +232,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
          memio = self.ioclass(b'0123456789')
          memio.seek(2)
-@@ -678,7 +689,7 @@
+@@ -670,7 +681,7 @@
          stream.write(self.buftype('abc'))
          data = self.buftype('def')
          with self.assertRaises(MemoryError):
@@ -241,7 +241,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
                  stream.write(data)
          stream.write(self.buftype('123'))
          self.assertEqual(stream.getvalue(), self.buftype('abc123'))
-@@ -688,12 +699,12 @@
+@@ -680,12 +691,12 @@
          stream = self.ioclass()
          stream.write(data)
          with self.assertRaises(MemoryError):
@@ -256,7 +256,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
      def test_newlines_property(self):
          memio = self.ioclass(newline=None)
-@@ -868,7 +879,7 @@
+@@ -860,7 +871,7 @@
      EOF = ""
  
      def ioclass(self, *args, **kwargs):
@@ -265,7 +265,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          return pickle.loads(pickle.dumps(pyio.StringIO(*args, **kwargs)))
  
  
-@@ -895,7 +906,7 @@
+@@ -887,7 +898,7 @@
          with self.ioclass(b'abc') as stream:
              size = Size(stream.getbuffer)
              try:
@@ -274,7 +274,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
                      stream.truncate(size)
                  self.assertEqual(stream.getvalue(), b'abc')
              finally:
-@@ -911,7 +922,7 @@
+@@ -903,7 +914,7 @@
          memio = self.ioclass()
          state = memio.__getstate__()
          self.assertEqual(len(state), 3)
@@ -283,7 +283,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          self.assertIsInstance(state[1], int)
          if state[2] is not None:
              self.assertIsInstance(state[2], dict)
-@@ -922,7 +933,7 @@
+@@ -914,7 +925,7 @@
          # This checks whether __setstate__ does proper input validation.
          memio = self.ioclass()
          memio.__setstate__((b"no error", 0, None))
@@ -292,7 +292,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          memio.__setstate__((b"no error", 0, {'spam': 3}))
          self.assertRaises(ValueError, memio.__setstate__, (b"", -1, None))
          self.assertRaises(TypeError, memio.__setstate__, ("unicode", 0, None))
-@@ -938,26 +949,26 @@
+@@ -930,26 +941,26 @@
  
      @support.cpython_only
      def test_sizeof(self):
@@ -327,7 +327,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
      @support.cpython_only
      def test_cow_truncate(self):
-@@ -988,16 +999,16 @@
+@@ -980,16 +991,16 @@
          # BytesIO should accept only Bytes for copy-on-write sharing, since
          # arbitrary buffer-exporting objects like bytearray() aren't guaranteed
          # to be immutable.
@@ -348,7 +348,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
              self.assertEqual(memio.tell(), 2)
              self.assertEqual(memio.getvalue(), b"abcd")
              self.assertEqual(bytes(view), b"abcd")
-@@ -1076,7 +1087,7 @@
+@@ -1068,7 +1079,7 @@
      UnsupportedOperation = io.UnsupportedOperation
  
      def ioclass(self, *args, **kwargs):

@@ -371,10 +371,10 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
             _ => {
                 let mut count = 0_i128;
                 // Nested `__eq__` callbacks restart dispatch, so short loops need a check before periodic polling.
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
                 for index in 0..range.len_i128() {
                     let check_index = usize::try_from(index).unwrap_or(usize::MAX);
-                    vm.heap.tracker.check_time_every(check_index)?;
+                    vm.heap.tracker().check_time_every(check_index)?;
                     let item = i128::from(range.start) + index * i128::from(range.step);
                     let item = Value::Int(i64::try_from(item).expect("range element must fit in i64"));
                     if value.py_eq(&item, vm)? {
@@ -410,13 +410,13 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
             None => {
                 let mut index = 0_i128;
                 // Nested `__eq__` callbacks restart dispatch, so short loops need a check before periodic polling.
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
                 let found = loop {
                     if index == range.len_i128() {
                         break None;
                     }
                     let check_index = usize::try_from(index).unwrap_or(usize::MAX);
-                    vm.heap.tracker.check_time_every(check_index)?;
+                    vm.heap.tracker().check_time_every(check_index)?;
                     let item = i128::from(range.start) + index * i128::from(range.step);
                     let item = Value::Int(i64::try_from(item).expect("range element must fit in i64"));
                     if value.py_eq(&item, vm)? {

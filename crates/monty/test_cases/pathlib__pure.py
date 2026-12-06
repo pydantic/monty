@@ -203,6 +203,23 @@ assert str(Path('/a/b/..')) == '/a/b/..'
 assert str(Path('/a/./b/../c')) == '/a/b/../c'
 assert str(Path('/a///b')) == '/a/b'
 
+# === ordering ===
+assert sorted([Path('/data/b.txt'), Path('/data/a.txt')]) == [Path('/data/a.txt'), Path('/data/b.txt')]
+assert Path('a') < Path('b')
+assert Path('b') > Path('a')
+assert Path('a') <= Path('a')
+assert Path('a') >= Path('a')
+assert max(Path('/x/1'), Path('/x/2')) == Path('/x/2')
+# compared part by part, not as strings: '/a/b' < '/a-b' although '/' > '-'
+assert Path('/a/b') < Path('/a-b')
+assert Path('/a') < Path('/a/b')
+assert Path('/z') < Path('a')
+try:
+    Path('a') < 'b'
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "'<' not supported between instances of 'PosixPath' and 'str'"
+
 # === repr ===
 r = repr(Path('/usr/bin'))
 assert r == "PosixPath('/usr/bin')", f'repr should be PosixPath, got {r}'
@@ -229,17 +246,8 @@ assert Path('/').anchor == '/'
 assert Path('').anchor == ''
 assert Path('.').anchor == ''
 
-# === is_reserved method ===
-assert Path('/usr/bin').is_reserved() is False
-assert Path('usr/bin').is_reserved() is False
-assert Path('').is_reserved() is False
-assert Path('NUL').is_reserved() is False
-assert Path('CON').is_reserved() is False
-try:
-    Path('a').is_reserved(1)
-    assert False, 'expected TypeError'
-except TypeError:
-    pass
+# Path.is_reserved() was removed in Python 3.15.
+assert not hasattr(Path('a'), 'is_reserved'), 'is_reserved was removed'
 
 # === match method ===
 assert Path('/a/b/c.py').match('*.py') is True

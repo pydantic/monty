@@ -27,7 +27,7 @@ use crate::{
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     types::{
-        LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
+        CmpOrder, LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
         dir_scan::{glob_call, walk_call},
         str::{PyStr, StringRepr},
     },
@@ -190,15 +190,6 @@ impl Path {
     #[must_use]
     pub fn anchor(&self) -> &str {
         self.root()
-    }
-
-    /// Checks if the path is reserved (Windows DOS device names).
-    ///
-    /// For POSIX paths, this always returns `false`.
-    #[must_use]
-    #[expect(clippy::unused_self, reason = "mirrors Path method signature")]
-    pub fn is_reserved(&self) -> bool {
-        false
     }
 
     /// Returns `true` if this path matches the given glob pattern.
@@ -580,6 +571,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         Ok(Some(self.get(vm.heap).path == other.get(vm.heap).path))
     }
 
+    /// Orders by `/`-separated parts, as CPython does, so `/a/b` sorts before `/a-b`.
+    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        let (a, b) = (self.get(vm.heap).as_str(), other.get(vm.heap).as_str());
+        Ok(CmpOrder::Ordered(a.split('/').cmp(b.split('/'))))
+    }
+
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         let p = self.get(vm.heap);
         if let Some(cached) = p.cached_hash.get() {
@@ -690,12 +687,6 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         };
         let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
         Ok(Value::Bool(matched))
-    }
-
-    #[pymethod(IsReserved)]
-    fn is_reserved<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("is_reserved", vm.heap)?;
-        Ok(Value::Bool(this.get(vm.heap).is_reserved()))
     }
 
     #[pymethod(Joinpath)]

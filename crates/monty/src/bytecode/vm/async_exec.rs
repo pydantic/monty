@@ -203,7 +203,7 @@ impl<'h> VM<'h> {
             // this check a nest that fits under `max_memory` commits its way
             // past the allocator's hard ceiling, taking the worker down instead
             // of ending the run.
-            if let Err(err) = self.heap.tracker.check_memory_time_every(steps) {
+            if let Err(err) = self.heap.tracker().check_memory_time_every(steps) {
                 break Err(err.into());
             }
             steps += 1;
@@ -213,7 +213,7 @@ impl<'h> VM<'h> {
                 // Descend: the nested gather's own items must be committed
                 // before the frame that owns its result slot can continue.
                 Ok(Some(nested)) => {
-                    if let Err(err) = check_commit_stack_growth(stack.len(), stack.capacity(), &self.heap.tracker) {
+                    if let Err(err) = check_commit_stack_growth(stack.len(), stack.capacity(), self.heap.tracker()) {
                         nested.drop_with(self.heap);
                         break Err(err.into());
                     }
@@ -583,7 +583,7 @@ impl<'h> VM<'h> {
             .saturating_mul(2)
             .saturating_add(mem::size_of::<HeapId>().saturating_mul(5))
             .saturating_add(mem::size_of::<Awaiter>());
-        self.heap.tracker.check_allocation(inputs.saturating_mul(per_input))
+        self.heap.tracker().check_allocation(inputs.saturating_mul(per_input))
     }
 
     /// Validates and materialises the first await of a wait future.
@@ -1164,7 +1164,7 @@ impl<'h> VM<'h> {
                 Err(LoadTaskError::Reused(error)) => {
                     // Draining a queue of consumed coroutines does work per
                     // failure; check the limits so it cannot run off-clock.
-                    if let Err(err) = self.heap.tracker.check_memory_time() {
+                    if let Err(err) = self.heap.tracker().check_memory_time() {
                         return Err(err.into());
                     }
                     // A coroutine can be consumed after it was queued, e.g.
@@ -1607,7 +1607,7 @@ impl<'h> VM<'h> {
                             );
                         // Refcounts are undefined after a resource error, so the
                         // awaiters left unreleased here need no cleanup.
-                        this.heap.tracker.check_allocation(required)?;
+                        this.heap.tracker().check_allocation(required)?;
                         stack.reserve_exact(additional);
                         for waiter in waiters {
                             stack.push((waiter, error.clone()));
@@ -1780,11 +1780,11 @@ impl<'h> VM<'h> {
     /// Python objects and wakes tasks, so it must not escape the time budget.
     /// The memory limit is re-checked too, since the batch may have allocated heavily.
     pub fn apply_future_results(&mut self, results: Vec<(u32, ExtFunctionResult)>) -> RunResult<()> {
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.apply_future_results_inner(results);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         result?;
-        self.heap.tracker.check_memory_time().map_err(RunError::from)
+        self.heap.tracker().check_memory_time().map_err(RunError::from)
     }
 
     /// Applies a host result batch; `apply_future_results` owns clock accounting.
@@ -2173,7 +2173,7 @@ fn parse_wait_condition(value: Option<&Value>, vm: &mut VM<'_>) -> RunResult<Wai
     defer_drop!(rendered, vm);
     let text = rendered.as_str(vm).expect("str() always returns a string");
     let prefix = "Invalid return_when value: ";
-    let mut message = StringBuilder::with_capacity(prefix.len().saturating_add(text.len()), &vm.heap.tracker)?;
+    let mut message = StringBuilder::with_capacity(prefix.len().saturating_add(text.len()), vm.heap.tracker())?;
     message.push_str(prefix)?;
     message.push_str(text)?;
     let message = message.finish_raw()?;

@@ -70,6 +70,7 @@ Only the file argument's name is used, so `monty ./scripts/run.py` and `monty /a
 `__file__ == '/data/run.py'`; the host directory never reaches the sandbox.
 An `import` of a module the sandbox does not bundle runs `<cwd>/name/__init__.py`, else `<cwd>/name.py`, from the mounts
 (see [importing modules](filesystem.md#importing-modules)), and raises `ModuleNotFoundError` when neither exists.
+`--type-check` reads these files before executing the script; see [imports from mounted files](type-checking.md#imports-from-mounted-files).
 
 ## The clock, sleeping and entropy
 

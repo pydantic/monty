@@ -188,7 +188,7 @@ impl<'h> HeapReadMut<'h, List> {
         } else {
             let growth = items.len().saturating_sub(count);
             vm.heap
-                .tracker
+                .tracker()
                 .check_allocation(growth.saturating_add(count).saturating_mul(VALUE_SIZE))?;
 
             let list = self.get_mut(vm.heap);
@@ -478,7 +478,7 @@ impl<'a, 'h> ListIter<'a, 'h> {
     pub(crate) fn next<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<&'i Value>> {
         // Drop the previously-yielded item (no-op when `current` is `Undefined`).
         mem::replace(&mut self.current, Value::Undefined).drop_with(vm.heap);
-        vm.heap.tracker.check_time_every(self.index)?;
+        vm.heap.tracker().check_time_every(self.index)?;
         if self.index >= self.list.get(vm.heap).len() {
             return Ok(None);
         }
@@ -685,13 +685,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             return Ok(Some(Value::allocate(List::new(Vec::new()), vm.heap)));
         }
         let total = repeated_len(len, count, VALUE_SIZE)?;
-        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, &vm.heap.tracker)?;
+        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
         // The guard releases the clones built so far if the time poll trips.
         let mut result = DropGuard::new(try_vec_with_capacity(total)?, vm);
         for rep in 0..count {
             let (items, vm) = result.as_parts_mut();
             items.extend(self.get(vm.heap).items().cloned(vm.heap));
-            vm.heap.tracker.check_time_every(rep)?;
+            vm.heap.tracker().check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
         Ok(Some(Value::allocate(List::new(items), vm.heap)))
@@ -715,7 +715,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
 
             // Preflight the size hint; append still checks growth if the iterator yields more.
             let hint = iterator.iter_size_hint(vm);
-            vm.heap.tracker.check_allocation(hint.saturating_mul(VALUE_SIZE))?;
+            vm.heap.tracker().check_allocation(hint.saturating_mul(VALUE_SIZE))?;
 
             while let Some(item) = iterator.py_next(vm)? {
                 self.append(vm, item)?;
@@ -727,7 +727,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             // Snapshot before extending so `a += a` copies only the original items.
             // Budget for both the snapshot and target growth before acquiring owned references.
             let len = self.get(vm.heap).items.len();
-            vm.heap.tracker.check_allocation(len.saturating_mul(2 * VALUE_SIZE))?;
+            vm.heap.tracker().check_allocation(len.saturating_mul(2 * VALUE_SIZE))?;
             self.get_mut(vm.heap)
                 .items
                 .try_reserve_exact(len)
@@ -744,7 +744,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             };
             let source_len = source_list.get(vm.heap).len();
             vm.heap
-                .tracker
+                .tracker()
                 .check_allocation(source_len.saturating_mul(2 * VALUE_SIZE))?;
             // Exact reservation avoids doubling a full list for a small source.
             self.get_mut(vm.heap)
@@ -781,7 +781,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         }
 
         // Check and reserve the entire result before appending, so allocation failure leaves it unchanged.
-        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, &vm.heap.tracker)?;
+        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
         let total = len.checked_mul(count).ok_or_else(ExcType::allocation_too_large)?;
         self.get_mut(vm.heap)
             .items
@@ -793,7 +793,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         for index in len..total {
             let item = self.get(vm.heap).items[index % len].clone_with_heap(vm.heap);
             self.get_mut(vm.heap).items.push(item);
-            vm.heap.tracker.check_time_every(index)?;
+            vm.heap.tracker().check_time_every(index)?;
         }
         Ok(true)
     }
@@ -909,7 +909,7 @@ pub(crate) fn repr_items_fmt(
 /// and stops (tested in `resource_limits.rs`). A memory error propagates instead,
 /// since a truncated repr would let the feed carry on past `max_memory`.
 pub(crate) fn repr_should_truncate(i: usize, vm: &VM<'_>) -> RunResult<bool> {
-    match vm.heap.tracker.check_memory_time_every(i) {
+    match vm.heap.tracker().check_memory_time_every(i) {
         Ok(()) => Ok(false),
         Err(ResourceError::Time { .. }) => Ok(true),
         Err(err) => Err(err.into()),
@@ -998,14 +998,14 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, List> {
         let (copy, vm) = guard.as_parts_mut();
         memo.insert(source, copy, vm)?;
         let len = self.get(vm.heap).len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         // The length is never cached across a step: copying an item runs Python
         // (a `__deepcopy__` hook, or a `__hash__` reached while filling a nested
         // dict), which can shrink the source. Reading it live also visits items
         // appended mid-walk, which is what CPython's `for a in x` does.
         for index in 0.. {
             let (_, vm) = guard.as_parts_mut();
-            vm.heap.tracker.check_time_every(index)?;
+            vm.heap.tracker().check_time_every(index)?;
             let Some(item) = self.try_clone_item(index, vm) else {
                 break;
             };
@@ -1200,7 +1200,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         let end = end_arg.map_or(len, |i| normalize_sequence_index(i, len)).max(start);
 
         // Nested short offset searches may never reach an iterator checkpoint.
-        vm.heap.tracker.check_time()?;
+        vm.heap.tracker().check_time()?;
 
         let mut iter = list.iter(vm)?;
         // Excluded prefix entries need neither equality calls nor reference-count traffic.
@@ -1293,7 +1293,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        heap::Heap,
+        heap::TrackedHeap,
         run::{Program, SessionTables},
         types::LongInt,
     };
@@ -1301,8 +1301,8 @@ mod tests {
     /// Creates a heap with a list and a LongInt index, bypassing into_value() demotion.
     ///
     /// This allows testing the defensive code path where a LongInt contains an i64-fitting value.
-    fn create_heap_with_list_and_longint(list_items: Vec<Value>, index_value: BigInt) -> (Heap, HeapId, HeapId) {
-        let heap = Heap::new(16, ResourceTracker::default());
+    fn create_heap_with_list_and_longint(list_items: Vec<Value>, index_value: BigInt) -> (TrackedHeap, HeapId, HeapId) {
+        let heap = TrackedHeap::new(16, ResourceTracker::default());
         let list = List::new(list_items);
         let list_id = heap.allocate(HeapData::List(list));
         let long_int = LongInt::new(index_value);

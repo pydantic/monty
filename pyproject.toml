@@ -172,7 +172,7 @@ docstring-code-format = true
 quote-style = "single"
 
 [tool.pyright]
-pythonVersion = "3.14"
+pythonVersion = "3.15"
 typeCheckingMode = "strict"
 reportUnnecessaryTypeIgnoreComment = true
 include = ["scripts", "crates/monty/test_cases", "crates/monty-python", "crates/monty-type-checking", "examples"]
@@ -302,7 +302,7 @@ reportUnusedImport = false
 reportDuplicateImport = false
 reportAssignmentType = false
 reportFunctionMemberAccess = false
-# ~bool is deprecated in Python 3.16 but valid in 3.14
+# ~bool is deprecated in Python 3.16 but valid in 3.15
 reportDeprecated = false
 # star import test intentionally uses `from sys import *`
 reportWildcardImportFromLibrary = false

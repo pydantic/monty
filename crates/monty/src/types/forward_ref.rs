@@ -255,7 +255,7 @@ impl ForwardRef {
 impl<C: ContainsHeap> DropWithContext<C> for ForwardRef {
     fn drop_with(self, ctx: &mut C) {
         if let Some(id) = self.globals_dict() {
-            ctx.heap_mut().dec_ref(id);
+            ctx.dec_ref(id);
         }
         self.arg.drop_with(ctx);
         self.module.drop_with(ctx);
@@ -784,7 +784,7 @@ fn write_call(text: &mut String, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
     text.push('(');
     render_items(positional, vm, text)?;
     for (index, (name, value)) in keywords.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(index)?;
+        vm.heap.tracker().check_memory_time_every(index)?;
         if index > 0 || !positional.is_empty() {
             text.push_str(", ");
         }
@@ -801,7 +801,7 @@ fn write_call(text: &mut String, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
 /// container is checked (see `repr_sequence_fmt`).
 fn render_items(items: &[Value], vm: &mut VM<'_>, text: &mut String) -> RunResult<()> {
     for (index, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(index)?;
+        vm.heap.tracker().check_memory_time_every(index)?;
         if index > 0 {
             text.push_str(", ");
         }
@@ -833,14 +833,14 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
             HeapData::Set(set) => {
                 let items: Vec<&Value> = set.iter().collect();
                 vm.heap
-                    .tracker
+                    .tracker()
                     .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
                 Container::Set(items.into_iter().map(|item| item.clone_with_heap(vm.heap)).collect())
             }
             HeapData::Dict(dict) => {
                 let pairs: Vec<(&Value, &Value)> = dict.iter().collect();
                 vm.heap
-                    .tracker
+                    .tracker()
                     .check_allocation(pairs.len().saturating_mul(2 * VALUE_SIZE))?;
                 Container::Dict(
                     pairs
@@ -877,7 +877,7 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
         Container::Dict(pairs) => {
             text.push('{');
             for (index, (key, value)) in pairs.iter().enumerate() {
-                vm.heap.tracker.check_memory_time_every(index)?;
+                vm.heap.tracker().check_memory_time_every(index)?;
                 if index > 0 {
                     text.push_str(", ");
                 }

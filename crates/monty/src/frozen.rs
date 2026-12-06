@@ -98,6 +98,9 @@ pub(crate) enum FrozenFunction {
     /// Negate a suspendable truth test.
     #[serde(rename = "builtins.not")]
     Not,
+    /// Validate a protocol result with its receiver available for error messages.
+    #[serde(rename = "builtins.call_and_validate_with_receiver")]
+    CallAndValidateWithReceiver,
 }
 
 impl FrozenFunction {
@@ -129,6 +132,7 @@ impl FrozenFunction {
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
             Self::Len => truthiness::LEN_SOURCE,
             Self::CallAndValidate => truthiness::CALL_AND_VALIDATE_SOURCE,
+            Self::CallAndValidateWithReceiver => truthiness::CALL_AND_VALIDATE_WITH_RECEIVER_SOURCE,
             Self::Not => truthiness::NOT_SOURCE,
             Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,
             Self::ForwardRefEvaluate => forward_ref::EVALUATE_SOURCE,

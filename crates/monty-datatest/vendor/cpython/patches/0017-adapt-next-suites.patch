@@ -5,7 +5,7 @@ requiring unsupported APIs or CPython-only fixtures.
 
 --- a/test/support/__init__.py
 +++ b/test/support/__init__.py
-@@ -627,9 +627,13 @@
+@@ -628,9 +628,13 @@
  is_wasm32 = is_emscripten or is_wasi
  
  def skip_emscripten_stack_overflow():
@@ -19,7 +19,7 @@ requiring unsupported APIs or CPython-only fixtures.
      return unittest.skipIf(is_wasi, "Exhausts stack on WASI")
  
  is_apple_mobile = sys.platform in {"ios", "tvos", "watchos"}
-@@ -1206,6 +1210,9 @@
+@@ -1294,6 +1298,9 @@
      -M) runs in a subprocess, so that the memory it uses and the address space
      it fragments are released when it ends.  A dummy run stays in the process.
      """
@@ -29,7 +29,7 @@ requiring unsupported APIs or CPython-only fixtures.
      def decorator(f):
          from test.support import isolation
  
-@@ -1290,6 +1297,8 @@
+@@ -1378,6 +1385,8 @@
      """
      Decorator for tests only applicable on CPython.
      """
@@ -38,7 +38,7 @@ requiring unsupported APIs or CPython-only fixtures.
      return impl_detail(cpython=True)(test)
  
  def impl_detail(msg=None, **guards):
-@@ -2803,6 +2812,8 @@
+@@ -2890,6 +2899,8 @@
  
      Prefer run_with_limited_c_stack() for tests recursing to a fixed depth.
      """
@@ -49,19 +49,23 @@ requiring unsupported APIs or CPython-only fixtures.
          f"the C stack is large enough for {depth} recursive calls")
 --- a/test/test_base64.py
 +++ b/test/test_base64.py
-@@ -2,16 +2,19 @@
+@@ -1,22 +1,40 @@
+ import unittest
  import base64
  import binascii
+-import string
+ import sys
  import os
 -from array import array
-+import sys
- from test.support import cpython_only
+ from test.support import cpython_only, check_impl_detail
 -from test.support import os_helper
 -from test.support import script_helper
 -from test.support.import_helper import ensure_lazy_imports
 +
 +if sys.platform != 'monty':
++    import string
 +    from array import array
++    from test.support.hypothesis_helper import hypothesis
 +    from test.support import os_helper, script_helper
  
  
@@ -72,8 +76,27 @@ requiring unsupported APIs or CPython-only fixtures.
 +
          ensure_lazy_imports("base64", {"re", "getopt"})
  
+-from test.support.hypothesis_helper import hypothesis
++def given(get_decorator):
++    if sys.platform == 'monty':
++        return lambda test: test
++    return get_decorator()
++
++
++def _altchars_strategy():
++    """Generate 'altchars' for base64 encoding."""
++    reserved_chars = (string.digits + string.ascii_letters + "=").encode()
++    allowed_chars = hypothesis.strategies.sampled_from(
++        [n for n in range(256) if n not in reserved_chars])
++    two_bytes_strategy = hypothesis.strategies.lists(
++        allowed_chars, min_size=2, max_size=2, unique=True).map(bytes)
++    return (hypothesis.strategies.none()
++            | hypothesis.strategies.just(b"_-")
++            | two_bytes_strategy)
  
-@@ -21,6 +24,8 @@
+ 
+ class LegacyBase64TestCase(unittest.TestCase):
+@@ -25,6 +43,8 @@
      def check_type_errors(self, f):
          self.assertRaises(TypeError, f, "")
          self.assertRaises(TypeError, f, [])
@@ -82,7 +105,7 @@ requiring unsupported APIs or CPython-only fixtures.
          multidimensional = memoryview(b"1234").cast('B', (2, 2))
          self.assertRaises(TypeError, f, multidimensional)
          int_data = memoryview(b"1234").cast('I')
-@@ -41,11 +46,14 @@
+@@ -45,11 +65,14 @@
             b"Y3ODkhQCMwXiYqKCk7Ojw+LC4gW117fQ==\n")
          eq(base64.encodebytes(b"Aladdin:open sesame"),
                                b"QWxhZGRpbjpvcGVuIHNlc2FtZQ==\n")
@@ -99,7 +122,7 @@ requiring unsupported APIs or CPython-only fixtures.
  
      def test_decodebytes(self):
          eq = self.assertEqual
-@@ -62,11 +70,14 @@
+@@ -66,14 +89,17 @@
          eq(base64.decodebytes(b''), b'')
          eq(base64.decodebytes(b"QWxhZGRpbjpvcGVuIHNlc2FtZQ==\n"),
                                b"Aladdin:open sesame")
@@ -112,12 +135,29 @@ requiring unsupported APIs or CPython-only fixtures.
          eq(base64.decodebytes(memoryview(b'YWJj\n')), b'abc')
          eq(base64.decodebytes(array('B', b'YWJj\n')), b'abc')
 -        self.check_type_errors(base64.decodebytes)
+-
+-    @hypothesis.given(payload=hypothesis.strategies.binary())
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz')
 +        self.check_buffer_type_errors(base64.decodebytes)
++
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz'))
+     def test_bytes_encode_decode_round_trip(self, payload):
+         encoded = base64.encodebytes(payload)
+         decoded = base64.decodebytes(encoded)
+@@ -107,8 +133,8 @@
+         self.assertRaises(TypeError, base64.encode, BytesIO(b'YWJj\n'), StringIO())
+         self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), StringIO())
  
-     def test_encode(self):
-         eq = self.assertEqual
-@@ -151,14 +162,6 @@
-            b"Y3ODkhQCMwXiYqKCk7Ojw+LC4gW117fQ==")
+-    @hypothesis.given(payload=hypothesis.strategies.binary())
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz'))
+     def test_legacy_encode_decode_round_trip(self, payload):
+         from io import BytesIO
+         payload_file_r = BytesIO(payload)
+@@ -176,14 +202,6 @@
+ 
          # Test with arbitrary alternative characters
          eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=b'*$'), b'01a*b$cd')
 -        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=bytearray(b'*$')),
@@ -131,7 +171,7 @@ requiring unsupported APIs or CPython-only fixtures.
          self.check_encode_type_errors(base64.b64encode)
          self.assertRaises(TypeError, base64.b64encode, b"", altchars="*$")
          # Test standard alphabet
-@@ -173,16 +176,24 @@
+@@ -198,16 +216,24 @@
             b"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNE"
             b"RUZHSElKS0xNTk9QUVJTVFVWV1hZWjAxMjM0NT"
             b"Y3ODkhQCMwXiYqKCk7Ojw+LC4gW117fQ==")
@@ -159,9 +199,18 @@ requiring unsupported APIs or CPython-only fixtures.
                                 b'\xd3V\xbeo\xf7\x1d', b'01a-b_cd')
 -        self.check_encode_type_errors(base64.urlsafe_b64encode)
  
-     def test_b64decode(self):
-         eq = self.assertEqual
-@@ -204,16 +215,12 @@
+     def test_b64encode_padded(self):
+         b64encode = base64.b64encode
+@@ -236,7 +262,7 @@
+         eq(func(b'', wrapcol=0), func(b''))
+         eq(func(b'', wrapcol=1), func(b''))
+         eq(func(data, wrapcol=sys.maxsize), expected)
+-        if check_impl_detail():
++        if sys.platform != 'monty' and check_impl_detail():
+             eq(func(data, wrapcol=sys.maxsize*2), expected)
+             with self.assertRaises(OverflowError):
+                 func(data, wrapcol=2**1000)
+@@ -278,16 +304,12 @@
          for data, res in tests.items():
              eq(base64.b64decode(data), res)
              eq(base64.b64decode(data.decode('ascii')), res)
@@ -178,7 +227,7 @@ requiring unsupported APIs or CPython-only fixtures.
          self.check_decode_type_errors(base64.standard_b64decode)
  
          # Test with 'URL safe' alternative characters
-@@ -223,10 +230,13 @@
+@@ -297,10 +319,13 @@
          for data, res in tests_urlsafe.items():
              eq(base64.urlsafe_b64decode(data), res)
              eq(base64.urlsafe_b64decode(data.decode('ascii')), res)
@@ -194,20 +243,73 @@ requiring unsupported APIs or CPython-only fixtures.
  
      def test_b64decode_altchars(self):
          # Test with arbitrary alternative characters
-@@ -290,9 +300,10 @@
+@@ -486,38 +511,27 @@
+         with self.assertRaises(binascii.Error):
+             base64.b64decode(b'+/!', altchars=b'-_')
+ 
+-    def _altchars_strategy():
+-        """Generate 'altchars' for base64 encoding."""
+-        reserved_chars = (string.digits + string.ascii_letters + "=").encode()
+-        allowed_chars = hypothesis.strategies.sampled_from(
+-            [n for n in range(256) if n not in reserved_chars])
+-        two_bytes_strategy = hypothesis.strategies.lists(
+-            allowed_chars, min_size=2, max_size=2, unique=True).map(bytes)
+-        return (hypothesis.strategies.none()
+-                | hypothesis.strategies.just(b"_-")
+-                | two_bytes_strategy)
+-
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         payload=hypothesis.strategies.binary(),
+         altchars=_altchars_strategy(),
+-        validate=hypothesis.strategies.booleans())
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', b"_-", True)
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', b"_-", False)
++        validate=hypothesis.strategies.booleans()))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', b"_-", True))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', b"_-", False))
+     def test_b64_encode_decode_round_trip(self, payload, altchars, validate):
+         encoded = base64.b64encode(payload, altchars=altchars)
+         decoded = base64.b64decode(encoded, altchars=altchars,
+                                    validate=validate)
+         self.assertEqual(payload, decoded)
+ 
+-    @hypothesis.given(payload=hypothesis.strategies.binary())
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz'))
+     def test_standard_b64_encode_decode_round_trip(self, payload):
+         encoded = base64.standard_b64encode(payload)
+         decoded = base64.standard_b64decode(encoded)
+         self.assertEqual(payload, decoded)
+ 
+-    @hypothesis.given(payload=hypothesis.strategies.binary())
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz'))
+     def test_urlsafe_b64_encode_decode_round_trip(self, payload):
+         encoded = base64.urlsafe_b64encode(payload)
+         decoded = base64.urlsafe_b64decode(encoded)
+@@ -532,8 +546,6 @@
          eq(base64.b32encode(b'abc'), b'MFRGG===')
          eq(base64.b32encode(b'abcd'), b'MFRGGZA=')
          eq(base64.b32encode(b'abcde'), b'MFRGGZDF')
 -        # Non-bytes
-+        self.check_encode_type_errors(base64.b32encode)
+-        self.check_other_types(base64.b32encode, b'abcd', b'MFRGGZA=')
+         self.check_encode_type_errors(base64.b32encode)
+ 
+     def test_b32encode_padded(self):
+@@ -552,6 +564,9 @@
+         eq(base64.b32encode(b, wrapcol=16), b'O53XOLTQPF2GQ33O\nFZXXEZY=')
+         eq(base64.b32encode(b, wrapcol=23), b'O53XOLTQPF2GQ33O\nFZXXEZY=')
+         eq(base64.b32encode(b, wrapcol=1), b'O53XOLTQ\nPF2GQ33O\nFZXXEZY=')
 +
 +    def test_b32encode_buffers(self):
-         self.check_other_types(base64.b32encode, b'abcd', b'MFRGGZA=')
--        self.check_encode_type_errors(base64.b32encode)
++        self.check_other_types(base64.b32encode, b'abcd', b'MFRGGZA=')
  
      def test_b32decode(self):
          eq = self.assertEqual
-@@ -307,9 +318,10 @@
+@@ -566,9 +581,10 @@
          for data, res in tests.items():
              eq(base64.b32decode(data), res)
              eq(base64.b32decode(data.decode('ascii')), res)
@@ -220,7 +322,42 @@ requiring unsupported APIs or CPython-only fixtures.
  
      def test_b32decode_casefold(self):
          eq = self.assertEqual
-@@ -452,10 +464,11 @@
+@@ -693,14 +709,14 @@
+                 with self.assertRaises(binascii.Error):
+                     base64.b32decode(data.decode('ascii'))
+ 
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         payload=hypothesis.strategies.binary(),
+         casefold=hypothesis.strategies.booleans(),
+         map01=(
+             hypothesis.strategies.none()
+-            | hypothesis.strategies.binary(min_size=1, max_size=1)))
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True, None)
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False, None)
++            | hypothesis.strategies.binary(min_size=1, max_size=1))))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True, None))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False, None))
+     def test_b32_encode_decode_round_trip(self, payload, casefold, map01):
+         encoded = base64.b32encode(payload)
+         decoded = base64.b32decode(encoded, casefold=casefold, map01=map01)
+@@ -832,11 +848,11 @@
+                 with self.assertRaises(binascii.Error):
+                     base64.b32hexdecode(data.decode('ascii'))
+ 
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         payload=hypothesis.strategies.binary(),
+-        casefold=hypothesis.strategies.booleans())
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True)
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False)
++        casefold=hypothesis.strategies.booleans()))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False))
+     def test_b32_hexencode_decode_round_trip(self, payload, casefold):
+         encoded = base64.b32hexencode(payload)
+         decoded = base64.b32hexdecode(encoded, casefold=casefold)
+@@ -846,10 +862,11 @@
          eq = self.assertEqual
          eq(base64.b16encode(b'\x01\x02\xab\xcd\xef'), b'0102ABCDEF')
          eq(base64.b16encode(b'\x00'), b'00')
@@ -232,9 +369,9 @@ requiring unsupported APIs or CPython-only fixtures.
                                 b'0102ABCDEF')
 -        self.check_encode_type_errors(base64.b16encode)
  
-     def test_b16decode(self):
+     def test_b16encode_wrapcol(self):
          eq = self.assertEqual
-@@ -469,20 +482,22 @@
+@@ -871,20 +888,22 @@
          # Case fold
          eq(base64.b16decode(b'0102abcdef', True), b'\x01\x02\xab\xcd\xef')
          eq(base64.b16decode('0102abcdef', True), b'\x01\x02\xab\xcd\xef')
@@ -261,9 +398,25 @@ requiring unsupported APIs or CPython-only fixtures.
 -        # Incorrect "padding"
 -        self.assertRaises(binascii.Error, base64.b16decode, '010')
  
-     def test_a85encode(self):
-         eq = self.assertEqual
-@@ -517,9 +532,6 @@
+     def test_b16decode_ignorechars(self):
+         self._common_test_ignorechars(base64.b16decode)
+@@ -894,11 +913,11 @@
+         eq(base64.b16decode(b'aBcD', ignorechars=b'ac'), b'\xbd')
+         eq(base64.b16decode(b'aBcD', casefold=True, ignorechars=b'ac'), b'\xab\xcd')
+ 
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         payload=hypothesis.strategies.binary(),
+-        casefold=hypothesis.strategies.booleans())
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True)
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False)
++        casefold=hypothesis.strategies.booleans()))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False))
+     def test_b16_encode_decode_round_trip(self, payload, casefold):
+         endoded = base64.b16encode(payload)
+         decoded = base64.b16decode(endoded, casefold=casefold)
+@@ -937,9 +956,6 @@
              eq(base64.a85encode(data, adobe=False), res, data)
              eq(base64.a85encode(data, adobe=True), b'<~' + res + b'~>', data)
  
@@ -272,11 +425,11 @@ requiring unsupported APIs or CPython-only fixtures.
 -
          self.assertRaises(TypeError, base64.a85encode, "")
  
-         eq(base64.a85encode(b"www.python.org", wrapcol=7, adobe=False),
-@@ -533,6 +545,10 @@
-         eq(base64.a85encode(b' '*7, foldspaces=True, adobe=False), b'y+<Vd')
-         eq(base64.a85encode(b' '*6, foldspaces=True, adobe=False), b'y+<U')
-         eq(base64.a85encode(b' '*5, foldspaces=True, adobe=False), b'y+9')
+         eq(base64.a85encode(b' '*8, foldspaces=True, adobe=False), b'yy')
+@@ -968,6 +984,10 @@
+         eq(base64.a85encode(b'', wrapcol=1, adobe=True), b'<~\n~>')
+         eq(base64.a85encode(b'', wrapcol=3, adobe=True), b'<~\n~>')
+         eq(base64.a85encode(b'', wrapcol=4, adobe=True), b'<~~>')
 +
 +    def test_a85encode_buffers(self):
 +        self.check_other_types(base64.a85encode, b"www.python.org",
@@ -284,7 +437,7 @@ requiring unsupported APIs or CPython-only fixtures.
  
      def test_b85encode(self):
          eq = self.assertEqual
-@@ -565,6 +581,7 @@
+@@ -1000,6 +1020,7 @@
          for data, res in tests.items():
              eq(base64.b85encode(data), res)
  
@@ -292,7 +445,7 @@ requiring unsupported APIs or CPython-only fixtures.
          self.check_other_types(base64.b85encode, b"www.python.org",
                                 b'cXxL#aCvlSZ*DGca%T')
  
-@@ -599,6 +616,7 @@
+@@ -1043,6 +1064,7 @@
          for data, res in tests.items():
              eq(base64.z85encode(data), res)
  
@@ -300,7 +453,7 @@ requiring unsupported APIs or CPython-only fixtures.
          self.check_other_types(base64.z85encode, b"www.python.org",
                                 b'CxXl-AcVLsz/dgCA+t')
  
-@@ -645,6 +663,7 @@
+@@ -1097,6 +1119,7 @@
          eq(base64.a85decode(b'y+9', foldspaces=True, adobe=False), b' '*5)
          eq(base64.a85decode(b'aaaaay', foldspaces=True), b'\xc9\x80\x0b@    ')
  
@@ -308,7 +461,7 @@ requiring unsupported APIs or CPython-only fixtures.
          self.check_other_types(base64.a85decode, b'GB\\6`E-ZP=Df.1GEb>',
                                 b"www.python.org")
  
-@@ -680,6 +699,8 @@
+@@ -1132,6 +1155,8 @@
              eq(base64.b85decode(data), res)
              eq(base64.b85decode(data.decode("ascii")), res)
  
@@ -317,7 +470,7 @@ requiring unsupported APIs or CPython-only fixtures.
          self.check_other_types(base64.b85decode, b'cXxL#aCvlSZ*DGca%T',
                                 b"www.python.org")
  
-@@ -715,6 +736,8 @@
+@@ -1167,6 +1192,8 @@
              eq(base64.z85decode(data), res)
              eq(base64.z85decode(data.decode("ascii")), res)
  
@@ -326,16 +479,58 @@ requiring unsupported APIs or CPython-only fixtures.
          self.check_other_types(base64.z85decode, b'CxXl-AcVLsz/dgCA+t',
                                 b'www.python.org')
  
+@@ -1308,7 +1335,7 @@
+             payload = payload + padding
+         return payload
+ 
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         payload=hypothesis.strategies.binary(),
+         foldspaces=hypothesis.strategies.booleans(),
+         wrapcol=(
+@@ -1316,11 +1343,11 @@
+             | hypothesis.strategies.integers(1, 1000)),
+         pad=hypothesis.strategies.booleans(),
+         adobe=hypothesis.strategies.booleans(),
+-    )
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False, 0, False, False)
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False, 20, True, True)
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True, 0, False, True)
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True, 20, True, False)
++    ))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False, 0, False, False))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False, 20, True, True))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True, 0, False, True))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True, 20, True, False))
+     def test_a85_encode_decode_round_trip(
+         self, payload, foldspaces, wrapcol, pad, adobe
+     ):
+@@ -1344,11 +1371,11 @@
+             payload = self.add_padding(payload)
+         self.assertEqual(payload, decoded)
+ 
+-    @hypothesis.given(
++    @given(lambda: hypothesis.given(
+         payload=hypothesis.strategies.binary(),
+-        pad=hypothesis.strategies.booleans())
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True)
+-    @hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False)
++        pad=hypothesis.strategies.booleans()))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', True))
++    @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz', False))
+     def test_b85_encode_decode_round_trip(self, payload, pad):
+         encoded = base64.b85encode(payload, pad=pad)
+         if pad:
 --- a/test/test_binascii.py
 +++ b/test/test_binascii.py
-@@ -2,10 +2,18 @@
+@@ -2,11 +2,18 @@
  
  import unittest
  import binascii
 -import array
  import re
-+import sys
- from test.support import bigmemtest, _1G, _4G
+ import sys
+ from test.support import bigmemtest, _1G, _4G, check_impl_detail
 -from test.support.hypothesis_helper import hypothesis
 +
 +if sys.platform != 'monty':
@@ -349,20 +544,131 @@ requiring unsupported APIs or CPython-only fixtures.
  
  
  # Note: "*_hex" functions are aliases for "(un)hexlify"
-@@ -20,10 +28,8 @@
+@@ -16,6 +23,12 @@
+ a2b_functions = ['a2b_ascii85', 'a2b_base32', 'a2b_base64', 'a2b_base85',
+                  'a2b_hex', 'a2b_qp', 'a2b_uu',
+                  'unhexlify']
++if sys.platform == 'monty':
++    b2a_functions = [name for name in b2a_functions
++                     if name not in ('b2a_ascii85', 'b2a_base32', 'b2a_base85')]
++    a2b_functions = [name for name in a2b_functions
++                     if name not in ('a2b_ascii85', 'a2b_base32', 'a2b_base85')]
++
+ all_functions = a2b_functions + b2a_functions + ['crc32', 'crc_hqx']
+ 
+ 
+@@ -23,12 +36,8 @@
  
      type2test = bytes
      # Create binary test data
 -    rawdata = b"The quick brown fox jumps over the lazy dog.\r\n"
 -    # Be slow so we don't depend on other modules
 -    rawdata += bytes(range(256))
+-    rawdata += b'\0'*32
+-    rawdata += b' '*32
 -    rawdata += b"\r\nHello world.\n"
 +    rawdata = (b"The quick brown fox jumps over the lazy dog.\r\n"
-+               + bytes(range(256)) + b"\r\nHello world.\n")
++               + bytes(range(256)) + b'\0'*32 + b' '*32 + b"\r\nHello world.\n")
  
      def setUp(self):
          self.data = self.type2test(self.rawdata)
-@@ -261,10 +267,10 @@
+@@ -415,11 +424,11 @@
+         # Full quads with no padding have no leftover bits -- always valid
+         binascii.a2b_base64(self.type2test(b'AAAA'), canonical=True)
+ 
+-    @hypothesis.given(payload=hypothesis.strategies.binary())
+-    @hypothesis.example(b'')
+-    @hypothesis.example(b'\x00')
+-    @hypothesis.example(b'\xff\xff')
+-    @hypothesis.example(b'abc')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
++    @given(lambda: hypothesis.example(b''))
++    @given(lambda: hypothesis.example(b'\x00'))
++    @given(lambda: hypothesis.example(b'\xff\xff'))
++    @given(lambda: hypothesis.example(b'abc'))
+     def test_base64_canonical_roundtrip(self, payload):
+         # The encoder must always produce canonical output.
+         encoded = binascii.b2a_base64(payload, newline=False)
+@@ -861,20 +870,20 @@
+         # Empty input is valid
+         self.assertEqual(binascii.a2b_base85(b'', canonical=True), b'')
+ 
+-    @hypothesis.given(payload=hypothesis.strategies.binary())
+-    @hypothesis.example(b'')
+-    @hypothesis.example(b'\x00')
+-    @hypothesis.example(b'\xff\xff')
+-    @hypothesis.example(b'abc')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
++    @given(lambda: hypothesis.example(b''))
++    @given(lambda: hypothesis.example(b'\x00'))
++    @given(lambda: hypothesis.example(b'\xff\xff'))
++    @given(lambda: hypothesis.example(b'abc'))
+     def test_base85_canonical_roundtrip(self, payload):
+         encoded = binascii.b2a_base85(payload)
+         decoded = binascii.a2b_base85(encoded, canonical=True)
+         self.assertEqual(decoded, payload)
+ 
+-    @hypothesis.given(payload=hypothesis.strategies.binary(min_size=1, max_size=3))
+-    @hypothesis.example(b'\x00')
+-    @hypothesis.example(b'\xff')
+-    @hypothesis.example(b'ab\x00')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary(min_size=1, max_size=3)))
++    @given(lambda: hypothesis.example(b'\x00'))
++    @given(lambda: hypothesis.example(b'\xff'))
++    @given(lambda: hypothesis.example(b'ab\x00'))
+     def test_base85_canonical_unique(self, payload):
+         # For a partial group, sweeping all 85 last-digit values should
+         # yield exactly one encoding that both decodes to the original
+@@ -947,21 +956,21 @@
+             binascii.a2b_ascii85(b'<~@:E_W~>', canonical=True, adobe=True),
+             b'abcd')
+ 
+-    @hypothesis.given(payload=hypothesis.strategies.binary())
+-    @hypothesis.example(b'')
+-    @hypothesis.example(b'\x00')
+-    @hypothesis.example(b'\x00\x00\x00\x00')  # triggers z abbreviation
+-    @hypothesis.example(b'\xff\xff')
+-    @hypothesis.example(b'abc')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
++    @given(lambda: hypothesis.example(b''))
++    @given(lambda: hypothesis.example(b'\x00'))
++    @given(lambda: hypothesis.example(b'\x00\x00\x00\x00'))  # triggers z abbreviation
++    @given(lambda: hypothesis.example(b'\xff\xff'))
++    @given(lambda: hypothesis.example(b'abc'))
+     def test_ascii85_canonical_roundtrip(self, payload):
+         encoded = binascii.b2a_ascii85(payload)
+         decoded = binascii.a2b_ascii85(encoded, canonical=True)
+         self.assertEqual(decoded, payload)
+ 
+-    @hypothesis.given(payload=hypothesis.strategies.binary(min_size=1, max_size=3))
+-    @hypothesis.example(b'\x00')
+-    @hypothesis.example(b'\xff')
+-    @hypothesis.example(b'ab\x00')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary(min_size=1, max_size=3)))
++    @given(lambda: hypothesis.example(b'\x00'))
++    @given(lambda: hypothesis.example(b'\xff'))
++    @given(lambda: hypothesis.example(b'ab\x00'))
+     def test_ascii85_canonical_unique(self, payload):
+         hypothesis.assume(len(payload) % 4 != 0)
+         canonical_enc = binascii.b2a_ascii85(payload)
+@@ -1184,11 +1193,11 @@
+         # Full octet with no padding -- always valid
+         binascii.a2b_base32(self.type2test(b'AAAAAAAA'), canonical=True)
+ 
+-    @hypothesis.given(payload=hypothesis.strategies.binary())
+-    @hypothesis.example(b'')
+-    @hypothesis.example(b'\x00')
+-    @hypothesis.example(b'\xff\xff')
+-    @hypothesis.example(b'abc')
++    @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
++    @given(lambda: hypothesis.example(b''))
++    @given(lambda: hypothesis.example(b'\x00'))
++    @given(lambda: hypothesis.example(b'\xff\xff'))
++    @given(lambda: hypothesis.example(b'abc'))
+     def test_base32_canonical_roundtrip(self, payload):
+         encoded = binascii.b2a_base32(payload)
+         decoded = binascii.a2b_base32(encoded, canonical=True)
+@@ -1327,10 +1336,10 @@
          with self.assertRaises(TypeError):
              binascii.b2a_uu(b"", True)
  
@@ -375,7 +681,7 @@ requiring unsupported APIs or CPython-only fixtures.
      def test_b2a_roundtrip(self, binary, backtick):
          converted = binascii.b2a_uu(self.type2test(binary), backtick=backtick)
          restored = binascii.a2b_uu(self.type2test(converted))
-@@ -307,7 +313,7 @@
+@@ -1373,7 +1382,7 @@
          self.assertEqual(binascii.hexlify(self.type2test(s)), t)
          self.assertEqual(binascii.unhexlify(self.type2test(t)), u)
  
@@ -384,7 +690,7 @@ requiring unsupported APIs or CPython-only fixtures.
      def test_hex_roundtrip(self, binary):
          converted = binascii.hexlify(self.type2test(binary))
          restored = binascii.unhexlify(self.type2test(converted))
-@@ -427,12 +433,12 @@
+@@ -1502,12 +1511,12 @@
          self.assertEqual(b2a_qp(type2test(b'a.\n')), b'a.\n')
          self.assertEqual(b2a_qp(type2test(b'.a')[:-1]), b'=2E')
  
@@ -399,9 +705,9 @@ requiring unsupported APIs or CPython-only fixtures.
      def test_b2a_qp_a2b_qp_round_trip(self, binary, quotetabs, istext, header):
          converted = binascii.b2a_qp(
              self.type2test(binary),
-@@ -500,10 +506,10 @@
-         self.assertEqual(binascii.b2a_base64(b, newline=False),
-                          b'aGVsbG8=')
+@@ -1601,10 +1610,10 @@
+         b = self.type2test(b'')
+         self.assertEqual(binascii.b2a_base64(b, wrapcol=8, newline=False), b'')
  
 -    @hypothesis.given(
 +    @given(lambda: hypothesis.given(
@@ -412,7 +718,7 @@ requiring unsupported APIs or CPython-only fixtures.
      def test_base64_roundtrip(self, binary, newline):
          converted = binascii.b2a_base64(self.type2test(binary), newline=newline)
          restored = binascii.a2b_base64(self.type2test(converted))
-@@ -516,17 +522,21 @@
+@@ -1617,17 +1626,21 @@
              binascii.b2a_hex(noncontig_writable)
  
  
@@ -569,7 +875,7 @@ requiring unsupported APIs or CPython-only fixtures.
              self.assertIs(copy.copy(x), x)
  
      def test_copy_list(self):
-@@ -293,8 +299,9 @@
+@@ -299,8 +305,9 @@
          # type.
          class Meta(type):
              pass
@@ -583,7 +889,8 @@ requiring unsupported APIs or CPython-only fixtures.
      def test_deepcopy_deepcopy(self):
 --- a/test/test_defaultdict.py
 +++ b/test/test_defaultdict.py
-@@ -1,7 +1,6 @@
+@@ -1,7 +1,7 @@
++import sys
  """Unit tests for collections.defaultdict."""
  
  import copy
@@ -591,7 +898,7 @@ requiring unsupported APIs or CPython-only fixtures.
  import unittest
  
  from collections import defaultdict
-@@ -144,6 +143,8 @@
+@@ -144,6 +144,8 @@
          self.assertRaises(TypeError, defaultdict, {})
  
      def test_pickling(self):
@@ -600,6 +907,36 @@ requiring unsupported APIs or CPython-only fixtures.
          d = defaultdict(int)
          d[1]
          for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+@@ -189,17 +191,18 @@
+         with self.assertRaises(TypeError):
+             i |= None
+ 
+-        # frozendict
+-        i_fd = i | frozendict(s)
+-        self.assertIs(type(i_fd), defaultdict)
+-        self.assertIs(i_fd.default_factory, int)
+-        self.assertDictEqual(i_fd, {1: "one", 2: 2, 0: "zero"})
+-        self.assertEqual(list(i_fd), [1, 2, 0])
+-
+-        fd_i = frozendict(s) | i
+-        self.assertIs(type(fd_i), frozendict)
+-        self.assertEqual(fd_i, {1: "one", 2: 2, 0: "zero"})
+-        self.assertEqual(list(fd_i), [0, 1, 2])
++        if sys.platform != 'monty':
++            # frozendict
++            i_fd = i | frozendict(s)
++            self.assertIs(type(i_fd), defaultdict)
++            self.assertIs(i_fd.default_factory, int)
++            self.assertDictEqual(i_fd, {1: "one", 2: 2, 0: "zero"})
++            self.assertEqual(list(i_fd), [1, 2, 0])
++
++            fd_i = frozendict(s) | i
++            self.assertIs(type(fd_i), frozendict)
++            self.assertEqual(fd_i, {1: "one", 2: 2, 0: "zero"})
++            self.assertEqual(list(fd_i), [0, 1, 2])
+ 
+     def test_factory_conflict_with_set_value(self):
+         key = "conflict_test"
 --- a/test/test_json/test_decode.py
 +++ b/test/test_json/test_decode.py
 @@ -1,12 +1,17 @@
@@ -632,7 +969,7 @@ requiring unsupported APIs or CPython-only fixtures.
          s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
          p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
               ("qrt", 5), ("pad", 6), ("hoy", 7)]
-@@ -156,6 +163,8 @@
+@@ -181,6 +188,8 @@
                  self.loads('1' * (maxdigits + 1))
  
      def test_explicit_cls_skips_json_decoder_default(self):
@@ -643,7 +980,8 @@ requiring unsupported APIs or CPython-only fixtures.
  
 --- a/test/test_json/test_dump.py
 +++ b/test/test_json/test_dump.py
-@@ -1,9 +1,16 @@
+@@ -1,9 +1,17 @@
++import sys
  from io import StringIO
 +from typing import TYPE_CHECKING
  from test.test_json import PyTest, CTest
@@ -661,6 +999,30 @@ requiring unsupported APIs or CPython-only fixtures.
      def test_dump(self):
          sio = StringIO()
          self.json.dump({}, sio)
+@@ -15,14 +23,15 @@
+     def test_dumps_dict(self):
+         self.assertEqual(self.dumps({'x': 1, 'y': 2}),
+                          '{"x": 1, "y": 2}')
+-        self.assertEqual(self.dumps(frozendict({'x': 1, 'y': 2})),
+-                         '{"x": 1, "y": 2}')
+-        lst = [{'x': 1}, frozendict(y=2)]
+-        self.assertEqual(self.dumps(lst),
+-                         '[{"x": 1}, {"y": 2}]')
+-        data = {'x': dict(a=1), 'y': frozendict(b=2)}
+-        self.assertEqual(self.dumps(data),
+-                         '{"x": {"a": 1}, "y": {"b": 2}}')
++        if sys.platform != 'monty':
++            self.assertEqual(self.dumps(frozendict({'x': 1, 'y': 2})),
++                             '{"x": 1, "y": 2}')
++            lst = [{'x': 1}, frozendict(y=2)]
++            self.assertEqual(self.dumps(lst),
++                             '[{"x": 1}, {"y": 2}]')
++            data = {'x': dict(a=1), 'y': frozendict(b=2)}
++            self.assertEqual(self.dumps(data),
++                             '{"x": {"a": 1}, "y": {"b": 2}}')
+ 
+     def test_dump_skipkeys(self):
+         v = {b'invalid_key': False, 'valid_key': True}
 --- a/test/test_json/test_unicode.py
 +++ b/test/test_json/test_unicode.py
 @@ -1,9 +1,14 @@

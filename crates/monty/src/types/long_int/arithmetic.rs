@@ -74,7 +74,7 @@ pub(super) trait IntArithmetic {
         } else if let Some(rhs) = integer_value(other, vm) {
             let lhs = self.big();
             let (lhs, rhs) = ordered(lhs.as_ref(), rhs.as_ref(), reflected);
-            bigint_true_divide(lhs, rhs, &vm.heap.tracker).map(|value| Some(Value::Float(value)))
+            bigint_true_divide(lhs, rhs, vm.heap.tracker()).map(|value| Some(Value::Float(value)))
         } else {
             Ok(None)
         }
@@ -102,7 +102,7 @@ pub(super) trait IntArithmetic {
             if rhs.is_zero() {
                 return Err(ExcType::zero_division().into());
             }
-            check_div_size(lhs.bits(), &vm.heap.tracker)?;
+            check_div_size(lhs.bits(), vm.heap.tracker())?;
             Ok(Some(LongInt::new(lhs.div_floor(rhs)).into_value(vm.heap)))
         } else {
             Ok(None)
@@ -153,7 +153,7 @@ pub(super) trait IntArithmetic {
             if rhs.is_zero() {
                 return Err(ExcType::zero_division().into());
             }
-            check_div_size(lhs.bits(), &vm.heap.tracker)?;
+            check_div_size(lhs.bits(), vm.heap.tracker())?;
             Ok(Some(bigint_divmod_tuple(lhs, rhs, vm.heap)))
         } else {
             Ok(None)
@@ -176,7 +176,7 @@ pub(super) trait IntArithmetic {
                     check_pow_size(
                         u64::from(64 - base.unsigned_abs().leading_zeros()),
                         u64::from(exp),
-                        &vm.heap.tracker,
+                        vm.heap.tracker(),
                     )?;
                     LongInt::new(BigInt::from(base).pow(exp)).into_value(vm.heap)
                 };
@@ -235,7 +235,7 @@ pub(super) trait IntArithmetic {
                 return Err(ExcType::value_error_negative_shift_count());
             }
             let shift = rhs.to_u64().ok_or_else(ExcType::overflow_c_ssize_t)?;
-            check_lshift_size(lhs.bits(), shift, &vm.heap.tracker)?;
+            check_lshift_size(lhs.bits(), shift, vm.heap.tracker())?;
             Ok(Some(LongInt::new(lhs << shift).into_value(vm.heap)))
         } else {
             Ok(None)

@@ -1028,7 +1028,7 @@ mod tests {
         builtins::BuiltinsFunctions,
         defer_drop_mut,
         exception_private::ExceptionValue,
-        heap::{DropGuard, HeapData},
+        heap::{DropGuard, HeapData, TrackedHeap},
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
@@ -1064,7 +1064,7 @@ mod tests {
                 function: FunctionId::from_index(0),
             }
         };
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         executor.program.with_test_vm(&mut heap, &mut executor.tables, |vm| {
             test(vm, ids);
         });

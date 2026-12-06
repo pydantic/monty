@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt::{self, Display},
     str::FromStr,
@@ -7,6 +8,8 @@ use std::{
 pub use ruff_python_stdlib::identifiers::is_identifier;
 use serde::{Deserialize, Serialize};
 use strum::VariantNames;
+
+use crate::import::ModuleFile;
 
 /// How type-check diagnostics are rendered into text.
 ///
@@ -100,6 +103,15 @@ pub struct TypeCheckState {
     /// Modules already requested from the host, including modules without stubs, to avoid asking twice.
     #[serde(default)]
     pub asked_modules: Vec<String>,
+    /// Host modules named in stub replies, including those offered without stubs.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub offered_modules: BTreeSet<String>,
+    /// File sources used for the current check, to verify first loads during execution.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_module_files: BTreeMap<String, ModuleFile>,
+    /// Mounted stubs and source files retained for later inference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cached_type_files: BTreeMap<String, ModuleFile>,
 }
 
 /// A host module's `.pyi`, written as a module or package tree for the type checker.

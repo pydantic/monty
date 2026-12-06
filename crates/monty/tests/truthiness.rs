@@ -138,7 +138,7 @@ fn resumed_hook_results_are_validated() {
     )
     .unwrap_err();
     assert_eq!(error.exc_type(), ExcType::TypeError);
-    assert_snapshot!(error.message().unwrap(), @"__index__ returned non-int (type str)");
+    assert_snapshot!(error.message().unwrap(), @"Index.__index__() must return an int, not str");
     for (value, expected) in [
         ("-(2**100)", "__len__() should return >= 0"),
         ("2**100", "cannot fit 'int' into an index-sized integer"),
@@ -158,7 +158,7 @@ fn resumed_hook_results_are_validated() {
       File "<python-input-0>", line 5, in <module>
         bool(obj)
         ~~~~~~~~~
-    TypeError: __bool__ should return bool, returned int
+    TypeError: Subject.__bool__() must return a bool, not int
 
     Traceback (most recent call last):
       File "<python-input-0>", line 5, in <module>

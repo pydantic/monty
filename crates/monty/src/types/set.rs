@@ -12,8 +12,8 @@ use crate::{
     expressions::CmpOperator,
     hash::HashValue,
     heap::{
-        BorrowedHeapRead, BorrowedHeapReadMut, ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId,
-        HeapItem, HeapObjectRead, HeapRead, HeapReadMut, HeapReadOutput, heap_read_ref_as_field,
+        BorrowedHeapRead, BorrowedHeapReadMut, ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem,
+        HeapObjectRead, HeapRead, HeapReadMut, HeapReadOutput, HeapReader, heap_read_ref_as_field,
         heap_read_ref_as_field_mut,
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
@@ -68,7 +68,7 @@ impl TableEntry for SetEntry {
 
 impl CloneTableEntry for SetEntry {
     #[inline]
-    fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
+    fn clone_with_heap(&self, heap: &HeapReader<'_>) -> Self {
         Self {
             value: self.value.clone_with_heap(heap),
             hash: self.hash,
@@ -162,7 +162,7 @@ impl SetStorage {
             Ok(false)
         } else {
             let (value, vm) = value_guard.into_parts();
-            if let Err(err) = self.table.check_growth(&vm.heap.tracker) {
+            if let Err(err) = self.table.check_growth(vm.heap.tracker()) {
                 value.drop_with(vm);
                 return Err(err.into());
             }
@@ -354,9 +354,9 @@ impl SetStorage {
     /// `copy.deepcopy` snapshots a set this way before copying any member, as
     /// CPython's reduction through `list(x)` does, so a hook that mutates the
     /// source cannot disturb the walk. `members` is the caller's to release.
-    pub(crate) fn clone_members_into(&self, members: &mut Vec<Value>, heap: &Heap) -> RunResult<()> {
+    pub(crate) fn clone_members_into(&self, members: &mut Vec<Value>, heap: &HeapReader<'_>) -> RunResult<()> {
         for (index, value) in self.iter().enumerate() {
-            heap.tracker.check_time_every(index)?;
+            heap.tracker().check_time_every(index)?;
             members.push(value.clone_with_heap(heap));
         }
         Ok(())
@@ -705,7 +705,7 @@ impl<'h> HeapRead<'h, SetStorage> {
         // Format a refcount-bumped snapshot of the elements: CPython's set repr
         // copies to a list first, so a user `__repr__` mutating the set
         // mid-format changes nothing (and can't invalidate indices here).
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let items = Vec::with_capacity(len);
         defer_drop_mut!(items, vm);
         // One borrow for the whole snapshot, so no user code can run under it.
@@ -713,7 +713,7 @@ impl<'h> HeapRead<'h, SetStorage> {
             // The whole snapshot runs before `repr_items_fmt` reaches its first
             // checkpoint, so it polls the deadline itself — otherwise a big set
             // overshoots the time limit by the entire copy.
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             items.push(value.clone_with_heap(vm.heap));
         }
 
@@ -879,7 +879,7 @@ impl Set {
         defer_drop!(iterator, vm);
         let mut iterator = iterator.read(vm);
         let hint = iterator.iter_size_hint(vm);
-        let capacity = checked_preallocation_hint(hint, mem::size_of::<SetEntry>(), &vm.heap.tracker)?;
+        let capacity = checked_preallocation_hint(hint, mem::size_of::<SetEntry>(), vm.heap.tracker())?;
         // Both the item being hashed and the items already inserted have to
         // survive an insertion that raises — an unhashable item, or a
         // colliding `__eq__` that raises — so the half-built set rides in a
@@ -1058,7 +1058,7 @@ impl<'h> HeapReadMut<'h, Set> {
 
         // Add new entry
         let (value, vm) = value_guard.into_parts();
-        if let Err(err) = self.get(vm.heap).0.table.check_growth(&vm.heap.tracker) {
+        if let Err(err) = self.get(vm.heap).0.table.check_growth(vm.heap.tracker()) {
             value.drop_with(vm);
             return Err(err.into());
         }
@@ -1503,7 +1503,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         let mut hash = 0;
         for (i, entry) in frozenset.storage.live().enumerate() {
             // A large frozenset must not delay the execution deadline.
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             hash ^= entry.hash;
         }
         let hash = HashValue::new(hash);
@@ -1731,13 +1731,13 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Set> {
         // same number of slots again, and the walk works off the snapshot so
         // that width is fixed here. Checked at 2× for the pair, as `py_iadd`
         // checks a clone plus the growth it feeds.
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let mut members = DropGuard::new(Vec::with_capacity(len), vm);
         let (snapshot, vm) = members.as_parts_mut();
         self.get(vm.heap).storage().clone_members_into(snapshot, vm.heap)?;
         for index in 0..len {
             let (members, vm) = members.as_parts_mut();
-            vm.heap.tracker.check_time_every(index)?;
+            vm.heap.tracker().check_time_every(index)?;
             let copied = deep_copy(&members[index], memo, vm)?;
             let HeapReadOutput::Set(dest) = vm.heap.read(copy_id) else {
                 unreachable!("copy was allocated as a set")
@@ -1761,14 +1761,14 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, FrozenSet> {
     #[inline(never)]
     fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
         let len = self.get(vm.heap).len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let members = Vec::with_capacity(len);
         defer_drop_mut!(members, vm);
         self.get(vm.heap).storage().clone_members_into(members, vm.heap)?;
         let mut guard = DropGuard::new(Set::new(), vm);
         for (index, member) in members.iter().enumerate() {
             let (built, vm) = guard.as_parts_mut();
-            vm.heap.tracker.check_time_every(index)?;
+            vm.heap.tracker().check_time_every(index)?;
             let copied = deep_copy(member, memo, vm)?;
             built.add(copied, vm)?;
         }

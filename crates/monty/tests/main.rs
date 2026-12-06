@@ -1,4 +1,4 @@
-use std::mem;
+use std::{ffi::c_long, mem};
 
 use insta::assert_snapshot;
 use monty::{Dump, MontyRun, RunProgress, Session, SessionRef, dump};
@@ -54,6 +54,27 @@ fn test_get_interned_string() {
     let r = ex.run_no_limits(vec![]).unwrap();
     let int_value: String = r.as_ref().try_into().unwrap();
     assert_eq!(int_value, "foobar");
+}
+
+/// `StringIO.truncate` takes a C long even on hosts with a wider `isize`.
+#[test]
+fn string_io_truncate_uses_c_long_range() {
+    let mut runner = MontyRun::new(
+        "from io import StringIO\nStringIO('x').truncate(2**31)".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+
+    let result = runner.run_no_limits(vec![]);
+    if size_of::<c_long>() == 4 {
+        let error = result.unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::OverflowError);
+        assert_snapshot!(error.message().unwrap(), @"Python int too large to convert to C long");
+    } else {
+        assert_eq!(result.unwrap(), MontyObject::int(1 << 31));
+    }
 }
 
 /// Replacement fields are synchronous, so an OS-backed attribute cannot yield
@@ -827,6 +848,27 @@ d";
         result,
         MontyObject::list([evil_instance(), MontyObject::int(1), MontyObject::int(2)])
     );
+}
+
+/// A sandbox class exports as a `ClassType` node, never its repr, and shares
+/// that node with its instances whichever of the two is reached first.
+/// The class is named `Evil` only so [`evil_instance`] builds its instance.
+#[test]
+fn output_sandbox_class_shares_node_with_instances() {
+    let class = || MontyObject::class_type("Evil", MontyUuid::from_u128(0xE0), false, false, []);
+    for (code, expected) in [
+        ("Evil", class()),
+        ("(Evil, Evil())", MontyObject::tuple([class(), evil_instance()])),
+        ("(Evil(), Evil)", MontyObject::tuple([evil_instance(), class()])),
+    ] {
+        let code = format!("class Evil:\n    pass\n\n{code}");
+        let mut ex = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let mut result = ex.run_no_limits(vec![]).unwrap();
+        normalize_instance_uuids(&mut result);
+        assert_eq!(result, expected);
+        // Equality is structural, so only the node count shows the class node is shared.
+        assert_eq!(class_rules(result).len(), 1);
+    }
 }
 
 /// Each exported class carries the `==` / `hash` rule the sandbox applies to

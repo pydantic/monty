@@ -273,7 +273,7 @@ for search in (
         search()
         assert False, 'expected TypeError'
     except TypeError as e:
-        assert str(e) == 'slice indices must be integers or None or have an __index__ method'
+        assert str(e) == 'slice indices must be integers or have an __index__ method'
 
 # === Phase 4: Strip/trim methods ===
 
@@ -444,12 +444,12 @@ try:
     'hello'.startswith(42, 'x')
     assert False, 'expected startswith bad start to raise'
 except TypeError as exc:
-    assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+    assert str(exc) == 'slice indices must be integers or have an __index__ method'
 try:
     'hello'.endswith(('lo', 1), None, 'x')
     assert False, 'expected endswith bad end to raise'
 except TypeError as exc:
-    assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+    assert str(exc) == 'slice indices must be integers or have an __index__ method'
 
 # bool is accepted as a slice index (int subtype)
 assert 'hello'.startswith('ello', True) == True

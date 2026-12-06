@@ -254,7 +254,7 @@ impl VM<'_> {
                 self.set_exception_context(cursor, None);
                 break;
             }
-            self.heap.tracker.check_time_every(step)?;
+            self.heap.tracker().check_time_every(step)?;
             cursor = next;
         }
         self.heap.inc_ref(handled_id);
