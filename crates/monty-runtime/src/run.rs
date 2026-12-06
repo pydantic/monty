@@ -126,13 +126,14 @@ fn try_run_cli(cli: Cli) -> Result<ExitCode, String> {
     let (file_path, code) = match (cli.command, cli.file.as_deref()) {
         (Some(_), Some(_)) => return Err("cannot specify both -c and a file".to_owned()),
         (Some(cmd), None) => ("<string>", cmd),
-        // Leave stdin to the REPL so it can execute each statement as it arrives.
-        // Reading to EOF here would make terminal users wait and exhaust a pipe under -i.
-        (None, None | Some("-")) if cli.interactive || io::stdin().is_terminal() => {
-            return Ok(dispatch_repl("<stdin>", "", limits, host, &cwd));
+        (None, None | Some("-")) => {
+            // A terminal implies a REPL only when stdin is the program source.
+            // A file or `-c` still needs `-i` to open a REPL after it runs.
+            if cli.interactive || io::stdin().is_terminal() {
+                return Ok(dispatch_repl("<stdin>", "", limits, host, &cwd));
+            }
+            ("<stdin>", read_stdin()?)
         }
-        // A redirected script has no path. Tracebacks and type diagnostics use `<stdin>`.
-        (None, None | Some("-")) => ("<stdin>", read_stdin()?),
         (None, Some(path)) => (path, read_file(path)?),
     };
     Ok(if cli.interactive {
