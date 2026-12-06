@@ -586,11 +586,9 @@ fn malformed_token_error(error_type: &JiterErrorType, bytes: &[u8], index: usize
         .iter()
         .rposition(|&byte| !is_json_token_byte(byte))
         .map_or(0, |i| i + 1);
-    let end = bytes[start..]
-        .iter()
-        .position(|&byte| !is_json_token_byte(byte))
-        .map_or(bytes.len(), |i| start + i);
-    let token = &bytes[start..end];
+    // Only the valid prefix at `start` matters, so the rest of a long rejected
+    // token is never scanned; the backward scan above covers bytes jiter already read.
+    let token = &bytes[start..];
     let first = *token.first()?;
     let value_len = if first == b'-' || first.is_ascii_digit() {
         match json_number_prefix_len(token) {
