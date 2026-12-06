@@ -25,7 +25,7 @@ An unseeded generator seeds itself on its first draw from the session's `random_
 - A configured seed initializes the module generator as `random.seed(s)` would.
     Unseeded `Random()` instances and calls to `seed(None)` receive successive states derived from that seed.
     These states are reproducible and distinct; CPython reads fresh entropy for each.
-    See [entropy configuration](../security.md#entropy) and the seed type restrictions below.
+    See [entropy configuration](../security/architecture.md#entropy) and the seed type restrictions below.
 - `'call_host'` requests 2496 bytes through `os.urandom` on the first draw or a `seed(None)` call.
     The bytes seed the generator as CPython's `seed(None)` would; fixed bytes make runs reproducible.
     A reply with another type or length raises `RuntimeError`.
