@@ -279,7 +279,7 @@ fn process_time(vm: &mut VM<'_>, args: ArgValues, function: TimeFunctions, nanos
     args.check_zero_args(&format!("time.{function}"), vm.heap)?;
     let elapsed = match vm.env.os_policy.process_time {
         ProcessTime::Zero => Duration::ZERO,
-        ProcessTime::Elapsed => vm.heap.tracker.elapsed(),
+        ProcessTime::Elapsed => vm.heap.tracker().elapsed(),
     };
     Ok(CallResult::Value(if nanoseconds {
         // Saturates rather than overflowing: a session cannot run for 292 years,
@@ -457,7 +457,7 @@ fn strptime_result(data_string: &Value, format: &Value, vm: &mut VM<'_>) -> RunR
         Value::None => DEFAULT_STRPTIME_FORMAT.to_owned(),
         other => string_arg(other, "strptime", 2, vm)?,
     };
-    let parsed = datetime_type::strptime::parse(&text, &format, vm.env.os_policy, &vm.heap.tracker)?;
+    let parsed = datetime_type::strptime::parse(&text, &format, vm.env.os_policy, vm.heap.tracker())?;
     // A `%z` offset is parsed but dropped, so the zone half stays unset; CPython
     // records it in `tm_gmtoff` (see `limitations/time.md`).
     let mut fields = TimeFields::naive(parsed.wall);
@@ -566,9 +566,9 @@ impl TimeFields {
             Some(zone) => (Some(zone.offset_seconds), zone.name.clone()),
             None => (None, None),
         };
-        let format = self.rewrite_tuple_directives(format, &vm.heap.tracker)?;
-        let format = date::rewrite_zone_directives(&format, offset, name.as_deref(), &vm.heap.tracker)?;
-        date::render_strftime(self.wall, &format, &vm.heap.tracker)
+        let format = self.rewrite_tuple_directives(format, vm.heap.tracker())?;
+        let format = date::rewrite_zone_directives(&format, offset, name.as_deref(), vm.heap.tracker())?;
+        date::render_strftime(self.wall, &format, vm.heap.tracker())
     }
 
     /// Substitutes stored weekday, year-day and second fields, including leap

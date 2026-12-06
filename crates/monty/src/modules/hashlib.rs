@@ -211,7 +211,7 @@ fn construct(algorithm: HashAlgorithm, args: ConstructorArgs, vm: &mut VM<'_>) -
     let mut hash = HashObject::new(algorithm);
     if let Some(input) = initial_data(args.data.as_ref(), args.string.as_ref())? {
         let input = input.py_value(vm);
-        hash.update(hash_input(&input, vm)?, &vm.heap.tracker)?;
+        hash.update(hash_input(&input, vm)?, vm.heap.tracker())?;
     }
     Ok(hash.allocate(vm.heap))
 }
@@ -288,7 +288,7 @@ fn call_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let algorithm = HashAlgorithm::from_name(name).ok_or_else(|| unsupported_hash_type(name))?;
     let mut hash = HashObject::new(algorithm);
     if let Some(input) = input_bytes {
-        hash.update(input, &vm.heap.tracker)?;
+        hash.update(input, vm.heap.tracker())?;
     }
     Ok(hash.allocate(vm.heap))
 }
@@ -576,7 +576,7 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
         Blake2Kind::Blake2s => HashObject::blake2s(params),
     };
     if let Some(input) = input {
-        hash.update(input, &vm.heap.tracker)?;
+        hash.update(input, vm.heap.tracker())?;
     }
     Ok(hash.allocate(vm.heap))
 }
@@ -683,8 +683,8 @@ fn call_pbkdf2_hmac(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if algorithm.is_xof() {
         return Err(ExcType::value_error("[Provider routines] xof digests not allowed"));
     }
-    vm.heap.tracker.check_allocation(dklen)?;
-    let key = pbkdf2(algorithm, password, salt, iterations, dklen, &vm.heap.tracker)?;
+    vm.heap.tracker().check_allocation(dklen)?;
+    let key = pbkdf2(algorithm, password, salt, iterations, dklen, vm.heap.tracker())?;
     Ok(allocate_bytes(key, vm.heap))
 }
 

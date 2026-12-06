@@ -345,7 +345,7 @@ pub(crate) fn slice_collect_iterator<Iter: DoubleEndedIterator + Clone, U, T: Fr
 
     let mut i = 0usize;
     let final_collect_op = |item| -> RunResult<U> {
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         i += 1;
         Ok(collect_map(item))
     };

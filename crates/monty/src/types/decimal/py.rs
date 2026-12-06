@@ -107,7 +107,7 @@ pub(crate) fn with_ctx<'h, T>(
     let settings = settings_of(vm, ctx_id);
     let (result, status) = {
         let shared: &VM<'h> = vm;
-        let mut ctx = Ctx::new(settings, &shared.heap.tracker);
+        let mut ctx = Ctx::new(settings, shared.heap.tracker());
         let result = op(&mut ctx, shared);
         (result, ctx.status)
     };
@@ -323,7 +323,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
         let (equal, float) = {
             let shared: &VM<'h> = vm;
             let settings = settings_of(shared, ctx_id);
-            let mut ctx = Ctx::new(settings, &shared.heap.tracker);
+            let mut ctx = Ctx::new(settings, shared.heap.tracker());
             let this = decimal_at(shared, id);
             let (other, float) = comparison_operand(other, true, shared)?.expect("checked above");
             let equal = if this.check_nans(Some(&other), &mut ctx).is_some() {
@@ -736,7 +736,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
 
     /// `int(d)`, `math.floor(d)` and friends: an exact integer rounded with `rounding`.
     fn to_int_value(&self, rounding: Rounding, vm: &mut VM<'h>) -> RunResult<Value> {
-        let int = self.get(vm.heap).to_integer(rounding, &vm.heap.tracker)?;
+        let int = self.get(vm.heap).to_integer(rounding, vm.heap.tracker())?;
         Ok(LongInt::new(int).into_value(vm.heap))
     }
 
@@ -779,7 +779,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
         Ok(match method {
             DecimalMethod::Adjusted => Value::Int(d.adjusted()),
             DecimalMethod::AsIntegerRatio => {
-                let (n, den) = d.as_integer_ratio(&Ctx::new(DecContext::DEFAULT, &vm.heap.tracker))?;
+                let (n, den) = d.as_integer_ratio(&Ctx::new(DecContext::DEFAULT, vm.heap.tracker()))?;
                 let pair = smallvec![
                     LongInt::new(n).into_value(vm.heap),
                     LongInt::new(den).into_value(vm.heap)

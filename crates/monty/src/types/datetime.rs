@@ -24,7 +24,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
     modules::time as time_module,
     py_attrs::PyAttrs,
@@ -102,7 +102,7 @@ pub(crate) fn from_components(
     microsecond: i32,
     tzinfo: Option<TimeZone>,
     tzinfo_ref: Option<HeapId>,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
 ) -> RunResult<DateTime> {
     let naive = civil_datetime(year, month, day, hour, minute, second, microsecond, 0)?;
     datetime_with_zone(naive, tzinfo, tzinfo_ref, heap)
@@ -137,7 +137,7 @@ fn datetime_with_zone(
     naive: CivilDateTime,
     tzinfo: Option<TimeZone>,
     tzinfo_ref: Option<HeapId>,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
 ) -> RunResult<DateTime> {
     let (offset_seconds, timezone_name) = match tzinfo {
         Some(tz) => (Some(tz.offset_seconds), tz.name),
@@ -163,9 +163,8 @@ fn datetime_with_zone(
 /// Allocates a naive `datetime` from already-in-range components.
 ///
 /// For the `datetime.min` / `datetime.max` class constants; anything derived
-/// from user input must go through [`from_components`] to be validated. Takes
-/// `&mut Heap`, unlike its siblings, because that shared path may allocate a
-/// timezone.
+/// from user input must go through [`from_components`] to be validated.
+/// The mutable [`HeapReader`] is required by that constructor's timezone handling.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn allocate_naive(
     year: i32,
@@ -175,7 +174,7 @@ pub(crate) fn allocate_naive(
     minute: i32,
     second: i32,
     microsecond: i32,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
 ) -> Value {
     let datetime = from_components(year, month, day, hour, minute, second, microsecond, None, None, heap)
         .expect("caller guarantees in-range datetime components");
@@ -636,7 +635,7 @@ fn combine_bad_time_arg(time: &Value, vm: &VM<'_>) -> RunError {
 /// Uses speedate's RFC 3339 parser for Python-compatible ISO 8601 parsing (the
 /// same parser used by pydantic). Falls back to date-only parsing for bare
 /// `YYYY-MM-DD` inputs.
-fn parse_iso_datetime(s: &str, heap: &mut Heap) -> Option<DateTime> {
+fn parse_iso_datetime(s: &str, heap: &mut HeapReader<'_>) -> Option<DateTime> {
     let bytes = s.as_bytes();
 
     // Try full datetime first, then fall back to date-only (defaults to midnight)
@@ -680,18 +679,18 @@ fn parse_iso_datetime(s: &str, heap: &mut Heap) -> Option<DateTime> {
 }
 
 /// `datetime + timedelta`, raising CPython's `OverflowError` outside years 1 to 9999.
-pub(crate) fn py_add(datetime: &DateTime, delta: &TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_add(datetime: &DateTime, delta: &TimeDelta, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     offset_datetime(datetime, timedelta::signed_duration(delta), heap)
 }
 
 /// `datetime - timedelta`, raising CPython's `OverflowError` outside years 1 to 9999.
-pub(crate) fn py_sub_timedelta(datetime: &DateTime, delta: &TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_sub_timedelta(datetime: &DateTime, delta: &TimeDelta, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     // Negate the duration, not the Python timedelta, which overflows for timedelta.max.
     offset_datetime(datetime, -timedelta::signed_duration(delta), heap)
 }
 
 /// The datetime `delta` after `datetime`, or CPython's `OverflowError` outside years 1 to 9999.
-fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut Heap) -> RunResult<Value> {
+fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     // Anchor at the epoch: Jiff bounds a duration's day count as an epoch day,
     // which would otherwise reject a valid shift from year 1 to year 9999.
     let naive = epoch_duration(datetime.naive)
@@ -713,7 +712,7 @@ fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut Heap) 
 /// `datetime - datetime` returns a timedelta with the difference.
 ///
 /// Both datetimes must be either aware or naive; mixing returns `None`.
-pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut Heap) -> Option<Value> {
+pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut HeapReader<'_>) -> Option<Value> {
     if is_aware(a) != is_aware(b) {
         return None;
     }
@@ -752,7 +751,11 @@ pub(crate) fn tzinfo_from_value(
 /// If `preferred_tzinfo_ref` is provided, it is retained and reused so identity
 /// semantics (`is`) match the input timezone object. Otherwise we allocate (or
 /// canonicalize to the UTC singleton) a timezone object once and reuse it.
-fn attach_or_allocate_tzinfo_ref(datetime: &mut DateTime, preferred_tzinfo_ref: Option<HeapId>, heap: &mut Heap) {
+fn attach_or_allocate_tzinfo_ref(
+    datetime: &mut DateTime,
+    preferred_tzinfo_ref: Option<HeapId>,
+    heap: &mut HeapReader<'_>,
+) {
     let Some(offset_seconds) = datetime.offset_seconds else {
         datetime.tzinfo_ref = None;
         return;
@@ -772,7 +775,11 @@ fn attach_or_allocate_tzinfo_ref(datetime: &mut DateTime, preferred_tzinfo_ref: 
 ///
 /// Returns an *owned* reference, so the caller must hand it to a field that
 /// releases it (`DateTime::tzinfo_ref`, `Time::tzinfo_ref`).
-pub(crate) fn allocate_tzinfo_ref(offset_seconds: i32, timezone_name: Option<String>, heap: &mut Heap) -> HeapId {
+pub(crate) fn allocate_tzinfo_ref(
+    offset_seconds: i32,
+    timezone_name: Option<String>,
+    heap: &mut HeapReader<'_>,
+) -> HeapId {
     if offset_seconds == 0 && timezone_name.is_none() {
         let utc = heap.get_timezone_utc();
         defer_drop!(utc, heap);
@@ -1237,7 +1244,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
         defer_drop!(format, vm);
         let dt = this.get(vm.heap);
-        let formatted = format_datetime_strftime(dt, format.as_str(vm), &vm.heap.tracker)?;
+        let formatted = format_datetime_strftime(dt, format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
     }
 
@@ -1429,7 +1436,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             wall: naive,
             second,
             offset_seconds,
-        } = strptime::parse(&date_string, &fmt, vm.env.os_policy, &heap.tracker)?;
+        } = strptime::parse(&date_string, &fmt, vm.env.os_policy, heap.tracker())?;
 
         if !year_in_python_range(naive.date().year()) {
             return Err(SimpleException::new_msg(ExcType::ValueError, "year is out of range").into());

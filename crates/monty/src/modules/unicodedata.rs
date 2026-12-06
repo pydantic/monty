@@ -32,7 +32,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{DropGuard, Heap},
+    heap::{DropGuard, HeapReader},
     intern::StaticStrings,
     modules::ModuleFunctions,
     string_builder::StringBuilder,
@@ -252,8 +252,8 @@ impl NormForm {
 /// The output length is not bounded by the input (decomposition can expand a
 /// single code point into several), so the result is built through
 /// [`StringBuilder`] which preflights allocator-backed usage as it grows.
-fn normalize_with(form: NormForm, text: &str, heap: &Heap) -> RunResult<Value> {
-    let mut builder = StringBuilder::new(&heap.tracker);
+fn normalize_with(form: NormForm, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
+    let mut builder = StringBuilder::new(heap.tracker());
     match form {
         NormForm::Nfc => {
             for c in text.nfc() {

@@ -126,7 +126,7 @@ impl Union {
         let mut guard = DropGuard::new(Vec::new(), vm);
         let (flat, vm) = guard.as_parts_mut();
         for (index, member) in members.iter().enumerate() {
-            vm.heap.tracker.check_memory_time_every(index)?;
+            vm.heap.tracker().check_memory_time_every(index)?;
             let member = member.clone_with_heap(vm);
             defer_drop!(member, vm);
             match tuple_items_of_union(member, vm)? {
@@ -197,7 +197,7 @@ fn push_unique(flat: &mut Vec<Value>, member: &Value, vm: &mut VM<'_>) -> RunRes
     // The scan is linear per member, so a wide union polls the time limit here
     // rather than only in the outer construction loop.
     for (index, existing) in flat.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(index)?;
+        vm.heap.tracker().check_memory_time_every(index)?;
         if existing.py_eq(member, vm)? {
             return Ok(());
         }
@@ -236,7 +236,7 @@ fn tuple_items(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> 
     };
     let items = tuple.as_slice();
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
     Ok(Some(items.iter().map(|item| item.clone_with_heap(vm.heap)).collect()))
 }
@@ -305,7 +305,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
         for member in mine {
             let mut found = false;
             for (index, candidate) in theirs.iter().enumerate() {
-                vm.heap.tracker.check_memory_time_every(index)?;
+                vm.heap.tracker().check_memory_time_every(index)?;
                 if member.py_eq(candidate, vm)? {
                     found = true;
                     break;
@@ -329,7 +329,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
         defer_drop!(members, vm);
         let mut combined = members.len() as u64;
         for (index, member) in members.iter().enumerate() {
-            vm.heap.tracker.check_memory_time_every(index)?;
+            vm.heap.tracker().check_memory_time_every(index)?;
             let Some(hash) = member.py_hash(vm)? else {
                 return Ok(None);
             };

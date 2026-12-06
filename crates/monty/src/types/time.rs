@@ -296,7 +296,7 @@ pub(crate) fn from_boundary_components(
     microsecond: i32,
     fold: i32,
     tzinfo: Option<TimeZone>,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
 ) -> RunResult<Time> {
     let mut time = from_components(hour, minute, second, microsecond, fold)?;
     if let Some(tz) = tzinfo {
@@ -635,7 +635,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         defer_drop!(format, vm);
         let time = value.get(vm.heap).clone();
         let tz = attached_timezone(&time, vm.heap);
-        let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), &vm.heap.tracker)?;
+        let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
     }
 

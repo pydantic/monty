@@ -14,7 +14,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     fstring::FormatFloat,
-    heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead},
+    heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReader},
     py_value::PyValue,
     sorting::{apply_permutation, sort_indices},
     string_builder::StringBuilder,
@@ -371,7 +371,7 @@ fn spaces_from_indent_count(count: i64, vm: &VM<'_>) -> RunResult<Option<String>
     } else {
         usize::try_from(count).map_err(|_| ExcType::overflow_index_sized_int())?
     };
-    let mut builder = StringBuilder::with_capacity(count, &vm.heap.tracker)?;
+    let mut builder = StringBuilder::with_capacity(count, vm.heap.tracker())?;
     builder.push_repeated(' ', count)?;
     Ok(Some(builder.finish_raw()?))
 }
@@ -462,8 +462,12 @@ impl ContainsHeap for Encoder<'_, '_> {
         self.vm.heap()
     }
 
-    fn heap_mut(&mut self) -> &mut Heap {
-        self.vm.heap_mut()
+    fn dec_ref(&mut self, id: HeapId) {
+        self.vm.heap.dec_ref(id);
+    }
+
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R {
+        f(self.vm.heap)
     }
 }
 
@@ -692,7 +696,7 @@ impl<'h> Encoder<'_, 'h> {
         if needed > capacity {
             // `String::reserve` grows to at least double the capacity.
             let target = needed.max(capacity.saturating_mul(2));
-            self.vm.heap.tracker.check_allocation(target - capacity)?;
+            self.vm.heap.tracker().check_allocation(target - capacity)?;
             self.out.reserve(needed - len);
         }
         Ok(())

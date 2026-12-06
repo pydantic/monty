@@ -104,7 +104,7 @@ fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let source = s
         .as_str(vm)
         .ok_or_else(|| ExcType::toml_loads_type_error(&s.py_type_name(vm)))?;
-    let table = parse_document(source, &vm.heap.tracker)?;
+    let table = parse_document(source, vm.heap.tracker())?;
     value::table_into_value(table, vm)
 }
 
@@ -157,7 +157,7 @@ fn parse_file_content(content: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         ))
     })?;
     let source = Codec::Utf8.decode(bytes, "strict")?;
-    let table = parse_document(&source, &vm.heap.tracker)?;
+    let table = parse_document(&source, vm.heap.tracker())?;
     value::table_into_value(table, vm)
 }
 

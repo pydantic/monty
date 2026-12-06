@@ -65,7 +65,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         // discarding pass over an infinite source reaches none. Poll the
         // tracker so the time limits still bite (see `VM::run`'s
         // `CHECK_INTERVAL`).
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let ItertoolsIter::DropWhile(drop_while) = iter.get(vm.heap) else {
             unreachable!("dispatched on Kind::DropWhile")

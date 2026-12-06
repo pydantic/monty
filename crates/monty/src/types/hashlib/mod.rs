@@ -517,7 +517,7 @@ fn xof_length(length: u64, bytes_per_output: usize, vm: &VM<'_>) -> RunResult<us
         .ok()
         .filter(|&length| length < MAX_XOF_LENGTH)
         .ok_or_else(|| ExcType::value_error("length is too large"))?;
-    vm.heap.tracker.check_allocation(length * bytes_per_output)?;
+    vm.heap.tracker().check_allocation(length * bytes_per_output)?;
     Ok(length)
 }
 
@@ -556,7 +556,7 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
             // The input borrows the heap, so the state is lifted out while
             // it is absorbed and put back on every path.
             let mut hash = mem::take(this.get_mut(vm.heap));
-            let absorbed = hash_input(&data, vm).and_then(|input| hash.update(input, &vm.heap.tracker));
+            let absorbed = hash_input(&data, vm).and_then(|input| hash.update(input, vm.heap.tracker()));
             *this.get_mut(vm.heap) = hash;
             absorbed.map(|()| CallResult::Value(Value::None))
         }
@@ -629,7 +629,7 @@ impl<'heap> PyAttrs<'heap> for PyHashXofImpl {
     ) -> RunResult<CallResult> {
         let XofDigestArgs { length } = XofDigestArgs::from_args(args, vm)?;
         let length = xof_length(length, 1, vm)?;
-        let digest = this.get(vm.heap).digest_xof(length, &vm.heap.tracker)?;
+        let digest = this.get(vm.heap).digest_xof(length, vm.heap.tracker())?;
         Ok(CallResult::Value(allocate_bytes(digest, vm.heap)))
     }
 
@@ -642,7 +642,7 @@ impl<'heap> PyAttrs<'heap> for PyHashXofImpl {
         let XofHexdigestArgs { length } = XofHexdigestArgs::from_args(args, vm)?;
         // The raw digest stays live while its hex is built.
         let length = xof_length(length, 3, vm)?;
-        let digest = this.get(vm.heap).digest_xof(length, &vm.heap.tracker)?;
+        let digest = this.get(vm.heap).digest_xof(length, vm.heap.tracker())?;
         Ok(CallResult::Value(Value::from_str(hex_string(&digest), vm.heap)))
     }
 

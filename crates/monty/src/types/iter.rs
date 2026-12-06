@@ -88,8 +88,8 @@ impl<'h, I: CollectIter<'h>> Iterator for HeapedIterator<'_, 'h, I> {
                 // Size alone does not bound a source whose items are cheap or
                 // interned, and the drain reaches no VM dispatch checkpoint of
                 // its own, so the time limits need their own poll here.
-                let checked = check_estimated_size(estimated, &self.vm.heap.tracker)
-                    .and_then(|()| self.vm.heap.tracker.check_time_every(self.yielded));
+                let checked = check_estimated_size(estimated, self.vm.heap.tracker())
+                    .and_then(|()| self.vm.heap.tracker().check_time_every(self.yielded));
                 match checked {
                     Ok(()) => Some(value),
                     Err(error) => {
@@ -149,7 +149,7 @@ where
 {
     defer_drop!(iterator, vm);
     let mut iterator = iterator.read(vm);
-    let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), VALUE_SIZE, &vm.heap.tracker)?;
+    let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), VALUE_SIZE, vm.heap.tracker())?;
     let mut values_guard = DropGuard::new(T::default(), vm);
     let (values, vm) = values_guard.as_parts_mut();
     let mut error = None;

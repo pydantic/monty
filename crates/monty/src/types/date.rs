@@ -27,7 +27,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
     modules::time,
     py_attrs::{MethodCall, PyAttrs},
@@ -62,12 +62,12 @@ impl Hash for Date {
 }
 
 impl Date {
-    fn weekday(self, args: ArgValues, heap: &mut Heap) -> RunResult<Value> {
+    fn weekday(self, args: ArgValues, heap: &mut HeapReader<'_>) -> RunResult<Value> {
         args.check_zero_args("date.weekday", heap)?;
         Ok(Value::Int(i64::from(self.0.weekday().to_monday_zero_offset())))
     }
 
-    fn isoweekday(self, args: ArgValues, heap: &mut Heap) -> RunResult<Value> {
+    fn isoweekday(self, args: ArgValues, heap: &mut HeapReader<'_>) -> RunResult<Value> {
         args.check_zero_args("date.isoweekday", heap)?;
         Ok(Value::Int(i64::from(self.0.weekday().to_monday_one_offset())))
     }
@@ -590,7 +590,7 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         let date = *value.get(vm.heap);
         let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
         defer_drop!(format, vm);
-        let formatted = format_date_strftime(date, format.as_str(vm), &vm.heap.tracker)?;
+        let formatted = format_date_strftime(date, format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
     }
 

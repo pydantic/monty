@@ -390,11 +390,11 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
     let mut index = 0;
     let mut steps = 0;
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
-        let literal_end = find_percent(bytes, index, &vm.heap.tracker)?;
+        let literal_end = find_percent(bytes, index, vm.heap.tracker())?;
         if literal_end > index {
-            output = extend::<T>(output, &vm.heap.tracker, |builder| {
+            output = extend::<T>(output, vm.heap.tracker(), |builder| {
                 T::push_literal(builder, template, index..literal_end)
             })?;
         }
@@ -404,7 +404,7 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
         index = literal_end + 1;
         // Only an immediate `%%` is an escape: `%5%` is a directive whose conversion is `%`.
         if bytes.get(index) == Some(&b'%') {
-            output = extend::<T>(output, &vm.heap.tracker, |builder| builder.push_text("%"))?;
+            output = extend::<T>(output, vm.heap.tracker(), |builder| builder.push_text("%"))?;
             index += 1;
         } else {
             let (rendered, next) = render_directive::<T>(template, index, arguments, cursor, vm)?;
@@ -412,7 +412,7 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
             output = if T::byte_len(&output) == 0 {
                 rendered
             } else {
-                extend::<T>(output, &vm.heap.tracker, |builder| builder.push_output(&rendered))?
+                extend::<T>(output, vm.heap.tracker(), |builder| builder.push_output(&rendered))?
             };
             index = next;
         }
@@ -506,7 +506,7 @@ struct FormatArgument<'a> {
 
 impl FormatArgument<'_> {
     fn error(&self, exception: ExcType, message: impl fmt::Display, vm: &VM<'_>) -> RunError {
-        let mut text = StringBuilder::new(&vm.heap.tracker);
+        let mut text = StringBuilder::new(vm.heap.tracker());
         let _ = write!(text, "format argument");
         if let Some(key) = self.key {
             let _ = write!(text, " ");
@@ -543,7 +543,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Cursor {
 /// preflighting the copy like other bulk container clones.
 fn clone_items(items: &[Value], vm: &VM<'_>) -> RunResult<SmallVec<[Value; 4]>> {
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
     Ok(items.iter().map(|item| item.clone_with_heap(vm.heap)).collect())
 }
@@ -634,13 +634,13 @@ fn render_directive<T: Target>(
     defer_drop!(value, vm);
     let spec = &parsed.spec;
     let rendered = match parsed.conversion {
-        b's' => T::text_operand(value, spec, &argument, vm).and_then(|text| pad_text(text, spec, &vm.heap.tracker)),
+        b's' => T::text_operand(value, spec, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker())),
         b'b' if T::IS_BYTES => {
-            T::text_operand(value, spec, &argument, vm).and_then(|text| pad_text(text, spec, &vm.heap.tracker))
+            T::text_operand(value, spec, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker()))
         }
         b'r' | b'a' => repr_operand::<T>(value, parsed.conversion, spec, vm)
-            .and_then(|text| pad_text(text, spec, &vm.heap.tracker)),
-        b'c' => T::char_operand(value, &argument, vm).and_then(|text| pad_text(text, spec, &vm.heap.tracker)),
+            .and_then(|text| pad_text(text, spec, vm.heap.tracker())),
+        b'c' => T::char_operand(value, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker())),
         b'd' | b'i' | b'u' => format_integer::<T>(value, 10, parsed.conversion, spec, &argument, vm),
         b'o' => format_integer::<T>(value, 8, b'o', spec, &argument, vm),
         b'x' => format_integer::<T>(value, 16, b'x', spec, &argument, vm),
@@ -856,7 +856,7 @@ fn format_integer<T: Target>(
     }
     let uppercase = conversion == b'X';
     let (negative, digits) = magnitude_digits(operand, base, uppercase, vm)?;
-    let digits = zero_extend(digits, spec.precision, &vm.heap.tracker)?;
+    let digits = zero_extend(digits, spec.precision, vm.heap.tracker())?;
     let prefix = match (spec.alternate, base) {
         (true, 8) => "0o",
         (true, 16) if uppercase => "0X",
@@ -871,7 +871,7 @@ fn format_integer<T: Target>(
         digits_len,
         spec.zero,
         spec,
-        &vm.heap.tracker,
+        vm.heap.tracker(),
     )
 }
 
@@ -908,7 +908,7 @@ fn magnitude_digits(operand: &Value, base: u32, uppercase: bool, vm: &VM<'_>) ->
         PyValue::Int(integer) => integer.with_value(
             vm,
             |value| Ok((value < 0, small_digits(value.unsigned_abs(), base, uppercase))),
-            |value| long_digits(value, base, uppercase, &vm.heap.tracker),
+            |value| long_digits(value, base, uppercase, vm.heap.tracker()),
         ),
         PyValue::Bool(value) => Ok((false, u64::from(value).to_string())),
         _ => Err(ExcType::type_error(format!(
@@ -989,7 +989,7 @@ fn format_float<T: Target>(
     }
     // The precision may come from an argument (`%.*f`), and the fixed and
     // exponent formatters synthesise that many digits; `inf`/`nan` print as is.
-    let tracker = &vm.heap.tracker;
+    let tracker = vm.heap.tracker();
     if number.is_finite() {
         check_repeat_size(1, precision, tracker)?;
     }
