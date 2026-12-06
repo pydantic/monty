@@ -18,7 +18,7 @@ permissions: {}
 
 env:
   COLUMNS: 150
-  UV_PYTHON: '3.14'
+  UV_PYTHON: '3.15.2'
   UV_FROZEN: '1'
   DEBUG: 'napi:*'
   LLVM_COV_IGNORE_FILENAME_REGEX: '(tests/|test_cases/|/tests\.rs$$)'
@@ -158,12 +158,12 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
-      # this means pyo3 will use Python 3.14 in tests
+      # this means pyo3 will use Python 3.15 in tests
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
+          python-version: '3.15'
+          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
           check-latest: true
 
       - run: rustc --version --verbose
@@ -224,12 +224,12 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
-      # this means pyo3 will use Python 3.14 in tests
+      # this means pyo3 will use Python 3.15 in tests
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
+          python-version: '3.15'
+          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
           check-latest: true
 
       - run: rustc --version --verbose
@@ -307,8 +307,8 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
+          python-version: '3.15'
+          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
           check-latest: true
 
       - uses: astral-sh/setup-uv@v10.4.0
@@ -533,8 +533,8 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
+          python-version: '3.15'
+          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
           check-latest: true
 
       - run: cargo test -p monty --features memory-model-checks
@@ -586,8 +586,8 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
+          python-version: '3.15'
+          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
           check-latest: true
 
       - run: make dev-bench
@@ -913,8 +913,8 @@ jobs:
         id: pgo-python
         shell: bash
         run: |
-          uv python install 3.14
-          echo "python=$(uv python find --managed-python 3.14)" >> "$GITHUB_OUTPUT"
+          uv python install 3.15.2
+          echo "python=$(uv python find --managed-python 3.15.2)" >> "$GITHUB_OUTPUT"
 
       # The working directory is mounted in the maturin container, so the installer can be verified on the host:
       - name: get uv installer
@@ -941,8 +941,8 @@ jobs:
             if [[ "$PGO_RUNTIME" == 'true' ]]; then
               env UV_UNMANAGED_INSTALL=/usr/local/bin sh uv-installer.sh
               export UV_PYTHON_INSTALL_DIR=/opt/uv-python
-              uv python install 3.14
-              ln -s "$(uv python find --managed-python 3.14)" /opt/pgo-python
+              uv python install 3.15.2
+              ln -s "$(uv python find --managed-python 3.15.2)" /opt/pgo-python
             fi
           args: >-
             --release

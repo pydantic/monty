@@ -1,7 +1,7 @@
 # Upstream stdlib paths selected for Monty's checker. This is not a transitive
 # closure: imports from omitted dependencies (e.g. contextlib, codecs and
 # importlib) can resolve to Unknown.
-commit = "0e16ea31d2e188fdc126cb31e7c4fcc6b5a8da96"
+commit = "dfd3ec383b518324f18730cb75e15af49faaf68e"
 # Review upstream licence changes before updating this hash.
 license_sha256 = "295f8538c94ae5c3043301cf7cff1c852dab6a786a8ddee471e061b40d5ecabe"
 
@@ -45,7 +45,7 @@ files = [
     "json/decoder.pyi",
     "json/encoder.pyi",
     "keyword.pyi",
-    "math.pyi",
+    "math/__init__.pyi",
     "os/__init__.pyi",
     "os/path.pyi",
     "pathlib/__init__.pyi",
@@ -59,6 +59,7 @@ files = [
     "textwrap.pyi",
     "this.pyi",
     "time.pyi",
+    "token.pyi",
     "tomllib.pyi",
     "types.pyi",
     "typing.pyi",

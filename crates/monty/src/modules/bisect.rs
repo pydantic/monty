@@ -8,8 +8,8 @@ use crate::{
     expressions::CmpOperator,
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Module, PyTrait, Range, Type},
-    value::{EitherStr, Value},
+    types::{Module, PyTrait, Range, Type, str::PyStr},
+    value::Value,
 };
 
 /// The aliases share the same callable value as their canonical function.
@@ -110,10 +110,10 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
     defer_drop!(key, vm);
     defer_drop!(lo, vm);
     defer_drop!(hi, vm);
-    // Clinic validates the complete signature before converting lo, then hi.
-    // Keeping raw fields in FromArgs makes unknown/duplicate kwargs win over
-    // conversion errors, unlike PyArg_ParseTupleAndKeywords-style extraction.
     let lo = lo.as_int(vm)?;
+    if lo < 0 {
+        return Err(ExcType::value_error("lo cannot be negative"));
+    }
     let hi = convert_hi(hi, vm)?;
     let insert = matches!(function, BisectFunctions::InsortLeft | BisectFunctions::InsortRight);
     let left = matches!(function, BisectFunctions::BisectLeft | BisectFunctions::InsortLeft);
@@ -132,7 +132,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
         let argument = x.clone_with_heap(vm);
         let result = a.py_value(vm).py_call_attr(
             vm,
-            &EitherStr::Interned(vm.interns.intern_static(StaticStrings::Insert)),
+            &PyStr::Interned(vm.interns.intern_static(StaticStrings::Insert)),
             ArgValues::Two(Value::Int(index), argument),
         )?;
         let CallResult::Value(result) = result else {
@@ -148,9 +148,6 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
 /// Search without retaining a borrowed container across Python callbacks.
 fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value, left: bool) -> RunResult<i64> {
     let (mut lo, mut hi) = bounds;
-    if lo < 0 {
-        return Err(ExcType::value_error("lo must be non-negative"));
-    }
     if hi == -1 {
         // Ranges can exceed usize without allocating elements. Use their exact
         // length so Monty's fixed i64 index limit also applies on 32-bit wasm.
@@ -158,7 +155,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
             i64::try_from(range.get(vm.heap).len_i128()).map_err(|_| ExcType::overflow_c_ssize_t())?
         } else {
             let len = a
-                .py_len(vm)
+                .py_len(vm)?
                 .ok_or_else(|| ExcType::type_error_no_len(&a.py_type_name(vm)))?;
             i64::try_from(len).map_err(|_| ExcType::overflow_c_ssize_t())?
         };
@@ -169,7 +166,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
     }
     let mut steps = 0;
     while lo < hi {
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let mid = lo + (hi - lo) / 2;
         let item = a.py_getitem(&Value::Int(mid), vm)?;
@@ -211,12 +208,12 @@ fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
     let vm = &mut *guard;
     let mut i = 0;
     loop {
-        let a_len = a.py_len(vm).expect("sequence has length");
-        let b_len = b.py_len(vm).expect("sequence has length");
+        let a_len = a.py_len(vm)?.expect("sequence has length");
+        let b_len = b.py_len(vm)?.expect("sequence has length");
         if i >= a_len.min(b_len) {
             return Ok(a_len < b_len);
         }
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         let index = Value::Int(i64::try_from(i).expect("sequence index fits i64"));
         let av = a.py_getitem(&index, vm)?;
         defer_drop!(av, vm);

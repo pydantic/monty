@@ -92,12 +92,16 @@ impl HeapStr {
     pub(super) fn known_char_len(&self) -> Option<usize> {
         match self.char_len.get() {
             count @ 2.. => Some(count),
-            _ if self.text.len() <= 4 => Some(self.char_len()),
+            _ if self.text.len() <= 4 => {
+                let count = self.text.chars().count();
+                self.cache_char_len(count);
+                Some(count)
+            }
             _ => None,
         }
     }
 
-    /// Polls during a first offset lookup. An interrupted count leaves the cache untouched.
+    /// Polls during a first count. An interrupted count leaves the cache untouched.
     pub(super) fn checked_char_len<E>(&self, check_time: impl Fn() -> Result<(), E>) -> Result<usize, E> {
         if let Some(count) = self.known_char_len() {
             return Ok(count);
@@ -151,18 +155,6 @@ impl HeapStr {
         self.cache_char_len(self.text.len());
         Ok(true)
     }
-
-    /// Counts Unicode code points on first use, then reuses counts of at least two.
-    #[inline]
-    pub fn char_len(&self) -> usize {
-        let count = self.char_len.get();
-        if count >= 2 {
-            return count;
-        }
-        let count = bytecount::num_chars(self.text.as_bytes());
-        self.cache_char_len(count);
-        count
-    }
 }
 
 impl ops::Deref for HeapStr {
@@ -194,7 +186,7 @@ mod tests {
 
         let borrowed: &str = &hashed;
         assert_eq!(borrowed, text);
-        assert_eq!(hashed.char_len(), 4);
+        assert_eq!(hashed.checked_char_len(|| Ok::<_, ()>(())), Ok(4));
         assert!(!hashed.is_ascii());
     }
 }

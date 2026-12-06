@@ -13,7 +13,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, Heap, HeapId, HeapReadMut},
+    heap::{DropGuard, HeapId, HeapReadMut, HeapReader},
     types::{
         CsvObject, List,
         csv::dialect::{Dialect, Quoting},
@@ -83,7 +83,7 @@ pub(super) fn next_fields<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
         )
     };
     defer_drop!(source, vm);
-    vm.heap.tracker.check_allocation(field_hint * VALUE_SIZE)?;
+    vm.heap.tracker().check_allocation(field_hint * VALUE_SIZE)?;
     let mut fields_guard = DropGuard::new(Vec::with_capacity(field_hint), vm);
     let (fields, vm) = fields_guard.as_parts_mut();
     let mut parser = Parser::new(&dialect);
@@ -92,7 +92,7 @@ pub(super) fn next_fields<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
     // limits still bite on one enormous line.
     let mut polls = 0usize;
     loop {
-        vm.heap.tracker.check_time_every(polls)?;
+        vm.heap.tracker().check_time_every(polls)?;
         polls += 1;
         let line = {
             let mut guard = vm.recursion_guard()?;
@@ -121,12 +121,12 @@ pub(super) fn next_fields<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
             reader.line_num += 1;
         }
         // The parser only allocates, so the line is read in place rather than copied.
-        let heap: &Heap = vm.heap;
+        let heap: &HeapReader<'_> = vm.heap;
         let mut rest = line
             .as_str_heap(heap, vm.interns)
             .expect("reader line type checked above");
         while !rest.is_empty() {
-            heap.tracker.check_time_every(polls)?;
+            heap.tracker().check_time_every(polls)?;
             polls += 1;
             // Inside a field, everything up to the next character the dialect treats
             // specially goes in as one run; any other state moves one character.
@@ -192,7 +192,7 @@ impl<'d> Parser<'d> {
     }
 
     /// Feeds one character, or `None` for the end of a source line.
-    fn process_char(&mut self, c: Option<char>, fields: &mut Vec<Value>, heap: &Heap) -> RunResult<()> {
+    fn process_char(&mut self, c: Option<char>, fields: &mut Vec<Value>, heap: &HeapReader<'_>) -> RunResult<()> {
         let d = self.dialect;
         // The state a line break leads to: the record is complete at end of line,
         // otherwise the rest of the terminator is swallowed.
@@ -363,7 +363,7 @@ impl<'d> Parser<'d> {
 
     /// Closes the current field: an unquoted empty field is `None` under `QUOTE_NOTNULL` /
     /// `QUOTE_STRINGS`, an unquoted non-empty one a `float` under `QUOTE_NONNUMERIC` / `QUOTE_STRINGS`.
-    fn save_field(&mut self, fields: &mut Vec<Value>, heap: &Heap) -> RunResult<()> {
+    fn save_field(&mut self, fields: &mut Vec<Value>, heap: &HeapReader<'_>) -> RunResult<()> {
         let quoting = self.dialect.quoting;
         let unquoted = self.unquoted_field;
         let value = if unquoted && self.field_len == 0 && matches!(quoting, Quoting::Notnull | Quoting::Strings) {
@@ -377,7 +377,8 @@ impl<'d> Parser<'d> {
         self.field.clear();
         self.field_len = 0;
         self.unquoted_field = false;
-        heap.tracker.check_growth(fields.len(), fields.capacity(), VALUE_SIZE)?;
+        heap.tracker()
+            .check_growth(fields.len(), fields.capacity(), VALUE_SIZE)?;
         fields.push(value);
         Ok(())
     }

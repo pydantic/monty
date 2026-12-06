@@ -2,13 +2,13 @@
 
 Monty is a sandbox, not a Python implementation aiming for completeness.
 It implements enough Python for a model to express what it wants to do, and deliberately stops there.
-Everything it does implement is meant to behave exactly like CPython 3.14; everywhere it does not, the divergence is
+Everything it does implement is meant to behave exactly like CPython 3.15; everywhere it does not, the divergence is
 written down.
 
 This page gives you the shape of the subset.
 The other pages in this section are the exhaustive record, one per builtin, module or construct.
 They list every known divergence, including the ones that feel obvious, so a behaviour missing from them can be
-assumed to match CPython 3.14.
+assumed to match CPython 3.15.
 They exist for development and for agents debugging code that runs on Monty; most users need only this page.
 For compilation and runtime limits, see [resource limits](resource_limits.md).
 
@@ -42,7 +42,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - Binary write/update files (`open(path, 'w+b')`); other update modes remain unsupported.
     See [open.md](open.md) for file buffering and method limitations.
 - `match` statements with every PEP 634 pattern kind and guards, see [match.md](match.md)
-- f-strings (including the `=` debug form), `str.format()` and `format()`, with `!r` / `!s` / `!a` conversions,
+- f-strings (including the `=` debug form), `str.format()`, `str.format_map()` and `format()`, with `!r` / `!s` / `!a` conversions,
     format specs and nested replacement fields
 - `async` / `await`, and `asyncio.run` / `asyncio.gather` / `asyncio.create_task` / `asyncio.wait` /
     `asyncio.sleep`
@@ -51,7 +51,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
     see [modules.md](modules.md#host-modules), which may answer with the module's `.py` file from the working
     directory instead, see [modules from files](modules.md#modules-from-files).
     Modules in a file package can use [relative imports](language.md#imports), such as `from . import sibling`.
-- Starred unpacking everywhere CPython allows it
+- Starred unpacking in displays, assignments and calls
 - Runtime generic aliases (`list[int]`) and `|` unions (`int | None`), see [typing.md](typing.md)
 
 **Rejected at parse time**, with `NotImplementedError` before any code runs:
@@ -62,16 +62,15 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - PEP 695 `type` aliases
 - `async with`, `async for` and async comprehensions
 - t-strings
+- Python 3.15 lazy imports and unpacking in comprehension result expressions
 
 **Missing in other ways:**
 
 - User-defined exception classes, and subclasses of other native types.
     Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
-- Function attributes.
-    `fn.__name__`, `fn.__doc__` and friends raise `AttributeError`, and new attributes cannot be set — so
-    `functools.wraps`-style metadata copying and registries keyed on `fn.__name__` have no equivalent.
 - `compile`, `globals` and `__import__` — all raise `NameError`.
     `eval` and `exec` exist (source text only), and so does `locals()`; see [eval_exec.md](eval_exec.md).
+- The Python 3.15 builtins `frozendict` and `sentinel` are not defined.
 - Third-party packages.
     There is no `sys.path` and no site-packages.
 
@@ -117,12 +116,13 @@ The following modules are present:
 | `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `this`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                                |
+| `token`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap` and `this` run vendored CPython source.
+`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
@@ -148,8 +148,8 @@ Each links to the page that owns it, which is where the full account lives:
     So `enumerate(itertools.count())` runs until a resource limit trips ([builtins.md](builtins.md)).
     `map` and `filter` are lazy, but synchronous consumers such as `list()` cannot suspend in their callbacks
     ([iter.md](iter.md)).
-- **`re` is backed by Rust's `fancy-regex`**, not CPython's engine: no `bytes` patterns, and some error messages
-    differ ([re.md](re.md)).
+- **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
+    The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise
     `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
     (`@=` is rejected at compile time).
@@ -158,8 +158,7 @@ Each links to the page that owns it, which is where the full account lives:
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,
     `create_task`, `wait`, `sleep`, `Task`, `InvalidStateError` and the three `wait` constants; everything else
     does not exist ([asyncio.md](asyncio.md)).
-- **Only UTF-8, ASCII, UTF-16 and UTF-32 codecs exist.** `latin-1` and friends raise `LookupError`
-    ([encoding.md](encoding.md)).
+- **Only UTF-8, ASCII, Latin-1, UTF-16 and UTF-32 codecs are supported** ([encoding.md](encoding.md)).
 
 ## How to go deeper
 

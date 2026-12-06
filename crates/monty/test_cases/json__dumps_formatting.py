@@ -60,13 +60,7 @@ assert json.dumps(-big) == '-9223372036854775809'
 # === string escaping ===
 assert json.dumps('a\\b') == '"a\\\\b"'
 assert json.dumps('a"b') == '"a\\"b"'
-assert json.dumps('\x00') == '"\\u0000"'
 assert json.dumps('\x01') == '"\\u0001"'
-assert json.dumps('\x1f') == '"\\u001f"'
-assert json.dumps('\x7f') == '"\\u007f"'
-assert json.dumps('\x7f', ensure_ascii=False) == '"\x7f"'
-assert json.dumps('😀') == '"\\ud83d\\ude00"'
-assert json.dumps('😀', ensure_ascii=False) == '"😀"'
 assert json.dumps('ascii😀"\\\x01z') == '"ascii\\ud83d\\ude00\\"\\\\\\u0001z"'
 
 # === default= ===

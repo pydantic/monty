@@ -35,8 +35,8 @@ both.
 ## Parse-time checks
 
 - **A pattern after `**rest`** reports `SyntaxError: Pattern cannot follow a double star pattern`
-    (Ruff's wording) where CPython says `invalid syntax`.
-- **Bytecode operand limits.** A sequence, mapping or class pattern with more
+    where CPython says `invalid syntax`.
+- **Pattern size limits.** A sequence, mapping or class pattern with more
     than 255 sub-patterns, or a pattern that captures more than 256 names, raises
     `SyntaxError: too many sub-patterns in ... pattern` (or `too many names in pattern`)
     at compile time; CPython has no such limit.

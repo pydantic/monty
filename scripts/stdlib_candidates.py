@@ -2,7 +2,7 @@
 Report which of CPython's pure-Python stdlib modules Monty can load, the first blocker of each that it cannot, and
 every syntax blocker in each.
 
-Each module's source is read from the running CPython (which must be 3.14, the version Monty targets) and run as a
+Each module's source is read from the running CPython (which must be 3.15, the version Monty targets) and run as a
 script by the `monty` binary, so the report reflects the binary's language support, not an import path.
 "Loads" only means the module body runs: calling its functions may still hit missing features.
 Monty stops at the first error, so the script also scans each module's source with `ast` for every construct Monty's
@@ -99,8 +99,8 @@ def main() -> None:
     parser.add_argument('--timeout', type=float, default=20, help='seconds allowed per module')
     args = parser.parse_args()
 
-    if sys.implementation.name != 'cpython' or sys.version_info[:2] != (3, 14):
-        sys.exit(f'run this with CPython 3.14, not {sys.implementation.name} {sys.version.split()[0]}')
+    if sys.implementation.name != 'cpython' or sys.version_info[:2] != (3, 15):
+        sys.exit(f'run this with CPython 3.15, not {sys.implementation.name} {sys.version.split()[0]}')
     if not args.monty.is_file():
         sys.exit(f'{args.monty} not found; build it with `cargo build --release -p monty-runtime --bin monty`')
 

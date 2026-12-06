@@ -1,0 +1,20 @@
+Avoid loading test.support on Monty when importing the memory I/O suite.
+
+--- a/test/test_io/__init__.py
++++ b/test/test_io/__init__.py
+@@ -21,8 +21,11 @@
+    test both implementations. This directory contains lots of examples.
+ """
+ 
+-import os
+-from test.support import load_package_tests
++import sys
+ 
+-def load_tests(*args):
+-    return load_package_tests(os.path.dirname(__file__), *args)
++if sys.platform != "monty":
++    import os
++    from test.support import load_package_tests
++
++    def load_tests(*args):
++        return load_package_tests(os.path.dirname(__file__), *args)

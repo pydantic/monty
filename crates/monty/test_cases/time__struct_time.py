@@ -123,7 +123,7 @@ check(
     'TypeError: _strptime_time() takes from 1 to 2 positional arguments but 3 were given',
 )
 check(lambda: time.strftime(5), 'TypeError: strftime() argument 1 must be str, not int')
-check(lambda: time.gmtime('x'), "TypeError: 'str' object cannot be interpreted as an integer")
+check(lambda: time.gmtime('x'), 'TypeError: must be real number, not str')
 check(lambda: time.gmtime(float('nan')), 'ValueError: Invalid value NaN (not a number)')
 check(lambda: time.gmtime(1e20), 'OverflowError: timestamp out of range for platform time_t')
 check(lambda: time.localtime(1e20), 'OverflowError: timestamp out of range for platform time_t')

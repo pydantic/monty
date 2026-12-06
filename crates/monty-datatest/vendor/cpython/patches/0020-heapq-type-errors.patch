@@ -1,6 +1,6 @@
 Type-check test_heapq against the stdlib stubs.
 Under TYPE_CHECKING, base the mixins on TestCase with the `module` attribute their subclasses set.
-Suppress the deliberate `assertRaises` call on a list in test_heapsort, and the attribute set on an int subclass in test_merge_stability (excluded on Monty).
+Suppress the attribute set on an int subclass in test_merge_stability (excluded on Monty).
 
 --- a/test/test_heapq.py
 +++ b/test/test_heapq.py
@@ -33,19 +33,10 @@ Suppress the deliberate `assertRaises` call on a list in test_heapsort, and the 
              x = random.randrange(500)
              obj = Int(x)
 -            obj.pair = (x, stream)
-+            obj.pair = (x, stream)  # ty: ignore[unresolved-attribute]
++            obj.pair = (x, stream)  # ty: ignore[missing-attribute]
              inputs[stream].append(obj)
          for stream in inputs:
              stream.sort()
-@@ -398,7 +406,7 @@
-         data = [random.random() for i in range(100)]
-         target = sorted(data, reverse=True)
-         self.assertEqual(hsort(data, LT), target)
--        self.assertRaises(TypeError, data, LE)
-+        self.assertRaises(TypeError, data, LE)  # ty: ignore[invalid-argument-type]
- 
- 
- class TestHeapPython(TestHeap, TestCase):
 @@ -515,7 +523,7 @@
          return self.value < other.value
  

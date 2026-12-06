@@ -514,7 +514,7 @@ fn getrandbits(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         let bits = target.with_generator(vm, |random, _| random.rng().getrandbits_u128(k as u32));
         return Ok(LongInt::value_from_u128(bits, vm.heap));
     }
-    let bits = target.with_generator(vm, |random, vm| random.rng().getrandbits_big(k, &vm.heap.tracker))?;
+    let bits = target.with_generator(vm, |random, vm| random.rng().getrandbits_big(k, vm.heap.tracker()))?;
     Ok(LongInt::new(BigInt::from(bits)).into_value(vm.heap))
 }
 
@@ -542,10 +542,10 @@ fn randbytes(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     // The word buffer plus the exactly-sized byte buffer built from it.
     let words = n.div_ceil(4);
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(words.saturating_mul(4).saturating_add(n))?;
     let words = target.with_generator(vm, |random, vm| {
-        random.rng().getrandbits_words(bits, words, &vm.heap.tracker)
+        random.rng().getrandbits_words(bits, words, vm.heap.tracker())
     })?;
     let mut bytes = Vec::with_capacity(n);
     for word in &words {
@@ -605,7 +605,7 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
         let n = range_count(limit - first, &step);
         if n > 0 {
             let offset =
-                target.with_generator(vm, |random, vm| random.rng().randbelow(as_u128(n), &vm.heap.tracker))?;
+                target.with_generator(vm, |random, vm| random.rng().randbelow(as_u128(n), vm.heap.tracker()))?;
             Some(int_value(
                 first + step * i128::try_from(offset).expect("offset below n"),
             ))
@@ -646,7 +646,7 @@ fn randrange_big(
         let step = integer_value(step, vm).expect("__index__ returned an integer");
         let n = range_count(stop.as_ref() - start.as_ref(), step.as_ref());
         if n.is_positive() {
-            let offset = random.rng().randbelow_big(n.magnitude(), &vm.heap.tracker)?;
+            let offset = random.rng().randbelow_big(n.magnitude(), vm.heap.tracker())?;
             let result = start.as_ref() + step.as_ref() * BigInt::from(offset);
             Ok(Some(LongInt::new(result).into_value(vm.heap)))
         } else {
@@ -674,7 +674,7 @@ fn randint(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         return Err(ExcType::value_error(format!("empty range in randint({a}, {b})")));
     }
     let offset = target.with_generator(vm, |random, vm| {
-        random.rng().randbelow(as_u128(b - a + 1), &vm.heap.tracker)
+        random.rng().randbelow(as_u128(b - a + 1), vm.heap.tracker())
     })?;
     Ok(int_value(istart_plus(a, offset)))
 }
@@ -725,7 +725,7 @@ fn choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
     if len == 0 {
         return Err(ExcType::index_error("Cannot choose from an empty sequence"));
     }
-    let index = target.with_generator(vm, |random, vm| random.rng().randbelow(len as u128, &vm.heap.tracker))?;
+    let index = target.with_generator(vm, |random, vm| random.rng().randbelow(len as u128, vm.heap.tracker()))?;
     seq.py_getitem(&Value::Int(index_value(index)), vm)
 }
 
@@ -748,16 +748,18 @@ fn shuffle(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
     if let Some(list) = x.read_as::<List>(vm.heap) {
         return target.with_generator(vm, |random, vm| {
             for i in (1..len).rev() {
-                vm.heap.tracker.check_time_every(i)?;
-                let j = index_value(random.rng().randbelow(i as u128 + 1, &vm.heap.tracker)?);
+                vm.heap.tracker().check_time_every(i)?;
+                let j = index_value(random.rng().randbelow(i as u128 + 1, vm.heap.tracker())?);
                 list.get_mut(vm.heap).swap(i, usize::try_from(j).expect("j <= i"));
             }
             Ok(Value::None)
         });
     }
     for i in (1..len).rev() {
-        vm.heap.tracker.check_time_every(i)?;
-        let j = target.with_generator(vm, |random, vm| random.rng().randbelow(i as u128 + 1, &vm.heap.tracker))?;
+        vm.heap.tracker().check_time_every(i)?;
+        let j = target.with_generator(vm, |random, vm| {
+            random.rng().randbelow(i as u128 + 1, vm.heap.tracker())
+        })?;
         swap_items(x, i64::try_from(i).expect("index fits i64"), index_value(j), vm)?;
     }
     Ok(Value::None)
@@ -861,7 +863,7 @@ fn sample_indices(target: RandomTarget, n: usize, k: i64, vm: &mut VM<'_>) -> Ru
     } else {
         0
     };
-    vm.heap.tracker.check_allocation(
+    vm.heap.tracker().check_allocation(
         k.saturating_mul(VALUE_SIZE + mem::size_of::<usize>())
             .saturating_add(pool_bytes),
     )?;
@@ -872,8 +874,8 @@ fn sample_indices(target: RandomTarget, n: usize, k: i64, vm: &mut VM<'_>) -> Ru
         if n <= setsize {
             let mut pool: Vec<usize> = (0..n).collect();
             for i in 0..k {
-                vm.heap.tracker.check_time_every(i)?;
-                let j = index_value(rng.randbelow((n - i) as u128, &vm.heap.tracker)?);
+                vm.heap.tracker().check_time_every(i)?;
+                let j = index_value(rng.randbelow((n - i) as u128, vm.heap.tracker())?);
                 let j = usize::try_from(j).expect("j < n");
                 result.push(pool[j]);
                 pool[j] = pool[n - i - 1];
@@ -882,12 +884,12 @@ fn sample_indices(target: RandomTarget, n: usize, k: i64, vm: &mut VM<'_>) -> Ru
             let mut selected = AHashSet::with_capacity(k);
             let mut attempts = 0usize;
             for i in 0..k {
-                vm.heap.tracker.check_time_every(i)?;
-                let mut j = index_value(rng.randbelow(n as u128, &vm.heap.tracker)?);
+                vm.heap.tracker().check_time_every(i)?;
+                let mut j = index_value(rng.randbelow(n as u128, vm.heap.tracker())?);
                 while selected.contains(&j) {
-                    vm.heap.tracker.check_time_every(attempts)?;
+                    vm.heap.tracker().check_time_every(attempts)?;
                     attempts = attempts.wrapping_add(1);
-                    j = index_value(rng.randbelow(n as u128, &vm.heap.tracker)?);
+                    j = index_value(rng.randbelow(n as u128, vm.heap.tracker())?);
                 }
                 selected.insert(j);
                 result.push(usize::try_from(j).expect("j < n"));
@@ -975,7 +977,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
     let k = usize::try_from(k).unwrap_or(0);
     // The index buffer and the result list built from it.
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(k.saturating_mul(VALUE_SIZE + mem::size_of::<usize>()))?;
 
     let indices: Vec<usize> = match cumulative {
@@ -986,7 +988,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
                 let rng = random.rng();
                 let mut indices = Vec::with_capacity(k);
                 for i in 0..k {
-                    vm.heap.tracker.check_time_every(i)?;
+                    vm.heap.tracker().check_time_every(i)?;
                     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 <= floor < n")]
                     indices.push((rng.random() * n_f).floor() as usize);
                 }
@@ -1014,7 +1016,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
                 let rng = random.rng();
                 let mut indices = Vec::with_capacity(k);
                 for i in 0..k {
-                    vm.heap.tracker.check_time_every(i)?;
+                    vm.heap.tracker().check_time_every(i)?;
                     indices.push(bisect_right_f64(&cumulative, rng.random() * total, hi));
                 }
                 Ok::<_, RunError>(indices)
@@ -1085,7 +1087,7 @@ fn is_sequence(ty: Type) -> bool {
 /// `OverflowError` for a `range` longer than `ssize_t`.
 fn len_of(value: &Value, vm: &VM<'_>) -> RunResult<usize> {
     let len = value
-        .py_len(vm)
+        .py_len(vm)?
         .ok_or_else(|| ExcType::type_error(format!("object of type '{}' has no len()", value.py_type_name(vm))))?;
     if i64::try_from(len).is_ok() {
         Ok(len)
@@ -1179,7 +1181,7 @@ fn normalvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunR
     defer_drop!(mu, vm);
     defer_drop!(sigma, vm);
     let (mu, sigma) = (to_float(mu, vm)?, to_float(sigma, vm)?);
-    let z = target.with_generator(vm, |random, vm| normal_deviate(random.rng(), &vm.heap.tracker))?;
+    let z = target.with_generator(vm, |random, vm| normal_deviate(random.rng(), vm.heap.tracker()))?;
     Ok(Value::Float(mu + z * sigma))
 }
 
@@ -1246,7 +1248,7 @@ fn lognormvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> Run
     defer_drop!(mu, vm);
     defer_drop!(sigma, vm);
     let (mu, sigma) = (to_float(mu, vm)?, to_float(sigma, vm)?);
-    let z = target.with_generator(vm, |random, vm| normal_deviate(random.rng(), &vm.heap.tracker))?;
+    let z = target.with_generator(vm, |random, vm| normal_deviate(random.rng(), vm.heap.tracker()))?;
     let exponent = mu + z * sigma;
     let result = exponent.exp();
     if result.is_infinite() && exponent.is_finite() {
@@ -1301,7 +1303,7 @@ fn vonmisesvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> Ru
         let r = s + (1.0 + s * s).sqrt();
         let mut attempts = 0usize;
         let z = loop {
-            vm.heap.tracker.check_time_every(attempts)?;
+            vm.heap.tracker().check_time_every(attempts)?;
             attempts = attempts.wrapping_add(1);
             let u1 = rng.random();
             let z = (PI * u1).cos();
@@ -1343,7 +1345,7 @@ fn gammavariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRe
     }
     target
         .with_generator(vm, |random, vm| {
-            gamma_deviate(random.rng(), alpha, beta, &vm.heap.tracker)
+            gamma_deviate(random.rng(), alpha, beta, vm.heap.tracker())
         })
         .map(Value::Float)
 }
@@ -1424,7 +1426,7 @@ fn betavariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         return Err(ExcType::value_error("gammavariate: alpha and beta must be > 0.0"));
     }
     let y = target.with_generator(vm, |random, vm| {
-        gamma_deviate(random.rng(), alpha, 1.0, &vm.heap.tracker)
+        gamma_deviate(random.rng(), alpha, 1.0, vm.heap.tracker())
     })?;
     if y == 0.0 {
         return Ok(Value::Float(0.0));
@@ -1433,7 +1435,7 @@ fn betavariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         return Err(ExcType::value_error("gammavariate: alpha and beta must be > 0.0"));
     }
     let z = target.with_generator(vm, |random, vm| {
-        gamma_deviate(random.rng(), beta, 1.0, &vm.heap.tracker)
+        gamma_deviate(random.rng(), beta, 1.0, vm.heap.tracker())
     })?;
     Ok(Value::Float(y / (y + z)))
 }
@@ -1507,7 +1509,7 @@ fn binomialvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> Ru
         };
     }
     target
-        .with_generator(vm, |random, vm| binomial_deviate(random.rng(), n, p, &vm.heap.tracker))
+        .with_generator(vm, |random, vm| binomial_deviate(random.rng(), n, p, vm.heap.tracker()))
         .map(Value::Int)
 }
 

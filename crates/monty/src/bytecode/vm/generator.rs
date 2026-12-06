@@ -19,14 +19,14 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{
-        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
+        ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
         HeapReader,
     },
-    intern::{FunctionId, Interns},
+    intern::{FunctionId, Interns, StaticStrings},
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity},
-    value::{EitherStr, Value},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
+    value::Value,
 };
 
 /// The bytes of a `Yield` instruction: the opcode and its mode operand.
@@ -277,18 +277,18 @@ pub(crate) struct RunningGenerator(HeapId);
 
 impl<C: ContainsHeap> DropWithContext<C> for RunningGenerator {
     fn drop_with(self, ctx: &mut C) {
-        set_state(ctx.heap_mut(), self.0, GeneratorState::Completed);
-        ctx.heap_mut().dec_ref(self.0);
+        ctx.with_reader(|heap| {
+            set_state(heap, self.0, GeneratorState::Completed);
+            heap.dec_ref(self.0);
+        });
     }
 }
 
-/// Replaces a generator's state through a short-lived heap reader.
-fn set_state(heap: &mut Heap, id: HeapId, state: GeneratorState) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
-        if let HeapReadOutput::Generator(generator) = heap.read(id) {
-            generator.get_mut(heap).state = state;
-        }
-    });
+/// Replaces the state of a generator held by a running frame.
+fn set_state(heap: &mut HeapReader<'_>, id: HeapId, state: GeneratorState) {
+    if let HeapReadOutput::Generator(generator) = heap.read(id) {
+        generator.get_mut(heap).state = state;
+    }
 }
 
 impl VM<'_> {
@@ -456,7 +456,7 @@ impl VM<'_> {
             .expect("generator return outside a generator frame");
         let delegate = self.current_frame.generator.is_delegate();
         let call_offset = self.current_frame.call_offset;
-        set_state(self.heap.heap_mut(), id, GeneratorState::Completed);
+        set_state(self.heap, id, GeneratorState::Completed);
         let should_return = self.pop_frame();
         self.heap.dec_ref(id);
 
@@ -496,7 +496,7 @@ impl VM<'_> {
             self.resume_generator(id, sent)
         } else {
             // As in CPython, other delegates receive a sent value through their own `send`.
-            let send = EitherStr::from("send".to_owned());
+            let send = PyStr::Interned(self.interns.intern_static(StaticStrings::Send));
             PyValue::from_heap(id, self.heap)
                 .py_call_attr(self, &send, ArgValues::One(sent))
                 .map(Some)

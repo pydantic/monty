@@ -14,7 +14,7 @@ use crate::{
     name_map::namespace_overflow_message,
     namespace::NamespaceId,
     parse::CodeRange,
-    types::{Dict, Instance, List, Module, PyTrait},
+    types::{Dict, Instance, List, Module, PyTrait, str::PyStr},
     value::Value,
 };
 
@@ -70,10 +70,10 @@ impl VM<'_> {
         for index in 0_i64.. {
             // A `__getitem__` call runs its own `VM::run()`, whose instruction
             // countdown restarts, so this loop polls the time limit itself.
-            this.heap.tracker.check_time_every(names.len())?;
+            this.heap.tracker().check_time_every(names.len())?;
             // Checked before reading the entry, so an error leaves nothing to release.
             this.heap
-                .tracker
+                .tracker()
                 .check_growth(names.len(), names.capacity(), size_of::<Value>())?;
             let item = match all.py_getitem(&Value::Int(index), this) {
                 Ok(item) => item,
@@ -106,7 +106,7 @@ impl VM<'_> {
     /// attribute as `getattr()` would, so a property can suspend for the host.
     fn import_star_load(&mut self) -> RunResult<CallResult> {
         let len = self.stack.len();
-        let Some(attr) = self.stack[len - 1].as_either_str(self.heap) else {
+        let Some(attr) = PyStr::from_value(&self.stack[len - 1], self) else {
             let module = self.import_star_module(2)?;
             let attrs = module_attrs(module, self)?;
             let from_all = attrs.get_by_str("__all__", self.heap, self.interns).is_some();

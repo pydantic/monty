@@ -126,7 +126,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     loop {
         // A native loop discarding items: poll so the time limits still bite
         // on a source whose key never changes (see `chain::next`).
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let groupby = groupby_ref(iter, vm);
         let current = groupby.current_key.as_ref().map(|key| key.clone_with_heap(vm.heap));

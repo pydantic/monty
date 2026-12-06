@@ -7,9 +7,10 @@ use ahash::AHashMap;
 use monty_types::SourceRange;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
-use super::{CompileOptions, Executor, Heap, Interns, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot};
+use super::{CompileOptions, Executor, Interns, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot};
 use crate::{
     bytecode::{ExecutionState, ModuleCache, SnapshotDumpRef, SuspendedExecution},
+    heap::TrackedHeap,
     types::SessionRandom,
     value::Value,
 };
@@ -33,7 +34,8 @@ pub(super) struct DumpedRepl {
     modules: ModuleCache,
     #[serde(default)]
     future_annotations: bool,
-    heap: Heap,
+    #[serde(deserialize_with = "crate::dump_upgrade::names::deserialize_heap")]
+    heap: TrackedHeap,
     globals: Vec<Value>,
 }
 

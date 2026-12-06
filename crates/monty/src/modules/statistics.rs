@@ -133,7 +133,11 @@ fn fmean(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let FmeanArgs { data, weights } = FmeanArgs::from_args(args, vm)?;
     if matches!(weights, Value::None) {
         // CPython divides `fsum(data)` by `len(data)` when there is one, and otherwise counts the items.
-        let (data, n) = if let Some(n) = data.py_len(vm) {
+        let mut pending = DropGuard::new(data, vm);
+        let (data, vm) = pending.as_parts_mut();
+        let len = data.py_len(vm)?;
+        let (data, vm) = pending.into_parts();
+        let (data, n) = if let Some(n) = len {
             (data, n)
         } else {
             let items: Vec<Value> = collect_owned_iterable(data, vm)?;
@@ -327,7 +331,7 @@ fn sum_squares(items: &[Value], vm: &mut VM<'_>) -> RunResult<(Total, bool, usiz
     let mut sx = ExactSum::new();
     let mut sxx = Dyadic::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         let (elem, is_float) = element(item, vm)?;
         if let Elem::Finite(num, exp) = &elem {
             sxx.add(num * num, exp * 2);
@@ -350,7 +354,7 @@ fn sum_squares(items: &[Value], vm: &mut VM<'_>) -> RunResult<(Total, bool, usiz
 fn sum_squares_about(items: &[Value], center: &Value, vm: &mut VM<'_>) -> RunResult<(Total, bool, usize)> {
     let mut sum = ExactSum::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         let deviation = item.py_sub(center, vm)?;
         defer_drop!(deviation, vm);
         let square = deviation.py_mul(deviation, vm)?;
@@ -376,7 +380,7 @@ fn float_sqrt_of_frac(n: &BigInt, m: &BigInt, vm: &mut VM<'_>) -> RunResult<Valu
     Ok(Value::Float(bigint_true_divide(
         &numerator,
         &denominator,
-        &vm.heap.tracker,
+        vm.heap.tracker(),
     )?))
 }
 
@@ -516,7 +520,7 @@ fn cut_points(items: &[Value], n: i64, inclusive: bool, vm: &mut VM<'_>) -> RunR
     let n_wide = i128::from(n);
     for i in 1..n {
         vm.heap
-            .tracker
+            .tracker()
             .check_memory_time_every(usize::try_from(i).unwrap_or(usize::MAX))?;
         let scaled = i128::from(i) * m;
         // Exclusive cut points are clamped to the interior, so their `delta` can fall outside `0..n`.
@@ -611,7 +615,7 @@ fn list_value(items: Vec<Value>, vm: &mut VM<'_>) -> Value {
 
 /// An empty buffer with room for exactly `count` values, after checking that it fits the memory budget.
 fn reserve_values(count: usize, vm: &VM<'_>) -> RunResult<Vec<Value>> {
-    vm.heap.tracker.check_allocation(count.saturating_mul(VALUE_SIZE))?;
+    vm.heap.tracker().check_allocation(count.saturating_mul(VALUE_SIZE))?;
     try_vec_with_capacity(count)
 }
 
@@ -619,7 +623,7 @@ fn reserve_values(count: usize, vm: &VM<'_>) -> RunResult<Vec<Value>> {
 fn exact_sum(items: &[Value], vm: &VM<'_>) -> RunResult<(Total, bool, usize)> {
     let mut sum = ExactSum::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         sum.add(item, vm)?;
     }
     Ok(sum.finish())
@@ -745,7 +749,7 @@ fn convert(frac: Frac, has_float: bool, vm: &mut VM<'_>) -> RunResult<Value> {
         Ok(Value::Float(bigint_true_divide(
             &frac.num,
             &frac.den,
-            &vm.heap.tracker,
+            vm.heap.tracker(),
         )?))
     }
 }

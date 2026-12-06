@@ -197,7 +197,7 @@ fn check_scan_buffer(
 /// Buffers of other element types call [`ResourceTracker::check_growth`] directly.
 #[cold]
 pub(crate) fn check_value_buffer_growth(vm: &mut VM<'_>, len: usize, capacity: usize, item: Value) -> RunResult<Value> {
-    match vm.heap.tracker.check_growth(len, capacity, VALUE_SIZE) {
+    match vm.heap.tracker().check_growth(len, capacity, VALUE_SIZE) {
         Ok(()) => Ok(item),
         Err(err) => {
             item.drop_with(vm);
@@ -220,26 +220,21 @@ pub(crate) fn check_entry_table_growth(
     indices: &HashTable<usize>,
     tracker: &ResourceTracker,
 ) -> Result<(), ResourceError> {
-    let pending =
-        ResourceTracker::growth_bytes(entries_len, entries_capacity, entry_size).saturating_add(table_growth(indices));
+    let pending = ResourceTracker::growth_bytes(entries_len, entries_capacity, entry_size).saturating_add(
+        hash_table_growth(indices.len(), indices.capacity(), indices.allocation_size()),
+    );
     tracker.check_pending_allocation(pending)
 }
 
-/// The bytes an insertion into a full index table would allocate, and zero if
-/// the table has room.
+/// Estimates the bytes an insertion would allocate for a hashbrown table.
 ///
-/// hashbrown rehashes into a table of roughly double the current allocation and
-/// keeps the old one live until the move finishes, so the increment is about
-/// twice `allocation_size()`.
-fn table_growth(indices: &HashTable<usize>) -> usize {
-    let current = indices.allocation_size();
-    // An unallocated table reports `allocation_size() == 0` with `len == capacity == 0`,
-    // so the doubling model has nothing to work from; its first table is a few dozen
-    // bytes, far below the headroom this check guards.
-    if current == 0 || indices.len() < indices.capacity() {
-        0
+/// On growth the old buckets stay live until the entries have moved. The first
+/// allocation is small enough to ignore for these checks.
+pub(crate) fn hash_table_growth(len: usize, capacity: usize, allocation_size: usize) -> usize {
+    if len == capacity {
+        allocation_size.saturating_mul(2)
     } else {
-        current.saturating_mul(2)
+        0
     }
 }
 

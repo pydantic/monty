@@ -139,7 +139,7 @@ class NonIntIndex:
         return 'not an int'
 
 
-check_exc(lambda: bytes([NonIntIndex()]), TypeError, '__index__ returned non-int (type str)')
+check_exc(lambda: bytes([NonIntIndex()]), TypeError, 'NonIntIndex.__index__() must return an int, not str')
 
 
 # Argument type errors

@@ -1,0 +1,2353 @@
+Annotate deliberate negative probes and APIs missing from the sandbox stubs.
+The type checker sees CPython-only methods even when Monty excludes them.
+
+--- a/test/test_base64.py
++++ b/test/test_base64.py
+@@ -45,9 +45,9 @@
+         self.assertRaises(TypeError, f, [])
+ 
+     def check_buffer_type_errors(self, f):
+-        multidimensional = memoryview(b"1234").cast('B', (2, 2))
++        multidimensional = memoryview(b"1234").cast('B', (2, 2))  # ty: ignore[unresolved-reference]
+         self.assertRaises(TypeError, f, multidimensional)
+-        int_data = memoryview(b"1234").cast('I')
++        int_data = memoryview(b"1234").cast('I')  # ty: ignore[unresolved-reference]
+         self.assertRaises(TypeError, f, int_data)
+ 
+     def test_encodebytes(self):
+@@ -69,8 +69,8 @@
+ 
+     def test_encodebytes_buffers(self):
+         eq = self.assertEqual
+-        eq(base64.encodebytes(bytearray(b'abc')), b'YWJj\n')
+-        eq(base64.encodebytes(memoryview(b'abc')), b'YWJj\n')
++        eq(base64.encodebytes(bytearray(b'abc')), b'YWJj\n')  # ty: ignore[unresolved-reference]
++        eq(base64.encodebytes(memoryview(b'abc')), b'YWJj\n')  # ty: ignore[unresolved-reference]
+         eq(base64.encodebytes(array('B', b'abc')), b'YWJj\n')
+         self.check_buffer_type_errors(base64.encodebytes)
+ 
+@@ -93,8 +93,8 @@
+ 
+     def test_decodebytes_buffers(self):
+         eq = self.assertEqual
+-        eq(base64.decodebytes(bytearray(b'YWJj\n')), b'abc')
+-        eq(base64.decodebytes(memoryview(b'YWJj\n')), b'abc')
++        eq(base64.decodebytes(bytearray(b'YWJj\n')), b'abc')  # ty: ignore[unresolved-reference]
++        eq(base64.decodebytes(memoryview(b'YWJj\n')), b'abc')  # ty: ignore[unresolved-reference]
+         eq(base64.decodebytes(array('B', b'YWJj\n')), b'abc')
+         self.check_buffer_type_errors(base64.decodebytes)
+ 
+@@ -112,26 +112,26 @@
+                        b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+                        b'0123456789!@#0^&*();:<>,. []{}')
+         outfp = BytesIO()
+-        base64.encode(infp, outfp)
++        base64.encode(infp, outfp)  # ty: ignore[missing-attribute]
+         eq(outfp.getvalue(),
+            b'YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNE'
+            b'RUZHSElKS0xNTk9QUVJTVFVWV1hZWjAxMjM0\nNT'
+            b'Y3ODkhQCMwXiYqKCk7Ojw+LC4gW117fQ==\n')
+         # Non-binary files
+-        self.assertRaises(TypeError, base64.encode, StringIO('abc'), BytesIO())
+-        self.assertRaises(TypeError, base64.encode, BytesIO(b'abc'), StringIO())
+-        self.assertRaises(TypeError, base64.encode, StringIO('abc'), StringIO())
++        self.assertRaises(TypeError, base64.encode, StringIO('abc'), BytesIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, BytesIO(b'abc'), StringIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, StringIO('abc'), StringIO())  # ty: ignore[missing-attribute]
+ 
+     def test_decode(self):
+         from io import BytesIO, StringIO
+         infp = BytesIO(b'd3d3LnB5dGhvbi5vcmc=')
+         outfp = BytesIO()
+-        base64.decode(infp, outfp)
++        base64.decode(infp, outfp)  # ty: ignore[missing-attribute]
+         self.assertEqual(outfp.getvalue(), b'www.python.org')
+         # Non-binary files
+-        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), BytesIO())
+-        self.assertRaises(TypeError, base64.encode, BytesIO(b'YWJj\n'), StringIO())
+-        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), StringIO())
++        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), BytesIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, BytesIO(b'YWJj\n'), StringIO())  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, base64.encode, StringIO('YWJj\n'), StringIO())  # ty: ignore[missing-attribute]
+ 
+     @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
+     @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz'))
+@@ -139,10 +139,10 @@
+         from io import BytesIO
+         payload_file_r = BytesIO(payload)
+         encoded_file_w = BytesIO()
+-        base64.encode(payload_file_r, encoded_file_w)
++        base64.encode(payload_file_r, encoded_file_w)  # ty: ignore[missing-attribute]
+         encoded_file_r = BytesIO(encoded_file_w.getvalue())
+         decoded_file_w = BytesIO()
+-        base64.decode(encoded_file_r, decoded_file_w)
++        base64.decode(encoded_file_r, decoded_file_w)  # ty: ignore[missing-attribute]
+         decoded = decoded_file_w.getvalue()
+         self.assertEqual(payload, decoded)
+ 
+@@ -160,11 +160,11 @@
+ 
+     def check_other_types(self, f, bytes_data, expected):
+         eq = self.assertEqual
+-        b = bytearray(bytes_data)
++        b = bytearray(bytes_data)  # ty: ignore[unresolved-reference]
+         eq(f(b), expected)
+         # The bytearray wasn't mutated
+         eq(b, bytes_data)
+-        eq(f(memoryview(bytes_data)), expected)
++        eq(f(memoryview(bytes_data)), expected)  # ty: ignore[unresolved-reference]
+         eq(f(array('B', bytes_data)), expected)
+         # XXX why is b64encode hardcoded here?
+         self.check_nonbyte_element_format(base64.b64encode, bytes_data)
+@@ -174,13 +174,13 @@
+         padding = b"\x00" if len(data) % 2 else b""
+         bytes_data = data + padding # Make sure cast works
+         shape = (len(bytes_data) // 2, 2)
+-        multidimensional = memoryview(bytes_data).cast('B', shape)
++        multidimensional = memoryview(bytes_data).cast('B', shape)  # ty: ignore[unresolved-reference]
+         self.assertEqual(f(multidimensional), f(bytes_data))
+ 
+     def check_nonbyte_element_format(self, f, data):
+         padding = b"\x00" * ((4 - len(data)) % 4)
+         bytes_data = data + padding # Make sure cast works
+-        int_data = memoryview(bytes_data).cast('I')
++        int_data = memoryview(bytes_data).cast('I')  # ty: ignore[unresolved-reference]
+         self.assertEqual(f(int_data), f(bytes_data))
+ 
+ 
+@@ -223,9 +223,9 @@
+ 
+     def test_b64encode_buffers(self):
+         eq = self.assertEqual
+-        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=bytearray(b'*$')),
++        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=bytearray(b'*$')),  # ty: ignore[unresolved-reference]
+            b'01a*b$cd')
+-        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=memoryview(b'*$')),
++        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=memoryview(b'*$')),  # ty: ignore[unresolved-reference]
+            b'01a*b$cd')
+         eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=array('B', b'*$')),
+            b'01a*b$cd')
+@@ -237,14 +237,14 @@
+ 
+     def test_b64encode_padded(self):
+         b64encode = base64.b64encode
+-        self.assertEqual(b64encode(b'', padded=False), b'')
+-        self.assertEqual(b64encode(b'a', padded=False), b'YQ')
+-        self.assertEqual(b64encode(b'ab', padded=False), b'YWI')
+-        self.assertEqual(b64encode(b'abc', padded=False), b'YWJj')
+-        self.assertEqual(b64encode(b'\xfb', padded=False, altchars=b'-_'), b'-w')
+-        self.assertEqual(b64encode(b'\xfb\xff', padded=False, altchars=b'-_'),
++        self.assertEqual(b64encode(b'', padded=False), b'')  # ty: ignore[unknown-argument]
++        self.assertEqual(b64encode(b'a', padded=False), b'YQ')  # ty: ignore[unknown-argument]
++        self.assertEqual(b64encode(b'ab', padded=False), b'YWI')  # ty: ignore[unknown-argument]
++        self.assertEqual(b64encode(b'abc', padded=False), b'YWJj')  # ty: ignore[unknown-argument]
++        self.assertEqual(b64encode(b'\xfb', padded=False, altchars=b'-_'), b'-w')  # ty: ignore[unknown-argument]
++        self.assertEqual(b64encode(b'\xfb\xff', padded=False, altchars=b'-_'),  # ty: ignore[unknown-argument]
+                          b'-_8')
+-        self.assertEqual(b64encode(b'\xfb\xff\xbf', padded=False, altchars=b'-_'),
++        self.assertEqual(b64encode(b'\xfb\xff\xbf', padded=False, altchars=b'-_'),  # ty: ignore[unknown-argument]
+                          b'-_-_')
+ 
+         urlsafe_b64encode = base64.urlsafe_b64encode
+@@ -280,9 +280,9 @@
+         eq = self.assertEqual
+         b = b'www.python.org'
+         self._common_test_wrapcol(base64.b64encode, b)
+-        eq(base64.b64encode(b, wrapcol=8), b'd3d3LnB5\ndGhvbi5v\ncmc=')
+-        eq(base64.b64encode(b, wrapcol=11), b'd3d3LnB5\ndGhvbi5v\ncmc=')
+-        eq(base64.b64encode(b, wrapcol=1), b'd3d3\nLnB5\ndGhv\nbi5v\ncmc=')
++        eq(base64.b64encode(b, wrapcol=8), b'd3d3LnB5\ndGhvbi5v\ncmc=')  # ty: ignore[unknown-argument]
++        eq(base64.b64encode(b, wrapcol=11), b'd3d3LnB5\ndGhvbi5v\ncmc=')  # ty: ignore[unknown-argument]
++        eq(base64.b64encode(b, wrapcol=1), b'd3d3\nLnB5\ndGhv\nbi5v\ncmc=')  # ty: ignore[unknown-argument]
+ 
+     def test_b64decode(self):
+         eq = self.assertEqual
+@@ -340,14 +340,14 @@
+             eq(base64.b64decode(data_str, altchars=altchars), res)
+             eq(base64.b64decode(data, altchars=altchars_str), res)
+             eq(base64.b64decode(data_str, altchars=altchars_str), res)
+-            eq(base64.b64decode(data, altchars=altchars, ignorechars=b'\n'), res)
+-
+-        eq(base64.b64decode(b'/----', altchars=b'-+', ignorechars=b'/'), b'\xfb\xef\xbe')
+-        eq(base64.b64decode(b'/----', altchars=b'+-', ignorechars=b'/'), b'\xff\xff\xff')
+-        eq(base64.b64decode(b'+----', altchars=b'-/', ignorechars=b'+'), b'\xfb\xef\xbe')
+-        eq(base64.b64decode(b'+----', altchars=b'/-', ignorechars=b'+'), b'\xff\xff\xff')
+-        eq(base64.b64decode(b'+/+/', altchars=b'/+', ignorechars=b''), b'\xff\xef\xfe')
+-        eq(base64.b64decode(b'/+/+', altchars=b'+/', ignorechars=b''), b'\xff\xef\xfe')
++            eq(base64.b64decode(data, altchars=altchars, ignorechars=b'\n'), res)  # ty: ignore[unknown-argument]
++
++        eq(base64.b64decode(b'/----', altchars=b'-+', ignorechars=b'/'), b'\xfb\xef\xbe')  # ty: ignore[unknown-argument]
++        eq(base64.b64decode(b'/----', altchars=b'+-', ignorechars=b'/'), b'\xff\xff\xff')  # ty: ignore[unknown-argument]
++        eq(base64.b64decode(b'+----', altchars=b'-/', ignorechars=b'+'), b'\xfb\xef\xbe')  # ty: ignore[unknown-argument]
++        eq(base64.b64decode(b'+----', altchars=b'/-', ignorechars=b'+'), b'\xff\xff\xff')  # ty: ignore[unknown-argument]
++        eq(base64.b64decode(b'+/+/', altchars=b'/+', ignorechars=b''), b'\xff\xef\xfe')  # ty: ignore[unknown-argument]
++        eq(base64.b64decode(b'/+/+', altchars=b'+/', ignorechars=b''), b'\xff\xef\xfe')  # ty: ignore[unknown-argument]
+ 
+         self.assertRaises(ValueError, base64.b64decode, b'', altchars=b'+')
+         self.assertRaises(ValueError, base64.b64decode, b'', altchars=b'+/-')
+@@ -364,14 +364,14 @@
+         def check(data, expected, padded=0):
+             if b'=' in data:
+                 with self.assertRaisesRegex(binascii.Error, 'Padding not allowed'):
+-                    b64decode(data, padded=False, validate=True)
+-            self.assertEqual(b64decode(data, padded=False, ignorechars=b'='),
++                    b64decode(data, padded=False, validate=True)  # ty: ignore[unknown-argument]
++            self.assertEqual(b64decode(data, padded=False, ignorechars=b'='),  # ty: ignore[unknown-argument]
+                              expected)
+             self.assertEqual(urlsafe_b64decode(data, padded=True), expected)
+             self.assertEqual(urlsafe_b64decode(data, padded=False), expected)
+             data = data.replace(b'=', b'')
+-            self.assertEqual(b64decode(data, padded=False), expected)
+-            self.assertEqual(b64decode(data, padded=False, validate=True),
++            self.assertEqual(b64decode(data, padded=False), expected)  # ty: ignore[unknown-argument]
++            self.assertEqual(b64decode(data, padded=False, validate=True),  # ty: ignore[unknown-argument]
+                              expected)
+             self.assertEqual(urlsafe_b64decode(data), expected)
+ 
+@@ -425,8 +425,8 @@
+                  (b'YW=Jj', b'abc', b'='),
+                  (b'YWJj=', b'abc', b'='),
+                  (b'YW\nJj', b'abc', b'\n'),
+-                 (b'YW\nJj', b'abc', bytearray(b'\n')),
+-                 (b'YW\nJj', b'abc', memoryview(b'\n')),
++                 (b'YW\nJj', b'abc', bytearray(b'\n')),  # ty: ignore[unresolved-reference]
++                 (b'YW\nJj', b'abc', memoryview(b'\n')),  # ty: ignore[unresolved-reference]
+         )
+         funcs = (
+             base64.b64decode,
+@@ -444,8 +444,8 @@
+                 base64.b64decode(bstr.decode('ascii'), validate=True)
+             with self.assertRaises(binascii.Error):
+                 # Even empty ignorechars enables the strict mode.
+-                base64.b64decode(bstr, ignorechars=b'')
+-            r = base64.b64decode(bstr, ignorechars=ignorechars)
++                base64.b64decode(bstr, ignorechars=b'')  # ty: ignore[unknown-argument]
++            r = base64.b64decode(bstr, ignorechars=ignorechars)  # ty: ignore[unknown-argument]
+             self.assertEqual(r, res)
+ 
+         self._common_test_ignorechars(base64.b64decode)
+@@ -455,55 +455,55 @@
+                      "will be discarded in future Python versions")
+         error = ("invalid character %a in Base64 data with %s "
+                  "will be an error in future Python versions")
+-        with self.assertWarns(FutureWarning) as cm:
++        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[unresolved-reference]
+             r = base64.b64decode(b'++++', altchars=b'-_')
+         self.assertEqual(r, b'\xfb\xef\xbe')
+         self.assertEqual(str(cm.warning),
+                          discarded % ('+', "altchars=b'-_' and validate=False"))
+-        with self.assertWarns(FutureWarning) as cm:
++        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[unresolved-reference]
+             r = base64.b64decode(b'////', altchars=b'-_')
+         self.assertEqual(r, b'\xff\xff\xff')
+         self.assertEqual(str(cm.warning),
+                          discarded % ('/', "altchars=b'-_' and validate=False"))
+-        with self.assertWarns(DeprecationWarning) as cm:
++        with self.assertWarns(DeprecationWarning) as cm:  # ty: ignore[unresolved-reference]
+             r = base64.b64decode(b'++++', altchars=b'-_', validate=True)
+         self.assertEqual(r, b'\xfb\xef\xbe')
+         self.assertEqual(str(cm.warning),
+                          error % ('+', "altchars=b'-_' and validate=True"))
+-        with self.assertWarns(DeprecationWarning) as cm:
++        with self.assertWarns(DeprecationWarning) as cm:  # ty: ignore[unresolved-reference]
+             r = base64.b64decode(b'////', altchars=b'-_', validate=True)
+         self.assertEqual(r, b'\xff\xff\xff')
+         self.assertEqual(str(cm.warning),
+                          error % ('/', "altchars=b'-_' and validate=True"))
+-        r = base64.b64decode(b'++++', altchars=b'-_', ignorechars=b'+')
++        r = base64.b64decode(b'++++', altchars=b'-_', ignorechars=b'+')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'')
+-        r = base64.b64decode(b'////', altchars=b'-_', ignorechars=b'/')
++        r = base64.b64decode(b'////', altchars=b'-_', ignorechars=b'/')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'')
+-        r = base64.b64decode(b'++++////', altchars=b'-_', validate=False, ignorechars=b'')
++        r = base64.b64decode(b'++++////', altchars=b'-_', validate=False, ignorechars=b'')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'')
+         with self.assertRaisesRegex(binascii.Error, 'Only base64 data is allowed'):
+-            base64.b64decode(b'////', altchars=b'-_', ignorechars=b'')
++            base64.b64decode(b'////', altchars=b'-_', ignorechars=b'')  # ty: ignore[unknown-argument]
+         with self.assertRaisesRegex(binascii.Error, 'Only base64 data is allowed'):
+-            base64.b64decode(b'++++', altchars=b'-_', ignorechars=b'')
+-        r = base64.b64decode(b'++++YWJj----____', altchars=b'-_', ignorechars=b'+')
++            base64.b64decode(b'++++', altchars=b'-_', ignorechars=b'')  # ty: ignore[unknown-argument]
++        r = base64.b64decode(b'++++YWJj----____', altchars=b'-_', ignorechars=b'+')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'abc\xfb\xef\xbe\xff\xff\xff')
+-        r = base64.b64decode(b'////YWJj----____', altchars=b'-_', ignorechars=b'/')
++        r = base64.b64decode(b'////YWJj----____', altchars=b'-_', ignorechars=b'/')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'abc\xfb\xef\xbe\xff\xff\xff')
+-        r = base64.b64decode(b'++++,,,,', altchars=b'+,', ignorechars=b'+')
++        r = base64.b64decode(b'++++,,,,', altchars=b'+,', ignorechars=b'+')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'\xfb\xef\xbe\xff\xff\xff')
+-        r = base64.b64decode(b'////YWJj++++,,,,', altchars=b'+,', ignorechars=b'/')
++        r = base64.b64decode(b'////YWJj++++,,,,', altchars=b'+,', ignorechars=b'/')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'abc\xfb\xef\xbe\xff\xff\xff')
+-        r = base64.b64decode(b'----////', altchars=b'-/', ignorechars=b'/')
++        r = base64.b64decode(b'----////', altchars=b'-/', ignorechars=b'/')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'\xfb\xef\xbe\xff\xff\xff')
+-        r = base64.b64decode(b'++++YWJj----////', altchars=b'-/', ignorechars=b'+')
++        r = base64.b64decode(b'++++YWJj----////', altchars=b'-/', ignorechars=b'+')  # ty: ignore[unknown-argument]
+         self.assertEqual(r, b'abc\xfb\xef\xbe\xff\xff\xff')
+ 
+-        with self.assertWarns(FutureWarning) as cm:
++        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[unresolved-reference]
+             self.assertEqual(base64.urlsafe_b64decode(b'++++'), b'\xfb\xef\xbe')
+         self.assertEqual(str(cm.warning),
+                          "invalid character '+' in URL-safe Base64 data "
+                          "will be discarded in future Python versions")
+-        with self.assertWarns(FutureWarning) as cm:
++        with self.assertWarns(FutureWarning) as cm:  # ty: ignore[unresolved-reference]
+             self.assertEqual(base64.urlsafe_b64decode(b'////'), b'\xff\xff\xff')
+         self.assertEqual(str(cm.warning),
+                          "invalid character '/' in URL-safe Base64 data "
+@@ -550,20 +550,20 @@
+ 
+     def test_b32encode_padded(self):
+         b32encode = base64.b32encode
+-        self.assertEqual(b32encode(b'', padded=False), b'')
+-        self.assertEqual(b32encode(b'a', padded=False), b'ME')
+-        self.assertEqual(b32encode(b'ab', padded=False), b'MFRA')
+-        self.assertEqual(b32encode(b'abc', padded=False), b'MFRGG')
+-        self.assertEqual(b32encode(b'abcd', padded=False), b'MFRGGZA')
+-        self.assertEqual(b32encode(b'abcde', padded=False), b'MFRGGZDF')
++        self.assertEqual(b32encode(b'', padded=False), b'')  # ty: ignore[unknown-argument]
++        self.assertEqual(b32encode(b'a', padded=False), b'ME')  # ty: ignore[unknown-argument]
++        self.assertEqual(b32encode(b'ab', padded=False), b'MFRA')  # ty: ignore[unknown-argument]
++        self.assertEqual(b32encode(b'abc', padded=False), b'MFRGG')  # ty: ignore[unknown-argument]
++        self.assertEqual(b32encode(b'abcd', padded=False), b'MFRGGZA')  # ty: ignore[unknown-argument]
++        self.assertEqual(b32encode(b'abcde', padded=False), b'MFRGGZDF')  # ty: ignore[unknown-argument]
+ 
+     def test_b32encode_wrapcol(self):
+         eq = self.assertEqual
+         b = b'www.python.org'
+         self._common_test_wrapcol(base64.b32encode, b)
+-        eq(base64.b32encode(b, wrapcol=16), b'O53XOLTQPF2GQ33O\nFZXXEZY=')
+-        eq(base64.b32encode(b, wrapcol=23), b'O53XOLTQPF2GQ33O\nFZXXEZY=')
+-        eq(base64.b32encode(b, wrapcol=1), b'O53XOLTQ\nPF2GQ33O\nFZXXEZY=')
++        eq(base64.b32encode(b, wrapcol=16), b'O53XOLTQPF2GQ33O\nFZXXEZY=')  # ty: ignore[unknown-argument]
++        eq(base64.b32encode(b, wrapcol=23), b'O53XOLTQPF2GQ33O\nFZXXEZY=')  # ty: ignore[unknown-argument]
++        eq(base64.b32encode(b, wrapcol=1), b'O53XOLTQ\nPF2GQ33O\nFZXXEZY=')  # ty: ignore[unknown-argument]
+ 
+     def test_b32encode_buffers(self):
+         self.check_other_types(base64.b32encode, b'abcd', b'MFRGGZA=')
+@@ -648,11 +648,11 @@
+         def check(data, expected):
+             if b'=' in data:
+                 with self.assertRaisesRegex(binascii.Error, 'Padding not allowed'):
+-                    b32decode(data, padded=False)
+-            self.assertEqual(b32decode(data, padded=False, ignorechars=b'='),
++                    b32decode(data, padded=False)  # ty: ignore[unknown-argument]
++            self.assertEqual(b32decode(data, padded=False, ignorechars=b'='),  # ty: ignore[unknown-argument]
+                              expected)
+             data = data.replace(b'=', b'')
+-            self.assertEqual(b32decode(data, padded=False), expected)
++            self.assertEqual(b32decode(data, padded=False), expected)  # ty: ignore[unknown-argument]
+ 
+         check(b'', b'')
+         check(b'ME======', b'a')
+@@ -671,26 +671,26 @@
+     def test_b32decode_ignorechars(self):
+         self._common_test_ignorechars(base64.b32decode)
+         eq = self.assertEqual
+-        eq(base64.b32decode(b'MFRG\n GZDF\n', ignorechars=b' \n'), b'abcde')
+-        eq(base64.b32decode(b'MFRG\n GZDF\n', ignorechars=bytearray(b' \n')), b'abcde')
+-        eq(base64.b32decode(b'M=======FRGGZDF', ignorechars=b'='), b'abcde')
+-        eq(base64.b32decode(b'MF======RGGZDF', ignorechars=b'='), b'abcde')
+-        eq(base64.b32decode(b'MFR=====GGZDF', ignorechars=b'='), b'abcde')
+-        eq(base64.b32decode(b'MFRG====GZDF', ignorechars=b'='), b'abcde')
+-        eq(base64.b32decode(b'MFRGG===ZDF', ignorechars=b'='), b'abcde')
+-        eq(base64.b32decode(b'MFRGGZ==DF', ignorechars=b'='), b'abcde')
+-        eq(base64.b32decode(b'MFRGGZD=F', ignorechars=b'='), b'abcde')
+-        eq(base64.b32decode(b'MFRGGZDF=', ignorechars=b'='), b'abcde')
+-        eq(base64.b32decode(b'MFRA======', ignorechars=b'='), b'ab')
+-
+-        eq(base64.b32decode(b'mfRggzDfmzTQ====', ignorechars=b'mfgz'),
++        eq(base64.b32decode(b'MFRG\n GZDF\n', ignorechars=b' \n'), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MFRG\n GZDF\n', ignorechars=bytearray(b' \n')), b'abcde')  # ty: ignore[unknown-argument, unresolved-reference]
++        eq(base64.b32decode(b'M=======FRGGZDF', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MF======RGGZDF', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MFR=====GGZDF', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MFRG====GZDF', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MFRGG===ZDF', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MFRGGZ==DF', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MFRGGZD=F', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MFRGGZDF=', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'MFRA======', ignorechars=b'='), b'ab')  # ty: ignore[unknown-argument]
++
++        eq(base64.b32decode(b'mfRggzDfmzTQ====', ignorechars=b'mfgz'),  # ty: ignore[unknown-argument]
+            b'\x88\xe7')
+-        eq(base64.b32decode(b'mfRggzDfmzTQ====', casefold=True, ignorechars=b'mfgz'),
++        eq(base64.b32decode(b'mfRggzDfmzTQ====', casefold=True, ignorechars=b'mfgz'),  # ty: ignore[unknown-argument]
+            b'abcdefg')
+-        eq(base64.b32decode(b'M0F1R0G1G0Z1D0F1', ignorechars=b'01'), b'abcde')
+-        eq(base64.b32decode(b'M0F1R0G1G0Z1D0F1', map01=b'L', ignorechars=b'01'),
++        eq(base64.b32decode(b'M0F1R0G1G0Z1D0F1', ignorechars=b'01'), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32decode(b'M0F1R0G1G0Z1D0F1', map01=b'L', ignorechars=b'01'),  # ty: ignore[unknown-argument]
+            b'c\x8a\xb8\xb8\xcb3\xb2\xb1\xb8\xab')
+-        eq(base64.b32decode(b'M0F1R0G1G0Z1D0F1', map01=b'I', ignorechars=b'01'),
++        eq(base64.b32decode(b'M0F1R0G1G0Z1D0F1', map01=b'I', ignorechars=b'01'),  # ty: ignore[unknown-argument]
+            b'c\x8a\x88\xb8\xc83\xb2\x81\xb8\xa8')
+ 
+     def test_b32decode_error(self):
+@@ -736,7 +736,7 @@
+         for to_encode, expected in test_cases:
+             with self.subTest(to_decode=to_encode):
+                 self.assertEqual(base64.b32hexencode(to_encode), expected)
+-                self.assertEqual(base64.b32hexencode(to_encode, padded=False),
++                self.assertEqual(base64.b32hexencode(to_encode, padded=False),  # ty: ignore[unknown-argument]
+                                  expected.rstrip(b'='))
+ 
+     def test_b32hexencode_other_types(self):
+@@ -747,9 +747,9 @@
+         eq = self.assertEqual
+         b = b'www.python.org'
+         self._common_test_wrapcol(base64.b32hexencode, b)
+-        eq(base64.b32hexencode(b, wrapcol=16), b'ETRNEBJGF5Q6GRRE\n5PNN4PO=')
+-        eq(base64.b32hexencode(b, wrapcol=23), b'ETRNEBJGF5Q6GRRE\n5PNN4PO=')
+-        eq(base64.b32hexencode(b, wrapcol=1), b'ETRNEBJG\nF5Q6GRRE\n5PNN4PO=')
++        eq(base64.b32hexencode(b, wrapcol=16), b'ETRNEBJGF5Q6GRRE\n5PNN4PO=')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexencode(b, wrapcol=23), b'ETRNEBJGF5Q6GRRE\n5PNN4PO=')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexencode(b, wrapcol=1), b'ETRNEBJG\nF5Q6GRRE\n5PNN4PO=')  # ty: ignore[unknown-argument]
+ 
+     def test_b32hexdecode(self):
+         test_cases = [
+@@ -790,11 +790,11 @@
+         def check(data, expected):
+             if b'=' in data:
+                 with self.assertRaisesRegex(binascii.Error, 'Padding not allowed'):
+-                    b32hexdecode(data, padded=False)
+-            self.assertEqual(b32hexdecode(data, padded=False, ignorechars=b'='),
++                    b32hexdecode(data, padded=False)  # ty: ignore[unknown-argument]
++            self.assertEqual(b32hexdecode(data, padded=False, ignorechars=b'='),  # ty: ignore[unknown-argument]
+                              expected)
+             data = data.replace(b'=', b'')
+-            self.assertEqual(b32hexdecode(data, padded=False), expected)
++            self.assertEqual(b32hexdecode(data, padded=False), expected)  # ty: ignore[unknown-argument]
+ 
+         check(b'', b'')
+         check(b'C4======', b'a')
+@@ -813,23 +813,23 @@
+     def test_b32hexdecode_ignorechars(self):
+         self._common_test_ignorechars(base64.b32hexdecode)
+         eq = self.assertEqual
+-        eq(base64.b32hexdecode(b'C5H6\n 6P35\n', ignorechars=b' \n'), b'abcde')
+-        eq(base64.b32hexdecode(b'C5H6\n 6P35\n', ignorechars=bytearray(b' \n')), b'abcde')
+-        eq(base64.b32hexdecode(b'========C5H66P35', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C=======5H66P35', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C5======H66P35', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C5H=====66P35', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C5H6====6P35', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C5H66===P35', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C5H66P==35', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C5H66P3=5', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C5H66P35=', ignorechars=b'='), b'abcde')
+-        eq(base64.b32hexdecode(b'C5H0======', ignorechars=b'='), b'ab')
+-
+-        eq(base64.b32hexdecode(b'c5h66p35cpjmg===', ignorechars=b'cghjmp'),
++        eq(base64.b32hexdecode(b'C5H6\n 6P35\n', ignorechars=b' \n'), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5H6\n 6P35\n', ignorechars=bytearray(b' \n')), b'abcde')  # ty: ignore[unknown-argument, unresolved-reference]
++        eq(base64.b32hexdecode(b'========C5H66P35', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C=======5H66P35', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5======H66P35', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5H=====66P35', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5H6====6P35', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5H66===P35', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5H66P==35', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5H66P3=5', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5H66P35=', ignorechars=b'='), b'abcde')  # ty: ignore[unknown-argument]
++        eq(base64.b32hexdecode(b'C5H0======', ignorechars=b'='), b'ab')  # ty: ignore[unknown-argument]
++
++        eq(base64.b32hexdecode(b'c5h66p35cpjmg===', ignorechars=b'cghjmp'),  # ty: ignore[unknown-argument]
+            b')\x8c2')
+         eq(base64.b32hexdecode(b'c5h66p35cpjmg===', casefold=True,
+-                               ignorechars=b'cghjmp'),
++                               ignorechars=b'cghjmp'),  # ty: ignore[unknown-argument]
+            b'abcdefgh')
+ 
+     def test_b32hexdecode_error(self):
+@@ -872,9 +872,9 @@
+         eq = self.assertEqual
+         b = b'\x01\x02\xab\xcd\xef'
+         self._common_test_wrapcol(base64.b16encode, b)
+-        eq(base64.b16encode(b, wrapcol=4), b'0102\nABCD\nEF')
+-        eq(base64.b16encode(b, wrapcol=5), b'0102\nABCD\nEF')
+-        eq(base64.b16encode(b, wrapcol=1), b'01\n02\nAB\nCD\nEF')
++        eq(base64.b16encode(b, wrapcol=4), b'0102\nABCD\nEF')  # ty: ignore[unknown-argument]
++        eq(base64.b16encode(b, wrapcol=5), b'0102\nABCD\nEF')  # ty: ignore[unknown-argument]
++        eq(base64.b16encode(b, wrapcol=1), b'01\n02\nAB\nCD\nEF')  # ty: ignore[unknown-argument]
+ 
+     def test_b16decode(self):
+         eq = self.assertEqual
+@@ -898,9 +898,9 @@
+         eq = self.assertEqual
+         self.check_other_types(base64.b16decode, b"0102ABCDEF",
+                                b'\x01\x02\xab\xcd\xef')
+-        eq(base64.b16decode(bytearray(b"0102abcdef"), True),
++        eq(base64.b16decode(bytearray(b"0102abcdef"), True),  # ty: ignore[unresolved-reference]
+            b'\x01\x02\xab\xcd\xef')
+-        eq(base64.b16decode(memoryview(b"0102abcdef"), True),
++        eq(base64.b16decode(memoryview(b"0102abcdef"), True),  # ty: ignore[unresolved-reference]
+            b'\x01\x02\xab\xcd\xef')
+         eq(base64.b16decode(array('B', b"0102abcdef"), True),
+            b'\x01\x02\xab\xcd\xef')
+@@ -908,10 +908,10 @@
+     def test_b16decode_ignorechars(self):
+         self._common_test_ignorechars(base64.b16decode)
+         eq = self.assertEqual
+-        eq(base64.b16decode(b'A B\nC D\n', ignorechars=b' \n'), b'\xab\xcd')
+-        eq(base64.b16decode(b'A B\nC D\n', ignorechars=bytearray(b' \n')), b'\xab\xcd')
+-        eq(base64.b16decode(b'aBcD', ignorechars=b'ac'), b'\xbd')
+-        eq(base64.b16decode(b'aBcD', casefold=True, ignorechars=b'ac'), b'\xab\xcd')
++        eq(base64.b16decode(b'A B\nC D\n', ignorechars=b' \n'), b'\xab\xcd')  # ty: ignore[unknown-argument]
++        eq(base64.b16decode(b'A B\nC D\n', ignorechars=bytearray(b' \n')), b'\xab\xcd')  # ty: ignore[unknown-argument, unresolved-reference]
++        eq(base64.b16decode(b'aBcD', ignorechars=b'ac'), b'\xbd')  # ty: ignore[unknown-argument]
++        eq(base64.b16decode(b'aBcD', casefold=True, ignorechars=b'ac'), b'\xab\xcd')  # ty: ignore[unknown-argument]
+ 
+     @given(lambda: hypothesis.given(
+         payload=hypothesis.strategies.binary(),
+@@ -1028,9 +1028,9 @@
+         eq = self.assertEqual
+         b = b'www.python.org'
+         self._common_test_wrapcol(base64.b85encode, b)
+-        eq(base64.b85encode(b, wrapcol=10), b'cXxL#aCvlS\nZ*DGca%T')
+-        eq(base64.b85encode(b, wrapcol=14), b'cXxL#aCvlS\nZ*DGca%T')
+-        eq(base64.b85encode(b, wrapcol=1), b'cXxL#\naCvlS\nZ*DGc\na%T')
++        eq(base64.b85encode(b, wrapcol=10), b'cXxL#aCvlS\nZ*DGca%T')  # ty: ignore[unknown-argument]
++        eq(base64.b85encode(b, wrapcol=14), b'cXxL#aCvlS\nZ*DGca%T')  # ty: ignore[unknown-argument]
++        eq(base64.b85encode(b, wrapcol=1), b'cXxL#\naCvlS\nZ*DGc\na%T')  # ty: ignore[unknown-argument]
+ 
+     def test_z85encode(self):
+         eq = self.assertEqual
+@@ -1072,9 +1072,9 @@
+         eq = self.assertEqual
+         b = b'www.python.org'
+         self._common_test_wrapcol(base64.z85encode, b)
+-        eq(base64.z85encode(b, wrapcol=10), b'CxXl-AcVLs\nz/dgCA+t')
+-        eq(base64.z85encode(b, wrapcol=14), b'CxXl-AcVLs\nz/dgCA+t')
+-        eq(base64.z85encode(b, wrapcol=1), b'CxXl-\nAcVLs\nz/dgC\nA+t')
++        eq(base64.z85encode(b, wrapcol=10), b'CxXl-AcVLs\nz/dgCA+t')  # ty: ignore[unknown-argument]
++        eq(base64.z85encode(b, wrapcol=14), b'CxXl-AcVLs\nz/dgCA+t')  # ty: ignore[unknown-argument]
++        eq(base64.z85encode(b, wrapcol=1), b'CxXl-\nAcVLs\nz/dgC\nA+t')  # ty: ignore[unknown-argument]
+ 
+     def test_a85decode(self):
+         eq = self.assertEqual
+@@ -1236,11 +1236,11 @@
+     def test_z85_padding(self):
+         eq = self.assertEqual
+ 
+-        eq(base64.z85encode(b"x", pad=True), b'CMmZz')
+-        eq(base64.z85encode(b"xx", pad=True), b'CZ6h*')
+-        eq(base64.z85encode(b"xxx", pad=True), b'CZaDk')
+-        eq(base64.z85encode(b"xxxx", pad=True), b'CZaET')
+-        eq(base64.z85encode(b"xxxxx", pad=True), b'CZaETCMmZz')
++        eq(base64.z85encode(b"x", pad=True), b'CMmZz')  # ty: ignore[unknown-argument]
++        eq(base64.z85encode(b"xx", pad=True), b'CZ6h*')  # ty: ignore[unknown-argument]
++        eq(base64.z85encode(b"xxx", pad=True), b'CZaDk')  # ty: ignore[unknown-argument]
++        eq(base64.z85encode(b"xxxx", pad=True), b'CZaET')  # ty: ignore[unknown-argument]
++        eq(base64.z85encode(b"xxxxx", pad=True), b'CZaETCMmZz')  # ty: ignore[unknown-argument]
+ 
+         eq(base64.z85decode(b'CMmZz'), b"x\x00\x00\x00")
+         eq(base64.z85decode(b'CZ6h*'), b"xx\x00\x00")
+@@ -1297,7 +1297,7 @@
+             b = bytes([c])
+             with self.assertRaises(ValueError, msg=b):
+                 base64.b85decode(b'0000' + b)
+-            self.assertEqual(base64.b85decode(b'0000' + b, ignorechars=b),
++            self.assertEqual(base64.b85decode(b'0000' + b, ignorechars=b),  # ty: ignore[unknown-argument]
+                              b'\x00\x00\x00')
+ 
+         self._common_test_ignorechars(base64.b85decode)
+@@ -1316,7 +1316,7 @@
+             b = bytes([c])
+             with self.assertRaises(ValueError, msg=b):
+                 base64.z85decode(b'0000' + b)
+-            self.assertEqual(base64.z85decode(b'0000' + b, ignorechars=b),
++            self.assertEqual(base64.z85decode(b'0000' + b, ignorechars=b),  # ty: ignore[unknown-argument]
+                              b'\x00\x00\x00')
+ 
+         self._common_test_ignorechars(base64.z85decode)
+--- a/test/test_binascii.py
++++ b/test/test_binascii.py
+@@ -56,37 +56,37 @@
+         self.assertIsSubclass(binascii.Incomplete, Exception)
+ 
+     def test_constants(self):
+-        self.assertEqual(binascii.BASE64_ALPHABET,
++        self.assertEqual(binascii.BASE64_ALPHABET,  # ty: ignore[missing-attribute]
+                          b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+                          b'abcdefghijklmnopqrstuvwxyz'
+                          b'0123456789+/')
+-        self.assertEqual(binascii.URLSAFE_BASE64_ALPHABET,
+-                         binascii.BASE64_ALPHABET[:-2] + b'-_')
+-        self.assertEqual(binascii.UU_ALPHABET, bytes(range(32, 32+64)))
+-        self.assertEqual(binascii.CRYPT_ALPHABET,
++        self.assertEqual(binascii.URLSAFE_BASE64_ALPHABET,  # ty: ignore[missing-attribute]
++                         binascii.BASE64_ALPHABET[:-2] + b'-_')  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.UU_ALPHABET, bytes(range(32, 32+64)))  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.CRYPT_ALPHABET,  # ty: ignore[missing-attribute]
+                          b'./0123456789'
+                          b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+                          b'abcdefghijklmnopqrstuvwxyz')
+-        self.assertEqual(binascii.BINHEX_ALPHABET,
++        self.assertEqual(binascii.BINHEX_ALPHABET,  # ty: ignore[missing-attribute]
+                          b'!"#$%&\'()*+,-012345689'
+                          b'@ABCDEFGHIJKLMNPQRSTUVXYZ['
+                          b'`abcdefhijklmpqr')
+ 
+-        self.assertEqual(binascii.BASE85_ALPHABET,
++        self.assertEqual(binascii.BASE85_ALPHABET,  # ty: ignore[missing-attribute]
+                          b'0123456789'
+                          b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+                          b'abcdefghijklmnopqrstuvwxyz'
+                          b'!#$%&()*+-;<=>?@^_`{|}~')
+-        self.assertEqual(binascii.ASCII85_ALPHABET, bytes(range(33, 33+85)))
+-        self.assertEqual(binascii.Z85_ALPHABET,
++        self.assertEqual(binascii.ASCII85_ALPHABET, bytes(range(33, 33+85)))  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.Z85_ALPHABET,  # ty: ignore[missing-attribute]
+                          b'0123456789'
+                          b'abcdefghijklmnopqrstuvwxyz'
+                          b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+                          b'.-:+=^!/*?&<>()[]{}@%$#')
+ 
+-        self.assertEqual(binascii.BASE32_ALPHABET,
++        self.assertEqual(binascii.BASE32_ALPHABET,  # ty: ignore[missing-attribute]
+                          b'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
+-        self.assertEqual(binascii.BASE32HEX_ALPHABET,
++        self.assertEqual(binascii.BASE32HEX_ALPHABET,  # ty: ignore[missing-attribute]
+                          b'0123456789ABCDEFGHIJKLMNOPQRSTUV')
+ 
+     def test_functions(self):
+@@ -138,7 +138,7 @@
+             a = binascii.b2a_base64(b)
+             lines.append(a)
+ 
+-        fillers = bytearray()
++        fillers = bytearray()  # ty: ignore[unresolved-reference]
+         valid = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"
+         for i in range(256):
+             if i not in valid:
+@@ -146,7 +146,7 @@
+         def addnoise(line):
+             noise = fillers
+             ratio = len(line) // len(noise)
+-            res = bytearray()
++            res = bytearray()  # ty: ignore[unresolved-reference]
+             while line and noise:
+                 if len(line) // len(noise) > ratio:
+                     c, line = line[0], line[1:]
+@@ -154,7 +154,7 @@
+                     c, noise = noise[0], noise[1:]
+                 res.append(c)
+             return res + noise + line
+-        res = bytearray()
++        res = bytearray()  # ty: ignore[unresolved-reference]
+         for line in map(addnoise, lines):
+             a = self.type2test(line)
+             b = binascii.a2b_base64(a)
+@@ -175,7 +175,7 @@
+             self.assertEqual(binascii.a2b_base64(data, strict_mode=False),
+                              non_strict_mode_expected_result)
+             self.assertEqual(binascii.a2b_base64(data, strict_mode=True,
+-                                                 ignorechars=b' ='),
++                                                 ignorechars=b' ='),  # ty: ignore[unknown-argument]
+                              non_strict_mode_expected_result)
+             self.assertEqual(binascii.a2b_base64(data),
+                              non_strict_mode_expected_result)
+@@ -248,12 +248,12 @@
+         def check(data, expected):
+             if b'=' in data:
+                 with self.assertRaisesRegex(binascii.Error, 'Padding not allowed'):
+-                    a2b_base64(t(data), padded=False, strict_mode=True)
+-            self.assertEqual(a2b_base64(t(data), padded=False, ignorechars=b'='),
++                    a2b_base64(t(data), padded=False, strict_mode=True)  # ty: ignore[unknown-argument]
++            self.assertEqual(a2b_base64(t(data), padded=False, ignorechars=b'='),  # ty: ignore[unknown-argument]
+                              expected)
+             data = data.replace(b'=', b'')
+-            self.assertEqual(a2b_base64(t(data), padded=False), expected)
+-            self.assertEqual(a2b_base64(t(data), padded=False, strict_mode=True),
++            self.assertEqual(a2b_base64(t(data), padded=False), expected)  # ty: ignore[unknown-argument]
++            self.assertEqual(a2b_base64(t(data), padded=False, strict_mode=True),  # ty: ignore[unknown-argument]
+                              expected)
+ 
+         check(b'', b'')
+@@ -295,10 +295,10 @@
+             with self.assertRaisesRegex(binascii.Error, assert_regex):
+                 binascii.a2b_base64(data, strict_mode=True)
+             with self.assertRaisesRegex(binascii.Error, assert_regex):
+-                binascii.a2b_base64(data, ignorechars=b'')
+-            self.assertEqual(binascii.a2b_base64(data, ignorechars=ignorechars),
++                binascii.a2b_base64(data, ignorechars=b'')  # ty: ignore[unknown-argument]
++            self.assertEqual(binascii.a2b_base64(data, ignorechars=ignorechars),  # ty: ignore[unknown-argument]
+                              expected)
+-            self.assertEqual(binascii.a2b_base64(data, strict_mode=False, ignorechars=b''),
++            self.assertEqual(binascii.a2b_base64(data, strict_mode=False, ignorechars=b''),  # ty: ignore[unknown-argument]
+                              expected)
+ 
+         assertNonBase64Data(b'\nab==', b'i', ignorechars=b'\n')
+@@ -310,25 +310,25 @@
+         assertNonBase64Data(b'ab==:', b'i', ignorechars=b':')
+         assertNonBase64Data(b'abc=:', b'i\xb7', ignorechars=b':')
+         assertNonBase64Data(b'ab==\n', b'i', ignorechars=b'\n')
+-        assertNonBase64Data(b'a\nb==', b'i', ignorechars=bytearray(b'\n'))
+-        assertNonBase64Data(b'a\nb==', b'i', ignorechars=memoryview(b'\n'))
+-
+-        self.assertEqual(binascii.a2b_base64(b'+A-/B_', ignorechars=b'+/-_'),
++        assertNonBase64Data(b'a\nb==', b'i', ignorechars=bytearray(b'\n'))  # ty: ignore[unresolved-reference]
++        assertNonBase64Data(b'a\nb==', b'i', ignorechars=memoryview(b'\n'))  # ty: ignore[unresolved-reference]
++
++        self.assertEqual(binascii.a2b_base64(b'+A-/B_', ignorechars=b'+/-_'),  # ty: ignore[unknown-argument]
+                          b'\xf8\x0f\xc1')
+-        self.assertEqual(binascii.a2b_base64(b'+A-/B_', ignorechars=b'+/-_',
+-                                alphabet=binascii.URLSAFE_BASE64_ALPHABET),
++        self.assertEqual(binascii.a2b_base64(b'+A-/B_', ignorechars=b'+/-_',  # ty: ignore[unknown-argument]
++                                alphabet=binascii.URLSAFE_BASE64_ALPHABET),  # ty: ignore[missing-attribute, unknown-argument]
+                          b'\x03\xe0\x7f')
+ 
+         # Same cell in the cache: '\r' >> 3 == '\n' >> 3.
+         data = self.type2test(b'\r\n')
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base64(data, ignorechars=b'\r')
+-        self.assertEqual(binascii.a2b_base64(data, ignorechars=b'\r\n'), b'')
++            binascii.a2b_base64(data, ignorechars=b'\r')  # ty: ignore[unknown-argument]
++        self.assertEqual(binascii.a2b_base64(data, ignorechars=b'\r\n'), b'')  # ty: ignore[unknown-argument]
+         # Same bit mask in the cache: '*' & 31 == '\n' & 31.
+         data = self.type2test(b'*\n')
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base64(data, ignorechars=b'*')
+-        self.assertEqual(binascii.a2b_base64(data, ignorechars=b'*\n'), b'')
++            binascii.a2b_base64(data, ignorechars=b'*')  # ty: ignore[unknown-argument]
++        self.assertEqual(binascii.a2b_base64(data, ignorechars=b'*\n'), b'')  # ty: ignore[unknown-argument]
+ 
+     def test_base64_excess_data(self):
+         # Test excess data exceptions
+@@ -340,7 +340,7 @@
+             self.assertEqual(binascii.a2b_base64(data, strict_mode=False),
+                              expected)
+             self.assertEqual(binascii.a2b_base64(data, strict_mode=True,
+-                                                 ignorechars=b'='),
++                                                 ignorechars=b'='),  # ty: ignore[unknown-argument]
+                              expected)
+             self.assertEqual(binascii.a2b_base64(data), expected)
+ 
+@@ -404,25 +404,25 @@
+         # 2 data chars + "==": last char has 4 padding bits
+         # 'A' = 0, 'B' = 1 -> leftover 0001 (non-zero)
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base64(self.type2test(b'AB=='), canonical=True)
++            binascii.a2b_base64(self.type2test(b'AB=='), canonical=True)  # ty: ignore[unknown-argument]
+         # 'A' = 0, 'P' = 15 -> leftover 1111 (non-zero)
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base64(self.type2test(b'AP=='), canonical=True)
++            binascii.a2b_base64(self.type2test(b'AP=='), canonical=True)  # ty: ignore[unknown-argument]
+ 
+         # 3 data chars + "=": last char has 2 padding bits
+         # 'A' = 0, 'A' = 0, 'B' = 1 -> leftover 01 (non-zero)
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base64(self.type2test(b'AAB='), canonical=True)
++            binascii.a2b_base64(self.type2test(b'AAB='), canonical=True)  # ty: ignore[unknown-argument]
+         # 'A' = 0, 'A' = 0, 'D' = 3 -> leftover 11 (non-zero)
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base64(self.type2test(b'AAD='), canonical=True)
++            binascii.a2b_base64(self.type2test(b'AAD='), canonical=True)  # ty: ignore[unknown-argument]
+ 
+         # Verify that zero padding bits are accepted
+-        binascii.a2b_base64(self.type2test(b'AA=='), canonical=True)
+-        binascii.a2b_base64(self.type2test(b'AAA='), canonical=True)
++        binascii.a2b_base64(self.type2test(b'AA=='), canonical=True)  # ty: ignore[unknown-argument]
++        binascii.a2b_base64(self.type2test(b'AAA='), canonical=True)  # ty: ignore[unknown-argument]
+ 
+         # Full quads with no padding have no leftover bits -- always valid
+-        binascii.a2b_base64(self.type2test(b'AAAA'), canonical=True)
++        binascii.a2b_base64(self.type2test(b'AAAA'), canonical=True)  # ty: ignore[unknown-argument]
+ 
+     @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
+     @given(lambda: hypothesis.example(b''))
+@@ -432,35 +432,35 @@
+     def test_base64_canonical_roundtrip(self, payload):
+         # The encoder must always produce canonical output.
+         encoded = binascii.b2a_base64(payload, newline=False)
+-        decoded = binascii.a2b_base64(encoded, canonical=True)
++        decoded = binascii.a2b_base64(encoded, canonical=True)  # ty: ignore[unknown-argument]
+         self.assertEqual(decoded, payload)
+ 
+     def test_base64_alphabet(self):
+         alphabet = (b'!"#$%&\'()*+,-012345689@'
+                     b'ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr')
+         data = self.type2test(self.rawdata)
+-        encoded = binascii.b2a_base64(data, alphabet=alphabet)
+-        trans = bytes.maketrans(binascii.BASE64_ALPHABET, alphabet)
++        encoded = binascii.b2a_base64(data, alphabet=alphabet)  # ty: ignore[unknown-argument]
++        trans = bytes.maketrans(binascii.BASE64_ALPHABET, alphabet)  # ty: ignore[missing-attribute]
+         expected = binascii.b2a_base64(data).translate(trans)
+         self.assertEqual(encoded, expected)
+-        self.assertEqual(binascii.a2b_base64(encoded, alphabet=alphabet), self.rawdata)
+-        self.assertEqual(binascii.b2a_base64(data, alphabet=self.type2test(alphabet)), expected)
++        self.assertEqual(binascii.a2b_base64(encoded, alphabet=alphabet), self.rawdata)  # ty: ignore[unknown-argument]
++        self.assertEqual(binascii.b2a_base64(data, alphabet=self.type2test(alphabet)), expected)  # ty: ignore[unknown-argument]
+ 
+         data = self.type2test(b'')
+-        self.assertEqual(binascii.b2a_base64(data, alphabet=alphabet), b'\n')
+-        self.assertEqual(binascii.a2b_base64(data, alphabet=alphabet), b'')
++        self.assertEqual(binascii.b2a_base64(data, alphabet=alphabet), b'\n')  # ty: ignore[unknown-argument]
++        self.assertEqual(binascii.a2b_base64(data, alphabet=alphabet), b'')  # ty: ignore[unknown-argument]
+ 
+         for func in binascii.b2a_base64, binascii.a2b_base64:
+             with self.assertRaises(TypeError):
+-                func(data, alphabet=None)
++                func(data, alphabet=None)  # ty: ignore[unknown-argument]
+             with self.assertRaises(TypeError):
+-                func(data, alphabet=alphabet.decode())
++                func(data, alphabet=alphabet.decode())  # ty: ignore[unknown-argument]
+             with self.assertRaises(ValueError):
+-                func(data, alphabet=alphabet[:-1])
++                func(data, alphabet=alphabet[:-1])  # ty: ignore[unknown-argument]
+             with self.assertRaises(ValueError):
+-                func(data, alphabet=alphabet+b'?')
++                func(data, alphabet=alphabet+b'?')  # ty: ignore[unknown-argument]
+         with self.assertRaises(TypeError):
+-            binascii.a2b_base64(data, alphabet=bytearray(alphabet))
++            binascii.a2b_base64(data, alphabet=bytearray(alphabet))  # ty: ignore[unknown-argument, unresolved-reference]
+ 
+     def test_ascii85_valid(self):
+         # Test Ascii85 with valid data
+@@ -468,7 +468,7 @@
+         ASCII85_SUFFIX = b"~>"
+ 
+         # Interleave blocks of 4 null bytes and 4 spaces into test data
+-        rawdata = bytearray()
++        rawdata = bytearray()  # ty: ignore[unresolved-reference]
+         rawlines, i = [], 0
+         for k in range(1, len(self.rawdata) + 1):
+             b = b"\0\0\0\0" if k & 1 else b"    "
+@@ -486,12 +486,12 @@
+             lines = []
+             for rawline in rawlines:
+                 b = self.type2test(rawline)
+-                a = binascii.b2a_ascii85(b, foldspaces=foldspaces, adobe=adobe)
++                a = binascii.b2a_ascii85(b, foldspaces=foldspaces, adobe=adobe)  # ty: ignore[missing-attribute]
+                 lines.append(a)
+-            res = bytearray()
++            res = bytearray()  # ty: ignore[unresolved-reference]
+             for line in lines:
+                 a = self.type2test(line)
+-                b = binascii.a2b_ascii85(a, foldspaces=foldspaces, adobe=adobe)
++                b = binascii.a2b_ascii85(a, foldspaces=foldspaces, adobe=adobe)  # ty: ignore[missing-attribute]
+                 res += b
+             self.assertEqual(res, rawdata)
+ 
+@@ -510,48 +510,48 @@
+         for a, foldspaces, adobe, ignorechars in error_params:
+             kwargs = {"foldspaces": foldspaces, "adobe": adobe, "ignorechars": ignorechars}
+             with self.assertRaises(binascii.Error):
+-                binascii.a2b_ascii85(self.type2test(a), **kwargs)
++                binascii.a2b_ascii85(self.type2test(a), **kwargs)  # ty: ignore[missing-attribute]
+ 
+     def test_ascii85_invalid(self):
+         # Test Ascii85 with invalid characters interleaved
+         lines, i = [], 0
+         for k in range(1, len(self.rawdata) + 1):
+             b = self.type2test(self.rawdata[i:i + k])
+-            a = binascii.b2a_ascii85(b)
++            a = binascii.b2a_ascii85(b)  # ty: ignore[missing-attribute]
+             lines.append(a)
+             i += k
+             if i >= len(self.rawdata):
+                 break
+ 
+-        fillers = bytearray()
++        fillers = bytearray()  # ty: ignore[unresolved-reference]
+         valid = b"!\"#$%&'()*+,-./0123456789:;<=>?@" \
+                 b"ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstu" + b"z"
+         for i in range(256):
+             if i not in valid:
+                 fillers.append(i)
+         def addnoise(line):
+-            res = bytearray()
++            res = bytearray()  # ty: ignore[unresolved-reference]
+             for i in range(len(line)):
+                 res.append(line[i])
+                 for j in range(i, len(fillers), len(line)):
+                     res.append(fillers[j])
+             return res
+-        res = bytearray()
++        res = bytearray()  # ty: ignore[unresolved-reference]
+         for line in map(addnoise, lines):
+             a = self.type2test(line)
+-            b = binascii.a2b_ascii85(a, ignorechars=fillers)
++            b = binascii.a2b_ascii85(a, ignorechars=fillers)  # ty: ignore[missing-attribute]
+             res += b
+         self.assertEqual(res, self.rawdata)
+ 
+         # Test Ascii85 with only invalid characters
+         fillers = self.type2test(fillers)
+-        b = binascii.a2b_ascii85(fillers, ignorechars=fillers)
++        b = binascii.a2b_ascii85(fillers, ignorechars=fillers)  # ty: ignore[missing-attribute]
+         self.assertEqual(b, b"")
+ 
+     def test_ascii85_errors(self):
+         def _assertRegexTemplate(assert_regex, data, **kwargs):
+             with self.assertRaisesRegex(binascii.Error, assert_regex):
+-                binascii.a2b_ascii85(self.type2test(data), **kwargs)
++                binascii.a2b_ascii85(self.type2test(data), **kwargs)  # ty: ignore[missing-attribute]
+ 
+         def assertMissingDelimiter(data):
+             _assertRegexTemplate(r"(?i)end with b'~>'", data, adobe=True)
+@@ -622,16 +622,16 @@
+ 
+     def test_ascii85_wrapcol(self):
+         # Test Ascii85 splitting lines
+-        self._common_test_wrapcol(binascii.b2a_ascii85)
++        self._common_test_wrapcol(binascii.b2a_ascii85)  # ty: ignore[missing-attribute]
+ 
+         def assertEncode(a_expected, data, n, adobe=False):
+             b = self.type2test(data)
+-            a = binascii.b2a_ascii85(b, adobe=adobe, wrapcol=n)
++            a = binascii.b2a_ascii85(b, adobe=adobe, wrapcol=n)  # ty: ignore[missing-attribute]
+             self.assertEqual(a, a_expected)
+ 
+         def assertDecode(data, b_expected, adobe=False):
+             a = self.type2test(data)
+-            b = binascii.a2b_ascii85(a, adobe=adobe, ignorechars=b"\n")
++            b = binascii.a2b_ascii85(a, adobe=adobe, ignorechars=b"\n")  # ty: ignore[missing-attribute]
+             self.assertEqual(b, b_expected)
+ 
+         tests = [
+@@ -664,15 +664,15 @@
+         for i in range(1, len(rawdata) + 1):
+             padding = -i % 4
+             b = rawdata[:i]
+-            a_pad = binascii.b2a_ascii85(self.type2test(b), pad=True)
+-            b_pad = binascii.a2b_ascii85(self.type2test(a_pad))
++            a_pad = binascii.b2a_ascii85(self.type2test(b), pad=True)  # ty: ignore[missing-attribute]
++            b_pad = binascii.a2b_ascii85(self.type2test(a_pad))  # ty: ignore[missing-attribute]
+             b_pad_expected = b + b"\0" * padding
+             self.assertEqual(b_pad, b_pad_expected)
+ 
+         # Test Ascii85 short form groups with encode padding
+         def assertShortPad(data, expected, **kwargs):
+             data = self.type2test(data)
+-            res = binascii.b2a_ascii85(data, **kwargs)
++            res = binascii.b2a_ascii85(data, **kwargs)  # ty: ignore[missing-attribute]
+             self.assertEqual(res, expected)
+ 
+         assertShortPad(b"\0", b"!!", pad=False)
+@@ -694,8 +694,8 @@
+             data = self.type2test(data)
+             ignore = self.type2test(ignorechars)
+             with self.assertRaisesRegex(binascii.Error, r"(?i)Non-Ascii85 digit"):
+-                binascii.a2b_ascii85(data, **kwargs)
+-            res = binascii.a2b_ascii85(data, ignorechars=ignorechars, **kwargs)
++                binascii.a2b_ascii85(data, **kwargs)  # ty: ignore[missing-attribute]
++            res = binascii.a2b_ascii85(data, ignorechars=ignorechars, **kwargs)  # ty: ignore[missing-attribute]
+             self.assertEqual(res, expected)
+ 
+         assertIgnore(b"\n", b"", ignorechars=b"\n")
+@@ -711,7 +711,7 @@
+         lines, i = [], 0
+         for k in range(1, len(self.rawdata) + 1):
+             b = self.type2test(self.rawdata[i:i + k])
+-            a = binascii.b2a_base85(b)
++            a = binascii.b2a_base85(b)  # ty: ignore[missing-attribute]
+             lines.append(a)
+             i += k
+             if i >= len(self.rawdata):
+@@ -719,30 +719,30 @@
+         res = bytes()
+         for line in lines:
+             a = self.type2test(line)
+-            b = binascii.a2b_base85(a)
++            b = binascii.a2b_base85(a)  # ty: ignore[missing-attribute]
+             res += b
+         self.assertEqual(res, self.rawdata)
+ 
+         # Test decoding inputs with different length
+         # 1-char groups are rejected (encoding violation)
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base85(self.type2test(b'a'))
+-        self.assertEqual(binascii.a2b_base85(self.type2test(b'ab')), b'q')
+-        self.assertEqual(binascii.a2b_base85(self.type2test(b'abc')), b'qa')
+-        self.assertEqual(binascii.a2b_base85(self.type2test(b'abcd')),
++            binascii.a2b_base85(self.type2test(b'a'))  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.a2b_base85(self.type2test(b'ab')), b'q')  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.a2b_base85(self.type2test(b'abc')), b'qa')  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.a2b_base85(self.type2test(b'abcd')),  # ty: ignore[missing-attribute]
+                          b'qa\x9e')
+-        self.assertEqual(binascii.a2b_base85(self.type2test(b'abcde')),
++        self.assertEqual(binascii.a2b_base85(self.type2test(b'abcde')),  # ty: ignore[missing-attribute]
+                          b'qa\x9e\xb6')
+         # 6-char input = full 5-char group + trailing 1-char group (rejected)
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base85(self.type2test(b'abcdef'))
+-        self.assertEqual(binascii.a2b_base85(self.type2test(b'abcdefg')),
++            binascii.a2b_base85(self.type2test(b'abcdef'))  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.a2b_base85(self.type2test(b'abcdefg')),  # ty: ignore[missing-attribute]
+                          b'qa\x9e\xb6\x81')
+ 
+     def test_base85_errors(self):
+         def _assertRegexTemplate(assert_regex, data, **kwargs):
+             with self.assertRaisesRegex(binascii.Error, assert_regex):
+-                binascii.a2b_base85(self.type2test(data), **kwargs)
++                binascii.a2b_base85(self.type2test(data), **kwargs)  # ty: ignore[missing-attribute]
+ 
+         def assertNonBase85Data(data):
+             _assertRegexTemplate(r"(?i)bad base85 character", data)
+@@ -765,13 +765,13 @@
+         assertOverflow(b"|NsC0|NsC0|NsD0")
+ 
+     def test_base85_wrapcol(self):
+-        self._common_test_wrapcol(binascii.b2a_base85)
++        self._common_test_wrapcol(binascii.b2a_base85)  # ty: ignore[missing-attribute]
+         b = self.type2test(b'www.python.org')
+-        self.assertEqual(binascii.b2a_base85(b, wrapcol=10),
++        self.assertEqual(binascii.b2a_base85(b, wrapcol=10),  # ty: ignore[missing-attribute]
+                          b'cXxL#aCvlS\nZ*DGca%T')
+-        self.assertEqual(binascii.b2a_base85(b, wrapcol=14),
++        self.assertEqual(binascii.b2a_base85(b, wrapcol=14),  # ty: ignore[missing-attribute]
+                          b'cXxL#aCvlS\nZ*DGca%T')
+-        self.assertEqual(binascii.b2a_base85(b, wrapcol=1),
++        self.assertEqual(binascii.b2a_base85(b, wrapcol=1),  # ty: ignore[missing-attribute]
+                          b'cXxL#\naCvlS\nZ*DGc\na%T')
+ 
+     def test_base85_pad(self):
+@@ -780,38 +780,38 @@
+         for i in range(1, len(rawdata) + 1):
+             padding = -i % 4
+             b = rawdata[:i]
+-            a_pad = binascii.b2a_base85(self.type2test(b), pad=True)
+-            b_pad = binascii.a2b_base85(self.type2test(a_pad))
++            a_pad = binascii.b2a_base85(self.type2test(b), pad=True)  # ty: ignore[missing-attribute]
++            b_pad = binascii.a2b_base85(self.type2test(a_pad))  # ty: ignore[missing-attribute]
+             b_pad_expected = b + b"\0" * padding
+             self.assertEqual(b_pad, b_pad_expected)
+ 
+     def test_base85_ignorechars(self):
+-        a2b_base85 = binascii.a2b_base85
++        a2b_base85 = binascii.a2b_base85  # ty: ignore[missing-attribute]
+         self._common_test_ignorechars(a2b_base85)
+         eq = self.assertEqual
+         eq(a2b_base85(b'VPa\n !s\n', ignorechars=b' \n'), b'abcd')
+-        eq(a2b_base85(b'VPa\n !s\n', ignorechars=bytearray(b' \n')), b'abcd')
++        eq(a2b_base85(b'VPa\n !s\n', ignorechars=bytearray(b' \n')), b'abcd')  # ty: ignore[unresolved-reference]
+ 
+         eq(a2b_base85(b'A~[B];C', ignorechars=b';[]~'), b'"1\xa3\x15')
+         eq(a2b_base85(b'A~[B];C', ignorechars=b';[]~',
+-                      alphabet=binascii.Z85_ALPHABET), b'r\xd8dv')
++                      alphabet=binascii.Z85_ALPHABET), b'r\xd8dv')  # ty: ignore[missing-attribute]
+ 
+     def test_base85_alphabet(self):
+         alphabet = (b'0123456789abcdefghijklmnopqrstuvwxyz'
+                     b'ABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#')
+         data = self.type2test(self.rawdata)
+-        encoded = binascii.b2a_base85(data, alphabet=alphabet)
+-        trans = bytes.maketrans(binascii.BASE85_ALPHABET, alphabet)
+-        expected = binascii.b2a_base85(data).translate(trans)
++        encoded = binascii.b2a_base85(data, alphabet=alphabet)  # ty: ignore[missing-attribute]
++        trans = bytes.maketrans(binascii.BASE85_ALPHABET, alphabet)  # ty: ignore[missing-attribute]
++        expected = binascii.b2a_base85(data).translate(trans)  # ty: ignore[missing-attribute]
+         self.assertEqual(encoded, expected)
+-        self.assertEqual(binascii.a2b_base85(encoded, alphabet=alphabet), self.rawdata)
+-        self.assertEqual(binascii.b2a_base85(data, alphabet=self.type2test(alphabet)), expected)
++        self.assertEqual(binascii.a2b_base85(encoded, alphabet=alphabet), self.rawdata)  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.b2a_base85(data, alphabet=self.type2test(alphabet)), expected)  # ty: ignore[missing-attribute]
+ 
+         data = self.type2test(b'')
+-        self.assertEqual(binascii.b2a_base85(data, alphabet=alphabet), b'')
+-        self.assertEqual(binascii.a2b_base85(data, alphabet=alphabet), b'')
+-
+-        for func in binascii.b2a_base85, binascii.a2b_base85:
++        self.assertEqual(binascii.b2a_base85(data, alphabet=alphabet), b'')  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.a2b_base85(data, alphabet=alphabet), b'')  # ty: ignore[missing-attribute]
++
++        for func in binascii.b2a_base85, binascii.a2b_base85:  # ty: ignore[missing-attribute]
+             with self.assertRaises(TypeError):
+                 func(data, alphabet=None)
+             with self.assertRaises(TypeError):
+@@ -821,24 +821,24 @@
+             with self.assertRaises(ValueError):
+                 func(data, alphabet=alphabet+b'?')
+         with self.assertRaises(TypeError):
+-            binascii.a2b_base64(data, alphabet=bytearray(alphabet))
++            binascii.a2b_base64(data, alphabet=bytearray(alphabet))  # ty: ignore[unknown-argument, unresolved-reference]
+ 
+     def test_base85_canonical(self):
+         # Non-canonical encodings are accepted without canonical=True
+-        self.assertEqual(binascii.a2b_base85(b'VF'), b'a')
++        self.assertEqual(binascii.a2b_base85(b'VF'), b'a')  # ty: ignore[missing-attribute]
+ 
+         # 1-char partial groups are always rejected (encoding violation:
+         # no conforming encoder produces them)
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base85(b'V')
+-        with self.assertRaises(binascii.Error):
+-            binascii.a2b_base85(b'0')
++            binascii.a2b_base85(b'V')  # ty: ignore[missing-attribute]
++        with self.assertRaises(binascii.Error):
++            binascii.a2b_base85(b'0')  # ty: ignore[missing-attribute]
+ 
+         # Verify round-trip: encode then decode with canonical=True works
+         for data in [b'a', b'ab', b'abc', b'abcd', b'abcde',
+                      b'\x00', b'\xff', b'\x00\x00', b'\xff\xff\xff']:
+-            encoded = binascii.b2a_base85(data)
+-            decoded = binascii.a2b_base85(encoded, canonical=True)
++            encoded = binascii.b2a_base85(data)  # ty: ignore[missing-attribute]
++            decoded = binascii.a2b_base85(encoded, canonical=True)  # ty: ignore[missing-attribute]
+             self.assertEqual(decoded, data)
+ 
+         # Test non-canonical rejection for each partial group size
+@@ -848,27 +848,27 @@
+         # output byte, so we use b'ab\x00' whose canonical form allows
+         # a +1 that still decodes to the same 3 bytes.
+         for data in [b'a', b'ab', b'ab\x00']:
+-            canonical_enc = binascii.b2a_base85(data)
++            canonical_enc = binascii.b2a_base85(data)  # ty: ignore[missing-attribute]
+             non_canonical = (canonical_enc[:-1]
+                              + bytes([canonical_enc[-1] + 1]))
+             # Same decoded output without canonical check
+-            self.assertEqual(binascii.a2b_base85(non_canonical), data)
++            self.assertEqual(binascii.a2b_base85(non_canonical), data)  # ty: ignore[missing-attribute]
+             # Rejected with canonical=True
+             with self.assertRaises(binascii.Error):
+-                binascii.a2b_base85(non_canonical, canonical=True)
++                binascii.a2b_base85(non_canonical, canonical=True)  # ty: ignore[missing-attribute]
+ 
+         # Boundary bytes: \x00 and \xff for each partial group size
+         for data in [b'\x00', b'\x00\x00', b'\x00\x00\x00',
+                      b'\xff', b'\xff\xff', b'\xff\xff\xff']:
+-            canonical_enc = binascii.b2a_base85(data)
+-            binascii.a2b_base85(canonical_enc, canonical=True)
++            canonical_enc = binascii.b2a_base85(data)  # ty: ignore[missing-attribute]
++            binascii.a2b_base85(canonical_enc, canonical=True)  # ty: ignore[missing-attribute]
+ 
+         # Full 5-char groups are always canonical (no padding bits)
+         self.assertEqual(
+-            binascii.a2b_base85(b'VPa!s', canonical=True), b'abcd')
++            binascii.a2b_base85(b'VPa!s', canonical=True), b'abcd')  # ty: ignore[missing-attribute]
+ 
+         # Empty input is valid
+-        self.assertEqual(binascii.a2b_base85(b'', canonical=True), b'')
++        self.assertEqual(binascii.a2b_base85(b'', canonical=True), b'')  # ty: ignore[missing-attribute]
+ 
+     @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
+     @given(lambda: hypothesis.example(b''))
+@@ -876,8 +876,8 @@
+     @given(lambda: hypothesis.example(b'\xff\xff'))
+     @given(lambda: hypothesis.example(b'abc'))
+     def test_base85_canonical_roundtrip(self, payload):
+-        encoded = binascii.b2a_base85(payload)
+-        decoded = binascii.a2b_base85(encoded, canonical=True)
++        encoded = binascii.b2a_base85(payload)  # ty: ignore[missing-attribute]
++        decoded = binascii.a2b_base85(encoded, canonical=True)  # ty: ignore[missing-attribute]
+         self.assertEqual(decoded, payload)
+ 
+     @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary(min_size=1, max_size=3)))
+@@ -889,13 +889,13 @@
+         # yield exactly one encoding that both decodes to the original
+         # payload AND passes canonical=True.
+         hypothesis.assume(len(payload) % 4 != 0)
+-        canonical_enc = binascii.b2a_base85(payload)
+-        table = binascii.BASE85_ALPHABET
++        canonical_enc = binascii.b2a_base85(payload)  # ty: ignore[missing-attribute]
++        table = binascii.BASE85_ALPHABET  # ty: ignore[missing-attribute]
+         accepted = []
+         for digit in table:
+             candidate = canonical_enc[:-1] + bytes([digit])
+             try:
+-                result = binascii.a2b_base85(candidate, canonical=True)
++                result = binascii.a2b_base85(candidate, canonical=True)  # ty: ignore[missing-attribute]
+                 if result == payload:
+                     accepted.append(candidate)
+             except binascii.Error:
+@@ -904,56 +904,56 @@
+ 
+     def test_ascii85_canonical(self):
+         # Non-canonical encodings are accepted without canonical=True
+-        self.assertEqual(binascii.a2b_ascii85(b'@0'), b'a')
++        self.assertEqual(binascii.a2b_ascii85(b'@0'), b'a')  # ty: ignore[missing-attribute]
+ 
+         # 1-char partial groups are always rejected (PLRM encoding violation)
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_ascii85(b'@')
+-        with self.assertRaises(binascii.Error):
+-            binascii.a2b_ascii85(b'!')
++            binascii.a2b_ascii85(b'@')  # ty: ignore[missing-attribute]
++        with self.assertRaises(binascii.Error):
++            binascii.a2b_ascii85(b'!')  # ty: ignore[missing-attribute]
+ 
+         # Verify round-trip: encode then decode with canonical=True works
+         for data in [b'a', b'ab', b'abc', b'abcd', b'abcde',
+                      b'\x00', b'\xff', b'\x00\x00', b'\xff\xff\xff']:
+-            encoded = binascii.b2a_ascii85(data)
+-            decoded = binascii.a2b_ascii85(encoded, canonical=True)
++            encoded = binascii.b2a_ascii85(data)  # ty: ignore[missing-attribute]
++            decoded = binascii.a2b_ascii85(encoded, canonical=True)  # ty: ignore[missing-attribute]
+             self.assertEqual(decoded, data)
+ 
+         # Test non-canonical rejection for each partial group size.
+         # See test_base85_canonical for why b'ab\x00' is used for 3 bytes.
+         for data in [b'a', b'ab', b'ab\x00']:
+-            canonical_enc = binascii.b2a_ascii85(data)
++            canonical_enc = binascii.b2a_ascii85(data)  # ty: ignore[missing-attribute]
+             non_canonical = (canonical_enc[:-1]
+                              + bytes([canonical_enc[-1] + 1]))
+-            self.assertEqual(binascii.a2b_ascii85(non_canonical), data)
++            self.assertEqual(binascii.a2b_ascii85(non_canonical), data)  # ty: ignore[missing-attribute]
+             with self.assertRaises(binascii.Error):
+-                binascii.a2b_ascii85(non_canonical, canonical=True)
++                binascii.a2b_ascii85(non_canonical, canonical=True)  # ty: ignore[missing-attribute]
+ 
+         # Full 5-char groups are always canonical
+         self.assertEqual(
+-            binascii.a2b_ascii85(b'@:E_W', canonical=True), b'abcd')
++            binascii.a2b_ascii85(b'@:E_W', canonical=True), b'abcd')  # ty: ignore[missing-attribute]
+ 
+         # 'z' is the canonical form for all-zero groups per the PLRM.
+         # '!!!!!' decodes identically but is non-canonical.
+-        self.assertEqual(binascii.a2b_ascii85(b'!!!!!'), b'\x00' * 4)
+-        self.assertEqual(binascii.a2b_ascii85(b'z'), b'\x00' * 4)
++        self.assertEqual(binascii.a2b_ascii85(b'!!!!!'), b'\x00' * 4)  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.a2b_ascii85(b'z'), b'\x00' * 4)  # ty: ignore[missing-attribute]
+         self.assertEqual(
+-            binascii.a2b_ascii85(b'z', canonical=True), b'\x00' * 4)
+-        with self.assertRaises(binascii.Error):
+-            binascii.a2b_ascii85(b'!!!!!', canonical=True)
++            binascii.a2b_ascii85(b'z', canonical=True), b'\x00' * 4)  # ty: ignore[missing-attribute]
++        with self.assertRaises(binascii.Error):
++            binascii.a2b_ascii85(b'!!!!!', canonical=True)  # ty: ignore[missing-attribute]
+         # Multiple groups: z + !!!!! should fail
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_ascii85(b'z!!!!!', canonical=True)
++            binascii.a2b_ascii85(b'z!!!!!', canonical=True)  # ty: ignore[missing-attribute]
+         # Multiple z groups are fine
+         self.assertEqual(
+-            binascii.a2b_ascii85(b'zz', canonical=True), b'\x00' * 8)
++            binascii.a2b_ascii85(b'zz', canonical=True), b'\x00' * 8)  # ty: ignore[missing-attribute]
+ 
+         # Empty input is valid
+-        self.assertEqual(binascii.a2b_ascii85(b'', canonical=True), b'')
++        self.assertEqual(binascii.a2b_ascii85(b'', canonical=True), b'')  # ty: ignore[missing-attribute]
+ 
+         # Adobe-wrapped with canonical
+         self.assertEqual(
+-            binascii.a2b_ascii85(b'<~@:E_W~>', canonical=True, adobe=True),
++            binascii.a2b_ascii85(b'<~@:E_W~>', canonical=True, adobe=True),  # ty: ignore[missing-attribute]
+             b'abcd')
+ 
+     @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
+@@ -963,8 +963,8 @@
+     @given(lambda: hypothesis.example(b'\xff\xff'))
+     @given(lambda: hypothesis.example(b'abc'))
+     def test_ascii85_canonical_roundtrip(self, payload):
+-        encoded = binascii.b2a_ascii85(payload)
+-        decoded = binascii.a2b_ascii85(encoded, canonical=True)
++        encoded = binascii.b2a_ascii85(payload)  # ty: ignore[missing-attribute]
++        decoded = binascii.a2b_ascii85(encoded, canonical=True)  # ty: ignore[missing-attribute]
+         self.assertEqual(decoded, payload)
+ 
+     @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary(min_size=1, max_size=3)))
+@@ -973,13 +973,13 @@
+     @given(lambda: hypothesis.example(b'ab\x00'))
+     def test_ascii85_canonical_unique(self, payload):
+         hypothesis.assume(len(payload) % 4 != 0)
+-        canonical_enc = binascii.b2a_ascii85(payload)
++        canonical_enc = binascii.b2a_ascii85(payload)  # ty: ignore[missing-attribute]
+         # Ascii85 alphabet: '!' (33) through 'u' (117)
+         accepted = []
+         for digit in range(33, 118):
+             candidate = canonical_enc[:-1] + bytes([digit])
+             try:
+-                result = binascii.a2b_ascii85(candidate, canonical=True)
++                result = binascii.a2b_ascii85(candidate, canonical=True)  # ty: ignore[missing-attribute]
+                 if result == payload:
+                     accepted.append(candidate)
+             except binascii.Error:
+@@ -993,14 +993,14 @@
+         i = 0
+         while i < len(self.rawdata):
+             b = self.type2test(self.rawdata[i:i + step])
+-            a = binascii.b2a_base32(b)
++            a = binascii.b2a_base32(b)  # ty: ignore[missing-attribute]
+             lines.append(a)
+             i += step
+             step += 1
+         res = bytes()
+         for line in lines:
+             a = self.type2test(line)
+-            b = binascii.a2b_base32(a)
++            b = binascii.a2b_base32(a)  # ty: ignore[missing-attribute]
+             res += b
+         self.assertEqual(res, self.rawdata)
+ 
+@@ -1013,10 +1013,10 @@
+ 
+         def _assertRegexTemplate(assert_regex, data, good_padding_result=None, **kwargs):
+             with self.assertRaisesRegex(binascii.Error, assert_regex):
+-                binascii.a2b_base32(self.type2test(data), **kwargs)
++                binascii.a2b_base32(self.type2test(data), **kwargs)  # ty: ignore[missing-attribute]
+             if good_padding_result:
+                 fixed = self.type2test(_fixPadding(data))
+-                self.assertEqual(binascii.a2b_base32(fixed), good_padding_result)
++                self.assertEqual(binascii.a2b_base32(fixed), good_padding_result)  # ty: ignore[missing-attribute]
+ 
+         def assertNonBase32Data(*args):
+             _assertRegexTemplate(r"(?i)Only base32 data", *args)
+@@ -1159,39 +1159,39 @@
+         # Decoders MAY reject encoded data if the pad bits are not zero.
+ 
+         # Without canonical=True, non-zero padding bits are accepted
+-        self.assertEqual(binascii.a2b_base32(self.type2test(b'AB======')),
++        self.assertEqual(binascii.a2b_base32(self.type2test(b'AB======')),  # ty: ignore[missing-attribute]
+                          b'\x00')
+ 
+         # 2 data chars + "======": last char has 2 padding bits
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base32(self.type2test(b'AB======'), canonical=True)
+-        with self.assertRaises(binascii.Error):
+-            binascii.a2b_base32(self.type2test(b'AD======'), canonical=True)
++            binascii.a2b_base32(self.type2test(b'AB======'), canonical=True)  # ty: ignore[missing-attribute]
++        with self.assertRaises(binascii.Error):
++            binascii.a2b_base32(self.type2test(b'AD======'), canonical=True)  # ty: ignore[missing-attribute]
+ 
+         # 4 data chars + "====": last char has 4 padding bits
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base32(self.type2test(b'AAAB===='), canonical=True)
+-        with self.assertRaises(binascii.Error):
+-            binascii.a2b_base32(self.type2test(b'AAAP===='), canonical=True)
++            binascii.a2b_base32(self.type2test(b'AAAB===='), canonical=True)  # ty: ignore[missing-attribute]
++        with self.assertRaises(binascii.Error):
++            binascii.a2b_base32(self.type2test(b'AAAP===='), canonical=True)  # ty: ignore[missing-attribute]
+ 
+         # 5 data chars + "===": last char has 1 padding bit
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base32(self.type2test(b'AAAAB==='), canonical=True)
++            binascii.a2b_base32(self.type2test(b'AAAAB==='), canonical=True)  # ty: ignore[missing-attribute]
+ 
+         # 7 data chars + "=": last char has 3 padding bits
+         with self.assertRaises(binascii.Error):
+-            binascii.a2b_base32(self.type2test(b'AAAAAAB='), canonical=True)
+-        with self.assertRaises(binascii.Error):
+-            binascii.a2b_base32(self.type2test(b'AAAAAAH='), canonical=True)
++            binascii.a2b_base32(self.type2test(b'AAAAAAB='), canonical=True)  # ty: ignore[missing-attribute]
++        with self.assertRaises(binascii.Error):
++            binascii.a2b_base32(self.type2test(b'AAAAAAH='), canonical=True)  # ty: ignore[missing-attribute]
+ 
+         # Verify that zero padding bits are accepted
+-        binascii.a2b_base32(self.type2test(b'AA======'), canonical=True)
+-        binascii.a2b_base32(self.type2test(b'AAAA===='), canonical=True)
+-        binascii.a2b_base32(self.type2test(b'AAAAA==='), canonical=True)
+-        binascii.a2b_base32(self.type2test(b'AAAAAAA='), canonical=True)
++        binascii.a2b_base32(self.type2test(b'AA======'), canonical=True)  # ty: ignore[missing-attribute]
++        binascii.a2b_base32(self.type2test(b'AAAA===='), canonical=True)  # ty: ignore[missing-attribute]
++        binascii.a2b_base32(self.type2test(b'AAAAA==='), canonical=True)  # ty: ignore[missing-attribute]
++        binascii.a2b_base32(self.type2test(b'AAAAAAA='), canonical=True)  # ty: ignore[missing-attribute]
+ 
+         # Full octet with no padding -- always valid
+-        binascii.a2b_base32(self.type2test(b'AAAAAAAA'), canonical=True)
++        binascii.a2b_base32(self.type2test(b'AAAAAAAA'), canonical=True)  # ty: ignore[missing-attribute]
+ 
+     @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
+     @given(lambda: hypothesis.example(b''))
+@@ -1199,12 +1199,12 @@
+     @given(lambda: hypothesis.example(b'\xff\xff'))
+     @given(lambda: hypothesis.example(b'abc'))
+     def test_base32_canonical_roundtrip(self, payload):
+-        encoded = binascii.b2a_base32(payload)
+-        decoded = binascii.a2b_base32(encoded, canonical=True)
++        encoded = binascii.b2a_base32(payload)  # ty: ignore[missing-attribute]
++        decoded = binascii.a2b_base32(encoded, canonical=True)  # ty: ignore[missing-attribute]
+         self.assertEqual(decoded, payload)
+ 
+     def test_a2b_base32_padded(self):
+-        a2b_base32 = binascii.a2b_base32
++        a2b_base32 = binascii.a2b_base32  # ty: ignore[missing-attribute]
+         t = self.type2test
+         def check(data, expected):
+             if b'=' in data:
+@@ -1230,7 +1230,7 @@
+         check(b'MFRGGZD=F', b'abcde')
+ 
+     def test_b2a_base32_padded(self):
+-        b2a_base32 = binascii.b2a_base32
++        b2a_base32 = binascii.b2a_base32  # ty: ignore[missing-attribute]
+         t = self.type2test
+         self.assertEqual(b2a_base32(t(b''), padded=False), b'')
+         self.assertEqual(b2a_base32(t(b'a'), padded=False), b'ME')
+@@ -1240,21 +1240,21 @@
+         self.assertEqual(b2a_base32(t(b'abcde'), padded=False), b'MFRGGZDF')
+ 
+     def test_base32_wrapcol(self):
+-        self._common_test_wrapcol(binascii.b2a_base32)
++        self._common_test_wrapcol(binascii.b2a_base32)  # ty: ignore[missing-attribute]
+         b = self.type2test(b'www.python.org')
+-        self.assertEqual(binascii.b2a_base32(b, wrapcol=16),
++        self.assertEqual(binascii.b2a_base32(b, wrapcol=16),  # ty: ignore[missing-attribute]
+                          b'O53XOLTQPF2GQ33O\nFZXXEZY=')
+-        self.assertEqual(binascii.b2a_base32(b, wrapcol=23),
++        self.assertEqual(binascii.b2a_base32(b, wrapcol=23),  # ty: ignore[missing-attribute]
+                          b'O53XOLTQPF2GQ33O\nFZXXEZY=')
+-        self.assertEqual(binascii.b2a_base32(b, wrapcol=1),
++        self.assertEqual(binascii.b2a_base32(b, wrapcol=1),  # ty: ignore[missing-attribute]
+                          b'O53XOLTQ\nPF2GQ33O\nFZXXEZY=')
+ 
+     def test_base32_ignorechars(self):
+-        a2b_base32 = binascii.a2b_base32
++        a2b_base32 = binascii.a2b_base32  # ty: ignore[missing-attribute]
+         self._common_test_ignorechars(a2b_base32)
+         eq = self.assertEqual
+         eq(a2b_base32(b'MFRG\n GZDF\n', ignorechars=b' \n'), b'abcde')
+-        eq(a2b_base32(b'MFRG\n GZDF\n', ignorechars=bytearray(b' \n')), b'abcde')
++        eq(a2b_base32(b'MFRG\n GZDF\n', ignorechars=bytearray(b' \n')), b'abcde')  # ty: ignore[unresolved-reference]
+         eq(a2b_base32(b'M=======FRGGZDF', ignorechars=b'='), b'abcde')
+         eq(a2b_base32(b'MF======RGGZDF', ignorechars=b'='), b'abcde')
+         eq(a2b_base32(b'MFR=====GGZDF', ignorechars=b'='), b'abcde')
+@@ -1267,23 +1267,23 @@
+ 
+         eq(a2b_base32(b'A1B3C5W7Z9', ignorechars=b'19WZ'), b'\x00v.\xdb\xf9')
+         eq(a2b_base32(b'A1B3C5W7Z9', ignorechars=b'19WZ',
+-                      alphabet=binascii.BASE32HEX_ALPHABET), b'PV6\x14\xe9')
++                      alphabet=binascii.BASE32HEX_ALPHABET), b'PV6\x14\xe9')  # ty: ignore[missing-attribute]
+ 
+     def test_base32_alphabet(self):
+         alphabet = b'0Aa1Bb2Cc3Dd4Ee5Ff6Gg7Hh8Ii9JjKk'
+         data = self.type2test(self.rawdata)
+-        encoded = binascii.b2a_base32(data, alphabet=alphabet)
+-        trans = bytes.maketrans(binascii.BASE32_ALPHABET, alphabet)
+-        expected = binascii.b2a_base32(data).translate(trans)
++        encoded = binascii.b2a_base32(data, alphabet=alphabet)  # ty: ignore[missing-attribute]
++        trans = bytes.maketrans(binascii.BASE32_ALPHABET, alphabet)  # ty: ignore[missing-attribute]
++        expected = binascii.b2a_base32(data).translate(trans)  # ty: ignore[missing-attribute]
+         self.assertEqual(encoded, expected)
+-        self.assertEqual(binascii.a2b_base32(encoded, alphabet=alphabet), self.rawdata)
+-        self.assertEqual(binascii.b2a_base32(data, alphabet=self.type2test(alphabet)), expected)
++        self.assertEqual(binascii.a2b_base32(encoded, alphabet=alphabet), self.rawdata)  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.b2a_base32(data, alphabet=self.type2test(alphabet)), expected)  # ty: ignore[missing-attribute]
+ 
+         data = self.type2test(b'')
+-        self.assertEqual(binascii.b2a_base32(data, alphabet=alphabet), b'')
+-        self.assertEqual(binascii.a2b_base32(data, alphabet=alphabet), b'')
+-
+-        for func in binascii.b2a_base32, binascii.a2b_base32:
++        self.assertEqual(binascii.b2a_base32(data, alphabet=alphabet), b'')  # ty: ignore[missing-attribute]
++        self.assertEqual(binascii.a2b_base32(data, alphabet=alphabet), b'')  # ty: ignore[missing-attribute]
++
++        for func in binascii.b2a_base32, binascii.a2b_base32:  # ty: ignore[missing-attribute]
+             with self.assertRaises(TypeError):
+                 func(data, alphabet=None)
+             with self.assertRaises(TypeError):
+@@ -1293,7 +1293,7 @@
+             with self.assertRaises(ValueError):
+                 func(data, alphabet=alphabet+b'?')
+         with self.assertRaises(TypeError):
+-            binascii.a2b_base32(data, alphabet=bytearray(alphabet))
++            binascii.a2b_base32(data, alphabet=bytearray(alphabet))  # ty: ignore[missing-attribute, unresolved-reference]
+ 
+     def test_uu(self):
+         MAX_UU = 45
+@@ -1334,7 +1334,7 @@
+         self.assertEqual(binascii.a2b_uu(b'$`$-A=```\n'),
+                          binascii.a2b_uu(b'$ $-A=   \n'))
+         with self.assertRaises(TypeError):
+-            binascii.b2a_uu(b"", True)
++            binascii.b2a_uu(b"", True)  # ty: ignore[too-many-positional-arguments]
+ 
+     @given(lambda: hypothesis.given(
+         binary=hypothesis.strategies.binary(max_size=45),
+@@ -1405,9 +1405,9 @@
+         self._common_test_ignorechars(a2b_hex)
+         self._common_test_ignorechars(binascii.unhexlify)
+         eq = self.assertEqual
+-        eq(a2b_hex(b'A B\nC D\n', ignorechars=b' \n'), b'\xab\xcd')
+-        eq(a2b_hex(b'A B\nC D\n', ignorechars=bytearray(b' \n')), b'\xab\xcd')
+-        eq(a2b_hex(b'aBcD', ignorechars=b'ac'), b'\xab\xcd')
++        eq(a2b_hex(b'A B\nC D\n', ignorechars=b' \n'), b'\xab\xcd')  # ty: ignore[unknown-argument]
++        eq(a2b_hex(b'A B\nC D\n', ignorechars=bytearray(b' \n')), b'\xab\xcd')  # ty: ignore[unknown-argument, unresolved-reference]
++        eq(a2b_hex(b'aBcD', ignorechars=b'ac'), b'\xab\xcd')  # ty: ignore[unknown-argument]
+ 
+     def test_qp(self):
+         type2test = self.type2test
+@@ -1418,7 +1418,7 @@
+ 
+         # A test for SF bug 534347 (segfaults without the proper fix)
+         try:
+-            a2b_qp(b"", **{1:1})
++            a2b_qp(b"", **{1:1})  # ty: ignore[invalid-argument-type]
+         except TypeError:
+             pass
+         else:
+@@ -1591,24 +1591,24 @@
+     def test_b2a_base64_padded(self):
+         b2a_base64 = binascii.b2a_base64
+         t = self.type2test
+-        self.assertEqual(b2a_base64(t(b''), padded=False), b'\n')
+-        self.assertEqual(b2a_base64(t(b'a'), padded=False), b'YQ\n')
+-        self.assertEqual(b2a_base64(t(b'ab'), padded=False), b'YWI\n')
+-        self.assertEqual(b2a_base64(t(b'abc'), padded=False), b'YWJj\n')
++        self.assertEqual(b2a_base64(t(b''), padded=False), b'\n')  # ty: ignore[unknown-argument]
++        self.assertEqual(b2a_base64(t(b'a'), padded=False), b'YQ\n')  # ty: ignore[unknown-argument]
++        self.assertEqual(b2a_base64(t(b'ab'), padded=False), b'YWI\n')  # ty: ignore[unknown-argument]
++        self.assertEqual(b2a_base64(t(b'abc'), padded=False), b'YWJj\n')  # ty: ignore[unknown-argument]
+ 
+     def test_b2a_base64_wrapcol(self):
+         self._common_test_wrapcol(binascii.b2a_base64)
+         b = self.type2test(b'www.python.org')
+-        self.assertEqual(binascii.b2a_base64(b, wrapcol=8),
++        self.assertEqual(binascii.b2a_base64(b, wrapcol=8),  # ty: ignore[unknown-argument]
+                          b'd3d3LnB5\ndGhvbi5v\ncmc=\n')
+-        self.assertEqual(binascii.b2a_base64(b, wrapcol=11),
++        self.assertEqual(binascii.b2a_base64(b, wrapcol=11),  # ty: ignore[unknown-argument]
+                          b'd3d3LnB5\ndGhvbi5v\ncmc=\n')
+-        self.assertEqual(binascii.b2a_base64(b, wrapcol=8, newline=False),
++        self.assertEqual(binascii.b2a_base64(b, wrapcol=8, newline=False),  # ty: ignore[unknown-argument]
+                          b'd3d3LnB5\ndGhvbi5v\ncmc=')
+-        self.assertEqual(binascii.b2a_base64(b, wrapcol=1),
++        self.assertEqual(binascii.b2a_base64(b, wrapcol=1),  # ty: ignore[unknown-argument]
+                          b'd3d3\nLnB5\ndGhv\nbi5v\ncmc=\n')
+         b = self.type2test(b'')
+-        self.assertEqual(binascii.b2a_base64(b, wrapcol=8, newline=False), b'')
++        self.assertEqual(binascii.b2a_base64(b, wrapcol=8, newline=False), b'')  # ty: ignore[unknown-argument]
+ 
+     @given(lambda: hypothesis.given(
+         binary=hypothesis.strategies.binary(),
+@@ -1620,9 +1620,9 @@
+         self.assertConversion(binary, converted, restored, newline=newline)
+ 
+     def test_c_contiguity(self):
+-        m = memoryview(bytearray(b'noncontig'))
++        m = memoryview(bytearray(b'noncontig'))  # ty: ignore[unresolved-reference]
+         noncontig_writable = m[::-2]
+-        with self.assertRaises(BufferError):
++        with self.assertRaises(BufferError):  # ty: ignore[unresolved-reference]
+             binascii.b2a_hex(noncontig_writable)
+ 
+ 
+--- a/test/test_bool.py
++++ b/test/test_bool.py
+@@ -8,7 +8,7 @@
+ 
+     def test_subclass(self):
+         try:
+-            class C(bool):
++            class C(bool):  # ty: ignore[subclass-of-final-class]
+                 pass
+         except TypeError:
+             pass
+@@ -153,21 +153,21 @@
+         self.assertIs(not False, True)
+ 
+     def test_invert_warnings(self):
+-        with self.assertWarns(DeprecationWarning):
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
+             # We need to put the bool in a variable, because the constant
+             # ~False is evaluated at compile time due to constant folding;
+             # consequently the DeprecationWarning would be issued during
+             # module loading and not during test execution.
+             false = False
+-            self.assertEqual(~false, -1)
+-        with self.assertWarns(DeprecationWarning):
++            self.assertEqual(~false, -1)  # ty: ignore[deprecated]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
+             # also check that the warning is issued in case of constant
+             # folding at compile time
+             self.assertEqual(eval("~False"), -1)
+-        with self.assertWarns(DeprecationWarning):
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
+             true = True
+-            self.assertEqual(~true, -2)
+-        with self.assertWarns(DeprecationWarning):
++            self.assertEqual(~true, -2)  # ty: ignore[deprecated]
++        with self.assertWarns(DeprecationWarning):  # ty: ignore[unresolved-reference]
+             self.assertEqual(eval("~True"), -2)
+ 
+     def test_convert(self):
+@@ -182,7 +182,7 @@
+ 
+     def test_keyword_args(self):
+         with self.assertRaisesRegex(TypeError, 'keyword argument'):
+-            bool(x=10)
++            bool(x=10)  # ty: ignore[unknown-argument]
+ 
+     def test_format(self):
+         self.assertEqual("%d" % False, "0")
+@@ -195,8 +195,8 @@
+         self.assertIs(hasattr([], "wobble"), False)
+ 
+     def test_callable(self):
+-        self.assertIs(callable(len), True)
+-        self.assertIs(callable(1), False)
++        self.assertIs(callable(len), True)  # ty: ignore[unresolved-reference]
++        self.assertIs(callable(1), False)  # ty: ignore[unresolved-reference]
+ 
+     def test_isinstance(self):
+         self.assertIs(isinstance(True, bool), True)
+@@ -270,7 +270,7 @@
+             self.assertIs(bool(t), True)
+ 
+     def test_operator(self):
+-        import operator
++        import operator  # ty: ignore[import-not-found]
+         self.assertIs(operator.truth(0), False)
+         self.assertIs(operator.truth(1), True)
+         self.assertIs(operator.not_(1), False)
+@@ -285,19 +285,19 @@
+         self.assertIs(operator.is_not(True, False), True)
+ 
+     def test_marshal(self):
+-        import marshal
++        import marshal  # ty: ignore[import-not-found]
+         self.assertIs(marshal.loads(marshal.dumps(True)), True)
+         self.assertIs(marshal.loads(marshal.dumps(False)), False)
+ 
+     def test_pickle(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             self.assertIs(pickle.loads(pickle.dumps(True, proto)), True)
+             self.assertIs(pickle.loads(pickle.dumps(False, proto)), False)
+ 
+     def test_picklevalues(self):
+         # Test for specific backwards-compatible pickle values
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+         self.assertEqual(pickle.dumps(True, protocol=0), b"I01\n.")
+         self.assertEqual(pickle.dumps(False, protocol=0), b"I00\n.")
+         self.assertEqual(pickle.dumps(True, protocol=1), b"I01\n.")
+--- a/test/test_copy.py
++++ b/test/test_copy.py
+@@ -20,8 +20,8 @@
+     # Attempt full line coverage of copy.py from top to bottom
+ 
+     def test_exceptions(self):
+-        self.assertIs(copy.Error, copy.error)
+-        self.assertIsSubclass(copy.Error, Exception)
++        self.assertIs(copy.Error, copy.error)  # ty: ignore[missing-attribute]
++        self.assertIsSubclass(copy.Error, Exception)  # ty: ignore[missing-attribute]
+ 
+     # The copy() method
+ 
+@@ -45,7 +45,7 @@
+         class C(object):
+             def __new__(cls, foo):
+                 obj = object.__new__(cls)
+-                obj.foo = foo
++                obj.foo = foo  # ty: ignore[missing-attribute]
+                 return obj
+         def pickle_C(obj):
+             return (C, (obj.foo,))
+@@ -55,7 +55,7 @@
+         y = copy.copy(x)
+         self.assertIsNot(x, y)
+         self.assertEqual(type(y), C)
+-        self.assertEqual(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_copy_reduce_ex(self):
+         class C(object):
+@@ -94,7 +94,7 @@
+                     raise AttributeError(name)
+                 return object.__getattribute__(self, name)
+         x = C()
+-        self.assertRaises(copy.Error, copy.copy, x)
++        self.assertRaises(copy.Error, copy.copy, x)  # ty: ignore[missing-attribute]
+ 
+     # Type-specific _copy_xxx() methods
+ 
+@@ -146,9 +146,9 @@
+         self.assertIsNot(y, x)
+ 
+     def test_copy_frozendict(self):
+-        x = frozendict(x=1, y=2)
++        x = frozendict(x=1, y=2)  # ty: ignore[unresolved-reference]
+         self.assertIs(copy.copy(x), x)
+-        x = frozendict()
++        x = frozendict()  # ty: ignore[unresolved-reference]
+         self.assertIs(copy.copy(x), x)
+ 
+     def test_copy_set(self):
+@@ -168,11 +168,11 @@
+         self.assertIs(copy.copy(x), x)
+ 
+     def test_copy_bytearray(self):
+-        x = bytearray(b'abc')
+-        y = copy.copy(x)
+-        self.assertEqual(y, x)
+-        self.assertIsNot(y, x)
+-        x = bytearray()
++        x = bytearray(b'abc')  # ty: ignore[unresolved-reference]
++        y = copy.copy(x)
++        self.assertEqual(y, x)
++        self.assertIsNot(y, x)
++        x = bytearray()  # ty: ignore[unresolved-reference]
+         y = copy.copy(x)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+@@ -212,35 +212,35 @@
+         class C(int):
+             def __new__(cls, foo):
+                 self = int.__new__(cls)
+-                self.foo = foo
++                self.foo = foo  # ty: ignore[missing-attribute]
+                 return self
+             def __getnewargs__(self):
+-                return self.foo,
+-            def __eq__(self, other):
+-                return self.foo == other.foo
++                return self.foo,  # ty: ignore[missing-attribute]
++            def __eq__(self, other):
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
+         x = C(42)
+         y = copy.copy(x)
+         self.assertIsInstance(y, C)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+-        self.assertEqual(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_copy_inst_getnewargs_ex(self):
+         class C(int):
+             def __new__(cls, *, foo):
+                 self = int.__new__(cls)
+-                self.foo = foo
++                self.foo = foo  # ty: ignore[missing-attribute]
+                 return self
+             def __getnewargs_ex__(self):
+-                return (), {'foo': self.foo}
+-            def __eq__(self, other):
+-                return self.foo == other.foo
++                return (), {'foo': self.foo}  # ty: ignore[missing-attribute]
++            def __eq__(self, other):
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
+         x = C(foo=42)
+         y = copy.copy(x)
+         self.assertIsInstance(y, C)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+-        self.assertEqual(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_copy_inst_getstate(self):
+         class C:
+@@ -325,7 +325,7 @@
+         class C(object):
+             def __new__(cls, foo):
+                 obj = object.__new__(cls)
+-                obj.foo = foo
++                obj.foo = foo  # ty: ignore[missing-attribute]
+                 return obj
+         def pickle_C(obj):
+             return (C, (obj.foo,))
+@@ -335,7 +335,7 @@
+         y = copy.deepcopy(x)
+         self.assertIsNot(x, y)
+         self.assertEqual(type(y), C)
+-        self.assertEqual(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_reduce_ex(self):
+         class C(object):
+@@ -374,7 +374,7 @@
+                     raise AttributeError(name)
+                 return object.__getattribute__(self, name)
+         x = C()
+-        self.assertRaises(copy.Error, copy.deepcopy, x)
++        self.assertRaises(copy.Error, copy.deepcopy, x)  # ty: ignore[missing-attribute]
+ 
+     # Type-specific _deepcopy_xxx() methods
+ 
+@@ -447,14 +447,14 @@
+         self.assertIsNot(x["foo"], y["foo"])
+ 
+     def test_deepcopy_frozendict(self):
+-        x = frozendict({"foo": [1, 2], "bar": 3})
++        x = frozendict({"foo": [1, 2], "bar": 3})  # ty: ignore[unresolved-reference]
+         y = copy.deepcopy(x)
+         self.assertEqual(y, x)
+         self.assertIsNot(x, y)
+         self.assertIsNot(x["foo"], y["foo"])
+ 
+         # recursive frozendict
+-        x = frozendict(foo=[])
++        x = frozendict(foo=[])  # ty: ignore[unresolved-reference]
+         x['foo'].append(x)
+         y = copy.deepcopy(x)
+         self.assertEqual(y.keys(), x.keys())
+@@ -462,7 +462,7 @@
+         self.assertIsNot(x["foo"], y["foo"])
+         self.assertIs(y['foo'][0], y)
+ 
+-        x = frozendict(foo=[])
++        x = frozendict(foo=[])  # ty: ignore[unresolved-reference]
+         x['foo'].append(x)
+         x = x['foo']
+         y = copy.deepcopy(x)
+@@ -549,37 +549,37 @@
+         class C(int):
+             def __new__(cls, foo):
+                 self = int.__new__(cls)
+-                self.foo = foo
++                self.foo = foo  # ty: ignore[missing-attribute]
+                 return self
+             def __getnewargs__(self):
+-                return self.foo,
+-            def __eq__(self, other):
+-                return self.foo == other.foo
++                return self.foo,  # ty: ignore[missing-attribute]
++            def __eq__(self, other):
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
+         x = C([42])
+         y = copy.deepcopy(x)
+         self.assertIsInstance(y, C)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+-        self.assertEqual(y.foo, x.foo)
+-        self.assertIsNot(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_inst_getnewargs_ex(self):
+         class C(int):
+             def __new__(cls, *, foo):
+                 self = int.__new__(cls)
+-                self.foo = foo
++                self.foo = foo  # ty: ignore[missing-attribute]
+                 return self
+             def __getnewargs_ex__(self):
+-                return (), {'foo': self.foo}
+-            def __eq__(self, other):
+-                return self.foo == other.foo
++                return (), {'foo': self.foo}  # ty: ignore[missing-attribute]
++            def __eq__(self, other):
++                return self.foo == other.foo  # ty: ignore[missing-attribute]
+         x = C(foo=[42])
+         y = copy.deepcopy(x)
+         self.assertIsInstance(y, C)
+         self.assertEqual(y, x)
+         self.assertIsNot(y, x)
+-        self.assertEqual(y.foo, x.foo)
+-        self.assertIsNot(y.foo, x.foo)
++        self.assertEqual(y.foo, x.foo)  # ty: ignore[missing-attribute]
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_inst_getstate(self):
+         class C:
+@@ -636,10 +636,10 @@
+         class C:
+             pass
+         x = C()
+-        x.foo = x
+-        y = copy.deepcopy(x)
+-        self.assertIsNot(y, x)
+-        self.assertIs(y.foo, y)
++        x.foo = x  # ty: ignore[missing-attribute]
++        y = copy.deepcopy(x)
++        self.assertIsNot(y, x)
++        self.assertIs(y.foo, y)  # ty: ignore[missing-attribute]
+ 
+     # _reconstruct()
+ 
+@@ -658,7 +658,7 @@
+             def __reduce__(self):
+                 return (C, ())
+         x = C()
+-        x.foo = 42
++        x.foo = 42  # ty: ignore[missing-attribute]
+         y = copy.copy(x)
+         self.assertIs(y.__class__, x.__class__)
+         y = copy.deepcopy(x)
+@@ -671,12 +671,12 @@
+             def __eq__(self, other):
+                 return self.__dict__ == other.__dict__
+         x = C()
+-        x.foo = [42]
+-        y = copy.copy(x)
+-        self.assertEqual(y, x)
+-        y = copy.deepcopy(x)
+-        self.assertEqual(y, x)
+-        self.assertIsNot(y.foo, x.foo)
++        x.foo = [42]  # ty: ignore[missing-attribute]
++        y = copy.copy(x)
++        self.assertEqual(y, x)
++        y = copy.deepcopy(x)
++        self.assertEqual(y, x)
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_reconstruct_state_setstate(self):
+         class C(object):
+@@ -687,22 +687,22 @@
+             def __eq__(self, other):
+                 return self.__dict__ == other.__dict__
+         x = C()
+-        x.foo = [42]
+-        y = copy.copy(x)
+-        self.assertEqual(y, x)
+-        y = copy.deepcopy(x)
+-        self.assertEqual(y, x)
+-        self.assertIsNot(y.foo, x.foo)
++        x.foo = [42]  # ty: ignore[missing-attribute]
++        y = copy.copy(x)
++        self.assertEqual(y, x)
++        y = copy.deepcopy(x)
++        self.assertEqual(y, x)
++        self.assertIsNot(y.foo, x.foo)  # ty: ignore[missing-attribute]
+ 
+     @support.skip_if_huge_c_stack()
+     def test_reconstruct_reflexive(self):
+         class C(object):
+             pass
+         x = C()
+-        x.foo = x
+-        y = copy.deepcopy(x)
+-        self.assertIsNot(y, x)
+-        self.assertIs(y.foo, y)
++        x.foo = x  # ty: ignore[missing-attribute]
++        y = copy.deepcopy(x)
++        self.assertIsNot(y, x)
++        self.assertIs(y.foo, y)  # ty: ignore[missing-attribute]
+ 
+     # Additions for Python 2.3 and pickle protocol 2
+ 
+@@ -803,23 +803,23 @@
+         class C(list):
+             pass
+         x = C([[1, 2], 3])
+-        x.foo = [4, 5]
++        x.foo = [4, 5]  # ty: ignore[missing-attribute]
+         y = copy.copy(x)
+         self.assertEqual(list(x), list(y))
+-        self.assertEqual(x.foo, y.foo)
++        self.assertEqual(x.foo, y.foo)  # ty: ignore[missing-attribute]
+         self.assertIs(x[0], y[0])
+-        self.assertIs(x.foo, y.foo)
++        self.assertIs(x.foo, y.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_list_subclass(self):
+         class C(list):
+             pass
+         x = C([[1, 2], 3])
+-        x.foo = [4, 5]
++        x.foo = [4, 5]  # ty: ignore[missing-attribute]
+         y = copy.deepcopy(x)
+         self.assertEqual(list(x), list(y))
+-        self.assertEqual(x.foo, y.foo)
++        self.assertEqual(x.foo, y.foo)  # ty: ignore[missing-attribute]
+         self.assertIsNot(x[0], y[0])
+-        self.assertIsNot(x.foo, y.foo)
++        self.assertIsNot(x.foo, y.foo)  # ty: ignore[missing-attribute]
+ 
+     def test_copy_tuple_subclass(self):
+         class C(tuple):
+@@ -952,11 +952,11 @@
+             def m(self):
+                 pass
+         f = Foo()
+-        f.b = f.m
++        f.b = f.m  # ty: ignore[missing-attribute]
+         g = copy.deepcopy(f)
+-        self.assertEqual(g.m, g.b)
+-        self.assertIs(g.b.__self__, g)
+-        g.b()
++        self.assertEqual(g.m, g.b)  # ty: ignore[missing-attribute]
++        self.assertIs(g.b.__self__, g)  # ty: ignore[missing-attribute]
++        g.b()  # ty: ignore[missing-attribute]
+ 
+     def test_deepcopy_memo_none_result(self):
+         # Objects whose deepcopy result is None must still be memoized.
+@@ -973,42 +973,42 @@
+ class TestReplace(unittest.TestCase):
+ 
+     def test_unsupported(self):
+-        self.assertRaises(TypeError, copy.replace, 1)
+-        self.assertRaises(TypeError, copy.replace, [])
+-        self.assertRaises(TypeError, copy.replace, {})
++        self.assertRaises(TypeError, copy.replace, 1)  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, [])  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, {})  # ty: ignore[missing-attribute]
+         def f(): pass
+-        self.assertRaises(TypeError, copy.replace, f)
++        self.assertRaises(TypeError, copy.replace, f)  # ty: ignore[missing-attribute]
+         class A: pass
+-        self.assertRaises(TypeError, copy.replace, A)
+-        self.assertRaises(TypeError, copy.replace, A())
++        self.assertRaises(TypeError, copy.replace, A)  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, copy.replace, A())  # ty: ignore[missing-attribute]
+ 
+     def test_replace_method(self):
+         class A:
+             def __new__(cls, x, y=0):
+                 self = object.__new__(cls)
+-                self.x = x
+-                self.y = y
++                self.x = x  # ty: ignore[missing-attribute]
++                self.y = y  # ty: ignore[missing-attribute]
+                 return self
+ 
+             def __init__(self, *args, **kwargs):
+-                self.z = self.x + self.y
++                self.z = self.x + self.y  # ty: ignore[missing-attribute]
+ 
+             def __replace__(self, **changes):
+-                x = changes.get('x', self.x)
+-                y = changes.get('y', self.y)
++                x = changes.get('x', self.x)  # ty: ignore[missing-attribute]
++                y = changes.get('y', self.y)  # ty: ignore[missing-attribute]
+                 return type(self)(x, y)
+ 
+         attrs = attrgetter('x', 'y', 'z')
+         a = A(11, 22)
+-        self.assertEqual(attrs(copy.replace(a)), (11, 22, 33))
+-        self.assertEqual(attrs(copy.replace(a, x=1)), (1, 22, 23))
+-        self.assertEqual(attrs(copy.replace(a, y=2)), (11, 2, 13))
+-        self.assertEqual(attrs(copy.replace(a, x=1, y=2)), (1, 2, 3))
++        self.assertEqual(attrs(copy.replace(a)), (11, 22, 33))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, x=1)), (1, 22, 23))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, y=2)), (11, 2, 13))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(a, x=1, y=2)), (1, 2, 3))  # ty: ignore[missing-attribute]
+ 
+     def test_namedtuple(self):
+         from collections import namedtuple
+         from typing import NamedTuple
+-        PointFromCall = namedtuple('Point', 'x y', defaults=(0,))
++        PointFromCall = namedtuple('Point', 'x y', defaults=(0,))  # ty: ignore[mismatched-type-name]
+         class PointFromInheritance(PointFromCall):
+             pass
+         class PointFromClass(NamedTuple):
+@@ -1018,13 +1018,13 @@
+             with self.subTest(Point=Point):
+                 p = Point(11, 22)
+                 self.assertIsInstance(p, Point)
+-                self.assertEqual(copy.replace(p), (11, 22))
+-                self.assertIsInstance(copy.replace(p), Point)
+-                self.assertEqual(copy.replace(p, x=1), (1, 22))
+-                self.assertEqual(copy.replace(p, y=2), (11, 2))
+-                self.assertEqual(copy.replace(p, x=1, y=2), (1, 2))
++                self.assertEqual(copy.replace(p), (11, 22))  # ty: ignore[missing-attribute]
++                self.assertIsInstance(copy.replace(p), Point)  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, x=1), (1, 22))  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, y=2), (11, 2))  # ty: ignore[missing-attribute]
++                self.assertEqual(copy.replace(p, x=1, y=2), (1, 2))  # ty: ignore[missing-attribute]
+                 with self.assertRaisesRegex(TypeError, 'unexpected field name'):
+-                    copy.replace(p, x=1, error=2)
++                    copy.replace(p, x=1, error=2)  # ty: ignore[missing-attribute]
+ 
+     def test_dataclass(self):
+         from dataclasses import dataclass
+@@ -1035,12 +1035,12 @@
+ 
+         attrs = attrgetter('x', 'y')
+         c = C(11, 22)
+-        self.assertEqual(attrs(copy.replace(c)), (11, 22))
+-        self.assertEqual(attrs(copy.replace(c, x=1)), (1, 22))
+-        self.assertEqual(attrs(copy.replace(c, y=2)), (11, 2))
+-        self.assertEqual(attrs(copy.replace(c, x=1, y=2)), (1, 2))
++        self.assertEqual(attrs(copy.replace(c)), (11, 22))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, x=1)), (1, 22))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, y=2)), (11, 2))  # ty: ignore[missing-attribute]
++        self.assertEqual(attrs(copy.replace(c, x=1, y=2)), (1, 2))  # ty: ignore[missing-attribute]
+         with self.assertRaisesRegex(TypeError, 'unexpected keyword argument'):
+-            copy.replace(c, x=1, error=2)
++            copy.replace(c, x=1, error=2)  # ty: ignore[missing-attribute]
+ 
+ 
+ class MiscTestCase(unittest.TestCase):
+--- a/test/test_defaultdict.py
++++ b/test/test_defaultdict.py
+@@ -23,12 +23,12 @@
+         d1[14]
+         self.assertEqual(d1, {12: [42, 24], 13: [], 14: []})
+         self.assertTrue(d1[12] is not d1[13] is not d1[14])
+-        d2 = defaultdict(list, foo=1, bar=2)
++        d2 = defaultdict(list, foo=1, bar=2)  # ty: ignore[invalid-argument-type]
+         self.assertEqual(d2.default_factory, list)
+         self.assertEqual(d2, {"foo": 1, "bar": 2})
+         self.assertEqual(d2["foo"], 1)
+         self.assertEqual(d2["bar"], 2)
+-        self.assertEqual(d2[42], [])
++        self.assertEqual(d2[42], [])  # ty: ignore[invalid-argument-type]
+         self.assertIn("foo", d2)
+         self.assertIn("foo", d2.keys())
+         self.assertIn("bar", d2)
+@@ -37,13 +37,13 @@
+         self.assertIn(42, d2.keys())
+         self.assertNotIn(12, d2)
+         self.assertNotIn(12, d2.keys())
+-        d2.default_factory = list
++        d2.default_factory = list  # ty: ignore[invalid-assignment]
+         del d2.default_factory
+         self.assertEqual(d2.default_factory, None)
+         d2.default_factory = None
+         self.assertEqual(d2.default_factory, None)
+         try:
+-            d2[15]
++            d2[15]  # ty: ignore[invalid-argument-type]
+         except KeyError as err:
+             self.assertEqual(err.args, (15,))
+         else:
+@@ -144,7 +144,7 @@
+         self.assertRaises(TypeError, defaultdict, {})
+ 
+     def test_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         d = defaultdict(int)
+         d[1]
+@@ -173,17 +173,17 @@
+         self.assertEqual(list(i_ds), [1, 2, 0])
+ 
+         ds_i = dict(s) | i
+-        self.assertIs(ds_i.default_factory, int)
++        self.assertIs(ds_i.default_factory, int)  # ty: ignore[missing-attribute]
+         self.assertDictEqual(ds_i, {0: "zero", 1: 1, 2: 2})
+         self.assertEqual(list(ds_i), [0, 1, 2])
+ 
+         with self.assertRaises(TypeError):
+-            i | list(s.items())
++            i | list(s.items())  # ty: ignore[unsupported-operator]
+         with self.assertRaises(TypeError):
+-            list(s.items()) | i
++            list(s.items()) | i  # ty: ignore[unsupported-operator]
+ 
+         # We inherit a fine |= from dict, so just a few sanity checks here:
+-        i |= list(s.items())
++        i |= list(s.items())  # ty: ignore[unsupported-operator]
+         self.assertIs(i.default_factory, int)
+         self.assertDictEqual(i, {1: "one", 2: 2, 0: "zero"})
+         self.assertEqual(list(i), [1, 2, 0])
+--- a/test/test_json/test_decode.py
++++ b/test/test_json/test_decode.py
+@@ -74,7 +74,7 @@
+ 
+ 
+     def test_object_pairs_hook(self):
+-        from collections import OrderedDict
++        from collections import OrderedDict  # ty: ignore[missing-module-member]
+ 
+         s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
+         p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
+@@ -105,10 +105,10 @@
+ 
+         # Nested array in inner structure with object_hook
+         s = '{"xkd": [[1], [2], [3]]}'
+-        p = frozendict(xkd=((1,), (2,), (3,)))
+-        data = self.loads(s, object_hook=frozendict, array_hook=tuple)
++        p = frozendict(xkd=((1,), (2,), (3,)))  # ty: ignore[unresolved-reference]
++        data = self.loads(s, object_hook=frozendict, array_hook=tuple)  # ty: ignore[unresolved-reference]
+         self.assertEqual(data, p)
+-        self.assertEqual(type(data), frozendict)
++        self.assertEqual(type(data), frozendict)  # ty: ignore[unresolved-reference]
+         self.assertEqual(type(data["xkd"]), tuple)
+         for item in data["xkd"]:
+             self.assertEqual(type(item), tuple)
+@@ -140,7 +140,7 @@
+         self.check_keys_reuse(s, self.loads)
+         decoder = self.json.decoder.JSONDecoder()
+         self.check_keys_reuse(s, decoder.decode)
+-        self.assertFalse(decoder.memo)
++        self.assertFalse(decoder.memo)  # ty: ignore[missing-attribute]
+ 
+     def test_extra_data(self):
+         s = '[1, 2, 3]5'
+@@ -188,14 +188,14 @@
+                 self.loads('1' * (maxdigits + 1))
+ 
+     def test_explicit_cls_skips_json_decoder_default(self):
+-        import unittest.mock
++        import unittest.mock  # ty: ignore[import-not-found]
+ 
+         class CustomDecoder:
+             pass
+ 
+         with unittest.mock.patch.object(
+                 CustomDecoder, 'decode', create=True) as mock_decode:
+-            self.loads('{}', cls=CustomDecoder)
++            self.loads('{}', cls=CustomDecoder)  # ty: ignore[invalid-argument-type]
+         mock_decode.assert_called_once()
+ 
+ 
+--- a/test/test_json/test_unicode.py
++++ b/test/test_json/test_unicode.py
+@@ -104,7 +104,7 @@
+         self.assertRaises(TypeError, self.dumps, [b"hi"])
+ 
+     def test_bytes_decode(self):
+-        import codecs
++        import codecs  # ty: ignore[import-not-found]
+ 
+         for encoding, bom in [
+                 ('utf-8', codecs.BOM_UTF8),
+@@ -133,7 +133,7 @@
+         self.assertEqual(self.loads(b'57'), 57)
+ 
+     def test_object_pairs_hook_with_unicode(self):
+-        from collections import OrderedDict
++        from collections import OrderedDict  # ty: ignore[missing-module-member]
+ 
+         s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
+         p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
+--- a/test/test_named_expressions.py
++++ b/test/test_named_expressions.py
+@@ -753,7 +753,7 @@
+     def test_named_expression_scope_mangled_names(self):
+         class Foo:
+             def f(self_):
+-                global __x1
++                global __x1  # ty: ignore[unresolved-global]
+                 __x1 = 0
+                 [_Foo__x1 := 1 for a in [2]]
+                 self.assertEqual(__x1, 1)
+@@ -761,7 +761,7 @@
+                 self.assertEqual(__x1, 2)
+ 
+         Foo().f()
+-        self.assertEqual(_Foo__x1, 2)
++        self.assertEqual(_Foo__x1, 2)  # ty: ignore[unresolved-reference]
+ 
+ if __name__ == "__main__":
+     unittest.main()
+--- a/test/test_range.py
++++ b/test/test_range.py
+@@ -95,13 +95,13 @@
+                 TypeError,
+                 "range expected at least 1 argument, got 0"
+         ):
+-            range()
++            range()  # ty: ignore[no-matching-overload]
+ 
+         with self.assertRaisesRegex(
+                 TypeError,
+                 "range expected at most 3 arguments, got 6"
+         ):
+-            range(1, 2, 3, 4, 5, 6)
++            range(1, 2, 3, 4, 5, 6)  # ty: ignore[no-matching-overload]
+ 
+     def test_large_operands(self):
+         x = range(10**20, 10**20+10, 3)
+@@ -306,7 +306,7 @@
+         a = range(4)
+         self.assertRaises(BadExc, a.index, BadCmp())
+ 
+-        self.assertEqual(range(10).index(ALWAYS_EQ), 0)
++        self.assertEqual(range(10).index(ALWAYS_EQ), 0)  # ty: ignore[invalid-argument-type]
+ 
+     def test_user_index_method(self):
+         bignum = 2*sys.maxsize
+@@ -362,7 +362,7 @@
+         self.assertEqual(len(range(sys.maxsize, sys.maxsize+10)), 10)
+ 
+     def test_count_user_equality(self):
+-        self.assertEqual(range(10).count(ALWAYS_EQ), 10)
++        self.assertEqual(range(10).count(ALWAYS_EQ), 10)  # ty: ignore[invalid-argument-type]
+ 
+     def test_repr(self):
+         self.assertEqual(repr(range(1)), 'range(0, 1)')
+@@ -370,7 +370,7 @@
+         self.assertEqual(repr(range(1, 2, 3)), 'range(1, 2, 3)')
+ 
+     def test_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         testcases = [(13,), (0, 11), (-22, 10), (20, 3, -1),
+                      (13, 21, 3), (-2, 2, 2), (2**65, 2**65+2)]
+@@ -382,7 +382,7 @@
+                                      list(r))
+ 
+     def test_iterator_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         testcases = [(13,), (0, 11), (-22, 10), (20, 3, -1), (13, 21, 3),
+                      (-2, 2, 2)]
+@@ -414,18 +414,18 @@
+                     self.assertEqual(list(it), data[1:])
+ 
+     def test_iterator_pickling_overflowing_index(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             with self.subTest(proto=proto):
+                 it = iter(range(2**32 + 2))
+-                it.__setstate__(2**32 + 1)  # undocumented way to advance an iterator
++                it.__setstate__(2**32 + 1)  # undocumented way to advance an iterator  # ty: ignore[missing-attribute]
+                 d = pickle.dumps(it, proto)
+                 it = pickle.loads(d)
+                 self.assertEqual(next(it), 2**32 + 1)
+ 
+     def test_exhausted_iterator_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             r = range(2**65, 2**65+2)
+@@ -440,7 +440,7 @@
+             self.assertEqual(list(i2), [])
+ 
+     def test_large_exhausted_iterator_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             r = range(20)
+@@ -455,7 +455,7 @@
+             self.assertEqual(list(i2), [])
+ 
+     def test_iterator_unpickle_compat(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         testcases = [
+             b'c__builtin__\niter\n(c__builtin__\nxrange\n(I10\nI20\nI2\ntRtRI2\nb.',
+@@ -476,16 +476,16 @@
+ 
+     def test_iterator_setstate(self):
+         it = iter(range(10, 20, 2))
+-        it.__setstate__(2)
++        it.__setstate__(2)  # ty: ignore[missing-attribute]
+         self.assertEqual(list(it), [14, 16, 18])
+         it = reversed(range(10, 20, 2))
+-        it.__setstate__(3)
++        it.__setstate__(3)  # ty: ignore[missing-attribute]
+         self.assertEqual(list(it), [12, 10])
+         it = iter(range(-2**65, 20, 2))
+-        it.__setstate__(2**64 + 7)
++        it.__setstate__(2**64 + 7)  # ty: ignore[missing-attribute]
+         self.assertEqual(list(it), [14, 16, 18])
+         it = reversed(range(10, 2**65, 2))
+-        it.__setstate__(2**64 - 7)
++        it.__setstate__(2**64 - 7)  # ty: ignore[missing-attribute]
+         self.assertEqual(list(it), [12, 10])
+ 
+     def test_iterator_invalid_setstate(self):
+@@ -496,14 +496,14 @@
+                 with self.subTest(invalid_value=invalid_value, range=rng_name):
+                     it = iter(rng)
+                     with self.assertRaises(TypeError):
+-                        it.__setstate__(invalid_value)
++                        it.__setstate__(invalid_value)  # ty: ignore[missing-attribute]
+ 
+     def test_odd_bug(self):
+         # This used to raise a "SystemError: NULL result without error"
+         # because the range validation step was eating the exception
+         # before NULL was returned.
+         with self.assertRaises(TypeError):
+-            range([], 1, -1)
++            range([], 1, -1)  # ty: ignore[invalid-argument-type]
+ 
+     def test_types(self):
+         # Non-integer objects *equal* to any of the range's items are supposed
+@@ -694,13 +694,13 @@
+ 
+         # Order comparisons are not implemented for ranges.
+         with self.assertRaises(TypeError):
+-            range(0) < range(0)
++            range(0) < range(0)  # ty: ignore[unsupported-operator]
+         with self.assertRaises(TypeError):
+-            range(0) > range(0)
++            range(0) > range(0)  # ty: ignore[unsupported-operator]
+         with self.assertRaises(TypeError):
+-            range(0) <= range(0)
++            range(0) <= range(0)  # ty: ignore[unsupported-operator]
+         with self.assertRaises(TypeError):
+-            range(0) >= range(0)
++            range(0) >= range(0)  # ty: ignore[unsupported-operator]
+ 
+     def test_comparison_large_operands(self):
+         # Huge integers aren't a problem.

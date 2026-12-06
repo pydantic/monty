@@ -481,12 +481,12 @@ try:
     '%f' % 1j
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'must be real number, not complex'
+    assert str(exc) == 'format argument: %f requires a real number, not complex'
 try:
     '%d' % 1j
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == '%d format: a real number is required, not complex'
+    assert str(exc) == 'format argument: %d requires a real number, not complex'
 
 # === Standard library interplay ===
 import copy

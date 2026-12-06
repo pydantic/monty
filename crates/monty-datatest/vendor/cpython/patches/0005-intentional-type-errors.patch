@@ -1,24 +1,9 @@
-Keep upstream runtime probes that intentionally violate stdlib stubs: keyword lists, invalid arguments, and the integer textwrap flag.
+Keep upstream runtime probes that intentionally violate stdlib stubs: invalid arguments and the integer textwrap flag.
 Suppress missing API diagnostics in fnmatch methods excluded from Monty runtime execution.
 Declare the textwrap fixture attribute initialized by subclasses.
 
 --- a/test/test_fnmatch.py
 +++ b/test/test_fnmatch.py
-@@ -56,10 +56,10 @@
-         check('a' * 50 + 'b', '*a*a*a*a*a*a*a*a*a*a', False)
- 
-     def test_mix_bytes_str(self):
--        self.assertRaises(TypeError, fnmatch, 'test', b'*')
--        self.assertRaises(TypeError, fnmatch, b'test', '*')
--        self.assertRaises(TypeError, fnmatchcase, 'test', b'*')
--        self.assertRaises(TypeError, fnmatchcase, b'test', '*')
-+        self.assertRaises(TypeError, fnmatch, 'test', b'*')  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, fnmatch, b'test', '*')  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, fnmatchcase, 'test', b'*')  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, fnmatchcase, b'test', '*')  # ty: ignore[invalid-argument-type]
- 
-     def test_fnmatchcase(self):
-         check = self.check_match
 @@ -93,7 +93,7 @@
          check('usr\\bin', 'usr\\bin')
  
@@ -59,17 +44,6 @@ Declare the textwrap fixture attribute initialized by subclasses.
  
          blocks = ['a^b', '***', '?', '?', '[a-z]', '[1-9]', '*', '++', '[[a']
          parts, star_indices = _translate(''.join(blocks), '*', '.')
-@@ -329,8 +329,8 @@
-                          [b'Python', b'Perl'])
- 
-     def test_mix_bytes_str(self):
--        self.assertRaises(TypeError, filter, ['test'], b'*')
--        self.assertRaises(TypeError, filter, [b'test'], '*')
-+        self.assertRaises(TypeError, filter, ['test'], b'*')  # ty: ignore[invalid-argument-type]
-+        self.assertRaises(TypeError, filter, [b'test'], '*')  # ty: ignore[invalid-argument-type]
- 
-     def test_case(self):
-         self.assertEqual(filter(['Test.py', 'Test.rb', 'Test.PL'], '*.p*'),
 @@ -348,7 +348,7 @@
  class FilterFalseTestCase(unittest.TestCase):
  
@@ -115,19 +89,6 @@ Declare the textwrap fixture attribute initialized by subclasses.
  
      # This is probably an accident of the current implementation, but should be
      # preserved for backward compatibility.
-@@ -46,10 +46,10 @@
-         self.assertIn("_", keyword.softkwlist)
- 
-     def test_keywords_are_sorted(self):
--        self.assertListEqual(sorted(keyword.kwlist), keyword.kwlist)
-+        self.assertListEqual(sorted(keyword.kwlist), keyword.kwlist)  # ty: ignore[invalid-argument-type]
- 
-     def test_softkeywords_are_sorted(self):
--        self.assertListEqual(sorted(keyword.softkwlist), keyword.softkwlist)
-+        self.assertListEqual(sorted(keyword.softkwlist), keyword.softkwlist)  # ty: ignore[invalid-argument-type]
- 
- 
- if __name__ == "__main__":
 --- a/test/test_textwrap.py
 +++ b/test/test_textwrap.py
 @@ -15,6 +15,8 @@

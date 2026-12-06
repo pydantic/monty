@@ -7,8 +7,8 @@ use crate::heap::{Heap, HeapRead, HeapReadMut, HeapReader, HeapView};
 /// Local external data remains accessible across unrelated heap operations.
 #[test]
 fn protected_shared_borrow() {
-    let mut heap = Heap::new(16, ResourceTracker::default());
-    HeapReader::with(&mut heap, &mut (), |heap, ()| {
+    let mut heap = Heap::new(16);
+    HeapReader::with(&mut heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let source = Box::new(123_u64);
         let protected = heap.protect(&*source);
         let read: &HeapRead<'_, u64> = &protected;
@@ -21,8 +21,8 @@ fn protected_shared_borrow() {
 /// Aliases of a mutable capability serialize payload access through the reader.
 #[test]
 fn protected_mutable_borrow() {
-    let mut heap = Heap::new(16, ResourceTracker::default());
-    HeapReader::with(&mut heap, &mut (), |heap, ()| {
+    let mut heap = Heap::new(16);
+    HeapReader::with(&mut heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = Box::new(123_u64);
         {
             let protected = heap.protect_mut(&mut *source);
@@ -42,8 +42,8 @@ fn protected_mutable_borrow() {
 /// Nested field and slice projections remain usable within their source borrow.
 #[test]
 fn protected_projections() {
-    let mut heap = Heap::new(16, ResourceTracker::default());
-    HeapReader::with(&mut heap, &mut (), |heap, ()| {
+    let mut heap = Heap::new(16);
+    HeapReader::with(&mut heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = (vec![123_u64], Box::new(456_u64));
         {
             let protected = heap.protect(&source);
@@ -69,8 +69,8 @@ fn protected_projections() {
 /// Projections resolve fresh allocations after mutation through an aliased parent.
 #[test]
 fn projections_follow_replacement() {
-    let mut heap = Heap::new(16, ResourceTracker::default());
-    HeapReader::with(&mut heap, &mut (), |heap, ()| {
+    let mut heap = Heap::new(16);
+    HeapReader::with(&mut heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = (vec![123_u64], Box::new(456_u64));
         let protected = heap.protect_mut(&mut source);
         let read: &HeapReadMut<'_, (Vec<u64>, Box<u64>)> = &protected;
