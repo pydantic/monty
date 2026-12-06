@@ -1267,6 +1267,35 @@ impl PrintWriterCallback for CpuConsumingOutput {
     }
 }
 
+#[test]
+fn timeout_before_crc_seed_callback() {
+    for checksum in ["crc32", "crc_hqx"] {
+        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        repl.feed_run(
+            "import binascii\nclass Seed:\n    def __index__(self):\n        print('callback', end='')\n        return 0\nseed = Seed()",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+
+        let budget = Duration::from_millis(50);
+        repl.tracker_mut().set_max_feed_duration(budget);
+        let mut printed = CpuConsumingOutput {
+            output: String::new(),
+            burn: Some(budget * 2),
+        };
+        let exc = repl
+            .feed_run(
+                &format!("print('ready', end='')\nbinascii.{checksum}(b'data', seed)"),
+                vec![],
+                PrintWriter::Callback(&mut printed),
+            )
+            .expect_err("the elapsed budget must prevent the seed callback from running");
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{checksum}");
+        assert_eq!(printed.output, "ready", "{checksum}");
+    }
+}
+
 /// A `default_factory` re-enters `run()` with a fresh dispatch countdown, so a
 /// construction whose factories are each shorter than the interval reaches no
 /// checkpoint of its own. The binder therefore polls the clock itself, like

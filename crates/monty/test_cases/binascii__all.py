@@ -235,6 +235,33 @@ try:
 except TypeError as exc:
     assert str(exc) == "'float' object cannot be interpreted as an integer"
 
+
+# === CRC seed index protocol ===
+class CrcIndex:
+    def __index__(self):
+        return (1 << 100) + 37
+
+
+class FailingCrcIndex:
+    def __index__(self):
+        raise ValueError('index called')
+
+
+for crc in (binascii.crc32, binascii.crc_hqx):
+    assert crc(b'abc', CrcIndex()) == crc(b'abc', 37)
+
+    try:
+        crc('abc', FailingCrcIndex())
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == "a bytes-like object is required, not 'str'"
+
+    try:
+        crc(b'abc', FailingCrcIndex())
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == 'index called'
+
 # === b2a_uu ===
 assert binascii.b2a_uu(b'a') == b'!80  \n'
 assert binascii.b2a_uu(b'ab') == b'"86( \n'

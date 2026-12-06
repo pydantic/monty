@@ -585,6 +585,8 @@ datetime.date.fromordinal(738900)
 dt_replaced = dt_date.replace(year=2025)
 assert_type(dt_replaced, datetime.date)
 
+assert_type(dt_date.timetuple().tm_year, int)
+
 # date arithmetic
 dt_delta = datetime.timedelta(days=1)
 dt_date2 = dt_date + dt_delta
@@ -632,7 +634,7 @@ assert_type(td4, datetime.timedelta)
 
 # datetime construction
 dt = datetime.datetime(2024, 1, 15, 12, 30, 45)
-assert_type(dt, datetime.datetime)
+assert_type(dt, datetime.datetime[None])
 
 # datetime properties
 check_int(dt.year)
@@ -647,19 +649,20 @@ check_int(dt.microsecond)
 check_str(dt.isoformat())
 check_str(dt.strftime('%Y-%m-%d %H:%M:%S'))
 check_float(dt.timestamp())
+assert_type(dt.timetuple().tm_year, int)
 dt_d = dt.date()
 assert_type(dt_d, datetime.date)
 dt_t = dt.time()
 assert_type(dt_t, datetime.time)
 
-# datetime classmethods (return Unknown due to type checker limitations)
-datetime.datetime.now()
+# datetime classmethods
+assert_type(datetime.datetime.now(), datetime.datetime[None])
 datetime.datetime.strptime('2024-01-15', '%Y-%m-%d')
 datetime.datetime.fromtimestamp(1000000.0)
 
 # datetime replace
 dt_rep = dt.replace(year=2025)
-assert_type(dt_rep, datetime.datetime)
+assert_type(dt_rep, datetime.datetime[None])
 
 # timezone
 utc = datetime.timezone.utc
@@ -865,10 +868,13 @@ def annotated(x: int) -> str:
 forward = annotationlib.ForwardRef('Later', owner=annotated)
 assert_type(forward.__forward_arg__, str)
 assert_type(forward.__owner__, object)
+assert_type(annotationlib.Format.STRING, int)
 forward.evaluate(format=annotationlib.Format.STRING)
+forward.evaluate(format=4)
 annotationlib.get_annotations(annotated, format=annotationlib.Format.STRING)
-assert_type(annotationlib.get_annotations(annotated), dict[str, Any])
+assert_type(annotationlib.get_annotations(annotated, format=1), dict[str, Any])
 assert_type(get_type_hints(annotated, format=annotationlib.Format.FORWARDREF), dict[str, Any])
+assert_type(get_type_hints(annotated, format=4), dict[str, Any])
 
 # === typing.cast ===
 assert_type(cast(int, 'x'), int)

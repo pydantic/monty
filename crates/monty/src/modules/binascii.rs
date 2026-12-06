@@ -209,7 +209,11 @@ fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // 2**32 rather than rejecting one out of range.
     let seed = match crc {
         None => 0,
-        Some(value) => wrapping_u32(value, vm)?,
+        Some(value) => {
+            // CPython validates the buffer before calling the seed's __index__.
+            data.try_as_bytes(vm)?;
+            wrapping_u32(value, vm)?
+        }
     };
     let checksum = crc32(data.try_as_bytes(vm)?, seed);
     Ok(Value::Int(i64::from(checksum)))
@@ -222,6 +226,7 @@ fn call_crc_hqx(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(crc, vm);
 
+    data.try_as_bytes(vm)?;
     // The `I` format takes the seed modulo 2**32, then the body narrows it to
     // the 16 bits the register holds — so `-1` and `0xffff` seed alike.
     let seed = u16::try_from(wrapping_u32(crc, vm)? & 0xffff).expect("masked below 2**16");
@@ -420,12 +425,18 @@ struct A2bQpArgs {
 /// Reduces an `int` to the `unsigned int` CPython's `I` format takes, which
 /// wraps modulo 2**32 rather than rejecting a value out of range — so a
 /// negative or huge `crc` seed is accepted, as CPython accepts it.
-fn wrapping_u32(value: &Value, vm: &VM<'_>) -> RunResult<u32> {
-    match value.py_value(vm) {
-        PyValue::Int(integer) => Ok(integer.wrapping_u32(vm)),
-        PyValue::Bool(value) => Ok(u32::from(value)),
-        _ => Err(ExcType::type_error_not_integer(&value.py_type_name(vm))),
+fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
+    // A user-defined __index__ can re-enter dispatch with a fresh checkpoint countdown.
+    if value.is_instance(vm.heap) {
+        vm.heap.tracker().check_time()?;
     }
+    let index = value.py_index(vm)?;
+    defer_drop!(index, vm);
+    Ok(match index.py_value(vm) {
+        PyValue::Int(integer) => integer.wrapping_u32(vm),
+        PyValue::Bool(value) => u32::from(value),
+        _ => unreachable!("py_index returned a non-integer"),
+    })
 }
 
 /// Encodes bytes as lowercase hex, inserting `sep` every `bytes_per_sep` bytes.
