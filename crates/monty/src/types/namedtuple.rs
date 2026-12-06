@@ -54,7 +54,7 @@ use crate::{
         sequence::SequenceItems,
         slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
         str::PyStr,
-        tuple::TupleVec,
+        tuple::{TupleVec, tuple_items_allocation_size},
     },
     value::{EitherStr, Value},
 };
@@ -451,26 +451,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     /// CPython (the field names describe one instance only, so they cannot
     /// survive concatenation). A non-tuple-like right operand returns `None`.
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other_items) = cloned_tuple_like_items(other, vm)? else {
+        let Some(other) = other.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) else {
             return Ok(None);
         };
-        let mut other_items = DropGuard::new(other_items, vm);
-        let mut items = self.cloned_items(other_items.ctx(), TupleVec::with_capacity)?;
-        items.extend(other_items.into_inner());
-        Ok(Some(Tuple::allocate(items, vm.heap)))
+        let items = SequenceItems::from_slice(self.get(vm.heap).items());
+        concatenate_tuple_items(items, other, vm.heap).map(Some)
     }
 
     /// Reflected concatenation (`tuple + namedtuple`), reached when the left
     /// tuple's `py_add_impl` declined the namedtuple right operand.
     fn py_radd_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(items) = cloned_tuple_like_items(other, vm)? else {
+        let Some(other) = other.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) else {
             return Ok(None);
         };
-        let mut items = DropGuard::new(items, vm);
-        let self_items = self.cloned_items(items.ctx(), TupleVec::with_capacity)?;
-        let mut items = items.into_inner();
-        items.extend(self_items);
-        Ok(Some(Tuple::allocate(items, vm.heap)))
+        let items = SequenceItems::from_slice(self.get(vm.heap).items());
+        concatenate_tuple_items(other, items, vm.heap).map(Some)
     }
 
     /// `namedtuple * int` — repetition into a plain tuple, matching CPython's
@@ -1112,12 +1107,20 @@ pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> Ru
     result.unwrap_or_else(|| Ok(CmpOrder::Ordered(a_len.cmp(&b_len))))
 }
 
-/// Clones the items of a plain or named tuple for concatenation.
-fn cloned_tuple_like_items(value: &Value, vm: &VM<'_>) -> RunResult<Option<TupleVec>> {
-    let items = value.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id)));
+/// Checks and reserves the full result buffer before cloning either operand.
+fn concatenate_tuple_items(
+    left: SequenceItems<'_>,
+    right: SequenceItems<'_>,
+    heap: &HeapReader<'_>,
+) -> RunResult<Value> {
+    let len = left.len().saturating_add(right.len());
+    heap.tracker().check_allocation(tuple_items_allocation_size(len))?;
+    let mut items = TupleVec::new();
     items
-        .map(|items| items.collect_cloned(vm.heap, TupleVec::with_capacity))
-        .transpose()
+        .try_reserve_exact(len)
+        .map_err(|_| ExcType::allocation_too_large())?;
+    items.extend(left.cloned(heap).chain(right.cloned(heap)));
+    Ok(Tuple::allocate(items, heap))
 }
 
 /// Builds the synthesised class docstring, e.g. `Point(x, y)`.
