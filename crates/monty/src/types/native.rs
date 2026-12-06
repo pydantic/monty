@@ -731,15 +731,19 @@ native_types! {
     Module("module"),
     /// Marker types like stdout/stderr - displays as "_io.TextIOWrapper"
     TextIOWrapper("_io.TextIOWrapper")
+        .iterator()
         .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by `open(..., "rb")`.
     BufferedReader("_io.BufferedReader")
+        .iterator()
         .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by write-only binary modes.
     BufferedWriter("_io.BufferedWriter")
+        .iterator()
         .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by read/write binary modes.
     BufferedRandom("_io.BufferedRandom")
+        .iterator()
         .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// `io.StringIO`, an in-memory text stream.
     StringIo("_io.StringIO")

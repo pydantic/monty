@@ -475,6 +475,8 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         match self {
             // A user-defined class is an iterator only if it defines `__next__`.
             Self::Instance(inst) => inst.py_is_iterator(vm),
+            // `sys.stdout` and `sys.stderr` share `TextIOWrapper`'s type name as markers, not iterators.
+            Self::Marker(_) => false,
             // Every built-in iterator is identified by its type, so there is no
             // list to keep in step with new iterator types here.
             other => other.py_type(vm).is_iterator(),
