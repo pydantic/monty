@@ -37,7 +37,7 @@ use crate::{
         re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
         str::{InlineStr, PyStr},
-        tuple::TupleVec,
+        tuple::{TupleVec, tuple_items_allocation_size},
     },
     value::{VALUE_SIZE, Value},
 };
@@ -509,10 +509,12 @@ fn allocate_slices(
     groups: usize,
     heap: &HeapReader<'_>,
 ) -> RunResult<Value> {
-    let mut size = spans.len().saturating_mul(VALUE_SIZE);
-    if groups > 1 {
-        size = size.saturating_add((spans.len() / groups).saturating_mul(HEAP_ENTRY_SIZE + VALUE_SIZE));
-    }
+    let mut size = if groups > 1 {
+        let row_size = (HEAP_ENTRY_SIZE + VALUE_SIZE).saturating_add(tuple_items_allocation_size(groups));
+        (spans.len() / groups).saturating_mul(row_size)
+    } else {
+        spans.len().saturating_mul(VALUE_SIZE)
+    };
     for &(start, end) in spans.iter().flatten() {
         let len = end - start;
         if text.is_bytes() || len > InlineStr::CAPACITY {
@@ -525,7 +527,8 @@ fn allocate_slices(
         spans
             .chunks_exact(groups)
             .map(|row| {
-                let values: TupleVec = row.iter().map(copy).collect();
+                let mut values = TupleVec::with_capacity(row.len());
+                values.extend(row.iter().map(copy));
                 allocate_tuple(values, heap)
             })
             .collect()

@@ -2882,6 +2882,18 @@ fn oversized_split_stays_graceful() {
     child.shutdown();
 }
 
+/// Wide capture rows fit only if their backing buffers reserve the exact width.
+#[test]
+fn findall_reserves_exact_tuple_capacity() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(22 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete("import re\nrows = re.findall('()' * 257 + 'a', 'a' * 2_000)\n(len(rows), len(rows[0]))"),
+        MontyObject::tuple([MontyObject::int(2_000), MontyObject::int(257)]),
+    );
+    child.shutdown();
+}
+
 /// A refused `findall` must leave nothing of its partial result behind.
 ///
 /// The scan collects spans, then preflights the whole output before building it.
