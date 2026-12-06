@@ -59,7 +59,10 @@ fn wrapped_hash(value: &Value, wrap: fn(&str, &str) -> RunError, vm: &mut VM<'_>
     let reason = match hash_or_culprit(value, vm) {
         Ok(Ok(hash)) => return Ok(hash.raw()),
         Ok(Err(culprit)) => unhashable_type_message(&culprit),
-        Err(RunError::Exc(raise)) if raise.exc.exc_type() == ExcType::TypeError => raise.exc.py_str(),
+        Err(RunError::Exc(mut raise)) if raise.exc.exc_type() == ExcType::TypeError => {
+            vm.resolve_carried_simple_exception(&mut raise)?;
+            raise.exc.py_str()
+        }
         Err(err) => return Err(err),
     };
     Err(wrap(&value.py_type_name(vm), &reason))

@@ -239,6 +239,20 @@ impl Dict {
         }
     }
 
+    #[inline]
+    pub(crate) fn from_table(table: PyHashTable<DictEntry>, contains_refs: bool) -> Self {
+        Self {
+            table,
+            contains_refs,
+            kind: DictKind::plain(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn table(&self) -> &PyHashTable<DictEntry> {
+        &self.table
+    }
+
     /// The live entries, in insertion order.
     #[inline]
     fn live(&self) -> Live<'_, DictEntry> {

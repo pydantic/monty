@@ -26,7 +26,7 @@ use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
@@ -371,7 +371,13 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     let RunError::Exc(raise) = error else {
                         return Err(error);
                     };
-                    let exc = Value::allocate(ExceptionValue::from(raise.exc), vm.heap);
+                    let exc = raise
+                        .carried_id
+                        .and_then(|id| vm.take_carried_exception(id))
+                        .unwrap_or_else(|| {
+                            let py_exc = PyException::from_simple_exception(&raise.exc, vm);
+                            Value::allocate(py_exc, vm.heap)
+                        });
                     let result = vm.evaluate_function(onerror, ArgValues::One(exc))?;
                     result.drop_with(vm);
                 }
@@ -718,7 +724,13 @@ impl ScanEffect {
                     return Err(SimpleException::new_msg(ExcType::RuntimeError, message).into());
                 }
             },
-            Err(RunError::Exc(raise)) => Err(raise.exc),
+            Err(RunError::Exc(mut raise)) => {
+                if let Err(err) = vm.resolve_carried_simple_exception(&mut raise) {
+                    self.release(vm.heap);
+                    return Err(err);
+                }
+                Err(raise.exc)
+            }
             Err(other) => {
                 self.release(vm.heap);
                 return Err(other);
