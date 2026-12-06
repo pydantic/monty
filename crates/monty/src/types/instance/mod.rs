@@ -44,9 +44,17 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
-    /// Exact value returned by the native constructor. Plain instances omit it.
-    #[serde(rename = "N", default, skip_serializing_if = "Option::is_none")]
-    native: Option<Value>,
+    /// Native constructor result, or `PhantomObject` for an ordinary instance.
+    #[serde(
+        rename = "N",
+        default = "phantom_object",
+        skip_serializing_if = "Value::is_phantom_object"
+    )]
+    native: Value,
+}
+
+fn phantom_object() -> Value {
+    Value::PhantomObject
 }
 
 impl Instance {
@@ -57,19 +65,17 @@ impl Instance {
             class,
             attrs,
             uuid: None,
-            native: None,
+            native: Value::PhantomObject,
         }
     }
 
     pub(crate) fn native_type(&self, heap: &Heap) -> TypeRef {
-        self.native
-            .as_ref()
-            .map_or(Type::Object.into(), |value| value.py_type_heap(heap))
+        self.native.py_type_heap(heap)
     }
 
     /// Visits native payload references. The heap traces the class and attributes separately.
     pub(crate) fn visit_native_children(&self, mut visit: impl FnMut(HeapId)) {
-        if let Some(id) = self.native.as_ref().and_then(Value::ref_id) {
+        if let Some(id) = self.native.ref_id() {
             visit(id);
         }
     }
@@ -136,7 +142,7 @@ impl<'h> HeapRead<'h, Instance> {
         let class_id = original.class();
         vm.heap.inc_ref(class_id);
         let mut copy = Instance::new(class_id, Dict::new());
-        copy.native = original.native.as_ref().map(|value| value.clone_with_heap(vm.heap));
+        copy.native = original.native.clone_with_heap(vm.heap);
         vm.heap.allocate(HeapData::Instance(Box::new(copy)))
     }
 }
@@ -580,9 +586,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
 impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        if let Some(native) = &mut self.native {
-            native.py_dec_ref_ids(stack);
-        }
+        self.native.py_dec_ref_ids(stack);
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
     }
@@ -1101,7 +1105,7 @@ mod tests {
         .unwrap();
         let restored: Instance = minicbor_serde::from_slice(&bytes).unwrap();
         assert_eq!(restored.class(), class);
-        assert!(restored.native.is_none());
+        assert!(restored.native.is_phantom_object());
         assert_eq!(
             minicbor_serde::to_vec(Instance::new(class, Dict::new())).unwrap(),
             bytes
