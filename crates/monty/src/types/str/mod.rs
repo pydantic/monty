@@ -93,7 +93,7 @@ impl<'h> PyStr<'h> {
         let encoding = ctor_str_arg(encoding.as_ref(), "utf-8", vm)?;
         let errors = ctor_str_arg(errors.as_ref(), "strict", vm)?;
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let s = codec.decode(bytes, errors)?;
+        let s = codec.decode(bytes, errors, &vm.heap.tracker)?;
         Ok(Value::from_str(s, vm.heap))
     }
 

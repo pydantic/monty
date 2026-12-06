@@ -2375,7 +2375,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
         let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
 
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let s = codec.decode(bytes.get(vm.heap), errors)?;
+        let s = codec.decode(bytes.get(vm.heap), errors, &vm.heap.tracker)?;
         Ok(Value::from_str(s, vm.heap))
     }
 

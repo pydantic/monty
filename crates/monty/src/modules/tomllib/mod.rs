@@ -156,7 +156,7 @@ fn parse_file_content(content: Value, vm: &mut VM<'_>) -> RunResult<Value> {
             content.py_type_name(vm)
         ))
     })?;
-    let source = Codec::Utf8.decode(bytes, "strict")?;
+    let source = Codec::Utf8.decode(bytes, "strict", &vm.heap.tracker)?;
     let table = parse_document(&source, &vm.heap.tracker)?;
     value::table_into_value(table, vm)
 }

@@ -110,7 +110,8 @@ Operations whose result size is predictable from their inputs are **pre-checked 
 threshold, including integer multiplication, division and `divmod`, left shift, integer power, sequence repeat
 (`'x' * n`), `str.replace` / `bytes.replace`, `re.sub`, `re.escape`, the `str` case methods, the padding methods,
 deque rotation and slicing, materialising an iterator into a container, f-string, `str.format()` or `%` formatting with
-a dynamic width or precision, and the `binascii` and `base64` conversions that can outgrow their input.
+a dynamic width or precision, Latin-1 decoding, and the `binascii` and `base64` conversions that can outgrow
+their input.
 So `'x' * 10**12` fails immediately rather than after consuming the machine's memory.
 
 Containers a program grows one element at a time are pre-checked as well, at the point the buffer would reallocate

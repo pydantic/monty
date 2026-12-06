@@ -1744,6 +1744,15 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "('Ā' * (2 * 1024 * 1024)).encode('latin-1', 'namereplace')",
             24 * 1024 * 1024,
         ),
+        // Latin-1 can double the size of the input when decoded to UTF-8.
+        (
+            "src = b'\\xff' * (11 * 1024 * 1024)\nsrc.decode('latin-1')",
+            24 * 1024 * 1024,
+        ),
+        (
+            "src = b'\\xff' * (11 * 1024 * 1024)\nstr(src, 'latin-1')",
+            24 * 1024 * 1024,
+        ),
         // Async cases carry storage the guest never sees: the wait input list,
         // one wait slot per input, fanned-out exception copies and timer
         // storage. Their payload is sized against their own budget so the
@@ -1922,6 +1931,24 @@ fn regex_matches_store_spans_without_copying_the_subject() {
     child.shutdown();
 }
 
+/// A named replacement needs a temporary capture-name index; a numbered one does not.
+#[test]
+fn regex_replacement_budgets_capture_names() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    child.feed_complete("import re\np = re.compile(''.join([f'(?P<g{i}>)' for i in range(8192)]))");
+    let named = r"p.sub(r'\g<g0>', 'untouched', -1)";
+    assert_eq!(child.feed_complete(named), MontyObject::string("untouched"));
+
+    child.feed_complete("pad = bytes(23_000_000)");
+    let numbered = r"p.sub(r'\g<1>', 'untouched', -1)";
+    assert_eq!(child.feed_complete(numbered), MontyObject::string("untouched"));
+    let (_, event) = child.feed(named);
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+    child.shutdown();
+}
+
 /// The input plus the Latin-1 output fits; reserving the input's UTF-8 size would fail.
 #[test]
 fn latin1_encoding_reserves_one_byte_per_character() {
@@ -1931,6 +1958,18 @@ fn latin1_encoding_reserves_one_byte_per_character() {
         child.feed_complete("len(('é' * (7 * 1024 * 1024)).encode('latin-1'))"),
         MontyObject::int(7 * 1024 * 1024),
     );
+    child.shutdown();
+}
+
+/// The mostly ASCII input and its decoded UTF-8 fit, but a 2x reservation would not.
+#[test]
+fn latin1_decoding_reserves_one_extra_byte_per_non_ascii_character() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    child.feed_complete("src = b'abcdefg\\xff' * (1280 * 1024)");
+    for code in ["len(src.decode('latin-1'))", "len(str(src, 'latin-1'))"] {
+        assert_eq!(child.feed_complete(code), MontyObject::int(10 * 1024 * 1024));
+    }
     child.shutdown();
 }
 

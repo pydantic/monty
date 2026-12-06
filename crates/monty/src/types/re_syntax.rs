@@ -87,7 +87,7 @@ impl<'a> Replacement<'a> {
         while let Some(token) = source.get()? {
             tracker.check_time_every(i)?;
             i += 1;
-            match replacement_item(token, &mut source, pattern, &mut names)? {
+            match replacement_item(token, &mut source, pattern, &mut names, tracker)? {
                 ReplacementItem::Group(group) => {
                     tracker.check_growth(groups.len(), groups.capacity(), size_of::<(usize, usize)>())?;
                     groups.push((literals.len(), group));
@@ -123,7 +123,8 @@ fn replacement_item<'p>(
     token: Token,
     source: &mut Tokenizer,
     pattern: &'p Regex,
-    names: &mut Option<HashMap<&'p str, usize>>,
+    names: &mut Option<ReplacementNames<'p>>,
+    tracker: &ResourceTracker,
 ) -> RunResult<ReplacementItem> {
     match token {
         Token::Char(_) => Ok(ReplacementItem::Literal(token)),
@@ -137,16 +138,12 @@ fn replacement_item<'p>(
                     .map(ReplacementItem::Group);
             }
             source.check_group_name(&name, 1)?;
-            let names = names.get_or_insert_with(|| {
-                pattern
-                    .capture_names()
-                    .enumerate()
-                    .filter_map(|(i, name)| name.map(|name| (name, i)))
-                    .collect()
-            });
+            let names = match names {
+                Some(names) => names,
+                None => names.insert(ReplacementNames::new(pattern, tracker)?),
+            };
             names
-                .get(name.as_str())
-                .copied()
+                .group(&name)
                 .map(ReplacementItem::Group)
                 .ok_or_else(|| ExcType::index_error(format!("unknown group name {}", StringRepr(&name))))
         }
@@ -163,6 +160,32 @@ fn replacement_item<'p>(
             c if c.is_ascii_alphabetic() => return Err(source.error(format!("bad escape \\{c}"), 2)),
             _ => token,
         })),
+    }
+}
+
+/// Name-sorted capture indices, built only when a replacement names a group.
+struct ReplacementNames<'p>(Vec<(&'p str, usize)>);
+
+impl<'p> ReplacementNames<'p> {
+    /// Preflights the engine's iterator buffer and this template's name index.
+    fn new(pattern: &'p Regex, tracker: &ResourceTracker) -> RunResult<Self> {
+        // `capture_names()` allocates a slot for every group, including unnamed ones.
+        tracker.check_allocation(pattern.captures_len().saturating_mul(size_of::<Option<&str>>()))?;
+        let mut entries = Vec::new();
+        for (index, name) in pattern.capture_names().enumerate() {
+            if let Some(name) = name {
+                tracker.check_growth(entries.len(), entries.capacity(), size_of::<(&str, usize)>())?;
+                entries.push((name, index));
+            }
+        }
+        entries.sort_unstable_by_key(|&(name, _)| name);
+        Ok(Self(entries))
+    }
+
+    /// Resolves a named reference without rescanning the pattern's captures.
+    fn group(&self, name: &str) -> Option<usize> {
+        let i = self.0.binary_search_by_key(&name, |&(name, _)| name).ok()?;
+        Some(self.0[i].1)
     }
 }
 

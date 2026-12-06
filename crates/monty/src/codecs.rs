@@ -106,15 +106,12 @@ impl Codec {
     /// Decodes `bytes` to a string. The `errors` handler name is validated
     /// lazily, as in [`Codec::encode`].
     ///
-    /// Every decode path bounds its output by a small constant multiple of
-    /// the (already resource-tracked) input — at most 4x, from
-    /// `backslashreplace`'s `\xNN` escape per byte — so plain `String`
-    /// accumulators are safe without `StringBuilder` tracking.
-    pub(crate) fn decode(self, bytes: &[u8], errors: &str) -> RunResult<String> {
+    /// Latin-1 preflights its exact UTF-8 output size before allocating.
+    pub(crate) fn decode(self, bytes: &[u8], errors: &str, tracker: &ResourceTracker) -> RunResult<String> {
         match self {
             Self::Utf8 => decode_utf8(bytes, errors),
             Self::Ascii => decode_ascii(bytes, errors),
-            Self::Latin1 => Ok(bytes.iter().copied().map(char::from).collect()),
+            Self::Latin1 => decode_latin1(bytes, tracker),
             Self::Utf16(Some(endian)) => decode_utf16(bytes, 0, endian, errors),
             Self::Utf32(Some(endian)) => decode_utf32(bytes, 0, endian, errors),
             // The bare variants consume a leading BOM and adopt its byte
@@ -135,6 +132,15 @@ impl Codec {
             },
         }
     }
+}
+
+/// Converts Latin-1 to UTF-8, reserving one extra byte per non-ASCII character.
+fn decode_latin1(bytes: &[u8], tracker: &ResourceTracker) -> RunResult<String> {
+    let len = bytes.len() + bytes.iter().filter(|b| !b.is_ascii()).count();
+    tracker.check_allocation(len)?;
+    let mut decoded = String::with_capacity(len);
+    decoded.extend(bytes.iter().copied().map(char::from));
+    Ok(decoded)
 }
 
 /// Normalizes an encoding name for lookup, mirroring the combination of
