@@ -53,7 +53,7 @@ use crate::{
         key_hash::hash_or_culprit,
         py_trait::LazyHeapSet,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
+        slice::{normalize_sequence_index, value_to_i64_bound},
         str::PyStr,
         tuple::{TupleBuilder, tuple_items_allocation_size},
     },
@@ -257,10 +257,6 @@ impl<'h> HeapRead<'h, NamedTuple> {
         self.get(vm.heap).items[index].clone_with_heap(vm)
     }
 
-    pub(crate) fn cloned_items(&self, vm: &VM<'h>) -> RunResult<Vec<Value>> {
-        SequenceItems::from_slice(self.get(vm.heap).items()).to_vec(vm.heap)
-    }
-
     /// Returns a stack-borrowed lending iterator over the named tuple's items,
     /// holding a recursion-depth token for its entire lifetime.
     ///
@@ -452,10 +448,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         // A slice degrades to a plain tuple, as in CPython — the field names
         // describe the original instance only, so they cannot survive a slice.
         if let Some(slice_obj) = key.get_as::<Slice>(vm.heap) {
-            let items: Vec<_> = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_vec().iter(), |v| {
-                v.clone_with_heap(vm)
-            })?;
-            return Ok(Tuple::allocate(items, vm.heap));
+            let indices = slice_obj.indices(self.get(vm.heap).len())?;
+            return Tuple::allocate_slice(indices, vm, |index, vm| self.clone_item(index, vm));
         }
 
         // Extract integer index from key, returning TypeError if not an int
@@ -710,7 +704,11 @@ impl<'h> HeapRead<'h, NamedTuple> {
     /// `sys.version_info.__getnewargs__()` is `((3, 14, ...),)`, one level deeper.
     fn method_getnewargs(&self, vm: &mut VM<'h>, args: ArgValues, from_factory: bool) -> RunResult<Value> {
         args.check_zero_args("__getnewargs__", vm.heap)?;
-        let values = Tuple::allocate(self.cloned_items(vm)?, vm.heap);
+        let items = SequenceItems::from_slice(self.get(vm.heap).items());
+        vm.heap
+            .tracker()
+            .check_pending_allocation(tuple_items_allocation_size(items.len()))?;
+        let values = Tuple::allocate(items.cloned(vm.heap), vm.heap);
         if from_factory {
             Ok(values)
         } else {
@@ -1082,28 +1080,12 @@ fn concatenate_tuple_items(
     right: SequenceItems<'_>,
     heap: &HeapReader<'_>,
 ) -> RunResult<Value> {
-    let left_len = left.len();
-    let len = left_len.saturating_add(right.len());
-    let allocation_size = tuple_items_allocation_size(len);
-    if allocation_size == 0 {
-        let items = (0..len).map(|index| {
-            if index < left_len {
-                left.clone_item(index, heap)
-            } else {
-                right.clone_item(index - left_len, heap)
-            }
-        });
-        return Ok(Tuple::allocate(items, heap));
-    }
-
-    heap.tracker().check_allocation(allocation_size)?;
-    let mut items = Vec::new();
-    items
-        .try_reserve_exact(len)
-        .map_err(|_| ExcType::allocation_too_large())?;
+    let len = left.len().saturating_add(right.len());
+    heap.tracker()
+        .check_pending_allocation(tuple_items_allocation_size(len))?;
+    let mut items = TupleBuilder::try_with_capacity(len)?;
     items.extend(left.cloned(heap).chain(right.cloned(heap)));
-    Ok(Tuple::allocate(items, heap))
-    // drop-lint: ignore drop smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
+    Ok(items.finish(heap))
 }
 
 /// Builds the synthesised class docstring, e.g. `Point(x, y)`.

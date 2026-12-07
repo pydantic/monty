@@ -1835,6 +1835,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("s = b'x' * 400_000\nb'%s%s' % (s, s)", 1_253_085),
         ("b'x' * 10_000_000", 10_052_735),
         ("[None] * 1_000_000", 16_044_535),
+        // The descriptor queue needs a pair tuple per candidate plus the outer tuple's buffer.
+        (
+            "p = property()\nns = {str(i): p for i in range(4_000)}\njunk = b'x' * 200_000\ntype('C', (), ns)",
+            1_173_867,
+        ),
         ("2 ** 10_000_000", 10_044_500),
         ("1 << 10_000_000", 1_294_501),
         // `int / int` scales one operand before dividing; both shift directions are
@@ -1860,6 +1865,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // growth. Tuple `+` checks the full result before cloning either operand.
         ("x = [None] * 40_000\nx += x", 1_964_739),
         ("t = (None,) * 40_000\nt + t", 1_964_883),
+        // A reverse slice preflights its selected items before retaining any references.
+        ("t = (None,) * 45_000\nt[::-1]", 1_484_883),
         ("x = [None] * 40_000\nx.copy()", 1_324_869),
         // Tuple elements take the index-sort path.
         ("x = [()] * 45_000\nx.sort()", 1_124_869),

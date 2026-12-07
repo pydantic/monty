@@ -793,10 +793,11 @@ fn is_abc_form(form: Marker) -> bool {
 }
 
 /// Owned clones of a tuple's items, preflighted like any container copy.
-fn tuple_items(tuple: &Value, vm: &VM<'_>) -> RunResult<TupleBuilder> {
-    let mut items = TupleBuilder::default();
-    extend_tuple_items(tuple, &mut items, vm)?;
-    Ok(items)
+fn tuple_items(tuple: &Value, vm: &mut VM<'_>) -> RunResult<TupleBuilder> {
+    let mut guard = DropGuard::new(TupleBuilder::default(), vm);
+    let (items, vm) = guard.as_parts_mut();
+    extend_tuple_items(tuple, items, vm)?;
+    Ok(guard.into_inner())
 }
 
 /// Preflights the copy before retaining any references.

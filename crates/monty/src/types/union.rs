@@ -140,7 +140,9 @@ impl Union {
         }
         let (mut flat, vm) = guard.into_parts();
         if let [member] = flat.as_mut_slice() {
-            Ok(mem::replace(member, Value::None))
+            let member = mem::replace(member, Value::None);
+            flat.drop_with(vm);
+            Ok(member)
         } else {
             Ok(Value::allocate(
                 Self {
@@ -149,7 +151,6 @@ impl Union {
                 vm.heap,
             ))
         }
-        // drop-lint: ignore drop smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
     }
 
     /// Invokes `on_child` for the heap id this union owns (GC trace hook).

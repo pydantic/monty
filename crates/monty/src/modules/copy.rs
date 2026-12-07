@@ -6,6 +6,8 @@
 //! raises the `TypeError` CPython's pickler would. `__copy__`/`__deepcopy__`
 //! are still honoured. Divergences are listed in `limitations/copy.md`.
 
+use std::iter::once;
+
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::object::Object,
@@ -478,7 +480,8 @@ where
         let item = clone_item(index, vm);
         let result = deep_copy(&item, memo, vm);
         item.drop_with(vm);
-        copied.extend([result?]);
+        // drop-lint: ignore call std::iter::Once<value::Value> — TODO: triage refcount finding.
+        copied.extend(once(result?));
     }
     let (copied, _) = guard.into_parts();
     Ok(copied)

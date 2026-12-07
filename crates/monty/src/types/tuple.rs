@@ -27,7 +27,7 @@ use crate::{
         key_hash::hash_or_culprit,
         repr::repr_sequence_fmt,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
+        slice::{normalize_sequence_index, sequence_index_args},
     },
     value::{VALUE_SIZE, Value},
 };
@@ -121,6 +121,7 @@ impl Extend<Value> for TupleItems {
                 return;
             }
             let Some(value) = values.next() else { return };
+            // drop-lint: ignore drop TupleItems -- mem::take leaves only Empty in the slot being overwritten.
             *self = match mem::take(self) {
                 Self::Empty => Self::One([value]),
                 Self::One([first]) => Self::Two([first, value]),
@@ -131,6 +132,7 @@ impl Extend<Value> for TupleItems {
                 #[cfg(target_pointer_width = "64")]
                 Self::Three([first, second, third]) => Self::spill([first, second, third, value], values.size_hint().0),
                 Self::Many(_) => unreachable!(),
+                // drop-lint: ignore drop types::tuple::TupleItems -- Each inline arm moves all values. Many returned above.
             };
         }
     }
@@ -181,6 +183,7 @@ impl TupleBuilder {
     }
 
     pub(crate) fn push(&mut self, value: Value) {
+        // drop-lint: ignore call [value::Value; 1] -- TupleItems::extend consumes the entire array.
         self.0.extend([value]);
     }
 
@@ -281,12 +284,43 @@ impl Tuple {
         Self::allocate_items(TupleItems::from_exact_iter(items.into_iter()), heap)
     }
 
-    fn allocate_items(items: TupleItems, heap: &Heap) -> Value {
-        if matches!(&items, TupleItems::Empty) {
-            Self::empty(heap)
-        } else {
-            Value::allocate(Self::new(items), heap)
+    /// Builds a tuple in one pass when the iterator length may be unknown.
+    pub(crate) fn allocate_from_iter(items: impl IntoIterator<Item = Value>, heap: &Heap) -> Value {
+        let mut builder = TupleBuilder::default();
+        builder.extend(items);
+        builder.finish(heap)
+    }
+
+    /// Builds a plain tuple from normalized slice indices.
+    pub(crate) fn allocate_slice<'h>(
+        (start, stop, step): (i64, i64, i64),
+        vm: &mut VM<'h>,
+        mut clone_item: impl FnMut(usize, &mut VM<'h>) -> Value,
+    ) -> RunResult<Value> {
+        let distance = if step > 0 { stop - start } else { start - stop };
+        let len = usize::try_from(distance.max(0).unsigned_abs().div_ceil(step.unsigned_abs()))
+            .expect("slice length fits in usize");
+        vm.heap
+            .tracker()
+            .check_pending_allocation(tuple_items_allocation_size(len))?;
+        let mut guard = DropGuard::new(TupleBuilder::try_with_capacity(len)?, vm);
+        let (items, vm) = guard.as_parts_mut();
+        let mut index = start;
+        for offset in 0..len {
+            vm.heap.tracker().check_time_every(offset)?;
+            items.push(clone_item(usize::try_from(index).expect("normalized slice index"), vm));
+            index = index.saturating_add(step);
         }
+        let (items, vm) = guard.into_parts();
+        Ok(items.finish(vm.heap))
+    }
+
+    fn allocate_items(items: TupleItems, heap: &Heap) -> Value {
+        match items {
+            TupleItems::Empty => Self::empty(heap),
+            items => Value::allocate(Self::new(items), heap),
+        }
+        // drop-lint: ignore drop TupleItems -- Only Empty reaches the drop. The heap owns every nonempty variant.
     }
 
     /// Takes ownership of the heap references held by the items.
@@ -526,10 +560,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         // Check for slice first (Value::Ref pointing to HeapData::Slice)
         if let Some(slice_obj) = key.get_as::<Slice>(vm.heap) {
-            let items: Vec<_> = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_slice().iter(), |v| {
-                v.clone_with_heap(vm)
-            })?;
-            return Ok(Tuple::allocate(items, vm.heap));
+            let indices = slice_obj.indices(self.get(vm.heap).as_slice().len())?;
+            return Tuple::allocate_slice(indices, vm, |index, vm| self.clone_item(index, vm));
         }
 
         // Extract integer index, accepting Int, Bool (True=1, False=0), and LongInt

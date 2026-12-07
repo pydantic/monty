@@ -32,8 +32,9 @@ use crate::{
         iter::collect_owned_iterable,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr, string_repr_fmt},
+        tuple::{TupleBuilder, tuple_items_allocation_size},
     },
-    value::{VALUE_SIZE, Value},
+    value::Value,
 };
 
 /// Result type alias for operations that can produce a runtime error.
@@ -4192,8 +4193,8 @@ impl<'h> HeapObjectRead<'h, PyException> {
     fn set_attr_inner(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let name_str = name.as_str(vm);
         if name_str == "args" {
-            let items: Vec<_> = collect_owned_iterable(value, vm)?;
-            let tuple_val = Tuple::allocate(items, vm.heap);
+            let items: TupleBuilder = collect_owned_iterable(value, vm)?;
+            let tuple_val = items.finish(vm.heap);
             let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
             let old_args = {
                 let exc = self.get_mut(vm.heap);
@@ -4385,8 +4386,10 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                     HeapData::Tuple(t) => t.as_slice().len(),
                     _ => 0,
                 };
-                vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-                let mut copied_items = Vec::with_capacity(len);
+                vm.heap
+                    .tracker()
+                    .check_pending_allocation(tuple_items_allocation_size(len))?;
+                let mut copied_items = TupleBuilder::try_with_capacity(len)?;
                 for i in 0..len {
                     if let Err(err) = vm.heap.tracker().check_memory_time_every(i) {
                         copied_items.drop_with(vm);
@@ -4406,7 +4409,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                         }
                     }
                 }
-                let tuple_val = Tuple::allocate(copied_items, vm.heap);
+                let tuple_val = copied_items.finish(vm.heap);
                 let copied_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
                 ExceptionArgs::Tuple(copied_id)
             }
