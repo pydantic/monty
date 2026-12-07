@@ -39,7 +39,7 @@ use crate::{
         typing::{self, HintFormat, HintsRequest, HintsTask},
     },
     types::{
-        Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, TupleVec, Type, TypeRef, allocate_tuple,
+        Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, Tuple, TupleVec, Type, TypeRef,
         generic_alias::AliasOrigin,
         host_class::host_class_type,
         instance::{class_defines, namespace_member},
@@ -432,8 +432,7 @@ fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &
         .into_iter()
         .map(|(name, _)| Value::InternString(name))
         .collect();
-    let match_args = allocate_tuple(names, vm.heap);
-    let replaced = class.set_attr(Value::InternString(name_id), match_args, vm)?;
+    let replaced = class.set_attr(Value::InternString(name_id), Tuple::allocate(names, vm.heap), vm)?;
     replaced.drop_with(vm);
     Ok(())
 }

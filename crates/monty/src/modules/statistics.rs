@@ -610,7 +610,7 @@ data_args!(MultimodeArgs, "multimode");
 
 /// Allocates `items` as a new `list`.
 fn list_value(items: Vec<Value>, vm: &mut VM<'_>) -> Value {
-    Value::allocate(List::new(items), vm.heap)
+    List::allocate(items, vm.heap)
 }
 
 /// An empty buffer with room for exactly `count` values, after checking that it fits the memory budget.

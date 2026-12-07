@@ -18,7 +18,6 @@ use monty_types::{
     local_wall_clock, sleep_duration, unix_seconds,
 };
 use num_traits::ToPrimitive;
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -30,10 +29,9 @@ use crate::{
     os_dispatch::PostConversionEffect,
     string_builder::StringBuilder,
     types::{
-        Module, NamedTuple, PyTrait, date, datetime as datetime_type,
+        Module, NamedTuple, PyTrait, Tuple, date, datetime as datetime_type,
         datetime::{TimestampRounding, sandbox_instant, sandbox_local_wall_clock},
         timezone::tzname_string,
-        tuple::allocate_tuple,
     },
     value::{EitherStr, Value},
 };
@@ -115,8 +113,8 @@ fn set_zone_constants(module: &mut Module, vm: &mut VM<'_>) {
     module.set_attr(StaticStrings::Timezone, west(&constants.standard), vm);
     module.set_attr(StaticStrings::Altzone, west(&constants.daylight_zone), vm);
     module.set_attr(StaticStrings::Daylight, Value::Int(i64::from(constants.daylight)), vm);
-    let tzname = allocate_tuple(
-        smallvec![name(&constants.standard, vm), name(&constants.daylight_zone, vm)],
+    let tzname = Tuple::two(
+        [name(&constants.standard, vm), name(&constants.daylight_zone, vm)],
         vm.heap,
     );
     module.set_attr(StaticStrings::Tzname, tzname, vm);

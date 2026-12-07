@@ -2,6 +2,8 @@
 
 use std::fmt::{self, Write};
 
+use smallvec::smallvec;
+
 use super::{BoundMethod, LazyHeapSet, PyTrait, Type, bind_method, str::PyStr};
 use crate::{
     args::{ArgValues, FromArgs},
@@ -211,7 +213,7 @@ pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut 
     if matches!(function, Value::None) {
         Err(missing_accessor(id, object, accessor, vm)?)
     } else {
-        let mut args = vec![object.clone_with_heap(vm.heap)];
+        let mut args = smallvec![object.clone_with_heap(vm.heap)];
         args.extend(value.as_ref().map(|v| v.clone_with_heap(vm.heap)));
         super::descriptor::discard_call(function.clone_with_heap(vm.heap), args, vm)
     }

@@ -18,7 +18,6 @@ use monty_types::{
     GetenvArgs, MontyObject, MontyPath, OsFunctionCall, ResourceTracker, normalize_virtual_path,
     unstable::{self, MontyNode},
 };
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
@@ -33,7 +32,7 @@ use crate::{
         os::{PathAccepts, PathArgError, extract_accepted_path, extract_os_path},
     },
     os_dispatch::{PreConversionEffect, Reshaped, bool_reply, invalid_reply, stat_result_field, value_to_owned_string},
-    types::{Bytes, Module, PyTrait, Slice, Type, TypeRef, allocate_tuple, collect_iterable},
+    types::{Bytes, Module, PyTrait, Slice, Tuple, Type, TypeRef, collect_iterable},
     value::Value,
     virtual_path::posix_join,
 };
@@ -283,12 +282,14 @@ fn splitroot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         ExcType::type_error_os_path("_path_splitroot_ex", "path", C_PATH_ACCEPTS, type_name)
     })?;
     let (root, tail) = posix::splitroot(&text.bytes);
-    let items = smallvec![
-        text.allocate(Vec::new(), vm.heap),
-        text.allocate(root.to_vec(), vm.heap),
-        text.allocate(tail.to_vec(), vm.heap),
-    ];
-    Ok(allocate_tuple(items, vm.heap))
+    Ok(Tuple::three(
+        [
+            text.allocate(Vec::new(), vm.heap),
+            text.allocate(root.to_vec(), vm.heap),
+            text.allocate(tail.to_vec(), vm.heap),
+        ],
+        vm.heap,
+    ))
 }
 
 /// `os.path.basename(p)` argument shape.
@@ -528,7 +529,7 @@ fn common_leading_slice(s1: &Value, s2: &Value, vm: &mut VM<'_>) -> RunResult<Va
             let a = s1.as_bytes(vm).expect("checked bytes");
             let b = s2.as_bytes(vm).expect("checked bytes");
             Ok(match a.iter().zip(b).position(|(x, y)| x != y) {
-                Some(end) => Value::allocate(Bytes::new(a[..end].to_vec()), vm.heap),
+                Some(end) => Bytes::allocate(a[..end].to_vec(), vm.heap),
                 None => s1.clone_with_heap(vm),
             })
         }
@@ -1223,18 +1224,20 @@ impl PathText {
 
     /// A two-tuple of [`Self::allocate`]d results, for `split` and friends.
     fn allocate_pair(&self, first: &[u8], second: &[u8], heap: &Heap) -> Value {
-        let items = smallvec![
-            self.allocate(first.to_vec(), heap),
-            self.allocate(second.to_vec(), heap)
-        ];
-        allocate_tuple(items, heap)
+        Tuple::two(
+            [
+                self.allocate(first.to_vec(), heap),
+                self.allocate(second.to_vec(), heap),
+            ],
+            heap,
+        )
     }
 }
 
 /// `bytes` as a `bytes` value, or as the `str` it was sliced from.
 fn allocate_text(bytes: Vec<u8>, is_bytes: bool, heap: &Heap) -> Value {
     if is_bytes {
-        Value::allocate(Bytes::new(bytes), heap)
+        Bytes::allocate(bytes, heap)
     } else {
         let text = String::from_utf8(bytes).expect("path algorithms split at ASCII separators, preserving UTF-8");
         Value::from_str(text, heap)

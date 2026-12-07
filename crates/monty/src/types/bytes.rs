@@ -5,7 +5,6 @@ use monty_macros::pyattrs;
 use monty_types::{ResourceError, ResourceTracker};
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 use num_traits::ToPrimitive;
-use smallvec::smallvec;
 
 use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// Python bytes type, wrapping a `Vec<u8>`.
@@ -73,7 +72,6 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// - `join(iterable)` - Join bytes sequences
 /// - `maketrans(frm, to)` - Create translation table (staticmethod)
 /// - `translate(table[, delete])` - Character translation
-use crate::types::Slice;
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
@@ -91,7 +89,7 @@ use crate::{
         check_estimated_size, check_repeat_size, check_replace_size, push_checked, repeated_len, try_vec_with_capacity,
     },
     types::{
-        List,
+        List, Slice, Tuple,
         iter::checked_preallocation_hint,
         py_trait::PyObjectIdentity,
         slice::{SearchRange, search_range, slice_collect_iterator},
@@ -150,6 +148,11 @@ impl PartialEq for Bytes {
 }
 
 impl Bytes {
+    /// Takes ownership of the byte buffer and allocates its Python value.
+    pub(crate) fn allocate(bytes: Vec<u8>, heap: &Heap) -> Value {
+        Value::allocate(Self::new(bytes), heap)
+    }
+
     /// Creates a new Bytes from a byte vector.
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
@@ -209,7 +212,7 @@ impl Bytes {
                 }
             }
         };
-        Ok(Value::allocate(Self::new(new_data), vm.heap))
+        Ok(Self::allocate(new_data, vm.heap))
     }
 }
 
@@ -309,7 +312,7 @@ pub(crate) fn concat_bytes(lhs: &[u8], rhs: &[u8], heap: &HeapReader<'_>) -> Res
     let mut result = Vec::with_capacity(result_len);
     result.extend_from_slice(lhs);
     result.extend_from_slice(rhs);
-    Ok(Value::allocate(Bytes::from(result), heap))
+    Ok(Bytes::allocate(result, heap))
 }
 
 /// Repeats bytes after validating the allocation against resource limits.
@@ -326,7 +329,7 @@ fn repeat_bytes(value: &[u8], count: usize, vm: &VM<'_>) -> RunResult<Option<Val
             repeated.extend_from_within(..repeated.len().min(total - repeated.len()));
         }
     }
-    Ok(Some(Value::allocate(Bytes::from(repeated), vm.heap)))
+    Ok(Some(Bytes::allocate(repeated, vm.heap)))
 }
 
 /// An allocation-free bytes view retaining its interned or heap identity.
@@ -544,7 +547,7 @@ fn bytes_add(bytes: &[u8], other: &Value, vm: &VM<'_>) -> RunResult<Option<Value
 fn bytes_getitem<'h>(bytes: &impl HeapView<'h, [u8]>, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
     if let Some(slice) = key.get_as::<Slice>(vm.heap) {
         let result = slice_collect_iterator(vm, slice, bytes.get(vm.heap).iter(), |b| *b)?;
-        Ok(Value::allocate(Bytes::new(result), vm.heap))
+        Ok(Bytes::allocate(result, vm.heap))
     } else {
         let index = key.as_index(vm, Type::Bytes)?;
         let byte = get_byte_at_index(bytes.get(vm.heap), index).ok_or_else(ExcType::bytes_index_error)?;
@@ -1013,7 +1016,7 @@ fn bytes_strip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         None | Some(Value::None) => bytes_strip_whitespace_both(bytes.get(vm.heap)),
         Some(v) => bytes_strip_both(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
     };
-    Ok(allocate_bytes(result.to_vec(), vm.heap))
+    Ok(Bytes::allocate(result.to_vec(), vm.heap))
 }
 
 /// Implements Python's `bytes.lstrip([chars])` method.
@@ -1026,7 +1029,7 @@ fn bytes_lstrip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
         None | Some(Value::None) => bytes_strip_whitespace_start(bytes.get(vm.heap)),
         Some(v) => bytes_strip_start(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
     };
-    Ok(allocate_bytes(result.to_vec(), vm.heap))
+    Ok(Bytes::allocate(result.to_vec(), vm.heap))
 }
 
 /// Implements Python's `bytes.rstrip([chars])` method.
@@ -1039,7 +1042,7 @@ fn bytes_rstrip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
         None | Some(Value::None) => bytes_strip_whitespace_end(bytes.get(vm.heap)),
         Some(v) => bytes_strip_end(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
     };
-    Ok(allocate_bytes(result.to_vec(), vm.heap))
+    Ok(Bytes::allocate(result.to_vec(), vm.heap))
 }
 
 /// Strips bytes in `chars` from both ends of the byte slice.
@@ -1104,7 +1107,7 @@ fn bytes_removeprefix<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: 
     } else {
         bytes.to_vec()
     };
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 /// Implements Python's `bytes.removesuffix(suffix)` method.
@@ -1122,7 +1125,7 @@ fn bytes_removesuffix<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: 
     } else {
         bytes.to_vec()
     };
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 // =============================================================================
@@ -1168,12 +1171,11 @@ fn bytes_split<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
     *list_items = Vec::with_capacity(parts.len());
     for (i, part) in parts.into_iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(i)?;
-        list_items.push(allocate_bytes(part.to_vec(), vm.heap));
+        list_items.push(Bytes::allocate(part.to_vec(), vm.heap));
     }
 
     let (list_items, vm) = items_guard.into_parts();
-    let list = List::new(list_items);
-    Ok(Value::allocate(list, vm.heap))
+    Ok(List::allocate(list_items, vm.heap))
 }
 
 /// Implements Python's `bytes.rsplit([sep[, maxsplit]])` method.
@@ -1217,12 +1219,11 @@ fn bytes_rsplit<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
     *list_items = Vec::with_capacity(parts.len());
     for (i, part) in parts.into_iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(i)?;
-        list_items.push(allocate_bytes(part.to_vec(), vm.heap));
+        list_items.push(Bytes::allocate(part.to_vec(), vm.heap));
     }
 
     let (list_items, vm) = items_guard.into_parts();
-    let list = List::new(list_items);
-    Ok(Value::allocate(list, vm.heap))
+    Ok(List::allocate(list_items, vm.heap))
 }
 
 /// Coerces extracted `sep` / `maxsplit` `Value`s into the runtime shape used
@@ -1491,13 +1492,12 @@ fn bytes_splitlines<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
         } else {
             &bytes[start..line_end]
         };
-        lines.push(allocate_bytes(line.to_vec(), vm.heap));
+        lines.push(Bytes::allocate(line.to_vec(), vm.heap));
         start = end;
     }
 
     let (lines, vm) = lines_guard.into_parts();
-    let list = List::new(lines);
-    Ok(Value::allocate(list, vm.heap))
+    Ok(List::allocate(lines, vm.heap))
 }
 
 /// Parses arguments for bytes.splitlines method.
@@ -1542,14 +1542,11 @@ fn bytes_partition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mu
         None => (bytes.to_vec(), Vec::new(), Vec::new()),
     };
 
-    let before_val = allocate_bytes(before, vm.heap);
-    let sep_val = allocate_bytes(sep_found, vm.heap);
-    let after_val = allocate_bytes(after, vm.heap);
+    let before_val = Bytes::allocate(before, vm.heap);
+    let sep_val = Bytes::allocate(sep_found, vm.heap);
+    let after_val = Bytes::allocate(after, vm.heap);
 
-    Ok(super::allocate_tuple(
-        smallvec![before_val, sep_val, after_val],
-        vm.heap,
-    ))
+    Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
 }
 
 /// Implements Python's `bytes.rpartition(sep)` method.
@@ -1570,14 +1567,11 @@ fn bytes_rpartition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
         None => (Vec::new(), Vec::new(), bytes.to_vec()),
     };
 
-    let before_val = allocate_bytes(before, vm.heap);
-    let sep_val = allocate_bytes(sep_found, vm.heap);
-    let after_val = allocate_bytes(after, vm.heap);
+    let before_val = Bytes::allocate(before, vm.heap);
+    let sep_val = Bytes::allocate(sep_found, vm.heap);
+    let after_val = Bytes::allocate(after, vm.heap);
 
-    Ok(super::allocate_tuple(
-        smallvec![before_val, sep_val, after_val],
-        vm.heap,
-    ))
+    Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
 }
 
 // =============================================================================
@@ -1601,7 +1595,7 @@ fn bytes_replace<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut 
         bytes_replace_n(bytes, &old, &new, n, tracker)?
     };
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 /// Parses arguments for bytes.replace method.
@@ -1759,7 +1753,7 @@ fn bytes_center<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
         result
     };
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 /// Implements Python's `bytes.ljust(width[, fillbyte])` method.
@@ -1784,7 +1778,7 @@ fn bytes_ljust<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         result
     };
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 /// Implements Python's `bytes.rjust(width[, fillbyte])` method.
@@ -1809,7 +1803,7 @@ fn bytes_rjust<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         result
     };
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 /// Parses arguments for bytes justify methods (center, ljust, rjust).
@@ -1891,7 +1885,7 @@ fn bytes_zfill<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         result
     };
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 /// Argument shape for `bytes.expandtabs(tabsize=8)`.
@@ -1943,7 +1937,7 @@ fn bytes_expandtabs<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
         }
     }
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 // =============================================================================
@@ -1992,7 +1986,7 @@ fn bytes_join<'h>(separator: &impl HeapView<'h, [u8]>, iterable: Value, vm: &mut
         index += 1;
     }
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 // =============================================================================
@@ -2210,7 +2204,7 @@ pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         result.push((hi_val << 4) | lo_val);
     }
 
-    Ok(allocate_bytes(result, vm.heap))
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 /// Converts a hex character to its numeric value.
@@ -2221,14 +2215,6 @@ fn hex_char_to_value(c: char) -> Option<u8> {
         'A'..='F' => Some(c as u8 - b'A' + 10),
         _ => None,
     }
-}
-
-// =============================================================================
-// Helper function for bytes allocation
-// ======================================================================
-/// Allocates bytes on the heap.
-pub(crate) fn allocate_bytes(bytes: Vec<u8>, heap: &Heap) -> Value {
-    Value::allocate(Bytes::new(bytes), heap)
 }
 
 /// Source representation retained by a bytes iterator.
@@ -2410,7 +2396,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
         let bytes = this.view(vm);
         args.check_zero_args("bytes.lower", vm.heap)?;
         let result = bytes.get(vm.heap).iter().map(|&b| b.to_ascii_lowercase()).collect();
-        Ok(allocate_bytes(result, vm.heap))
+        Ok(Bytes::allocate(result, vm.heap))
     }
 
     #[pymethod(Upper)]
@@ -2418,7 +2404,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
         let bytes = this.view(vm);
         args.check_zero_args("bytes.upper", vm.heap)?;
         let result = bytes.get(vm.heap).iter().map(|&b| b.to_ascii_uppercase()).collect();
-        Ok(allocate_bytes(result, vm.heap))
+        Ok(Bytes::allocate(result, vm.heap))
     }
 
     #[pymethod(Capitalize)]
@@ -2433,7 +2419,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
                 result.push(b.to_ascii_lowercase());
             }
         }
-        Ok(allocate_bytes(result, vm.heap))
+        Ok(Bytes::allocate(result, vm.heap))
     }
 
     #[pymethod(Title)]
@@ -2453,7 +2439,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
             prev_is_cased = b.is_ascii_alphabetic();
         }
 
-        Ok(allocate_bytes(result, vm.heap))
+        Ok(Bytes::allocate(result, vm.heap))
     }
 
     #[pymethod(Swapcase)]
@@ -2473,7 +2459,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
                 }
             })
             .collect();
-        Ok(allocate_bytes(result, vm.heap))
+        Ok(Bytes::allocate(result, vm.heap))
     }
 
     #[pymethod(Isalpha)]
@@ -2829,7 +2815,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
             }
         }
 
-        Ok(allocate_bytes(result, vm.heap))
+        Ok(Bytes::allocate(result, vm.heap))
     }
 
     #[pyclassmethod(Maketrans)]
@@ -2852,7 +2838,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
             table[usize::from(f)] = t;
         }
 
-        Ok(CallResult::Value(allocate_bytes(table.to_vec(), vm.heap)))
+        Ok(CallResult::Value(Bytes::allocate(table.to_vec(), vm.heap)))
     }
 
     #[pyclassmethod(Fromhex)]

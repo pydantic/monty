@@ -2441,26 +2441,31 @@ fn assert_never_caps_the_repr_it_builds() {
     assert_eq!(exc.message(), Some(expected.as_str()));
 }
 
-/// A named tuple clones the right operand before it preflights its own items.
-/// Refusal at the second check must release the first operand's heap references.
 #[test]
-fn refused_namedtuple_concatenation_releases_cloned_operand() {
+fn namedtuple_concatenation_checks_combined_allocation() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
-        "from collections import namedtuple\nLarge = namedtuple('Large', ['f' + str(i) for i in range(32)])\nSmall = namedtuple('Small', ['x'])\nlarge = Large(*([None] * 32))\nsmall = Small([])",
+        "from collections import namedtuple\nRecord = namedtuple('Record', ['f' + str(i) for i in range(32)])\nrecord = Record(*([None] * 31 + [[]]))\nplain = (None,) * 32",
         vec![],
         PrintWriter::Disabled,
     )
     .unwrap();
-    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(128));
-    let error = repl
-        .feed_run("large + small", vec![], PrintWriter::Disabled)
-        .unwrap_err();
-    assert_eq!(error.exc_type(), ExcType::MemoryError);
+
+    // Either operand fits in 768 bytes, and the 64-item result requires 1,024.
+    for expression in ["record + plain", "plain + record", "record + record"] {
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(768));
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+    }
+
     *repl.tracker_mut() = ResourceTracker::default();
     assert_eq!(
-        repl.feed_run("large[0] is None and small[0] == []", vec![], PrintWriter::Disabled)
-            .unwrap(),
+        repl.feed_run(
+            "len(record + plain) == 64 and (plain + record)[-1] is record[-1]",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap(),
         MontyObject::bool(true)
     );
 }

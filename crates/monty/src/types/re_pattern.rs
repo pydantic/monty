@@ -33,7 +33,7 @@ use crate::{
     py_attrs::PyAttrs,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef,
         re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
         str::{InlineStr, PyStr},
@@ -384,7 +384,7 @@ impl RePattern {
             .chunks_exact(stride)
             .map(|spans| self.build_match(spans, subject, byte_offsets, heap))
             .collect();
-        Ok(Value::allocate(List::new(results), heap))
+        Ok(List::allocate(results, heap))
     }
 
     /// Visits matches without collecting captures.
@@ -529,13 +529,13 @@ fn allocate_slices(
             .map(|row| {
                 let mut values = TupleVec::with_capacity(row.len());
                 values.extend(row.iter().map(copy));
-                allocate_tuple(values, heap)
+                Tuple::allocate(values, heap)
             })
             .collect()
     } else {
         spans.iter().map(copy).collect()
     };
-    Ok(Value::allocate(List::new(results), heap))
+    Ok(List::allocate(results, heap))
 }
 
 /// Writes cooked literals and matched groups in template order.

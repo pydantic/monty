@@ -23,7 +23,6 @@ use monty_types::ResourceTracker;
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
-use smallvec::smallvec;
 
 use self::arithmetic::IntArithmetic;
 use crate::{
@@ -42,12 +41,11 @@ use crate::{
         check_div_size, check_lshift_size, check_mult_size, check_pow_size, check_repeat_size, try_vec_with_capacity,
     },
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
-        bytes::{PyBytes, allocate_bytes, collect_bytes_from_iterator},
+        Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
+        bytes::{PyBytes, collect_bytes_from_iterator},
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,
-        tuple::allocate_tuple,
     },
     value::{Value, eq_bigint, float_pow_value},
 };
@@ -239,7 +237,7 @@ impl<'h> PyInt<'h> {
 
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
-        allocate_tuple(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
+        Tuple::two([self.to_value(vm.heap), Value::Int(1)], vm.heap)
     }
 
     /// Implements `int.to_bytes(length=1, byteorder='big', *, signed=False)`.
@@ -326,7 +324,7 @@ impl<'h> PyInt<'h> {
             }
         }
 
-        Ok(allocate_bytes(buf, vm.heap))
+        Ok(Bytes::allocate(buf, vm.heap))
     }
 }
 
@@ -1690,7 +1688,7 @@ pub(crate) fn bigint_divmod_tuple(lhs: &BigInt, rhs: &BigInt, heap: &Heap) -> Va
     let (quotient, remainder) = lhs.div_mod_floor(rhs);
     let quotient = LongInt::new(quotient).into_value(heap);
     let remainder = LongInt::new(remainder).into_value(heap);
-    allocate_tuple(smallvec![quotient, remainder], heap)
+    Tuple::two([quotient, remainder], heap)
 }
 
 impl From<BigInt> for LongInt {

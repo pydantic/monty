@@ -27,8 +27,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{
-        Module, Set, Type,
-        bytes::allocate_bytes,
+        Bytes, Module, Set, Type,
         hashlib::{Blake2Params, Blake2b, Blake2s, DigestBytes, HashAlgorithm, HashObject, hash_input},
     },
     value::Value,
@@ -685,7 +684,7 @@ fn call_pbkdf2_hmac(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     vm.heap.tracker().check_allocation(dklen)?;
     let key = pbkdf2(algorithm, password, salt, iterations, dklen, vm.heap.tracker())?;
-    Ok(allocate_bytes(key, vm.heap))
+    Ok(Bytes::allocate(key, vm.heap))
 }
 
 /// PBKDF2 with HMAC-`algorithm` as the pseudorandom function.

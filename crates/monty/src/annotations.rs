@@ -199,8 +199,7 @@ pub(crate) fn class_namespace_copy(class_id: HeapId, vm: &mut VM<'_>) -> RunResu
         .iter()
         .map(|(name, value)| (name.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)))
         .collect();
-    let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::allocate(dict, vm.heap))
+    Dict::allocate_from_pairs(pairs, vm)
 }
 
 /// Frozen helper: calls `annotate(format)` under `classdict` for `owner`, with

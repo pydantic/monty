@@ -558,7 +558,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
             }
         }
         let (lines, vm) = lines_guard.into_parts();
-        Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(lines)))))
+        Ok(List::allocate(lines, vm.heap))
     }
 
     /// `write(s, /)`: returns the length of `s`, before any newline translation.

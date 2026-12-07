@@ -10,9 +10,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use smallvec::smallvec;
-
-use super::{LazyHeapSet, allocate_tuple};
+use super::LazyHeapSet;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -21,7 +19,7 @@ use crate::{
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    types::{PyTrait, Type, TypeRef, str::PyStr},
+    types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
     value::Value,
 };
 
@@ -290,11 +288,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
                 let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
                 let this = self.get(vm.heap);
                 let (start, stop, step) = this.indices(len_usize)?;
-                let tuple = allocate_tuple(
-                    smallvec![Value::Int(start), Value::Int(stop), Value::Int(step)],
+                Ok(CallResult::Value(Tuple::three(
+                    [Value::Int(start), Value::Int(stop), Value::Int(step)],
                     vm.heap,
-                );
-                Ok(CallResult::Value(tuple))
+                )))
             }
             _ => Err(ExcType::attribute_error_method(Type::Slice, attr, args, vm)),
         }
