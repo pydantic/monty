@@ -248,19 +248,34 @@ impl<'h> HeapReadMut<'h, Class> {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
-    /// Constructing an instance, which runs `__init__` as an ordinary frame.
+    /// Calling an ordinary class `C` creates an instance of `C` by default.
+    /// Calling a metaclass `M` as `M(name, bases, namespace)` creates a class object.
+    /// That class is an instance of the selected metaclass, which can be a subclass of `M`.
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class = self.get(vm.heap);
-        // For C(), special-method lookup for __call__ starts on type(C).
+        // `C(...)` looks up `__call__` on `type(C)`. When `type(C) is M`, this
+        // checks `M` for an override. Monty implements the inherited
+        // `type.__call__` here and raises `NotImplementedError` for overrides.
         if let TypeRef::Class(metaclass_id) = class.metaclass()
             && let Err(error) = type_::reject_metaclass_hooks(metaclass_id, &["__call__"], vm)
         {
             args.drop_with(vm);
             return Err(error);
         }
+
+        // A subclass of `type` allocates a `Class` with its own namespace and
+        // bases. All three positional arguments are required. The supplied
+        // namespace means a direct call skips the `__prepare__` step.
         if class.ancestors().contains(&TypeRef::Native(Type::Type)) {
+            // Allocation and MRO calculation use the native implementation.
+            // Overrides of `__new__`, `__init__`, or `mro` on the selected
+            // metaclass raise `NotImplementedError`.
             return type_::call_type(TypeRef::Class(self.id()), vm, args);
         }
+
+        // Ordinary classes support a custom `__new__`. The VM runs `__init__`
+        // on a result with ordinary instance storage whose class is `C` or a
+        // subclass of `C`.
         vm.instantiate_class(self.id(), args)
     }
 

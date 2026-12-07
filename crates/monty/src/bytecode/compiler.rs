@@ -1078,8 +1078,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// to a synthetic zero-arg function (via
     /// [`emit_make_class_body`](Self::emit_make_class_body)) that runs the class
     /// statements in its own scope and returns the namespace `Dict`. We evaluate
-    /// decorator expressions, evaluate kwargs and bases, call the class body
-    /// function, build the `Class` object, invoke `__init_subclass__`, apply
+    /// decorator expressions, bases and class keywords, select the metaclass, run
+    /// the class body, build the `Class` object, invoke `__init_subclass__`, apply
     /// decorators, and bind the result to the class name.
     #[expect(clippy::too_many_arguments)]
     fn compile_class_def(
@@ -1101,8 +1101,12 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let name_const = self.code.add_const(Value::InternString(name.name_id))?;
         let default_header = bases.is_empty() && keywords.is_empty();
         self.code.emit_u16(Opcode::LoadConst, name_const)?;
+        // Evaluate bases and class keywords in source order in the enclosing scope.
         self.compile_tuple_sequence(bases, position)?;
 
+        // Evaluate `metaclass=` with the other keywords at its position in the header.
+        // Record its position separately so its value can select the constructor and
+        // the remaining keywords can be passed to that constructor in order.
         let mut kw_names = Vec::with_capacity(keywords.len());
         let mut metaclass_index = None;
         for kw in keywords {
@@ -1118,33 +1122,48 @@ impl<'a, 'i> Compiler<'a, 'i> {
         self.code.set_location(position, None);
         if !default_header {
             if let Some(index) = metaclass_index {
+                // `index` counts the keywords before `metaclass=`, so the difference
+                // is the number of values above it. Lift the metaclass while
+                // preserving the order of those keyword values.
                 let depth = kw_count - u8::try_from(index).expect("index fits keyword count");
                 if depth != 0 {
                     self.code.emit_u8(Opcode::LiftToTop, depth)?;
                 }
             } else {
+                // Start with `type`. A base can supply a more derived metaclass.
                 let type_const = self.code.add_const(Value::Builtin(Builtins::Type(Type::Type)))?;
                 self.code.emit_u16(Opcode::LoadConst, type_const)?;
             }
+            // A metaclass conflict must raise before the class body runs.
+            // Selection also puts the callable below its arguments, leaving
+            // `[metaclass, name, bases, keyword values...]` on the stack.
             self.code.emit_u8(Opcode::SelectMetaclass, kw_count)?;
         }
 
+        // The zero-argument body call leaves the class header on the stack, even
+        // if the body suspends. When the body returns, it pushes the namespace dict.
         self.emit_make_class_body(body, members, position)?;
+        // Record the class statement as the call site for tracebacks from the body.
         self.code.set_location(position, None);
         self.code.emit_u8(Opcode::CallFunction, 0)?;
         self.code.set_location(position, None);
         if default_header {
+            // A header without bases or keywords always uses the built-in `type`.
+            // The opcode encodes the callable and consumes just the three arguments.
             self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
         } else if kw_names.is_empty() {
             self.code.emit_u8(Opcode::CallFunction, 3)?;
         } else {
+            // The body returned the namespace above the keyword values. Move it into
+            // the third positional slot so the call sees
+            // `[metaclass, name, bases, namespace, keyword values...]`.
             self.code.emit_u8(Opcode::SinkTop, kw_count)?;
             self.code.emit_call_function_kw(3, &kw_names)?;
         }
 
         // Each call consumes the callable below the current value: `deco(value)`.
-        // Reversed so the bottom-most (last pushed) applies first, and located at
-        // its own decorator so a traceback pins the one that raised, like CPython.
+        // Apply the last decorator in source order first. Record each decorator's
+        // location so a traceback identifies which one raised.
         for decorator in decorators.iter().rev() {
             self.code.set_location(decorator.position, None);
             self.code.emit_u8(Opcode::CallFunction, 1)?;

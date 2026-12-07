@@ -1173,10 +1173,10 @@ impl<'h> VM<'h> {
         self.initialize_instance(class_id, instance_id, args)
     }
 
-    /// `cls(*args)` for a class whose MRO defines `__new__`, as CPython's
-    /// `type.__call__`: `__new__` (an implicit staticmethod, so passed `cls`)
-    /// runs to completion. The instance initializer requires ordinary instance storage
-    /// and a result whose class is a subtype of `cls`.
+    /// Runs `__new__` to completion with `cls` as its first argument.
+    /// If the result has ordinary instance storage and its class is `cls` or a
+    /// subclass, `initialize_instance` runs `__init__` on it. The VM returns all
+    /// other results directly.
     fn instantiate_with_new(&mut self, class_id: HeapId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
         let this = self;
         defer_drop!(new_func, this);
