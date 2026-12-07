@@ -185,6 +185,7 @@ mod _monty {
         m.add("AsyncMontyWebsocket", m.getattr("AsyncMontyRemote")?)?;
         // cache the binary resolver now so pool construction never imports
         binary_finder(py)?;
+        super::async_driver::register_shutdown(py)?;
         Ok(())
     }
 }

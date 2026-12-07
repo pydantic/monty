@@ -268,6 +268,34 @@ Independent nested sync pools or sessions are supported from async host callback
 session from its own callback deadlocks.
 When embedded in a current-thread Tokio runtime, sync methods raise `RuntimeError` instead of blocking that runtime.
 
+### Interpreter shutdown
+
+Let async feeds finish and leave the pool and session contexts before interpreter exit.
+Monty drains in-flight asyncio wakes and drops pending Rust protocol operations during shutdown.
+New async operations raise `RuntimeError("Monty async runtime is shutting down")` once the drain begins.
+When a process first imports Monty before interpreter shutdown, `atexit` callbacks registered before the import run after
+Monty drains its pending work. New async calls in those callbacks raise `RuntimeError`.
+An `atexit` callback that imports Monty for the first time can start async work.
+Monty drains that work when Python clears the exit callback registry.
+
+Python host coroutine tasks can remain pending after the drain and may run cleanup during Python teardown.
+Python can report these tasks as destroyed while pending.
+Cancel and await any host tasks you create before closing your event loop.
+The drain waits for executing synchronous callbacks to return, including callbacks preparing an async operation, pre-warm
+metadata providers, and pool metric callbacks.
+Worker deadlines cannot preempt those callbacks.
+
+### Forking
+
+Fork before opening a local `Monty` or `AsyncMonty` pool, or close all its sessions and the pool before forking.
+Workers belong to the parent. Child teardown leaves inherited worker handles for the operating system to reclaim at
+process exit, so the parent can continue using its sessions.
+
+A parent can import Monty and prepare a checkout before forking without starting the runtime.
+If the parent has run a synchronous operation or created an async operation, start a fresh interpreter to use Monty in
+the child, for example with the `spawn` start method in `multiprocessing`.
+Starting or awaiting an async operation in a child that inherited an initialized runtime raises `RuntimeError`.
+
 ## Pausing at host calls
 
 `feed_run` answers every host call for you.

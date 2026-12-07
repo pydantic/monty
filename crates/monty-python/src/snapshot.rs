@@ -52,7 +52,7 @@ mod tests;
 
 use crate::{
     async_dispatch::PendingCalls,
-    async_driver::future_into_py,
+    async_driver::AsyncAdmission,
     callback_context,
     exceptions::{MontyError, PySourceRange},
     external::{CallResult, ExternalLookup, HostNames, sync_module_coroutines_error, wire_call_arguments},
@@ -185,12 +185,13 @@ pub(crate) fn feed_start_sync(
 /// Async counterpart of [`feed_start_sync`]: the returned coroutine runs the
 /// first feed turn in the awaiting task and resolves to the snapshot (or
 /// [`MontyComplete`]).
-pub(crate) fn feed_start_async(
-    py: Python<'_>,
+pub(crate) fn feed_start_async<'py>(
+    py: Python<'py>,
+    admission: &AsyncAdmission,
     args: FeedArgs,
     names: HostNames,
     script_name: String,
-) -> PyResult<Bound<'_, PyAny>> {
+) -> PyResult<Bound<'py, PyAny>> {
     let FeedArgs {
         turn,
         code,
@@ -212,7 +213,7 @@ pub(crate) fn feed_start_async(
         os,
         capture_otel_context(py),
     );
-    future_into_py(py, async move {
+    admission.register(py, async move {
         drive_async(
             ctx,
             turn_fn(move |c, p| {
@@ -773,16 +774,18 @@ impl PyAsyncFunctionSnapshot {
     }
 
     fn resume<'py>(slf: Py<Self>, py: Python<'py>, result: &Bound<'_, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         let value = slf.get().0.resume_value(py, result)?;
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p)))).await
         })
     }
 
     fn resume_not_handled(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         let value = slf.get().0.not_handled_value()?;
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p)))).await
         })
@@ -791,7 +794,7 @@ impl PyAsyncFunctionSnapshot {
     /// Awaits eligible coroutine calls directly; other answers are collected
     /// for later resolution by [`PyAsyncFutureSnapshot::resume_auto`].
     fn resume_auto(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-        future_into_py(py, async move {
+        AsyncAdmission::begin()?.register(py, async move {
             let FunctionSnapshot { snapshot, call, .. } = &slf.get().0;
             let ctx = Python::attach(|py| snapshot.claim(py))?;
             if call.uses_mounts()
@@ -1004,8 +1007,9 @@ impl PyAsyncNameLookupSnapshot {
 
     #[pyo3(signature = (*, value=MaybeValue::Unset))]
     fn resume<'py>(slf: Py<Self>, py: Python<'py>, value: MaybeValue<'_>) -> PyResult<Bound<'py, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         let value = slf.get().0.resume_value(py, value)?;
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume_name_lookup(value, p)))).await
         })
@@ -1013,7 +1017,7 @@ impl PyAsyncNameLookupSnapshot {
 
     /// Async sibling of [`PyNameLookupSnapshot::resume_auto`].
     fn resume_auto(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-        future_into_py(py, async move {
+        AsyncAdmission::begin()?.register(py, async move {
             let lookup = &slf.get().0;
             let ctx = Python::attach(|py| lookup.snapshot.claim(py))?;
             let native = ctx.checkout.callback_context().await;
@@ -1149,8 +1153,9 @@ impl PyAsyncFutureSnapshot {
     }
 
     fn resume<'py>(slf: Py<Self>, py: Python<'py>, results: &Bound<'_, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+        let admission = AsyncAdmission::begin()?;
         let resolved = slf.get().0.resume_values(py, results)?;
-        future_into_py(py, async move {
+        admission.register(py, async move {
             let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume_futures(resolved, p)))).await
         })
@@ -1162,7 +1167,7 @@ impl PyAsyncFutureSnapshot {
     /// snapshot restored via `load_snapshot`, whose scheduled coroutines lived in
     /// the previous process — without consuming it; resolve those manually.
     fn resume_auto(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-        future_into_py(py, async move {
+        AsyncAdmission::begin()?.register(py, async move {
             let (ctx, mut join_set) = Python::attach(|py| {
                 slf.get().0.snapshot.claim_with(py, |ctx| {
                     let join_set = Arc::clone(&ctx.pending_futures)

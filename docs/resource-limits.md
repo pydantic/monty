@@ -186,7 +186,9 @@ Reach for `max_feed_duration_secs` to keep a long-lived session responsive per r
 `max_turn_duration_secs` to bound one uninterrupted stretch of sandbox code, so a host driving the session gets control
 back after a bounded amount of execution. Use `request_timeout` for a wall deadline.
 Neither bounds how long a host callback itself may take: the clock is paused for exactly that, and a host that needs
-to bound its own waiting wants `request_timeout`.
+to bound worker waiting wants `request_timeout`.
+An executing synchronous Python host callback must return before [interpreter shutdown](quickstart/python.md#interpreter-shutdown)
+can finish.
 
 Exceeding either raises `TimeoutError` in the sandbox.
 The next feed resets both clocks, so the worker keeps serving the session — but a time limit stops the sandbox
