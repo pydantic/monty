@@ -14,7 +14,12 @@ use crate::{
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, re_text::ReInput, str::PyStr, tuple::TupleBuilder},
+    types::{
+        Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
+        re_text::ReInput,
+        str::PyStr,
+        tuple::{TupleBuilder, tuple_items_allocation_size},
+    },
     value::Value,
 };
 
@@ -225,7 +230,7 @@ impl<'h> HeapRead<'h, ReMatch> {
 
     /// Returns all captures, with `None` for unmatched groups.
     fn get_groups(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        let mut elements_guard = DropGuard::new(TupleBuilder::with_capacity(self.get(vm.heap).group_spans.len()), vm);
+        let mut elements_guard = DropGuard::new(capture_builder(self.get(vm.heap).group_spans.len(), vm)?, vm);
         let (elements, vm) = elements_guard.as_parts_mut();
         let this = self.get(vm.heap);
         let subject = this.subject_input(vm);
@@ -366,6 +371,14 @@ impl HeapItem for ReMatch {
     }
 }
 
+/// Checks the backing buffer before reserving space for captures.
+fn capture_builder(count: usize, vm: &VM<'_>) -> RunResult<TupleBuilder> {
+    vm.heap
+        .tracker()
+        .check_pending_allocation(tuple_items_allocation_size(count))?;
+    TupleBuilder::try_with_capacity(count)
+}
+
 /// Resolves a single group argument — integer, bool, or string (named group).
 fn resolve_group_arg(m: &ReMatch, val: &Value, vm: &VM<'_>) -> RunResult<Value> {
     match val {
@@ -458,9 +471,17 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
             other => {
                 let pos = other.into_pos_only("re.Match.group", vm.heap)?;
                 defer_drop_mut!(pos, vm);
-                let mut elements_guard = DropGuard::new(TupleBuilder::with_capacity(pos.as_slice().len()), vm);
+                let Some((first, rest)) = pos.as_slice().split_first() else {
+                    return Ok(Tuple::empty(vm.heap));
+                };
+                // Reject an invalid first group before reserving the result buffer.
+                let mut first_guard = DropGuard::new(resolve_group_arg(m.get(vm.heap), first, vm)?, vm);
+                let mut elements = capture_builder(pos.as_slice().len(), first_guard.ctx())?;
+                let (first, vm) = first_guard.into_parts();
+                elements.push(first);
+                let mut elements_guard = DropGuard::new(elements, vm);
                 let (elements, vm) = elements_guard.as_parts_mut();
-                for val in pos.as_slice() {
+                for val in rest {
                     elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);
                 }
                 let (elements, vm) = elements_guard.into_parts();

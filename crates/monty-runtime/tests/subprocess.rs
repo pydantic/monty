@@ -1426,10 +1426,10 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "from datetime import datetime, timezone, timedelta\ntz = timezone(timedelta(0), 'n' * 100_000)\ndatetime(2024, 1, 1, tzinfo=tz).strftime('%Z' * 5_000)",
             1_155_965,
         ),
-        // Bulk container clones: `+=` preflights the temp clone plus the target
-        // growth, `+` preflights each side's clone.
+        // Bulk container clones: list `+=` preflights the temp clone plus the target
+        // growth. Tuple `+` checks the full result before cloning either operand.
         ("x = [None] * 40_000\nx += x", 1_964_739),
-        ("t = (None,) * 40_000\nt + t", 1_324_867),
+        ("t = (None,) * 40_000\nt + t", 1_964_883),
         ("x = [None] * 40_000\nx.copy()", 1_324_869),
         // A container repr polls the limits between items: crossing the memory
         // limit raises rather than truncating the way a timeout does.
@@ -1492,16 +1492,17 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // parameter list; both copies are preflighted.
         ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_325_349),
         ("from typing import Callable\nCallable[[None] * 40_000, int]", 1_325_369),
-        // `__metadata__` copies an `Annotated` alias's metadata, preflighted too.
+        // `__metadata__` preflights its copy. The input tuple uses an exactly
+        // sized buffer after concatenation, so there is no rounded capacity to charge.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\na = Annotated[(int,) + meta]\njunk = [None] * 30_000\na.__metadata__",
-            1_172_102,
+            1_102_024,
         ),
         // Flattening a nested `Annotated` copies both aliases' arguments into
         // one buffer, preflighted as a whole.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\ninner = Annotated[(int,) + meta]\nAnnotated[(inner,) + meta]",
-            1_408_357,
+            1_198_021,
         ),
         // Comparing or hashing a `Literal` copies its values again, so an alias
         // that fits is refused when the copy would not.
@@ -2954,6 +2955,50 @@ fn closed_bytes_io_write_reports_closure_before_memory() {
     assert_eq!(error.exc_type, "ValueError");
     assert_eq!(error.message.as_deref(), Some("I/O operation on closed file."));
     child.shutdown();
+}
+
+#[test]
+fn regex_capture_buffers_respect_memory_limit() {
+    const LIMIT: u64 = 1024 * 1024;
+    const PROBE_BYTES: u64 = 2_000_000;
+
+    for (setup, spare, expression, invalid) in [
+        (
+            "import re\nm = re.match('x' + '()' * 512 + '|', '')",
+            4_096,
+            "m.groups()",
+            None,
+        ),
+        (
+            "import re\nm = re.match('', '')\nargs = (0,) * 8191",
+            320 * 1024,
+            "m.group(0, *args)",
+            Some("m.group(-1, *args)"),
+        ),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(LIMIT));
+        child.feed_complete(setup);
+
+        // Size the padding from the worker's live usage so platform differences
+        // in regex compilation do not affect the headroom available to the call.
+        let probe = format!("'x' * {PROBE_BYTES}");
+        let (_, event) = child.feed(&probe);
+        let error = expect_error(event);
+        assert_eq!(error.exc_type, "MemoryError");
+        let live = reported_usage(&error.message.expect("memory usage"), &probe) - PROBE_BYTES;
+        child.feed_complete(&format!("padding = 'x' * {}", LIMIT - live - spare));
+
+        if let Some(invalid) = invalid {
+            // Argument packing still fits, so an invalid first group is rejected before reservation.
+            let (_, event) = child.feed(invalid);
+            assert_eq!(expect_error(event).exc_type, "IndexError");
+        }
+        let (_, event) = child.feed(expression);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{expression}");
+        assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+        child.shutdown();
+    }
 }
 
 /// Assert a `memory limit exceeded` message reports roughly `expected` bytes

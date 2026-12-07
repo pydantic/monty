@@ -55,7 +55,7 @@ use crate::{
         sequence::SequenceItems,
         slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
         str::PyStr,
-        tuple::tuple_items_allocation_size,
+        tuple::{TupleBuilder, tuple_items_allocation_size},
     },
     value::{EitherStr, Value},
 };
@@ -477,12 +477,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         }
         let total = repeated_len(len, count, mem::size_of::<Value>())?;
         check_repeat_size(len.saturating_mul(mem::size_of::<Value>()), count, vm.heap.tracker())?;
-        let mut items = Vec::new();
-        items
-            .try_reserve_exact(total)
-            .map_err(|_| ExcType::allocation_too_large())?;
         // The guard releases the clones built so far if the time poll trips.
-        let mut result = DropGuard::new(items, vm);
+        let mut result = DropGuard::new(TupleBuilder::try_with_capacity(total)?, vm);
         for rep in 0..count {
             let (items, vm) = result.as_parts_mut();
             // Pushes, not `extend`: its per-call reserve dominates when each pass adds one item.
@@ -492,7 +488,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             vm.heap.tracker().check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
-        Ok(Some(Tuple::allocate(items, vm.heap)))
+        Ok(Some(items.finish(vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -928,7 +924,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
             _ if attr.as_str(vm) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
             _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::Builtin(Builtins::Type(Type::Tuple)), vm.heap),
-            _ if attr.as_str(vm) == "__mro__" => mro_tuple(self.id(), vm.heap),
+            _ if attr.as_str(vm) == "__mro__" => mro_tuple(TypeRef::Class(self.id()), vm.heap),
             _ if attr.as_str(vm) == "mro" => BoundMethod::allocate(
                 self.clone_value(vm.heap),
                 Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
@@ -1331,9 +1327,13 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, NamedTuple> {
     /// Copies a named tuple, keeping its name, fields and originating class.
     #[inline(never)]
     fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let items = deep_copy_slots(self.get(vm.heap).field_names().len(), memo, vm, |index, vm| {
-            self.clone_item(index, vm)
-        })?;
+        let items = deep_copy_slots(
+            self.get(vm.heap).field_names().len(),
+            memo,
+            vm,
+            Vec::with_capacity,
+            |index, vm| self.clone_item(index, vm),
+        )?;
         Ok(self.allocate_like(items, vm))
     }
 }

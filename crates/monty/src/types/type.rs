@@ -25,6 +25,7 @@ use crate::{
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
         bytes::bytes_repr,
+        class::mro_tuple,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr},
     },
@@ -179,7 +180,7 @@ impl Type {
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
             "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(type_value), vm.heap),
-            "__mro__" => Tuple::allocate(self.mro().map(type_value).collect::<Vec<_>>(), vm.heap),
+            "__mro__" => mro_tuple(self.into(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
             "__class__" => type_value(Self::Type),
             "mro" if self == Self::Type => Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),

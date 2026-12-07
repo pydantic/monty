@@ -19,7 +19,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::PyAttrs,
-    resource_checks::{check_repeat_size, repeated_len},
+    resource_checks::{check_repeat_size, repeated_len, try_vec_with_capacity},
     types::{
         LazyHeapSet, Slice, Type, TypeRef,
         key_hash::hash_or_culprit,
@@ -160,6 +160,14 @@ impl TupleBuilder {
         } else {
             Self(TupleItems::Many(Vec::with_capacity(capacity)))
         }
+    }
+
+    /// Reserves a wide result's buffer and reports an oversized reservation as `MemoryError`.
+    pub(crate) fn try_with_capacity(capacity: usize) -> RunResult<Self> {
+        if capacity <= TUPLE_INLINE_CAPACITY {
+            return Ok(Self::default());
+        }
+        Ok(Self(TupleItems::Many(try_vec_with_capacity(capacity)?)))
     }
 
     pub(crate) fn as_slice(&self) -> &[Value] {
@@ -611,12 +619,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         }
         let total = repeated_len(len, count, VALUE_SIZE)?;
         check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
-        let mut items = Vec::new();
-        items
-            .try_reserve_exact(total)
-            .map_err(|_| ExcType::allocation_too_large())?;
         // The guard releases the clones built so far if the time poll trips.
-        let mut result = DropGuard::new(items, vm);
+        let mut result = DropGuard::new(TupleBuilder::try_with_capacity(total)?, vm);
         for rep in 0..count {
             let (items, vm) = result.as_parts_mut();
             // Pushes, not `extend`: its per-call reserve dominates when each pass adds one item.
@@ -626,7 +630,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             vm.heap.tracker().check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
-        Ok(Some(Tuple::allocate(items, vm.heap)))
+        Ok(Some(items.finish(vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -792,9 +796,13 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
     /// a tuple of immutables copies to itself, as in CPython.
     #[inline(never)]
     fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let items = deep_copy_slots(self.get(vm.heap).as_slice().len(), memo, vm, |index, vm| {
-            self.clone_item(index, vm)
-        })?;
+        let items = deep_copy_slots(
+            self.get(vm.heap).as_slice().len(),
+            memo,
+            vm,
+            TupleBuilder::with_capacity,
+            |index, vm| self.clone_item(index, vm),
+        )?;
         // The items are guarded from here on: the memo read below can fail, and
         // two of the three outcomes discard them.
         let mut guard = DropGuard::new(items, vm);
@@ -806,6 +814,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
         // rather than on a second one built from these items.
         let existing = memo.get(source, vm)?;
         let unchanged = items
+            .as_slice()
             .iter()
             .enumerate()
             .all(|(index, item)| self.get(vm.heap).as_slice()[index].id() == item.id());
@@ -814,7 +823,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
             None if unchanged => Ok(source.clone_with_heap(vm.heap)),
             None => {
                 let (items, vm) = guard.into_parts();
-                Ok(Tuple::allocate(items, vm.heap))
+                Ok(items.finish(vm.heap))
             }
         }
     }

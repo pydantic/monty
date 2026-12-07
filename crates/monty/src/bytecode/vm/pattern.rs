@@ -155,7 +155,7 @@ impl VM<'_> {
             return this.match_descriptor_class(cls, kwd_names, nargs);
         }
         let names = class_pattern_names(cls, kwd_names, nargs, None, this)?;
-        this.push(names.finish(this.heap));
+        this.push(names);
         this.push(Value::Bool(true));
         Ok(())
     }
@@ -217,8 +217,7 @@ impl VM<'_> {
                 "class pattern helper requires a class and keyword tuple",
             ));
         }
-        let names = class_pattern_names(cls, keywords, usize::from(nargs), Some(match_args), this)?;
-        Ok(CallResult::Value(names.finish(this.heap)))
+        class_pattern_names(cls, keywords, usize::from(nargs), Some(match_args), this).map(CallResult::Value)
     }
 
     /// `MatchAttr`: `[subject, cls, names] -> [subject, cls, names, value, bool]`.
@@ -365,15 +364,15 @@ fn build_rest_dict(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<
     Ok(guard.into_inner())
 }
 
-/// The attribute names a class pattern reads, as `str` values (`None` for the
-/// subject itself). The caller has already checked the subject's class.
+/// Returns the attribute names a class pattern reads as a tuple of `str` values
+/// (`None` for the subject itself). The caller has already checked the subject's class.
 fn class_pattern_names(
     cls: &Value,
     kwd_names: &Value,
     nargs: usize,
     resolved: Option<&Value>,
     vm: &mut VM<'_>,
-) -> RunResult<TupleBuilder> {
+) -> RunResult<Value> {
     let mut guard = DropGuard::new(TupleBuilder::with_capacity(nargs), vm);
     let (names, vm) = guard.as_parts_mut();
     if nargs > 0 {
@@ -395,7 +394,8 @@ fn class_pattern_names(
     for i in 0..len {
         names.push(kwd_names.clone_item(i, vm));
     }
-    Ok(guard.into_inner())
+    let (names, vm) = guard.into_parts();
+    Ok(names.finish(vm.heap))
 }
 
 /// Whether `value` is something `isinstance` accepts as a single class.

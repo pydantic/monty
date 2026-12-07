@@ -930,13 +930,12 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // An existing `_tee` is copied rather than drained, so the copies replay
     // from where it stands — CPython reaches for `__copy__` for the same
     // reason. Anything else becomes the source of a fresh group.
-    let tees = if let Some(tees) = tee::fork_group(&source, consumers, vm) {
+    Ok(if let Some(tees) = tee::fork_group(&source, consumers, vm) {
         source.drop_with(vm);
         tees
     } else {
         tee::new_group(source, consumers, vm)
-    };
-    Ok(Tuple::allocate(tees, vm.heap))
+    })
 }
 
 /// Coerces `tee`'s `n` and enforces CPython's "not negative" floor.
