@@ -139,7 +139,7 @@ pub(crate) fn native_method_value(owner: Type, key: StaticStrings, receiver: Opt
 
 /// Calls an instance method through a type, taking the receiver from the first positional argument.
 ///
-/// Checks the original receiver's type against the descriptor owner.
+/// Adapts the receiver after checking it against the defining type.
 pub(crate) fn call_unbound<'h>(
     owner: Type,
     attr: &PyStr<'h>,
@@ -160,22 +160,14 @@ pub(crate) fn call_unbound<'h>(
     };
     let mut pending = DropGuard::new((receiver, args), vm);
     let ((receiver, _), vm) = pending.as_parts_mut();
-    let view = receiver.py_value(vm);
-    let receiver_type = check_receiver(owner, attr, &view, vm)?;
+    // Validate the Python receiver before dispatch opens any subclass backing.
+    check_receiver(owner, attr, receiver, vm)?;
     let ((receiver, args), vm) = pending.into_parts();
     defer_drop!(receiver, vm);
-    // Drop the view before the guard releases the receiver.
-    let mut view = view;
-    if receiver_type == owner {
-        // The handler can use the native view already opened for the type check.
-        call(&mut view, args, vm)
-    } else {
-        // A Python subclass needs its backing view. A native subtype may need an adapter.
-        call_method(owner, view, attr, call, args, vm)
-    }
+    call_method(owner, receiver.py_value(vm), attr, call, args, vm)
 }
 
-fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &impl PyTrait<'h>, vm: &VM<'h>) -> RunResult<TypeRef> {
+fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &Value, vm: &VM<'h>) -> RunResult<()> {
     let receiver_type = receiver.py_type(vm);
     if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
         return Err(ExcType::type_error(format!(
@@ -185,7 +177,7 @@ fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &impl PyTrait<'h>
             receiver.py_type_name(vm),
         )));
     }
-    Ok(receiver_type)
+    Ok(())
 }
 
 /// Calls a descriptor found in the receiver's MRO or validated by [`call_unbound`].
