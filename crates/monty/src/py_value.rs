@@ -308,12 +308,12 @@ impl<'h> PyValue<'h> {
         heap.read(id).into()
     }
 
-    /// Opens a Python subclass's native backing. Other values already have their native view.
+    /// Opens a Python subclass's backing value or reuses the native view.
     #[inline]
-    pub(crate) fn native_view(&self, vm: &VM<'h>) -> Option<Self> {
+    pub(crate) fn into_native(self, vm: &VM<'h>) -> Self {
         match self {
-            Self::Instance(instance) => Some(instance.native_view(vm)),
-            _ => None,
+            Self::Instance(instance) => instance.native_view(vm),
+            native => native,
         }
     }
 

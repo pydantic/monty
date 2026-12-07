@@ -14,6 +14,7 @@ use crate::{
 
 /// The receiver is the bound class object, including when called through an instance.
 pub(crate) type ClassMethodCall = for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
+/// The generated handler checks that the receiver has the payload it expects.
 pub(crate) type MethodCall = for<'h> fn(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 
 /// Python attribute definitions and the native view passed to their methods.
@@ -38,9 +39,9 @@ pub(crate) enum AttrDef {
 
 /// A native method descriptor identified by its defining type and Python name.
 ///
-/// Reading `list.append` returns this descriptor. Reading `items.append` wraps it in
-/// a [`BoundMethod`] that holds `items`. Class methods such as `dict.fromkeys`
-/// use the same representation with the class bound.
+/// Reading `list.append` returns this descriptor. Reading `items.append` binds it
+/// to the original Python instance, which may be a subclass. The call opens its
+/// native backing as needed. Class methods such as `dict.fromkeys` bind the class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NativeMethod {
     pub owner: Type,
@@ -138,7 +139,8 @@ pub(crate) fn native_method_value(owner: Type, key: StaticStrings, receiver: Opt
 
 /// Calls an instance method through a type, taking the receiver from the first positional argument.
 ///
-/// Validates the receiver against the defining type and adapts supported native subtypes.
+/// Checks the original receiver's type against the descriptor owner. An exact native
+/// receiver calls the handler directly with the same view used for that check.
 pub(crate) fn call_unbound<'h>(
     owner: Type,
     attr: &PyStr<'h>,
@@ -168,7 +170,7 @@ pub(crate) fn call_unbound<'h>(
     if receiver_type == owner {
         call(&mut view, args, vm)
     } else {
-        call_method(owner, &mut view, attr, call, args, vm)
+        call_method(owner, view, attr, call, args, vm)
     }
 }
 
@@ -185,8 +187,22 @@ fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &impl PyTrait<'h>
     Ok(receiver_type)
 }
 
-/// Projects a receiver selected by MRO lookup or checked by the unbound call path.
+/// Calls a descriptor found in the receiver's MRO or validated by [`call_unbound`].
+/// Opens a Python subclass's backing for this call and reuses existing native views.
 pub(crate) fn call_method<'h>(
+    owner: Type,
+    receiver: PyValue<'h>,
+    attr: &PyStr<'h>,
+    call: MethodCall,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    call_native_method(owner, &mut receiver.into_native(vm), attr, call, args, vm)
+}
+
+/// Calls a descriptor on an open native view.
+/// A registered adapter can translate a different native layout, such as `bool` for `int` methods.
+pub(crate) fn call_native_method<'h>(
     owner: Type,
     receiver: &mut PyValue<'h>,
     attr: &PyStr<'h>,
@@ -194,8 +210,6 @@ pub(crate) fn call_method<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let mut native = receiver.native_view(vm);
-    let receiver = native.as_mut().unwrap_or(receiver);
     if let Some(adapt) = owner.def().subtype_call
         && receiver.py_type(vm) != owner
     {
