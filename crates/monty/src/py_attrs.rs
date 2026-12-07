@@ -159,13 +159,20 @@ pub(crate) fn call_unbound<'h>(
     };
     let mut pending = DropGuard::new((receiver, args), vm);
     let ((receiver, _), vm) = pending.as_parts_mut();
-    check_receiver(owner, attr, receiver, vm)?;
+    let view = receiver.py_value(vm);
+    let receiver_type = check_receiver(owner, attr, &view, vm)?;
     let ((receiver, args), vm) = pending.into_parts();
     defer_drop!(receiver, vm);
-    call_method(owner, &mut receiver.py_value(vm), attr, call, args, vm)
+    // Drop the view before the guard releases the receiver.
+    let mut view = view;
+    if receiver_type == owner {
+        call(&mut view, args, vm)
+    } else {
+        call_method(owner, &mut view, attr, call, args, vm)
+    }
 }
 
-fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &Value, vm: &VM<'h>) -> RunResult<()> {
+fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &impl PyTrait<'h>, vm: &VM<'h>) -> RunResult<TypeRef> {
     let receiver_type = receiver.py_type(vm);
     if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
         return Err(ExcType::type_error(format!(
@@ -175,10 +182,10 @@ fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &Value, vm: &VM<'
             receiver.py_type_name(vm),
         )));
     }
-    Ok(())
+    Ok(receiver_type)
 }
 
-/// Opens the stored native receiver for a Python subclass before calling the descriptor.
+/// Projects a receiver selected by MRO lookup or checked by the unbound call path.
 pub(crate) fn call_method<'h>(
     owner: Type,
     receiver: &mut PyValue<'h>,
@@ -187,13 +194,8 @@ pub(crate) fn call_method<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let mut native;
-    let receiver = if let PyValue::Instance(instance) = receiver {
-        native = instance.native_view(vm);
-        &mut native
-    } else {
-        receiver
-    };
+    let mut native = receiver.native_view(vm);
+    let receiver = native.as_mut().unwrap_or(receiver);
     if let Some(adapt) = owner.def().subtype_call
         && receiver.py_type(vm) != owner
     {

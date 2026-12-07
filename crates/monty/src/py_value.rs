@@ -308,6 +308,15 @@ impl<'h> PyValue<'h> {
         heap.read(id).into()
     }
 
+    /// Opens a Python subclass's native backing. Other values already have their native view.
+    #[inline]
+    pub(crate) fn native_view(&self, vm: &VM<'h>) -> Option<Self> {
+        match self {
+            Self::Instance(instance) => Some(instance.native_view(vm)),
+            _ => None,
+        }
+    }
+
     /// Converts an integer or an object implementing `__index__` into a repetition count.
     /// Returns `None` for unsupported operands; out-of-range counts raise `OverflowError`.
     /// Negative counts within range become zero.
