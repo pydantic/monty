@@ -289,6 +289,9 @@ pub(crate) struct TaskFuture {
     pub name: String,
     /// Completion record. `Pending` until the scheduler or host resolves it.
     pub state: TaskFutureState,
+    /// Keeps the instance named by a cached custom exception alive across awaits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception: Option<Value>,
     /// Downstreams awaiting this task. Owned; each heap-owning awaiter
     /// (`GatherSlot` or `WaitSlot`) holds an inc_ref on its target. A task
     /// may have several awaiters.
@@ -315,6 +318,7 @@ impl TaskFuture {
             coroutine_id,
             name,
             state: TaskFutureState::Pending,
+            exception: None,
             awaiters: Vec::new(),
         }
     }
@@ -467,6 +471,9 @@ pub(crate) struct GatherFuture {
     pub items: Vec<HeapId>,
     /// Phase of the gather lifecycle. See [`GatherState`].
     pub state: GatherState,
+    /// Keeps the instance named by a cached custom exception alive across awaits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception: Option<Value>,
 }
 
 /// Lifecycle phase of a [`GatherFuture`].
@@ -532,6 +539,7 @@ impl GatherFuture {
         Self {
             items,
             state: GatherState::Pending,
+            exception: None,
         }
     }
 

@@ -557,6 +557,9 @@ impl VM<'_> {
         let result = match &stop {
             Value::Ref(id) => match self.heap.get(*id) {
                 HeapData::Exception(exception) => exception.stop_iteration_value(self),
+                HeapData::Instance(instance) => instance
+                    .exception(self.heap)
+                    .map_or(Value::None, |exception| exception.stop_iteration_value(self)),
                 _ => Value::None,
             },
             _ => Value::None,

@@ -28,7 +28,7 @@ use crate::{
         type_::builtin_type,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
-    exception_private::{ExcType, RunResult, exc_new},
+    exception_private::{ExcType, ExceptionValue, RunResult, exc_new},
     modules::{collections, csv, hashlib, itertools},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
@@ -192,7 +192,7 @@ impl TypeDef {
         self.exc = Some(exc);
         self.basetype = true;
         self.ctor = Constructor::Typed(exc_new);
-        self
+        self.subclass_new(BuiltinsFunctions::ExceptionNew)
     }
 }
 
@@ -1000,6 +1000,7 @@ native_types! {
         .exc(ExcType::Exception),
     /// The root of every exception class.
     BaseException("BaseException", Object)
+        .attrs(<ExceptionValue as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::BaseException),
     SystemExit("SystemExit", BaseException)

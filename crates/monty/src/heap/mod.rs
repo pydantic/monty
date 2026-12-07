@@ -2240,6 +2240,9 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             }
         }
         HeapData::GatherFuture(gather) => {
+            if let Some(Value::Ref(id)) = &gather.exception {
+                on_child(*id);
+            }
             // Add inc_ref'd item HeapIds. Both coroutines and external
             // futures are owned by the gather for its entire lifecycle.
             for item in &gather.items {
@@ -2283,6 +2286,9 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             }
         }
         HeapData::Task(task) => {
+            if let Some(Value::Ref(id)) = &task.exception {
+                on_child(*id);
+            }
             on_child(task.coroutine_id);
             for awaiter in &task.awaiters {
                 if let Some(id) = awaiter.heap_ref() {
@@ -2436,28 +2442,7 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
             }
             stack.extend(coro.globals);
         }
-        HeapData::GatherFuture(gather) => {
-            // Decrement ref count for owned item HeapIds (coroutines and
-            // external futures are both owned by the gather).
-            stack.extend(gather.items.iter().copied());
-            // Release per-state heap refs: in-flight slot results plus this
-            // gather's own awaiter (if `GatherSlot`, it owns an inc_ref on
-            // the outer gather), or the cached result list once the gather
-            // has completed successfully. `Pending` and `Failed` carry no
-            // heap refs.
-            match &mut gather.state {
-                GatherState::Awaited(awaited) => {
-                    if let Some(id) = awaited.awaiter.heap_ref() {
-                        stack.push(id);
-                    }
-                    for result in awaited.results.iter_mut().flatten() {
-                        result.py_dec_ref_ids(stack);
-                    }
-                }
-                GatherState::Completed(value) => value.py_dec_ref_ids(stack),
-                GatherState::Pending | GatherState::Failed(_) => {}
-            }
-        }
+        HeapData::GatherFuture(gather) => gather.py_dec_ref_ids(stack),
         HeapData::ExternalFuture(fut) => {
             // Mirror `for_each_child_id`: a pending sleep's `result` is owned too.
             if let Some(result) = &mut fut.sleep_result {
@@ -2469,13 +2454,7 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
                 ExternalFutureState::Pending { awaiter: None } | ExternalFutureState::Failed(_) => {}
             }
         }
-        HeapData::Task(task) => {
-            stack.push(task.coroutine_id);
-            stack.extend(task.awaiters.iter().filter_map(Awaiter::heap_ref));
-            if let TaskFutureState::Completed(value) = &mut task.state {
-                value.py_dec_ref_ids(stack);
-            }
-        }
+        HeapData::Task(task) => task.py_dec_ref_ids(stack),
         HeapData::WaitFuture(wait) => match &mut wait.state {
             WaitFutureState::Unawaited(unawaited) => {
                 unawaited.fs.py_dec_ref_ids(stack);

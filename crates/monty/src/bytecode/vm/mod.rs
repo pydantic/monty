@@ -815,6 +815,9 @@ pub struct VM<'h> {
     /// except handlers to restore the outer exception context.
     exception_stack: Vec<CaughtException>,
 
+    /// Keeps the instance alive until a synchronous caller or a task receives its RunError.
+    propagating_exception: Option<Value>,
+
     /// IP of the instruction being executed (for exception table lookup).
     ///
     /// Updated at the start of each instruction before operands are fetched.
@@ -931,6 +934,7 @@ impl<'h> VM<'h> {
             global_names,
             print_writer,
             exception_stack: Vec::new(),
+            propagating_exception: None,
             instruction_ip: 0,
             scheduler: Scheduler::new(),
             ext_function_load_ip: None, // Set by LoadGlobalCallable
@@ -1008,6 +1012,7 @@ impl<'h> VM<'h> {
             global_names,
             print_writer,
             exception_stack: snapshot.exception_stack,
+            propagating_exception: None,
             instruction_ip: snapshot.instruction_ip,
             scheduler: snapshot.scheduler,
             module_code: &program.module_code,
@@ -1164,6 +1169,26 @@ impl<'h> VM<'h> {
         &mut self,
         result: Result<T, RunError>,
     ) -> Result<T, RunError> {
+        let result = result.map_err(|mut error| {
+            if let RunError::Exc(raised) = &mut error
+                && let Some(instance) = raised.custom_value(self.heap)
+            {
+                let message = self.export_on_clock(|vm| {
+                    crate::defer_drop!(instance, vm);
+                    let text = instance.py_str(vm)?;
+                    crate::defer_drop!(text, vm);
+                    let text = text.as_str(vm).expect("str() returns a string");
+                    vm.heap.tracker().check_allocation(text.len())?;
+                    Ok(text.to_owned())
+                });
+                match message {
+                    Ok(message) => raised.exc.set_message(message),
+                    Err(RunError::Exc(_)) => raised.exc.set_message("<exception str() failed>".to_owned()),
+                    Err(terminal) => return terminal,
+                }
+            }
+            error
+        });
         // A turn shorter than the dispatch-checkpoint interval never probes
         // GC inside the run loop, so a stream of tiny feeds could otherwise
         // accumulate eligible cyclic garbage indefinitely — and the memory
@@ -1878,18 +1903,7 @@ impl<'h> VM<'h> {
                 // Exception Handling
                 Opcode::Raise => {
                     let exc = self.pop();
-                    let error = self.make_exception(&exc, true); // is_raise=true, hide caret
-                    // Re-raise an instance as-is so `raise e` preserves `e`'s
-                    // identity, like CPython. A bare type or non-exception has
-                    // nothing to reuse and rebuilds from the error.
-                    let raised = match &exc {
-                        Value::Ref(id) if matches!(self.heap.get(*id), HeapData::Exception(_)) => Some(exc),
-                        _ => {
-                            exc.drop_with(self);
-                            None
-                        }
-                    };
-                    if let Some(result) = self.handle_exception_with_value(error, raised) {
+                    if let Some(result) = self.raise(exc, None) {
                         return Err(result);
                     }
                     yield_if_parked!(self);
@@ -1910,7 +1924,7 @@ impl<'h> VM<'h> {
                 Opcode::RaiseFrom => {
                     let cause = self.pop();
                     let exc = self.pop();
-                    if let Some(result) = self.raise_with_cause(exc, cause) {
+                    if let Some(result) = self.raise(exc, Some(cause)) {
                         return Err(result);
                     }
                     yield_if_parked!(self);
@@ -3098,6 +3112,7 @@ impl ContainsHeap for VM<'_> {
 /// globals and completed modules at the end of the run or session.
 impl Drop for VM<'_> {
     fn drop(&mut self) {
+        self.propagating_exception.take().drop_with(self.heap);
         release_pending_effect(self.pending_effect.take(), self.heap);
         self.pending_lookup_effect.take().drop_with(self.heap);
         self.cleanup_current_task();

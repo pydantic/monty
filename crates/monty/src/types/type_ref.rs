@@ -57,6 +57,12 @@ impl TypeRef {
         }
     }
 
+    /// The first native exception in this type's method resolution order.
+    pub(crate) fn exception_base(self, heap: &Heap) -> Option<Type> {
+        let base = self.native_base(heap);
+        base.exc_type().map(|_| base)
+    }
+
     /// The type a value denotes, if it is a type object: a native type or a class.
     #[must_use]
     pub(crate) fn from_value(value: &Value, heap: &Heap) -> Option<Self> {
