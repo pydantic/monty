@@ -24,6 +24,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::{check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity},
     sorting::parse_and_sort,
+    string_builder::StringBuilder,
     types::{
         LazyHeapSet, Slice, Type, TypeRef,
         sequence::SequenceItems,
@@ -146,10 +147,10 @@ pub(crate) fn list_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     match TypeRef::from_value(class, vm.heap) {
         Some(TypeRef::Native(Type::List)) => Ok(Value::allocate(List::default(), vm.heap)),
         Some(ty) => {
-            let name = ty.dunder_name(vm.heap, vm.interns);
-            Err(ExcType::type_error(format!(
-                "list.__new__({name}): {name} is not a subtype of list"
-            )))
+            let name = ty.dunder_name_ref(vm.heap, vm.interns);
+            let mut message = StringBuilder::new(vm.heap.tracker());
+            message.push_fmt(format_args!("list.__new__({name}): {name} is not a subtype of list"))?;
+            Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
         }
         None => Err(ExcType::type_error(format!(
             "list.__new__(X): X is not a type object ({})",
@@ -1318,17 +1319,16 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         // when we're done. Done *before* parsing args so the reentrancy guard is
         // in place if parsing somehow allocates or drops user values that run
         // arbitrary code.
-        let items = mem::take(&mut list.get_mut(vm.heap).items);
+        let List { items, contains_refs } = mem::take(list.get_mut(vm.heap));
         defer_drop_mut!(items, vm);
 
         let sort_result = parse_and_sort(items, args, vm);
 
-        // Swap our (sorted) buffer back into the list. Whatever the user placed
-        // on the live empty list during the sort ends up in `items`; if
-        // it's not empty, the user mutated the list. The `contains_refs` flag
-        // survives `mem::take`, so it still describes the buffer being swapped
-        // back.
-        mem::swap(&mut list.get_mut(vm.heap).items, items);
+        // Restore the metadata for the sorted buffer, which may differ from the
+        // metadata of the list seen by reentrant callbacks.
+        let list = list.get_mut(vm.heap);
+        mem::swap(&mut list.items, items);
+        list.contains_refs = contains_refs;
 
         // Surface any sort error first; otherwise the modification error (if any).
         sort_result?;
@@ -1344,13 +1344,14 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
 mod tests {
     use std::{hint::spin_loop, time::Duration};
 
-    use monty_types::{ResourceLimits, ResourceTracker};
+    use monty_types::{CompileOptions, PrintWriter, ResourceLimits, ResourceTracker};
     use num_bigint::BigInt;
 
     use super::*;
     use crate::{
+        bytecode::FrameExit,
         heap::TrackedHeap,
-        run::{Program, SessionTables},
+        run::{Executor, Program, SessionTables},
         types::LongInt,
     };
 
@@ -1379,6 +1380,41 @@ mod tests {
         });
         left.drop_with(&mut heap);
         right.drop_with(&mut heap);
+    }
+
+    #[test]
+    fn sort_restores_reference_metadata_for_the_sorted_items() {
+        let source = "\
+items = [2, 1]
+def key(n):
+    items.append([])
+    return n
+try:
+    items.sort(key=key)
+except ValueError:
+    pass
+items";
+        let mut executor = Executor::new(source.to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+        let mut state = executor.execution_state();
+
+        heap.with(&mut (&mut executor, &mut state), |reader, (executor, state)| {
+            let vm = &mut VM::new(
+                state,
+                &mut executor.tables,
+                &executor.program,
+                reader,
+                PrintWriter::Disabled,
+            );
+            let FrameExit::Return(value) = vm.run_external().unwrap() else {
+                panic!("expected the sorted list");
+            };
+            defer_drop!(value, vm);
+            let list = value.get_as::<List>(vm.heap).unwrap();
+            assert!(matches!(list.items.as_slice(), [Value::Int(1), Value::Int(2)]));
+            assert!(!list.contains_refs);
+        });
+        state.clear_heap_values(&mut heap);
     }
 
     /// Creates a heap with a list and a LongInt index, bypassing into_value() demotion.

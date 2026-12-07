@@ -2399,6 +2399,29 @@ fn a_refused_concatenation_releases_its_left_clones() {
 }
 
 #[test]
+fn list_new_checks_subtype_diagnostic_allocation() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run("class Example: pass", vec![], PrintWriter::Disabled)
+        .unwrap();
+
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(8));
+    let error = repl
+        .feed_run("list.__new__(Example)", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::MemoryError);
+
+    *repl.tracker_mut() = ResourceTracker::default();
+    let error = repl
+        .feed_run("list.__new__(Example)", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::TypeError);
+    assert_eq!(
+        error.message(),
+        Some("list.__new__(Example): Example is not a subtype of list")
+    );
+}
+
+#[test]
 fn native_repr_descriptor_checks_buffer_growth() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run("items = [1, 2, 3]", vec![], PrintWriter::Disabled)
