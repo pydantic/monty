@@ -20,7 +20,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    types::{Tuple, Union, str::PyStr, tuple::TupleBuilder, r#type::bind_init_subclass},
+    types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
 
@@ -436,9 +436,7 @@ fn bases_tuple(class: &Class, heap: &Heap) -> Value {
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
 pub(crate) fn mro_tuple(class: TypeRef, heap: &Heap) -> Value {
-    let mut items = TupleBuilder::default();
-    items.extend(class.mro(heap).map(|ty| ty.to_value(heap)));
-    items.finish(heap)
+    Tuple::allocate_from_iter(class.mro(heap).map(|ty| ty.to_value(heap)), heap)
 }
 
 impl StoredNames for Class {

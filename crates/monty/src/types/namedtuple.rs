@@ -53,7 +53,7 @@ use crate::{
         key_hash::hash_or_culprit,
         py_trait::LazyHeapSet,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
+        slice::{normalize_sequence_index, value_to_i64_bound},
         str::PyStr,
         tuple::{TupleBuilder, tuple_items_allocation_size},
     },
@@ -423,10 +423,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         // A slice degrades to a plain tuple, as in CPython — the field names
         // describe the original instance only, so they cannot survive a slice.
         if let Some(slice_obj) = key.get_as::<Slice>(vm.heap) {
-            let items: Vec<_> = slice_collect_iterator(vm, slice_obj, self.get(vm.heap).as_vec().iter(), |v| {
-                v.clone_with_heap(vm)
-            })?;
-            return Ok(Tuple::allocate(items, vm.heap));
+            let indices = slice_obj.indices(self.get(vm.heap).len())?;
+            return Tuple::allocate_slice(indices, vm, |index, vm| self.clone_item(index, vm));
         }
 
         // Extract integer index from key, returning TypeError if not an int
@@ -658,7 +656,11 @@ impl<'h> HeapRead<'h, NamedTuple> {
     /// `sys.version_info.__getnewargs__()` is `((3, 14, ...),)`, one level deeper.
     fn method_getnewargs(&self, vm: &mut VM<'h>, args: ArgValues, from_factory: bool) -> RunResult<Value> {
         args.check_zero_args("__getnewargs__", vm.heap)?;
-        let values = Tuple::allocate(self.cloned_items(vm)?, vm.heap);
+        let items = SequenceItems::from_slice(self.get(vm.heap).items());
+        vm.heap
+            .tracker()
+            .check_allocation(items.len().saturating_mul(mem::size_of::<Value>()))?;
+        let values = Tuple::allocate(items.cloned(vm.heap), vm.heap);
         if from_factory {
             Ok(values)
         } else {

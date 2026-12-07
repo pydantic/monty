@@ -2442,6 +2442,40 @@ fn assert_never_caps_the_repr_it_builds() {
 }
 
 #[test]
+fn tuple_slices_check_the_selected_items_allocation() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "from collections import namedtuple\nRecord = namedtuple('Record', ['f' + str(i) for i in range(32)])\nrecord = Record(*range(32))\nplain = tuple(record)",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(128));
+    for name in ["plain", "record"] {
+        for slice in ["[:]", "[::-1]"] {
+            let expression = format!("{name}{slice}");
+            let error = repl.feed_run(&expression, vec![], PrintWriter::Disabled).unwrap_err();
+            assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+        }
+        for (slice, expected) in [
+            ("[1:12:3]", "(1, 4, 7, 10)"),
+            ("[-2:1:-17]", "(30, 13)"),
+            ("[2:4:-1]", "()"),
+            ("[::2**100]", "(0,)"),
+            ("[::-2**100]", "(31,)"),
+        ] {
+            let expression = format!("type({name}{slice}) is tuple and {name}{slice} == {expected}");
+            assert_eq!(
+                repl.feed_run(&expression, vec![], PrintWriter::Disabled).unwrap(),
+                MontyObject::bool(true),
+                "{expression}",
+            );
+        }
+    }
+}
+
+#[test]
 fn namedtuple_concatenation_checks_combined_allocation() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(

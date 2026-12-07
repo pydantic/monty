@@ -516,7 +516,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
     let HeapData::Class(cls) = vm.heap.get(*id) else {
         unreachable!()
     };
-    let members = cls
+    let mut members = cls
         .namespace()
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
@@ -526,15 +526,15 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
                 vm.heap,
             )
         })
-        .collect::<Vec<Value>>();
-    if members.is_empty() {
+        .peekable();
+    if members.peek().is_none() {
+        drop(members);
         run_init_subclass(*id, kwargs, vm)?;
         return Ok(CallResult::Value(class.clone_with_heap(vm.heap)));
     }
-    let mut members = DropGuard::new(members, vm);
-    let kwargs = pack_kwargs(kwargs, members.as_parts_mut().1)?;
+    let mut members = DropGuard::new(Tuple::allocate_from_iter(members, vm.heap), vm);
+    let kwargs = pack_kwargs(kwargs, members.ctx())?;
     let (members, vm) = members.into_parts();
-    let members = Tuple::allocate(members, vm.heap);
     vm.call_frozen_exact(
         FrozenFunction::DescriptorNames,
         [

@@ -1430,6 +1430,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // growth. Tuple `+` checks the full result before cloning either operand.
         ("x = [None] * 40_000\nx += x", 1_964_739),
         ("t = (None,) * 40_000\nt + t", 1_964_883),
+        // A reverse slice preflights its selected items before retaining any references.
+        ("t = (None,) * 45_000\nt[::-1]", 1_484_883),
         ("x = [None] * 40_000\nx.copy()", 1_324_869),
         // A container repr polls the limits between items: crossing the memory
         // limit raises rather than truncating the way a timeout does.
