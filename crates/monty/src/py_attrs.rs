@@ -138,7 +138,7 @@ pub(crate) fn native_method_value(owner: Type, key: StaticStrings, receiver: Opt
 
 /// Calls an instance method through a type, taking the receiver from the first positional argument.
 ///
-/// Validates the receiver against the defining type and adapts supported native subtypes.
+/// Checks the original receiver's type against the descriptor owner.
 pub(crate) fn call_unbound<'h>(
     owner: Type,
     attr: &PyStr<'h>,
@@ -159,13 +159,22 @@ pub(crate) fn call_unbound<'h>(
     };
     let mut pending = DropGuard::new((receiver, args), vm);
     let ((receiver, _), vm) = pending.as_parts_mut();
-    check_receiver(owner, attr, receiver, vm)?;
+    let view = receiver.py_value(vm);
+    let receiver_type = check_receiver(owner, attr, &view, vm)?;
     let ((receiver, args), vm) = pending.into_parts();
     defer_drop!(receiver, vm);
-    call_method(owner, &mut receiver.py_value(vm), attr, call, args, vm)
+    // Drop the view before the guard releases the receiver.
+    let mut view = view;
+    if receiver_type == owner {
+        // The handler can use the native view already opened for the type check.
+        call(&mut view, args, vm)
+    } else {
+        // Inherited native methods may need an adapter for the receiver layout.
+        call_method(owner, &mut view, attr, call, args, vm)
+    }
 }
 
-fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &Value, vm: &VM<'h>) -> RunResult<()> {
+fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &impl PyTrait<'h>, vm: &VM<'h>) -> RunResult<TypeRef> {
     let receiver_type = receiver.py_type(vm);
     if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
         return Err(ExcType::type_error(format!(
@@ -175,7 +184,7 @@ fn check_receiver<'h>(owner: Type, attr: &PyStr<'h>, receiver: &Value, vm: &VM<'
             receiver.py_type_name(vm),
         )));
     }
-    Ok(())
+    Ok(receiver_type)
 }
 
 /// Calls a native descriptor, using its base's adapter when the receiver has another layout.
