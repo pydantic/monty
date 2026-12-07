@@ -283,8 +283,13 @@ pub(crate) fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &
     let HeapData::Class(class) = vm.heap.get(metaclass_id) else {
         unreachable!("a Python metaclass has class storage")
     };
+    let tracker = vm.heap.tracker();
     for name in names {
-        if class.lookup(name, vm.heap, vm.interns).is_some() {
+        // Ancestor namespaces can acquire hooks after the metaclass was created.
+        if class
+            .try_lookup(name, vm.heap, vm.interns, |index| tracker.check_time_every(index))?
+            .is_some()
+        {
             return Err(ExcType::not_implemented(format!("custom metaclass {name} is not supported")).into());
         }
     }

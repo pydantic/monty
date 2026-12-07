@@ -1,4 +1,4 @@
-use std::{fmt::Write, iter::once};
+use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once};
 
 use monty_types::MontyUuid;
 use smallvec::smallvec;
@@ -52,6 +52,10 @@ pub(crate) struct Class {
     /// Borrowed: each base owns its own ancestors and `__bases__` never changes.
     #[serde(default)]
     mro: Box<[TypeRef]>,
+    /// Whether this class inherits from `type`, derived from its immutable `mro`.
+    /// Recomputed on first use after restoring a dump.
+    #[serde(skip)]
+    is_metaclass: OnceCell<bool>,
     /// Boundary identity, generated lazily the first time the class (or one of
     /// its instances) crosses to the host; dumped with the heap so it stays
     /// stable across restores.
@@ -99,6 +103,7 @@ impl Class {
             namespace,
             metaclass,
             bases,
+            is_metaclass: OnceCell::from(mro.contains(&TypeRef::Native(Type::Type))),
             mro,
             uuid: None,
             descriptor_free,
@@ -145,6 +150,13 @@ impl Class {
         self.metaclass.map_or(TypeRef::Native(Type::Type), TypeRef::Class)
     }
 
+    /// Whether instances of this class need class-object storage.
+    pub(crate) fn is_metaclass(&self) -> bool {
+        *self
+            .is_metaclass
+            .get_or_init(|| self.mro.contains(&TypeRef::Native(Type::Type)))
+    }
+
     /// The direct bases (`__bases__`); empty means `(object,)`.
     #[must_use]
     pub(crate) fn bases(&self) -> &[OwnedTypeRef] {
@@ -155,15 +167,31 @@ impl Class {
     /// in MRO order. Native ancestors carry no namespace, so they are skipped.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.namespace.get_by_str(name, heap, interns).or_else(|| {
-            self.mro.iter().find_map(|ancestor| match ancestor {
-                TypeRef::Class(id) => match heap.get(*id) {
-                    HeapData::Class(class) => class.namespace.get_by_str(name, heap, interns),
-                    _ => None,
-                },
-                TypeRef::Native(_) => None,
-            })
-        })
+        self.try_lookup(name, heap, interns, |_| Ok(()))
+            .unwrap_or_else(|never: Infallible| match never {})
+    }
+
+    /// Looks up `name` in MRO order and calls `poll` before visiting each ancestor.
+    pub(crate) fn try_lookup<'h, E>(
+        &'h self,
+        name: &str,
+        heap: &'h Heap,
+        interns: &Interns,
+        mut poll: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<&'h Value>, E> {
+        if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
+            return Ok(Some(value));
+        }
+        for (index, ancestor) in self.mro.iter().enumerate() {
+            poll(index)?;
+            if let TypeRef::Class(id) = ancestor
+                && let HeapData::Class(class) = heap.get(*id)
+                && let Some(value) = class.namespace.get_by_str(name, heap, interns)
+            {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
     }
 
     /// The ancestors after this class in method resolution order, ending at `object`.
@@ -266,7 +294,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         // A subclass of `type` allocates a `Class` with its own namespace and
         // bases. All three positional arguments are required. The supplied
         // namespace means a direct call skips the `__prepare__` step.
-        if class.ancestors().contains(&TypeRef::Native(Type::Type)) {
+        if class.is_metaclass() {
             // Allocation and MRO calculation use the native implementation.
             // Overrides of `__new__`, `__init__`, or `mro` on the selected
             // metaclass raise `NotImplementedError`.
@@ -488,3 +516,7 @@ impl HeapItem for Class {
         self.namespace.py_dec_ref_ids(stack);
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/class.rs"]
+mod tests;
