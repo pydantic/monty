@@ -253,7 +253,10 @@ fn check_receiver<'h>(
     Ok(())
 }
 
-/// Opens the stored native receiver for a Python subclass before calling the descriptor.
+/// Invokes a resolved descriptor on a receiver compatible with its defining type.
+///
+/// The caller establishes compatibility through MRO lookup or explicit receiver validation.
+/// A registered adapter can translate a different native layout, such as `bool` for `int` methods.
 pub(crate) fn call_method<'h>(
     owner: Type,
     receiver: &mut PyValue<'h>,
@@ -262,13 +265,6 @@ pub(crate) fn call_method<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let mut native;
-    let receiver = if let PyValue::Instance(instance) = receiver {
-        native = instance.native_view(vm);
-        &mut native
-    } else {
-        receiver
-    };
     if let Some(adapt) = owner.def().subtype_call
         && receiver.py_type(vm) != owner
     {

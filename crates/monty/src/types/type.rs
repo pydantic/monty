@@ -149,6 +149,7 @@ impl Type {
             Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
                 call(args, vm)
             }
+            Some((owner, AttrDef::Method(call))) if owner == self => call(obj, args, vm),
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
