@@ -331,11 +331,7 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
             editor.readline(prompt)
         } else {
             // Pipes carry Python source. A line editor would interpret backspace as an editing command.
-            io::stdin()
-                .lock()
-                .lines()
-                .next()
-                .map_or(Err(ReadlineError::Eof), |line| line.map_err(ReadlineError::from))
+            read_repl_line(io::stdin().lock(), pending.remaining_bytes())
         };
         let line = match input {
             Ok(line) => Some(line),
@@ -390,7 +386,15 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
                     eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
                 }
             }
-            Err(err) => eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}"),
+            Err(StatementError::Syntax(err)) => eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}"),
+            Err(StatementError::Limit(err)) => {
+                eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
+                // A terminal user sees the new prompt. In a pipe the next line may
+                // still belong to the unfinished statement, so stop consuming input.
+                if editor.is_none() {
+                    return ExitCode::FAILURE;
+                }
+            }
         }
         if let Some(editor) = &mut editor {
             let _ = editor.add_history_entry(pending.source.trim_end());
@@ -403,6 +407,35 @@ fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: Hos
 /// while collecting one statement, independently of time spent waiting for input.
 const REPL_REPARSE_BYTES: usize = 64 * 1024 * 1024;
 
+const REPL_STATEMENT_BYTES: usize = 1024 * 1024;
+const REPL_SIZE_ERROR: &str = "interactive statement exceeds 1 MiB. Run long input as a script.";
+
+#[derive(Debug)]
+enum StatementError {
+    Syntax(String),
+    Limit(&'static str),
+}
+
+/// Read only what could still fit in the statement. A CRLF record needs one
+/// extra byte on the wire because the pending source stores a single newline.
+fn read_repl_line(input: impl BufRead, remaining: usize) -> Result<String, ReadlineError> {
+    let mut line = Vec::new();
+    if input.take(remaining as u64 + 1).read_until(b'\n', &mut line)? == 0 {
+        return Err(ReadlineError::Eof);
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    // classify appends a newline even to the last record at EOF.
+    if line.len() >= remaining {
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, REPL_SIZE_ERROR).into());
+    }
+    String::from_utf8(line).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err).into())
+}
+
 #[derive(Default)]
 struct PendingStatement {
     source: String,
@@ -411,10 +444,17 @@ struct PendingStatement {
 }
 
 impl PendingStatement {
-    fn classify(&mut self, line: Option<&str>) -> Result<ReplContinuationMode, String> {
+    fn remaining_bytes(&self) -> usize {
+        REPL_STATEMENT_BYTES - self.source.len()
+    }
+
+    fn classify(&mut self, line: Option<&str>) -> Result<ReplContinuationMode, StatementError> {
         let prefix_len = self.source.len();
         let mut padding = false;
         if let Some(line) = line {
+            if line.len() >= self.remaining_bytes() {
+                return Err(StatementError::Limit(REPL_SIZE_ERROR));
+            }
             // A bare CR in a pipe record is a Python newline, even inside a multiline string.
             if line.contains('\r') {
                 self.source.push_str(&line.replace('\r', "\n"));
@@ -426,15 +466,17 @@ impl PendingStatement {
             // no syntax. Keep them for line numbers. Empty lines and a final form feed
             // can submit the suite and must still go through the parser.
             padding = line.ends_with([' ', '\t']) && line.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\x0c'));
-            if padding && self.block_padding && u32::try_from(self.source.len()).is_ok() {
+            if padding && self.block_padding {
                 return Ok(ReplContinuationMode::IncompleteBlock);
             }
         }
         self.reparsed_bytes = self.reparsed_bytes.saturating_add(prefix_len);
         if self.reparsed_bytes > REPL_REPARSE_BYTES {
-            return Err("interactive statement exceeded the reparse limit. Run long input as a script.".to_owned());
+            return Err(StatementError::Limit(
+                "interactive statement exceeded the reparse limit. Run long input as a script.",
+            ));
         }
-        let mode = ReplContinuationMode::interactive(&self.source, line.is_none())?;
+        let mode = ReplContinuationMode::interactive(&self.source, line.is_none()).map_err(StatementError::Syntax)?;
         self.block_padding = padding && mode == ReplContinuationMode::IncompleteBlock;
         Ok(mode)
     }
@@ -952,7 +994,10 @@ fn stdout_styled() -> bool {
 mod tests {
     use std::io::Cursor;
 
-    use super::{PendingStatement, REPL_REPARSE_BYTES, ReplContinuationMode, read_stdin};
+    use super::{
+        PendingStatement, REPL_REPARSE_BYTES, REPL_STATEMENT_BYTES, ReplContinuationMode, StatementError,
+        read_repl_line, read_stdin,
+    };
 
     #[test]
     fn stdin_limit_counts_utf8_bytes_and_reads_only_one_extra_byte() {
@@ -975,9 +1020,34 @@ mod tests {
             pending.classify(Some("x = (")).unwrap(),
             ReplContinuationMode::IncompleteImplicit
         );
-        assert!(pending.classify(Some("1)")).unwrap_err().contains("reparse limit"));
+        assert!(matches!(pending.classify(Some("1)")), Err(StatementError::Limit(_))));
         let mut next = PendingStatement::default();
         assert_eq!(next.classify(Some("42")).unwrap(), ReplContinuationMode::Complete);
+    }
+
+    #[test]
+    fn redirected_input_counts_normalized_newlines_and_stops_reading_at_the_limit() {
+        for input in ["é\n", "é\r\n", "é"] {
+            assert_eq!(read_repl_line(input.as_bytes(), 3).unwrap(), "é");
+        }
+        let mut input = Cursor::new(b"12345\n");
+        assert!(read_repl_line(&mut input, 3).is_err());
+        assert_eq!(input.position(), 4);
+    }
+
+    #[test]
+    fn padding_cannot_grow_a_statement_past_its_limit() {
+        let mut pending = PendingStatement {
+            source: " ".repeat(REPL_STATEMENT_BYTES - 2),
+            block_padding: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            pending.classify(Some(" ")).unwrap(),
+            ReplContinuationMode::IncompleteBlock
+        );
+        assert!(matches!(pending.classify(Some(" ")), Err(StatementError::Limit(_))));
+        assert_eq!(pending.source.len(), REPL_STATEMENT_BYTES);
     }
 
     #[test]

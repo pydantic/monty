@@ -62,6 +62,28 @@ fn piped_stdin_uses_script_mode_unless_interactive() {
     }
 }
 
+#[test]
+fn redirected_repl_returns_failure_when_a_statement_exceeds_its_reparse_budget() {
+    // Use a file as stdin so the parent can finish writing independently of when the CLI exits.
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    writeln!(input, "values = [").unwrap();
+    let value = "a".repeat(4096);
+    for _ in 0..200 {
+        writeln!(input, "    '{value}',").unwrap();
+    }
+    writeln!(input, "]\nprint('done')").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_monty"))
+        .args(["-i", "-"])
+        .stdin(input.reopen().unwrap())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("reparse limit"), "{stderr}");
+    assert_eq!(out.stdout, b"", "{stderr}");
+}
+
 #[cfg(unix)]
 #[test]
 fn terminal_stdin_starts_a_repl_without_arguments() {
