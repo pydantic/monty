@@ -306,8 +306,7 @@ fn builtin_module_names(vm: &VM<'_>) -> Value {
     let mut names: SmallVec<[&str; 32]> = StandardLib::names().collect();
     names.sort_unstable();
 
-    let values = names.into_iter().map(|name| Value::from_str(name, vm.heap));
-    Tuple::allocate(values, vm.heap)
+    Tuple::allocate(names.into_iter().map(|name| Value::from_str(name, vm.heap)), vm.heap)
 }
 
 /// Dispatches a `sys` module function call.

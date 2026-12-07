@@ -225,8 +225,7 @@ impl<'h> HeapRead<'h, ReMatch> {
 
     /// Returns all captures, with `None` for unmatched groups.
     fn get_groups(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        let groups = self.get(vm.heap).group_spans.len();
-        let mut elements_guard = DropGuard::new(TupleBuilder::with_capacity(groups), vm);
+        let mut elements_guard = DropGuard::new(TupleBuilder::with_capacity(self.get(vm.heap).group_spans.len()), vm);
         let (elements, vm) = elements_guard.as_parts_mut();
         let this = self.get(vm.heap);
         let subject = this.subject_input(vm);

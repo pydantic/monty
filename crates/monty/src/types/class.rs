@@ -436,8 +436,13 @@ fn bases_tuple(class: &Class, heap: &Heap) -> Value {
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
 pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
-    let items: Vec<_> = TypeRef::Class(class_id).mro(heap).map(|ty| ty.to_value(heap)).collect();
-    Tuple::allocate(items, heap)
+    Tuple::allocate(
+        TypeRef::Class(class_id)
+            .mro(heap)
+            .map(|ty| ty.to_value(heap))
+            .collect::<Vec<_>>(),
+        heap,
+    )
 }
 
 impl StoredNames for Class {

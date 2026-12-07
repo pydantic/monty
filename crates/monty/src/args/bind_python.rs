@@ -353,7 +353,8 @@ impl Signature {
         // any excess (the deferred overflow) stays in `pos_iter`, drained by
         // its guard when the overflow error returns below.
         if self.var_args.is_some() {
-            // Allow for capacity rounding before draining the guarded arguments.
+            // Preflight the rounded-up reservation before draining the guarded arguments.
+            // A large `f(*t)` can exhaust the allocator's headroom in one allocation.
             let slots = pos_iter.len().checked_next_power_of_two().unwrap_or(usize::MAX);
             check_estimated_size(slots.saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
             namespace[namespace_base + total_positional_params] = Tuple::allocate(pos_iter, vm.heap);
@@ -595,8 +596,7 @@ impl Signature {
         if count == 0 || defaults.len() < count {
             Value::None
         } else {
-            let items = defaults[..count].iter().map(|v| v.clone_with_heap(heap));
-            Tuple::allocate(items, heap)
+            Tuple::allocate(defaults[..count].iter().map(|v| v.clone_with_heap(heap)), heap)
         }
     }
 

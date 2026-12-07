@@ -431,8 +431,9 @@ fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &
     let names = adopted_field_ids(fields_id, vm.heap)
         .into_iter()
         .map(|(name, _)| Value::InternString(name));
-    let replaced = class.set_attr(Value::InternString(name_id), Tuple::allocate(names, vm.heap), vm)?;
-    replaced.drop_with(vm);
+    class
+        .set_attr(Value::InternString(name_id), Tuple::allocate(names, vm.heap), vm)?
+        .drop_with(vm);
     Ok(())
 }
 

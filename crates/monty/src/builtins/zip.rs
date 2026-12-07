@@ -40,6 +40,7 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut result_guard = DropGuard::new(Vec::new(), vm);
     let (result, vm) = result_guard.as_parts_mut();
 
+    // Zip until the shortest iterator is exhausted.
     'outer: loop {
         let mut items_guard = DropGuard::new(TupleBuilder::with_capacity(iterators.len()), vm);
         let (tuple_items, vm) = items_guard.as_parts_mut();

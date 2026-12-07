@@ -142,8 +142,12 @@ impl Union {
         if let [member] = flat.as_mut_slice() {
             Ok(mem::replace(member, Value::None))
         } else {
-            let args = flat.finish(vm.heap);
-            Ok(Value::allocate(Self { args }, vm.heap))
+            Ok(Value::allocate(
+                Self {
+                    args: flat.finish(vm.heap),
+                },
+                vm.heap,
+            ))
         }
     }
 

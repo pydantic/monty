@@ -21,10 +21,11 @@ impl VM<'_> {
         self.push(List::allocate(items, self.heap));
     }
 
-    /// Moves the top n stack values into their final tuple storage.
+    /// Builds a tuple from the top n stack values.
+    ///
+    /// Reuses the empty tuple singleton when `count` is zero and stores short tuples inline.
     pub(super) fn build_tuple(&mut self, count: usize) {
-        let start = self.stack.len() - count;
-        let value = Tuple::allocate(self.stack.drain(start..), self.heap);
+        let value = Tuple::allocate(self.stack.drain(self.stack.len() - count..), self.heap);
         self.push(value);
     }
 
@@ -160,8 +161,7 @@ impl VM<'_> {
         let Some(list) = list_ref.get_as::<List>(this.heap) else {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
-        let value = Tuple::allocate(list.items().cloned(this.heap), this.heap);
-        this.push(value);
+        this.push(Tuple::allocate(list.items().cloned(this.heap), this.heap));
         Ok(())
     }
 

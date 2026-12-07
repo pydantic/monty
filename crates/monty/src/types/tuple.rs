@@ -176,13 +176,10 @@ impl TupleBuilder {
 
     /// Transfers the collected items to a heap tuple.
     pub(crate) fn finish(self, heap: &Heap) -> Value {
-        let items = match self.0 {
-            TupleItems::Many(items) if items.len() <= TUPLE_INLINE_CAPACITY => {
-                TupleItems::from_exact_iter(items.into_iter())
-            }
-            items => items,
-        };
-        Tuple::allocate_items(items, heap)
+        match self.0 {
+            TupleItems::Many(items) if items.len() <= TUPLE_INLINE_CAPACITY => Tuple::allocate(items, heap),
+            items => Tuple::allocate_items(items, heap),
+        }
     }
 }
 
@@ -212,7 +209,10 @@ impl<'de> serde::Deserialize<'de> for TupleItems {
     }
 }
 
-/// Python tuple value stored on the heap.
+/// Immutable Python tuple stored on the heap.
+///
+/// Up to three items on 64-bit targets and two on 32-bit targets stay inline.
+/// Pairs from `enumerate()`, `dict.items()`, and function returns need no separate item buffer.
 ///
 /// # Reference Counting
 /// When a tuple is freed, all contained heap references have their refcounts
@@ -249,12 +249,13 @@ impl Tuple {
         Value::allocate(Self::new(TupleItems::One([item])), heap)
     }
 
-    /// Takes ownership of two items in argument order.
+    /// Takes ownership of two items and allocates their tuple.
     pub(crate) fn two(items: [Value; 2], heap: &Heap) -> Value {
         Value::allocate(Self::new(TupleItems::Two(items)), heap)
     }
 
-    /// Stores the three items inline on 64-bit targets.
+    /// Takes ownership of three items and allocates their tuple.
+    /// Stores the items inline on 64-bit targets.
     pub(crate) fn three(items: [Value; 3], heap: &Heap) -> Value {
         Self::allocate(items, heap)
     }
@@ -328,7 +329,9 @@ impl<'h> HeapRead<'h, Tuple> {
         self.get(vm.heap).as_slice()[index].clone_with_heap(vm)
     }
 
-    /// Checks the allocation budget before cloning the tuple's items.
+    /// Clones every item into a plain `Vec` for the namedtuple orderings in
+    /// [`cmp_item_seqs`](crate::types::namedtuple::cmp_item_seqs).
+    /// Preflights the slot bytes so an over-budget clone raises `MemoryError`.
     pub(crate) fn cloned_items(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
         SequenceItems::from_slice(self.get(vm.heap).as_slice()).to_vec(vm.heap)
     }
@@ -591,6 +594,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let left = self.get(vm.heap).as_slice();
         let right = other.get(vm.heap).as_slice();
         let len = left.len().saturating_add(right.len());
+        // Preflight the combined size before cloning either operand.
         vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let mut items = TupleBuilder::with_capacity(len);
         items.extend(left.iter().chain(right).map(|item| item.clone_with_heap(vm.heap)));

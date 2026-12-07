@@ -851,8 +851,7 @@ pub(crate) fn call_alias_with(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Val
             let item = if index == 0 { inner } else { item };
             item.clone_with_heap(vm.heap)
         });
-        let key = Tuple::allocate(items, vm.heap);
-        return Ok(GenericAlias::allocate(origin, key, vm));
+        return Ok(GenericAlias::allocate(origin, Tuple::allocate(items, vm.heap), vm));
     }
     if resolved.py_eq(args, vm)? {
         Ok(alias.clone_with_heap(vm))

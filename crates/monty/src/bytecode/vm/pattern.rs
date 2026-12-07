@@ -100,7 +100,7 @@ impl VM<'_> {
         vm.push(subject);
         vm.push(keys);
         if let Some(values) = values {
-            vm.push(values.finish(vm.heap));
+            vm.push(values);
             vm.push(Value::Bool(true));
         } else {
             vm.push(Value::None);
@@ -304,14 +304,14 @@ impl VM<'_> {
     }
 }
 
-/// Looks every key of the `keys` tuple up in the mapping `subject`: the values
-/// in key order, or `None` as soon as one key is absent.
+/// Looks every key of the `keys` tuple up in the mapping `subject`: a tuple of
+/// values in key order, or `None` as soon as one key is absent.
 ///
 /// Keys are checked in order against the ones before them, like CPython's
 /// `seen` set: a key equal to an earlier one is a `ValueError`, unless an
 /// earlier key was already found missing. Only keys with equal hashes are
 /// compared, so large distinct keys never cost a full `==` each.
-fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<TupleBuilder>> {
+fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let (Some(dict), Some(keys)) = (subject.read_as::<Dict>(vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
         return Ok(None);
     };
@@ -336,7 +336,8 @@ fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunRes
             None => return Ok(None),
         }
     }
-    Ok(Some(guard.into_inner()))
+    let (values, vm) = guard.into_parts();
+    Ok(Some(values.finish(vm.heap)))
 }
 
 /// Builds the `**rest` dict: a plain `dict` copy of `subject` with every key
