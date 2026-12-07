@@ -1141,7 +1141,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         }
 
         // The zero-argument body call leaves the class header on the stack, even
-        // if the body suspends. When the body returns, it pushes the namespace dict.
+        // if the body suspends. When the body returns, it pushes the namespace `dict`.
         self.emit_make_class_body(body, members, position)?;
         // Record the class statement as the call site for tracebacks from the body.
         self.code.set_location(position, None);

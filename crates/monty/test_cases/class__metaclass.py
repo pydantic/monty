@@ -139,6 +139,20 @@ else:
     assert False
 
 
+obj = A()
+for assign in (setattr, object.__setattr__):
+    try:
+        assign(obj, '__class__', M)
+    except TypeError as exc:
+        assert str(exc) == "__class__ assignment: 'M' object layout differs from 'A'"
+    else:
+        assert False
+    assert type(obj) is A
+
+obj.__class__ = B
+assert type(obj) is B
+
+
 class Prepared(type):
     @classmethod
     def __prepare__(mcls, name, bases):

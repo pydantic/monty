@@ -41,7 +41,7 @@ pub(crate) struct Class {
     name: EitherStr,
     /// Members: method name / class-variable name -> value.
     namespace: Dict,
-    /// An owned reference to the Python metaclass. None denotes native type, including in older dumps.
+    /// An owned reference to the Python metaclass. `None` denotes native `type`, including in older dumps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     metaclass: Option<HeapId>,
     /// Direct bases in declaration order (`__bases__`), owning their class

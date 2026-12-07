@@ -28,7 +28,7 @@ pub fn builtin_type(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     call_type(Type::Type.into(), vm, args)
 }
 
-/// The inherited type constructor. Only exact type supports the one-argument query.
+/// The inherited `type` constructor. Only the built-in `type` accepts the one-argument query.
 pub(crate) fn call_type(metaclass: TypeRef, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (mut pos, kwargs) = args.into_parts();
     match pos.len() {
@@ -122,7 +122,7 @@ fn create_class(
         ));
     };
     // A class statement selects its metaclass before the body runs. A direct call like
-    // `M(name, bases, namespace)` starts with M, and a base can supply a more-derived metaclass.
+    // `M(name, bases, namespace)` starts with `M`, and a base can supply a more-derived metaclass.
     let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
     if let TypeRef::Class(metaclass_id) = metaclass {
         // The selected metaclass defines how the new class is allocated and initialized.
@@ -227,13 +227,21 @@ fn create_class(
 ///
 /// [Python's metaclass selection rules](https://docs.python.org/3.14/reference/datamodel.html#determining-the-appropriate-metaclass)
 fn select_metaclass(mut metaclass: TypeRef, bases: &Tuple, vm: &VM<'_>) -> RunResult<TypeRef> {
+    let tracker = vm.heap.tracker();
+    let mut ancestors_visited = 0usize;
+    // Share the polling count across both MROs and all bases so short MRO scans accumulate.
+    let mut poll_mro = || {
+        let index = ancestors_visited;
+        ancestors_visited = ancestors_visited.wrapping_add(1);
+        tracker.check_time_every(index)
+    };
     for (index, base) in bases.as_slice().iter().enumerate() {
-        vm.heap.tracker().check_time_every(index)?;
+        tracker.check_time_every(index)?;
         let base_metaclass = base.py_class(vm);
-        if metaclass.is_subclass_of(base_metaclass, vm.heap) {
+        if metaclass.try_is_subclass_of(base_metaclass, vm.heap, &mut poll_mro)? {
             continue;
         }
-        if base_metaclass.is_subclass_of(metaclass, vm.heap) {
+        if base_metaclass.try_is_subclass_of(metaclass, vm.heap, &mut poll_mro)? {
             metaclass = base_metaclass;
         } else {
             return Err(metaclass_conflict());
@@ -259,7 +267,7 @@ pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &V
         .expect("compiler builds class bases as a tuple");
     let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
     if let TypeRef::Class(metaclass_id) = metaclass {
-        // Ordinary attribute lookup for M.__prepare__ can find the hook on M or type(M).
+        // Ordinary attribute lookup for `M.__prepare__` can find the hook on `M` or `type(M)`.
         reject_metaclass_hooks(metaclass_id, &["__prepare__"], vm)?;
         if let HeapData::Class(metaclass) = vm.heap.get(metaclass_id)
             && let TypeRef::Class(metaclass_type_id) = metaclass.metaclass()
