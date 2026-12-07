@@ -154,6 +154,16 @@ impl<'h> PyStr<'h> {
         }
     }
 
+    fn checked_is_ascii(&self, vm: &VM<'h>) -> RunResult<bool> {
+        let tracker = vm.heap.tracker();
+        match self {
+            Self::Heap(value) if tracker.has_time_limit() => {
+                Ok(value.get(vm.heap).checked_is_ascii(|| tracker.check_time())?)
+            }
+            _ => Ok(self.is_ascii(vm)),
+        }
+    }
+
     /// Reuses cached counts and counts short strings on demand.
     fn known_char_len(&self, vm: &VM<'h>) -> Option<usize> {
         match self {
@@ -261,11 +271,7 @@ impl<'h> PyStr<'h> {
         }
         let text = self.as_str(vm);
         let check_time = || vm.heap.tracker().check_time();
-        let ascii = match self {
-            Self::Heap(value) => value.get(vm.heap).checked_is_ascii(check_time)?,
-            _ => self.is_ascii(vm),
-        };
-        if ascii {
+        if self.checked_is_ascii(vm)? {
             return Ok(byte_offset);
         }
         // The shorter suffix saves work only when we can subtract it from a cached total.
@@ -862,7 +868,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Isascii)]
     fn isascii(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isascii", vm.heap)?;
-        Ok(Value::Bool(s.is_ascii(vm)))
+        Ok(Value::Bool(s.checked_is_ascii(vm)?))
     }
 
     #[pymethod(Isdecimal)]
