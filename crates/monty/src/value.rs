@@ -847,18 +847,18 @@ fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrde
         // cannot coexist with two live `HeapRead`s. Guard the first clone
         // while the second clone's memory check can still fail.
         (HeapReadOutput::NamedTuple(a), HeapReadOutput::NamedTuple(b)) => {
-            let mut a_items = DropGuard::new(a.cloned_items(vm, Vec::with_capacity)?, vm);
-            let b_items = b.cloned_items(a_items.ctx(), Vec::with_capacity)?;
+            let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
+            let b_items = b.cloned_items(a_items.ctx())?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::NamedTuple(a), HeapReadOutput::Tuple(b)) => {
-            let mut a_items = DropGuard::new(a.cloned_items(vm, Vec::with_capacity)?, vm);
+            let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
             let b_items = b.cloned_items(a_items.ctx())?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::Tuple(a), HeapReadOutput::NamedTuple(b)) => {
             let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
-            let b_items = b.cloned_items(a_items.ctx(), Vec::with_capacity)?;
+            let b_items = b.cloned_items(a_items.ctx())?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::List(a), HeapReadOutput::List(b)) => a.py_cmp(&b, vm),

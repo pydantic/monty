@@ -20,10 +20,11 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     modules::ModuleFunctions,
     types::{
-        Dict, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
+        Dict, PyTrait, Tuple, Type, TypeRef, descriptor,
         instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
         key_hash::set_element_hash,
         str::PyStr,
+        tuple::TupleBuilder,
         type_ref::is_class_like,
     },
     value::Value,
@@ -99,7 +100,7 @@ impl VM<'_> {
         vm.push(subject);
         vm.push(keys);
         if let Some(values) = values {
-            vm.push(Tuple::allocate(values, vm.heap));
+            vm.push(values);
             vm.push(Value::Bool(true));
         } else {
             vm.push(Value::None);
@@ -154,7 +155,7 @@ impl VM<'_> {
             return this.match_descriptor_class(cls, kwd_names, nargs);
         }
         let names = class_pattern_names(cls, kwd_names, nargs, None, this)?;
-        this.push(Tuple::allocate(names, this.heap));
+        this.push(names);
         this.push(Value::Bool(true));
         Ok(())
     }
@@ -216,8 +217,7 @@ impl VM<'_> {
                 "class pattern helper requires a class and keyword tuple",
             ));
         }
-        let names = class_pattern_names(cls, keywords, usize::from(nargs), Some(match_args), this)?;
-        Ok(CallResult::Value(Tuple::allocate(names, this.heap)))
+        class_pattern_names(cls, keywords, usize::from(nargs), Some(match_args), this).map(CallResult::Value)
     }
 
     /// `MatchAttr`: `[subject, cls, names] -> [subject, cls, names, value, bool]`.
@@ -303,19 +303,19 @@ impl VM<'_> {
     }
 }
 
-/// Looks every key of the `keys` tuple up in the mapping `subject`: the values
-/// in key order, or `None` as soon as one key is absent.
+/// Looks every key of the `keys` tuple up in the mapping `subject`: a tuple of
+/// values in key order, or `None` as soon as one key is absent.
 ///
 /// Keys are checked in order against the ones before them, like CPython's
 /// `seen` set: a key equal to an earlier one is a `ValueError`, unless an
 /// earlier key was already found missing. Only keys with equal hashes are
 /// compared, so large distinct keys never cost a full `==` each.
-fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<TupleVec>> {
+fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let (Some(dict), Some(keys)) = (subject.read_as::<Dict>(vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
         return Ok(None);
     };
     let len = keys.get(vm.heap).as_slice().len();
-    let mut guard = DropGuard::new(TupleVec::with_capacity(len), vm);
+    let mut guard = DropGuard::new(TupleBuilder::with_capacity(len), vm);
     let (values, vm) = guard.as_parts_mut();
     let mut hashes = Vec::with_capacity(len);
     for i in 0..len {
@@ -335,7 +335,8 @@ fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunRes
             None => return Ok(None),
         }
     }
-    Ok(Some(guard.into_inner()))
+    let (values, vm) = guard.into_parts();
+    Ok(Some(values.finish(vm.heap)))
 }
 
 /// Builds the `**rest` dict: a plain `dict` copy of `subject` with every key
@@ -363,16 +364,16 @@ fn build_rest_dict(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<
     Ok(guard.into_inner())
 }
 
-/// The attribute names a class pattern reads, as `str` values (`None` for the
-/// subject itself). The caller has already checked the subject's class.
+/// Returns the attribute names a class pattern reads as a tuple of `str` values
+/// (`None` for the subject itself). The caller has already checked the subject's class.
 fn class_pattern_names(
     cls: &Value,
     kwd_names: &Value,
     nargs: usize,
     resolved: Option<&Value>,
     vm: &mut VM<'_>,
-) -> RunResult<TupleVec> {
-    let mut guard = DropGuard::new(TupleVec::with_capacity(nargs), vm);
+) -> RunResult<Value> {
+    let mut guard = DropGuard::new(TupleBuilder::with_capacity(nargs), vm);
     let (names, vm) = guard.as_parts_mut();
     if nargs > 0 {
         match if let Some(value) = resolved {
@@ -393,7 +394,8 @@ fn class_pattern_names(
     for i in 0..len {
         names.push(kwd_names.clone_item(i, vm));
     }
-    Ok(guard.into_inner())
+    let (names, vm) = guard.into_parts();
+    Ok(names.finish(vm.heap))
 }
 
 /// Whether `value` is something `isinstance` accepts as a single class.

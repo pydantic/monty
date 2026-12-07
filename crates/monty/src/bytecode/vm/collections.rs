@@ -8,7 +8,7 @@ use crate::{
     intern::StringId,
     resource_checks::check_estimated_size,
     types::{
-        Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
+        Dict, List, PyTrait, Set, Slice, Tuple, collect_iterable, collect_iterable_bounded,
         instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
     },
     value::{VALUE_SIZE, Value},
@@ -23,13 +23,10 @@ impl VM<'_> {
 
     /// Builds a tuple from the top n stack values.
     ///
-    /// Uses the empty tuple singleton when count is 0, and SmallVec
-    /// optimization for small tuples (≤2 elements).
+    /// Reuses the empty tuple singleton when `count` is zero and stores short tuples inline.
     pub(super) fn build_tuple(&mut self, count: usize) {
-        let start = self.stack.len() - count;
-        let mut items = TupleVec::with_capacity(count);
-        items.extend(self.stack.drain(start..));
-        self.push(Tuple::allocate(items, self.heap));
+        let value = Tuple::allocate(self.stack.drain(self.stack.len() - count..), self.heap);
+        self.push(value);
     }
 
     /// Builds a dict from the top 2n stack values (key/value pairs).
@@ -164,8 +161,7 @@ impl VM<'_> {
         let Some(list) = list_ref.get_as::<List>(this.heap) else {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
-        let items = list.items().cloned(this.heap).collect();
-        this.push(Tuple::allocate(items, this.heap));
+        this.push(Tuple::allocate(list.items().cloned(this.heap), this.heap));
         Ok(())
     }
 

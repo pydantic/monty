@@ -791,6 +791,22 @@ assert list(itertools.batched([1, 2], 5)) == [(1, 2)]
 assert list(itertools.batched([1, 2, 3], n=3)) == [(1, 2, 3)]
 assert list(itertools.batched('ABCD', 2, strict=True)) == [('A', 'B'), ('C', 'D')]
 assert type(next(itertools.batched([1], 1))) is tuple
+assert list(itertools.batched(range(7), 5)) == [(0, 1, 2, 3, 4), (5, 6)]
+
+
+def failing_batch_items(count):
+    for index in range(count):
+        yield [index]
+    raise ValueError('batch source failed')
+
+
+for count in (2, 5):
+    try:
+        next(itertools.batched(failing_batch_items(count), count + 1))
+    except ValueError as exc:
+        assert str(exc) == 'batch source failed'
+    else:
+        assert False, 'batched accepted a failing iterator'
 
 # === zip_longest ===
 assert list(itertools.zip_longest([1, 2, 3], 'ab')) == [(1, 'a'), (2, 'b'), (3, None)]

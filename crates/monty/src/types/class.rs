@@ -1,7 +1,6 @@
 use std::{fmt::Write, iter::once};
 
 use monty_types::MontyUuid;
-use smallvec::smallvec;
 
 use super::{
     BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, instance::is_method_value,
@@ -382,7 +381,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             }
         }
         "__bases__" => bases_tuple(class, vm.heap),
-        "__mro__" => mro_tuple(class_id, vm.heap),
+        "__mro__" => mro_tuple(TypeRef::Class(class_id), vm.heap),
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
             .namespace
@@ -428,18 +427,16 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
 
 /// `cls.__bases__`: the declared bases, or `(object,)` for a class with none.
 fn bases_tuple(class: &Class, heap: &Heap) -> Value {
-    let items = if class.bases.is_empty() {
-        smallvec![Value::Builtin(Builtins::Type(Type::Object))]
+    if class.bases.is_empty() {
+        Tuple::one(Value::Builtin(Builtins::Type(Type::Object)), heap)
     } else {
-        class.bases.iter().map(|base| base.borrow().to_value(heap)).collect()
-    };
-    Tuple::allocate(items, heap)
+        Tuple::allocate(class.bases.iter().map(|base| base.borrow().to_value(heap)), heap)
+    }
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
-pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
-    let items = TypeRef::Class(class_id).mro(heap).map(|ty| ty.to_value(heap)).collect();
-    Tuple::allocate(items, heap)
+pub(crate) fn mro_tuple(class: TypeRef, heap: &Heap) -> Value {
+    Tuple::allocate_from_iter(class.mro(heap).map(|ty| ty.to_value(heap)), heap)
 }
 
 impl StoredNames for Class {
