@@ -252,7 +252,7 @@ Give the bisect and JSON mixins test-only bases for type checking.
      def test_items_set_operations(self):
          d1 = {'a': 1, 'b': 2}
          d2 = {'a': 2, 'b': 2}
-@@ -279,10 +292,8 @@
+@@ -279,9 +292,7 @@
          # Again.
          self.assertIsInstance(r, str)
  
@@ -263,7 +263,6 @@ Give the bisect and JSON mixins test-only bases for type checking.
      def test_deeply_nested_repr(self):
          d = {}
          for i in range(exceeds_recursion_limit()):
-             d = {42: d.values()}
 @@ -321,6 +332,8 @@
              v2 in d.values()
  
@@ -293,20 +292,20 @@ Give the bisect and JSON mixins test-only bases for type checking.
  
  from test import support
 -from test.support import import_helper
-+
+ 
 +if sys.platform == 'monty':
 +    cjson = pyjson = json
- 
-+    def requires_cjson(cls):
-+        return cls
-+else:
-+    from test.support import import_helper
  
 -# import json with and without accelerations
 -cjson = import_helper.import_fresh_module('json', fresh=['_json'])
 -pyjson = import_helper.import_fresh_module('json', blocked=['_json'])
 -# JSONDecodeError is cached inside the _json module
 -cjson.JSONDecodeError = cjson.decoder.JSONDecodeError = json.JSONDecodeError
++    def requires_cjson(cls):
++        return cls
++else:
++    from test.support import import_helper
++
 +    # import json with and without accelerations
 +    cjson = import_helper.import_fresh_module('json', fresh=['_json'])
 +    pyjson = import_helper.import_fresh_module('json', blocked=['_json'])
@@ -335,7 +334,7 @@ Give the bisect and JSON mixins test-only bases for type checking.
  
  # test PyTest and CTest checking if the functions come from the right module
  class TestPyTest(PyTest):
-@@ -48,6 +54,8 @@
+@@ -58,6 +64,8 @@
  
  
  def load_tests(loader, _, pattern):

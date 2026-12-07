@@ -3,6 +3,7 @@ use monty_types::ResourceTracker;
 use super::*;
 use crate::{
     defer_drop_mut,
+    heap::TrackedHeap,
     run::{Program, SessionTables},
 };
 
@@ -14,7 +15,7 @@ fn tzinfo_from_datetime_dump_without_retained_reference() {
         "timezone_name": "East",
     }))
     .unwrap();
-    let mut heap = Heap::new(16, ResourceTracker::default());
+    let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     program.with_test_vm(&mut heap, &mut tables, |vm| {

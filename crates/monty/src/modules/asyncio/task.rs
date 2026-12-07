@@ -130,7 +130,7 @@ pub(crate) fn task_call_method<'h>(
         StaticStrings::GetName => {
             args.check_zero_args("Task.get_name", vm.heap)?;
             let name = &task.get(vm.heap).name;
-            if let Err(error) = vm.heap.tracker.check_allocation(name.len()) {
+            if let Err(error) = vm.heap.tracker().check_allocation(name.len()) {
                 return Err(error.into());
             }
             Value::from_str(name.as_str(), vm.heap)
@@ -173,7 +173,7 @@ pub(crate) fn task_call_method<'h>(
                     // are alive together, so preflight both copies and the new
                     // heap entry.
                     vm.heap
-                        .tracker
+                        .tracker()
                         .check_allocation(exception_value_allocation_size(error))?;
                     let error = error.clone();
                     exception_value(&error, vm)
@@ -285,6 +285,6 @@ fn value_to_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
     let rendered = value.py_str(vm)?;
     defer_drop!(rendered, vm);
     let text = rendered.as_str(vm).unwrap_or_default();
-    vm.heap.tracker.check_allocation(text.len())?;
+    vm.heap.tracker().check_allocation(text.len())?;
     Ok(text.to_owned())
 }

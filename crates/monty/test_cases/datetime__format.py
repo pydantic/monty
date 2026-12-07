@@ -45,7 +45,7 @@ for bad, expected_type in (
         datetime.date(2024, 6, 15).strftime(bad)
         assert False, f'expected strftime({bad!r}) to fail'
     except TypeError as exc:
-        assert str(exc) == f'strftime() argument 1 must be str, not {expected_type}', (
+        assert str(exc) == f"strftime() argument 'format' must be str, not {expected_type}", (
             f'strftime({bad!r}) wrong type: {exc}'
         )
     # Same wording when passed as a kwarg.
@@ -53,7 +53,7 @@ for bad, expected_type in (
         datetime.date(2024, 6, 15).strftime(format=bad)
         assert False, f'expected strftime(format={bad!r}) to fail'
     except TypeError as exc:
-        assert str(exc) == f'strftime() argument 1 must be str, not {expected_type}', (
+        assert str(exc) == f"strftime() argument 'format' must be str, not {expected_type}", (
             f'strftime(format={bad!r}) wrong type: {exc}'
         )
 
@@ -62,7 +62,7 @@ try:
     datetime.datetime(2024, 6, 15).strftime(42)
     assert False, 'expected datetime.strftime(42) to fail'
 except TypeError as exc:
-    assert str(exc) == 'strftime() argument 1 must be str, not int', f'datetime.strftime wrong type: {exc}'
+    assert str(exc) == "strftime() argument 'format' must be str, not int", f'datetime.strftime wrong type: {exc}'
 
 # NOTE: an *unrecognised* directive (e.g. `%Q`) can't be asserted here. Monty
 # matches glibc/Linux CPython — it passes the directive through verbatim
@@ -264,7 +264,7 @@ for _text, _format, _expected in [
     ('12:30', '%H:%M', datetime.datetime(1900, 1, 1, 12, 30)),
     ('2024', '%Y', datetime.datetime(2024, 1, 1)),
     ('02', '%m', datetime.datetime(1900, 2, 1)),
-    ('15', '%d', datetime.datetime(1900, 1, 15)),
+    ('15', '%e', datetime.datetime(1900, 1, 15)),
     ('45', '%M', datetime.datetime(1900, 1, 1, 0, 45)),
     ('12', '%S', datetime.datetime(1900, 1, 1, 0, 0, 12)),
     ('000123', '%f', datetime.datetime(1900, 1, 1, 0, 0, 0, 123)),
@@ -286,7 +286,11 @@ try:
     datetime.datetime.strptime('02/29', '%m/%d')
     assert False, 'expected ValueError for February 29 in the default year'
 except ValueError as exc:
-    assert str(exc) == 'day 29 must be in range 1..28 for month 2 in year 1900'
+    assert str(exc) == (
+        "Day of month directive '%d' may not be used without a year directive. Parsing dates involving a day of "
+        'month without a year is ambiguous and fails to parse leap day. Add a year to the input and format. See '
+        'https://github.com/python/cpython/issues/70647.'
+    )
 
 # === strptime trailing data is reported before component and offset validation ===
 for _text, _format, _remaining in [
@@ -332,13 +336,14 @@ assert datetime.datetime.strptime('06/15/24 10:30:45', '%x %X') == datetime.date
 assert datetime.datetime.strptime('Sat Jun 15 10:30:45 2024', '%c') == datetime.datetime(2024, 6, 15, 10, 30, 45)
 
 # === strptime %z rejections ===
-# lowercase z, a missing sign, a bare hour and a minute above 59 are all no match
+# %z is optional, so malformed offsets are left unconsumed.
+assert datetime.datetime.strptime('2024-06-15 ', '%Y-%m-%d %z') == datetime.datetime(2024, 6, 15)
 for _bad in ['z', '0100', '+01', '+0160']:
     try:
         datetime.datetime.strptime('2024-06-15 ' + _bad, '%Y-%m-%d %z')
         assert False, 'expected ValueError'
     except ValueError as exc:
-        assert str(exc) == f"time data '2024-06-15 {_bad}' does not match format '%Y-%m-%d %z'"
+        assert str(exc) == f'unconverted data remains: {_bad}'
 # the minute and second separators have to agree: a mixed pair matches, then is refused
 # (the mirrored '+0102:03' is rejected by both, with different wording — see limitations/datetime.md)
 for _mixed in ['+01:0203', '-01:0203']:
@@ -367,18 +372,18 @@ try:
     assert False, 'expected ValueError'
 except ValueError as exc:
     assert str(exc) == f"time data '{_long}' does not match format '%Y-%m-%d %z'"
-# %:z formats but does not parse, so the colon reads as a directive of its own
-try:
-    datetime.datetime.strptime('2024-06-15 +01:00', '%Y-%m-%d %:z')
-    assert False, 'expected ValueError'
-except ValueError as exc:
-    assert str(exc) == "':' is a bad directive in format '%Y-%m-%d %:z'"
+assert datetime.datetime.strptime('2024-06-15 +01:00', '%F %:z').utcoffset() == datetime.timedelta(hours=1)
+assert datetime.datetime.strptime('06/15/24', '%D') == datetime.datetime(2024, 6, 15)
+for _text, _format in [('+01:00 +0200x', '%:z %z'), ('+0200 +01:00x', '%z %:z')]:
+    try:
+        datetime.datetime.strptime(_text, _format)
+        assert False, 'expected trailing data after the offsets to raise ValueError'
+    except ValueError as exc:
+        assert str(exc) == f"Missing colon in %:z before 'x', got '{_text}'"
 
 # === strptime rejects directives outside CPython's table ===
 for _format, _bad in [
     ('%s', 's'),
-    ('%F', 'F'),
-    ('%D', 'D'),
     ('%C', 'C'),
     ('%h', 'h'),
     ('%Q', 'Q'),
@@ -388,7 +393,11 @@ for _format, _bad in [
     ('%E', 'E'),
     ('%Ez', 'Ez'),
     ('%Oz', 'Oz'),
-    ('%-s', 's'),
+    ('%-s', '-s'),
+    ('%-d', '-d'),
+    ('%-H', '-H'),
+    ('%-c', '-c'),
+    ('%-f', '-f'),
     ('%é', 'é'),
 ]:
     try:
@@ -403,15 +412,6 @@ for _format in ['%', '%Y%', '% ', "%Y'%"]:
         assert False, 'expected ValueError'
     except ValueError as exc:
         assert str(exc) == "stray % in format '" + _format + "'"
-# flags and widths are ignored, so `%-f` keeps its six-digit limit and `%-c` still expands
-assert datetime.datetime.strptime('5', '%-d') == datetime.datetime(1900, 1, 5)
-assert datetime.datetime.strptime('7', '%-H') == datetime.datetime(1900, 1, 1, 7)
-assert datetime.datetime.strptime('Mon Jun  3 07:03:04 2024', '%-c') == datetime.datetime(2024, 6, 3, 7, 3, 4)
-try:
-    datetime.datetime.strptime('1234567', '%-f')
-    assert False, 'expected ValueError'
-except ValueError as exc:
-    assert str(exc) == 'unconverted data remains: 7'
 
 # === strptime %f takes at most six digits ===
 for _text, _remaining in [('1234567', '7'), ('123456789', '789')]:

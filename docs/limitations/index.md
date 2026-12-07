@@ -2,13 +2,13 @@
 
 Monty is a sandbox, not a Python implementation aiming for completeness.
 It implements enough Python for a model to express what it wants to do, and deliberately stops there.
-Everything it does implement is meant to behave exactly like CPython 3.14; everywhere it does not, the divergence is
+Everything it does implement is meant to behave exactly like CPython 3.15; everywhere it does not, the divergence is
 written down.
 
 This page gives you the shape of the subset.
 The other pages in this section are the exhaustive record, one per builtin, module or construct.
 They list every known divergence, including the ones that feel obvious, so a behaviour missing from them can be
-assumed to match CPython 3.14.
+assumed to match CPython 3.15.
 They exist for development and for agents debugging code that runs on Monty; most users need only this page.
 For compilation and runtime limits, see [resource limits](resource_limits.md).
 
@@ -51,7 +51,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
     see [modules.md](modules.md#host-modules), which may answer with the module's `.py` file from the working
     directory instead, see [modules from files](modules.md#modules-from-files).
     Modules in a file package can use [relative imports](language.md#imports), such as `from . import sibling`.
-- Starred unpacking everywhere CPython allows it
+- Starred unpacking in displays, assignments and calls
 - Runtime generic aliases (`list[int]`) and `|` unions (`int | None`), see [typing.md](typing.md)
 
 **Rejected at parse time**, with `NotImplementedError` before any code runs:
@@ -62,6 +62,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - PEP 695 `type` aliases
 - `async with`, `async for` and async comprehensions
 - t-strings
+- Python 3.15 lazy imports and unpacking in comprehension result expressions
 
 **Missing in other ways:**
 
@@ -69,6 +70,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
     Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
 - `compile`, `globals` and `__import__` — all raise `NameError`.
     `eval` and `exec` exist (source text only), and so does `locals()`; see [eval_exec.md](eval_exec.md).
+- The Python 3.15 builtins `frozendict` and `sentinel` are not defined.
 - Third-party packages.
     There is no `sys.path` and no site-packages.
 
@@ -146,8 +148,8 @@ Each links to the page that owns it, which is where the full account lives:
     So `enumerate(itertools.count())` runs until a resource limit trips ([builtins.md](builtins.md)).
     `map` and `filter` are lazy, but synchronous consumers such as `list()` cannot suspend in their callbacks
     ([iter.md](iter.md)).
-- **`re` is backed by Rust's `fancy-regex`**, not CPython's engine: no `bytes` patterns, and some error messages
-    differ ([re.md](re.md)).
+- **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
+    The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise
     `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
     (`@=` is rejected at compile time).
@@ -156,8 +158,7 @@ Each links to the page that owns it, which is where the full account lives:
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,
     `create_task`, `wait`, `sleep`, `Task`, `InvalidStateError` and the three `wait` constants; everything else
     does not exist ([asyncio.md](asyncio.md)).
-- **Only UTF-8, ASCII, UTF-16 and UTF-32 codecs exist.** `latin-1` and friends raise `LookupError`
-    ([encoding.md](encoding.md)).
+- **Only UTF-8, ASCII, Latin-1, UTF-16 and UTF-32 codecs are supported** ([encoding.md](encoding.md)).
 
 ## How to go deeper
 

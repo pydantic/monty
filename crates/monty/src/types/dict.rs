@@ -215,7 +215,7 @@ impl TableEntry for DictEntry {
 
 impl CloneTableEntry for DictEntry {
     #[inline]
-    fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
+    fn clone_with_heap(&self, heap: &HeapReader<'_>) -> Self {
         Self {
             key: self.key.clone_with_heap(heap),
             value: self.value.clone_with_heap(heap),
@@ -401,7 +401,7 @@ impl Dict {
             Ok(Some(old_value))
         } else {
             let entry = DictEntry { key, value, hash };
-            if let Err(err) = self.table.check_growth(&vm.heap.tracker) {
+            if let Err(err) = self.table.check_growth(vm.heap.tracker()) {
                 entry.drop_with(vm);
                 return Err(err.into());
             }
@@ -724,7 +724,7 @@ impl<'h> HeapReadMut<'h, Dict> {
         } else {
             let entry = DictEntry { key, value, hash };
             if growth == GrowthCheck::Preflight
-                && let Err(err) = self.get(vm.heap).table.check_growth(&vm.heap.tracker)
+                && let Err(err) = self.get(vm.heap).table.check_growth(vm.heap.tracker())
             {
                 entry.drop_with(vm);
                 return Err(err.into());
@@ -777,7 +777,11 @@ impl Dict {
     /// For Rust-side walks that run Python between steps and so cannot hold a
     /// borrow across them — `copy.deepcopy` copying a dict or an instance's
     /// `__dict__` — and raise as CPython's `for k, v in d.items()` would.
-    pub(crate) fn clone_next_pair(&self, cursor: &mut TableCursor, heap: &Heap) -> RunResult<Option<(Value, Value)>> {
+    pub(crate) fn clone_next_pair(
+        &self,
+        cursor: &mut TableCursor,
+        heap: &HeapReader<'_>,
+    ) -> RunResult<Option<(Value, Value)>> {
         Ok(self
             .table
             .step(cursor)?
@@ -1267,7 +1271,7 @@ impl<'h> HeapRead<'h, Dict> {
         // snapshot — preflight them too so an over-budget Counter raises a
         // graceful `MemoryError` instead of hitting the allocator hard limit.
         vm.heap
-            .tracker
+            .tracker()
             .check_allocation(pairs.len().saturating_mul(VALUE_SIZE + mem::size_of::<usize>()))?;
         let counts = pairs.iter().map(|(_, value)| value.clone_with_heap(vm.heap)).collect();
         // CPython's `Counter.__repr__` falls back to insertion order when the counts
@@ -1754,7 +1758,7 @@ fn dict_merge_from_value(dict: &mut Dict, other_value: Value, vm: &mut VM<'_>) -
 /// fact. The target's own growth is left to the ordinary checkpoints, being
 /// unknowable until the keys are compared.
 fn check_pair_snapshot(len: usize, vm: &VM<'_>) -> RunResult<()> {
-    Ok(vm.heap.tracker.check_allocation(len.saturating_mul(2 * VALUE_SIZE))?)
+    Ok(vm.heap.tracker().check_allocation(len.saturating_mul(2 * VALUE_SIZE))?)
 }
 
 /// Preflights a snapshot of `len` pairs and the fresh dict `from_pairs` builds
@@ -1764,7 +1768,7 @@ fn check_pair_snapshot(len: usize, vm: &VM<'_>) -> RunResult<()> {
 pub(crate) fn check_pairs_into_fresh_dict(len: usize, vm: &VM<'_>) -> RunResult<()> {
     Ok(vm
         .heap
-        .tracker
+        .tracker()
         .check_allocation(len.saturating_mul(2 * VALUE_SIZE + mem::size_of::<DictEntry>() + mem::size_of::<usize>()))?)
 }
 
@@ -1814,7 +1818,7 @@ fn unpack_update_pair(item: Value, index: usize, vm: &mut VM<'_>) -> RunResult<(
     while let Some(extra) = pair_iter.py_next(value_guard.ctx())? {
         extra.drop_with(value_guard.ctx());
         length += 1;
-        value_guard.ctx().heap.tracker.check_memory_time_every(length)?;
+        value_guard.ctx().heap.tracker().check_memory_time_every(length)?;
     }
     if length != 2 {
         return Err(ExcType::value_error_update_sequence_length(index, length));
@@ -2045,14 +2049,14 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Dict> {
         // destination table is preflighted here, as `py_iadd` preflights the
         // growth it is about to cause.
         vm.heap
-            .tracker
+            .tracker()
             .check_allocation(expected_len.saturating_mul(2 * VALUE_SIZE))?;
         // Copying a pair runs Python, which can mutate the source; the cursor
         // raises as CPython's `for key, value in x.items()` does.
         let mut cursor = TableCursor::new(expected_len);
         for index in 0.. {
             let (_, vm) = guard.as_parts_mut();
-            vm.heap.tracker.check_time_every(index)?;
+            vm.heap.tracker().check_time_every(index)?;
             let Some((key, value)) = self.get(vm.heap).clone_next_pair(&mut cursor, vm.heap)? else {
                 break;
             };
@@ -2076,7 +2080,7 @@ mod tests {
 
     use super::{Dict, DictKind};
     use crate::{
-        heap::{DropWithContext, Heap},
+        heap::{DropWithContext, TrackedHeap},
         run::{Program, SessionTables},
         types::List,
         value::Value,
@@ -2085,7 +2089,7 @@ mod tests {
     /// The requested kind can add heap references that were absent from the source table.
     #[test]
     fn copy_as_tracks_the_requested_factory_for_gc() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let factory = Value::allocate(List::new(Vec::new()), &heap);
         let kind = DictKind::defaultdict(Some(factory));
         let source = Dict::new();
@@ -2203,7 +2207,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
             Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
         } else {
             // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
-            this.get(vm.heap).table.check_growth(&vm.heap.tracker)?;
+            this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
             let ((key, default), vm) = pending.into_parts();
             let default = default.unwrap_or(Value::None);
             let result = default.clone_with_heap(vm.heap);

@@ -31,7 +31,6 @@ use crate::{
     heap::{ContainsHeap, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
     intern::StaticStrings,
-    os_dispatch::value_as_path_str,
     py_attrs::PyAttrs,
     types::{
         LazyHeapSet, List, Path, PyTrait, Type, TypeRef, allocate_tuple,
@@ -411,8 +410,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
 
 /// Queues the subdirectories still named in a top-down walk's yielded `dirnames`.
 ///
-/// Names may be `str` or path-like, as `os.path.join` takes them. Like CPython,
-/// a name that is not a directory is still visited (and reported to `onerror`);
+/// Entries must be `str`. A name that is not a directory is still visited (and reported to `onerror`);
 /// a symlink is skipped unless the walk follows links. A name is looked up in
 /// the tree normalized, as it is stored; one leaving the tree (absolute, or
 /// `..` above the top) is visited as missing, where CPython would list it.
@@ -436,18 +434,20 @@ fn descend_into_dirnames<'h>(
     let items = list.items();
     let total = items
         .map(|item| {
-            let Some(name) = value_as_path_str(item, vm.heap, vm.interns) else {
-                return Err(ExcType::type_error(format!(
-                    "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                    item.py_type_name_heap(vm.heap, vm.interns)
-                )));
+            let Some(name) = item.as_str_heap(vm.heap, vm.interns) else {
+                return Err(ExcType::binary_type_error(
+                    "+",
+                    Type::Str.into(),
+                    "str",
+                    item.py_type_name_heap(vm.heap, vm.interns),
+                ));
             };
             Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())
         })
         .try_fold(0_usize, |total, size| size.map(|size| total.saturating_add(size)))?;
-    vm.heap.tracker.check_allocation(total)?;
+    vm.heap.tracker().check_allocation(total)?;
     let names: Vec<String> = items
-        .filter_map(|item| value_as_path_str(item, vm.heap, vm.interns).map(str::to_owned))
+        .filter_map(|item| item.as_str_heap(vm.heap, vm.interns).map(str::to_owned))
         .collect();
     let walk = walk_mut(this, vm);
     for name in names.iter().rev() {
@@ -695,7 +695,7 @@ impl ScanEffect {
         // reply is bounded by its own budget; this keeps a large one from
         // overrunning the sandbox's limits before the next instruction checkpoint.
         if let Ok(reply) = &reply
-            && let Err(err) = vm.heap.tracker.check_allocation(indexed_size(reply))
+            && let Err(err) = vm.heap.tracker().check_allocation(indexed_size(reply))
         {
             self.release(vm.heap);
             return Err(err.into());
@@ -724,7 +724,7 @@ impl ScanEffect {
                 return Err(other);
             }
         };
-        if let Err(err) = vm.heap.tracker.check_time() {
+        if let Err(err) = vm.heap.tracker().check_time() {
             self.release(vm.heap);
             return Err(err.into());
         }
@@ -775,12 +775,12 @@ impl ScanEffect {
             }
             Self::Glob(setup) => {
                 let matches = match reply {
-                    Ok(reply) => setup.matches(reply, &vm.heap.tracker)?,
+                    Ok(reply) => setup.matches(reply, vm.heap.tracker())?,
                     Err(_) => Vec::new(),
                 };
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
                 let total: usize = matches.iter().map(|path| path.len() + size_of::<Value>()).sum();
-                vm.heap.tracker.check_allocation(total)?;
+                vm.heap.tracker().check_allocation(total)?;
                 let paths = matches
                     .into_iter()
                     .map(|path| Value::allocate(Path::new(path), vm.heap))

@@ -8,7 +8,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{RunError, RunResult},
-    heap::{ContainsHeap, DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
+    heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput, HeapReader},
     py_attrs::PyAttrs,
     types::{
         Dict, LazyHeapSet, PyTrait, Set, Type, TypeRef, allocate_tuple,
@@ -96,7 +96,7 @@ impl<'h> HeapRead<'h, DictKeysView> {
     /// so the VM uses this helper as the left-hand-side snapshot for `| ^ -`.
     pub(crate) fn to_set(&self, vm: &mut VM<'h>) -> RunResult<Set> {
         let dict = self.dict(vm);
-        let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), &vm.heap.tracker)?;
+        let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), vm.heap.tracker())?;
         let iter = dict.iter(vm)?;
         defer_drop_mut!(iter, vm);
         let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
@@ -278,7 +278,7 @@ impl<'h> HeapRead<'h, DictItemsView> {
     /// membership checks observe standard Python tuple semantics.
     pub(crate) fn to_set(&self, vm: &mut VM<'h>) -> RunResult<Set> {
         let dict = self.dict(vm);
-        let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), &vm.heap.tracker)?;
+        let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), vm.heap.tracker())?;
         let iter = dict.iter(vm)?;
         defer_drop_mut!(iter, vm);
         let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
@@ -660,7 +660,7 @@ impl SetLikeView {
             Self::Keys(_) => dict.contains_key(item, vm),
             Self::Items(_) => {
                 // A non-pair probe can never be a member.
-                let Some((key, value)) = cloned_items_view_candidate(item, vm) else {
+                let Some((key, value)) = cloned_items_view_candidate(item, vm.heap) else {
                     return Ok(false);
                 };
                 defer_drop!(key, vm);
@@ -784,7 +784,7 @@ fn dict_view_binary_op_value(
 
 /// Computes dictionary-view union.
 fn apply_dict_view_or(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> {
-    let capacity = Set::preallocation_capacity(lhs.len().saturating_add(rhs.len()), &vm.heap.tracker)?;
+    let capacity = Set::preallocation_capacity(lhs.len().saturating_add(rhs.len()), vm.heap.tracker())?;
     let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
     let (result, vm) = result_guard.as_parts_mut();
     for value in lhs.iter().chain(rhs.iter()) {
@@ -795,7 +795,7 @@ fn apply_dict_view_or(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> {
 
 /// Computes dictionary-view symmetric difference.
 fn apply_dict_view_xor(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> {
-    let capacity = Set::preallocation_capacity(lhs.len().saturating_add(rhs.len()), &vm.heap.tracker)?;
+    let capacity = Set::preallocation_capacity(lhs.len().saturating_add(rhs.len()), vm.heap.tracker())?;
     let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
     let (result, vm) = result_guard.as_parts_mut();
     for value in lhs.iter() {
@@ -813,7 +813,7 @@ fn apply_dict_view_xor(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> 
 
 /// Computes dictionary-view difference.
 fn apply_dict_view_sub(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> {
-    let capacity = Set::preallocation_capacity(lhs.len(), &vm.heap.tracker)?;
+    let capacity = Set::preallocation_capacity(lhs.len(), vm.heap.tracker())?;
     let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
     let (result, vm) = result_guard.as_parts_mut();
     for value in lhs.iter() {
@@ -833,7 +833,7 @@ pub(crate) fn collect_iterable_to_set(value: Value, vm: &mut VM<'_>) -> Result<S
     let iter = value.py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
-    let cap = checked_preallocation_hint(iter.iter_size_hint(vm), mem::size_of::<Value>() * 2, &vm.heap.tracker)?;
+    let cap = checked_preallocation_hint(iter.iter_size_hint(vm), mem::size_of::<Value>() * 2, vm.heap.tracker())?;
     let mut set_guard = DropGuard::new(Set::with_capacity(cap), vm);
     let (set, vm) = set_guard.as_parts_mut();
     while let Some(item) = iter.py_next(vm)? {
@@ -843,8 +843,7 @@ pub(crate) fn collect_iterable_to_set(value: Value, vm: &mut VM<'_>) -> Result<S
 }
 
 /// Clones the key and value of a two-element tuple or named tuple for item membership.
-pub(crate) fn cloned_items_view_candidate(item: &Value, heap: &impl ContainsHeap) -> Option<(Value, Value)> {
-    let heap = heap.heap();
+pub(crate) fn cloned_items_view_candidate(item: &Value, heap: &HeapReader<'_>) -> Option<(Value, Value)> {
     let items = SequenceItems::from_tuple(heap.get(item.ref_id()?))?;
     if items.len() != 2 {
         return None;

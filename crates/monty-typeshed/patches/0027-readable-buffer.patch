@@ -1,0 +1,15 @@
+Monty has bytes but no general buffer protocol.
+
+--- a/_typeshed/__init__.pyi
++++ b/_typeshed/__init__.pyi
+@@ -344,8 +344,8 @@
+ ReadOnlyBuffer: TypeAlias = Buffer  # stable
+ # Anything that implements the read-write buffer interface.
+ WriteableBuffer: TypeAlias = Buffer
+-# Same as WriteableBuffer, but also includes read-only buffer types (like bytes).
+-ReadableBuffer: TypeAlias = Buffer  # stable
++# Monty only accepts bytes as readable buffers.
++ReadableBuffer: TypeAlias = bytes
+ 
+ class SliceableBuffer(Buffer, Protocol):
+     def __getitem__(self, slice: slice[SupportsIndex | None], /) -> Sequence[int]: ...

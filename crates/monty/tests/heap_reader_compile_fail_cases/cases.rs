@@ -35,25 +35,25 @@ use super::*;
 use crate::bytecode::VM;
 #[cfg(heap_reader_compile_fail_test_smuggle_heap_read)]
 use crate::types::List;
-#[cfg(heap_reader_compile_fail_test_heap_mutation_while_reading)]
-use crate::value::Value;
 
-/// Must not compile: allocating on the heap while holding a reference derived from `HeapRead::get`.
+/// Must not compile: collecting cycles while holding a reference derived from `HeapRead::get`.
 ///
 /// `a.get(heap)` borrows `heap` immutably, and the sequence view keeps that borrow alive.
-/// `heap.heap_mut().allocate(...)` requires mutable access to `heap`, which
-/// conflicts with the live immutable borrow.
+/// The collector requires a mutable reader because it may free entries.
+/// Like `dec_ref`, it must not run while a derived reference is live.
+///
+/// Shared allocations, which cannot invalidate the reference, need no such restriction.
 ///
 /// Expected: E0502 (cannot borrow `*heap` as mutable because it is also borrowed as immutable)
 #[cfg(heap_reader_compile_fail_test_heap_mutation_while_reading)]
 fn heap_mutation_while_reading(list_id: HeapId, heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let a = match heap.read(list_id) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
         };
         let items = a.get(heap).items();
-        let _ = Value::from_str("boom", heap.heap_mut());
+        let _ = heap.collect_cycles();
         let _ = items.len();
     });
 }
@@ -66,7 +66,7 @@ fn heap_mutation_while_reading(list_id: HeapId, heap: &mut Heap) {
 /// Expected: E0499 (cannot borrow `*heap` as mutable more than once at a time)
 #[cfg(heap_reader_compile_fail_test_double_get_mut)]
 fn double_get_mut(list_id: HeapId, heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let a = match heap.read(list_id) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
@@ -89,13 +89,13 @@ fn double_get_mut(list_id: HeapId, heap: &mut Heap) {
 /// Expected: E0502 (cannot borrow `*heap` as mutable because it is also borrowed as immutable)
 #[cfg(heap_reader_compile_fail_test_dec_ref_while_reading)]
 fn dec_ref_while_reading(list_id: HeapId, heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let a = match heap.read(list_id) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
         };
         let list_ref = a.get(heap);
-        heap.heap_mut().dec_ref(list_id);
+        heap.dec_ref(list_id);
         let _ = list_ref.len();
     });
 }
@@ -109,7 +109,7 @@ fn dec_ref_while_reading(list_id: HeapId, heap: &mut Heap) {
 #[cfg(heap_reader_compile_fail_test_smuggle_heap_read)]
 fn smuggle_heap_read(list_id: HeapId, heap: &mut Heap) {
     let mut smuggled: Option<HeapObjectRead<'_, List>> = None;
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let a = match heap.read(list_id) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
@@ -128,7 +128,7 @@ fn smuggle_heap_read(list_id: HeapId, heap: &mut Heap) {
 /// Expected: E0500 (closure requires unique access to `*heap` but it is already borrowed)
 #[cfg(heap_reader_compile_fail_test_mutation_in_map_closure)]
 fn mutation_in_map_closure(list_id: HeapId, other_id: HeapId, heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let a = match heap.read(list_id) {
             HeapReadOutput::List(list) => list,
             _ => unreachable!(),
@@ -137,7 +137,7 @@ fn mutation_in_map_closure(list_id: HeapId, other_id: HeapId, heap: &mut Heap) {
 
         let result: Vec<bool> = items
             .map(|_v| {
-                heap.heap_mut().dec_ref(other_id);
+                heap.dec_ref(other_id);
                 true
             })
             .collect();
@@ -161,9 +161,12 @@ fn smuggle_vm(
     program: &'static crate::run::Program,
     state: &'static mut crate::bytecode::ExecutionState,
 ) -> VM<'static> {
-    HeapReader::with(heap, &mut (tables, state), |reader, (tables, state)| {
-        VM::new(state, tables, program, reader, monty_types::PrintWriter::Disabled)
-    })
+    HeapReader::with(
+        heap,
+        &ResourceTracker::default(),
+        &mut (tables, state),
+        |reader, (tables, state)| VM::new(state, tables, program, reader, monty_types::PrintWriter::Disabled),
+    )
 }
 
 /// Must not compile: smuggling an outer `HeapReader` into an inner
@@ -185,8 +188,8 @@ fn smuggle_vm(
 /// universally-quantified lifetime cannot be unified with the outer call's.
 #[cfg(heap_reader_compile_fail_test_smuggle_and_swap_reader)]
 fn smuggle_and_swap_reader(heap_a: &mut Heap, heap_b: &mut Heap) {
-    HeapReader::with(heap_a, &mut (), |reader_a, ()| {
-        HeapReader::with(heap_b, reader_a, |reader_b, smuggled| {
+    HeapReader::with(heap_a, &ResourceTracker::default(), &mut (), |reader_a, ()| {
+        HeapReader::with(heap_b, &ResourceTracker::default(), reader_a, |reader_b, smuggled| {
             // `reader_b: &'inner mut HeapReader<'inner>` and
             // `smuggled: &'inner mut HeapReader<'outer>` — invariant lifetimes
             // prevent unification, so this swap must be rejected.

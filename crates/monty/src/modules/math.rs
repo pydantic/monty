@@ -1024,7 +1024,7 @@ fn math_factorial(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(value, vm);
 
     let n = value_to_bigint(value, vm)?;
-    Ok(LongInt::new(factorial(&n, &vm.heap.tracker)?).into_value(vm.heap))
+    Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap))
 }
 
 /// `n!` with CPython's argument errors, shared by `factorial` and one-argument `perm`.
@@ -1103,7 +1103,7 @@ fn math_lcm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         if !result.is_zero() && !n.is_zero() {
             // `lcm` divides out the gcd, holding a quotient up to `result`'s size, then
             // multiplies: preflight both like `*`.
-            check_mult_size(result.bits().saturating_mul(2), n.bits(), &vm.heap.tracker)?;
+            check_mult_size(result.bits().saturating_mul(2), n.bits(), vm.heap.tracker())?;
             result = result.lcm(&n);
         } else {
             result = BigInt::ZERO;
@@ -1143,7 +1143,7 @@ fn math_comb(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         )
         .into());
     };
-    let result = falling_product(&n, k.unsigned_abs(), true, &vm.heap.tracker)?;
+    let result = falling_product(&n, k.unsigned_abs(), true, vm.heap.tracker())?;
     Ok(LongInt::new(result).into_value(vm.heap))
 }
 
@@ -1180,7 +1180,7 @@ fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let n = value_to_bigint(n_val, vm)?;
     // `perm(n)` is `n!`, argument errors included.
     let Some(k_val) = k_val else {
-        return Ok(LongInt::new(factorial(&n, &vm.heap.tracker)?).into_value(vm.heap));
+        return Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap));
     };
     defer_drop!(k_val, vm);
     let k = value_to_bigint(k_val, vm)?;
@@ -1197,7 +1197,7 @@ fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Some(k) = k.to_i64() else {
         return Err(SimpleException::new_msg(ExcType::OverflowError, "k must not exceed 9223372036854775807").into());
     };
-    let result = falling_product(&n, k.unsigned_abs(), false, &vm.heap.tracker)?;
+    let result = falling_product(&n, k.unsigned_abs(), false, vm.heap.tracker())?;
     Ok(LongInt::new(result).into_value(vm.heap))
 }
 
