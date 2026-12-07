@@ -108,6 +108,19 @@ for compute, message in [
     (lambda: datetime.datetime(9999, 12, 31, 23, tzinfo=datetime.timezone.utc) + day, 'date value out of range'),
     (lambda: datetime.timedelta.max + tick, 'days=1000000000; must have magnitude <= 999999999'),
     (lambda: datetime.timedelta.min - tick, 'days=-1000000000; must have magnitude <= 999999999'),
+    # A day count that still fits a C int reports the timedelta range check...
+    (lambda: day * (2**31 - 1), 'days=2147483647; must have magnitude <= 999999999'),
+    (lambda: day * -(2**31), 'days=-2147483648; must have magnitude <= 999999999'),
+    (lambda: datetime.timedelta(days=2**31 - 1), 'days=2147483647; must have magnitude <= 999999999'),
+    # ...and one past it fails CPython's conversion to C int first.
+    (lambda: day * 2**31, 'Python int too large to convert to C int'),
+    (lambda: day * -(2**31 + 1), 'Python int too large to convert to C int'),
+    (lambda: day * 10**10, 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta.max * 2**62, 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(days=2**31), 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(days=-(2**31) - 1), 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(seconds=86400 * 2**31), 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(weeks=2**40), 'Python int too large to convert to C int'),
 ]:
     try:
         compute()

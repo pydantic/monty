@@ -174,9 +174,12 @@ pub(crate) fn div_microseconds_round_ties_even(total_microseconds: i128, divisor
 }
 
 /// Builds a normalized timedelta from an arbitrary microsecond count.
+///
+/// Like CPython, a day count outside C `int` fails the conversion to `int`
+/// before the `timedelta` range check can report it.
 pub(crate) fn from_total_microseconds(total_microseconds: i128) -> RunResult<TimeDelta> {
-    let days = total_microseconds.div_euclid(DAY_MICROSECONDS);
-    if !(i128::from(MIN_TIMEDELTA_DAYS)..=i128::from(MAX_TIMEDELTA_DAYS)).contains(&days) {
+    let days = i32::try_from(total_microseconds.div_euclid(DAY_MICROSECONDS)).map_err(|_| ExcType::overflow_c_int())?;
+    if !(MIN_TIMEDELTA_DAYS..=MAX_TIMEDELTA_DAYS).contains(&days) {
         return Err(SimpleException::new_msg(
             ExcType::OverflowError,
             format!("days={days}; must have magnitude <= 999999999"),
@@ -484,7 +487,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         };
         let total = total_microseconds(self.get(vm.heap))
             .checked_mul(multiplier)
-            .ok_or_else(|| SimpleException::new_msg(ExcType::OverflowError, "timedelta multiplication overflow"))?;
+            .ok_or_else(ExcType::overflow_c_int)?;
         let result = from_total_microseconds(total)?;
         Ok(Some(Value::allocate(result, vm.heap)))
     }
