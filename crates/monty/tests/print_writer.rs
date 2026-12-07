@@ -235,7 +235,11 @@ fn raise_non_exception_builtins() {
             )
             .expect_err("raising a non-exception builtin should fail");
         assert_eq!(err.exc_type(), ExcType::TypeError, "raise {name}");
-        assert_eq!(err.message(), Some("exceptions must derive from BaseException"), "raise {name}");
+        assert_eq!(
+            err.message(),
+            Some("exceptions must derive from BaseException"),
+            "raise {name}"
+        );
         assert!(output.is_empty(), "raise {name} printed {output:?}");
     }
 }
