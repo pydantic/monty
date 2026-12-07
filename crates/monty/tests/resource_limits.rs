@@ -2398,6 +2398,26 @@ fn a_refused_concatenation_releases_its_left_clones() {
     }
 }
 
+#[test]
+fn native_repr_descriptor_checks_buffer_growth() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run("items = [1, 2, 3]", vec![], PrintWriter::Disabled)
+        .unwrap();
+
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(3));
+    let error = repl
+        .feed_run("items.__repr__()", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::MemoryError);
+
+    *repl.tracker_mut() = ResourceTracker::default();
+    assert_eq!(
+        repl.feed_run("items.__repr__()", vec![], PrintWriter::Disabled)
+            .unwrap(),
+        MontyObject::string("[1, 2, 3]"),
+    );
+}
+
 /// `typing.assert_never` quotes at most 100 characters of the value's `repr`, and never builds the rest.
 ///
 /// The list costs about 48 KB but its full `repr` is over 3 MB, so with a 300 KB limit the

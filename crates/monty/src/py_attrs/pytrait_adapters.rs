@@ -6,7 +6,9 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
     heap::{DropWithContext, HeapObjectRead},
-    types::{List, PyTrait, Type, str::PyStr},
+    py_value::PyValue,
+    string_builder::StringBuilder,
+    types::{LazyHeapSet, List, PyTrait, Type, str::PyStr},
     value::Value,
 };
 
@@ -63,6 +65,14 @@ pub(crate) fn length<'h>(receiver: &impl PyTrait<'h>, vm: &VM<'h>) -> RunResult<
     i64::try_from(len)
         .map(Value::Int)
         .map_err(|_| ExcType::overflow_c_ssize_t())
+}
+
+pub(crate) fn repr<'h>(receiver: &PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
+    let mut output = StringBuilder::new(vm.heap.tracker());
+    let result = receiver.py_repr_fmt(&mut output, vm, &mut LazyHeapSet::default());
+    let output = output.finish_raw()?;
+    result?;
+    Ok(Value::from_str(output, vm.heap))
 }
 
 pub(crate) fn hash<'h>(receiver: &impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
