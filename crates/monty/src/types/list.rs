@@ -509,12 +509,12 @@ impl<'a, 'h> ListIter<'a, 'h> {
     /// until the iterator itself is dropped), at which point the held item
     /// is released.
     ///
-    /// Performs an amortized time-limit check (a clock read every 64th
-    /// call) so long Rust-side loops cannot bypass the configured timeout.
+    /// The VM checks the time limit every 64 steps across these iterators,
+    /// including when a comparison opens a new iterator for a nested list.
     pub(crate) fn next<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<&'i Value>> {
         // Drop the previously-yielded item (no-op when `current` is `Undefined`).
         mem::replace(&mut self.current, Value::Undefined).drop_with(vm.heap);
-        vm.heap.tracker().check_time_every(self.index)?;
+        vm.check_list_iteration_time()?;
         if self.index >= self.list.get(vm.heap).len() {
             return Ok(None);
         }
@@ -1342,7 +1342,9 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
 
 #[cfg(test)]
 mod tests {
-    use monty_types::ResourceTracker;
+    use std::{hint::spin_loop, time::Duration};
+
+    use monty_types::{ResourceLimits, ResourceTracker};
     use num_bigint::BigInt;
 
     use super::*;
@@ -1351,6 +1353,33 @@ mod tests {
         run::{Program, SessionTables},
         types::LongInt,
     };
+
+    #[test]
+    fn list_comparisons_share_deadline_polling() {
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::ZERO));
+        tracker.on_execution_start();
+        while tracker.check_time().is_ok() {
+            spin_loop();
+        }
+        tracker.on_execution_stop();
+
+        let mut heap = TrackedHeap::new(16, tracker);
+        let left = Value::Ref(heap.allocate(HeapData::List(List::new(vec![Value::Int(1)]))));
+        let right = Value::Ref(heap.allocate(HeapData::List(List::new(vec![Value::Int(1)]))));
+        let mut tables = SessionTables::default();
+        Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
+            // Each singleton comparison visits one item and checks for exhaustion.
+            for _ in 1..ResourceTracker::LOOP_CHECK_INTERVAL / 2 {
+                assert!(left.py_eq(&right, vm).unwrap());
+            }
+            assert!(matches!(
+                left.py_cmp(&right, vm),
+                Err(RunError::UncatchableExc(raise)) if raise.exc.exc_type() == ExcType::TimeoutError
+            ));
+        });
+        left.drop_with(&mut heap);
+        right.drop_with(&mut heap);
+    }
 
     /// Creates a heap with a list and a LongInt index, bypassing into_value() demotion.
     ///
