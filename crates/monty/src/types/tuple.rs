@@ -213,17 +213,6 @@ impl Tuple {
         Self::allocate_items(TupleItems::from_exact_iter(items.into_iter()), heap)
     }
 
-    /// Moves values from the top of the VM stack into their tuple.
-    pub(crate) fn allocate_stack_tail(stack: &mut Vec<Value>, count: usize, heap: &Heap) -> Value {
-        let start = stack.len() - count;
-        let items = if count > TUPLE_INLINE_CAPACITY {
-            TupleItems::Many(stack.split_off(start))
-        } else {
-            TupleItems::from_exact_iter(stack.drain(start..))
-        };
-        Self::allocate_items(items, heap)
-    }
-
     fn allocate_items(items: TupleItems, heap: &Heap) -> Value {
         if matches!(&items, TupleItems::Empty) {
             Self::empty(heap)
