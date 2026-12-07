@@ -195,7 +195,6 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Setattr => return setattr::builtin_setattr(vm, args),
             Self::ObjectSetattr => return object_setattr::builtin_object_setattr(vm, args),
             Self::ExceptionNew => custom::exception_new(vm, args),
-            Self::ExceptionInit => custom::exception_init(vm, args),
             Self::ObjectNew => object::builtin_object_new(vm, args),
             Self::ObjectInit => object::builtin_object_init(vm, args),
             Self::ObjectInitSubclass => object::builtin_object_init_subclass(vm, args),

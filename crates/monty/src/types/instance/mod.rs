@@ -8,7 +8,7 @@ use super::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
-    builtins::{Builtins, BuiltinsFunctions, object::PyObject},
+    builtins::object::PyObject,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, custom},
@@ -1099,7 +1099,7 @@ pub(super) fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -
 /// unbound.
 pub(crate) fn is_method_value(value: &Value, vm: &VM<'_>) -> bool {
     match value {
-        Value::DefFunction(_) | Value::Builtin(Builtins::Function(BuiltinsFunctions::ExceptionInit)) => true,
+        Value::DefFunction(_) => true,
         Value::Ref(id) => is_heap_method(vm.heap.get(*id)),
         _ => false,
     }

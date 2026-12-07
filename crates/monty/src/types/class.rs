@@ -22,7 +22,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    py_attrs::read_member,
+    py_attrs::{AttrDef, read_member},
     types::{Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -145,20 +145,37 @@ impl Class {
         &self.bases
     }
 
-    /// Looks `name` up in this class's namespace, then in each ancestor class's
-    /// in MRO order, including BaseException's construction methods.
+    /// Looks up a borrowed member in MRO order. Native methods stop the search
+    /// so the caller can resolve the descriptor through the native base.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.namespace.get_by_str(name, heap, interns).or_else(|| {
-            self.mro.iter().find_map(|ancestor| match ancestor {
-                TypeRef::Class(id) => match heap.get(*id) {
-                    HeapData::Class(class) => class.namespace.get_by_str(name, heap, interns),
-                    _ => None,
-                },
-                TypeRef::Native(Type::BaseException) => custom::class_member(name),
-                TypeRef::Native(_) => None,
-            })
-        })
+        if let Some(member) = self.namespace.get_by_str(name, heap, interns) {
+            return Some(member);
+        }
+        for ancestor in &self.mro {
+            match ancestor {
+                TypeRef::Class(id)
+                    if let HeapData::Class(class) = heap.get(*id)
+                        && let Some(member) = class.namespace.get_by_str(name, heap, interns) =>
+                {
+                    return Some(member);
+                }
+                TypeRef::Native(ty)
+                    if let Some(attrs) = ty.def().attrs
+                        && let Ok(key) = name.parse::<StaticStrings>()
+                        && matches!((attrs.lookup)(key), Some(AttrDef::Method(_))) =>
+                {
+                    break;
+                }
+                TypeRef::Native(Type::BaseException) => {
+                    if let Some(member) = custom::class_member(name) {
+                        return Some(member);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// The ancestors after this class in method resolution order, ending at `object`.

@@ -42,6 +42,10 @@ Multi-argument forms used in CPython (e.g. `OSError(errno, strerror, filename)`,
 `UnicodeDecodeError(encoding, obj, start, end, reason)`) are
 not supported; passing more than one argument raises an internal error.
 
+`BaseException.__init__` has type `method_descriptor` in Monty and `wrapper_descriptor` in CPython.
+Missing or incompatible receivers raise `TypeError` with Monty's native method diagnostics.
+When a custom exception's inherited initializer rejects keyword arguments, its diagnostic names the native base.
+
 ## Attributes
 
 - Built-in exceptions store at most one element in `exc.args`.

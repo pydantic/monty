@@ -21,6 +21,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
+    py_attrs::{AttrDef, native_method_value},
     value::Value,
 };
 
@@ -207,13 +208,22 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             None if name == "__module__" => {
                 AttributeResolution::Resolved(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)))
             }
-            None => object_method(name).map_or(AttributeResolution::Missing, |f| {
-                let function = Value::Builtin(Builtins::Function(f));
-                AttributeResolution::Resolved(match implicit_receiver(name, id, class_id) {
-                    Some(receiver) => bind_method(&function, receiver, vm),
-                    None => function,
+            None => {
+                let base = TypeRef::Class(class_id).native_base(vm.heap);
+                if let Ok(key) = name.parse::<StaticStrings>()
+                    && let Some((owner, AttrDef::Method(_))) = base.lookup_static_attr(key)
+                {
+                    vm.heap.inc_ref(id);
+                    return AttributeResolution::Resolved(native_method_value(owner, key, Some(Value::Ref(id)), vm));
+                }
+                object_method(name).map_or(AttributeResolution::Missing, |f| {
+                    let function = Value::Builtin(Builtins::Function(f));
+                    AttributeResolution::Resolved(match implicit_receiver(name, id, class_id) {
+                        Some(receiver) => bind_method(&function, receiver, vm),
+                        None => function,
+                    })
                 })
-            }),
+            }
         }
     }
 }

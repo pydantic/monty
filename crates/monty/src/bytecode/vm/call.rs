@@ -15,7 +15,7 @@ use super::{
 use crate::{
     args::{ArgValues, KwargsValues},
     asyncio::Coroutine,
-    builtins::{Builtins, BuiltinsFunctions, BuiltinsFunctionsExt},
+    builtins::{BuiltinsFunctions, BuiltinsFunctionsExt},
     bytecode::FrameExit,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -1175,7 +1175,7 @@ impl<'h> VM<'h> {
     fn native_constructor(&mut self, class_id: HeapId, slot: StaticStrings) -> Value {
         let base = TypeRef::Class(class_id).native_base(self.heap);
         let name = PyStr::Interned(self.interns.intern_static(slot));
-        base.class_constant(&name, self).expect("native subclass constructor")
+        base.class_getattr(&name, self).expect("native subclass constructor")
     }
 
     /// Owns the new instance while running `__init__`. The instance becomes the
@@ -1185,14 +1185,7 @@ impl<'h> VM<'h> {
     fn initialize_instance(&mut self, class_id: HeapId, instance_id: HeapId, args: ArgValues) -> RunResult<CallResult> {
         let (init_func, bind_receiver) = if let Some(init) = class_lookup(class_id, "__init__", self.heap, self.interns)
         {
-            (
-                init.clone_with_heap(self),
-                self.is_function_value(init)
-                    || matches!(
-                        init,
-                        Value::Builtin(Builtins::Function(BuiltinsFunctions::ExceptionInit))
-                    ),
-            )
+            (init.clone_with_heap(self), self.is_function_value(init))
         } else {
             (self.native_constructor(class_id, StaticStrings::DunderInit), true)
         };

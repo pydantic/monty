@@ -11,7 +11,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReadOutput, HeapReader},
+    heap::{DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReadMut, HeapReader},
     py_attrs::{PyAttrs, take_receiver},
     types::{Instance, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, allocate_tuple, list::repr_sequence_fmt},
     value::{VALUE_SIZE, Value},
@@ -26,9 +26,32 @@ impl<'h> PyAttrs<'h> for ExceptionValue {
         Type::BaseException.subclass_new_value()
     }
 
-    #[pyvalue(DunderInit)]
-    fn __init__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ExceptionInit))
+    #[pymethod(DunderInit)]
+    fn __init__<'a>(exception: &HeapReadMut<'a, ExceptionValue>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        let ty = exception.get(vm.heap).exc_type();
+        let name: &'static str = ty.into();
+        let args = args.reject_kwargs(name, vm.heap)?;
+        if exception.get(vm.heap).subclass_args_id().is_some() {
+            let (positional, keywords) = args.into_parts();
+            keywords.drop_with(vm);
+            let tuple = positional_tuple(positional, vm)?;
+            exception.get_mut(vm.heap).replace_subclass_args(tuple).drop_with(vm);
+        } else {
+            let replacement = ty.call(vm, args)?;
+            defer_drop!(replacement, vm);
+            let replacement = replacement
+                .get_as::<ExceptionValue>(vm.heap)
+                .expect("native exception constructor");
+            let new_arg = replacement.arg.clone();
+            let value = replacement
+                .value
+                .as_ref()
+                .map(|value| Box::new(value.clone_with_heap(vm.heap)));
+            let old = exception.get_mut(vm.heap);
+            old.arg = new_arg;
+            mem::replace(&mut old.value, value).map(|value| *value).drop_with(vm);
+        }
+        Ok(Value::None)
     }
 }
 
@@ -138,45 +161,6 @@ pub(crate) fn exception_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
     }
 }
 
-pub(crate) fn exception_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (receiver, args) = take_receiver(args).map_err(|args| {
-        args.drop_with(vm);
-        ExcType::type_error("BaseException.__init__ requires an exception instance")
-    })?;
-    defer_drop!(receiver, vm);
-    let name = receiver.py_type_name(vm);
-    let args = args.reject_kwargs(&name, vm.heap)?;
-    if let Some(instance) = receiver.read_as::<Instance>(vm.heap)
-        && let Some(exception) = instance.read_exception(vm.heap)
-    {
-        let (positional, kwargs) = args.into_parts();
-        kwargs.drop_with(vm);
-        let tuple = positional_tuple(positional, vm)?;
-        exception.get_mut(vm.heap).replace_subclass_args(tuple).drop_with(vm);
-        return Ok(Value::None);
-    }
-    if let Some(id) = receiver.ref_id()
-        && let HeapReadOutput::Exception(exception) = vm.heap.read(id)
-    {
-        let ty = exception.get(vm.heap).exc_type();
-        let replacement = ty.call(vm, args)?;
-        defer_drop!(replacement, vm);
-        let replacement = replacement
-            .get_as::<ExceptionValue>(vm.heap)
-            .expect("native exception constructor");
-        let new_arg = replacement.arg.clone();
-        let value = replacement.value.as_ref().map(|v| Box::new(v.clone_with_heap(vm.heap)));
-        let old = exception.get_mut(vm.heap);
-        old.arg = new_arg;
-        mem::replace(&mut old.value, value).map(|v| *v).drop_with(vm);
-        return Ok(Value::None);
-    }
-    args.drop_with(vm);
-    Err(ExcType::type_error(
-        "BaseException.__init__ requires an exception instance",
-    ))
-}
-
 fn args(id: HeapId, vm: &VM<'_>) -> Value {
     let HeapData::Instance(instance) = vm.heap.get(id) else {
         unreachable!()
@@ -234,10 +218,5 @@ pub(crate) fn repr_fmt(id: HeapId, f: &mut impl Write, vm: &mut VM<'_>, seen: &m
 
 pub(crate) fn class_member(name: &str) -> Option<&'static Value> {
     static NEW: Value = Value::Builtin(Builtins::Function(BuiltinsFunctions::ExceptionNew));
-    static INIT: Value = Value::Builtin(Builtins::Function(BuiltinsFunctions::ExceptionInit));
-    match name {
-        "__new__" => Some(&NEW),
-        "__init__" => Some(&INIT),
-        _ => None,
-    }
+    (name == "__new__").then_some(&NEW)
 }
