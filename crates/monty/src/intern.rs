@@ -2979,6 +2979,8 @@ pub enum StaticStrings {
     Stem,
     /// `slice.step` attribute; also the `step` kwarg of `itertools.count()`.
     Step,
+    /// `steps` kwarg of `math.nextafter()`.
+    Steps,
     /// `slice.stop` attribute.
     Stop,
     /// Private cache insertion primitive.
