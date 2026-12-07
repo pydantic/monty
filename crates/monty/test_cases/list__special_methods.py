@@ -21,6 +21,10 @@ assert list.__gt__(items, [3]) is True
 assert list.__ge__(items, [3, 2]) is True
 assert list.__lt__([float('nan')], [0.0]) is False
 assert list.__repr__(items) == '[3, 2]'
+recursive = []
+recursive.append(recursive)
+assert recursive.__repr__() == '[[...]]'
+assert list.__repr__(recursive) == repr(recursive)
 assert list.__add__(items, [1]) == [3, 2, 1]
 assert list.__mul__(items, 2) == [3, 2, 3, 2]
 assert list.__rmul__(items, 2) == [3, 2, 3, 2]

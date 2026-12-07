@@ -141,7 +141,7 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
     let (key, arity, call): (_, usize, _) = match adapter.to_string().as_str() {
         "__len__" => ("DunderLen", 0, quote!(ops::length(receiver, vm))),
         "__iter__" => ("DunderIter", 0, quote!(receiver.py_iter(vm))),
-        "__repr__" => ("DunderRepr", 0, quote!(receiver.py_repr(vm))),
+        "__repr__" => ("DunderRepr", 0, quote!(this.py_repr(vm))),
         "__str__" => ("DunderStr", 0, quote!(receiver.py_str(vm))),
         "__hash__" => ("DunderHash", 0, quote!(ops::hash(receiver, vm))),
         "__getitem__" => ("DunderGetitem", 1, quote!(receiver.py_getitem(other, vm))),
