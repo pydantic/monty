@@ -22,7 +22,7 @@ use crate::{
     },
     intern::{Interns, StaticStrings, StringId},
     py_attrs::NativeMethod,
-    types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
+    types::{Tuple, Union, str::PyStr, tuple::TupleBuilder, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
 
@@ -507,7 +507,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             }
         }
         "__bases__" => bases_tuple(class, vm.heap),
-        "__mro__" => mro_tuple(class_id, vm.heap),
+        "__mro__" => mro_tuple(TypeRef::Class(class_id), vm.heap),
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
             .namespace
@@ -603,14 +603,10 @@ fn bases_tuple(class: &Class, heap: &Heap) -> Value {
 }
 
 /// `cls.__mro__`: the class itself followed by its ancestors.
-pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
-    Tuple::allocate(
-        TypeRef::Class(class_id)
-            .mro(heap)
-            .map(|ty| ty.to_value(heap))
-            .collect::<Vec<_>>(),
-        heap,
-    )
+pub(crate) fn mro_tuple(class: TypeRef, heap: &Heap) -> Value {
+    let mut items = TupleBuilder::default();
+    items.extend(class.mro(heap).map(|ty| ty.to_value(heap)));
+    items.finish(heap)
 }
 
 impl StoredNames for Class {
