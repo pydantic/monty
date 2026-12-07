@@ -1,3 +1,5 @@
+pub(crate) mod custom;
+
 use std::{
     borrow::Cow,
     fmt::{self, Display, Write},
@@ -13,7 +15,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{DropWithContext, HeapId, HeapRead},
+    heap::{DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
     parse::CodeRange,
     py_value::PyValue,
@@ -70,6 +72,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            custom: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
     }
@@ -107,6 +110,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            custom: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
     }
@@ -145,6 +149,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            custom: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
     }
@@ -1859,6 +1864,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            custom: None,
             hide_caret: true, // CPython doesn't show carets for module not found errors
         })
     }
@@ -3179,8 +3185,7 @@ pub(crate) struct SimpleException {
     /// through catch/re-raise so it reaches the public `MontyException` when
     /// the exception escapes the sandbox.
     data: ExcData,
-    /// The chained exceptions; only the heap-resident object owns them. Boxed
-    /// because most exceptions have none and `HeapData` has a size ceiling.
+    /// Boxed argument and chaining state owned by the heap-resident exception.
     #[serde(default)]
     chain: Option<Box<ExceptionChain>>,
 }
@@ -3200,12 +3205,7 @@ impl Clone for SimpleException {
     }
 }
 
-/// An exception's `__cause__`, `__context__` and `__suppress_context__`.
-///
-/// Both references are owned by the heap-resident exception and released by its
-/// `py_dec_ref_ids`. Exceptions stay GC leaves, so a cycle through them
-/// (`raise e from e`) is only reclaimed with the session; `__context__` links
-/// that would loop are cut when attached, as CPython cuts them.
+/// Owned references and chaining state for a heap exception.
 #[derive(Debug, Default, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExceptionChain {
     /// Owned: set by `raise ... from`.
@@ -3214,6 +3214,9 @@ pub(crate) struct ExceptionChain {
     context: Option<HeapId>,
     /// Set by `raise ... from`, hiding the context in a chained traceback.
     suppress_context: bool,
+    /// The argument tuple of a Python exception subclass.
+    #[serde(rename = "A", default, skip_serializing_if = "Option::is_none")]
+    args: Option<HeapId>,
 }
 
 impl fmt::Display for SimpleException {
@@ -3283,6 +3286,10 @@ impl SimpleException {
         self.arg.as_ref()
     }
 
+    pub(crate) fn set_message(&mut self, message: String) {
+        self.arg = Some(message);
+    }
+
     /// str() for an exception
     #[must_use]
     pub fn py_str(&self) -> String {
@@ -3323,11 +3330,11 @@ impl SimpleException {
         mem::replace(&mut self.chain.get_or_insert_default().context, context)
     }
 
-    /// Both owned chain references, for `py_dec_ref_ids`.
+    /// All references in the boxed exception state, for collection and teardown.
     pub(crate) fn owned_chain_ids(&self) -> impl Iterator<Item = HeapId> {
         self.chain
             .iter()
-            .flat_map(|chain| chain.cause.into_iter().chain(chain.context))
+            .flat_map(|chain| chain.cause.into_iter().chain(chain.context).chain(chain.args))
     }
 
     /// Returns the exception formatted as Python would repr it.
@@ -3435,6 +3442,9 @@ fn chained_value(id: Option<HeapId>, vm: &VM<'_>) -> Value {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExceptionRaise {
     pub exc: SimpleException,
+    /// The VM or a failed awaitable owns the live object while this error is in transit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) custom: Option<Box<CustomRaised>>,
     /// Innermost executed frame, with callers linked as parents.
     pub frame: Option<RawStackFrame>,
     /// Resolved innermost location of a rejected snippet, independent of its discarded intern IDs.
@@ -3447,12 +3457,19 @@ pub struct ExceptionRaise {
     pub hide_caret: bool,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CustomRaised {
+    pub(crate) id: monty_types::MontyUuid,
+    pub(crate) name: String,
+}
+
 impl From<SimpleException> for ExceptionRaise {
     fn from(exc: SimpleException) -> Self {
         Self {
             exc,
             frame: None,
             snippet_frame: None,
+            custom: None,
             hide_caret: false,
         }
     }
@@ -3464,17 +3481,29 @@ impl From<MontyException> for ExceptionRaise {
             exc: exc.into(),
             frame: None,
             snippet_frame: None,
+            custom: None,
             hide_caret: false,
         }
     }
 }
 
 impl ExceptionRaise {
+    pub(crate) fn custom_value(&self, heap: &Heap) -> Option<Value> {
+        let id = heap.resolve_boundary_uuid(&self.custom.as_ref()?.id)?;
+        heap.inc_ref(id);
+        Some(Value::Ref(id))
+    }
+
     /// Heap bytes a clone allocates for the message, structured payload, and frames.
     fn clone_allocation_size(&self) -> usize {
         self.exc
             .arg()
             .map_or(0, String::len)
+            .saturating_add(
+                self.custom
+                    .as_ref()
+                    .map_or(0, |c| size_of::<CustomRaised>() + c.name.len()),
+            )
             .saturating_add(exc_data_clone_size(&self.exc.data))
             .saturating_add(self.frame.as_ref().map_or(0, RawStackFrame::clone_allocation_size))
             .saturating_add(self.snippet_frame.as_ref().map_or(0, |frame| {
@@ -3571,7 +3600,15 @@ impl ExceptionRaise {
             traceback.push(*frame);
         }
 
-        MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
+        let message = if let Some(custom) = self.custom {
+            Some(match self.exc.arg {
+                Some(message) if !message.is_empty() => format!("{}: {message}", custom.name),
+                _ => custom.name,
+            })
+        } else {
+            self.exc.arg
+        };
+        MontyException::with_traceback(self.exc.exc_type, message, traceback).with_data(self.exc.data)
     }
 }
 
@@ -3700,6 +3737,13 @@ impl From<fmt::Error> for RunError {
 }
 
 impl RunError {
+    pub(crate) fn custom_value(&self, heap: &Heap) -> Option<Value> {
+        match self {
+            Self::Exc(raised) => raised.custom_value(heap),
+            _ => None,
+        }
+    }
+
     /// Heap bytes a clone allocates for its exception payload, excluding the inline value.
     pub(crate) fn clone_allocation_size(&self) -> usize {
         match self {
@@ -3776,6 +3820,7 @@ fn without_caret(exc: SimpleException) -> RunError {
         exc,
         frame: None,
         snippet_frame: None,
+        custom: None,
         hide_caret: true,
     })
 }

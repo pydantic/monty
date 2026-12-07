@@ -1,11 +1,6 @@
 # Exceptions
 
-Monty implements a fixed set of exception classes, listed below. Sandboxed
-code **cannot define new exception classes**: classes can inherit only from
-classes defined in Python and `object` (see [classes.md](classes.md#inheritance)), so there
-is no way to subclass `BaseException`/`Exception`. `raise` must therefore use one of
-these built-ins; `raise MyClass()` on a plain user class raises
-`TypeError: exceptions must derive from BaseException`, as in CPython.
+Sandbox classes can inherit from any of the exception classes below.
 
 ## Implemented exception classes
 
@@ -39,20 +34,23 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 `EncodingWarning`, `EnvironmentError` / `IOError` aliases,
 `ExceptionGroup` / `BaseExceptionGroup` (see [language.md](language.md)).
 
-## Constructor signature
+## Built-in constructor signatures
 
-All exception constructors accept **zero or one string argument** only, except `StopIteration`, which accepts one
+Built-in exception constructors accept **zero or one string argument** only, except `StopIteration`, which accepts one
 argument of any type and keeps it as `.value`.
 Multi-argument forms used in CPython (e.g. `OSError(errno, strerror, filename)`,
 `UnicodeDecodeError(encoding, obj, start, end, reason)`) are
 not supported; passing more than one argument raises an internal error.
 
+`BaseException.__init__` has type `method_descriptor` in Monty and `wrapper_descriptor` in CPython.
+Missing or incompatible receivers raise `TypeError` with Monty's native method diagnostics.
+When a custom exception's inherited initializer rejects keyword arguments, its diagnostic names the native base.
+
 ## Attributes
 
-- `exc.args` — a tuple with 0 or 1 elements. Always a `tuple`, even when
-    empty.
+- Built-in exceptions store at most one element in `exc.args`.
 
-- `str(exc)` — returns the single message string, or `""` if none.
+- For built-in exceptions, `str(exc)` returns the message string, or `""` if none.
 
 - `KeyError` always carries the missing key's `str()` text rather than the key
     itself, so `str(exc)` and `repr(exc)` quote non-string keys:
@@ -77,25 +75,26 @@ not supported; passing more than one argument raises an internal error.
 - `exc.__cause__`, `exc.__context__` and `exc.__suppress_context__` are read-only: `exc.__cause__ = other` raises
     `AttributeError`, where CPython accepts an exception or `None`.
 
-- An exception rebuilt from a copy loses its chain: one that escapes a nested synchronous call (a `sorted()` key,
+- A built-in exception rebuilt from a copy loses its chain: one that escapes a nested synchronous call (a `sorted()` key,
     `json.dumps(default=...)`, a `__repr__`, a generator driven by `list()`) reaches the outer handler with `__cause__` reset to `None`,
     `__suppress_context__` to `False`, and `__context__` set to the exception the *caller* was handling, if any,
     rather than the one the callee was handling.
 
-- A chain that forms a cycle (`raise e from e`) is only reclaimed when the session ends, since exceptions are not
-    cycle-collected.
+- A chain that forms a cycle (`raise e from e`) is only reclaimed when the session ends, when it consists of built-in exceptions without a `StopIteration.value`.
 
 **Not implemented:** `__traceback__`, `__notes__`, `add_note()`. A traceback printed for an exception with a
 `__cause__` or `__context__` shows that exception alone: CPython's chained output (`The above exception was the direct cause of the following exception:`) is not produced, inside the sandbox or at the host boundary.
 
 ## Custom subclasses
 
-User `class` definitions are supported, but a class cannot derive from an
-exception type (`class Foo(Exception):` raises `TypeError: Monty does not support subclassing 'Exception': ...`),
-so there is no way to create a new exception class inside the sandbox. Raising a plain user class instance (`raise MyClass()`) fails
-with `TypeError: exceptions must derive from BaseException`. Define custom
-exception types on the host side if needed, or use the built-in subclass
-that best fits.
+A custom exception accepts any number of positional arguments and stores them in `args`.
+Raising a bare exception class runs its constructor synchronously. If the constructor calls a host function,
+construct the instance first and raise it with `raise MyError(...)` so the call can suspend.
+Subclasses inherit the generic exception fields. Specialized constructor fields such as `OSError.errno` are unavailable.
+An uncaught custom exception reaches the host as its first native exception base, with the custom class name in the
+message.
+For example, raising `BadRequest("missing id")` for a subclass of `ValueError` reports
+`ValueError: BadRequest: missing id`.
 
 ## Control flow in `finally`
 

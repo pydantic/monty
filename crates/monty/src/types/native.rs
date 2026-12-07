@@ -20,6 +20,7 @@ use strum::VariantNames;
 use crate::{
     args::ArgValues,
     builtins::{
+        BuiltinsFunctions,
         filter::builtin_filter,
         iter::builtin_iter,
         map::builtin_map,
@@ -27,7 +28,7 @@ use crate::{
         type_::builtin_type,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
-    exception_private::{ExcType, RunResult, exc_new},
+    exception_private::{ExcType, ExceptionValue, RunResult, exc_new},
     modules::{collections, csv, hashlib, itertools},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
@@ -62,6 +63,8 @@ pub(crate) struct TypeDef {
     pub mro: Option<&'static [Type]>,
     /// Whether CPython allows subclassing (`Py_TPFLAGS_BASETYPE`).
     pub basetype: bool,
+    /// The native `__new__` that can allocate a Python subclass of this type.
+    pub subclass_new: Option<BuiltinsFunctions>,
     /// Whether subscripting the type builds a `types.GenericAlias` (`list[int]`).
     pub class_getitem: bool,
     /// Whether multiplication can fall back to sequence repetition.
@@ -100,6 +103,7 @@ impl TypeDef {
             bases,
             mro: None,
             basetype: false,
+            subclass_new: None,
             class_getitem: false,
             sequence_repeat: false,
             iterator: false,
@@ -131,6 +135,13 @@ impl TypeDef {
     /// Subclassable, as CPython's `Py_TPFLAGS_BASETYPE` marks it.
     const fn basetype(mut self) -> Self {
         self.basetype = true;
+        self
+    }
+
+    /// Enables this native base in class declarations and registers its allocator.
+    const fn subclass_new(mut self, new: BuiltinsFunctions) -> Self {
+        assert!(self.basetype, "subclass_new requires basetype");
+        self.subclass_new = Some(new);
         self
     }
 
@@ -181,7 +192,7 @@ impl TypeDef {
         self.exc = Some(exc);
         self.basetype = true;
         self.ctor = Constructor::Typed(exc_new);
-        self
+        self.subclass_new(BuiltinsFunctions::ExceptionNew)
     }
 }
 
@@ -462,7 +473,7 @@ impl Type {
     /// Whether `self` is `other` or inherits from it.
     #[inline]
     pub(crate) fn is_subclass_of(self, other: Self) -> bool {
-        self == other || other == Self::Object || self.mro().skip(1).any(|ty| ty == other)
+        self.mro().any(|ty| ty == other)
     }
 }
 
@@ -864,6 +875,7 @@ native_types! {
         .root()
         .builtin()
         .basetype()
+        .subclass_new(BuiltinsFunctions::ObjectNew)
         .ctor(Constructor::Value(builtin_object)),
     Time("datetime.time")
         .attrs(<super::time::PyTimeImpl as PyAttrs<'static>>::TABLE)
@@ -988,6 +1000,7 @@ native_types! {
         .exc(ExcType::Exception),
     /// The root of every exception class.
     BaseException("BaseException", Object)
+        .attrs(<ExceptionValue as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::BaseException),
     SystemExit("SystemExit", BaseException)
@@ -1230,6 +1243,10 @@ native_types! {
     MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
     Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/native_subclass_layout.rs"]
+mod native_subclass_layout_tests;
 
 #[cfg(test)]
 mod tests {

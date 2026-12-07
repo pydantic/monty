@@ -256,8 +256,7 @@ impl HeapData {
     #[inline]
     pub(crate) fn is_gc_tracked(&self) -> bool {
         match self {
-            // Tracked only when it owns a `StopIteration` value; a chained exception that owns one is tracked itself.
-            Self::Exception(exception) => exception.value.is_some(),
+            Self::Exception(exception) => exception.value.is_some() || exception.subclass_args_id().is_some(),
             Self::Itertools(iter) => iter.is_gc_tracked(),
             Self::DirScan(scan) => scan.is_gc_tracked(),
             Self::List(_)
@@ -685,7 +684,6 @@ fn hash_func_id(func_id: FunctionId) -> HashValue {
 
 impl HeapItem for ExceptionValue {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        // The chain only holds exceptions; a `StopIteration` value can be anything.
         stack.extend(self.owned_chain_ids());
         if let Some(value) = &mut self.value {
             value.py_dec_ref_ids(stack);
@@ -711,6 +709,9 @@ impl HeapItem for Coroutine {
 
 impl HeapItem for GatherFuture {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        if let Some(value) = &mut self.exception {
+            value.py_dec_ref_ids(stack);
+        }
         // Decrement ref count for items the gather owns (every entry in
         // `items` is inc_ref'd at construction time).
         stack.extend(self.items.iter().copied());
@@ -725,8 +726,8 @@ impl HeapItem for GatherFuture {
                     result.py_dec_ref_ids(stack);
                 }
             }
-            GatherState::Completed(Value::Ref(id)) => stack.push(*id),
-            GatherState::Pending | GatherState::Failed(_) | GatherState::Completed(_) => {}
+            GatherState::Completed(value) => value.py_dec_ref_ids(stack),
+            GatherState::Pending | GatherState::Failed(_) => {}
         }
     }
 }
@@ -753,6 +754,9 @@ impl HeapItem for ExternalFuture {
 
 impl HeapItem for TaskFuture {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        if let Some(value) = &mut self.exception {
+            value.py_dec_ref_ids(stack);
+        }
         stack.push(self.coroutine_id);
         stack.extend(self.awaiters.iter().filter_map(Awaiter::heap_ref));
         if let TaskFutureState::Completed(value) = &mut self.state {

@@ -34,7 +34,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
 - List, dict and set comprehensions
-- `try` / `except` / `else` / `finally`, `raise ... from ...`
+- `try` / `except` / `else` / `finally`, `raise ... from ...`, and [custom exception classes](exceptions.md#custom-subclasses)
 - `del` on names, attributes, subscripts, and groups of targets
 - `for`, `while`, `if` / `elif` / `else`, `break`, `continue`, `pass`, `assert`, `global`, `nonlocal`, `return`
 - Descriptors, `property`, `classmethod`, `staticmethod`, and decorators on methods
@@ -66,8 +66,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 **Missing in other ways:**
 
-- User-defined exception classes, and subclasses of other native types.
-    Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
+- Subclasses of native types other than `object` and exception classes.
 - `compile`, `globals` and `__import__` — all raise `NameError`.
     `eval` and `exec` exist (source text only), and so does `locals()`; see [eval_exec.md](eval_exec.md).
 - The Python 3.15 builtins `frozendict` and `sentinel` are not defined.

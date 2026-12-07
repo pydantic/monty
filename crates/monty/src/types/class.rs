@@ -15,13 +15,14 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunResult, custom},
     hash::{HashValue, identity_hash},
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
+    py_attrs::{AttrDef, read_member},
     types::{Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -144,19 +145,37 @@ impl Class {
         &self.bases
     }
 
-    /// Looks `name` up in this class's namespace, then in each ancestor class's
-    /// in MRO order. Native ancestors carry no namespace, so they are skipped.
+    /// Looks up a borrowed member in MRO order. Native methods stop the search
+    /// so the caller can resolve the descriptor through the native base.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.namespace.get_by_str(name, heap, interns).or_else(|| {
-            self.mro.iter().find_map(|ancestor| match ancestor {
-                TypeRef::Class(id) => match heap.get(*id) {
-                    HeapData::Class(class) => class.namespace.get_by_str(name, heap, interns),
-                    _ => None,
-                },
-                TypeRef::Native(_) => None,
-            })
-        })
+        if let Some(member) = self.namespace.get_by_str(name, heap, interns) {
+            return Some(member);
+        }
+        for ancestor in &self.mro {
+            match ancestor {
+                TypeRef::Class(id)
+                    if let HeapData::Class(class) = heap.get(*id)
+                        && let Some(member) = class.namespace.get_by_str(name, heap, interns) =>
+                {
+                    return Some(member);
+                }
+                TypeRef::Native(ty)
+                    if let Some(attrs) = ty.def().attrs
+                        && let Ok(key) = name.parse::<StaticStrings>()
+                        && matches!((attrs.lookup)(key), Some(AttrDef::Method(_))) =>
+                {
+                    break;
+                }
+                TypeRef::Native(Type::BaseException) => {
+                    if let Some(member) = custom::class_member(name) {
+                        return Some(member);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// The ancestors after this class in method resolution order, ending at `object`.
@@ -402,9 +421,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 } else {
                     member
                 }
-            } else if let Some(native) = class.ancestors().iter().find_map(|ancestor| ancestor.native())
-                && let Some(member) = native.class_constant(attr, vm)
-            {
+            } else if let Some(member) = read_member(TypeRef::Class(class_id).native_base(vm.heap), attr, None, vm) {
                 if is_init_subclass {
                     vm.heap.inc_ref(class_id);
                     bind_init_subclass(Value::Ref(class_id), member, vm.heap)

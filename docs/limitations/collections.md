@@ -39,8 +39,7 @@ too, rather than something that type-checks and then fails at runtime.
     But `zip` and `enumerate` are eager (see [builtins.md](builtins.md)), so `d += enumerate(xs)` with a raising
     source raises before the extend begins and appends nothing, where CPython appends whatever was yielded first.
 
-Subclassing (`class Q(deque)`) raises `TypeError`: Monty only supports inheriting from Python-defined classes
-and `object` (see [classes.md](classes.md#inheritance)).
+Subclassing (`class Q(deque)`) raises `TypeError` (see [class inheritance](classes.md#inheritance)).
 
 ## `namedtuple`
 

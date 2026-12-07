@@ -25,7 +25,7 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
 
 ## `StringIO` and `BytesIO`
 
-- **No subclasses.** `class S(io.StringIO)` raises `TypeError`, as for every native base (see [classes.md](classes.md)).
+- **No subclasses.** `class S(io.StringIO)` raises `TypeError` (see [classes.md](classes.md)).
 - **No instance attributes.** `s.x = 1` raises
     `AttributeError: '_io.StringIO' object has no attribute 'x' and no __dict__ for setting new attributes`;
     CPython's instances have a `__dict__`.
