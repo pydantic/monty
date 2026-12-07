@@ -597,6 +597,57 @@ assert datetime.timedelta(days=1) // 2 == datetime.timedelta(hours=12)
 assert datetime.timedelta(days=1) / 2 == datetime.timedelta(hours=12)
 assert datetime.timedelta(microseconds=3) / 2 == datetime.timedelta(microseconds=2)
 
+# === timedelta * float and timedelta / float ===
+# The microsecond total is scaled by the float's exact ratio and rounded half to even.
+assert datetime.timedelta(hours=1) * 1.5 == datetime.timedelta(minutes=90)
+assert 1.5 * datetime.timedelta(hours=1) == datetime.timedelta(minutes=90)
+assert datetime.timedelta(hours=1) / 1.5 == datetime.timedelta(minutes=40)
+assert datetime.timedelta(seconds=1) / 3.0 == datetime.timedelta(microseconds=333333)
+assert datetime.timedelta(days=1) * 1e-6 == datetime.timedelta(microseconds=86400)
+assert datetime.timedelta(microseconds=3) * 0.5 == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(microseconds=5) * 0.5 == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(microseconds=-5) * 0.5 == datetime.timedelta(microseconds=-2)
+assert datetime.timedelta(microseconds=-7) / 2.0 == datetime.timedelta(microseconds=-4)
+assert datetime.timedelta(seconds=-1) * 0.3333333 == datetime.timedelta(microseconds=-333333)
+assert datetime.timedelta(hours=1) * -2.0 == datetime.timedelta(hours=-2)
+assert datetime.timedelta(days=1) * -0.0 == datetime.timedelta(0)
+assert datetime.timedelta(seconds=1) * 1e-7 == datetime.timedelta(0)
+assert datetime.timedelta(microseconds=1) * 5e-324 == datetime.timedelta(0)
+assert datetime.timedelta.max * 1.0 == datetime.timedelta.max
+assert datetime.timedelta.min / 1.0 == datetime.timedelta.min
+for compute, exc_type, message in [
+    (lambda: datetime.timedelta(hours=1) * float('inf'), OverflowError, 'cannot convert Infinity to integer ratio'),
+    (lambda: datetime.timedelta(0) * float('-inf'), OverflowError, 'cannot convert Infinity to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) * float('nan'), ValueError, 'cannot convert NaN to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) / float('nan'), ValueError, 'cannot convert NaN to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) / 0.0, ZeroDivisionError, 'division by zero'),
+    (lambda: datetime.timedelta(0) / -0.0, ZeroDivisionError, 'division by zero'),
+    (lambda: datetime.timedelta.max / 0.5, OverflowError, 'days=1999999999; must have magnitude <= 999999999'),
+    (
+        lambda: datetime.timedelta.min * 1.0000000001,
+        OverflowError,
+        'days=-1000000000; must have magnitude <= 999999999',
+    ),
+    (lambda: datetime.timedelta(days=1) * 1e300, OverflowError, 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(days=1) / 5e-324, OverflowError, 'Python int too large to convert to C int'),
+]:
+    try:
+        compute()
+        assert False, 'expected an exception'
+    except exc_type as e:
+        assert str(e) == message
+# Floor division and modulo by a float are not defined.
+for compute, message in [
+    (lambda: datetime.timedelta(days=1) // 2.0, "unsupported operand type(s) for //: 'datetime.timedelta' and 'float'"),
+    (lambda: datetime.timedelta(days=1) % 2.0, "unsupported operand type(s) for %: 'datetime.timedelta' and 'float'"),
+    (lambda: 2.0 / datetime.timedelta(days=1), "unsupported operand type(s) for /: 'float' and 'datetime.timedelta'"),
+]:
+    try:
+        compute()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == message
+
 # === date.fromisoformat ===
 
 assert datetime.date.fromisoformat('2024-06-15') == datetime.date(2024, 6, 15)
