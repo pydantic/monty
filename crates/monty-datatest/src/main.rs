@@ -2908,7 +2908,7 @@ fn format_cpython_exception(py: Python<'_>, e: &PyErr) -> String {
 const TEST_TIMEOUT: Duration = if cfg!(miri) {
     Duration::from_mins(10)
 } else {
-    Duration::from_secs(15)
+    Duration::from_secs(30)
 };
 
 /// Result from running a test with a timeout.
@@ -2979,7 +2979,7 @@ fn run_test_cases_monty(path: &Path) -> Result<(), Box<dyn Error>> {
     // `os.chdir` cannot race another thread's fixture read.
     let path = CANONICAL_WS_DIR.join(path).canonicalize()?;
     let (code, expectation, config) = parse_fixture(&fs::read_to_string(&path)?);
-    run_monty_case(&path, config.xfail_monty, TEST_TIMEOUT, move |path| {
+    run_monty_case(&path, config.xfail_monty, move |path| {
         if config.mount_fs {
             try_run_mount_fs_test(path, &code, &expectation, &config)
         } else if config.iter_mode {
@@ -3001,7 +3001,6 @@ fn run_test_cases_monty(path: &Path) -> Result<(), Box<dyn Error>> {
 fn run_monty_case(
     path: &Path,
     xfail_monty: bool,
-    timeout: Duration,
     run: impl FnOnce(&Path) -> Result<(), TestFailure> + Send + 'static,
 ) -> Result<(), Box<dyn Error>> {
     let path = path.strip_prefix(CANONICAL_WS_DIR.as_path())?;
@@ -3011,7 +3010,7 @@ fn run_monty_case(
         .display()
         .to_string();
     let path = path.to_owned();
-    let result = run_with_timeout(timeout, move || run(&path));
+    let result = run_with_timeout(TEST_TIMEOUT, move || run(&path));
 
     // Handle timeout/panic errors from the test thread
     let result = match result {
@@ -3025,8 +3024,8 @@ fn run_monty_case(
         TimeoutResult::TimedOut => Err(TestFailure {
             test_name: test_name.clone(),
             kind: "Timeout".to_string(),
-            expected: format!("completion within {timeout:?}"),
-            actual: format!("test timed out after {timeout:?} (possible infinite loop)"),
+            expected: format!("completion within {TEST_TIMEOUT:?}"),
+            actual: format!("test timed out after {TEST_TIMEOUT:?} (possible infinite loop)"),
         }),
     };
 

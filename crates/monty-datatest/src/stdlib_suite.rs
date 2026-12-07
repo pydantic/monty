@@ -7,7 +7,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{LazyLock, PoisonError},
-    time::Duration,
 };
 
 use monty::type_check_nesting_exception;
@@ -18,7 +17,7 @@ use pyo3::prelude::*;
 use serde::Deserialize;
 
 use crate::{
-    CPYTHON_TEST_LOCK, CpythonWatchdog, Expectation, TEST_TIMEOUT, TestConfig, ensure_python_modules_imported,
+    CPYTHON_TEST_LOCK, CpythonWatchdog, Expectation, TestConfig, ensure_python_modules_imported,
     format_cpython_exception, import_script, run_monty_case, try_run_mounted_test,
 };
 
@@ -188,13 +187,7 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     let calls = monty_test_calls(&suite.module, &cases, policy)?;
     let code = format!("import {} as _monty_suite\n{MONTY_RUNNER}{calls}", suite.module);
     let mut mounts = suite_mounts()?;
-    let timeout = if suite.file == "test_json/test_unicode.py" {
-        // test_unicode_decode performs 55,295 JSON decodes and can exceed 15 seconds in debug builds.
-        TEST_TIMEOUT.max(Duration::from_secs(30))
-    } else {
-        TEST_TIMEOUT
-    };
-    run_monty_case(&suite.path, false, timeout, move |path| {
+    run_monty_case(&suite.path, false, move |path| {
         try_run_mounted_test(
             path,
             &code,
