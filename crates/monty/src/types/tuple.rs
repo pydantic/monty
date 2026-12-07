@@ -718,7 +718,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
 
 pub(crate) struct PyTupleImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyTupleImpl {
     type Receiver = HeapRead<'heap, Tuple>;
 

@@ -43,7 +43,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         arms.push(quote!(#cfg #key => Some(Self::TABLE.entries[AttrIndex::#name as usize].1)));
         Ok(())
     };
-    let method_entry = |name: &syn::Ident, call: TokenStream| {
+    let method_entry = |name: &syn::Ident, call: TokenStream, projection: &TokenStream| {
         quote! {
             crate::py_attrs::AttrDef::Method(|this, args, vm| {
                 let Some(receiver) = (#projection) else {
@@ -60,7 +60,13 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         }
         for adapter in options.parse_args_with(Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)? {
             let (name, call) = trait_adapter(&adapter)?;
-            register(&name, method_entry(&name, call), TokenStream::new())?;
+            // Tuple subclasses and directory walks use a different payload from the table's receiver.
+            let receiver = if name == "DunderIter" || name == "DunderNext" {
+                quote!(Some(this))
+            } else {
+                projection.clone()
+            };
+            register(&name, method_entry(&name, call, &receiver), TokenStream::new())?;
         }
     }
 
@@ -104,7 +110,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                 let handler = &method.sig.ident;
                 let key = quote!(crate::intern::StaticStrings::#name);
                 let definition = match kind {
-                    Kind::Method => method_entry(&name, quote!(<#owner>::#handler(receiver, args, vm))),
+                    Kind::Method => method_entry(&name, quote!(<#owner>::#handler(receiver, args, vm)), &projection),
                     Kind::ClassMethod => quote! {
                         crate::py_attrs::AttrDef::ClassMethod(|this, args, vm| <#owner>::#handler(#key, this, args, vm))
                     },

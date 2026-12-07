@@ -2,6 +2,10 @@
 # mount-fs = true
 # ///
 import csv
+import os
+import sys
+from collections import Counter, defaultdict, deque, namedtuple
+from decimal import getcontext
 from io import StringIO
 from itertools import chain
 
@@ -32,7 +36,40 @@ for iterator in iterators:
     else:
         assert False, 'saved __next__ advanced an exhausted iterator'
 
+Point = namedtuple('Point', ['x'])
+mapping = {1: 'one', 2: 'two'}
+containers = [
+    [1, 2],
+    'aé',
+    b'xy',
+    bytes(range(20)),
+    (1, 2),
+    Point(1),
+    sys.version_info,
+    range(2),
+    {1, 2},
+    frozenset([1, 2]),
+    deque([1, 2]),
+    mapping,
+    mapping.keys(),
+    mapping.items(),
+    mapping.values(),
+    Counter({1: 2}),
+    defaultdict(list, {1: 'one'}),
+    getcontext().flags,
+]
+
+for container in containers:
+    saved_iter = container.__iter__
+    assert saved_iter.__self__ is container
+    assert list(container.__iter__()) == list(container)
+    assert list(saved_iter()) == list(container)
+    assert list(type(container).__iter__(container)) == list(container)
+
+assert Point.__iter__ is tuple.__iter__
+assert not hasattr(1, '__iter__')
 assert not hasattr([], '__next__')
+assert not hasattr(csv.writer(StringIO()), '__iter__')
 assert not hasattr(csv.writer(StringIO()), '__next__')
 
 advance = iter([1]).__next__
@@ -70,3 +107,12 @@ except ValueError:
     pass
 else:
     assert False, '__iter__ accepted a closed file'
+
+walk_root = root / 'walk'
+walk_root.mkdir()
+for walker in [os.walk(walk_root), walk_root.walk()]:
+    assert walker.__iter__() is walker
+    directory, dirs, files = walker.__next__()
+    assert str(directory) == str(walk_root)
+    assert dirs == files == []
+    assert next(walker, None) is None

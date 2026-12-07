@@ -28,8 +28,8 @@ inside that Python code.
 - `-t` accepts `for x in obj` (though not `a, b = obj`) for a class that opts out of iteration with `__iter__ = None`,
     which raises `TypeError` at runtime as it does in CPython.
 
-- For native iterators such as list iterators and generators, bound `__iter__` and `__next__` methods report
-    `'builtin_function_or_method'` (CPython: `'method-wrapper'`).
+- For native containers and iterators, bound `__iter__` and `__next__` methods report `'builtin_function_or_method'`
+    (CPython: `'method-wrapper'` for types such as `tuple` and `list_iterator`).
     Unbound methods report `'method_descriptor'` (CPython: `'wrapper_descriptor'`).
 
 - Iterator-specific attributes such as `__length_hint__` are not exposed.

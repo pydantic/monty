@@ -601,6 +601,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         }
         if let Some(value) = self.get(vm.heap).get_by_name(attr_name, vm.heap, vm.interns) {
             Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap))))
+        } else if attr.static_string(vm) == Some(StaticStrings::DunderIter) {
+            let receiver = self.clone_value(vm.heap);
+            Ok(Some(CallResult::Value(native_method_value(
+                Type::Tuple,
+                StaticStrings::DunderIter,
+                Some(receiver),
+                vm,
+            ))))
         } else if self.get(vm.heap).class_id().is_none() && matches!(attr_name, "_make" | "_asdict" | "_replace") {
             Err(ExcType::attribute_error(
                 self.get(vm.heap).name(vm.heap, vm.interns),
@@ -930,6 +938,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 Value::from_str(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
+            Some(StaticStrings::DunderIter) => return Ok(Type::Tuple.class_getattr(attr, vm).map(CallResult::Value)),
             _ if attr.as_str(vm) == "__class__" => Value::from(Type::Type),
             _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::from(Type::Tuple), vm.heap),
             _ if attr.as_str(vm) == "__mro__" => {
@@ -957,6 +966,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         if attr.static_string(vm) == Some(StaticStrings::UnderMake) {
             make_namedtuple(self.id(), vm, args).map(CallResult::Value)
+        } else if attr.static_string(vm) == Some(StaticStrings::DunderIter) {
+            Type::Tuple.call_on_class(attr, args, vm)
         } else if attr.as_str(vm) == "mro" {
             builtin_type_mro(vm, args.prepend(self.clone_value(vm.heap))).map(CallResult::Value)
         } else {
@@ -1417,6 +1428,7 @@ pub(crate) fn call_tuple_descriptor<'h>(
         match attr.static_string(vm) {
             Some(StaticStrings::Count) => tuple.method_count(vm, args).map(CallResult::Value),
             Some(StaticStrings::Index) => tuple.method_index(vm, args).map(CallResult::Value),
+            Some(StaticStrings::DunderIter) => call(receiver, args, vm),
             _ => {
                 args.drop_with(vm);
                 Err(ExcType::attribute_error("tuple", attr.as_str(vm)))
