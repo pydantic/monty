@@ -620,6 +620,7 @@ native_types! {
     Int("int")
         .builtin()
         .basetype()
+        .subclass_new(BuiltinsFunctions::IntNew)
         .ctor(Constructor::Value(int_init))
         .attrs(long_int::PyIntImpl::TABLE)
         .subtype_call(long_int::call_subtype_descriptor),

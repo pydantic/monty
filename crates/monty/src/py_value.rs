@@ -317,6 +317,18 @@ impl<'h> PyValue<'h> {
         }
     }
 
+    /// Projects a subclass receiver onto the native int implementation.
+    pub(crate) fn int_subclass(&self, vm: &VM<'h>) -> Option<PyInt<'h>> {
+        match self {
+            Self::Instance(instance) => match instance.native_view(vm) {
+                Self::Int(integer) => Some(integer),
+                _ => None,
+            },
+            Self::Bool(value) => Some(PyInt::Small(i64::from(*value))),
+            _ => None,
+        }
+    }
+
     /// Converts an integer or an object implementing `__index__` into a repetition count.
     /// Returns `None` for unsupported operands; out-of-range counts raise `OverflowError`.
     /// Negative counts within range become zero.

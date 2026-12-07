@@ -165,7 +165,10 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
+    let stored = instance
+        .attrs()
+        .get_by_str(name, vm.heap, vm.interns)
+        .filter(|_| !instance.inherits_native_property(name, vm));
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
@@ -199,6 +202,9 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             None if name == "__class__" => AttributeResolution::Resolved(TypeRef::Class(class_id).to_value(vm.heap)),
             None if name == "__module__" => {
                 AttributeResolution::Resolved(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)))
+            }
+            None if let Some(value) = instance.inherited_native_attr(id, name, vm) => {
+                AttributeResolution::Resolved(value)
             }
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
                 let function = Value::Builtin(Builtins::Function(f));

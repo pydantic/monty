@@ -584,39 +584,34 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
 /// Argument Clinic's `int` converter: a C `int`, overflowing with
 /// `PyLong_AsInt`'s message.
 fn c_int(value: &Value, vm: &VM<'_>) -> RunResult<i32> {
-    match value {
-        Value::Bool(b) => Ok(i32::from(*b)),
-        Value::Int(i) => i32::try_from(*i).map_err(|_| overflow_error("Python int too large to convert to C int")),
-        _ if value.as_long_int(vm).is_some() => Err(overflow_error("Python int too large to convert to C int")),
-        _ => Err(ExcType::type_error_not_integer(&value.py_type_name(vm))),
-    }
+    value
+        .require_int(vm)?
+        .to_i64(vm)
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or_else(|| overflow_error("Python int too large to convert to C int"))
 }
 
 /// Argument Clinic's `long` converter: a C `long`, overflowing with
 /// `PyLong_AsLong`'s message.
 fn c_long(value: &Value, vm: &VM<'_>) -> RunResult<i64> {
-    match value {
-        Value::Bool(b) => Ok(i64::from(*b)),
-        Value::Int(i) => Ok(*i),
-        _ if value.as_long_int(vm).is_some() => Err(ExcType::overflow_c_long()),
-        _ => Err(ExcType::type_error_not_integer(&value.py_type_name(vm))),
-    }
+    value.require_int(vm)?.to_i64(vm).ok_or_else(ExcType::overflow_c_long)
 }
 
 /// Argument Clinic's `unsigned_long` / `unsigned_long_long` converters,
 /// which reject a negative int before checking the width named by `c_type`.
 fn c_unsigned(value: &Value, c_type: &str, vm: &VM<'_>) -> RunResult<u64> {
-    match value {
-        Value::Bool(b) => Ok(u64::from(*b)),
-        Value::Int(i) => u64::try_from(*i).map_err(|_| ExcType::value_error_negative_int()),
-        _ => match value.as_long_int(vm) {
-            Some(big) if big.sign() == Sign::Minus => Err(ExcType::value_error_negative_int()),
-            Some(big) => big
-                .to_u64()
-                .ok_or_else(|| overflow_error(format!("Python int too large for C {c_type}"))),
-            None => Err(ExcType::type_error_not_integer(&value.py_type_name(vm))),
+    value.require_int(vm)?.with_value(
+        vm,
+        |n| u64::try_from(n).map_err(|_| ExcType::value_error_negative_int()),
+        |big| {
+            if big.sign() == Sign::Minus {
+                Err(ExcType::value_error_negative_int())
+            } else {
+                big.to_u64()
+                    .ok_or_else(|| overflow_error(format!("Python int too large for C {c_type}")))
+            }
         },
-    }
+    )
 }
 
 /// An `OverflowError` with a custom message.

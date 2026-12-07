@@ -4,7 +4,7 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
+use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, long_int};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
@@ -16,7 +16,7 @@ use crate::{
     hash::HashValue,
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
-        HeapReadMut, HeapReadOutput, heap_read_ref_as_field_mut,
+        HeapReadMut, HeapReadOutput, HeapReader, heap_read_ref_as_field_mut,
     },
     intern::Interns,
     modules::{
@@ -70,8 +70,38 @@ impl Instance {
         }
     }
 
+    pub(crate) fn with_native_value(class: HeapId, value: Value) -> Self {
+        Self {
+            native: value,
+            ..Self::new(class, Dict::new())
+        }
+    }
+
+    /// An inherited object slot uses the enclosing instance as its receiver.
+    fn native_view<'h>(&self, receiver: HeapId, vm: &VM<'h>) -> PyValue<'h> {
+        match &self.native {
+            Value::PhantomObject => PyValue::Object(PyObject::Subclass(
+                vm.heap.read_as(receiver).expect("instance receiver"),
+            )),
+            native => native.py_value(vm),
+        }
+    }
+
     pub(crate) fn native_type(&self, heap: &Heap) -> TypeRef {
         self.native.py_type_heap(heap)
+    }
+
+    pub(super) fn inherits_native_property(&self, name: &str, vm: &VM<'_>) -> bool {
+        self.native_type(vm.heap) == Type::Int
+            && name.parse().is_ok_and(long_int::is_property)
+            && !class_defines(self.class, name, vm)
+    }
+
+    pub(super) fn inherited_native_attr(&self, receiver: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
+        match self.native_view(receiver, vm) {
+            PyValue::Int(integer) => integer.inherited_attr(receiver, name, vm),
+            _ => None,
+        }
     }
 
     /// Visits native payload references. The heap traces the class and attributes separately.
@@ -79,6 +109,10 @@ impl Instance {
         if let Some(id) = self.native.ref_id() {
             visit(id);
         }
+    }
+
+    pub(crate) fn int_value(&self, heap: &HeapReader<'_>) -> Option<Value> {
+        (self.native_type(heap) == Type::Int).then(|| self.native.clone_with_heap(heap))
     }
 
     /// Boundary identity of the instance, generated and stored on first use
@@ -109,12 +143,7 @@ impl Instance {
 
 impl<'h> HeapObjectRead<'h, Instance> {
     pub(crate) fn native_view(&self, vm: &VM<'h>) -> PyValue<'h> {
-        match &self.get(vm.heap).native {
-            Value::PhantomObject => PyValue::Object(PyObject::Subclass(
-                vm.heap.read_as(self.id()).expect("instance receiver"),
-            )),
-            native => native.py_value(vm),
-        }
+        self.get(vm.heap).native_view(self.id(), vm)
     }
 
     /// Dispatches class-only `__iter__` for the frozen wrapper to validate after any suspension.
@@ -190,12 +219,21 @@ impl<'h> HeapReadMut<'h, Instance> {
     /// Whatever `set_attr` grows must stay above this line (see
     /// `limitations/classes.md`).
     pub fn set_attr_unchecked(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        if name.as_str(vm) == Some("__class__") {
-            name.drop_with(vm);
-            self.assign_class(value, vm).map(|()| None)
-        } else {
-            self.attrs_mut().set(name, value, vm)
+        if let Some(attr) = name.as_str(vm) {
+            if self.get(vm.heap).inherits_native_property(attr, vm) {
+                let error = ExcType::attribute_error_not_writable(
+                    attr,
+                    &class_name(self.get(vm.heap).class, vm.heap, vm.interns),
+                );
+                [name, value].drop_with(vm);
+                return Err(error);
+            }
+            if attr == "__class__" {
+                name.drop_with(vm);
+                return self.assign_class(value, vm).map(|()| None);
+            }
         }
+        self.attrs_mut().set(name, value, vm)
     }
 
     /// Reassigns `__class__` when the new class uses the instance’s existing native layout.
@@ -241,34 +279,76 @@ impl<'h> HeapReadMut<'h, Instance> {
     }
 }
 
+fn instance_int_value(id: HeapId, heap: &HeapReader<'_>) -> Option<Value> {
+    match heap.get(id) {
+        HeapData::Instance(instance) => instance.int_value(heap),
+        _ => None,
+    }
+}
+
+/// The exact integer stored by an int subclass, without invoking Python conversion hooks.
+pub(crate) fn int_subclass_value(value: &Value, heap: &HeapReader<'_>) -> Option<Value> {
+    value.get_as::<Instance>(heap)?.int_value(heap)
+}
+
+macro_rules! instance_unary_slots {
+    ($($method:ident => $dunder:literal,)*) => {
+        $(
+            fn $method(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+                if let Some(result) = instance_call_dunder_sync(self.id(), $dunder, None, vm)? {
+                    Ok(Some(result))
+                } else {
+                    self.native_view(vm).$method(vm)
+                }
+            }
+        )*
+    };
+}
+
 /// Defines the one-argument numeric slots, sharing binding and `NotImplemented` handling.
 macro_rules! instance_binary_slots {
     ($($method:ident => $dunder:literal,)*) => {
         $(
             fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-                let args = ArgValues::One(other.clone_with_heap(vm.heap));
-                call_binary_dunder(self.id(), $dunder, args, vm)
+                if let Some(func) = class_member(self.get(vm.heap).class, $dunder, vm) {
+                    let args = ArgValues::One(other.clone_with_heap(vm.heap));
+                    return Ok(match call_dunder_member(self.id(), func, args, vm)? {
+                        Value::NotImplemented => None,
+                        result => Some(result),
+                    });
+                }
+                let rhs = int_subclass_value(other, vm.heap);
+                defer_drop!(rhs, vm);
+                self.native_view(vm).$method(rhs.as_ref().unwrap_or(other), vm)
             }
         )*
     };
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
-    fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__abs__", None, vm)
-    }
-
-    fn py_invert_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__invert__", None, vm)
+    instance_unary_slots! {
+        py_abs_impl => "__abs__",
+        py_invert_impl => "__invert__",
+        py_floor_impl => "__floor__",
+        py_ceil_impl => "__ceil__",
+        py_trunc_impl => "__trunc__",
+        py_neg_impl => "__neg__",
+        py_pos_impl => "__pos__",
     }
 
     fn py_round_impl(&self, ndigits: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if !class_defines(self.get(vm.heap).class, "__round__", vm) {
+            return self.native_view(vm).py_round_impl(ndigits, vm);
+        }
         let arg = ndigits.map(|value| value.clone_with_heap(vm.heap));
         instance_call_dunder_sync(self.id(), "__round__", arg, vm)
     }
 
     fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_int_dunder(self.id(), "__int__", vm)
+        match call_int_dunder(self.id(), "__int__", vm)? {
+            Some(value) => Ok(Some(value)),
+            None => Ok(self.get(vm.heap).int_value(vm.heap)),
+        }
     }
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
@@ -285,28 +365,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                 ))
             }
         } else {
-            Ok(None)
+            self.native_view(vm).py_float_impl(vm)
         }
-    }
-
-    fn py_floor_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__floor__", None, vm)
-    }
-
-    fn py_ceil_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__ceil__", None, vm)
-    }
-
-    fn py_trunc_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__trunc__", None, vm)
-    }
-
-    fn py_neg_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__neg__", None, vm)
-    }
-
-    fn py_pos_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__pos__", None, vm)
     }
 
     instance_binary_slots! {
@@ -428,7 +488,25 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     /// Runs synchronously like the other dunders here, so an `__index__` that
     /// calls an external/OS function raises rather than suspending.
     fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_int_dunder(self.id(), "__index__", vm)
+        if let Some(n) = self.get(vm.heap).int_value(vm.heap) {
+            Ok(Some(n))
+        } else {
+            call_int_dunder(self.id(), "__index__", vm)
+        }
+    }
+
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+        if let Some(result) = instance_call_dunder_sync(self.id(), "__bool__", None, vm)? {
+            defer_drop!(result, vm);
+            return match result {
+                Value::Bool(b) => Ok(*b),
+                _ => Err(ExcType::type_error(format!(
+                    "__bool__ should return bool, returned {}",
+                    result.py_type_name(vm)
+                ))),
+            };
+        }
+        self.native_view(vm).py_bool(vm)
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
@@ -754,25 +832,21 @@ pub(crate) fn instance_call_dunder_sync(
 
 /// Validates integer conversion results, normalizing the permitted bool subclass.
 fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    match instance_call_dunder_sync(self_id, dunder, None, vm)? {
-        None => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(Value::Int(i64::from(b)))),
-        Some(result) => {
-            if matches!(result, Value::Int(_) | Value::InternLongInt(_))
-                || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
-            {
-                Ok(Some(result))
-            } else {
-                defer_drop!(result, vm);
-                Err(ExcType::type_error_bad_dunder_return(
-                    class_name(instance_class(self_id, vm), vm.heap, vm.interns),
-                    dunder,
-                    "an int",
-                    result.py_type_name(vm),
-                ))
-            }
-        }
-    }
+    let Some(result) = instance_call_dunder_sync(self_id, dunder, None, vm)? else {
+        return Ok(None);
+    };
+    defer_drop!(result, vm);
+    result
+        .as_py_int(vm)
+        .map(|integer| Some(integer.to_value(vm.heap)))
+        .ok_or_else(|| {
+            ExcType::type_error_bad_dunder_return(
+                class_name(instance_class(self_id, vm), vm.heap, vm.interns),
+                dunder,
+                "an int",
+                result.py_type_name(vm),
+            )
+        })
 }
 
 /// Calls a synchronous special method, consuming its arguments even when absent.
@@ -812,6 +886,22 @@ fn call_power_dunder(
     modulus: Option<&Value>,
     vm: &mut VM<'_>,
 ) -> RunResult<Option<Value>> {
+    if !class_defines(instance_class(self_id, vm), dunder, vm)
+        && let Some(n) = instance_int_value(self_id, vm.heap)
+    {
+        defer_drop!(n, vm);
+        let rhs = int_subclass_value(other, vm.heap);
+        defer_drop!(rhs, vm);
+        let m = modulus.and_then(|m| int_subclass_value(m, vm.heap));
+        defer_drop!(m, vm);
+        let other = rhs.as_ref().unwrap_or(other);
+        let modulus = m.as_ref().or(modulus);
+        return if dunder == "__pow__" {
+            n.py_pow_impl(other, modulus, vm)
+        } else {
+            n.py_rpow_impl(other, modulus, vm)
+        };
+    }
     let other = other.clone_with_heap(vm.heap);
     let args = match modulus {
         Some(modulus) => ArgValues::Two(other, modulus.clone_with_heap(vm.heap)),
@@ -928,6 +1018,12 @@ pub(crate) fn class_lookup<'v>(class_id: HeapId, name: &str, heap: &'v Heap, int
 /// tag check and the class lookup stays out of line.
 #[inline]
 pub(crate) fn subclass_overrides(lhs: &Value, rhs: &Value, dunder: Option<&str>, vm: &VM<'_>) -> bool {
+    if let Some(instance) = rhs.get_as::<Instance>(vm.heap)
+        && instance.native_type(vm.heap) == Type::Int
+        && lhs.py_type_heap(vm.heap) == Type::Int
+    {
+        return dunder.is_none_or(|name| class_defines(instance.class, name, vm));
+    }
     match (lhs, rhs) {
         (Value::Ref(lhs_id), Value::Ref(rhs_id)) => heap_subclass_overrides(*lhs_id, *rhs_id, dunder, vm),
         _ => false,
@@ -979,6 +1075,11 @@ pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) 
     } else if class_defines(class_id, "__eq__", vm) {
         let other = other.clone_with_heap(vm.heap);
         instance_call_dunder_sync(self_id, "__eq__", Some(other), vm)
+    } else if let Some(n) = instance_int_value(self_id, vm.heap) {
+        defer_drop!(n, vm);
+        let rhs = int_subclass_value(other, vm.heap);
+        defer_drop!(rhs, vm);
+        Ok(n.py_eq_impl(rhs.as_ref().unwrap_or(other), vm)?.map(Value::Bool))
     } else {
         Ok(None)
     }
@@ -996,7 +1097,10 @@ fn instance_user_hash(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<Hash
     defer_drop!(result, vm);
     // CPython accepts any int (bool included, as an int subclass) and rejects
     // everything else before the value is ever used as a hash.
-    if matches!(result.py_type(vm).native(), Some(Type::Int | Type::Bool)) {
+    if let Some(n) = int_subclass_value(result, vm.heap) {
+        defer_drop!(n, vm);
+        n.py_hash(vm)
+    } else if matches!(result.py_type(vm).native(), Some(Type::Int | Type::Bool)) {
         result.py_hash(vm)
     } else {
         Err(ExcType::type_error(format!(

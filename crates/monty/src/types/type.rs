@@ -383,6 +383,37 @@ struct IntArgs {
     base: Option<Value>,
 }
 
+/// Allocates the immutable integer before a Python subclass runs its initializer.
+pub(crate) fn int_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let (cls, args) = py_attrs::take_receiver(args).map_err(|args| {
+        args.drop_with(vm);
+        ExcType::type_error("int.__new__(): not enough arguments")
+    })?;
+    defer_drop!(cls, vm);
+    match TypeRef::from_value(cls, vm.heap) {
+        Some(TypeRef::Native(Type::Int)) => int_init(vm, args),
+        Some(class @ TypeRef::Class(id)) if class.is_subclass_of(Type::Int.into(), vm.heap) => {
+            let integer = int_init(vm, args)?;
+            vm.heap.inc_ref(id);
+            Ok(Value::allocate(
+                super::Instance::with_native_value(id, integer),
+                vm.heap,
+            ))
+        }
+        ty => {
+            args.drop_with(vm);
+            Err(ExcType::type_error(match ty {
+                Some(TypeRef::Native(Type::Bool)) => "int.__new__(bool) is not safe, use bool.__new__()".to_owned(),
+                Some(ty) => {
+                    let name = ty.name(vm.heap, vm.interns);
+                    format!("int.__new__({name}): {name} is not a subtype of int")
+                }
+                None => format!("int.__new__(X): X is not a type object ({})", cls.py_type_name(vm)),
+            }))
+        }
+    }
+}
+
 /// Implements the `int()` constructor: numeric coercion, and str/bytes
 /// parsing with an optional base (auto-detected when `base=0`).
 pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {

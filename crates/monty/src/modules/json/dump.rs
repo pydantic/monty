@@ -352,7 +352,7 @@ fn apply_bool_flag(flags: u8, bit: u8, value: &Value, vm: &mut VM<'_>) -> RunRes
 /// any other value becomes CPython's `' ' * indent`: integers give that many
 /// spaces (none when zero or negative) and other types raise its `TypeError`.
 fn parse_indent_value(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<String>> {
-    match value.py_value(vm) {
+    match value.py_value(vm).into_native(vm) {
         PyValue::None => Ok(None),
         PyValue::Bool(value) => spaces_from_indent_count(i64::from(value), vm),
         PyValue::Int(integer) => {
@@ -486,7 +486,7 @@ impl<'h> Encoder<'_, 'h> {
     /// Handles immediate primitives directly and delegates to type-specific
     /// helpers for strings, long integers, lists, tuples, and dicts.
     fn serialize_value(&mut self, value: &Value, depth: usize) -> RunResult<()> {
-        let view = value.py_value(self.vm);
+        let view = value.py_value(self.vm).into_native(self.vm);
         // Strings size their own check, and containers check per item.
         if matches!(
             view,
@@ -774,7 +774,7 @@ fn skip_disallowed_dict_keys(entries: &mut Vec<(Value, Value)>, vm: &mut VM<'_>)
 /// coerces the non-string cases to JSON strings during output.
 fn is_json_key_allowed(value: &Value, vm: &VM<'_>) -> bool {
     matches!(
-        value.py_value(vm),
+        value.py_value(vm).into_native(vm),
         PyValue::None | PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_) | PyValue::Str(_)
     )
 }
@@ -785,7 +785,7 @@ fn is_json_key_allowed(value: &Value, vm: &VM<'_>) -> bool {
 /// then escaped as a JSON string token.
 fn write_json_key(key: &Value, out: &mut String, config: &JsonDumpsConfig, vm: &VM<'_>) -> RunResult<()> {
     let ensure_ascii = config.ensure_ascii();
-    match key.py_value(vm) {
+    match key.py_value(vm).into_native(vm) {
         PyValue::None => write_json_ascii_key("null", out),
         PyValue::Bool(true) => write_json_ascii_key("true", out),
         PyValue::Bool(false) => write_json_ascii_key("false", out),

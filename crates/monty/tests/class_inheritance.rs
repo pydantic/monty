@@ -112,7 +112,7 @@ fn unsupported_bases_remain_rejected() {
 class Parent:
     pass
 
-for base in [42, int, Parent()]:
+for base in [42, float, Parent()]:
     try:
         type('Child', (base,), {})
     except TypeError:
@@ -1660,6 +1660,24 @@ except TypeError as e:
 else:
     assert False, 'expected TypeError'
 ");
+}
+
+#[test]
+fn int_subclasses_survive_dump_and_export_as_integers() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "class N(int): pass\nvalues = [N(-2**63), N(0), N(2**63-1), N(1267650600228229401496703205376), N(2**110)]\nvalues[0].large = values[-1]",
+        vec![], PrintWriter::Stdout,
+    ).unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session")
+    };
+    let output = restored.feed_run(
+        "assert values == [-2**63, 0, 2**63-1, 2**100, 2**110]\nassert values[0].large is values[-1]\nassert type(values[-1]) is N\nvalues[0]",
+        vec![], PrintWriter::Stdout,
+    ).unwrap();
+    assert_eq!(output, MontyObject::int(i64::MIN));
 }
 
 #[test]
