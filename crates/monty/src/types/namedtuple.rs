@@ -48,6 +48,7 @@ use crate::{
     resource_checks::{check_repeat_size, repeated_len},
     types::{
         BoundMethod, Dict, Slice, Tuple, Type, TypeRef, Union,
+        class::mro_tuple,
         iter::collect_owned_iterable,
         key_hash::hash_or_culprit,
         py_trait::LazyHeapSet,
@@ -713,8 +714,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
     /// `sys.version_info.__getnewargs__()` is `((3, 14, ...),)`, one level deeper.
     fn method_getnewargs(&self, vm: &mut VM<'h>, args: ArgValues, from_factory: bool) -> RunResult<Value> {
         args.check_zero_args("__getnewargs__", vm.heap)?;
-        let items = self.cloned_items(vm)?;
-        let values = Tuple::allocate(items, vm.heap);
+        let values = Tuple::allocate(self.cloned_items(vm)?, vm.heap);
         if from_factory {
             Ok(values)
         } else {
@@ -982,13 +982,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             Some(StaticStrings::DunderIter) => return Ok(Type::Tuple.class_getattr(attr, vm).map(CallResult::Value)),
             _ if attr.as_str(vm) == "__class__" => Value::from(Type::Type),
             _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::from(Type::Tuple), vm.heap),
-            _ if attr.as_str(vm) == "__mro__" => {
-                let items: Vec<_> = TypeRef::Class(self.id())
-                    .mro(vm.heap)
-                    .map(|ty| ty.to_value(vm.heap))
-                    .collect();
-                Tuple::allocate(items, vm.heap)
-            }
+            _ if attr.as_str(vm) == "__mro__" => mro_tuple(self.id(), vm.heap),
             _ if attr.as_str(vm) == "mro" => BoundMethod::allocate(
                 self.clone_value(vm.heap),
                 Value::from(BuiltinsFunctions::TypeMro),
@@ -1085,7 +1079,8 @@ impl HeapItem for NamedTupleClass {
 // Construction and shared helpers.
 // ============================================================================
 
-/// Checks and reserves the full result buffer before cloning either operand.
+/// Checks and reserves the full result buffer before cloning either operand
+/// when the result exceeds the inline capacity.
 fn concatenate_tuple_items(
     left: SequenceItems<'_>,
     right: SequenceItems<'_>,
@@ -1285,8 +1280,10 @@ fn clone_names(names: &[EitherStr], heap: &HeapReader<'_>) -> Vec<EitherStr> {
 
 /// Builds a tuple `Value` of the given field names (as string values).
 fn fields_tuple_from(names: &[EitherStr], vm: &VM<'_>) -> Value {
-    let items = names.iter().map(|name| name.clone_with_heap(vm.heap).into_value());
-    Tuple::allocate(items, vm.heap)
+    Tuple::allocate(
+        names.iter().map(|name| name.clone_with_heap(vm.heap).into_value()),
+        vm.heap,
+    )
 }
 
 /// Normalizes call kwargs into owned `(name, value)` pairs without copying text.

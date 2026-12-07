@@ -107,10 +107,12 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         unreachable!("dispatched on Kind::Product")
     };
     let width = product.pools.len();
-    let items = product
-        .indices
-        .iter()
-        .enumerate()
-        .map(|(k, &i)| product.pools[k % width][i].clone_with_heap(vm.heap));
-    Some(Tuple::allocate(items, vm.heap))
+    Some(Tuple::allocate(
+        product
+            .indices
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| product.pools[k % width][i].clone_with_heap(vm.heap)),
+        vm.heap,
+    ))
 }
