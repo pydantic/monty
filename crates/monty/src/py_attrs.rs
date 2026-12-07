@@ -197,8 +197,7 @@ pub(crate) fn read_member<'h>(ty: Type, attr: &PyStr<'h>, instance: Option<&Valu
 
 /// Invokes a native instance descriptor with its first positional argument as the receiver.
 ///
-/// Checks the original receiver's type against the descriptor owner. An exact native
-/// receiver calls the handler directly with the same view used for that check.
+/// Checks the original receiver's type against the descriptor owner.
 pub(crate) fn call_unbound<'h>(
     owner: Type,
     attr: &PyStr<'h>,
@@ -228,6 +227,7 @@ pub(crate) fn call_unbound<'h>(
         // The handler can use the native view already opened for the type check.
         call(&mut view, args, vm)
     } else {
+        // A Python subclass needs its backing view. A native subtype may need an adapter.
         call_method(owner, view, attr, call, args, vm)
     }
 }
