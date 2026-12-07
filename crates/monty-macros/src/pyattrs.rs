@@ -138,61 +138,62 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
 
 /// Binds positional operands before calling the native receiver. Only assignment takes ownership of them.
 fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)> {
+    let ops = quote!(crate::py_attrs::pytrait_adapters);
+    let py_trait = quote!(crate::types::PyTrait);
     let (key, arity, call): (_, usize, _) = match adapter.to_string().as_str() {
-        "__len__" => ("DunderLen", 0, quote!(ops::length(receiver, vm))),
-        "__iter__" => ("DunderIter", 0, quote!(receiver.py_iter(vm))),
-        "__repr__" => ("DunderRepr", 0, quote!(this.py_repr(vm))),
-        "__str__" => ("DunderStr", 0, quote!(receiver.py_str(vm))),
-        "__hash__" => ("DunderHash", 0, quote!(ops::hash(receiver, vm))),
-        "__getitem__" => ("DunderGetitem", 1, quote!(receiver.py_getitem(other, vm))),
-        "__contains__" => ("DunderContains", 1, quote!(ops::contains(receiver, other, vm))),
-        "__eq__" => ("DunderEq", 1, quote!(ops::equal(receiver, other, vm))),
+        "__len__" => ("DunderLen", 0, quote!(#ops::length(receiver, vm))),
+        "__iter__" => ("DunderIter", 0, quote!(#py_trait::py_iter(receiver, vm))),
+        "__repr__" => ("DunderRepr", 0, quote!(#py_trait::py_repr(this, vm))),
+        "__str__" => ("DunderStr", 0, quote!(#py_trait::py_str(receiver, vm))),
+        "__hash__" => ("DunderHash", 0, quote!(#ops::hash(receiver, vm))),
+        "__getitem__" => ("DunderGetitem", 1, quote!(#py_trait::py_getitem(receiver, other, vm))),
+        "__contains__" => ("DunderContains", 1, quote!(#ops::contains(receiver, other, vm))),
+        "__eq__" => ("DunderEq", 1, quote!(#ops::equal(receiver, other, vm))),
         "__lt__" => (
             "DunderLt",
             1,
-            quote!(ops::order(receiver, other, crate::expressions::CmpOperator::Lt, vm)),
+            quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::Lt, vm)),
         ),
         "__le__" => (
             "DunderLe",
             1,
-            quote!(ops::order(receiver, other, crate::expressions::CmpOperator::LtE, vm)),
+            quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::LtE, vm)),
         ),
         "__gt__" => (
             "DunderGt",
             1,
-            quote!(ops::order(receiver, other, crate::expressions::CmpOperator::Gt, vm)),
+            quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::Gt, vm)),
         ),
         "__ge__" => (
             "DunderGe",
             1,
-            quote!(ops::order(receiver, other, crate::expressions::CmpOperator::GtE, vm)),
+            quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::GtE, vm)),
         ),
-        "__add__" => ("DunderAdd", 1, quote!(ops::add(receiver, other, vm))),
+        "__add__" => ("DunderAdd", 1, quote!(#ops::add(receiver, other, vm))),
         "__mul__" => (
             "DunderMul",
             1,
-            quote!(ops::repeat(receiver.py_mul_impl(other, vm)?, other, vm)),
+            quote!(#ops::repeat(#py_trait::py_mul_impl(receiver, other, vm)?, other, vm)),
         ),
         "__rmul__" => (
             "DunderRmul",
             1,
-            quote!(ops::repeat(receiver.py_rmul_impl(other, vm)?, other, vm)),
+            quote!(#ops::repeat(#py_trait::py_rmul_impl(receiver, other, vm)?, other, vm)),
         ),
         "__mod__" => (
             "DunderMod",
             1,
             quote!(
-                receiver
-                    .py_mod_impl(other, vm)
+                #py_trait::py_mod_impl(receiver, other, vm)
                     .map(|result| result.unwrap_or(crate::value::Value::NotImplemented))
             ),
         ),
-        "__iadd__" => ("DunderIadd", 1, quote!(ops::inplace_add(receiver, other, vm))),
-        "__imul__" => ("DunderImul", 1, quote!(ops::inplace_repeat(receiver, other, vm))),
+        "__iadd__" => ("DunderIadd", 1, quote!(#ops::inplace_add(receiver, other, vm))),
+        "__imul__" => ("DunderImul", 1, quote!(#ops::inplace_repeat(receiver, other, vm))),
         "__setitem__" => (
             "DunderSetitem",
             2,
-            quote!(receiver.py_setitem(key, value, vm).map(|()| crate::value::Value::None)),
+            quote!(#py_trait::py_setitem(receiver, key, value, vm).map(|()| crate::value::Value::None)),
         ),
         _ => return Err(syn::Error::new_spanned(adapter, "unknown PyTrait adapter")),
     };
@@ -204,10 +205,8 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
     };
     let key = syn::Ident::new(key, adapter.span());
     let call = quote! {{
-        use crate::py_attrs::pytrait_adapters as ops;
-        use crate::types::PyTrait as _;
         let crate::args::ArgValues::#pattern = args else {
-            return Err(ops::wrong_args(receiver, stringify!(#adapter), #arity, args, vm));
+            return Err(#ops::wrong_args(receiver, stringify!(#adapter), #arity, args, vm));
         };
         #guard
         #call
