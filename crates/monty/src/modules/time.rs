@@ -541,12 +541,8 @@ impl TimeFields {
     /// CPython's fixed 24-character `asctime` form, built from the stored
     /// weekday rather than the date's own.
     fn asctime(&self) -> String {
-        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        const MONTHS: [&str; 12] = [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ];
-        let day = DAYS[self.weekday_index()];
-        let month = MONTHS[usize::try_from(self.wall.month() - 1).expect("month in 1..=12")];
+        let day = date::WEEKDAY_ABBREVIATIONS[self.weekday_index()];
+        let month = date::MONTH_ABBREVIATIONS[usize::try_from(self.wall.month() - 1).expect("month in 1..=12")];
         format!(
             "{day} {month} {:2} {:02}:{:02}:{:02} {}",
             self.wall.day(),
