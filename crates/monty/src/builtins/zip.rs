@@ -6,7 +6,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult, SimpleException},
     heap::DropGuard,
-    types::{List, PyTrait, Tuple},
+    types::{List, PyTrait, tuple::TupleBuilder},
     value::Value,
 };
 
@@ -40,11 +40,9 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut result_guard = DropGuard::new(Vec::new(), vm);
     let (result, vm) = result_guard.as_parts_mut();
 
-    let mut items_guard = DropGuard::new(Vec::with_capacity(iterators.len()), vm);
-    let (tuple_items, vm) = items_guard.as_parts_mut();
-
-    // Zip until the shortest iterator is exhausted, reusing the row buffer.
     'outer: loop {
+        let mut items_guard = DropGuard::new(TupleBuilder::with_capacity(iterators.len()), vm);
+        let (tuple_items, vm) = items_guard.as_parts_mut();
         for (i, iter) in iterators.iter_mut().enumerate() {
             if let Some(item) = iter.py_next(vm)? {
                 tuple_items.push(item);
@@ -74,10 +72,10 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             }
         }
 
-        result.push(Tuple::allocate(tuple_items.drain(..), vm.heap));
+        let (tuple_items, vm) = items_guard.into_parts();
+        result.push(tuple_items.finish(vm.heap));
     }
 
-    drop(items_guard);
     let (result, vm) = result_guard.into_parts();
     Ok(List::allocate(result, vm.heap))
 }

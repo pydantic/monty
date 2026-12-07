@@ -28,6 +28,7 @@ use crate::{
         hash_table::{PyHashTable, Slot, TableEntry, TableProbe, TableSource},
         key_hash::plain_hash,
         str::PyStr,
+        tuple::TupleBuilder,
     },
     value::{EitherStr, Value},
 };
@@ -326,7 +327,7 @@ fn make_key(positional: &[Value], keywords: &[(Value, Value)], typed: bool, vm: 
         return Ok(only.clone_with_heap(vm));
     }
 
-    let mut items = Vec::new();
+    let mut items = TupleBuilder::default();
     items.push(Value::Int(i64::try_from(positional.len()).unwrap_or(i64::MAX)));
     for arg in positional {
         items.push(arg.clone_with_heap(vm));
@@ -344,7 +345,7 @@ fn make_key(positional: &[Value], keywords: &[(Value, Value)], typed: bool, vm: 
     // CPython hashes the key eagerly (that is what `_HashedSeq` is for), so an
     // unhashable argument is reported as `hash()` reports the key tuple: by the
     // innermost unhashable type, not as a dict key.
-    let key = Tuple::allocate(items, vm.heap);
+    let key = items.finish(vm.heap);
     let mut key_guard = DropGuard::new(key, vm);
     let (key, vm) = key_guard.as_parts_mut();
     plain_hash(key, vm)?;

@@ -147,6 +147,57 @@ impl<C: ContainsHeap> DropWithContext<C> for TupleItems {
     }
 }
 
+/// Builds a tuple incrementally, storing short results inline.
+/// Use a `DropGuard` when adding items can fail after taking heap references.
+#[derive(Default)]
+pub(crate) struct TupleBuilder(TupleItems);
+
+impl TupleBuilder {
+    /// Reserves a buffer only when the expected length exceeds inline capacity.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        if capacity <= TUPLE_INLINE_CAPACITY {
+            Self::default()
+        } else {
+            Self(TupleItems::Many(Vec::with_capacity(capacity)))
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[Value] {
+        self.0.as_slice()
+    }
+
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [Value] {
+        self.0.as_mut_slice()
+    }
+
+    pub(crate) fn push(&mut self, value: Value) {
+        self.0.extend([value]);
+    }
+
+    /// Transfers the collected items to a heap tuple.
+    pub(crate) fn finish(self, heap: &Heap) -> Value {
+        let items = match self.0 {
+            TupleItems::Many(items) if items.len() <= TUPLE_INLINE_CAPACITY => {
+                TupleItems::from_exact_iter(items.into_iter())
+            }
+            items => items,
+        };
+        Tuple::allocate_items(items, heap)
+    }
+}
+
+impl Extend<Value> for TupleBuilder {
+    fn extend<I: IntoIterator<Item = Value>>(&mut self, values: I) {
+        self.0.extend(values);
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for TupleBuilder {
+    fn drop_with(self, ctx: &mut C) {
+        self.0.drop_with(ctx);
+    }
+}
+
 // Snapshots store the same item sequence on every target.
 impl serde::Serialize for TupleItems {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -541,9 +592,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let right = other.get(vm.heap).as_slice();
         let len = left.len().saturating_add(right.len());
         vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-        let mut items = Vec::with_capacity(len);
+        let mut items = TupleBuilder::with_capacity(len);
         items.extend(left.iter().chain(right).map(|item| item.clone_with_heap(vm.heap)));
-        Ok(Some(Tuple::allocate(items, vm.heap)))
+        Ok(Some(items.finish(vm.heap)))
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

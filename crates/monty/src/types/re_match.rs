@@ -14,7 +14,7 @@ use crate::{
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, re_text::ReInput, str::PyStr},
+    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, re_text::ReInput, str::PyStr, tuple::TupleBuilder},
     value::Value,
 };
 
@@ -225,7 +225,8 @@ impl<'h> HeapRead<'h, ReMatch> {
 
     /// Returns all captures, with `None` for unmatched groups.
     fn get_groups(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        let mut elements_guard = DropGuard::new(Vec::new(), vm);
+        let groups = self.get(vm.heap).group_spans.len();
+        let mut elements_guard = DropGuard::new(TupleBuilder::with_capacity(groups), vm);
         let (elements, vm) = elements_guard.as_parts_mut();
         let this = self.get(vm.heap);
         let subject = this.subject_input(vm);
@@ -236,7 +237,7 @@ impl<'h> HeapRead<'h, ReMatch> {
             });
         }
         let (elements, vm) = elements_guard.into_parts();
-        Ok(Tuple::allocate(elements, vm.heap))
+        Ok(elements.finish(vm.heap))
     }
 }
 
@@ -458,13 +459,13 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
             other => {
                 let pos = other.into_pos_only("re.Match.group", vm.heap)?;
                 defer_drop_mut!(pos, vm);
-                let mut elements_guard = DropGuard::new(Vec::new(), vm);
+                let mut elements_guard = DropGuard::new(TupleBuilder::with_capacity(pos.as_slice().len()), vm);
                 let (elements, vm) = elements_guard.as_parts_mut();
                 for val in pos.as_slice() {
                     elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);
                 }
                 let (elements, vm) = elements_guard.into_parts();
-                Ok(Tuple::allocate(elements, vm.heap))
+                Ok(elements.finish(vm.heap))
             }
         }
     }

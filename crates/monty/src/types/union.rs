@@ -7,7 +7,7 @@
 //! else is checked at construction — as in CPython 3.14, `Union[int, 1]` is
 //! `int | 1`.
 
-use std::fmt::Write;
+use std::{fmt::Write, mem};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +21,7 @@ use crate::{
     intern::StaticStrings,
     types::{
         LazyHeapSet, PyTrait, Tuple, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
-        str::PyStr,
+        str::PyStr, tuple::TupleBuilder,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -122,7 +122,7 @@ impl Union {
     /// running to completion.
     pub(crate) fn from_members(members: Vec<Value>, vm: &mut VM<'_>) -> RunResult<Value> {
         defer_drop!(members, vm);
-        let mut guard = DropGuard::new(Vec::new(), vm);
+        let mut guard = DropGuard::new(TupleBuilder::default(), vm);
         let (flat, vm) = guard.as_parts_mut();
         for (index, member) in members.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
@@ -139,10 +139,10 @@ impl Union {
             }
         }
         let (mut flat, vm) = guard.into_parts();
-        if flat.len() == 1 {
-            Ok(flat.remove(0))
+        if let [member] = flat.as_mut_slice() {
+            Ok(mem::replace(member, Value::None))
         } else {
-            let args = Tuple::allocate(flat, vm.heap);
+            let args = flat.finish(vm.heap);
             Ok(Value::allocate(Self { args }, vm.heap))
         }
     }
@@ -187,7 +187,7 @@ impl Union {
 
 /// Appends `member` to `flat` unless an equal member is already there.
 /// `None` is stored as `NoneType`, which is what `__args__` reports.
-fn push_unique(flat: &mut Vec<Value>, member: &Value, vm: &mut VM<'_>) -> RunResult<()> {
+fn push_unique(flat: &mut TupleBuilder, member: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     let member = match member {
         Value::None => Value::Builtin(Builtins::Type(Type::NoneType)),
         other => other.clone_with_heap(vm),
@@ -195,7 +195,7 @@ fn push_unique(flat: &mut Vec<Value>, member: &Value, vm: &mut VM<'_>) -> RunRes
     defer_drop!(member, vm);
     // The scan is linear per member, so a wide union polls the time limit here
     // rather than only in the outer construction loop.
-    for (index, existing) in flat.iter().enumerate() {
+    for (index, existing) in flat.as_slice().iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(index)?;
         if existing.py_eq(member, vm)? {
             return Ok(());

@@ -643,15 +643,13 @@ struct ForwardRefScopes {
 impl ForwardRefScopes {
     /// The `scopes` tuple the frozen evaluator takes, each dict a new reference.
     fn into_tuple(self, vm: &VM<'_>) -> Value {
-        let mut items = Vec::new();
-        for scope in [self.globals, self.locals] {
-            items.push(scope.map_or(Value::None, |id| {
+        let [globals, locals] = [self.globals, self.locals].map(|scope| {
+            scope.map_or(Value::None, |id| {
                 vm.heap.inc_ref(id);
                 Value::Ref(id)
-            }));
-        }
-        items.push(Value::Bool(self.globals_first));
-        Tuple::allocate(items, vm.heap)
+            })
+        });
+        Tuple::three([globals, locals, Value::Bool(self.globals_first)], vm.heap)
     }
 }
 

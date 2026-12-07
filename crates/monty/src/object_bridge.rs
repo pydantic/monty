@@ -943,11 +943,7 @@ fn import_node(
             let values = clone_children(&ids, built, vm.heap).collect();
             Ok(List::allocate(values, vm.heap))
         }
-        MontyNode::Tuple(ids) => {
-            let mut values = Vec::with_capacity(ids.len());
-            values.extend(clone_children(&ids, built, vm.heap));
-            Ok(Tuple::allocate(values, vm.heap))
-        }
+        MontyNode::Tuple(ids) => Ok(Tuple::allocate(clone_children(&ids, built, vm.heap), vm.heap)),
         MontyNode::NamedTuple {
             type_name,
             field_names,
