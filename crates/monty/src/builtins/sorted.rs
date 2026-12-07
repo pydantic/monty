@@ -4,16 +4,19 @@ use crate::{
     args::ArgValues,
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, Heap},
+    heap::{DropGuard, DropWithContext, HeapReader},
     resource_checks::check_estimated_size,
     sorting::parse_and_sort,
     types::{List, iter::collect_owned_iterable, sequence::SequenceItems},
     value::{VALUE_SIZE, Value},
 };
 
-fn clone_items_with_checks(items: SequenceItems<'_>, heap: &Heap) -> Result<Vec<Value>, Box<(Vec<Value>, RunError)>> {
+fn clone_items_with_checks(
+    items: SequenceItems<'_>,
+    heap: &HeapReader<'_>,
+) -> Result<Vec<Value>, Box<(Vec<Value>, RunError)>> {
     let len = items.len();
-    if let Err(e) = check_estimated_size(len.saturating_mul(VALUE_SIZE), &heap.tracker) {
+    if let Err(e) = check_estimated_size(len.saturating_mul(VALUE_SIZE), heap.tracker()) {
         return Err(Box::new((Vec::new(), e.into())));
     }
     let mut cloned = Vec::with_capacity(len);

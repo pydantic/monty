@@ -16,6 +16,7 @@ assert repr(dict[str, int]) == 'dict[str, int]'
 assert repr(set[float]) == 'set[float]'
 assert repr(frozenset[bytes]) == 'frozenset[bytes]'
 assert repr(type[int]) == 'type[int]'
+assert repr(slice[int]) == 'slice[int]'
 assert repr(tuple[int, ...]) == 'tuple[int, ...]'
 assert repr(tuple[()]) == 'tuple[()]'
 assert repr(list[list[int]]) == 'list[list[int]]'
@@ -212,7 +213,6 @@ for ty, name in [
     (bool, 'bool'),
     (bytes, 'bytes'),
     (range, 'range'),
-    (slice, 'slice'),
     (object, 'object'),
     (ValueError, 'ValueError'),
 ]:

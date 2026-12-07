@@ -89,6 +89,8 @@ This includes caller-chosen iteration counts and potentially endless iterators.
 Polling is not required where runtime overhead or implementation complexity outweighs the benefit.
 In particular, replacing an uninterruptible library call solely to add checkpoints is not required; the duration
 backstop may terminate the worker instead.
+For example, regex scans check the deadline before and after retrying a search at the same position as an empty match,
+but cannot interrupt the regex engine mid-search.
 Algorithmic inefficiency is a separate concern from cooperative limit enforcement.
 
 ## Memory
@@ -110,17 +112,18 @@ Operations whose result size is predictable from their inputs are **pre-checked 
 threshold, including integer multiplication, division and `divmod`, left shift, integer power, sequence repeat
 (`'x' * n`), `str.replace` / `bytes.replace`, `re.sub`, `re.escape`, the `str` case methods, the padding methods,
 deque rotation and slicing, materialising an iterator into a container, f-string, `str.format()` or `%` formatting with
-a dynamic width or precision, and the `binascii` and `base64` conversions that can outgrow their input.
+a dynamic width or precision, ASCII and Latin-1 encoding, Latin-1 decoding, and the `binascii` and `base64`
+conversions that can outgrow their input.
 So `'x' * 10**12` fails immediately rather than after consuming the machine's memory.
 
 Containers a program grows one element at a time are pre-checked as well, at the point the buffer would reallocate
 rather than on every push: `list.append` and `list.insert`, `deque.append` and `deque.appendleft`, `set.add`, and
 assigning a new dict key.
 So are the value buffers a single call fills: the argument pack behind `f(*args)`, the array `json.loads` parses, the
-text `json.dumps` and `json.dump` build, the pieces `str.split`, `bytes.split` and `re.split` collect, the matches
-`re.finditer` builds, the list `re.findall` builds for a pattern with at most one capture group, and a `str` case
-mapping that outgrows its input (`'ΐ'.upper()` is three characters).
-A wider `findall` allocates a tuple per match and is not covered — see [the limitations note](limitations/resource_limits.md).
+text `json.dumps` and `json.dump` build, the pieces `str.split`, `bytes.split` and `re.split` collect, the results
+`re.finditer` and `re.findall` build, and a `str` case mapping that outgrows its input (`'ΐ'.upper()` is three characters).
+Monty also checks the regex tokenizer, translated pattern, named-capture table, and replacement-name buffers before allocating or growing them.
+It estimates the regex engine's parser memory before compiling a pattern, including variants compiled on first use.
 
 A few integer operations carry their own caps regardless of `max_memory`:
 
@@ -324,6 +327,9 @@ The estimate charges each module and all its ancestors as package paths, even wh
 Shared source strings and duplicate entries also count separately.
 This conservative estimate prevents compact replies from expanding into large collections of files and copied sources.
 It excludes temporary string copies and the type checker's database and analysis allocations, so it does not cap peak or total session memory.
+
+A type-checked feed can discover up to 128 module candidates and read up to 16 MiB of `.pyi` and `.py` source.
+The worker requests files from the host through OS calls that count toward `max_suspensions`.
 
 ## What is not covered
 

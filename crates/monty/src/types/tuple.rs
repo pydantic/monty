@@ -53,6 +53,15 @@ const TUPLE_INLINE_CAPACITY: usize = 2;
 /// Storage type for tuple items. Uses SmallVec to inline small tuples.
 pub(crate) type TupleVec = SmallVec<[Value; TUPLE_INLINE_CAPACITY]>;
 
+/// Backing storage for a `TupleVec` reserved with `with_capacity(len)`.
+pub(crate) fn tuple_items_allocation_size(len: usize) -> usize {
+    if len <= TUPLE_INLINE_CAPACITY {
+        0
+    } else {
+        len.saturating_mul(VALUE_SIZE)
+    }
+}
+
 /// Python tuple value stored on the heap.
 ///
 /// Uses `SmallVec<[Value; 2]>` internally to avoid separate heap allocation
@@ -183,7 +192,7 @@ impl<'h> HeapRead<'h, Tuple> {
     /// `MemoryError` instead of bursting past the allocator's hard limit.
     fn clone_all_items(&self, vm: &mut VM<'h>) -> RunResult<TupleVec> {
         let len = self.get(vm.heap).items.len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let mut result = TupleVec::with_capacity(len);
         for i in 0..len {
             result.push(self.clone_item(i, vm));
@@ -280,7 +289,7 @@ impl<'a, 'h> TupleIter<'a, 'h> {
     pub(crate) fn next<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<&'i Value>> {
         // Drop the previously-yielded item (no-op when `current` is `Undefined`).
         mem::replace(&mut self.current, Value::Undefined).drop_with(vm.heap);
-        vm.heap.tracker.check_time_every(self.index)?;
+        vm.heap.tracker().check_time_every(self.index)?;
         let items = &self.tuple.get(vm.heap).items;
         if self.index >= items.len() {
             return Ok(None);
@@ -462,7 +471,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             return Ok(Some(vm.heap.get_empty_tuple()));
         }
         let total = repeated_len(len, count, VALUE_SIZE)?;
-        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, &vm.heap.tracker)?;
+        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
         let mut items = TupleVec::new();
         items
             .try_reserve_exact(total)
@@ -475,7 +484,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             for value in self.get(vm.heap).as_slice() {
                 items.push(value.clone_with_heap(vm.heap));
             }
-            vm.heap.tracker.check_time_every(rep)?;
+            vm.heap.tracker().check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
         Ok(Some(allocate_tuple(items, vm.heap)))
@@ -704,7 +713,7 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
         };
 
         // Nested short offset searches may never reach an iterator checkpoint.
-        vm.heap.tracker.check_time()?;
+        vm.heap.tracker().check_time()?;
 
         let mut iter = tuple.iter(vm)?;
         // Excluded prefix entries need neither equality calls nor reference-count traffic.

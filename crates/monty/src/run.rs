@@ -15,7 +15,7 @@ use crate::{
     bytecode::{Code, CodeBuilder, Compiler, ExecutionState, FrameExit, Opcode, SuspendedExecution, VM},
     defer_drop_mut,
     exception_private::{ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, Heap, HeapReader},
+    heap::{DropGuard, DropWithContext, TrackedHeap},
     intern::{CompileInterns, Interns, StringId},
     name_map::NameMap,
     namespace::NamespaceId,
@@ -201,11 +201,10 @@ impl MontyRun {
         let mut executor = self.executor;
 
         // Create heap and VM with empty globals, then populate inputs with VM alive
-        let mut heap = Heap::new(executor.namespace_size(), resource_tracker);
+        let mut heap = TrackedHeap::new(executor.namespace_size(), resource_tracker);
         let mut state_guard = DropGuard::new(executor.execution_state(), &mut heap);
         let (state, reader_heap) = state_guard.as_parts_mut();
-        let (converted, vm_state) = HeapReader::with(
-            reader_heap,
+        let (converted, vm_state) = reader_heap.with(
             &mut (&mut executor, state, print),
             |reader, (executor, state, print)| {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
@@ -561,20 +560,16 @@ impl Executor {
         print: PrintWriter<'_>,
     ) -> Result<MontyObject, MontyException> {
         let heap_capacity = self.heap_capacity;
-        let mut heap = Heap::new(heap_capacity, resource_tracker);
+        let mut heap = TrackedHeap::new(heap_capacity, resource_tracker);
         let result = {
             let state = self.execution_state();
             let heap = &mut heap;
             defer_drop_mut!(state, heap);
-            HeapReader::with(
-                heap,
-                &mut (&mut *self, state, print),
-                |reader, (executor, state, print)| {
-                    let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
-                    populate_inputs(inputs, &mut vm)?;
-                    Program::run_to_completion(&mut vm)
-                },
-            )
+            heap.with(&mut (&mut *self, state, print), |reader, (executor, state, print)| {
+                let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
+                populate_inputs(inputs, &mut vm)?;
+                Program::run_to_completion(&mut vm)
+            })
         };
         if heap.size() > heap_capacity {
             self.heap_capacity = heap.size();
@@ -609,11 +604,11 @@ impl Executor {
         inputs: Vec<MontyObject>,
         resource_tracker: ResourceTracker,
     ) -> Result<RefCountOutput, MontyException> {
-        let mut heap = Heap::new(self.namespace_size(), resource_tracker);
+        let mut heap = TrackedHeap::new(self.namespace_size(), resource_tracker);
         let state = self.execution_state();
         let heap = &mut heap;
         defer_drop_mut!(state, heap);
-        HeapReader::with(heap, &mut (self, state), |reader, (executor, state)| {
+        heap.with(&mut (self, state), |reader, (executor, state)| {
             // Create VM, populate inputs, and run
             let mut vm = VM::new(
                 state,
@@ -692,13 +687,13 @@ impl Program {
     #[cfg(test)]
     pub(crate) fn with_test_vm<R>(
         &self,
-        heap: &mut Heap,
+        heap: &mut TrackedHeap,
         tables: &mut SessionTables,
         test: impl for<'h> FnOnce(&mut VM<'h>) -> R,
     ) -> R {
         let state = ExecutionState::new(Vec::new(), Arc::clone(&self.cwd));
         defer_drop_mut!(state, heap);
-        HeapReader::with(heap, &mut (self, tables, state), |reader, (program, tables, state)| {
+        heap.with(&mut (self, tables, state), |reader, (program, tables, state)| {
             let mut vm = VM::new(state, tables, program, reader, PrintWriter::Disabled);
             test(&mut vm)
         })
@@ -781,7 +776,7 @@ impl Program {
                     ..
                 }) => {
                     vm.pending_effect = effect;
-                    vm.heap.tracker.sandbox_sleep(delay);
+                    vm.heap.tracker().sandbox_sleep(delay);
                     frame_exit_result = resume_with_result(vm, ExtFunctionResult::Return(MontyObject::none()), None);
                 }
                 other => return frame_exit_to_object(other, vm),

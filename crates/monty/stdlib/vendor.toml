@@ -10,8 +10,8 @@
 # The CPython release the files below are copied from, and the commit its tag points to. Files are fetched by
 # commit, so moving the tag cannot change them; update both together
 # (`gh api repos/python/cpython/commits/<tag> --jq .sha` gives the commit).
-tag = "v3.14.10"
-commit = "b703b2c5e704341d61e367b9b940b77ed11dded0"
+tag = "v3.15.2"
+commit = "5e58eaad7c58df58dfa8ea549c87996e01dd1077"
 
 # Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
 files = [
@@ -47,6 +47,7 @@ suites = [
     "test_generator_stop.py",
     "test_heapq.py",
     "test_int_literal.py",
+    "test_io/test_memoryio.py",
     "test_json/test_decode.py",
     "test_json/test_dump.py",
     "test_json/test_float.py",
@@ -55,7 +56,6 @@ suites = [
     "test_json/test_unicode.py",
     "test_keyword.py",
     "test_keywordonlyarg.py",
-    "test_memoryio.py",
     "test_named_expressions.py",
     "test_positional_only_arg.py",
     "test_pow.py",
@@ -71,7 +71,9 @@ suites = [
 ]
 support = [
     "test/support/__init__.py",
+    "test/test_io/__init__.py",
     "test/test_json/__init__.py",
+    "test/test_tomllib/__init__.py",
     "unittest/__init__.py",
     "unittest/case.py",
     "unittest/util.py",

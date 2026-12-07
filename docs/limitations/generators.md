@@ -27,6 +27,7 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
 - **`yield from` cannot delegate to an unread file or to an iterator whose `__next__` is a host function.**
     These raise `NotImplementedError: yield from: this iterator cannot suspend to the host`.
     A `__next__` written in Python may call host functions.
+- **Sending a non-`None` value into `yield from` directly over a list** raises `AttributeError` naming `list_iterator` in Monty and `list` in CPython 3.15.
 - **The `RuntimeError` for a `StopIteration` escaping a generator (PEP 479) loses its exception chain**
     when a synchronous consumer drives the generator (see [exceptions.md](exceptions.md)).
     Under `next()` or `for`, both `__cause__` and `__context__` are the original `StopIteration`.

@@ -47,8 +47,8 @@ Snippets rejected before execution retain none of their compilation products (se
     `base64` conversion that can outgrow its input — including `base64.a85decode`,
     where Ascii85's `z` (and `y` with `foldspaces=True`) stands for a whole
     four-byte word.
-    `re.escape` and the `str` case methods (`lower`, `upper`, `casefold`,
-    `capitalize`, `title`, `swapcase`) are pre-checked too; a case mapping
+    ASCII and Latin-1 encoding, Latin-1 decoding, `re.escape` and the `str` case methods (`lower`, `upper`,
+    `casefold`, `capitalize`, `title`, `swapcase`) are pre-checked too; a case mapping
     that outgrows its input (`'ΐ'.upper()` is three characters) is checked
     as the result grows.
     The pre-check threshold is 100 KB:
@@ -76,11 +76,7 @@ without one is unlimited.
     as is buffer growth a program drives one element at a time — `append`,
     `insert`, `add` or `d[k] = v` on a list, deque, set or dict, a parsed JSON
     array — and the argument buffers behind `f(*args)`, the pieces `str.split`,
-    `bytes.split` and `re.split` collect, and the matches `re.finditer` builds.
-    `re.findall` is covered only for a pattern with at most one capture group.
-    A wider `findall` builds a tuple per match, and those accumulate between the
-    checks on the result list itself, so a large enough subject still crosses the
-    ceiling and kills the worker.
+    `bytes.split` and `re.split` collect, and the results `re.findall` and `re.finditer` build.
 - **Work outside Python execution is hard-limit-only.** Request framing, input
     decoding, loading snapshots, and type checking do not reach an interpreter
     checkpoint. A sufficiently large allocation there can cross the hard ceiling

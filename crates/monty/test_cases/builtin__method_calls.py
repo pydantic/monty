@@ -1,4 +1,5 @@
 import re
+import sys
 from annotationlib import ForwardRef
 from collections import Counter, defaultdict, deque, namedtuple
 from datetime import date, datetime, time, timedelta, timezone
@@ -376,12 +377,17 @@ assert context.flags.get(Inexact)
 assert type(context.flags).get(context.flags, Inexact)
 assert len(context.flags.copy()) == len(context.flags)
 assert len(context.flags.keys()) == len(context.flags.values())
-try:
-    context.flags.pop(Inexact)
-except ValueError as exc:
-    assert str(exc) == 'signal keys cannot be deleted'
+uses_pydecimal = sys.platform != 'monty' and type(Decimal.__new__).__name__ == 'function'
+if uses_pydecimal:
+    assert context.flags.pop(Inexact) == 1
+    assert Inexact not in context.flags, 'the fallback uses a regular dict'
 else:
-    assert False, 'signal deletion succeeded'
+    try:
+        context.flags.pop(Inexact)
+    except ValueError as exc:
+        assert str(exc) == 'signal keys cannot be deleted'
+    else:
+        assert False, 'signal deletion succeeded'
 assert date.fromtimestamp(1700000000).year == 2023
 assert date(2024, 1, 2).fromtimestamp(1700000000) == date.fromtimestamp(1700000000)
 assert ForwardRef('int').evaluate() is int
@@ -458,7 +464,9 @@ for invalid, expected_error in [
     ),
     (
         lambda: Decimal.adjusted(1),
-        "descriptor 'adjusted' for 'decimal.Decimal' objects doesn't apply to a 'int' object",
+        "'int' object has no attribute '_exp'"
+        if uses_pydecimal
+        else "descriptor 'adjusted' for 'decimal.Decimal' objects doesn't apply to a 'int' object",
     ),
     (lambda: Counter.get([], 'a'), "descriptor 'get' for 'dict' objects doesn't apply to a 'list' object"),
     (lambda: Counter.most_common([]), "'list' object has no attribute 'items'"),

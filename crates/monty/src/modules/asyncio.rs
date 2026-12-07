@@ -24,7 +24,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{Heap, HeapData},
+    heap::{HeapData, HeapReader},
     heap_traits::DropGuard,
     intern::StaticStrings,
     modules::{
@@ -185,7 +185,7 @@ fn delay_seconds(delay: &Value, vm: &VM<'_>) -> RunResult<f64> {
 ///
 /// Returns `CallResult::AwaitValue` so the VM executes `exec_get_awaitable` on
 /// the value, which handles validation that it's actually a coroutine/awaitable.
-fn run(heap: &mut Heap, args: ArgValues) -> RunResult<CallResult> {
+fn run(heap: &mut HeapReader<'_>, args: ArgValues) -> RunResult<CallResult> {
     let coroutine = args.get_one_arg("asyncio.run", heap)?;
     Ok(CallResult::AwaitValue(coroutine))
 }

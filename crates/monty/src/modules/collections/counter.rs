@@ -534,7 +534,7 @@ fn nlargest(n: usize, counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<usize>
         // CPython's shortcut: `max()`, which keeps the first of equal counts.
         let mut best = 0;
         for i in 1..counts.len() {
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             if vm.cmp_values(CmpOperator::Gt, &counts[i], &counts[best])? {
                 best = i;
             }
@@ -556,7 +556,7 @@ fn nlargest_heap(n: usize, counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<u
     heapify(&mut heap, counts, vm)?;
     let mut rank = n;
     for (i, count) in counts.iter().enumerate().skip(n) {
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         if py_lt(&counts[heap[0].index], count, vm)? {
             heap[0] = HeapEntry { index: i, rank };
             sift_up(&mut heap, 0, counts, vm)?;
@@ -676,7 +676,7 @@ pub(crate) fn counter_elements<'h>(
     // large count (e.g. `c['a'] = 10**18`) would otherwise attempt to build a
     // multi-exabyte Rust-heap `Vec` before returning a graceful error.
     let total = lengths.iter().fold(0usize, |acc, len| acc.saturating_add(*len));
-    check_repeat_size(VALUE_SIZE, total, &vm.heap.tracker)?;
+    check_repeat_size(VALUE_SIZE, total, vm.heap.tracker())?;
 
     // `Vec::new()` (not `with_capacity(total)`): `total` is attacker-controlled,
     // and `check_repeat_size` above is the real guard (it fires before this loop

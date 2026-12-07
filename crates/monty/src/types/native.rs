@@ -648,6 +648,7 @@ native_types! {
         .ctor(Constructor::Value(Range::init)),
     Slice("slice")
         .builtin()
+        .class_getitem()
         .call_only(&[StaticStrings::Indices])
         .ctor(Constructor::Value(Slice::init)),
     /// The four `datetime` classes are qualified like `collections.deque`:

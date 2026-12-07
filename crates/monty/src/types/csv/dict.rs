@@ -207,7 +207,7 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
     // source, so it polls the clock: an endless run of blank lines must still time out.
     let mut skipped = 0usize;
     while items.is_empty() {
-        vm.heap.tracker.check_time_every(skipped)?;
+        vm.heap.tracker().check_time_every(skipped)?;
         skipped += 1;
         let Some(next) = next_row(reader, vm)? else {
             return Ok(None);
@@ -230,7 +230,7 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
     // The table is sized up front from a width the caller controls, so charge it as a
     // dict copy does before it exists.
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(capacity.saturating_mul(2 * VALUE_SIZE))?;
     let mut dict_guard = DropGuard::new(Dict::with_capacity(capacity), vm);
     let (dict, vm) = dict_guard.as_parts_mut();
@@ -494,7 +494,7 @@ fn dict_to_list<'h>(
     }
     // One list per row: `writerows` on a file keeps every row's list until the single
     // write, so each is preflighted against the usage so far.
-    vm.heap.tracker.check_allocation(spec.names.len() * VALUE_SIZE)?;
+    vm.heap.tracker().check_allocation(spec.names.len() * VALUE_SIZE)?;
     let mut items_guard = DropGuard::new(Vec::with_capacity(spec.names.len()), vm);
     let (items, vm) = items_guard.as_parts_mut();
     for name in &spec.names {
@@ -533,11 +533,11 @@ fn check_extra_keys<'h>(dict: &HeapRead<'h, Dict>, known: &Value, vm: &mut VM<'h
     // A key's repr may be empty, so the message's emptiness cannot stand in for this.
     let mut any_wrong = false;
     for (i, key) in keys.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         if !known.contains(key, vm)? {
             let repr = key.py_repr(vm)?;
             defer_drop!(repr, vm);
-            let mut builder = StringBuilder::from_existing(mem::take(&mut wrong), &vm.heap.tracker);
+            let mut builder = StringBuilder::from_existing(mem::take(&mut wrong), vm.heap.tracker());
             if any_wrong {
                 builder.push_str(", ")?;
             }
@@ -559,7 +559,7 @@ fn check_extra_keys<'h>(dict: &HeapRead<'h, Dict>, known: &Value, vm: &mut VM<'h
 fn dict_keys<'h>(dict: &HeapRead<'h, Dict>, vm: &VM<'h>) -> RunResult<Vec<Value>> {
     let dict = dict.get(vm.heap);
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(dict.len().saturating_mul(VALUE_SIZE))?;
     Ok(dict.iter().map(|(key, _)| key.clone_with_heap(vm.heap)).collect())
 }

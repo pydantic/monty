@@ -21,7 +21,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
     function::{ExactPositionalCall, Function},
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReader},
     heap_data::CellValue,
     intern::{FunctionId, StaticStrings, StringId},
     modules::dataclasses,
@@ -665,7 +665,7 @@ impl<'h> VM<'h> {
         let Some(tuple) = args_tuple.get_as::<Tuple>(self.heap) else {
             unreachable!("CallFunctionExtended: args_tuple must be a Tuple")
         };
-        clone_args_from_tuple(tuple.as_slice(), self)
+        clone_args_from_tuple(tuple.as_slice(), self.heap)
     }
 
     /// Builds `ArgValues` with kwargs for `CallFunctionExtended`.
@@ -726,7 +726,7 @@ impl<'h> VM<'h> {
         let Some(tuple) = args_tuple.get_as::<Tuple>(self.heap) else {
             unreachable!("CallAttrExtended: args_tuple must be a Tuple")
         };
-        clone_args_from_tuple(tuple.as_slice(), self)
+        clone_args_from_tuple(tuple.as_slice(), self.heap)
     }
 
     /// Builds `ArgValues` with kwargs for `CallAttrExtended`.
@@ -1182,7 +1182,7 @@ impl<'h> VM<'h> {
         defer_drop!(new_func, this);
         // Each synchronous re-entry restarts the dispatch countdown, so a tree of
         // short nested `__new__` calls would otherwise never reach a time check.
-        if let Err(error) = this.heap.tracker.check_time() {
+        if let Err(error) = this.heap.tracker().check_time() {
             args.drop_with(this);
             return Err(error.into());
         }
@@ -1344,13 +1344,13 @@ impl<'h> VM<'h> {
 /// The clone is one allocation the size of the whole tuple, so it is preflighted:
 /// past the allocator's hard-limit headroom that single allocation kills the worker
 /// rather than raising `MemoryError`.
-fn clone_args_from_tuple(items: &[Value], vm: &impl ContainsHeap) -> RunResult<Vec<Value>> {
+fn clone_args_from_tuple(items: &[Value], heap: &HeapReader<'_>) -> RunResult<Vec<Value>> {
     // One spare slot so `ArgValues::prepend` can put `self` in front of a bound
     // method's arguments without reallocating; that insert has no preflight of its own.
     let slots = items.len().saturating_add(1);
-    check_estimated_size(slots.saturating_mul(VALUE_SIZE), &vm.heap().tracker)?;
+    check_estimated_size(slots.saturating_mul(VALUE_SIZE), heap.tracker())?;
     let mut args = Vec::with_capacity(slots);
-    args.extend(items.iter().map(|v| v.clone_with_heap(vm)));
+    args.extend(items.iter().map(|v| v.clone_with_heap(heap)));
     Ok(args)
 }
 

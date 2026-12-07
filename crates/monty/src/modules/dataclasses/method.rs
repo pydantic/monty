@@ -493,7 +493,7 @@ fn fill_unbound_fields(method_id: HeapId, slots: &mut [Option<Value>], vm: &mut 
         // Each factory re-enters `run()` with a fresh dispatch countdown, so a
         // short one reaches no checkpoint: this is the construction's only clock
         // poll, as it is for the sorting key loop.
-        vm.heap.tracker.check_time_every(idx)?;
+        vm.heap.tracker().check_time_every(idx)?;
         if slots[idx].is_some() {
             continue;
         }

@@ -1,18 +1,18 @@
 """Monty's `annotationlib`: `Format`, `ForwardRef` and `get_annotations()`, without the
 `__annotate__` helpers (`call_annotate_function`, `annotations_to_string`, ...).
-`Format` is an `int` subclass here rather than an `IntEnum`, since Monty has no `enum`
-module and its members are plain ints; see `limitations/annotationlib.md`."""
+`Format` is a plain class with integer constants rather than an `IntEnum`;
+see `limitations/annotationlib.md`."""
 
 import types
 from typing import Any, final
 
 __all__ = ['Format', 'ForwardRef', 'get_annotations']
 
-class Format(int):
-    VALUE: Format
-    VALUE_WITH_FAKE_GLOBALS: Format
-    FORWARDREF: Format
-    STRING: Format
+class Format:
+    VALUE: int
+    VALUE_WITH_FAKE_GLOBALS: int
+    FORWARDREF: int
+    STRING: int
 
 @final
 class ForwardRef:
@@ -36,7 +36,7 @@ class ForwardRef:
         locals: dict[str, Any] | None = None,
         type_params: tuple[Any, ...] | None = None,
         owner: object = None,
-        format: Format = ...,
+        format: int = ...,
     ) -> Any: ...
     @property
     def __forward_arg__(self) -> str: ...
@@ -53,5 +53,5 @@ def get_annotations(
     globals: dict[str, Any] | None = None,
     locals: dict[str, Any] | None = None,
     eval_str: bool = False,
-    format: Format = ...,
+    format: int = ...,
 ) -> dict[str, Any]: ...
