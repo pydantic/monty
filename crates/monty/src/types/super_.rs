@@ -331,7 +331,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
                 if TypeRef::from_value(receiver, vm.heap) == Some(receiver_type) {
                     py_attrs::call_unbound(owner, attr, call, args, vm)
                 } else {
-                    py_attrs::call_method(owner, &mut receiver.py_value(vm), attr, call, args, vm)
+                    py_attrs::call_method(owner, receiver.py_value(vm), attr, call, args, vm)
                 }
             }
             Some(Member::ClassMethod(_, _, call, receiver_type)) => call(receiver_type, args, vm),

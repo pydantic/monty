@@ -14,10 +14,11 @@ use crate::{
     intern::StringId,
     string_builder::StringBuilder,
     types::{
-        ForwardRef, PyTrait, Type,
+        ForwardRef, Instance, PyTrait, Type,
         date::format_date_strftime,
         datetime::format_datetime_strftime,
         decimal,
+        instance::int_subclass_value,
         time::{attached_timezone, format_time_strftime},
     },
     value::Value,
@@ -116,6 +117,13 @@ impl VM<'_> {
             }
         } else {
             self.reject_stringifier(value)?;
+            if format_spec == Some("")
+                && value
+                    .get_as::<Instance>(self.heap)
+                    .is_some_and(|instance| instance.native_type(self.heap) == Type::Int)
+            {
+                return self.convert_value(value, 0);
+            }
             if let Some(format_spec) = format_spec {
                 if let Some(formatted) = self.try_format_temporal(value, format_spec)? {
                     Ok(formatted)
@@ -153,6 +161,11 @@ impl VM<'_> {
                 && let Some(formatted) = self.try_format_decimal(value, &spec.to_spec_string())?
             {
                 return Ok(formatted);
+            }
+            if let Some(n) = int_subclass_value(value, self.heap) {
+                let this = self;
+                defer_drop!(n, this);
+                return format_with_spec(n, spec, this);
             }
             format_with_spec(value, spec, self)
         } else {

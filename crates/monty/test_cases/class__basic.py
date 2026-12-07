@@ -183,12 +183,20 @@ self_result_eq = SelfResultEq()
 assert (self_result_eq == 1) is self_result_eq, 'direct equality preserves a self result'
 assert self_result_eq in [1], 'container membership truth-tests a self result'
 
-# === Instances are always truthy ===
+# === Instance truth testing ===
 assert bool(p) is True
 if q:
     pass
 else:
     assert False, 'instance should be truthy in a condition'
+
+
+class FalseObject(object):
+    def __bool__(self):
+        return False
+
+
+assert not FalseObject()
 
 # === Bound methods ===
 m = p.total

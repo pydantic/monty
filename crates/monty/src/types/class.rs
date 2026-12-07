@@ -22,6 +22,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
+    py_attrs::read_member,
     types::{Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -144,19 +145,25 @@ impl Class {
         &self.bases
     }
 
-    /// Looks `name` up in this class's namespace, then in each ancestor class's
-    /// in MRO order. Native ancestors carry no namespace, so they are skipped.
+    /// Finds a Python member in MRO order. A native int slot shadows later mixins.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.namespace.get_by_str(name, heap, interns).or_else(|| {
-            self.mro.iter().find_map(|ancestor| match ancestor {
-                TypeRef::Class(id) => match heap.get(*id) {
-                    HeapData::Class(class) => class.namespace.get_by_str(name, heap, interns),
-                    _ => None,
-                },
-                TypeRef::Native(_) => None,
-            })
-        })
+        if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
+            return Some(value);
+        }
+        for ancestor in &self.mro {
+            match ancestor {
+                TypeRef::Class(id)
+                    if let HeapData::Class(class) = heap.get(*id)
+                        && let Some(value) = class.namespace.get_by_str(name, heap, interns) =>
+                {
+                    return Some(value);
+                }
+                TypeRef::Native(Type::Int) if super::long_int::defines_member(name) => break,
+                _ => {}
+            }
+        }
+        None
     }
 
     /// The ancestors after this class in method resolution order, ending at `object`.
@@ -402,9 +409,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 } else {
                     member
                 }
-            } else if let Some(native) = class.ancestors().iter().find_map(|ancestor| ancestor.native())
-                && let Some(member) = native.class_constant(attr, vm)
-            {
+            } else if let Some(member) = read_member(TypeRef::Class(class_id).native_base(vm.heap), attr, None, vm) {
                 if is_init_subclass {
                     vm.heap.inc_ref(class_id);
                     bind_init_subclass(Value::Ref(class_id), member, vm.heap)

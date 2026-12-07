@@ -38,8 +38,9 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     intern::StaticStrings,
     modules::ModuleFunctions,
+    py_value::PyValue,
     resource_checks::{check_mult_size, check_product_size},
-    types::{LongInt, Module, PyTrait, allocate_tuple, decimal, long_int::bigint_to_f64_checked},
+    types::{LongInt, Module, PyTrait, Type, allocate_tuple},
     value::Value,
 };
 
@@ -581,35 +582,37 @@ fn math_log(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.log(10**400)` works where `float(10**400)` overflows. Non-positive inputs
 /// raise `ValueError`; only the float message names the offending value.
 #[expect(clippy::cast_precision_loss, reason = "the exponent is a bit count, far below 2**53")]
-fn log_arg(value: &Value, log: fn(f64) -> f64, vm: &VM<'_>) -> RunResult<f64> {
+fn log_arg(value: &Value, log: fn(f64) -> f64, vm: &mut VM<'_>) -> RunResult<f64> {
+    let Some(integer) = value.as_py_int(vm) else {
+        let x = value_to_float(value, vm)?;
+        if x <= 0.0 {
+            return Err(
+                SimpleException::new_msg(ExcType::ValueError, format!("expected a positive input, got {x:?}")).into(),
+            );
+        }
+        return Ok(log(x));
+    };
     let positive_input_error = || SimpleException::new_msg(ExcType::ValueError, "expected a positive input").into();
-    match value {
-        Value::Int(n) if *n <= 0 => Err(positive_input_error()),
-        Value::Int(n) => Ok(log(*n as f64)),
-        Value::Bool(true) => Ok(log(1.0)),
-        Value::Bool(false) => Err(positive_input_error()),
-        _ => match value.as_long_int(vm) {
-            // A long int is never zero.
-            Some(n) if n.is_negative() => Err(positive_input_error()),
-            Some(n) => Ok(if let Some(x) = n.to_f64().filter(|x| x.is_finite()) {
-                log(x)
+    integer.with_value(
+        vm,
+        |n| {
+            if n > 0 {
+                Ok(log(n as f64))
             } else {
-                let (mantissa, exponent) = bigint_frexp(n);
-                log(mantissa) + log(2.0) * exponent as f64
-            }),
-            None => {
-                let x = value_to_float(value, vm)?;
-                if x <= 0.0 {
-                    Err(
-                        SimpleException::new_msg(ExcType::ValueError, format!("expected a positive input, got {x:?}"))
-                            .into(),
-                    )
-                } else {
-                    Ok(log(x))
-                }
+                Err(positive_input_error())
             }
         },
-    }
+        |n| {
+            if !n.is_positive() {
+                return Err(positive_input_error());
+            }
+            if let Some(x) = n.to_f64().filter(|x| x.is_finite()) {
+                return Ok(log(x));
+            }
+            let (mantissa, exponent) = bigint_frexp(n);
+            Ok(log(mantissa) + log(2.0) * exponent as f64)
+        },
+    )
 }
 
 /// Splits a positive integer into `m * 2**e` with `m` in `[0.5, 1)`, after `_PyLong_Frexp`.
@@ -1294,13 +1297,9 @@ fn math_ldexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let x = value_to_float(x_val, vm)?;
     // An exponent beyond `i64` saturates: the result overflows or underflows either way.
-    let i = match i_val {
-        Value::Int(i) => *i,
-        Value::Bool(b) => i64::from(*b),
-        _ => i_val
-            .long_int_to_i64_saturating(vm)
-            .ok_or_else(|| not_an_integer_error(i_val, vm))?,
-    };
+    let i = i_val
+        .saturating_int(vm)
+        .ok_or_else(|| ExcType::type_error_not_integer(&i_val.py_type_name(vm)))?;
 
     // Special cases: inf/nan/zero pass through regardless of exponent
     if x.is_nan() || x.is_infinite() || x == 0.0 {
@@ -1385,51 +1384,18 @@ fn math_erfc(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 // Helper functions
 // ==========================
 
-/// Converts a `Value` to `f64`, raising `TypeError` if the value is not numeric.
-///
-/// Accepts `Float`, `Int`, `Bool`, long ints and `Decimal`, which convert like `float()`,
-/// so long ints raise `OverflowError` beyond the float range. Other types raise a
-/// `TypeError` with a message matching CPython's format: "must be real number, not <type>".
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "i64-to-f64 can lose precision for large integers (beyond 2^53), but this matches CPython's conversion semantics"
-)]
-fn value_to_float(value: &Value, vm: &VM<'_>) -> RunResult<f64> {
-    match value {
-        Value::Float(f) => Ok(*f),
-        Value::Int(n) => Ok(*n as f64),
-        Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-        _ => match value.as_long_int(vm) {
-            Some(n) => bigint_to_f64_checked(n),
-            // `Decimal.__float__`, as `PyFloat_AsDouble` calls it.
-            None => match value.get_as::<decimal::Decimal>(vm.heap) {
-                Some(d) => d.to_f64(),
-                None => Err(ExcType::type_error_not_real_number(&value.py_type_name(vm))),
-            },
-        },
+/// Converts a real-number argument using its float slot, including overrides on int subclasses.
+fn value_to_float(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
+    match value.py_value(vm) {
+        PyValue::Instance(instance) if instance.get(vm.heap).native_type(vm.heap) != Type::Int => None,
+        view => view.py_float_impl(vm)?,
     }
+    .ok_or_else(|| ExcType::type_error_not_real_number(&value.py_type_name(vm)))
 }
 
-/// Converts a `Value` to an arbitrary-precision integer, raising `TypeError` otherwise.
-///
-/// Accepts `Int`, `Bool` and long ints; the message matches CPython's `__index__` failure.
+/// Reads an integer argument at full precision.
 fn value_to_bigint(value: &Value, vm: &VM<'_>) -> RunResult<BigInt> {
-    match value {
-        Value::Int(n) => Ok(BigInt::from(*n)),
-        Value::Bool(b) => Ok(BigInt::from(*b)),
-        _ => value
-            .as_long_int(vm)
-            .cloned()
-            .ok_or_else(|| not_an_integer_error(value, vm)),
-    }
-}
-
-/// The `TypeError` CPython raises when `__index__` is missing on a `math` argument.
-fn not_an_integer_error(value: &Value, vm: &VM<'_>) -> RunError {
-    ExcType::type_error(format!(
-        "'{}' object cannot be interpreted as an integer",
-        value.py_type_name(vm)
-    ))
+    Ok(value.require_int(vm)?.into_bigint(vm).into_owned())
 }
 
 /// Requires that a float is finite, raising ValueError if it's inf or nan.
