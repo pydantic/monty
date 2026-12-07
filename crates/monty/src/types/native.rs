@@ -34,6 +34,7 @@ use crate::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
         TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
+        iter::IteratorMethods,
         long_int, numeric,
         str::PyStr,
         super_::super_new,
@@ -160,9 +161,13 @@ impl TypeDef {
     }
 
     /// One of CPython's concrete iterator types.
-    const fn iterator(mut self) -> Self {
+    const fn iterator(self) -> Self {
+        self.iterator_with_attrs(IteratorMethods::TABLE)
+    }
+
+    const fn iterator_with_attrs(mut self, attrs: AttrTable) -> Self {
         self.iterator = true;
-        self
+        self.attrs(attrs)
     }
 
     /// Iteration can be collected without calling Python or suspending.
@@ -785,30 +790,28 @@ native_types! {
     Module("module"),
     /// Marker types like stdout/stderr - displays as "_io.TextIOWrapper"
     TextIOWrapper("_io.TextIOWrapper")
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .iterator_with_attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by `open(..., "rb")`.
     BufferedReader("_io.BufferedReader")
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .iterator_with_attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by write-only binary modes.
     BufferedWriter("_io.BufferedWriter")
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .iterator_with_attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by read/write binary modes.
     BufferedRandom("_io.BufferedRandom")
-        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .iterator_with_attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// `io.StringIO`, an in-memory text stream.
     StringIo("_io.StringIO")
         .basetype()
-        .iterator()
         .sync_iterable()
         .ctor(Constructor::Value(StringIo::init))
-        .attrs(<PyStringIoImpl as PyAttrs<'static>>::TABLE),
+        .iterator_with_attrs(<PyStringIoImpl as PyAttrs<'static>>::TABLE),
     /// `io.BytesIO`, an in-memory binary stream.
     BytesIo("_io.BytesIO")
         .basetype()
-        .iterator()
         .sync_iterable()
         .ctor(Constructor::Value(BytesIo::init))
-        .attrs(<PyBytesIoImpl as PyAttrs<'static>>::TABLE),
+        .iterator_with_attrs(<PyBytesIoImpl as PyAttrs<'static>>::TABLE),
     /// typing module special forms (Any, Optional, Union, etc.) - displays as "typing._SpecialForm"
     SpecialForm("typing._SpecialForm"),
     /// A filesystem path from `pathlib.Path` - displays as "PosixPath"
@@ -834,14 +837,12 @@ native_types! {
         .attrs(<super::dir_scan::PyDirEntryImpl as PyAttrs<'static>>::TABLE),
     /// The iterator `os.scandir()` returns.
     ScandirIterator("posix.ScandirIterator")
-        .attrs(<super::dir_scan::PyScandirImpl as PyAttrs<'static>>::TABLE)
-        .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .iterator_with_attrs(<super::dir_scan::PyScandirImpl as PyAttrs<'static>>::TABLE),
     /// CPython's `generator`: a generator object, and the iterator `os.walk()` and
     /// `Path.walk()` return. The variant name predates generator functions; dumps store it.
     WalkGenerator("generator")
-        .attrs(<PyGeneratorImpl as PyAttrs<'static>>::TABLE)
-        .iterator(),
+        .iterator_with_attrs(<PyGeneratorImpl as PyAttrs<'static>>::TABLE),
     TupleIterator("tuple_iterator")
         .iterator()
         .sync_iterable(),
@@ -904,9 +905,8 @@ native_types! {
         .iterator()
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsChain("itertools.chain")
-        .attrs(<itertools::PyChainImpl as PyAttrs<'static>>::TABLE)
+        .iterator_with_attrs(<itertools::PyChainImpl as PyAttrs<'static>>::TABLE)
         .class_getitem()
-        .iterator()
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsCycle("itertools.cycle")
         .iterator()

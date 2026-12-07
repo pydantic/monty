@@ -1260,7 +1260,7 @@ pub enum StaticStrings {
     /// `object.__new__` instance construction hook.
     #[strum(serialize = "__new__")]
     DunderNew,
-    /// `generator.__next__`.
+    /// `__next__` of a native iterator.
     #[strum(serialize = "__next__")]
     DunderNext,
     /// `__origin__` of a `types.GenericAlias`.

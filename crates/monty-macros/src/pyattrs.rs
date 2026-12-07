@@ -147,6 +147,7 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
     let (key, arity, call): (_, usize, _) = match adapter.to_string().as_str() {
         "__len__" => ("DunderLen", 0, quote!(#ops::length(receiver, vm))),
         "__iter__" => ("DunderIter", 0, quote!(#py_trait::py_iter(receiver, vm))),
+        "__next__" => ("DunderNext", 0, quote!(#ops::next(receiver, vm))),
         "__repr__" => ("DunderRepr", 0, quote!(#ops::repr(this, vm))),
         "__str__" => ("DunderStr", 0, quote!(#py_trait::py_str(receiver, vm))),
         "__hash__" => ("DunderHash", 0, quote!(#ops::hash(receiver, vm))),
@@ -246,6 +247,7 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
     };
     let segment = path.path.segments.last().expect("type paths are nonempty");
     let (variant, value) = match segment.ident.to_string().as_str() {
+        "PyValue" => return Ok(quote!(Some(this))),
         "PyStr" => (quote!(Str), quote!(value)),
         "PyBytes" => (quote!(Bytes), quote!(value)),
         "PyInt" => (quote!(Int), quote!(value)),

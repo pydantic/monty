@@ -1,7 +1,6 @@
 //! Shared helpers for Python's iteration protocol.
 //!
-//! Concrete iterator state lives beside its iterable type. This module only
-//! provides suspendable iterator validation and synchronous collection machinery.
+//! Concrete iterator state lives beside its iterable type.
 
 use monty_types::{ResourceError, ResourceTracker};
 
@@ -11,10 +10,19 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext},
+    py_attrs::PyAttrs,
+    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{Instance, PyTrait},
     value::{VALUE_SIZE, Value, ValueRead},
 };
+
+pub(crate) struct IteratorMethods;
+
+#[monty_macros::pyattrs(pytrait_adapters(__iter__, __next__))]
+impl<'h> PyAttrs<'h> for IteratorMethods {
+    type Receiver = PyValue<'h>;
+}
 
 /// Validates a user `__iter__` result after any suspension in the method.
 pub(crate) const ITER_SOURCE: &str = r"

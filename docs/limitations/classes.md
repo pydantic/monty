@@ -471,7 +471,7 @@ every construction request. Divergences:
         `TypeError: '{cls}' object is not reversible`. That matches CPython for a
         class defining neither `__reversed__` nor `__len__` + `__getitem__`, and
         diverges for one that does.
-- `__next__` is looked up on the class only, never the instance `__dict__`.
+- The `next()` builtin looks up `__next__` on the class.
 - **A `__contains__` returning a user instance is always `True`.** The result is
     coerced by Monty's truthiness, which reports every instance as truthy (see
     above), where CPython's `PyObject_IsTrue` consults the returned object's

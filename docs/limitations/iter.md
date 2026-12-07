@@ -4,7 +4,7 @@
 
 `iter(obj)` can suspend in `obj.__iter__()`.
 `for` loops, comprehensions, and `functools.reduce()` can suspend while acquiring or advancing an iterator.
-`next()` can suspend while advancing an iterator.
+`next()` and direct calls to `__next__()` can suspend while advancing an iterator.
 
 `list()`, `tuple()`, `set()`, `frozenset()`, `dict()`, `bytes()`, `collections.deque()`, `collections.Counter()`,
 and `collections.defaultdict()` can suspend while consuming an iterable.
@@ -28,9 +28,8 @@ inside that Python code.
 - `-t` accepts `for x in obj` (though not `a, b = obj`) for a class that opts out of iteration with `__iter__ = None`,
     which raises `TypeError` at runtime as it does in CPython.
 
-- Built-in iterators lack `__iter__` as an attribute, so `hasattr(iter([1]), '__iter__')` is `False`.
-    Container iterators, `map`, `filter`, and `itertools` iterators also lack `__next__` as an attribute; generators
-    expose it.
-    `iter()` and `next()` still work.
+- For native iterators such as list iterators and generators, bound `__iter__` and `__next__` methods report
+    `'builtin_function_or_method'` (CPython: `'method-wrapper'`).
+    Unbound methods report `'method_descriptor'` (CPython: `'wrapper_descriptor'`).
 
 - Iterator-specific attributes such as `__length_hint__` are not exposed.

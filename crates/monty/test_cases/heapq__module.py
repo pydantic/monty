@@ -64,6 +64,25 @@ assert list(merge([9, 5, 1], [8, 2], reverse=True)) == [9, 8, 5, 2, 1]
 assert list(merge([1, 2, 3], [])) == [1, 2, 3]
 assert list(merge(['x', 'yyy'], key=len)) == ['x', 'yyy']
 assert list(merge()) == []
+
+
+class OverriddenNext:
+    def __init__(self):
+        self.items = iter([1, 3])
+        self.__next__ = self.advance
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise AssertionError('merge used the class method')
+
+    def advance(self):
+        return next(self.items)
+
+
+assert list(merge(OverriddenNext(), [2, 4])) == [1, 2, 3, 4]
+
 # merge is lazy and reads each input only as far as it needs
 lazy = merge(iter([1, 3, 5]), iter([2, 4]))
 assert next(lazy) == 1
