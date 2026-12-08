@@ -31,8 +31,8 @@ These raise `NameError`:
 
 ## The `builtins` module
 
-`import builtins` gives a module whose attributes are the builtins above, the exception classes Monty implements
-(see [exceptions.md](exceptions.md)), and the constants `True`, `False`, `None`, `Ellipsis`, `NotImplemented` and
+`import builtins` gives a module whose attributes are the builtins above, the exception classes Monty exposes as
+builtin names (see [exceptions.md](exceptions.md)), and the constants `True`, `False`, `None`, `Ellipsis`, `NotImplemented` and
 `__debug__`.
 It differs from CPython's:
 
