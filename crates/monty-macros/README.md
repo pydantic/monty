@@ -31,16 +31,14 @@ struct DatetimeArgs {
     tzinfo: Value,
 }
 
-let args = DatetimeArgs::from_args(args, vm)?;
+let year = args.bind_in(vm, |args: &DatetimeArgs, _vm| Ok(args.year))?;
 ```
 
-The returned struct owns its fields.
-With `crate::heap::DropWithContext` in scope, use `with_defer_drop` to read the fields or
-`with_defer_drop_mut` to modify or take them.
-Rust infers the type of `args` in the closure `|args, vm|` from the receiver.
-For example, `unicodedata.name` reads `args.chr` and takes `args.default` if the character has no name.
-For a field of type `Value`, `take()` moves out the value and leaves `Value::Undefined` in the field.
-The guard releases the remaining fields when the closure returns, including on error.
+`ArgValues::bind_in` binds to the type of the closure's first parameter and lends it to the closure.
+Use `bind_in_mut` with `|args: &mut DatetimeArgs, vm|` to modify or take fields.
+On a field of type `Value`, `take()` moves out the value and leaves `Value::Undefined`.
+If binding fails, the closure is skipped.
+When the closure returns, including on error, the guard drops whatever the argument struct still owns.
 
 Fields must appear in Python signature order:
 `[pos_only…] [pos_or_keyword…] [varargs] [kw_only…] [varkwargs]`, with
