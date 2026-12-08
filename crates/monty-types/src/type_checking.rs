@@ -228,6 +228,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "dataclasses",
     "datetime",
     "decimal",
+    "difflib",
     "errno",
     "fnmatch",
     "functools",

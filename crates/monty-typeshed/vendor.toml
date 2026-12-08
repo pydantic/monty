@@ -34,6 +34,7 @@ files = [
     "dataclasses.pyi",
     "datetime.pyi",
     "decimal.pyi",
+    "difflib.pyi",
     "enum.pyi",
     "errno.pyi",
     "fnmatch.pyi",

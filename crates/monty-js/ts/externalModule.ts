@@ -133,6 +133,7 @@ const SANDBOX_MODULES = new Set([
   'dataclasses',
   'datetime',
   'decimal',
+  'difflib',
   'errno',
   'fnmatch',
   'functools',

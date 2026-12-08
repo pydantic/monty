@@ -98,6 +98,7 @@ The following modules are present.
 | `dataclasses`   | [dataclasses.md](dataclasses.md)                  |
 | `datetime`      | [datetime.md](datetime.md)                        |
 | `decimal`       | [decimal.md](decimal.md)                          |
+| `difflib`       | [modules.md](modules.md#vendored-cpython-modules) |
 | `errno`         | [errno.md](errno.md)                              |
 | `fnmatch`       | [fnmatch.md](fnmatch.md)                          |
 | `functools`     | [functools.md](functools.md)                      |
@@ -135,7 +136,7 @@ The following modules are present.
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `heapq`, `html`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.
+`colorsys`, `difflib`, `heapq`, `html`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 Absent names raise `AttributeError` at runtime and generally fail type checking too.
