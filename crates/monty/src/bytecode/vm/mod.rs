@@ -821,6 +821,9 @@ pub struct VM<'h> {
     /// This allows us to find the correct exception handler when an error occurs.
     instruction_ip: usize,
 
+    /// Wraps every 256 instructions across nested `run()` calls. Not snapshotted.
+    dispatch_countdown: u8,
+
     /// Scheduler for task management and call ID allocation.
     ///
     /// Always present — owns `next_call_id` (used by both sync and async paths)
@@ -932,6 +935,7 @@ impl<'h> VM<'h> {
             print_writer,
             exception_stack: Vec::new(),
             instruction_ip: 0,
+            dispatch_countdown: 0,
             scheduler: Scheduler::new(),
             ext_function_load_ip: None, // Set by LoadGlobalCallable
             module_code: &program.module_code,
@@ -1009,6 +1013,7 @@ impl<'h> VM<'h> {
             print_writer,
             exception_stack: snapshot.exception_stack,
             instruction_ip: snapshot.instruction_ip,
+            dispatch_countdown: 0,
             scheduler: snapshot.scheduler,
             module_code: &program.module_code,
             ext_function_load_ip: None,
@@ -1283,38 +1288,17 @@ impl<'h> VM<'h> {
     /// The current frame is stored separately from its suspended callers, so
     /// dispatch updates its authoritative instruction pointer directly.
     fn run(&mut self) -> Result<FrameExit, RunError> {
-        /// How often (in instructions) the dispatch loop runs its periodic
-        /// work: the full `check_memory_time` and the GC-scheduling probe.
-        /// The checkpoint reads the clock when limits are armed, so this sets
-        /// the entire cost of limit enforcement — ~40% on tight loops at 10,
-        /// ~2% at u8::MAX (see the `_limits` benchmarks) — while detection
-        /// latency stays sub-µs. Native ops poll internally and the host-turn
-        /// epilogue re-checks, so only this dispatch cadence rides on it.
-        /// The countdown is per-`run()`, so `evaluate_function` re-entry
-        /// restarts it — a native loop calling a shorter callback reaches no
-        /// checkpoint at all and must poll the tracker itself.
-        const CHECK_INTERVAL: u8 = u8::MAX;
-
-        // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the
-        // host boundary), so with none configured the whole checkpoint reduces
-        // to this one hoisted, well-predicted branch per instruction.
+        // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the host boundary).
         let check_limits = self.heap.tracker().has_memory_time_limit();
         // Likewise hoisted: only a `Callback` writer can buffer, so every other
         // variant skips the poll — and the clock read behind it — entirely.
         let poll_print = self.print_writer.wants_poll();
 
-        let mut countdown = CHECK_INTERVAL;
-
         loop {
-            // One decrement-and-branch per instruction; the periodic work
-            // runs every `CHECK_INTERVAL`-th, outlined to keep the hot loop
-            // small. GC triggering is allocation-count-based (intervals in
-            // the hundreds), so probing it a few instructions late is
-            // immaterial.
-            if let Some(c) = countdown.checked_sub(1) {
-                countdown = c;
-            } else {
-                countdown = CHECK_INTERVAL;
+            self.dispatch_countdown = self.dispatch_countdown.wrapping_sub(1);
+            if self.dispatch_countdown == 0 {
+                // A nested run may not have dispatched an opcode in this frame yet.
+                self.instruction_ip = self.current_frame.ip;
                 try_catch!(self, self.dispatch_checkpoint(check_limits, poll_print));
             }
 

@@ -41,7 +41,7 @@ use crate::{
         LazyHeapSet, Slice, Type, TypeRef,
         key_hash::hash_or_culprit,
         list::repr_sequence_fmt,
-        slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
     },
     value::{VALUE_SIZE, Value},
 };
@@ -698,27 +698,11 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
     /// Raises ValueError if the value is not found.
     #[pymethod(Index)]
     fn index<'h>(tuple: &HeapRead<'h, Tuple>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let pos_args = args.into_pos_only("tuple.index", vm.heap)?;
-        defer_drop!(pos_args, vm);
-
+        let (value, start, stop) = sequence_index_args(args, "tuple.index", vm)?;
+        defer_drop!(value, vm);
         let len = tuple.get(vm.heap).as_slice().len();
-        let (value, start, end) = match pos_args.as_slice() {
-            [] => return Err(ExcType::type_error_at_least("tuple.index", 1, 0)),
-            [value] => (value, 0, len),
-            [value, start_arg] => {
-                let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
-                (value, start, len)
-            }
-            [value, start_arg, end_arg] => {
-                let start = normalize_sequence_index(value_to_i64_bound(start_arg, vm)?, len);
-                let end = normalize_sequence_index(value_to_i64_bound(end_arg, vm)?, len).max(start);
-                (value, start, end)
-            }
-            other => return Err(ExcType::type_error_at_most("tuple.index", 3, other.len())),
-        };
-
-        // Nested short offset searches may never reach an iterator checkpoint.
-        vm.heap.tracker().check_time()?;
+        let start = normalize_sequence_index(start, len);
+        let end = normalize_sequence_index(stop, len).max(start);
 
         let mut iter = tuple.iter(vm)?;
         // Excluded prefix entries need neither equality calls nor reference-count traffic.

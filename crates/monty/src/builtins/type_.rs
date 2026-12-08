@@ -270,8 +270,6 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
     defer_drop!(hook, vm);
     let mut guard = DropGuard::new(kwargs, vm);
     let (_, vm) = guard.as_parts_mut();
-    // Re-entry restarts the dispatch countdown, so poll before running a class hook.
-    vm.heap.tracker().check_time()?;
     let callable = if descriptor::has_get(hook, vm) {
         descriptor::get(hook, None, class_id, vm)?.require_synchronous(vm)?
     } else {

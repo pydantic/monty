@@ -490,9 +490,7 @@ fn fill_unbound_fields(method_id: HeapId, slots: &mut [Option<Value>], vm: &mut 
     let plan = snapshot_field_inits(method_id, slots, vm);
     defer_drop_mut!(plan, vm);
     for idx in 0..plan.len() {
-        // Each factory re-enters `run()` with a fresh dispatch countdown, so a
-        // short one reaches no checkpoint: this is the construction's only clock
-        // poll, as it is for the sorting key loop.
+        // Defaults and native factories need not dispatch any bytecode.
         vm.heap.tracker().check_time_every(idx)?;
         if slots[idx].is_some() {
             continue;
