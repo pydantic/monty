@@ -112,9 +112,7 @@ pub(crate) trait FromValue: Sized {
         ExcType::type_error(format!("expected {expected}, not {got}"))
     }
 
-    /// Drop the *extracted* value (i.e. `Self`) so refcounts stay balanced
-    /// when generated `from_args` code aborts after extracting one field but
-    /// before completing the struct.
+    /// Releases a converted field when binding fails or the bound argument struct is dropped with its context.
     ///
     /// For primitives this is a no-op; for `Value` / [`StrArg`] it decrements
     /// the held reference.

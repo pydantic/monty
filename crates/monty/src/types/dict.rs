@@ -2205,17 +2205,11 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Get)]
     fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (key, default) = args.get_one_two_args("get", vm.heap)?;
-        // Release both arguments if hashing or equality raises.
-        let mut pending = DropGuard::new((key, default), vm);
-        let ((key, _), vm) = pending.as_parts();
-        if let Some(value) = this.dict_get(key, vm)? {
-            Ok(value)
-        } else {
-            let ((key, default), vm) = pending.into_parts();
-            key.drop_with(vm);
-            Ok(default.unwrap_or(Value::None))
-        }
+        DropGuard::new(args.get_one_two_args("get", vm.heap)?, vm).with_mut(|(key, default), vm| {
+            Ok(this
+                .dict_get(key, vm)?
+                .unwrap_or_else(|| default.take().unwrap_or(Value::None)))
+        })
     }
 
     #[pymethod(Keys)]
@@ -2244,30 +2238,17 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Pop)]
     fn pop<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        // dict.pop() accepts 1 or 2 arguments (key, optional default)
-        let (key, default) = args.get_one_two_args("pop", vm.heap)?;
-        defer_drop!(key, vm);
-        let mut default_guard = DropGuard::new(default, vm);
-        let vm = default_guard.ctx();
-        // CPython skips hashing the key when popping from an empty dict.
-        let popped = if this.get(vm.heap).is_empty() {
-            None
-        } else {
-            this.pop(key, vm)?
-        };
-        if let Some((old_key, value)) = popped {
-            // Drop the old key - we don't need it
-            old_key.drop_with(vm);
-            Ok(value)
-        } else {
-            let (default, vm) = default_guard.into_parts();
-            // No matching key - return default if provided, else KeyError
-            if let Some(d) = default {
-                Ok(d)
+        DropGuard::new(args.get_one_two_args("pop", vm.heap)?, vm).with_mut(|(key, default), vm| {
+            // CPython skips hashing the key when popping from an empty dict.
+            if !this.get(vm.heap).is_empty()
+                && let Some((stored_key, value)) = this.pop(key, vm)?
+            {
+                stored_key.drop_with(vm);
+                Ok(value)
             } else {
-                Err(ExcType::key_error(key, vm))
+                default.take().ok_or_else(|| ExcType::key_error(key, vm))
             }
-        }
+        })
     }
 
     #[pymethod(Clear)]
@@ -2291,28 +2272,26 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Setdefault)]
     fn setdefault<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (key, default) = args.get_one_two_args("setdefault", vm.heap)?;
-        // Hashing/equality can raise before either argument is stored.
-        let mut pending = DropGuard::new((key, default), vm);
-        let ((key, _), vm) = pending.as_parts();
-        let (found, hash) = this.find_index_hash(key, vm)?;
-        if let Some(slot) = found {
-            Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
-        } else {
-            // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
-            this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
-            let ((key, default), vm) = pending.into_parts();
-            let default = default.unwrap_or(Value::None);
-            let result = default.clone_with_heap(vm.heap);
-            let dict = this.get_mut(vm.heap);
-            dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
-            dict.table.push(DictEntry {
-                key,
-                value: default,
-                hash,
-            });
-            Ok(result)
-        }
+        DropGuard::new(args.get_one_two_args("setdefault", vm.heap)?, vm).with_mut(|(key, default), vm| {
+            let (found, hash) = this.find_index_hash(key, vm)?;
+            if let Some(slot) = found {
+                Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
+            } else {
+                // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
+                this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
+                let key = key.take();
+                let default = default.take().unwrap_or(Value::None);
+                let result = default.clone_with_heap(vm.heap);
+                let dict = this.get_mut(vm.heap);
+                dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
+                dict.table.push(DictEntry {
+                    key,
+                    value: default,
+                    hash,
+                });
+                Ok(result)
+            }
+        })
     }
 
     #[pymethod(Popitem)]
