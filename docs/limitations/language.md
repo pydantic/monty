@@ -85,6 +85,14 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
 - Only Rust hosts can change the threshold, with `CompileOptions { source_scan_threshold: n, ..CompileOptions::default() }`
     (`0` scans every source, `usize::MAX` never scans); Python and JavaScript sessions use the default.
 
+## Compilation size limits
+
+- Source larger than 4,294,967,295 UTF-8 bytes raises `SyntaxError`.
+- Monty limits each scope to 65,535 distinct names, each call to 255 explicit positional and 255 explicit keyword arguments, and each unpacking level to 255 targets.
+    See [comprehensions](comprehensions.md) and [pattern matching](match.md#parse-time-checks) for their separate limits.
+- A `finally` block that needs more than 1,024 copies of its body at compile time raises `SyntaxError`.
+    CPython has no equivalent limit.
+
 ## Imports
 
 - Imports can load bundled modules, [host modules](modules.md#host-modules) and

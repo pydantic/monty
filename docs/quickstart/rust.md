@@ -61,7 +61,7 @@ Off Linux a CPU-mode `ResourceTracker` charges elapsed time instead, so check it
 CPU-mode [`PoolConfig::subprocess`](../api/rust/monty-pool.md#poolconfig) pools independently measure child process CPU.
 They require a finite `PoolConfig::request_timeout` as a wall deadline.
 Remote deployments enable CPU enforcement in the server's local subprocess pool; remote clients adopt its clock.
-See [resource limits](../resource-limits.md#time) for platform support, sampling, fallback, and snapshot compatibility.
+See [the CPU execution clock](../resource-limits.md#cpu-execution-clock) for platform support, fallback and snapshot compatibility.
 
 A Monty process can never be made fully crash-proof against memory errors — a stack-overflow abort or an allocator abort
 takes the whole process down.
@@ -262,6 +262,11 @@ See [errno limitations](../limitations/errno.md) for differences from host CPyth
 
 ### Resource limits
 
+For in-process use, add `monty-alloc` as a dependency if you plan to set `max_memory`.
+Before running with a memory budget, follow the [`monty-alloc` setup example](https://docs.rs/monty-alloc/latest/monty_alloc/#monty-alloc) to install the global allocator and arm its hard ceiling.
+
+This example sets a feed time limit and leaves the other settings at their defaults:
+
 ```rust
 use std::time::Duration;
 
@@ -269,7 +274,6 @@ use monty::MontyRun;
 use monty_types::{CompileOptions, PrintWriter, ResourceLimits, ResourceTracker};
 
 let limits = ResourceLimits {
-    max_memory: Some(10 * 1024 * 1024),
     max_feed_duration: Some(Duration::from_millis(20)),
     ..ResourceLimits::default()
 };

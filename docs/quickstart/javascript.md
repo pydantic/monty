@@ -528,7 +528,7 @@ Differences from the native path:
 - **`binaryPath` is ignored.** The bundled WASM asset is used instead.
 - **OS diagnostics are backend-specific.** Browser crashes have no OS exit status.
     A hard allocator limit traps WASM and raises `MontyCrashedError`, not the native worker's classified `MemoryError`;
-    see [allocator limits](../limitations/resource_limits.md#exceeding-max_memory-in-a-worker-pools).
+    see [worker memory limits](../resource-limits.md#memory).
 - **Prints are buffered per turn** rather than streamed live.
 
 ## TypeScript reference

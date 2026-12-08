@@ -67,6 +67,8 @@ Missing arguments to `Pattern.search`, `match`, `fullmatch`, `findall`, and `fin
 `Pattern.search() takes exactly one argument (0 given)`, rather than CPython's
 `search() missing required argument 'string' (pos 1)`.
 
+A search already running in the regex engine cannot be interrupted by a [duration check](../resource-limits.md#time).
+
 ## `re.Match` objects
 
 Attributes: `re`, `string`.

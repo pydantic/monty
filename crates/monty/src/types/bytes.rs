@@ -623,9 +623,8 @@ fn rfinder_for<'n>(needle: &'n [u8], haystack: &[u8]) -> Option<FinderRev<'n>> {
 /// Chunks overlap by `needle.len() - 1` so boundary-straddling matches are
 /// found; the stride never drops below the needle length so that overlap cannot
 /// dominate. Above that floor a chunk spans up to `2 * needle.len()`, so a long
-/// needle widens the time-limit overshoot — unavoidable, since a window
-/// shorter than the needle cannot hold a match. See
-/// `limitations/resource_limits.md`.
+/// needle widens the time-limit overshoot — a window shorter than the
+/// needle cannot hold a match.
 ///
 /// Takes the [`Finder`] by reference because constructing one runs Two-Way
 /// preprocessing over the needle; callers scanning in a loop (counting,

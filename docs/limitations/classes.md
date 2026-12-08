@@ -162,7 +162,7 @@ order and error wording, but with these divergences:
     For example, Monty may reject a nested repr of a long linked list that CPython can render.
     The same fixed limit applies to synchronous callbacks (such as `sorted(key=...)`), arithmetic and subscript
     dunders, and chains of callable instances stored as class-level `__call__` members.
-    Descriptor-mediated chains have [a separate limit](resource_limits.md#recursion); recursion through a Python
+    Descriptor-mediated chains have [a separate limit](../resource-limits.md#recursion); recursion through a Python
     function used as `__call__` counts against the ordinary Python recursion limit.
 - **Same-name collision is rejected, not resolved.** When an enclosing-function
     local and a class variable share a name *and* a method or nested class

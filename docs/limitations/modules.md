@@ -218,7 +218,7 @@ Differences from CPython:
 - An unreadable module file is skipped rather than raising `PermissionError`, so the import raises
     `ModuleNotFoundError` when no later candidate exists.
 - Each module the cache lacks costs one `import` call, one suspension against
-    [`max_suspensions`](resource_limits.md#suspensions), however many files the host reads.
+    [`max_suspensions`](../resource-limits.md#suspensions), however many files the host reads.
 - A worker or binding from a release before file imports leaves the search out, so a mixed pairing raises
     `ModuleNotFoundError` for every module file.
 - A file module is cached for the session by its dotted name, but there is no `sys.modules` or `importlib`, so nothing

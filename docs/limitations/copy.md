@@ -66,7 +66,7 @@ compiled patterns, classes, functions — behave identically.
 
 At a recursion limit of 1000, `deepcopy()` can copy a list nested 999 levels deep in Monty, versus 498 in CPython.
 If each level nests a tuple inside a list, the respective limits are 499 and 249.
-For deeply nested dicts or class instances, [the worker can crash before raising `RecursionError`](resource_limits.md#recursion).
+For deeply nested dicts or class instances, [the worker can crash before raising `RecursionError`](../resource-limits.md#recursion).
 
 ## Copying a `random.Random`
 
