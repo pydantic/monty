@@ -24,36 +24,35 @@ use crate::{
 /// - `flush`: whether to flush the stream (accepted but ignored — Monty
 ///   doesn't buffer stdout)
 pub fn builtin_print(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let args = PrintArgs::from_args(args, vm)?;
-    defer_drop!(args, vm);
+    args.bind_in(vm, |args: &PrintArgs, vm| {
+        // `sep` and `end` are checked before `file` because CPython reports them in
+        // that order: `print(x, sep=1, file=3)` raises about `sep`, not the file.
+        let sep_str = extract_string_kwarg(&args.sep, "sep", vm)?;
+        let end_str = extract_string_kwarg(&args.end, "end", vm)?;
+        let target = print_target(&args.file, vm)?;
 
-    // `sep` and `end` are checked before `file` because CPython reports them in
-    // that order: `print(x, sep=1, file=3)` raises about `sep`, not the file.
-    let sep_str = extract_string_kwarg(&args.sep, "sep", vm)?;
-    let end_str = extract_string_kwarg(&args.end, "end", vm)?;
-    let target = print_target(&args.file, vm)?;
-
-    let mut first = true;
-    for value in &args.objects {
-        if first {
-            first = false;
-        } else {
-            target.write_or_push(sep_str.as_deref(), ' ', vm)?;
+        let mut first = true;
+        for value in &args.objects {
+            if first {
+                first = false;
+            } else {
+                target.write_or_push(sep_str.as_deref(), ' ', vm)?;
+            }
+            let s = value.py_str(vm)?;
+            defer_drop!(s, vm);
+            match &target {
+                // Resolve the `str` `Value` against the heap/interns tables directly so
+                // the `&str` borrow stays disjoint from the `&mut vm.print_writer` write.
+                PrintTarget::Output(stream) => vm.print_writer.write(
+                    *stream,
+                    s.as_str_heap(vm.heap, vm.interns).expect("py_str returns str").into(),
+                )?,
+                PrintTarget::Stream(stream) => write_to_stream(stream, s.clone_with_heap(vm.heap), vm)?,
+            }
         }
-        let s = value.py_str(vm)?;
-        defer_drop!(s, vm);
-        match &target {
-            // Resolve the `str` `Value` against the heap/interns tables directly so
-            // the `&str` borrow stays disjoint from the `&mut vm.print_writer` write.
-            PrintTarget::Output(stream) => vm.print_writer.write(
-                *stream,
-                s.as_str_heap(vm.heap, vm.interns).expect("py_str returns str").into(),
-            )?,
-            PrintTarget::Stream(stream) => write_to_stream(stream, s.clone_with_heap(vm.heap), vm)?,
-        }
-    }
-    target.write_or_push(end_str.as_deref(), '\n', vm)?;
-    Ok(Value::None)
+        target.write_or_push(end_str.as_deref(), '\n', vm)?;
+        Ok(Value::None)
+    })
 }
 
 /// Where `print()` writes: the host's output streams, or an in-memory stream.

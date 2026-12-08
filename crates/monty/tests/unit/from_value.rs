@@ -79,10 +79,13 @@ fn bound_args_release_remaining_fields_on_error() {
             vec![value.clone_with_heap(vm.heap)],
             KwargsValues::Pairs(vec![(value.clone_with_heap(vm.heap), value)]),
         );
-        let args = HeapKeywordArgs::from_args(args, vm).unwrap();
-        let result: Result<(), Value> = args.with_defer_drop_mut(vm, |args, _| Err(args.as_integer_ratio.take()));
-        let taken = result.unwrap_err();
+        let mut taken = Value::Undefined;
+        let result: RunResult<()> = args.bind_in_mut(vm, |args: &mut HeapKeywordArgs, _| {
+            taken = args.as_integer_ratio.take();
+            Err(ExcType::value_error("handler failed"))
+        });
         defer_drop!(taken, vm);
+        assert!(result.is_err());
         assert_eq!(taken.ref_id(), Some(id));
         assert_eq!(vm.heap.get_refcount(id), 1);
     });

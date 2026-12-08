@@ -26,6 +26,11 @@ use crate::{
     value::Value,
 };
 
+/// Binds a native signature with a name declared in `#[from_args]`.
+pub(crate) trait FromArgs: Sized + for<'h> DropWithContext<VM<'h>> {
+    fn from_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Self>;
+}
+
 /// Type for method call arguments.
 ///
 /// Uses specific variants for common cases (0-2 arguments).
@@ -41,6 +46,26 @@ pub(crate) enum ArgValues {
 }
 
 impl ArgValues {
+    /// Binds the arguments, lends them to the closure, and drops them when it returns.
+    #[inline]
+    pub(crate) fn bind_in<'h, A: FromArgs, R>(
+        self,
+        vm: &mut VM<'h>,
+        f: impl FnOnce(&A, &mut VM<'h>) -> RunResult<R>,
+    ) -> RunResult<R> {
+        A::from_args(self, vm)?.with_defer_drop(vm, f)
+    }
+
+    /// Binds and lends the arguments mutably, then drops the fields the closure leaves behind.
+    #[inline]
+    pub(crate) fn bind_in_mut<'h, A: FromArgs, R>(
+        self,
+        vm: &mut VM<'h>,
+        f: impl FnOnce(&mut A, &mut VM<'h>) -> RunResult<R>,
+    ) -> RunResult<R> {
+        A::from_args(self, vm)?.with_defer_drop_mut(vm, f)
+    }
+
     /// Checks that zero arguments were passed.
     ///
     /// On error, properly drops all contained values to maintain reference counts.
