@@ -2422,6 +2422,41 @@ fn list_new_checks_subtype_diagnostic_allocation() {
 }
 
 #[test]
+fn str_method_diagnostics_check_allocation() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "cls = type('Example' + str(12345), (), {})\nobj = cls()",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    for (expression, message) in [
+        (
+            "str.__new__(cls)",
+            "str.__new__(Example12345): Example12345 is not a subtype of str",
+        ),
+        (
+            "str.__new__(obj)",
+            "str.__new__(X): X is not a type object (Example12345)",
+        ),
+        (
+            "str.__format__('', obj)",
+            "__format__() argument must be str, not Example12345",
+        ),
+    ] {
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(32));
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+
+        *repl.tracker_mut() = ResourceTracker::default();
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::TypeError, "{expression}");
+        assert_eq!(error.message(), Some(message));
+    }
+}
+
+#[test]
 fn native_repr_descriptor_checks_buffer_growth() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run("items = [1, 2, 3]", vec![], PrintWriter::Disabled)

@@ -5,7 +5,13 @@ mod heap_str;
 mod inline_str;
 mod iterator;
 
-use std::{fmt::Write, iter, mem, ops::Range, str, str::FromStr};
+use std::{
+    fmt::{self, Write},
+    iter, mem,
+    ops::Range,
+    str,
+    str::FromStr,
+};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
@@ -26,7 +32,7 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
@@ -329,19 +335,22 @@ pub(crate) fn str_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         Some(TypeRef::Native(Type::Str)) => PyStr::init(vm, args),
         Some(ty) => {
             args.drop_with(vm);
-            let name = ty.dunder_name(vm.heap, vm.interns);
-            Err(ExcType::type_error(format!(
-                "str.__new__({name}): {name} is not a subtype of str"
-            )))
+            let name = ty.dunder_name_ref(vm.heap, vm.interns);
+            str_method_type_error(vm, format_args!("str.__new__({name}): {name} is not a subtype of str"))
         }
         None => {
             args.drop_with(vm);
-            Err(ExcType::type_error(format!(
-                "str.__new__(X): X is not a type object ({})",
-                class.py_type_name(vm)
-            )))
+            let name = class.py_type_name_ref(vm);
+            str_method_type_error(vm, format_args!("str.__new__(X): X is not a type object ({name})"))
         }
     }
+}
+
+/// Charges diagnostic growth to the tracker and transfers the buffer to the exception.
+fn str_method_type_error(vm: &VM<'_>, args: fmt::Arguments<'_>) -> RunResult<Value> {
+    let mut message = StringBuilder::new(vm.heap.tracker());
+    message.push_fmt(args)?;
+    Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
 }
 
 impl PyObjectIdentity for PyStr<'_> {
@@ -763,12 +772,10 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             .reject_kwargs("str.__format__", vm.heap)?
             .get_one_arg("str.__format__", vm.heap)?;
         defer_drop!(spec, vm);
-        let spec = spec.as_str(vm).ok_or_else(|| {
-            ExcType::type_error(format!(
-                "__format__() argument must be str, not {}",
-                spec.py_type_name(vm)
-            ))
-        })?;
+        let Some(spec) = spec.as_str(vm) else {
+            let name = spec.py_type_name_ref(vm);
+            return str_method_type_error(vm, format_args!("__format__() argument must be str, not {name}"));
+        };
         let formatted = vm.format_runtime_string(s.as_str(vm), spec)?;
         Ok(Value::from_str(formatted, vm.heap))
     }
