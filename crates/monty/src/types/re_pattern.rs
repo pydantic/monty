@@ -637,7 +637,7 @@ fn append_replacement(
         }
         start = end;
     }
-    Ok(output.push_slice(&replacement.literals[start..])?)
+    output.push_slice(&replacement.literals[start..])
 }
 
 /// A mixed template's inner join starts with a literal (even when empty), then skips
