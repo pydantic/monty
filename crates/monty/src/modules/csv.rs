@@ -399,12 +399,12 @@ fn forwarded_args(f: Value, dialect: Value, args: Vec<Value>, kwds: KwargsValues
 struct DictWriterArgs {
     f: Value,
     fieldnames: Value,
-    #[from_args(default = None)]
-    restval: Option<Value>,
-    #[from_args(default = None)]
-    extrasaction: Option<Value>,
-    #[from_args(default = None)]
-    dialect: Option<Value>,
+    #[from_args(default = static_str(StaticStrings::EmptyString, vm))]
+    restval: Value,
+    #[from_args(default = static_str(StaticStrings::Raise, vm))]
+    extrasaction: Value,
+    #[from_args(default = excel_name(vm))]
+    dialect: Value,
     #[from_args(varargs)]
     args: Vec<Value>,
     #[from_args(varkwargs)]
@@ -413,37 +413,25 @@ struct DictWriterArgs {
 
 /// Builds a `csv.DictWriter`; the wrapped `_csv.writer` gets `f`, `dialect` and the extras.
 pub(crate) fn dict_writer_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DictWriterArgs {
-        f,
-        fieldnames,
-        restval,
-        extrasaction,
-        dialect,
-        args,
-        kwds,
-    } = DictWriterArgs::from_args(args, vm)?;
-    let restval = restval.unwrap_or_else(|| static_str(StaticStrings::EmptyString, vm));
-    let extrasaction = extrasaction.unwrap_or_else(|| static_str(StaticStrings::Raise, vm));
-    let dialect = dialect.unwrap_or_else(|| excel_name(vm));
-    // Everything is guarded before the first fallible step, so any rejection releases it all.
-    let dialect_arg = dialect.clone_with_heap(vm.heap);
-    let mut owned = DropGuard::new(
-        (
-            [fieldnames, restval, extrasaction],
-            forwarded_args(f, dialect_arg, args, kwds),
-        ),
-        vm,
-    );
-    let (([fieldnames, _, extrasaction], _), vm) = owned.as_parts_mut();
-    materialize_fieldnames(fieldnames, vm)?;
-    let lowered = check_extrasaction(extrasaction, vm)?;
-    mem::replace(extrasaction, lowered).drop_with(vm);
-    let ((owned_values, writer_args), vm) = owned.into_parts();
-    let mut owned = DropGuard::new(owned_values, vm);
-    let (_, vm) = owned.as_parts_mut();
-    let writer = call_writer(vm, writer_args)?;
-    let ([fieldnames, restval, extrasaction], vm) = owned.into_parts();
-    Ok(CsvObject::DictWriter(DictWriter::new(writer, fieldnames, restval, extrasaction)).allocate(vm))
+    DictWriterArgs::from_args(args, vm)?.with_defer_drop_mut(vm, |args, vm| {
+        materialize_fieldnames(&mut args.fieldnames, vm)?;
+        let lowered = check_extrasaction(&args.extrasaction, vm)?;
+        mem::replace(&mut args.extrasaction, lowered).drop_with(vm);
+        let writer_args = forwarded_args(
+            args.f.take(),
+            args.dialect.take(),
+            mem::take(&mut args.args),
+            mem::replace(&mut args.kwds, KwargsValues::Empty),
+        );
+        let writer = call_writer(vm, writer_args)?;
+        let dict_writer = DictWriter::new(
+            writer,
+            args.fieldnames.take(),
+            args.restval.take(),
+            args.extrasaction.take(),
+        );
+        Ok(CsvObject::DictWriter(dict_writer).allocate(vm))
+    })
 }
 
 /// `if fieldnames is not None and iter(fieldnames) is fieldnames: fieldnames = list(fieldnames)`,
