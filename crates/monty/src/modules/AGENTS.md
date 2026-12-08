@@ -88,11 +88,11 @@ struct NormalizeArgs {
 }
 ```
 
-The normalization handler borrows both fields with `bind_in`.
+The normalization handler borrows both fields with `bind`.
 The guard releases both strings if parsing the form raises.
 
 ```rust
-args.bind_in(vm, |args: &NormalizeArgs, vm| {
+args.bind(vm, |args: &NormalizeArgs, vm| {
     let form = NormForm::parse(args.form.as_str(vm))?;
     normalize_with(form, args.unistr.as_str(vm), vm.heap)
 })

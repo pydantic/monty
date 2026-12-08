@@ -31,7 +31,7 @@ struct SumArgs {
 /// The default start value is 0. Str and bytes start values are explicitly
 /// rejected, pointing at `''.join(seq)` / `b''.join(seq)` instead.
 pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    args.bind_in_mut(vm, |args: &mut SumArgs, vm| {
+    args.bind_mut(vm, |args: &mut SumArgs, vm| {
         let iter = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?;
         defer_drop!(iter, vm);
         let mut iter = iter.read(vm);

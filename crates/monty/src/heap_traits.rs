@@ -85,6 +85,11 @@ pub(crate) trait DropWithContext<C: ?Sized> {
     }
 }
 
+impl<C: ?Sized> DropWithContext<C> for () {
+    #[inline]
+    fn drop_with(self, _ctx: &mut C) {}
+}
+
 impl<C, U: DropWithContext<C>> DropWithContext<C> for Option<U> {
     #[inline]
     fn drop_with(self, ctx: &mut C) {

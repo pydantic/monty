@@ -1,6 +1,7 @@
 mod bind_native;
 mod bind_python;
 mod from_value;
+mod positional;
 
 use std::{mem, slice, vec::IntoIter};
 
@@ -13,6 +14,7 @@ use monty_types::{
     CallArgs,
     unstable::{self, MontyNode},
 };
+pub(crate) use positional::{FromPosArgs, One, OneOrTwo, Two, ZeroOrOne};
 
 use crate::{
     bytecode::VM,
@@ -26,7 +28,7 @@ use crate::{
     value::Value,
 };
 
-/// Binds a native signature with a name declared in `#[from_args]`.
+/// Extracts owned arguments for a native signature.
 pub(crate) trait FromArgs: Sized + for<'h> DropWithContext<VM<'h>> {
     fn from_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Self>;
 }
@@ -48,7 +50,7 @@ pub(crate) enum ArgValues {
 impl ArgValues {
     /// Binds the arguments, lends them to the closure, and drops them when it returns.
     #[inline]
-    pub(crate) fn bind_in<'h, A: FromArgs, R>(
+    pub(crate) fn bind<'h, A: FromArgs, R>(
         self,
         vm: &mut VM<'h>,
         f: impl FnOnce(&A, &mut VM<'h>) -> RunResult<R>,
@@ -58,12 +60,34 @@ impl ArgValues {
 
     /// Binds and lends the arguments mutably, then drops the fields the closure leaves behind.
     #[inline]
-    pub(crate) fn bind_in_mut<'h, A: FromArgs, R>(
+    pub(crate) fn bind_mut<'h, A: FromArgs, R>(
         self,
         vm: &mut VM<'h>,
         f: impl FnOnce(&mut A, &mut VM<'h>) -> RunResult<R>,
     ) -> RunResult<R> {
         A::from_args(self, vm)?.with_defer_drop_mut(vm, f)
+    }
+
+    /// Binds positional arguments and drops them when the closure returns.
+    #[inline]
+    pub(crate) fn bind_pos<'h, A: FromPosArgs, R>(
+        self,
+        name: &str,
+        vm: &mut VM<'h>,
+        f: impl FnOnce(&A, &mut VM<'h>) -> RunResult<R>,
+    ) -> RunResult<R> {
+        A::from_pos_args(self, name, vm.heap)?.with_defer_drop(vm, f)
+    }
+
+    /// Binds positional arguments mutably and drops what the closure leaves behind.
+    #[inline]
+    pub(crate) fn bind_pos_mut<'h, A: FromPosArgs, R>(
+        self,
+        name: &str,
+        vm: &mut VM<'h>,
+        f: impl FnOnce(&mut A, &mut VM<'h>) -> RunResult<R>,
+    ) -> RunResult<R> {
+        A::from_pos_args(self, name, vm.heap)?.with_defer_drop_mut(vm, f)
     }
 
     /// Checks that zero arguments were passed.
