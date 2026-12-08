@@ -513,6 +513,26 @@ assert datetime.date(2024, 6, 10).weekday() == 0
 assert datetime.date(2024, 6, 10).isoweekday() == 1
 assert datetime.datetime(2024, 6, 15, 12, 0).weekday() == 5
 
+# === date.ctime / datetime.ctime ===
+assert datetime.date(2024, 1, 1).ctime() == 'Mon Jan  1 00:00:00 2024'
+assert datetime.date(2024, 6, 15).ctime() == 'Sat Jun 15 00:00:00 2024'
+assert datetime.date(1, 1, 1).ctime() == 'Mon Jan  1 00:00:00 0001'
+assert datetime.datetime(2024, 12, 25, 5, 6, 7, 999999).ctime() == 'Wed Dec 25 05:06:07 2024'
+# The zone is ignored, and `date.ctime` reads only the date of a datetime.
+_plus_five = datetime.timezone(datetime.timedelta(hours=5))
+assert datetime.datetime(2024, 3, 10, 23, 59, 59, tzinfo=_plus_five).ctime() == 'Sun Mar 10 23:59:59 2024'
+assert datetime.date.ctime(datetime.datetime(2024, 1, 1, 5, 6, 7)) == 'Mon Jan  1 00:00:00 2024'
+for compute, message in [
+    (lambda: datetime.date(2024, 1, 1).ctime(1), 'date.ctime() takes no arguments (1 given)'),
+    (lambda: datetime.datetime(2024, 1, 1).ctime(1), 'datetime.ctime() takes no arguments (1 given)'),
+    (lambda: datetime.date(2024, 1, 1).ctime(x=1), 'date.ctime() takes no keyword arguments'),
+]:
+    try:
+        compute()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == message
+
 # === date.timetuple / datetime.timetuple ===
 
 tt = datetime.date(2024, 2, 29).timetuple()

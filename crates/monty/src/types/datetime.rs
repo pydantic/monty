@@ -1248,6 +1248,12 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         Ok(Value::from_str(formatted, vm.heap))
     }
 
+    #[pymethod(Ctime)]
+    fn ctime<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("datetime.ctime", vm.heap)?;
+        Ok(Value::from_str(date::format_ctime(this.get(vm.heap).naive), vm.heap))
+    }
+
     #[pymethod(Replace)]
     fn replace<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         this.replace(vm, args)
