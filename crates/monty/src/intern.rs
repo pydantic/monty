@@ -751,6 +751,8 @@ pub enum StaticStrings {
     Buffering,
     /// `sys.builtin_module_names` attribute.
     BuiltinModuleNames,
+    /// Module name for `import builtins`.
+    Builtins,
     /// `sys.byteorder` attribute.
     Byteorder,
     /// `bytes` parameter of `int.from_bytes()`.
