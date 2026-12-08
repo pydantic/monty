@@ -720,7 +720,7 @@ impl<'h> HeapReadMut<'h, Dict> {
             // Key exists: as in CPython, keep the stored key and its position and
             // rebind only the value, so `d = {1: 'a'}; d[True] = 'b'` gives `{1: 'b'}`
             let entry = self.get_mut(vm.heap).table.entry_mut(slot);
-            let old_value = mem::replace(&mut entry.value, value);
+            let old_value = entry.value.replace(value);
 
             // Decrement refcount for the new key (the stored key is kept)
             key.drop_with(vm);
