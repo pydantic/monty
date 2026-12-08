@@ -166,11 +166,13 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// `obj.__class__ = cls`: every class shares the instance layout, so any
-    /// class is compatible; the instance takes `value`'s reference to it.
+    /// `obj.__class__ = cls` transfers the class reference when `cls` uses the ordinary instance layout.
+    /// A metaclass requires class-object storage, so assigning it raises a layout error.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
-            Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
+            Value::Ref(id)
+                if matches!(vm.heap.get(id), HeapData::Class(_)) && !TypeRef::Class(id).is_metaclass(vm.heap) =>
+            {
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);

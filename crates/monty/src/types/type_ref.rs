@@ -4,7 +4,7 @@
 //! `except` matching all work on it, so they have one implementation whether
 //! the types involved are native, user-defined or a mix.
 
-use std::{borrow::Cow, iter::FusedIterator, slice};
+use std::{borrow::Cow, convert::Infallible, iter::FusedIterator, slice};
 
 use monty_types::ResourceTracker;
 
@@ -143,17 +143,45 @@ impl TypeRef {
         }
     }
 
+    /// Whether this is `type` or a subclass of it.
+    #[must_use]
+    pub(crate) fn is_metaclass(self, heap: &Heap) -> bool {
+        match self {
+            Self::Native(ty) => ty.is_subclass_of(Type::Type),
+            Self::Class(id) => matches!(heap.get(id), HeapData::Class(class) if class.is_metaclass()),
+        }
+    }
+
     /// Whether `self` is `other` or inherits from it: `issubclass(self, other)`.
     #[must_use]
     pub(crate) fn is_subclass_of(self, other: Self, heap: &Heap) -> bool {
-        match (self, other) {
+        self.try_is_subclass_of(other, heap, || Ok(()))
+            .unwrap_or_else(|never: Infallible| match never {})
+    }
+
+    /// Calls `poll` before checking each stored ancestor.
+    pub(crate) fn try_is_subclass_of<E>(
+        self,
+        other: Self,
+        heap: &Heap,
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        Ok(match (self, other) {
             _ if self == other => true,
             (_, Self::Native(Type::Object)) => true,
             (Self::Native(ty), Self::Native(base)) => ty.is_subclass_of(base),
             // A native type never inherits from a class.
             (Self::Native(_), Self::Class(_)) => false,
-            (Self::Class(_), _) => self.mro(heap).skip(1).any(|ancestor| ancestor == other),
-        }
+            (Self::Class(_), _) => {
+                for ancestor in self.mro(heap).skip(1) {
+                    poll()?;
+                    if ancestor == other {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+        })
     }
 }
 
@@ -294,3 +322,7 @@ pub(crate) fn c3_merge(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/type_ref.rs"]
+mod tests;

@@ -7,7 +7,7 @@ any code runs.
 
 ## Statements rejected at parse time
 
-- **Metaclasses** (`class Foo(metaclass=M):`) and **`**kwargs` in a class statement**. See [classes.md](classes.md).
+- **`**kwargs` in a class statement**. See [classes.md](classes.md).
 - **`async with` statements** — not yet supported.
 - **Async generator functions and expressions** — rejected with `NotImplementedError`.
     See [generators.md](generators.md).

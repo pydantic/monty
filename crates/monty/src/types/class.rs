@@ -1,4 +1,4 @@
-use std::{fmt::Write, iter::once};
+use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once};
 
 use monty_types::MontyUuid;
 use smallvec::smallvec;
@@ -10,7 +10,7 @@ use crate::{
     annotations,
     args::ArgValues,
     boundary_uuid::create_uuid,
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::{Builtins, BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
@@ -32,9 +32,7 @@ use crate::{
 /// class's own [`HeapId`] is its type identity — `type(x) is Foo` and `isinstance`
 /// work via reference identity, so there is no separate type-id counter.
 ///
-/// Calling a class (`Foo(...)`) constructs an [`Instance`](super::Instance); see
-/// `instantiate_class` in the VM's call module. Attribute lookup follows the
-/// stored C3 method resolution order.
+/// Attribute lookup follows the stored C3 method resolution order.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Class {
     /// Owned name identity for `repr` and `__name__`: interned for compiled
@@ -42,6 +40,9 @@ pub(crate) struct Class {
     name: EitherStr,
     /// Members: method name / class-variable name -> value.
     namespace: Dict,
+    /// An owned reference to the Python metaclass. `None` denotes native `type`, including in older dumps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metaclass: Option<HeapId>,
     /// Direct bases in declaration order (`__bases__`), owning their class
     /// references. Empty for a class written before inheritance, read as `(object,)`.
     #[serde(default)]
@@ -50,6 +51,10 @@ pub(crate) struct Class {
     /// Borrowed: each base owns its own ancestors and `__bases__` never changes.
     #[serde(default)]
     mro: Box<[TypeRef]>,
+    /// Whether this class inherits from `type`, derived from its immutable `mro`.
+    /// Recomputed on first use after restoring a dump.
+    #[serde(skip)]
+    is_metaclass: OnceCell<bool>,
     /// Boundary identity, generated lazily the first time the class (or one of
     /// its instances) crosses to the host; dumped with the heap so it stays
     /// stable across restores.
@@ -68,7 +73,7 @@ impl Class {
     /// Creates a new class object with no explicit bases, so `object` is its only ancestor.
     #[must_use]
     pub fn new(name: EitherStr, namespace: Dict, heap: &Heap) -> Self {
-        Self::with_bases(name, namespace, Box::default(), Box::default(), heap)
+        Self::with_bases(name, namespace, None, Box::default(), Box::default(), heap)
     }
 
     /// Creates a class with `bases` (whose class references it takes) and the
@@ -77,6 +82,7 @@ impl Class {
     pub(crate) fn with_bases(
         name: EitherStr,
         namespace: Dict,
+        metaclass: Option<HeapId>,
         bases: Box<[OwnedTypeRef]>,
         mro: Box<[TypeRef]>,
         heap: &Heap,
@@ -94,7 +100,9 @@ impl Class {
         Self {
             name,
             namespace,
+            metaclass,
             bases,
+            is_metaclass: OnceCell::from(mro.contains(&TypeRef::Native(Type::Type))),
             mro,
             uuid: None,
             descriptor_free,
@@ -137,6 +145,17 @@ impl Class {
         &self.namespace
     }
 
+    pub(crate) fn metaclass(&self) -> TypeRef {
+        self.metaclass.map_or(TypeRef::Native(Type::Type), TypeRef::Class)
+    }
+
+    /// Whether instances of this class need class-object storage.
+    pub(crate) fn is_metaclass(&self) -> bool {
+        *self
+            .is_metaclass
+            .get_or_init(|| self.mro.contains(&TypeRef::Native(Type::Type)))
+    }
+
     /// The direct bases (`__bases__`); empty means `(object,)`.
     #[must_use]
     pub(crate) fn bases(&self) -> &[OwnedTypeRef] {
@@ -147,15 +166,31 @@ impl Class {
     /// in MRO order. Native ancestors carry no namespace, so they are skipped.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.namespace.get_by_str(name, heap, interns).or_else(|| {
-            self.mro.iter().find_map(|ancestor| match ancestor {
-                TypeRef::Class(id) => match heap.get(*id) {
-                    HeapData::Class(class) => class.namespace.get_by_str(name, heap, interns),
-                    _ => None,
-                },
-                TypeRef::Native(_) => None,
-            })
-        })
+        self.try_lookup(name, heap, interns, |_| Ok(()))
+            .unwrap_or_else(|never: Infallible| match never {})
+    }
+
+    /// Looks up `name` in MRO order and calls `poll` before visiting each ancestor.
+    pub(crate) fn try_lookup<'h, E>(
+        &'h self,
+        name: &str,
+        heap: &'h Heap,
+        interns: &Interns,
+        mut poll: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<&'h Value>, E> {
+        if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
+            return Ok(Some(value));
+        }
+        for (index, ancestor) in self.mro.iter().enumerate() {
+            poll(index)?;
+            if let TypeRef::Class(id) = ancestor
+                && let HeapData::Class(class) = heap.get(*id)
+                && let Some(value) = class.namespace.get_by_str(name, heap, interns)
+            {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
     }
 
     /// The ancestors after this class in method resolution order, ending at `object`.
@@ -240,14 +275,39 @@ impl<'h> HeapReadMut<'h, Class> {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
-    /// Constructing an instance, which runs `__init__` as an ordinary frame.
+    /// Calling an ordinary class `C` creates an instance of `C` by default.
+    /// Calling a metaclass `M` as `M(name, bases, namespace)` creates a class object.
+    /// That class is an instance of the selected metaclass, which can be a subclass of `M`.
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let class = self.get(vm.heap);
+        // `C(...)` looks up `__call__` on `type(C)`. When `type(C) is M`, this
+        // checks `M` for an override. Monty implements the inherited
+        // `type.__call__` here and raises `NotImplementedError` for overrides.
+        if let TypeRef::Class(metaclass_id) = class.metaclass()
+            && let Err(error) = type_::reject_metaclass_hooks(metaclass_id, &["__call__"], vm)
+        {
+            args.drop_with(vm);
+            return Err(error);
+        }
+
+        // A subclass of `type` allocates a `Class` with its own namespace and
+        // bases. All three positional arguments are required. The supplied
+        // namespace means a direct call skips the `__prepare__` step.
+        if class.is_metaclass() {
+            // Allocation and MRO calculation use the native implementation.
+            // Overrides of `__new__`, `__init__`, or `mro` on the selected
+            // metaclass raise `NotImplementedError`.
+            return type_::call_type(TypeRef::Class(self.id()), vm, args);
+        }
+
+        // Ordinary classes support a custom `__new__`. The VM runs `__init__`
+        // on a result with ordinary instance storage whose class is `C` or a
+        // subclass of `C`.
         vm.instantiate_class(self.id(), args)
     }
 
-    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
-        // The type of a class object is `type` (matching `type(Foo) is type`).
-        Type::Type.into()
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).metaclass()
     }
 
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -361,6 +421,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     let attr_str = attr.as_str(vm);
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
+        "__class__" => class.metaclass().to_value(vm.heap),
         "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
         "__qualname__" => class
             .namespace
@@ -417,8 +478,6 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                     Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
                     vm.heap,
                 )
-            } else if attr.as_str(vm) == "__class__" {
-                Value::Builtin(Builtins::Type(Type::Type))
             } else {
                 return Ok(None);
             }
@@ -451,7 +510,12 @@ impl StoredNames for Class {
 impl HeapItem for Class {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         self.name.py_dec_ref_ids(stack);
+        stack.extend(self.metaclass.take());
         stack.extend(self.bases.iter().filter_map(|base| base.class_id()));
         self.namespace.py_dec_ref_ids(stack);
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/class.rs"]
+mod tests;
