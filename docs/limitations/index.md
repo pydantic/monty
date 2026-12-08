@@ -107,6 +107,7 @@ The following modules are present:
 | `json`          | [json.md](json.md)                                |
 | `keyword`       | [modules.md](modules.md#vendored-cpython-modules) |
 | `math`          | [math.md](math.md)                                |
+| `operator`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `os`            | [os.md](os.md)                                    |
 | `os.path`       | [os.md](os.md)                                    |
 | `pathlib`       | [pathlib.md](pathlib.md)                          |
@@ -128,12 +129,12 @@ The following modules are present:
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.
+`colorsys`, `heapq`, `io`, `keyword`, `operator`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 Absent names raise `AttributeError` at runtime and generally fail type checking too.
 
-Notably absent: `enum`, `contextlib`, `struct`, `operator`,
+Notably absent: `enum`, `contextlib`, `struct`,
 `inspect`, `logging`, `traceback`, `uuid`, `urllib`.
 Some of those are absent by design — `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` would breach
 the sandbox — and others are simply not implemented yet.
