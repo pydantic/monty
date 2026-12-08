@@ -252,8 +252,14 @@ impl StringIo {
         if self.pos >= self.char_len {
             return 0..0;
         }
-        let start = self.byte_pos;
-        // Only the first `limit` chars are searched, as in CPython, so repeated short reads stay linear.
+        let (line, chars) = self.line_at(self.byte_pos, limit);
+        self.pos += chars;
+        self.byte_pos = line.end;
+        line
+    }
+
+    /// Finds the line at `start` and its char count, searching at most `limit` chars.
+    fn line_at(&self, start: usize, limit: Option<usize>) -> (Range<usize>, usize) {
         let window = limit.map_or(self.buf.len(), |limit| self.advance(start, limit));
         let end = start + self.newline.line_len(&self.buf[start..window]);
         let chars = if self.is_ascii() {
@@ -261,9 +267,7 @@ impl StringIo {
         } else {
             self.buf[start..end].chars().count()
         };
-        self.pos += chars;
-        self.byte_pos = end;
-        start..end
+        (start..end, chars)
     }
 
     /// Cuts the text to `size` chars, leaving the position where it was.
@@ -530,30 +534,31 @@ impl<'h> HeapObjectRead<'h, StringIo> {
     /// after the line that takes the total past `hint`.
     fn readlines(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let hint = args.reject_kwargs("_IOBase.readlines", vm.heap)?;
-        let hint = optional_size(hint.get_zero_one_arg("readlines", vm.heap)?, vm)?.unwrap_or(-1);
+        let hint = non_negative(optional_size(hint.get_zero_one_arg("readlines", vm.heap)?, vm)?);
         if self.get(vm.heap).closed {
             return Err(ExcType::value_error_closed_file());
         }
         let tracker = vm.heap.tracker();
         let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
-        let mut total: i64 = 0;
-        loop {
+        let stream = self.get(vm.heap);
+        let start = stream.pos;
+        let mut pos = start;
+        let mut byte_pos = stream.byte_pos;
+        while pos < stream.char_len {
             tracker.check_memory_time_every(lines.len())?;
-            let line = self.get_mut(vm.heap).readline(None);
-            if line.is_empty() {
-                break;
-            }
-            let length = i64::try_from(self.get(vm.heap).buf[line.clone()].chars().count()).unwrap_or(i64::MAX);
+            let (line, chars) = stream.line_at(byte_pos, None);
+            byte_pos = line.end;
             lines.push_with(|| self.copy_out(line, vm))?;
-            if hint > 0 {
-                if length > hint - total {
-                    break;
-                }
-                total += length;
+            pos += chars;
+            if hint.is_some_and(|hint| hint > 0 && pos - start > hint) {
+                break;
             }
         }
         let (lines, vm) = lines_guard.into_parts();
+        let stream = self.get_mut(vm.heap);
+        stream.pos = pos;
+        stream.byte_pos = byte_pos;
         Ok(lines.finish(vm.heap))
     }
 

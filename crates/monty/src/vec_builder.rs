@@ -2,6 +2,11 @@ use std::mem::size_of;
 
 use monty_types::{ResourceError, ResourceTracker};
 
+use crate::{
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    resource_checks::try_vec_with_capacity,
+};
+
 /// A vector that checks each reservation against the tracker before allocating it.
 pub(crate) struct VecBuilder<'t, T> {
     inner: Vec<T>,
@@ -17,9 +22,9 @@ impl<'t, T> VecBuilder<'t, T> {
         Self { inner, tracker }
     }
 
-    pub(crate) fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> Result<Self, ResourceError> {
+    pub(crate) fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> RunResult<Self> {
         tracker.check_allocation(capacity_bytes::<T>(capacity)?)?;
-        Ok(Self::from_existing(Vec::with_capacity(capacity), tracker))
+        Ok(Self::from_existing(try_vec_with_capacity(capacity)?, tracker))
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -31,10 +36,7 @@ impl<'t, T> VecBuilder<'t, T> {
     }
 
     /// Reserves before calling `make_value`, so there is no fallible growth after it returns an item.
-    pub(crate) fn push_with<E: From<ResourceError>>(
-        &mut self,
-        make_value: impl FnOnce() -> Result<T, E>,
-    ) -> Result<(), E> {
+    pub(crate) fn push_with(&mut self, make_value: impl FnOnce() -> RunResult<T>) -> RunResult<()> {
         self.reserve(1)?;
         self.inner.push(make_value()?);
         Ok(())
@@ -49,7 +51,7 @@ impl<'t, T> VecBuilder<'t, T> {
     }
 
     #[inline]
-    fn reserve(&mut self, additional: usize) -> Result<(), ResourceError> {
+    fn reserve(&mut self, additional: usize) -> RunResult<()> {
         if additional <= self.inner.capacity() - self.inner.len() {
             Ok(())
         } else {
@@ -59,7 +61,7 @@ impl<'t, T> VecBuilder<'t, T> {
 
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, additional: usize) -> Result<(), ResourceError> {
+    fn grow(&mut self, additional: usize) -> RunResult<()> {
         let len = self.inner.len();
         let needed = len.checked_add(additional).ok_or_else(capacity_error)?;
         let capacity = self.inner.capacity();
@@ -72,19 +74,20 @@ impl<'t, T> VecBuilder<'t, T> {
         let target = capacity.saturating_mul(2).max(needed).max(minimum);
         let bytes = capacity_bytes::<T>(target)?;
         self.tracker.check_allocation(bytes - capacity * size_of::<T>())?;
-        self.inner.reserve_exact(target - len);
-        Ok(())
+        self.inner
+            .try_reserve_exact(target - len)
+            .map_err(|_| ExcType::allocation_too_large())
     }
 }
 
 impl<T: Copy> VecBuilder<'_, T> {
-    pub(crate) fn extend_from_slice(&mut self, values: &[T]) -> Result<(), ResourceError> {
+    pub(crate) fn extend_from_slice(&mut self, values: &[T]) -> RunResult<()> {
         self.reserve(values.len())?;
         self.inner.extend_from_slice(values);
         Ok(())
     }
 
-    pub(crate) fn extend_repeated(&mut self, value: T, count: usize) -> Result<(), ResourceError> {
+    pub(crate) fn extend_repeated(&mut self, value: T, count: usize) -> RunResult<()> {
         self.reserve(count)?;
         self.inner.resize(self.inner.len() + count, value);
         Ok(())

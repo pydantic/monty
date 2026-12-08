@@ -1706,6 +1706,9 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // The line buffer's next doubling would land past the hard headroom.
         ("('\\n' * 2_000_000).splitlines()", 24 * 1024 * 1024),
         ("(b'\\n' * 2_000_000).splitlines()", 24 * 1024 * 1024),
+        // A split piece can exceed the budget even when the list buffer fits.
+        ("s = 'x' * (16 * 1024 * 1024)\ns.split(',')", 24 * 1024 * 1024),
+        ("s = b'x' * (16 * 1024 * 1024)\ns.rsplit(b',')", 24 * 1024 * 1024),
         // A single tab can require many chunks of output.
         ("b'\\t'.expandtabs(100_000_000)", 24 * 1024 * 1024),
         // Case methods and `re.escape` check their result before building it; a non-ASCII mapping that
@@ -2677,6 +2680,29 @@ fn file_readlines_checks_memory_before_advancing_the_file() {
         let (_, event) = child.resume_return(call.call_id, data);
         assert_eq!(expect_error(event).exc_type, "MemoryError");
         assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(0));
+        assert_eq!(child.feed_complete("f.readline()"), first_line);
+        child.shutdown();
+    }
+}
+
+#[test]
+fn memory_stream_readlines_checks_memory_before_advancing() {
+    for (stream, first_line) in [
+        (
+            "BytesIO(b'ax\\n' + b'\\n' * 2_000_000)",
+            MontyObject::bytes(b"x\n".to_vec()),
+        ),
+        ("StringIO('éx\\n' + '\\n' * 2_000_000)", MontyObject::string("x\n")),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        assert_eq!(
+            child.feed_complete(&format!("from io import BytesIO, StringIO\nf = {stream}\nf.seek(1)")),
+            MontyObject::int(1)
+        );
+        let (_, event) = child.feed("f.readlines()");
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{stream}");
+        assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(1));
         assert_eq!(child.feed_complete("f.readline()"), first_line);
         child.shutdown();
     }

@@ -1842,7 +1842,10 @@ fn push_str_parts<'s>(
 ) -> RunResult<()> {
     for (i, part) in parts.enumerate() {
         heap.tracker().check_memory_time_every(i)?;
-        items.push_with(|| Ok(Value::from_str(part, heap)))?;
+        items.push_with(|| {
+            check_estimated_size(part.len(), heap.tracker())?;
+            Ok(Value::from_str(part, heap))
+        })?;
     }
     Ok(())
 }

@@ -113,12 +113,16 @@ impl BytesIo {
     /// The range of the next `\n`-terminated line, cut to `limit` bytes when given.
     fn readline(&mut self, limit: Option<usize>) -> Range<usize> {
         let start = self.pos.min(self.buf.len());
-        let tail = &self.buf[start..];
-        // Only the first `limit` bytes are searched, so repeated short reads stay linear.
-        let window = &tail[..limit.map_or(tail.len(), |limit| limit.min(tail.len()))];
-        let end = start + window.iter().position(|&b| b == b'\n').map_or(window.len(), |i| i + 1);
+        let end = self.line_end(start, limit);
         self.pos = self.pos.max(end);
         start..end
+    }
+
+    /// Finds the end of the line, searching at most `limit` bytes.
+    fn line_end(&self, start: usize, limit: Option<usize>) -> usize {
+        let tail = &self.buf[start..];
+        let window = &tail[..limit.map_or(tail.len(), |limit| limit.min(tail.len()))];
+        start + window.iter().position(|&b| b == b'\n').map_or(window.len(), |i| i + 1)
     }
 }
 
@@ -360,20 +364,20 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
         let tracker = vm.heap.tracker();
         let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
-        let mut total = 0usize;
-        loop {
+        let stream = self.get(vm.heap);
+        let start = stream.pos;
+        let mut pos = start;
+        while pos < stream.buf.len() {
             tracker.check_memory_time_every(lines.len())?;
-            let line = self.get_mut(vm.heap).readline(None);
-            if line.is_empty() {
-                break;
-            }
-            total += line.len();
-            lines.push_with(|| self.copy_out(line, vm))?;
-            if hint.is_some_and(|hint| hint > 0 && total >= hint) {
+            let end = stream.line_end(pos, None);
+            lines.push_with(|| self.copy_out(pos..end, vm))?;
+            pos = end;
+            if hint.is_some_and(|hint| hint > 0 && pos - start >= hint) {
                 break;
             }
         }
         let (lines, vm) = lines_guard.into_parts();
+        self.get_mut(vm.heap).pos = pos;
         Ok(lines.finish(vm.heap))
     }
 

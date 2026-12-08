@@ -1298,7 +1298,10 @@ fn split_bytes_on_whitespace(
 
 fn push_bytes_part(parts: &mut ListBuilder<'_>, part: &[u8], heap: &HeapReader<'_>) -> RunResult<()> {
     heap.tracker().check_memory_time_every(parts.len())?;
-    parts.push_with(|| Ok(allocate_bytes(part.to_vec(), heap)))
+    parts.push_with(|| {
+        check_estimated_size(part.len(), heap.tracker())?;
+        Ok(allocate_bytes(part.to_vec(), heap))
+    })
 }
 
 /// Implements Python's `bytes.splitlines([keepends])` method.
