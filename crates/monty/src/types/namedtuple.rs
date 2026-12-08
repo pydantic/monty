@@ -257,7 +257,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         self.get(vm.heap).items[index].clone_with_heap(vm)
     }
 
-    /// Clones every item, for the orderings in [`cmp_item_seqs`].
+    /// Clones every item for operations that need an owned copy.
     ///
     /// Preflights the slot bytes so an over-budget clone raises a graceful
     /// `MemoryError` instead of bursting past the allocator's hard limit.
@@ -315,6 +315,32 @@ impl<'h> HeapRead<'h, NamedTuple> {
             }
         }
         Ok(true)
+    }
+
+    /// Orders tuple-like values without copying either sequence up front.
+    fn compare_items(
+        &self,
+        other_len: usize,
+        clone_other: impl Fn(usize, &mut VM<'h>) -> Value,
+        op: RichCompareOp,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let len = self.get(vm.heap).len();
+        let shared_len = len.min(other_len);
+        vm.heap.tracker().check_time()?;
+        let iter = self.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some((i, a)) = iter.next_with_index(vm)? {
+            if i >= shared_len {
+                break;
+            }
+            let b = clone_other(i, vm);
+            defer_drop!(b, vm);
+            if !a.py_eq_for_ordering(b, vm)? {
+                return a.py_richcompare(b, op, vm);
+            }
+        }
+        Ok(op.apply(Some(len.cmp(&other_len))))
     }
 }
 
@@ -542,13 +568,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         if op.is_equality() {
             return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
-        let Some(other) = cloned_tuple_like_items(other, vm)? else {
-            return Ok(Value::NotImplemented);
-        };
-        defer_drop!(other, vm);
-        let items = self.cloned_items(vm)?;
-        defer_drop!(items, vm);
-        cmp_item_seqs(items, other, op, vm)
+        match other.read_heap(vm) {
+            Some(HeapReadOutput::NamedTuple(other)) => {
+                self.compare_items(other.get(vm.heap).len(), |i, vm| other.clone_item(i, vm), op, vm)
+            }
+            Some(HeapReadOutput::Tuple(other)) => self.compare_items(
+                other.get(vm.heap).as_slice().len(),
+                |i, vm| other.clone_item(i, vm),
+                op,
+                vm,
+            ),
+            _ => Ok(Value::NotImplemented),
+        }
     }
 
     /// See [`HeapRead::hash_or_culprit`], which also names an unhashable item.
@@ -1063,20 +1094,6 @@ impl HeapItem for NamedTupleClass {
 // ============================================================================
 // Construction and shared helpers.
 // ============================================================================
-
-/// Compares detached tuple-like items, bounding recursion and preserving the
-/// first unequal pair's rich result. The caller owns and guards both slices.
-fn cmp_item_seqs(a: &[Value], b: &[Value], op: RichCompareOp, vm: &mut VM<'_>) -> RunResult<Value> {
-    vm.heap.tracker().check_time()?;
-    let mut guard = vm.recursion_guard()?;
-    let vm = &mut *guard;
-    for (av, bv) in a.iter().zip(b) {
-        if !av.py_eq_for_ordering(bv, vm)? {
-            return av.py_richcompare(bv, op, vm);
-        }
-    }
-    Ok(op.apply(Some(a.len().cmp(&b.len()))))
-}
 
 /// Clones the items of a tuple-like value (`tuple` or `namedtuple`) into an
 /// owned `Vec`, incrementing refcounts, or returns `Ok(None)` for anything

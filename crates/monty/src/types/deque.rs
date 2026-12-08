@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, fmt::Write, mem};
+use std::{collections::VecDeque, fmt::Write, mem, ops::Range};
 
 use monty_macros::pyattrs;
 
@@ -373,23 +373,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
 
     /// `in` walks the deque comparing each item by `==`, like `list`.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let this = self.get(vm.heap);
-        let (len, start_state) = (this.len(), this.state());
-        for i in 0..len {
-            let el = self
-                .get(vm.heap)
-                .get(i)
-                .expect("index in range")
-                .clone_with_heap(vm.heap);
-            let eq = item.py_eq(&el, vm);
-            el.drop_with(vm);
-            if eq? {
+        let deque = self.get(vm.heap);
+        let mut iter = DequeIter::new(deque, 0..deque.len());
+        while let Some((_, el)) = iter.next(self.get(vm.heap), vm)? {
+            defer_drop!(el, vm);
+            if item.py_eq(el, vm)? {
                 return Ok(Some(true));
-            }
-            // A user `__eq__` mutating the deque invalidates the walk (and the
-            // indices above); CPython raises, checking only after a false compare.
-            if self.get(vm.heap).state() != start_state {
-                return Err(ExcType::runtime_error_deque_mutated());
             }
         }
         Ok(Some(false))
@@ -463,26 +452,19 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
             return Ok(Some(false));
         }
         vm.heap.tracker().check_time()?;
-        let start_states = states(self, &other, vm);
-        // Charge a recursion level: two distinct cyclic deques (`a.append(a);
-        // b.append(b); a == b`) re-enter here per level and would otherwise
-        // overflow the host stack. A deque walks by index, so it charges directly.
+        // Comparing distinct cyclic deques can recurse without dispatching bytecode.
         let mut guard = vm.recursion_guard()?;
         let vm = &mut *guard;
-        for i in 0..len {
-            let a = self.get(vm.heap).items[i].clone_with_heap(vm.heap);
+        let mut iter = DequeIter::new(self.get(vm.heap), 0..len);
+        let other_state = other.get(vm.heap).state();
+        while let Some((i, a)) = iter.next(self.get(vm.heap), vm)? {
             defer_drop!(a, vm);
             let b = other.get(vm.heap).items[i].clone_with_heap(vm.heap);
             defer_drop!(b, vm);
             if !a.py_eq(b, vm)? {
                 return Ok(Some(false));
             }
-            // A user `__eq__` mutating either deque leaves `len` and the indices
-            // above stale. CPython walks both with iterators, which notice on the
-            // step after the comparison — so check here, not before the compare.
-            if states(self, &other, vm) != start_states {
-                return Err(ExcType::runtime_error_deque_mutated());
-            }
+            check_deque_state(other.get(vm.heap), other_state)?;
         }
         Ok(Some(true))
     }
@@ -497,11 +479,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         vm.heap.tracker().check_time()?;
         let self_len = self.get(vm.heap).len();
         let other_len = other.get(vm.heap).len();
-        let start_states = states(self, &other, vm);
         let mut guard = vm.recursion_guard()?;
         let vm = &mut *guard;
-        for i in 0..self_len.min(other_len) {
-            let a = self.get(vm.heap).items[i].clone_with_heap(vm.heap);
+        let mut iter = DequeIter::new(self.get(vm.heap), 0..self_len.min(other_len));
+        let other_state = other.get(vm.heap).state();
+        while let Some((i, a)) = iter.next(self.get(vm.heap), vm)? {
             defer_drop!(a, vm);
             let b = other.get(vm.heap).items[i].clone_with_heap(vm.heap);
             defer_drop!(b, vm);
@@ -509,10 +491,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
                 // Unlike list and tuple, deque truth-tests its element's result.
                 return Ok(Value::Bool(a.py_richcompare_bool(b, op, vm)?));
             }
-            // Equality may resize a deque, invalidating the next indices.
-            if states(self, &other, vm) != start_states {
-                return Err(ExcType::runtime_error_deque_mutated());
-            }
+            check_deque_state(other.get(vm.heap), other_state)?;
         }
         // All shared items equal — the shorter deque sorts first.
         Ok(op.apply(Some(self_len.cmp(&other_len))))
@@ -666,12 +645,39 @@ impl HeapItem for Deque {
     }
 }
 
-/// Reads both deques' mutation counters, for comparing against a captured pair.
-///
-/// The deque comparisons walk `self` and `other` by index, so a user `__eq__`
-/// resizing *either* one invalidates the walk; both counters must be watched.
-fn states<'h>(a: &HeapObjectRead<'h, Deque>, b: &HeapObjectRead<'h, Deque>, vm: &VM<'h>) -> (u64, u64) {
-    (a.get(vm.heap).state(), b.get(vm.heap).state())
+/// A stack-local walk over one deque. Pass the same deque to every `next` call.
+struct DequeIter {
+    indices: Range<usize>,
+    state: u64,
+}
+
+impl DequeIter {
+    fn new(deque: &Deque, indices: Range<usize>) -> Self {
+        Self {
+            indices,
+            state: deque.state(),
+        }
+    }
+
+    /// Yields an owned item; mutation is checked even on the step past the end.
+    fn next(&mut self, deque: &Deque, vm: &VM<'_>) -> RunResult<Option<(usize, Value)>> {
+        check_deque_state(deque, self.state)?;
+        if let Some(index) = self.indices.next() {
+            vm.heap.tracker().check_time_every(index)?;
+            Ok(Some((index, deque.items[index].clone_with_heap(vm.heap))))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// Raises the iterator error if a callback structurally changed the deque.
+fn check_deque_state(deque: &Deque, state: u64) -> RunResult<()> {
+    if deque.state() == state {
+        Ok(())
+    } else {
+        Err(ExcType::runtime_error_deque_mutated())
+    }
 }
 
 /// Iterates over a deque, raising if it is structurally mutated mid-iteration.
@@ -748,26 +754,20 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DequeIterator> {
     }
 
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let (deque_id, index, state) = {
-            let iterator = self.get(vm.heap);
-            (iterator.deque, iterator.index, iterator.state)
+        let iterator = self.get(vm.heap);
+        let HeapData::Deque(deque) = vm.heap.get(iterator.deque) else {
+            unreachable!("deque iterator must reference a deque")
         };
-        let item = {
-            let HeapData::Deque(deque) = vm.heap.get(deque_id) else {
-                unreachable!("deque iterator must reference a deque")
-            };
-            // A structural mutation invalidates the iterator, matching CPython's
-            // `RuntimeError: deque mutated during iteration`. Checked BEFORE the
-            // exhaustion test so a mutation on the final step still raises.
-            if deque.state() != state {
-                return Err(ExcType::runtime_error_deque_mutated());
-            }
-            deque.get(index).map(|item| item.clone_with_heap(vm.heap))
+        let mut iter = DequeIter {
+            indices: iterator.index..deque.len(),
+            state: iterator.state,
         };
-        if item.is_some() {
-            self.get_mut(vm.heap).index += 1;
+        if let Some((index, item)) = iter.next(deque, vm)? {
+            self.get_mut(vm.heap).index = index + 1;
+            Ok(Some(CallResult::Value(item)))
+        } else {
+            Ok(None)
         }
-        Ok(item.map(CallResult::Value))
     }
 }
 
@@ -913,22 +913,13 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Deque> {
         memo.insert(source, copy, vm)?;
         let len = self.get(vm.heap).len();
         vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-        let state = self.get(vm.heap).state();
-        for index in 0.. {
-            let (_, vm) = guard.as_parts_mut();
-            vm.heap.tracker().check_time_every(index)?;
-            // As `DequeIterator` does, and for the reason the list loop re-reads
-            // its length: a structural mutation mid-walk invalidates the walk.
-            if self.get(vm.heap).state() != state {
-                return Err(ExcType::runtime_error_deque_mutated());
-            }
-            let Some(item) = self.get(vm.heap).get(index) else {
-                break;
+        let mut iter = DequeIter::new(self.get(vm.heap), 0..len);
+        let (_, vm) = guard.as_parts_mut();
+        while let Some((_, item)) = iter.next(self.get(vm.heap), vm)? {
+            let copied = {
+                defer_drop!(item, vm);
+                deep_copy(item, memo, vm)?
             };
-            let item = item.clone_with_heap(vm.heap);
-            let copied = deep_copy(&item, memo, vm);
-            item.drop_with(vm);
-            let copied = copied?;
             let HeapReadOutput::Deque(dest) = vm.heap.read(copy_id) else {
                 unreachable!("copy was allocated as a deque")
             };
@@ -1107,17 +1098,14 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
         let target = args.get_one_arg("deque.remove", vm.heap)?;
         defer_drop!(target, vm);
 
-        let (len, start_state) = {
-            let this = deque.get(vm.heap);
-            (this.len(), this.state())
-        };
-        for i in 0..len {
-            let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
+        let this = deque.get(vm.heap);
+        let mut iter = DequeIter::new(this, 0..this.len());
+        while let Some((i, item)) = iter.next(deque.get(vm.heap), vm)? {
             defer_drop!(item, vm);
             let eq = item.py_eq(target, vm)?;
             // CPython checks for mutation by the user `__eq__` before acting on the
             // comparison — even a matching one — and quirkily raises IndexError here.
-            if deque.get(vm.heap).state() != start_state {
+            if deque.get(vm.heap).state() != iter.state {
                 return Err(ExcType::index_error_deque_mutated());
             }
             if eq {
@@ -1156,17 +1144,11 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
         let start = start_arg.map_or(0, |i| normalize_sequence_index(i, len));
         let stop = stop_arg.map_or(len, |i| normalize_sequence_index(i, len));
 
-        let start_state = deque.get(vm.heap).state();
-        for i in start..stop {
-            let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
+        let mut iter = DequeIter::new(deque.get(vm.heap), start..stop);
+        while let Some((i, item)) = iter.next(deque.get(vm.heap), vm)? {
             defer_drop!(item, vm);
             if item.py_eq(target, vm)? {
                 return Ok(Value::Int(i64::try_from(i).expect("index fits in i64")));
-            }
-            // A user `__eq__` mutating the deque invalidates the walk; CPython
-            // raises, checking only after a false compare.
-            if deque.get(vm.heap).state() != start_state {
-                return Err(ExcType::runtime_error_deque_mutated());
             }
         }
         Err(ExcType::value_error_deque_index())
@@ -1178,21 +1160,13 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
         let target = args.get_one_arg("deque.count", vm.heap)?;
         defer_drop!(target, vm);
 
-        let (len, start_state) = {
-            let this = deque.get(vm.heap);
-            (this.len(), this.state())
-        };
+        let this = deque.get(vm.heap);
+        let mut iter = DequeIter::new(this, 0..this.len());
         let mut total: i64 = 0;
-        for i in 0..len {
-            let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
+        while let Some((_, item)) = iter.next(deque.get(vm.heap), vm)? {
             defer_drop!(item, vm);
             if item.py_eq(target, vm)? {
                 total += 1;
-            }
-            // A user `__eq__` mutating the deque invalidates the walk; CPython
-            // checks after counting each compare.
-            if deque.get(vm.heap).state() != start_state {
-                return Err(ExcType::runtime_error_deque_mutated());
             }
         }
         Ok(Value::Int(total))

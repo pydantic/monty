@@ -1320,6 +1320,62 @@ impl PrintWriterCallback for CpuConsumingOutput {
     }
 }
 
+/// A comparison walk must poll between callbacks, even if the intervening items are all native.
+#[test]
+fn timeout_in_deque_and_namedtuple_walks() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "\
+from collections import deque, namedtuple
+class Begin:
+    def __eq__(self, other):
+        print('entered', end='')
+        return other is None
+class End:
+    def __eq__(self, other):
+        print('missed', end='')
+        return False
+
+x = b'x' * 4096
+y = b'x' * 4096
+assert x is not y
+left = [Begin()] + [x] * 128 + [End()]
+right = [None] + [y] * 129
+a, b = deque(left), deque(right)
+Wide = namedtuple('Wide', [f'f{i}' for i in range(len(left))])
+p, q = Wide(*left), Wide(*right)
+r = tuple(right)
+missing = b'x' * 4095 + b'y'
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    let budget = Duration::from_millis(50);
+    repl.tracker_mut().set_max_feed_duration(budget);
+    for expr in [
+        "a == b",
+        "a < b",
+        "p < q",
+        "p < r",
+        "missing in a",
+        "a.index(missing)",
+        "a.count(missing)",
+        "a.remove(missing)",
+    ] {
+        let mut printed = CpuConsumingOutput {
+            output: String::new(),
+            burn: Some(budget * 2),
+        };
+        let exc = repl
+            .feed_run(expr, vec![], PrintWriter::Callback(&mut printed))
+            .expect_err("the walk must stop before reaching the final comparison");
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}: {exc}");
+        assert_eq!(printed.output, "entered", "{expr}: expected timeout between callbacks");
+    }
+}
+
 /// A `default_factory` re-enters `run()` with a fresh dispatch countdown, so a
 /// construction whose factories are each shorter than the interval reaches no
 /// checkpoint of its own. The binder therefore polls the clock itself, like
@@ -2515,33 +2571,22 @@ fn refused_namedtuple_concatenation_releases_cloned_operand() {
     );
 }
 
-/// A refused second comparison snapshot releases the first one's heap references.
+/// Ordering a named tuple needs only the current pair, even for a large operand.
 #[test]
-fn refused_namedtuple_comparison_releases_cloned_operand() {
+fn namedtuple_ordering_does_not_allocate_operand_copies() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
-        "from collections import namedtuple\nLarge = namedtuple('Large', ['f' + str(i) for i in range(32)])\nSmall = namedtuple('Small', ['x'])\nlarge = Large(*([None] * 32))\nsmall = Small([])\nlarge_tuple = tuple(large)\nsmall_tuple = ([],)",
+        "from collections import namedtuple\nLarge = namedtuple('Large', ['f' + str(i) for i in range(32)])\nSmall = namedtuple('Small', ['x'])\nlarge = Large([], *([None] * 31))\nsmall = Small([])\nlarge_tuple = tuple(large)\nsmall_tuple = ([],)",
         vec![],
         PrintWriter::Disabled,
     )
     .unwrap();
 
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(128));
     for expression in ["small < large", "small < large_tuple", "small_tuple < large"] {
-        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(128));
-        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
-        assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+        let result = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap();
+        assert_eq!(result, MontyObject::bool(true), "{expression}");
     }
-
-    *repl.tracker_mut() = ResourceTracker::default();
-    assert_eq!(
-        repl.feed_run(
-            "small[0] == [] and small_tuple[0] == [] and large[0] is None and large_tuple[0] is None",
-            vec![],
-            PrintWriter::Disabled,
-        )
-        .unwrap(),
-        MontyObject::bool(true)
-    );
 }
 
 // ---------------------------------------------------------------------------
