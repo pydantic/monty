@@ -2193,10 +2193,9 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     #[pymethod(Get)]
     fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.bind_pos_mut("get", vm, |OneOrTwo(key, default), vm| {
-            match this.dict_get(key, vm)? {
-                Some(value) => Ok(value),
-                None => Ok(default.take().unwrap_or(Value::None)),
-            }
+            Ok(this
+                .dict_get(key, vm)?
+                .unwrap_or_else(|| default.take().unwrap_or(Value::None)))
         })
     }
 
