@@ -235,3 +235,31 @@ try:
     assert False, 'expected unsupported matrix multiplication'
 except TypeError as exc:
     assert str(exc) == "unsupported operand type(s) for @: 'int' and 'int'"
+
+
+# === `@=` without `__imatmul__` falls back to `__matmul__` and `__rmatmul__` ===
+class Matrix:
+    def __init__(self, value):
+        self.value = value
+
+    def __matmul__(self, other):
+        return Matrix(self.value * other)
+
+    def __rmatmul__(self, other):
+        return Matrix(other + self.value)
+
+
+m = Matrix(2)
+original = m
+m @= 3
+assert m.value == 6
+assert m is not original
+holder = Matrix(Matrix(5))
+holder.value @= 2
+assert holder.value.value == 10
+items = [Matrix(4)]
+items[0] @= 5
+assert items[0].value == 20
+n = 1
+n @= Matrix(7)
+assert n.value == 8

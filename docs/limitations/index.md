@@ -155,7 +155,7 @@ Each links to the page that owns it, which is where the full account lives:
     The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise
     `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
-    (`@=` is rejected at compile time).
+    (`@=` uses the binary `@` protocol).
     `__bool__` and the `__getattr__` family are ignored silently, so an instance is always truthy
     ([classes.md](classes.md)).
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,

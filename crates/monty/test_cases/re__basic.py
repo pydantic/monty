@@ -321,6 +321,56 @@ try:
 except TypeError as e:
     assert str(e) == 'decoding to str: need a bytes-like object, NoneType found'
 
+# === re.sub() callable repl ===
+assert re.sub(r'\d+', lambda m: str(int(m.group()) * 2), 'a1b22c') == 'a2b44c'
+assert re.sub(r'a', lambda m: m.group().upper(), 'aaaa', count=2) == 'AAaa'
+assert re.sub(r'a', lambda m: 'b', 'aaa', count=-1) == 'aaa'
+assert re.sub(r'a', lambda m: None, 'xaya') == 'xy'
+assert re.sub(r'', lambda m: '-', 'abc') == '-a-b-c-'
+assert re.sub(r'(?P<w>\w+)', lambda m: m['w'][::-1], 'hello big world', 2) == 'olleh gib world'
+assert re.sub(r'é', lambda m: '[' + m.group() + ']', 'aéb€é') == 'a[é]b€[é]'
+assert re.compile(r'a').sub(lambda m: 'b', 'aaa', 1) == 'baa'
+assert re.compile(r'(\w)(\w)').sub(lambda m: m.group(2) + m.group(1), 'abcd') == 'badc'
+calls = []
+assert re.sub(r'\d', lambda m: calls.append(m.start()), 'x') == 'x'
+assert calls == []
+assert re.sub(r'\d', lambda m: calls.append(m.start()), 'a1b2') == 'ab'
+assert calls == [1, 3]
+
+
+def double(m):
+    return m.group() * 2
+
+
+assert re.sub(r'[aeiou]', double, 'monty') == 'moonty'
+assert re.sub(rb'\d', lambda m: m.group() * 2, b'a1b2') == b'a11b22'
+assert re.compile(b'a').sub(lambda m: None, b'xaya') == b'xy'
+assert re.sub(b'x', lambda m: b'y', b'') == b''
+try:
+    re.sub(b'a', lambda m: 'b', b'xa')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'sequence item 1: expected a bytes-like object, str found'
+try:
+    re.sub(r'a', lambda m: 1, 'xaya')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'sequence item 1: expected str instance, int found'
+try:
+    re.compile(r'a').sub(lambda m: 1, 'a', -1)
+except TypeError:
+    assert False, 'a negative count never calls repl'
+try:
+    re.sub(r'a', lambda m: 1 / 0, 'a')
+    assert False, 'expected ZeroDivisionError'
+except ZeroDivisionError as e:
+    assert str(e) == 'division by zero'
+try:
+    re.sub(r'a', lambda m: m, 123)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "expected string or bytes-like object, got 'int'"
+
 # === Pattern.sub() error: missing repl ===
 pattern = re.compile(r'\d+')
 try:

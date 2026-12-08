@@ -741,14 +741,6 @@ fn deeply_nested_boolean_or_exceed_limit() {
 }
 
 #[test]
-fn matrix_multiplication_augmented_assignment_returns_syntax_error() {
-    // The @= operator (augmented matrix multiplication) is not supported at compile time
-    let err = get_parse_err("a = 1\na @= 2");
-    assert_eq!(err.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(err.message().unwrap(), @"matrix multiplication augmented assignment (@=) is not yet supported");
-}
-
-#[test]
 fn delete_debug_is_a_syntax_error() {
     allow_duplicates! {
         for source in ["del __debug__", "del obj.__debug__"] {
