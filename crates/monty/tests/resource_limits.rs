@@ -451,6 +451,37 @@ fn time_limit_covers_recursive_counter_comparisons() {
     }
 }
 
+/// Shared children multiply comparison work without reaching any one walk's polling interval.
+#[test]
+fn time_limit_covers_recursive_sequence_comparisons() {
+    for (left, right) in [
+        ("[a, a]", "[b, b]"),
+        ("(a, a)", "(b, b)"),
+        ("Pair(a, a)", "Pair(b, b)"),
+        ("(a, a)", "Pair(b, b)"),
+        ("deque([a, a])", "deque([b, b])"),
+    ] {
+        for op in ["==", "<"] {
+            let code = format!(
+                "from collections import deque, namedtuple\nPair = namedtuple('Pair', 'x y')\n\
+                 a = b = float('nan')\nfor _ in range(24):\n    a, b = {left}, {right}\na {op} b"
+            );
+            let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+            let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+            let start = ThreadTime::now();
+            let error = run
+                .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+                .expect_err("recursive sequence comparison must hit the deadline");
+            let elapsed = start.elapsed();
+            assert_eq!(error.exc_type(), ExcType::TimeoutError, "{left} {op} {right}");
+            assert!(
+                elapsed < Duration::from_millis(500),
+                "{left} {op} {right}: comparison did not stop promptly ({elapsed:?})"
+            );
+        }
+    }
+}
+
 /// `DictReader` skips blank rows in a native loop over the source, which must poll the
 /// clock: an endless source of blank lines never reaches a Python-level checkpoint.
 #[test]

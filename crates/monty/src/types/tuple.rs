@@ -370,6 +370,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
             return Ok(Some(false));
         }
+        vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
@@ -404,6 +405,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let a_len = self.get(vm.heap).items.len();
         let b_len = other.get(vm.heap).items.len();
         let min_len = a_len.min(b_len);
+        vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some((i, av)) = iter.next_with_index(vm)? {

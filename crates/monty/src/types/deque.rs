@@ -462,6 +462,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         if len != other.get(vm.heap).len() {
             return Ok(Some(false));
         }
+        vm.heap.tracker().check_time()?;
         let start_states = states(self, &other, vm);
         // Charge a recursion level: two distinct cyclic deques (`a.append(a);
         // b.append(b); a == b`) re-enter here per level and would otherwise
@@ -493,6 +494,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         let Some(HeapReadOutput::Deque(other)) = other.read_heap(vm) else {
             return Ok(Value::NotImplemented);
         };
+        vm.heap.tracker().check_time()?;
         let self_len = self.get(vm.heap).len();
         let other_len = other.get(vm.heap).len();
         let start_states = states(self, &other, vm);

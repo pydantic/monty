@@ -304,6 +304,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         if self.get(vm.heap).len() != other.get(vm.heap).as_slice().len() {
             return Ok(false);
         }
+        vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
@@ -520,6 +521,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
                 if self.get(vm.heap).len() != other.get(vm.heap).len() {
                     return Ok(Some(false));
                 }
+                vm.heap.tracker().check_time()?;
                 let iter = self.iter(vm)?;
                 defer_drop_mut!(iter, vm);
                 while let Some((i, a)) = iter.next_with_index(vm)? {
@@ -1065,6 +1067,7 @@ impl HeapItem for NamedTupleClass {
 /// Compares detached tuple-like items, bounding recursion and preserving the
 /// first unequal pair's rich result. The caller owns and guards both slices.
 fn cmp_item_seqs(a: &[Value], b: &[Value], op: RichCompareOp, vm: &mut VM<'_>) -> RunResult<Value> {
+    vm.heap.tracker().check_time()?;
     let mut guard = vm.recursion_guard()?;
     let vm = &mut *guard;
     for (av, bv) in a.iter().zip(b) {

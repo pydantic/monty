@@ -352,8 +352,10 @@ impl<'h> HeapRead<'h, List> {
     }
 
     /// Lexicographic ordering: skip identical or equal elements, then preserve
-    /// the first unequal pair's rich result. The iterator bounds recursion.
+    /// the first unequal pair's rich result. Short recursive walks can multiply
+    /// work without reaching an iterator's periodic time check.
     fn compare_items(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some((i, av)) = iter.next_with_index(vm)? {
@@ -613,6 +615,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
             return Ok(Some(false));
         }
+        vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
