@@ -7,11 +7,8 @@ use std::{
 
 use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
-use smallvec::smallvec;
 
-use super::{
-    DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, allocate_tuple, list::repr_should_truncate,
-};
+use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, list::repr_should_truncate};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
@@ -35,7 +32,7 @@ use crate::{
     },
     py_attrs::PyAttrs,
     types::{
-        Type, TypeRef,
+        Tuple, Type, TypeRef,
         hash_table::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
@@ -348,6 +345,12 @@ impl Dict {
     #[must_use]
     pub fn has_refs(&self) -> bool {
         self.contains_refs
+    }
+
+    /// Consumes the pairs, keeping the last value for duplicate keys.
+    pub(crate) fn allocate_from_pairs(pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunResult<Value> {
+        let dict = Self::from_pairs(pairs, vm)?;
+        Ok(Value::allocate(dict, vm.heap))
     }
 
     /// Creates a dict from a vector of (key, value) pairs.
@@ -2000,8 +2003,8 @@ impl_dict_iterator!(
                 cursor,
                 entry.map(|entry| {
                     entry.map(|entry| {
-                        allocate_tuple(
-                            smallvec![entry.key.clone_with_heap(vm.heap), entry.value.clone_with_heap(vm.heap)],
+                        Tuple::two(
+                            [entry.key.clone_with_heap(vm.heap), entry.value.clone_with_heap(vm.heap)],
                             vm.heap,
                         )
                     })
@@ -2081,14 +2084,13 @@ mod tests {
         heap::{DropWithContext, TrackedHeap},
         run::{Program, SessionTables},
         types::List,
-        value::Value,
     };
 
     /// The requested kind can add heap references that were absent from the source table.
     #[test]
     fn copy_as_tracks_the_requested_factory_for_gc() {
         let mut heap = TrackedHeap::new(16, ResourceTracker::default());
-        let factory = Value::allocate(List::new(Vec::new()), &heap);
+        let factory = List::empty(&heap);
         let kind = DictKind::defaultdict(Some(factory));
         let source = Dict::new();
         let mut tables = SessionTables::default();
@@ -2107,6 +2109,13 @@ pub(crate) struct PyDictImpl;
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyDictImpl {
     type Receiver = HeapObjectRead<'heap, Dict>;
+
+    #[pymethod(DunderContains)]
+    fn __contains__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let key = args.get_one_arg("dict.__contains__", vm.heap)?;
+        defer_drop!(key, vm);
+        Ok(Value::Bool(this.contains_key(key, vm)?))
+    }
 
     #[pymethod(Get)]
     fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -2233,7 +2242,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         let entry = this.table.pop_last().expect("dict is not empty");
 
         // Create tuple (key, value)
-        Ok(allocate_tuple(smallvec![entry.key, entry.value], vm.heap))
+        Ok(Tuple::two([entry.key, entry.value], vm.heap))
     }
 
     #[pyclassmethod(Fromkeys)]

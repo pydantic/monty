@@ -39,7 +39,7 @@ of CPython's `_sha3` module, where CPython's OpenSSL-backed objects behave diffe
     `Python int too large to convert to C ssize_t`.
 
 Smaller lengths beyond the session's memory limit raise `MemoryError` (see
-[resource_limits.md](resource_limits.md)).
+[memory limits](../resource-limits.md#memory)).
 
 ## Windows integer widths
 

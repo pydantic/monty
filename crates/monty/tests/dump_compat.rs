@@ -192,6 +192,9 @@ const FIXTURE_CALL: &str = "Pending(xs, d, b).result + 1";
 
 /// Fed after restoring and resuming the fixture: every value must have survived.
 const FIXTURE_CHECK: &str = r"
+assert type(Counter) is Counter.__class__ is type
+class RestoredSubclass(Counter): pass
+assert type(RestoredSubclass) is type and isinstance(RestoredSubclass(1), Counter)
 assert big == 2**100 and neg == -7 and f == 3.5 and s == 'héllo'
 assert b == b'\x00\x01bytes'
 assert xs == [1, 2.5, 'three', None, True] and t == (1, 'two')
@@ -623,7 +626,9 @@ try:
     A.__delattr__(a, 'x')
     assert False, 'expected FrozenInstanceError'
 except dataclasses.FrozenInstanceError as e:
-    assert str(e) == "cannot delete field 'x'""#,
+    assert str(e) == "cannot delete field 'x'"
+attach()
+assert type(A.__delattr__) is type and A.__delattr__(3).y == 3"#,
         vec![],
         PrintWriter::Stdout,
     )
@@ -909,6 +914,47 @@ True",
         )
         .unwrap();
     assert_eq!(checked, MontyObject::bool(true));
+}
+
+#[test]
+fn bytes_regexes_survive_a_reload() {
+    let mut repl = MontyRepl::new("regex.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+import re
+pattern = re.compile(b'(?P<high>\xff)(!)?')
+subject = bytes([97, 255])
+match = pattern.search(subject)
+valid_utf8 = re.compile(b'(ab)').match(b'ab')
+lookahead = re.search(r'(?=(?P<suffix>é))', 'aé')
+",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("regex.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    restored
+        .feed_run(
+            r"
+assert pattern.pattern == b'(?P<high>\xff)(!)?'
+assert pattern.fullmatch(b'\xff!').groups() == (b'\xff', b'!')
+assert match.string is subject
+assert match.group() == b'\xff'
+assert match.groupdict() == {'high': b'\xff'}
+assert match.span() == (1, 2)
+assert valid_utf8.groups() == (b'ab',)
+assert lookahead.group() == ''
+assert lookahead.group('suffix') == 'é'
+assert lookahead.span() == (1, 1)
+assert lookahead.span(1) == (1, 2)
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
 }
 
 /// The fixture for the current `DUMP_VERSION`; the name carries the version so

@@ -14,7 +14,6 @@ use std::{
 use jiff::SignedDuration;
 use monty_macros::pyattrs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail},
@@ -24,9 +23,7 @@ use crate::{
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{
-        CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef, date, datetime, long_int, str::PyStr, tuple::allocate_tuple,
-    },
+    types::{CmpOrder, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, str::PyStr},
     value::Value,
 };
 
@@ -174,9 +171,12 @@ pub(crate) fn div_microseconds_round_ties_even(total_microseconds: i128, divisor
 }
 
 /// Builds a normalized timedelta from an arbitrary microsecond count.
+///
+/// Like CPython, a day count outside C `int` fails the conversion to `int`
+/// before the `timedelta` range check can report it.
 pub(crate) fn from_total_microseconds(total_microseconds: i128) -> RunResult<TimeDelta> {
-    let days = total_microseconds.div_euclid(DAY_MICROSECONDS);
-    if !(i128::from(MIN_TIMEDELTA_DAYS)..=i128::from(MAX_TIMEDELTA_DAYS)).contains(&days) {
+    let days = i32::try_from(total_microseconds.div_euclid(DAY_MICROSECONDS)).map_err(|_| ExcType::overflow_c_int())?;
+    if !(MIN_TIMEDELTA_DAYS..=MAX_TIMEDELTA_DAYS).contains(&days) {
         return Err(SimpleException::new_msg(
             ExcType::OverflowError,
             format!("days={days}; must have magnitude <= 999999999"),
@@ -486,7 +486,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         };
         let total = total_microseconds(self.get(vm.heap))
             .checked_mul(multiplier)
-            .ok_or_else(|| SimpleException::new_msg(ExcType::OverflowError, "timedelta multiplication overflow"))?;
+            .ok_or_else(ExcType::overflow_c_int)?;
         let result = from_total_microseconds(total)?;
         Ok(Some(Value::allocate(result, vm.heap)))
     }
@@ -551,7 +551,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         let (quotient, remainder) = floor_div_rem(total_microseconds(self.get(vm.heap)), rhs);
         let quotient = int_from_microseconds(quotient, vm.heap);
         let remainder = allocate_micros(remainder, vm.heap);
-        Ok(Some(allocate_tuple(smallvec![quotient, remainder], vm.heap)))
+        Ok(Some(Tuple::two([quotient, remainder], vm.heap)))
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {

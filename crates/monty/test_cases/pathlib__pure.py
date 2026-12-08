@@ -79,6 +79,21 @@ assert str(Path('/path/file.txt').with_stem('other')) == '/path/other.txt'
 assert str(Path('..').with_stem('x')) == 'x'
 assert str(Path('a/..').with_stem('x')) == 'a/x'
 
+# === with_name / with_stem / with_suffix by keyword ===
+assert str(Path('a.x').with_name(name='b')) == 'b'
+assert str(Path('a.x').with_stem(stem='b')) == 'b.x'
+assert str(Path('a.x').with_suffix(suffix='.y')) == 'a.y'
+for call, message in [
+    (lambda: Path('a').with_name(), "PurePath.with_name() missing 1 required positional argument: 'name'"),
+    (lambda: Path('a').with_stem(), "PurePath.with_stem() missing 1 required positional argument: 'stem'"),
+    (lambda: Path('a').with_suffix(), "PurePath.with_suffix() missing 1 required positional argument: 'suffix'"),
+]:
+    try:
+        call()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == message
+
 # === stem and suffix of dot names ===
 # the last dot starts a suffix only after a non-dot character, as in `posixpath.splitext`
 assert (Path('..').stem, Path('..').suffix) == ('..', '')

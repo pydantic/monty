@@ -15,7 +15,6 @@ use monty_types::ResourceTracker;
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -27,10 +26,7 @@ use crate::{
     },
     py_value::PyValue,
     resource_checks::check_estimated_size,
-    types::{
-        Module, PyTrait, Type,
-        bytes::{PyBytes, allocate_bytes},
-    },
+    types::{Bytes, Module, PyTrait, Type, bytes::PyBytes},
     value::Value,
 };
 
@@ -87,14 +83,10 @@ const BINASCII_FUNCTIONS: &[(StaticStrings, BinasciiFunctions)] = &[
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Binascii, vm.interns);
 
-    module.set_attr(
-        StaticStrings::ErrorClass,
-        Value::Builtin(Builtins::Type(Type::BinasciiError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ErrorClass, Value::from(Type::BinasciiError), vm);
     module.set_attr(
         StaticStrings::IncompleteClass,
-        Value::Builtin(Builtins::Type(Type::BinasciiIncomplete)),
+        Value::from(Type::BinasciiIncomplete),
         vm,
     );
     for (name, func) in BINASCII_FUNCTIONS {
@@ -147,7 +139,7 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value
 
     let separator = hex_separator(sep.as_ref(), vm)?;
     let encoded = hex_encode(data.try_as_bytes(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
-    Ok(allocate_bytes(encoded, vm.heap))
+    Ok(Bytes::allocate(encoded, vm.heap))
 }
 
 /// Decodes hex digits for `unhexlify` and its `a2b_hex` alias.
@@ -165,7 +157,7 @@ fn call_unhexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Val
         return Err(ExcType::kwargs_not_implemented(name));
     }
     let decoded = hex_decode(decode_input_described(hexstr, vm, "bytes, buffer or ASCII string")?)?;
-    Ok(allocate_bytes(decoded, vm.heap))
+    Ok(Bytes::allocate(decoded, vm.heap))
 }
 
 /// `binascii.b2a_base64(data, *, newline=True)` — base64 with the trailing
@@ -181,7 +173,7 @@ fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if newline {
         encoded.push(b'\n');
     }
-    Ok(allocate_bytes(encoded, vm.heap))
+    Ok(Bytes::allocate(encoded, vm.heap))
 }
 
 /// `binascii.a2b_base64(data, *, strict_mode=False)` — the decoder every
@@ -197,7 +189,7 @@ fn call_a2b_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         strict,
         None,
     )?;
-    Ok(allocate_bytes(decoded, vm.heap))
+    Ok(Bytes::allocate(decoded, vm.heap))
 }
 
 /// `binascii.crc32(data, crc=0)` — CRC-32 as used by zip and png, resumable
@@ -211,7 +203,11 @@ fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // 2**32 rather than rejecting one out of range.
     let seed = match crc {
         None => 0,
-        Some(value) => wrapping_u32(value, vm)?,
+        Some(value) => {
+            // CPython validates the buffer before calling the seed's __index__.
+            data.try_as_bytes(vm)?;
+            wrapping_u32(value, vm)?
+        }
     };
     let checksum = crc32(data.try_as_bytes(vm)?, seed);
     Ok(Value::Int(i64::from(checksum)))
@@ -224,6 +220,7 @@ fn call_crc_hqx(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(crc, vm);
 
+    data.try_as_bytes(vm)?;
     // The `I` format takes the seed modulo 2**32, then the body narrows it to
     // the 16 bits the register holds — so `-1` and `0xffff` seed alike.
     let seed = u16::try_from(wrapping_u32(crc, vm)? & 0xffff).expect("masked below 2**16");
@@ -240,7 +237,7 @@ fn call_b2a_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let backtick = backtick.py_bool_sync(vm)?;
     let encoded = uu_encode(data.try_as_bytes(vm)?, backtick)?;
-    Ok(allocate_bytes(encoded, vm.heap))
+    Ok(Bytes::allocate(encoded, vm.heap))
 }
 
 /// `binascii.a2b_uu(data)` — the inverse, tolerant of either padding
@@ -255,7 +252,7 @@ fn call_a2b_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
 
     let decoded = uu_decode(decode_input_described(data, vm, "bytes, buffer or ASCII string")?)?;
-    Ok(allocate_bytes(decoded, vm.heap))
+    Ok(Bytes::allocate(decoded, vm.heap))
 }
 
 /// `binascii.b2a_qp(data, quotetabs=False, istext=True, header=False)` —
@@ -278,7 +275,7 @@ fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         header: header.py_bool_sync(vm)?,
     };
     let encoded = qp_encode(data.try_as_bytes(vm)?, options, vm.heap.tracker())?;
-    Ok(allocate_bytes(encoded, vm.heap))
+    Ok(Bytes::allocate(encoded, vm.heap))
 }
 
 /// `binascii.a2b_qp(data, header=False)` — quoted-printable decoding, which
@@ -293,7 +290,7 @@ fn call_a2b_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
         header,
     );
-    Ok(allocate_bytes(decoded, vm.heap))
+    Ok(Bytes::allocate(decoded, vm.heap))
 }
 
 /// Argument shape for `hexlify(data, sep, bytes_per_sep=1)`.
@@ -422,12 +419,14 @@ struct A2bQpArgs {
 /// Reduces an `int` to the `unsigned int` CPython's `I` format takes, which
 /// wraps modulo 2**32 rather than rejecting a value out of range — so a
 /// negative or huge `crc` seed is accepted, as CPython accepts it.
-fn wrapping_u32(value: &Value, vm: &VM<'_>) -> RunResult<u32> {
-    match value.py_value(vm) {
-        PyValue::Int(integer) => Ok(integer.wrapping_u32(vm)),
-        PyValue::Bool(value) => Ok(u32::from(value)),
-        _ => Err(ExcType::type_error_not_integer(&value.py_type_name(vm))),
-    }
+fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
+    let index = value.py_index_sync(vm)?;
+    defer_drop!(index, vm);
+    Ok(match index.py_value(vm) {
+        PyValue::Int(integer) => integer.wrapping_u32(vm),
+        PyValue::Bool(value) => u32::from(value),
+        _ => unreachable!("py_index returned a non-integer"),
+    })
 }
 
 /// Encodes bytes as lowercase hex, inserting `sep` every `bytes_per_sep` bytes.

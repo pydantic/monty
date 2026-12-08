@@ -50,10 +50,12 @@ result = add(1, 2)
 fn narrowed_stdlib_stubs_accept_supported_calls() {
     let code = r"
 import asyncio
+import base64
 import csv
 import functools
 import hashlib
 import itertools
+import os
 import random
 import sys
 import time
@@ -61,6 +63,11 @@ import tomllib
 from typing import Any, Literal, assert_type
 
 assert_type(sys.platform, Literal['monty'])
+assert_type(asyncio.__all__, list[str])
+assert_type(base64.__all__, list[str])
+assert_type(os.path.__all__, list[str])
+assert_type(next(os.scandir()).name, str)
+assert_type(next(os.walk('.')), tuple[str, list[str], list[str]])
 assert_type(time.localtime()[0], int)
 assert_type(time.localtime()[10], str | None)
 assert_type(random.choices([1, 2], cum_weights=(float(i) for i in [1, 2])), list[int])
@@ -68,6 +75,20 @@ assert_type(tomllib.load(open('config.toml', 'rb')), dict[str, Any])
 assert_type(csv.reader(['a,b']).dialect.delimiter, str)
 assert_type(hashlib.sha256().copy().digest(), bytes)
 assert_type(hashlib.shake_128().hexdigest(3), str)
+
+class Seconds:
+    def __float__(self) -> float:
+        return 0.0
+
+assert_type(time.ctime(Seconds()), str)
+assert_type(time.gmtime(Seconds()).tm_year, int)
+assert_type(time.localtime(Seconds()).tm_year, int)
+assert_type(time.sleep(Seconds()), None)
+
+def add(acc: int, n: int) -> int:
+    return acc + n
+
+assert_type(functools.reduce(add, [1, 2], initial=0), int)
 
 @functools.cache
 def identity(n: int) -> int:
@@ -77,10 +98,8 @@ assert_type(identity.cache_info().hits, int)
 assert_type(identity(3), int)
 
 for _, group in itertools.groupby([1, 2]):
-    assert isinstance(group, itertools._grouper)
     assert_type(next(group), int)
-assert isinstance(itertools.tee([1, 2])[0], itertools._tee)
-assert isinstance(None, itertools._tee_dataobject) is False
+assert_type(next(itertools.tee([1, 2])[0]), int)
 
 async def main() -> int:
     task = asyncio.create_task(asyncio.sleep(0, int('1')))
@@ -112,8 +131,8 @@ assert_type(os.path.commonprefix([Path('ab'), 'ac']), str)
 ";
     let diagnostic = check_concise(code, "deprecated.py").expect("expected deprecation warnings");
     assert_snapshot!(diagnostic, @"
-    deprecated.py:6:13: warning[deprecated] The overload of `commonprefix` is deprecated: Use os.path.commonpath() for longest path prefix.
-    deprecated.py:7:13: warning[deprecated] The overload of `commonprefix` is deprecated: Use os.path.commonpath() for longest path prefix.
+    deprecated.py:6:13: warning[deprecated] The overload of `commonprefix` is deprecated: Deprecated since Python 3.15; use os.path.commonpath() for path prefixes.
+    deprecated.py:7:13: warning[deprecated] The overload of `commonprefix` is deprecated: Deprecated since Python 3.15; use os.path.commonpath() for path prefixes.
     ");
 }
 
@@ -149,8 +168,7 @@ functools._lru_cache_wrapper
 functools._CacheInfo
 hashlib.HASH
 hashlib.HASHXOF
-itertools._tee()
-datetime.date(2026, 1, 1).timetuple()
+itertools._tee
 datetime.datetime(2026, 1, 1).utctimetuple()
 tomllib.load(CustomReader())
 io.IOBase
@@ -164,6 +182,10 @@ async def main() -> None:
     await asyncio.gather(return_exceptions=False)
 
 asyncio.run(main(), debug=True)
+
+frozendict()
+sentinel('missing')
+raise ImportCycleError()
 ";
     assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @"
     unsupported.py:11:31: error[missing-module-member] Module `typing_extensions` has no member `type_repr`
@@ -176,18 +198,20 @@ asyncio.run(main(), debug=True)
     unsupported.py:28:1: error[missing-attribute] Module `functools` has no member `_CacheInfo`
     unsupported.py:29:1: error[missing-attribute] Module `hashlib` has no member `HASH`
     unsupported.py:30:1: error[missing-attribute] Module `hashlib` has no member `HASHXOF`
-    unsupported.py:31:1: error[missing-argument] No argument provided for required parameter `_unavailable` of constructor `_tee.__new__`
-    unsupported.py:32:1: error[missing-attribute] Object of type `date` has no attribute `timetuple`
-    unsupported.py:33:1: error[missing-attribute] Object of type `datetime` has no attribute `utctimetuple`
-    unsupported.py:34:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
-    unsupported.py:35:1: error[missing-attribute] Module `io` has no member `IOBase`
-    unsupported.py:36:1: error[missing-attribute] Module `io` has no member `TextIOBase`
-    unsupported.py:37:1: error[missing-attribute] Module `io` has no member `FileIO`
-    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
-    unsupported.py:39:1: error[missing-attribute] Module `io` has no member `Reader`
-    unsupported.py:42:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
-    unsupported.py:43:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
-    unsupported.py:45:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
+    unsupported.py:31:1: error[missing-attribute] Module `itertools` has no member `_tee`
+    unsupported.py:32:1: error[missing-attribute] Object of type `datetime[None]` has no attribute `utctimetuple`
+    unsupported.py:33:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
+    unsupported.py:34:1: error[missing-attribute] Module `io` has no member `IOBase`
+    unsupported.py:35:1: error[missing-attribute] Module `io` has no member `TextIOBase`
+    unsupported.py:36:1: error[missing-attribute] Module `io` has no member `FileIO`
+    unsupported.py:37:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
+    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `Reader`
+    unsupported.py:41:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
+    unsupported.py:42:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
+    unsupported.py:44:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
+    unsupported.py:46:1: error[unresolved-reference] Name `frozendict` used when not defined
+    unsupported.py:47:1: error[unresolved-reference] Name `sentinel` used when not defined
+    unsupported.py:48:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
     ");
 }
 
@@ -487,11 +511,14 @@ bad = change.field_diffs
     assert_snapshot!(diagnostics, @"main.py:3:7: error[missing-attribute] Object of type `Change` has no attribute `field_diffs`");
 }
 
-/// The narrowed `collections` stub must expose exactly what Monty implements at
-/// runtime — importing the four implemented names type-checks clean.
 #[test]
 fn collections_implemented_names_type_check() {
-    let code = "from collections import deque, Counter, defaultdict, namedtuple\n";
+    let code = r"
+from collections import deque, Counter, defaultdict, namedtuple
+from typing import Never, assert_type
+
+assert_type(Counter.fromkeys(['a']), Never)
+";
     let result = check(code, "main.py");
     assert!(result.is_none(), "expected no type errors, got: {result:?}");
 }

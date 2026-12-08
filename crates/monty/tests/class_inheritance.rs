@@ -21,6 +21,75 @@ fn run_err(code: &str, expected: &str) {
 }
 
 #[test]
+fn metaclass_hooks_fail_at_the_call_site() {
+    run(r"
+events = []
+class Prepare(type):
+    def __prepare__(name, bases): pass
+class Inherited(Prepare): pass
+try:
+    class C(metaclass=Inherited):
+        field = events.append(1)
+except NotImplementedError: pass
+else: assert False
+assert events == []
+class Allocate(type):
+    def __new__(cls, name, bases, ns): pass
+try:
+    class C(metaclass=Allocate):
+        field = events.append(2)
+except NotImplementedError: pass
+else: assert False
+assert events == [2]
+class Call(type):
+    def __call__(cls): pass
+class C(metaclass=Call): pass
+try:
+    C()
+except NotImplementedError: pass
+else: assert False
+");
+}
+
+#[test]
+#[cfg(not(feature = "memory-model-checks"))]
+fn selected_metaclass_survives_suspended_body() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            r"
+events = []
+def choose():
+    class M(type): pass
+    events.append(M)
+    return M
+class C(metaclass=choose()):
+    field = ext_fn()
+assert type(C) is events[0] and len(events) == 1
+C.field
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected suspended class body");
+    };
+    let call = restored.into_function_call().expect("expected external call");
+    let completed = call.resume(MontyObject::int(42), PrintWriter::Stdout).unwrap();
+    let (repl, output) = completed.into_complete().unwrap();
+    assert_eq!(output, MontyObject::int(42));
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session")
+    };
+    restored
+        .feed_run("assert type(C) is events[0]", vec![], PrintWriter::Stdout)
+        .unwrap();
+}
+
+#[test]
 fn parent_evaluates_once_before_class_body() {
     run(r"
 events = []
@@ -361,6 +430,9 @@ def make_cycle():
     class Child(Parent):
         pass
     Parent.child = Child
+    class Meta(type): pass
+    class ViaMeta(metaclass=Meta): pass
+    Meta.child = ViaMeta
 
 for _ in range(10):
     make_cycle()
@@ -1325,8 +1397,7 @@ fn run_with_expired_time_limit(code: &str) -> (ExcType, usize) {
 
 #[test]
 fn nested_synchronous_class_hooks_poll_the_time_limit() {
-    // Each nested hook runs too few instructions to reach a dispatch checkpoint,
-    // so only a poll on hook entry stops the tree before it completes.
+    // Each hook is shorter than a checkpoint interval; only the combined work reaches one.
     let (exc_type, printed) = run_with_expired_time_limit(
         r"
 depth = 0
@@ -1343,7 +1414,7 @@ Tree()
 ",
     );
     assert_eq!(exc_type, ExcType::TimeoutError);
-    assert!(printed < 10, "printed {printed} lines before timing out");
+    assert!((1..64).contains(&printed), "printed {printed} lines before timing out");
 
     let (exc_type, printed) = run_with_expired_time_limit(
         r"
@@ -1361,7 +1432,7 @@ class Start(Root):
 ",
     );
     assert_eq!(exc_type, ExcType::TimeoutError);
-    assert!(printed < 10, "printed {printed} lines before timing out");
+    assert!((1..64).contains(&printed), "printed {printed} lines before timing out");
 }
 
 #[test]

@@ -155,6 +155,17 @@ impl Module {
             .expect("module attribute keys are interned, so hashing cannot fail");
     }
 
+    /// Sets an attribute whose name has no `StaticStrings` variant, interning it at runtime.
+    ///
+    /// For modules whose names come from a table, such as `builtins`.
+    pub fn set_attr_runtime(&mut self, name: &str, value: Value, vm: &mut VM<'_>) {
+        let key = Value::InternString(vm.interns.intern_runtime(name));
+        // Infallible for the same reason as `set_attr`: the key is interned.
+        self.attrs
+            .set_without_growth_check(key, value, vm)
+            .expect("module attribute keys are interned, so hashing cannot fail");
+    }
+
     /// Sets `__all__` to the module's public attribute names in the order they
     /// were set, less `excluded`: CPython's `__all__` cut to what Monty implements.
     /// Call it last, once every attribute is set.
@@ -171,8 +182,7 @@ impl Module {
             })
             .map(Value::InternString)
             .collect();
-        let all = Value::allocate(List::new(names), vm.heap);
-        self.set_attr(StaticStrings::DunderAll, all, vm);
+        self.set_attr(StaticStrings::DunderAll, List::allocate(names, vm.heap), vm);
     }
 
     /// Calls `on_child` for every heap reference the module holds, for the cycle collector.

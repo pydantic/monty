@@ -24,7 +24,7 @@ These names are absent from the module namespace rather than stubbed, so they ar
 
 - Native iterator adaptors used by `reduce()` retain their [synchronous callback restrictions](iter.md).
 
-- **Chains of bound `partial` methods hit [a separate recursion limit](resource_limits.md#recursion).**
+- **Chains of bound `partial` methods hit [a separate recursion limit](../resource-limits.md#recursion).**
     Repeatedly wrapping the previous method in a `partial`, storing it on a class, and reading it from an instance
     builds such a chain.
     Monty raises `RecursionError: maximum recursion depth exceeded` after roughly a dozen levels; CPython can run thousands.

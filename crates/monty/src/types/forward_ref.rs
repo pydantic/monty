@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, FrameGlobals, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
@@ -29,7 +29,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    modules::{ModuleFunctions, StandardLib, typing},
+    modules::{StandardLib, typing},
     py_attrs::PyAttrs,
     types::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
@@ -457,11 +457,11 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
                 owner.clone_with_heap(vm),
                 Value::Bool(is_class),
                 Value::Bool(forwardref),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EvalHint)),
-                Value::Builtin(Builtins::Type(Type::ForwardRef)),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Isinstance)),
-                Value::Builtin(Builtins::Type(Type::Exception)),
-                Value::Builtin(Builtins::Type(Type::SyntaxError)),
+                Value::from(FrozenFunctions::EvalHint),
+                Value::from(Type::ForwardRef),
+                Value::from(BuiltinsFunctions::Isinstance),
+                Value::from(Type::Exception),
+                Value::from(Type::SyntaxError),
             ],
         )
     }
@@ -504,8 +504,7 @@ fn bundled_module_dict(bundled: StandardLib, vm: &mut VM<'_>) -> RunResult<Value
         .iter()
         .map(|(name, value)| (name.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)))
         .collect();
-    let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::allocate(dict, vm.heap))
+    Dict::allocate_from_pairs(pairs, vm)
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {

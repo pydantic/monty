@@ -45,6 +45,7 @@ mod stringize;
 mod truthiness;
 mod types;
 mod value;
+mod vec_builder;
 mod virtual_path;
 
 #[cfg(feature = "ref-count-return")]

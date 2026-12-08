@@ -267,7 +267,7 @@ impl Type {
         BUILTIN_TYPES.get(name)
     }
 
-    /// The name this type is bound to in the builtins namespace, if any.
+    /// The canonical name this type is bound to in the builtins namespace, if any.
     #[must_use]
     pub fn builtin_name(self) -> Option<&'static str> {
         self.def().builtin
@@ -466,6 +466,10 @@ impl Type {
     }
 }
 
+// Alternate builtin names share the canonical type and its persisted identity.
+const BUILTIN_TYPE_ALIASES: [(&str, Type); 2] = [("EnvironmentError", Type::OSError), ("IOError", Type::OSError)];
+const BUILTIN_TYPE_TABLE_CAPACITY: usize = Type::ALL.len() + BUILTIN_TYPE_ALIASES.len();
+
 /// Builtin-namespace names to their types, sorted by name for binary search.
 ///
 /// Global loads of `range`, `list` and the like resolve through this on every
@@ -473,7 +477,7 @@ impl Type {
 /// first lookup inside a session allocates nothing that `max_memory` would count.
 static BUILTIN_TYPES: LazyLock<BuiltinTypeTable> = LazyLock::new(|| {
     let mut table = BuiltinTypeTable {
-        entries: [("", Type::Object); Type::ALL.len()],
+        entries: [("", Type::Object); BUILTIN_TYPE_TABLE_CAPACITY],
         len: 0,
     };
     for ty in Type::ALL {
@@ -482,13 +486,17 @@ static BUILTIN_TYPES: LazyLock<BuiltinTypeTable> = LazyLock::new(|| {
             table.len += 1;
         }
     }
+    for alias in BUILTIN_TYPE_ALIASES {
+        table.entries[table.len] = alias;
+        table.len += 1;
+    }
     table.entries[..table.len].sort_unstable_by_key(|&(name, _)| name);
     table
 });
 
 /// Fixed-capacity storage for [`BUILTIN_TYPES`]; only the first `len` entries are used.
 struct BuiltinTypeTable {
-    entries: [(&'static str, Type); Type::ALL.len()],
+    entries: [(&'static str, Type); BUILTIN_TYPE_TABLE_CAPACITY],
     len: usize,
 }
 

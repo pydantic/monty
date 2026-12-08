@@ -89,6 +89,18 @@ file = io.StringIO()
 json.dump({'x': 1}, file, skipkeys=True, indent=2, allow_nan=BadFlag())
 assert file.getvalue() == '{\n  "x": 1\n}'
 
+calls = []
+file = io.StringIO()
+json.dump(
+    {(): 0, float('inf'): float('nan')},
+    file,
+    skipkeys=Flag('skip', True, calls),
+    allow_nan=Flag('nan', True, calls),
+    indent=2,
+)
+assert file.getvalue() == '{\n  "Infinity": NaN\n}'
+assert calls == ['skip', 'skip', 'nan', 'nan']
+
 # === multiple refs to same object (not circular) ===
 shared = [1, 2]
 assert json.dumps([shared, shared]) == '[[1, 2], [1, 2]]'
@@ -99,10 +111,14 @@ assert json.dumps(big) == '9223372036854775809'
 assert json.dumps(-big) == '-9223372036854775809'
 
 # === string escaping ===
+assert json.dumps('') == '""'
+assert json.dumps('\x7fé😀') == '"\\u007f\\u00e9\\ud83d\\ude00"'
 assert json.dumps('a\\b') == '"a\\\\b"'
 assert json.dumps('a"b') == '"a\\"b"'
 assert json.dumps('\x01') == '"\\u0001"'
 assert json.dumps('ascii😀"\\\x01z') == '"ascii\\ud83d\\ude00\\"\\\\\\u0001z"'
+assert json.dumps('é😀猫', ensure_ascii=False) == '"é😀猫"'
+assert json.dumps('é"😀\x7f猫', ensure_ascii=False) == '"é\\"😀\x7f猫"'
 
 # === default= ===
 # the callable sees each value no JSON type covers, and its result is encoded in place

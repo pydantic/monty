@@ -18,7 +18,6 @@ use num_traits::{One, Signed, Zero};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -73,11 +72,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Statistics(function)), vm);
     }
-    module.set_attr(
-        StaticStrings::StatisticsError,
-        Value::Builtin(Builtins::Type(Type::StatisticsError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::StatisticsError, Value::from(Type::StatisticsError), vm);
     module
 }
 
@@ -613,7 +608,7 @@ data_args!(MultimodeArgs, "multimode");
 
 /// Allocates `items` as a new `list`.
 fn list_value(items: Vec<Value>, vm: &mut VM<'_>) -> Value {
-    Value::allocate(List::new(items), vm.heap)
+    List::allocate(items, vm.heap)
 }
 
 /// An empty buffer with room for exactly `count` values, after checking that it fits the memory budget.

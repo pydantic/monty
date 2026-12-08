@@ -391,6 +391,19 @@ assert point_copy == point
 assert point_copy.x is not point.x
 assert isinstance(point_copy, Point)
 
+
+class FailingDeepCopy:
+    def __deepcopy__(self, memo):
+        raise ValueError('copy blocked')
+
+
+try:
+    copy.deepcopy(Point([1], FailingDeepCopy()))
+    assert False, 'expected the namedtuple field copy to raise'
+except ValueError as exc:
+    assert str(exc) == 'copy blocked'
+
+
 # === class instances ===
 
 

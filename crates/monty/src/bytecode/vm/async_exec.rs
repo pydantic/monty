@@ -34,7 +34,7 @@ use crate::{
     object_bridge::MontyObjectExt,
     run_progress::{ExtFunctionResult, ExtFunctionResultExt},
     string_builder::StringBuilder,
-    types::{List, PyTrait, Set, allocate_tuple, collect_iterable, set::SetEntry},
+    types::{List, PyTrait, Set, Tuple, collect_iterable, set::SetEntry},
     value::Value,
 };
 
@@ -717,7 +717,7 @@ impl<'h> VM<'h> {
         let done_value = Value::allocate(done_set, self.heap);
         let pending_value = Value::allocate(pending_set, self.heap);
 
-        Ok(allocate_tuple(smallvec![done_value, pending_value], self.heap))
+        Ok(Tuple::two([done_value, pending_value], self.heap))
     }
 
     /// Cancels and releases an owned wait timer.

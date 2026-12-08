@@ -163,6 +163,7 @@ fn assert_result_blocked(result: Option<Result<MontyObject, MountError>>, label:
             MountError::PathEscape { .. }
             | MountError::NoMountPoint(_)
             | MountError::Io(_, _)
+            | MountError::RenameIo { .. }
             | MountError::EmbeddedNullByte(_),
         ))
         | None => {}
@@ -1654,7 +1655,7 @@ mod hard_link_tests {
         )
         .unwrap();
         assert!(
-            matches!(&outcome, Err(MountError::Io(err, _)) if err.kind() == ErrorKind::InvalidData),
+            matches!(&outcome, Err(MountError::RenameIo { err, .. }) if err.kind() == ErrorKind::InvalidData),
             "rename over a non-UTF-8 name must fail with InvalidData, got {outcome:?}"
         );
 
@@ -2112,7 +2113,7 @@ fn outcome_class(result: Option<&Result<MontyObject, MountError>>) -> String {
         Some(Ok(value)) => format!("Ok({:?})", unstable::root_node(value)),
         Some(Err(MountError::PathEscape { .. })) => "PathEscape".to_owned(),
         Some(Err(MountError::NoMountPoint(_))) => "NoMountPoint".to_owned(),
-        Some(Err(MountError::Io(err, _))) => format!("Io({:?})", err.kind()),
+        Some(Err(MountError::Io(err, _) | MountError::RenameIo { err, .. })) => format!("Io({:?})", err.kind()),
         Some(Err(other)) => format!("Other({other})"),
     }
 }

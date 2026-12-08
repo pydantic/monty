@@ -27,7 +27,6 @@ use ruff_python_stdlib::keyword::is_keyword;
 use self::counter::counter_update;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -46,7 +45,7 @@ use crate::{
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Collections, vm.interns);
 
-    module.set_attr(StaticStrings::Deque, Value::Builtin(Builtins::Type(Type::Deque)), vm);
+    module.set_attr(StaticStrings::Deque, Value::from(Type::Deque), vm);
     module.set_attr(
         StaticStrings::Namedtuple,
         Value::ModuleFunction(super::ModuleFunctions::Collections(CollectionsFunctions::Namedtuple)),
@@ -54,16 +53,8 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     );
     // Exposed as the type objects themselves (like `deque`), not as factory
     // functions, so `type(d) is defaultdict` and `isinstance(c, Counter)` hold.
-    module.set_attr(
-        StaticStrings::Defaultdict,
-        Value::Builtin(Builtins::Type(Type::DefaultDict)),
-        vm,
-    );
-    module.set_attr(
-        StaticStrings::Counter,
-        Value::Builtin(Builtins::Type(Type::Counter)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Defaultdict, Value::from(Type::DefaultDict), vm);
+    module.set_attr(StaticStrings::Counter, Value::from(Type::Counter), vm);
 
     module
 }

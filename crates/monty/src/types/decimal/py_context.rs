@@ -11,7 +11,6 @@
 use std::{fmt::Write, iter};
 
 use monty_macros::pyattrs;
-use smallvec::smallvec;
 
 use super::{
     context::{Conditions, DecContext, MAX_EMAX, MAX_PREC, MIN_EMIN, Rounding, Signal},
@@ -26,9 +25,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
-    types::{
-        Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, iter::collect_iterable, str::PyStr, tuple::allocate_tuple,
-    },
+    types::{Dict, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, iter::collect_iterable, str::PyStr},
     value::Value,
 };
 
@@ -586,7 +583,7 @@ impl HeapItem for SignalDict {
 fn signal_keys() -> impl Iterator<Item = (Signal, Value)> {
     Signal::ALL
         .into_iter()
-        .map(|signal| (signal, Value::Builtin(Builtins::Type(Type::from(signal.exc_type())))))
+        .map(|signal| (signal, Value::from(Type::from(signal.exc_type()))))
 }
 
 impl<'h> HeapObjectRead<'h, SignalDict> {
@@ -662,11 +659,11 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                 match part {
                     SignalDictPart::Keys => key,
                     SignalDictPart::Values => flag,
-                    SignalDictPart::Items => allocate_tuple(smallvec![key, flag], vm.heap),
+                    SignalDictPart::Items => Tuple::two([key, flag], vm.heap),
                 }
             })
             .collect();
-        Value::allocate(List::new(items), vm.heap)
+        List::allocate(items, vm.heap)
     }
 }
 

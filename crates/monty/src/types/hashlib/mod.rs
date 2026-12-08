@@ -41,7 +41,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, bytes::allocate_bytes, py_trait::PyObjectIdentity, str::PyStr},
+    types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
 
@@ -573,7 +573,7 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
         {
             args.check_zero_args(&method("digest"), vm.heap)?;
             let digest = this.get(vm.heap).digest();
-            Ok(CallResult::Value(allocate_bytes(digest.to_vec(), vm.heap)))
+            Ok(CallResult::Value(Bytes::allocate(digest.to_vec(), vm.heap)))
         }
     }
 
@@ -630,7 +630,7 @@ impl<'heap> PyAttrs<'heap> for PyHashXofImpl {
         let XofDigestArgs { length } = XofDigestArgs::from_args(args, vm)?;
         let length = xof_length(length, 1, vm)?;
         let digest = this.get(vm.heap).digest_xof(length, vm.heap.tracker())?;
-        Ok(CallResult::Value(allocate_bytes(digest, vm.heap)))
+        Ok(CallResult::Value(Bytes::allocate(digest, vm.heap)))
     }
 
     #[pymethod(Hexdigest)]
