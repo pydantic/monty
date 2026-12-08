@@ -490,7 +490,8 @@ fn an_abandoned_import_reads_the_file_again() {
     }
 }
 
-/// A star import stops if `__all__.__getitem__` never raises `IndexError`.
+/// A star import reads `__all__` in a native loop that must time out if
+/// `__all__.__getitem__` never raises `IndexError`.
 #[test]
 fn a_star_import_of_an_endless_all_times_out() {
     let endless = "class Names:\n    def __getitem__(self, i):\n        return 'x'\n__all__ = Names()\nx = 1\n";
