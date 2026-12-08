@@ -108,8 +108,10 @@ def __monty_counter(object, extras, counter_type):
 /// Preserves the factory while the dict constructor consumes its source.
 pub(crate) const DEFAULTDICT_SOURCE: &str = r"
 def __monty_defaultdict(object, factory, extras, dict_type, defaultdict_type):
-    data = dict_type(object, **extras)
-    return defaultdict_type(factory, data)
+    result = defaultdict_type(factory, dict_type(object))
+    if extras:
+        result.update(extras)
+    return result
 ";
 
 /// Invokes the user protocol without re-entering the instance's validation frame.

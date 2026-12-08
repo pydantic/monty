@@ -130,8 +130,9 @@ assert events == ['first']
 
 assert Counter(Source()) == {1: 1, 2: 1, 3: 1}
 assert Counter(Source(), x=2)['x'] == 2
-counts = defaultdict(int, pairs(), extra=3)
-assert counts['first'] == 1 and counts['missing'] == 0 and counts['extra'] == 3
+counts = defaultdict(int, pairs(), first=9, extra=3)
+assert list(counts.items()) == [('first', 9), ('second', 2), ('extra', 3)]
+assert counts['missing'] == 0
 
 for constructor, bad in ((set, []), (frozenset, []), (Counter, []), (dict, ([], 1))):
     observed = []
