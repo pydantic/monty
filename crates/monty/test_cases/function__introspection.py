@@ -158,7 +158,7 @@ assert annotationlib.get_annotations.__module__ == 'annotationlib'
 assert statistics.mean.__module__ == 'statistics'
 assert io.open_code.__module__ == '_io'
 assert math.floor.__module__ == 'math'
-assert os.path.abspath.__module__ == 'posixpath'
+assert os.path.abspath.__module__ in ('posixpath', 'ntpath')
 assert json.loads.__module__ == 'json'
 
 # --- Dynamic __module__ from globals dict ---

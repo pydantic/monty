@@ -80,6 +80,19 @@ assert [lambda: 0 for _ in [1]][0].__qualname__ == '<lambda>'
 assert next(lambda: 0 for _ in [1]).__qualname__ == '<genexpr>.<lambda>'
 
 
+def make_genexpr():
+    return (x for x in [1])
+
+
+class GenexprInClass:
+    gen = (x for x in [1])
+
+
+assert repr(make_genexpr()).startswith('<generator object make_genexpr.<locals>.<genexpr> at 0x')
+assert repr(GenexprInClass.gen).startswith('<generator object GenexprInClass.<genexpr> at 0x')
+assert repr(x for x in [1]).startswith('<generator object <genexpr> at 0x')
+
+
 def annotated(x: int):
     pass
 

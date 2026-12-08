@@ -1336,10 +1336,11 @@ impl<'i, 'g> Prepare<'i, 'g> {
             }
             Expr::GeneratorRaw {
                 name_id,
+                qualname_prefix,
                 elt,
                 generators,
             } => {
-                return self.prepare_generator_expression(name_id, *elt, generators, position);
+                return self.prepare_generator_expression(name_id, qualname_prefix, *elt, generators, position);
             }
             Expr::Generator(_) => unreachable!("prepared generator before scope preparation"),
             Expr::LambdaRaw {
@@ -1599,6 +1600,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
     fn prepare_generator_expression(
         &mut self,
         name_id: StringId,
+        qualname_prefix: Option<StringId>,
         elt: ExprLoc,
         mut generators: Vec<Comprehension>,
         position: CodeRange,
@@ -1689,7 +1691,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: true,
             annotate: None,
             is_annotate: false,
-            qualname_prefix: None,
+            qualname_prefix,
             doc: None,
         };
         Ok(ExprLoc::new(

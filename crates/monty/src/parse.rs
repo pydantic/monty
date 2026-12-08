@@ -448,7 +448,7 @@ pub struct Parser<'a, 'i> {
     /// Bytes of qualname prefixes interned so far, limited by [`Parser::qualname_budget`].
     qualname_bytes: usize,
     /// Names the current scope has declared `global`: a `def` or `class` of one is qualified by its name alone.
-    global_names: Vec<StringId>,
+    global_names: AHashSet<StringId>,
 }
 
 /// One scope enclosing a definition, as its `__qualname__` names it.
@@ -473,7 +473,7 @@ struct OuterQualnameScope {
     /// The whole chain, when a `global` definition started a new one.
     replaced: Option<Vec<QualnameScope>>,
     depth: usize,
-    global_names: Vec<StringId>,
+    global_names: AHashSet<StringId>,
 }
 
 /// Qualname prefix bytes a parse may intern per source byte, plus [`QUALNAME_BYTES_BASE`].
@@ -529,7 +529,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             comprehension: ComprehensionContext::default(),
             qualname_scopes: Vec::new(),
             qualname_bytes: 0,
-            global_names: Vec::new(),
+            global_names: AHashSet::new(),
         }
     }
 
@@ -2224,6 +2224,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let name_id = self.interner.intern("<genexpr>");
                 self.interner.intern(".0");
                 self.reject_starred_comprehension(&elt)?;
+                let qualname_prefix = self.current_qualname_prefix(self.convert_range(range))?;
                 let scope = YieldScope::GeneratorExpression;
                 let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
                 let generators = self.parse_comprehension_generators(generators, scope)?;
@@ -2231,6 +2232,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     self.convert_range(range),
                     Expr::GeneratorRaw {
                         name_id,
+                        qualname_prefix,
                         elt,
                         generators,
                     },

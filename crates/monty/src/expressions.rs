@@ -397,6 +397,8 @@ pub enum Expr {
     /// A generator expression before its synthetic function scope is prepared.
     GeneratorRaw {
         name_id: StringId,
+        /// What precedes `<genexpr>` in the generator's `__qualname__`.
+        qualname_prefix: Option<StringId>,
         elt: Box<ExprLoc>,
         generators: Vec<Comprehension>,
     },
