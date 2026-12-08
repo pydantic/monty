@@ -58,7 +58,8 @@ use crate::{
 
 /// A builtin callable stored inline in a [`Value`]: a function or a native type.
 ///
-/// [`DumpedBuiltins`] reads the shapes older builds wrote.
+/// Dumps name the variants, so `Function` and `Type` are the persistence
+/// contract; [`DumpedBuiltins`] reads the shapes older builds wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(from = "DumpedBuiltins")]
 pub(crate) enum Builtins {
@@ -66,8 +67,6 @@ pub(crate) enum Builtins {
     Function(BuiltinsFunctions),
     /// A native type like `list`, `int` or `ValueError`, which is also its constructor.
     Type(Type),
-    /// A native `__new__` callable and the type that defined it.
-    New(Type),
 }
 
 /// Every shape a stored [`Builtins`] has had: exception classes were a separate
@@ -78,7 +77,6 @@ enum DumpedBuiltins {
     Function(BuiltinsFunctions),
     ExcType(ExcType),
     Type(Type),
-    New(Type),
 }
 
 impl From<DumpedBuiltins> for Builtins {
@@ -88,7 +86,6 @@ impl From<DumpedBuiltins> for Builtins {
             DumpedBuiltins::Function(function) => Self::Function(function),
             DumpedBuiltins::ExcType(exc) => Self::Type(Type::from(exc)),
             DumpedBuiltins::Type(ty) => Self::Type(ty),
-            DumpedBuiltins::New(owner) => Self::New(owner),
         }
     }
 }
@@ -113,10 +110,6 @@ impl Builtins {
         match self {
             Self::Function(b) => b.call(vm, args),
             Self::Type(t) => t.call(vm, args),
-            Self::New(owner) => {
-                let call = owner.new_method().expect("native __new__ was registered on its owner");
-                call(vm, args).map(CallResult::Value)
-            }
         }
     }
 
@@ -124,7 +117,6 @@ impl Builtins {
     pub fn py_repr_fmt<W: Write>(self, f: &mut W) -> fmt::Result {
         match self {
             Self::Function(b) => write!(f, "<built-in function {b}>"),
-            Self::New(owner) => write!(f, "<built-in function {owner}.__new__>"),
             Self::Type(t) => write!(f, "<class '{t}'>"),
         }
     }
@@ -132,7 +124,7 @@ impl Builtins {
     /// Returns the type of this builtin.
     pub fn py_type(self) -> Type {
         match self {
-            Self::Function(_) | Self::New(_) => Type::BuiltinFunction,
+            Self::Function(_) => Type::BuiltinFunction,
             Self::Type(_) => Type::Type,
         }
     }

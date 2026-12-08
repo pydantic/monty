@@ -19,7 +19,7 @@ use std::{error::Error, fmt, mem::size_of};
 use num_bigint::BigInt;
 
 use crate::{
-    builtins::BuiltinCallable,
+    builtins::BuiltinsFunctions,
     exceptions::ExcType,
     object::{
         MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType,
@@ -101,7 +101,7 @@ pub enum MontyNode {
     /// A builtin type object; a non-builtin class is a [`ClassType`](Self::ClassType) node.
     Type(MontyType),
     /// A builtin function such as `len`.
-    BuiltinFunction(BuiltinCallable),
+    BuiltinFunction(BuiltinsFunctions),
     /// A `pathlib.Path` (always a virtual POSIX path).
     Path(String),
     /// An open file object.

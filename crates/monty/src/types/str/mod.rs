@@ -5,13 +5,7 @@ mod heap_str;
 mod inline_str;
 mod iterator;
 
-use std::{
-    fmt::{self, Write},
-    iter, mem,
-    ops::Range,
-    str,
-    str::FromStr,
-};
+use std::{fmt::Write, iter, mem, ops::Range, str, str::FromStr};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
@@ -31,13 +25,13 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
     intern::{StaticStrings, StringId},
     percent_format::percent_format,
-    py_attrs::{self, PyAttrs},
+    py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{check_estimated_size, check_replace_size, collect_checked, push_checked, repeated_len},
     str_format::{str_format, str_format_map},
@@ -319,13 +313,6 @@ impl<'h> PyStr<'h> {
             Self::Heap(heap_string) => heap_string.get(vm.heap).as_str(),
         }
     }
-}
-
-/// Charges diagnostic growth to the tracker and transfers the buffer to the exception.
-fn str_method_type_error(vm: &VM<'_>, args: fmt::Arguments<'_>) -> RunResult<Value> {
-    let mut message = StringBuilder::new(vm.heap.tracker());
-    message.push_fmt(args)?;
-    Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
 }
 
 impl PyObjectIdentity for PyStr<'_> {
@@ -736,31 +723,6 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
 
-    #[pynew]
-    fn __new__(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let (class, args) = match py_attrs::take_receiver(args) {
-            Ok(parts) => parts,
-            Err(args) => {
-                args.drop_with(vm);
-                return Err(ExcType::type_error("str.__new__(): not enough arguments"));
-            }
-        };
-        defer_drop!(class, vm);
-        match TypeRef::from_value(class, vm.heap) {
-            Some(TypeRef::Native(Type::Str)) => PyStr::init(vm, args),
-            Some(ty) => {
-                args.drop_with(vm);
-                let name = ty.dunder_name_ref(vm.heap, vm.interns);
-                str_method_type_error(vm, format_args!("str.__new__({name}): {name} is not a subtype of str"))
-            }
-            None => {
-                args.drop_with(vm);
-                let name = class.py_type_name_ref(vm);
-                str_method_type_error(vm, format_args!("str.__new__(X): X is not a type object ({name})"))
-            }
-        }
-    }
-
     #[pymethod(DunderFormat)]
     fn __format__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let spec = args
@@ -769,7 +731,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         defer_drop!(spec, vm);
         let Some(spec) = spec.as_str(vm) else {
             let name = spec.py_type_name_ref(vm);
-            return str_method_type_error(vm, format_args!("__format__() argument must be str, not {name}"));
+            return checked_type_error(vm, format_args!("__format__() argument must be str, not {name}"));
         };
         let formatted = vm.format_runtime_string(s.as_str(vm), spec)?;
         Ok(Value::from_str(formatted, vm.heap))
@@ -2214,6 +2176,7 @@ mod tests {
         builtins::{BuiltinsFunctions, BuiltinsFunctionsExt},
         defer_drop_mut,
         heap::TrackedHeap,
+        py_attrs::AttrDef,
         run::{Program, SessionTables},
     };
 
@@ -2372,7 +2335,7 @@ mod tests {
                     ArgValues::One(Value::from_str("x", vm.heap)),
                 ),
             ] {
-                let Some(py_attrs::AttrDef::Method(call)) = (PyStr::TABLE.lookup)(method) else {
+                let Some(AttrDef::Method(call)) = (PyStr::TABLE.lookup)(method) else {
                     panic!("missing str descriptor {method:?}");
                 };
                 let result = call(&mut value.py_value(vm), args, vm);

@@ -2399,30 +2399,7 @@ fn a_refused_concatenation_releases_its_left_clones() {
 }
 
 #[test]
-fn list_new_checks_subtype_diagnostic_allocation() {
-    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
-    repl.feed_run("class Example: pass", vec![], PrintWriter::Disabled)
-        .unwrap();
-
-    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(8));
-    let error = repl
-        .feed_run("list.__new__(Example)", vec![], PrintWriter::Disabled)
-        .unwrap_err();
-    assert_eq!(error.exc_type(), ExcType::MemoryError);
-
-    *repl.tracker_mut() = ResourceTracker::default();
-    let error = repl
-        .feed_run("list.__new__(Example)", vec![], PrintWriter::Disabled)
-        .unwrap_err();
-    assert_eq!(error.exc_type(), ExcType::TypeError);
-    assert_eq!(
-        error.message(),
-        Some("list.__new__(Example): Example is not a subtype of list")
-    );
-}
-
-#[test]
-fn str_method_diagnostics_check_allocation() {
+fn sequence_method_diagnostics_check_allocation() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
         "cls = type('Example' + str(12345), (), {})\nobj = cls()",
@@ -2433,12 +2410,24 @@ fn str_method_diagnostics_check_allocation() {
 
     for (expression, message) in [
         (
-            "str.__new__(cls)",
-            "str.__new__(Example12345): Example12345 is not a subtype of str",
+            "list.__mul__([], obj)",
+            "'Example12345' object cannot be interpreted as an integer",
         ),
         (
-            "str.__new__(obj)",
-            "str.__new__(X): X is not a type object (Example12345)",
+            "list.__imul__([], obj)",
+            "'Example12345' object cannot be interpreted as an integer",
+        ),
+        (
+            "str.__rmul__('', obj)",
+            "'Example12345' object cannot be interpreted as an integer",
+        ),
+        (
+            "list.__add__([], obj)",
+            r#"can only concatenate list (not "Example12345") to list"#,
+        ),
+        (
+            "str.__add__('', obj)",
+            r#"can only concatenate str (not "Example12345") to str"#,
         ),
         (
             "str.__format__('', obj)",

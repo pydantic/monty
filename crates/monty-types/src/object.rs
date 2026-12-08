@@ -29,7 +29,7 @@ use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
 use crate::{
-    builtins::{BuiltinCallable, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     exceptions::ExcType,
     file_mode::FileMode,
     format::{FormatComplex, FormatFloat, StringRepr, bytes_repr_fmt, format_offset_timedelta_repr, string_repr_fmt},
@@ -208,7 +208,7 @@ impl MontyObject {
     /// A builtin function such as `len`.
     #[must_use]
     pub fn builtin_function(function: BuiltinsFunctions) -> Self {
-        Self::leaf(MontyNode::BuiltinFunction(BuiltinCallable::Function(function)))
+        Self::leaf(MontyNode::BuiltinFunction(function))
     }
 
     /// A builtin type object such as `int`.
@@ -351,9 +351,7 @@ impl MontyObject {
     /// name its `Display` renders.
     #[must_use]
     pub fn builtin_function_from_name(name: &str) -> Option<Self> {
-        name.parse()
-            .ok()
-            .map(|func| Self::leaf(MontyNode::BuiltinFunction(func)))
+        name.parse::<BuiltinsFunctions>().ok().map(Self::builtin_function)
     }
 
     /// Borrows the value for inspection without copying.

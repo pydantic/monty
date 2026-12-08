@@ -1,12 +1,4 @@
-make = [].__new__
-assert make is list.__new__
-assert make.__self__ is list
-assert make.__name__ == '__new__'
-assert make.__qualname__ == 'list.__new__'
-assert make(list, [42]) == []
-
-items = list.__new__(list, [1])
-assert items == []
+items = []
 assert list.__init__(items, (1, 2)) is None
 assert list.__len__(items) == 2
 assert next(list.__iter__(items)) == 1
@@ -54,12 +46,6 @@ except TypeError as exc:
     assert str(exc) == "'float' object cannot be interpreted as an integer"
 
 try:
-    list.__new__(tuple)
-    assert False
-except TypeError as exc:
-    assert str(exc) == 'list.__new__(tuple): tuple is not a subtype of list'
-
-try:
     list.__setitem__(items, 0)
     assert False
 except TypeError as exc:
@@ -71,18 +57,6 @@ try:
 except TypeError as exc:
     assert str(exc) == 'wrapper __iadd__() takes no keyword arguments'
 assert items == []
-
-try:
-    list.__new__()
-    assert False
-except TypeError as exc:
-    assert str(exc) == 'list.__new__(): not enough arguments'
-
-try:
-    list.__new__(42, [])
-    assert False
-except TypeError as exc:
-    assert str(exc) == 'list.__new__(X): X is not a type object (int)'
 
 items.append(1)
 assert list.__init__(items) is None

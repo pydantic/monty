@@ -42,9 +42,9 @@ use std::{
 };
 
 use monty_types::{
-    unstable::{self, BuiltinCallable, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
-    ExcType, FileMode, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyObject, MontyTime, MontyTimeDelta,
-    MontyTimeZone, MontyType, MontyUuid,
+    unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
+    BuiltinsFunctions, ExcType, FileMode, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyObject,
+    MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
 };
 use napi::{bindgen_prelude::*, sys::Status};
 use num_bigint::BigInt as NumBigInt;
@@ -901,7 +901,7 @@ impl<'e> GraphEncoder<'e> {
             "BuiltinFunction" => {
                 let value: String = obj.get_named_property("value")?;
                 let function = value
-                    .parse::<BuiltinCallable>()
+                    .parse::<BuiltinsFunctions>()
                     .map_err(|_| Error::from_reason(format!("unknown builtin function {value:?}")))?;
                 MontyNode::BuiltinFunction(function)
             }

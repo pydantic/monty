@@ -7,7 +7,7 @@ use monty_types::{ResourceError, ResourceTracker};
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     expressions::CmpOperator,
     heap::{DropWithContext, HeapObjectRead},
     py_value::PyValue,
@@ -118,18 +118,25 @@ pub(crate) fn order<'h, S: Sequence<'h>>(
 }
 
 pub(crate) fn add<'h>(receiver: &impl Sequence<'h>, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-    receiver.py_add_impl(other, vm)?.ok_or_else(|| {
-        ExcType::binary_type_error(
-            "+",
-            receiver.py_type(vm),
-            receiver.py_type_name(vm),
-            other.py_type_name(vm),
-        )
-    })
+    if let Some(result) = receiver.py_add_impl(other, vm)? {
+        Ok(result)
+    } else {
+        let lhs = receiver.py_type_name(vm);
+        let rhs = other.py_type_name_ref(vm);
+        checked_type_error(vm, format_args!("can only concatenate {lhs} (not \"{rhs}\") to {lhs}"))
+    }
 }
 
 pub(crate) fn repeat(result: Option<Value>, count: &Value, vm: &VM<'_>) -> RunResult<Value> {
-    result.ok_or_else(|| ExcType::type_error_not_integer(&count.py_type_name(vm)))
+    match result {
+        Some(result) => Ok(result),
+        None => invalid_repeat_count(count, vm),
+    }
+}
+
+fn invalid_repeat_count(count: &Value, vm: &VM<'_>) -> RunResult<Value> {
+    let name = count.py_type_name_ref(vm);
+    checked_type_error(vm, format_args!("'{name}' object cannot be interpreted as an integer"))
 }
 
 pub(crate) fn inplace_add<'h, T>(
@@ -158,7 +165,7 @@ where
     if receiver.py_imul_impl(count, vm)? {
         Ok(receiver.clone_value(vm.heap))
     } else {
-        Err(ExcType::type_error_not_integer(&count.py_type_name(vm)))
+        invalid_repeat_count(count, vm)
     }
 }
 

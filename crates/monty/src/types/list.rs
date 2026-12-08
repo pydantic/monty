@@ -19,11 +19,10 @@ use crate::{
         HeapReadOutput, HeapReader,
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
-    py_attrs::{self, PyAttrs},
+    py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity},
     sorting::parse_and_sort,
-    string_builder::StringBuilder,
     types::{
         LazyHeapSet, Slice, Type, TypeRef,
         sequence::SequenceItems,
@@ -1057,32 +1056,6 @@ pub(crate) struct PyListImpl;
 ))]
 impl<'heap> PyAttrs<'heap> for PyListImpl {
     type Receiver = HeapObjectRead<'heap, List>;
-
-    #[pynew]
-    fn __new__(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let (class, rest) = match py_attrs::take_receiver(args) {
-            Ok(parts) => parts,
-            Err(args) => {
-                args.drop_with(vm);
-                return Err(ExcType::type_error("list.__new__(): not enough arguments"));
-            }
-        };
-        rest.drop_with(vm);
-        defer_drop!(class, vm);
-        match TypeRef::from_value(class, vm.heap) {
-            Some(TypeRef::Native(Type::List)) => Ok(Value::allocate(List::default(), vm.heap)),
-            Some(ty) => {
-                let name = ty.dunder_name_ref(vm.heap, vm.interns);
-                let mut message = StringBuilder::new(vm.heap.tracker());
-                message.push_fmt(format_args!("list.__new__({name}): {name} is not a subtype of list"))?;
-                Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
-            }
-            None => Err(ExcType::type_error(format!(
-                "list.__new__(X): X is not a type object ({})",
-                class.py_type_name(vm)
-            ))),
-        }
-    }
 
     #[pymethod(DunderInit)]
     fn __init__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

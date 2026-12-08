@@ -1,12 +1,3 @@
-make = ''.__new__
-assert make is str.__new__
-assert make.__self__ is str
-assert make.__name__ == '__new__'
-assert make.__qualname__ == 'str.__new__'
-assert make(str, 42) == '42'
-
-assert str.__new__(str) == ''
-assert str.__new__(str, b'abc', encoding='ascii') == 'abc'
 text = 'Å' + str(1234567890123456789)
 assert str.__str__(text) is text
 assert str.__repr__('a') == "'a'"
@@ -58,24 +49,6 @@ try:
     assert False
 except TypeError as exc:
     assert str(exc) == 'str.__format__() takes no keyword arguments'
-
-try:
-    str.__new__()
-    assert False
-except TypeError as exc:
-    assert str(exc) == 'str.__new__(): not enough arguments'
-
-try:
-    str.__new__(42, [])
-    assert False
-except TypeError as exc:
-    assert str(exc) == 'str.__new__(X): X is not a type object (int)'
-
-try:
-    str.__new__(tuple, [])
-    assert False
-except TypeError as exc:
-    assert str(exc) == 'str.__new__(tuple): tuple is not a subtype of str'
 
 # The matching substring crosses the scanner's 64 KiB boundary inside a multibyte character.
 haystack = 'a' * 65535 + '🐍é' + 'b' * 65536

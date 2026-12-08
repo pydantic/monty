@@ -15,7 +15,6 @@ fn inline_identities_keep_legacy_numbers() {
         .copied()
         // Attribute access binds this hook to a fresh heap method, not an inline builtin.
         .filter(|name| *name != "object.__init_subclass__")
-        .chain(["list.__new__", "str.__new__"])
         .chain(ExcType::VARIANTS.iter().copied())
         .chain([
             "bool",

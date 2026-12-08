@@ -32,9 +32,9 @@ use std::{
 };
 
 use monty_types::{
-    CallArgs, MAX_TIMEZONE_OFFSET_SECONDS, MIN_TIMEZONE_OFFSET_SECONDS, MontyComplex, MontyDate, MontyDateTime,
-    MontyFileHandle, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid, SourceRange,
-    unstable::{self, BuiltinCallable, ClassEq, ClassHash, ClassTypeNode, GraphError, MontyGraph, MontyNode, NodeId},
+    BuiltinsFunctions, CallArgs, MAX_TIMEZONE_OFFSET_SECONDS, MIN_TIMEZONE_OFFSET_SECONDS, MontyComplex, MontyDate,
+    MontyDateTime, MontyFileHandle, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid, SourceRange,
+    unstable::{self, ClassEq, ClassHash, ClassTypeNode, GraphError, MontyGraph, MontyNode, NodeId},
 };
 use num_bigint::{BigInt, Sign};
 use prost::{
@@ -970,7 +970,7 @@ fn node_from_proto(node: pb::MontyNode) -> Result<MontyNode, DecodeError> {
             MontyNode::Exception { exc_type, arg }
         }
         Kind::BuiltinFunction(name) => MontyNode::BuiltinFunction(
-            name.parse::<BuiltinCallable>()
+            name.parse::<BuiltinsFunctions>()
                 .map_err(|_| to_decode_err(ProtoConvertError::UnknownBuiltinFunction(name)))?,
         ),
         Kind::FileHandle(value) => MontyNode::FileHandle(MontyFileHandle {

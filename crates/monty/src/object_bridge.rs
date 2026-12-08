@@ -13,7 +13,7 @@ use ahash::{AHashMap, AHashSet};
 use monty_types::{
     CallArgs, InvalidInputError, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyObject, MontyTime,
     MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
-    unstable::{self, BuiltinCallable, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
+    unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 
 use crate::{
@@ -204,11 +204,7 @@ impl GraphExporter {
                 Some(ty) => MontyNode::Type(ty),
                 None => self.repr_node(value, vm),
             },
-            Value::Builtin(Builtins::Function(f)) => MontyNode::BuiltinFunction(BuiltinCallable::Function(*f)),
-            Value::Builtin(Builtins::New(owner)) => match MontyType::from_internal_static(*owner) {
-                Some(ty) => MontyNode::BuiltinFunction(BuiltinCallable::New(ty)),
-                None => self.repr_node(value, vm),
-            },
+            Value::Builtin(Builtins::Function(f)) => MontyNode::BuiltinFunction(*f),
             #[cfg(feature = "memory-model-checks")]
             Value::Dereferenced => panic!("Dereferenced found while exporting a value"),
             _ => self.repr_node(value, vm),
@@ -1151,15 +1147,7 @@ fn import_node(
             Ok(Value::allocate(file, vm.heap))
         }
         MontyNode::Type(t) => Ok(Value::from(t.to_internal())),
-        MontyNode::BuiltinFunction(BuiltinCallable::Function(f)) => Ok(Value::from(f)),
-        MontyNode::BuiltinFunction(BuiltinCallable::New(ty)) => {
-            let owner = ty.to_internal();
-            if owner.new_method().is_some() {
-                Ok(Value::Builtin(Builtins::New(owner)))
-            } else {
-                Err(InvalidInputError::invalid_type("unknown native __new__ owner"))
-            }
-        }
+        MontyNode::BuiltinFunction(f) => Ok(Value::from(f)),
         MontyNode::Function { name, is_async, .. } => Ok(vm.heap.get_ext_function(&name, is_async)),
         MontyNode::Repr(_) => Err(InvalidInputError::invalid_type("'Repr' is not a valid input value")),
         MontyNode::Cycle(_) => Err(InvalidInputError::invalid_type("'Cycle' is not a valid input value")),
