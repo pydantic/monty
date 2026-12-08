@@ -937,9 +937,12 @@ fn make() -> fn(ArgValues) {
     def test_split_preserves_delimiters_inside_literals_and_types(self) -> None:
         operands = r"""copy _1, const ',', const "\"),", copy _2, const '\u{7b}' """
         self.assertEqual(
-            split_type(operands, ','), ['copy _1', "const ','", r'const "\"),"', 'copy _2', r"const '\u{7b}'"]
+            split_type(operands, ','), ('copy _1', "const ','", r'const "\"),"', 'copy _2', r"const '\u{7b}'")
         )
-        self.assertEqual(split_type("&'a str, Result<Vec<Owner>, ()>", ','), ["&'a str", 'Result<Vec<Owner>, ()>'])
+        self.assertEqual(split_type("&'a str, Result<Vec<Owner>, ()>", ','), ("&'a str", 'Result<Vec<Owner>, ()>'))
+        self.assertEqual(split_type(' Value ', ','), ('Value',))
+        self.assertEqual(split_type('a, b, c', ',', limit=1), ('a', 'b, c'))
+        self.assertEqual(split_type('a, b, c', ','), ('a', 'b', 'c'))
 
     def test_value_discriminant_read_through_a_shared_borrow(self) -> None:
         mir = """fn borrowed(_1: value::Value) -> () {

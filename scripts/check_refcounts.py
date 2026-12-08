@@ -42,6 +42,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 
 FUNCTION = re.compile(r'^fn (.*?)\((?=_1: |\) -> )')
@@ -1406,6 +1407,11 @@ def record_variant_moves(
             state[f'moved:{operand}'] = 'yes'
 
 
+@lru_cache(maxsize=8192)
+def local_assignment(line: str) -> re.Match[str] | None:
+    return LOCAL_ASSIGN.fullmatch(line)
+
+
 def update_facts(
     line: str,
     constants: dict[str, str],
@@ -1418,7 +1424,7 @@ def update_facts(
 ) -> None:
     if (lend := LOCAL_LEND.fullmatch(line)) and lend[2] and locals_.get(lend[3]) == 'usize':
         forget_place(constants, lend[3])
-    if assign := LOCAL_ASSIGN.fullmatch(line):
+    if assign := local_assignment(line):
         destination = assign[1]
         old_immediate = inline_payload(assign[2], constants, locals_, tags)
         if assign[2].startswith(('copy ', 'move ')):
@@ -1639,7 +1645,7 @@ def value_tag_borrows(blocks: dict[str, list[str]], locals_: dict[str, str]) -> 
     for block in blocks.values():
         lends: dict[str, str] = {}
         for line in block:
-            if (assign := LOCAL_ASSIGN.fullmatch(line)) and (test := SHARED_VALUE_TAG.fullmatch(assign[2])):
+            if (assign := local_assignment(line)) and (test := SHARED_VALUE_TAG.fullmatch(assign[2])):
                 if owner := lends.get(test[1]):
                     reads[test[1]] = owner
             for local in MIR_LOCAL.findall(line):
@@ -1745,7 +1751,7 @@ def storage_effects(
             or guard_parts
             or take_entries
             or takes_module_cache
-            else []
+            else ()
         )
         first = LOCAL_COPY.fullmatch(operands[0]) if operands else None
         receiver = LOCAL_COPY.fullmatch(operands[1]) if append and len(operands) == 2 else first
@@ -1775,7 +1781,7 @@ def storage_effects(
                     or len(operands)
                     == (3 if insert else 2 if replace or push or drain or append or remove or reserve or element else 1)
                 )
-                and (not drain or operands[1] in ('const RangeFull', 'const std::ops::RangeFull'))
+                and (not drain or operands[1:2] in (('const RangeFull',), ('const std::ops::RangeFull',)))
                 and (
                     not element
                     or (MIR_LOCAL.fullmatch(lend[3]) and locals_.get(lend[3]) == f'std::vec::Vec<{element[1]}>')
@@ -2098,7 +2104,7 @@ def checked_option_overwrites(blocks: dict[str, list[str]], locals_: dict[str, s
         callee = call_name(call[2])
         if not (read := STORAGE_READ.fullmatch(callee)) or read[2] is None:
             continue
-        if call_args(call[2], callee) != [f'move {lend[1]}'] or callee not in {
+        if call_args(call[2], callee) != (f'move {lend[1]}',) or callee not in {
             f'Option::<{ty}>::{read[2]}',
             f'std::option::Option::<{ty}>::{read[2]}',
         }:
@@ -2183,7 +2189,7 @@ def exhausted_iterator_drops(blocks: dict[str, list[str]], address_taken: set[st
             and borrow[2] == f'&mut {dropped[1]}'
             and result == tag[1]
             and EXHAUSTING_NEXT.fullmatch(callee)
-            and call_args(rhs, callee) in ([f'copy {borrow[1]}'], [f'move {borrow[1]}'])
+            and call_args(rhs, callee) in ((f'copy {borrow[1]}',), (f'move {borrow[1]}',))
         ):
             yield target
 
@@ -2235,6 +2241,7 @@ def live_facts(state: dict[str, str], live: set[str]) -> frozenset[tuple[str, st
     )
 
 
+@lru_cache(maxsize=8192)
 def place_path(place: str) -> tuple[str, ...] | None:
     """Separate static fields so updating one does not erase facts about siblings."""
     if MIR_LOCAL.fullmatch(place):
@@ -2365,16 +2372,22 @@ def compare_unsigned(operation: str, left: int, right: int) -> bool:
     }[operation]
 
 
+@lru_cache(maxsize=8192)
+def switch_cases(line: str) -> tuple[str, tuple[tuple[str, str], ...]] | None:
+    if switch := SWITCH.fullmatch(line):
+        return switch[1], tuple(EDGE.findall(switch[2]))
+    return None
+
+
 def normal_edges(
     line: str, constants: dict[str, str], address_taken: set[str]
 ) -> list[tuple[str, dict[str, str]]] | None:
     if jump := GOTO.fullmatch(line):
         return [(jump[1], constants)]
-    if switch := SWITCH.fullmatch(line):
-        cases = EDGE.findall(switch[2])
+    if switch := switch_cases(line):
+        key, cases = switch
         if not cases or cases[-1][0] != 'otherwise':
             return None
-        key = switch[1]
         if not MIR_LOCAL.fullmatch(key):
             return [(target, constants) for _, target in cases]
         if constants.get(key, '').startswith('tag:'):
@@ -2634,9 +2647,9 @@ def collected_map_calls(body: list[str], start: int, bodies: dict[str, set[Body]
             continue
         _, _, collector = following[-1][1].partition(' = ')
         collect = call_name(collector)
-        if (conversion := ITERATOR_COLLECT.fullmatch(collect)) is None or call_args(collector, collect) != [
-            f'move {place}'
-        ]:
+        if (conversion := ITERATOR_COLLECT.fullmatch(collect)) is None or call_args(collector, collect) != (
+            f'move {place}',
+        ):
             continue
         args = split_type(mapped['args'], ',', limit=1)
         if len(args) != 2:
@@ -3304,7 +3317,7 @@ def guarded_then_some(
         return False
     args = call_args(rhs, callee)
     lend = LOCAL_ASSIGN.fullmatch(previous[-2][1])
-    return bool(lend and lend[2] == f'&{payload}' and args in ([f'copy {lend[1]}'], [f'move {lend[1]}']))
+    return bool(lend and lend[2] == f'&{payload}' and args in ((f'copy {lend[1]}',), (f'move {lend[1]}',)))
 
 
 def check_mir(
@@ -3425,7 +3438,7 @@ def check_mir(
                 if borrowing_closures:
                     for used in MIR_LOCAL.findall(line):
                         borrowing_closures.pop(used, None)
-                if (assign := LOCAL_ASSIGN.fullmatch(line)) and (closure := BORROWING_CLOSURE.fullmatch(assign[2])):
+                if (assign := local_assignment(line)) and (closure := BORROWING_CLOSURE.fullmatch(assign[2])):
                     operands = list(typed_operands(closure[2], locals_))
                     if len(operands) == len(split_type(closure[2], ',')) and all(
                         ty.startswith('&') for _, ty in operands
@@ -3607,6 +3620,7 @@ def aggregate_storage_operands(rhs: str, destination: str, policy: dict[str, dic
     return {value[5:] for slot, value in operands if slot in slots and counts[value[5:]] == 1}
 
 
+@lru_cache(maxsize=8192)
 def call_name(rhs: str) -> str:
     invocation, arrow, _ = rhs.rpartition(' -> ')
     if arrow and invocation.endswith(')'):
@@ -3837,7 +3851,7 @@ def binds_native_args(callee: str, rhs: str, locals_: dict[str, str]) -> bool:
     )
 
 
-def call_args(rhs: str, callee: str) -> list[str]:
+def call_args(rhs: str, callee: str) -> tuple[str, ...]:
     invocation = rhs.rpartition(' -> ')[0]
     return split_type(invocation[len(callee) + 1 : -1], ',')
 
@@ -4129,8 +4143,11 @@ def parse_local(text: str) -> tuple[str, str]:
 MIR_QUOTED = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^'\\\n]|\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F]+\}|.))' """, re.VERBOSE)
 
 
-def split_type(text: str, sep: str, *, limit: int = -1) -> list[str]:
-    """Split a MIR type or place at delimiters outside nested groups."""
+@lru_cache(maxsize=16384)
+def split_type(text: str, sep: str, *, limit: int = -1) -> tuple[str, ...]:
+    """Split MIR syntax outside nested groups, returning cacheable immutable parts."""
+    if sep not in text:
+        return (text.strip(),)
     closers = {'(': ')', '[': ']', '{': '}', '<': '>'}
     stack: list[str] = []
     parts: list[str] = []
@@ -4153,7 +4170,7 @@ def split_type(text: str, sep: str, *, limit: int = -1) -> list[str]:
         elif char in closers:
             stack.append(closers[char])
     parts.append(text[start:].strip())
-    return parts
+    return tuple(parts)
 
 
 def explicit_discards(

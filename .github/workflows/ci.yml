@@ -98,26 +98,30 @@ jobs:
       - name: Test the shared vendoring tools
         run: uv run python -m unittest discover -s scripts -p test_vendor_common.py
 
+      - name: Test the refcount checker
+        run: cargo test -p monty-refcount-lint
+
       - name: Emit refcount-checking MIR
         run: |
-          uv run python -m unittest discover -s scripts -p test_check_refcounts.py
           mir="$(mktemp -d)/monty.mir"
           cargo rustc -p monty --lib --features memory-model-checks -- --emit=mir="$mir"
           echo "MONTY_REFCOUNT_MIR=$mir" >> "$GITHUB_ENV"
 
       - name: Enforce explicit refcount discards across Monty
         run: |
-          uv run python scripts/check_refcounts.py "$MONTY_REFCOUNT_MIR" \
+          cargo run --quiet --release -p monty-refcount-lint -- "$MONTY_REFCOUNT_MIR" \
             --transfer-policy scripts/vm_exception_refcounts.toml --discover-owners --explicit-discards
 
       - name: Enforce VM exception refcounts
-        run: uv run python scripts/check_refcounts.py "$MONTY_REFCOUNT_MIR" --transfer-policy scripts/vm_exception_refcounts.toml
+        run: |
+          cargo run --quiet --release -p monty-refcount-lint -- "$MONTY_REFCOUNT_MIR" \
+            --transfer-policy scripts/vm_exception_refcounts.toml
 
       - name: Enforce whole-crate refcount policy
         id: refcount-gate
         run: |
           status=0
-          uv run python scripts/check_refcounts.py "$MONTY_REFCOUNT_MIR" \
+          cargo run --quiet --release -p monty-refcount-lint -- "$MONTY_REFCOUNT_MIR" \
             --transfer-policy scripts/vm_exception_refcounts.toml --discover-owners \
             --detached-report "$RUNNER_TEMP/refcount-detached-snapshots.txt" \
             --ignored-report "$RUNNER_TEMP/refcount-ignored.txt" \
