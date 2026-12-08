@@ -107,7 +107,7 @@ fn prepare_stdlib() -> Result<TempDir, Box<dyn Error>> {
     let directory = TempDir::new()?;
     let script = workspace_root().join("scripts/vendor_stdlib.py");
     let status = Command::new("python")
-        .arg("-B")
+        .arg("-BEs")
         .arg(script)
         .arg("--prepare-pgo")
         .arg(directory.path())
