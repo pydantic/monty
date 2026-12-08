@@ -459,6 +459,9 @@ fn strptime_result(data_string: &Value, format: &Value, vm: &mut VM<'_>) -> RunR
     // A `%z` offset is parsed but dropped, so the zone half stays unset; CPython
     // records it in `tm_gmtoff` (see `limitations/time.md`).
     let mut fields = TimeFields::naive(parsed.wall);
+    if let Some(weekday) = parsed.weekday {
+        fields.weekday = i64::from(weekday.to_monday_zero_offset());
+    }
     fields.second = i64::from(parsed.second);
     Ok(struct_time_value(&fields, vm))
 }
