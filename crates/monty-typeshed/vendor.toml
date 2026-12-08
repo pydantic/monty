@@ -53,6 +53,7 @@ files = [
     "pathlib/__init__.pyi",
     "pathlib/types.pyi",
     "posixpath.pyi",
+    "quopri.pyi",
     "random.pyi",
     "re.pyi",
     "shlex.pyi",
