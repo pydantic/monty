@@ -472,6 +472,16 @@ impl Signature {
         let name_arg = self.func_name.is_none().then(|| quote! { __func_name: &'static str, });
         let conversions = named.iter().map(|f| self.render_conversion(f));
         let build_fields = self.fields.iter().map(render_build_field);
+        let drop_fields = self.fields.iter().map(|field| {
+            let ident = &field.ident;
+            let ty = &field.ty;
+            match field.kind {
+                FieldKind::Varargs | FieldKind::Varkwargs => {
+                    quote!(crate::heap::DropWithContext::drop_with(self.#ident, heap);)
+                }
+                _ => quote!(<#ty as crate::args::FromValue>::drop_extracted(self.#ident, heap);),
+            }
+        });
 
         quote! {
             /// Owning slots for the corresponding `from_args`: the raw bound
@@ -492,6 +502,13 @@ impl Signature {
                             <#slot_tys as crate::args::FromValue>::drop_extracted(__v, heap);
                         }
                     )*
+                }
+            }
+
+            #[automatically_derived]
+            impl<__C: crate::heap::ContainsHeap> crate::heap::DropWithContext<__C> for #struct_ident {
+                fn drop_with(self, heap: &mut __C) {
+                    #(#drop_fields)*
                 }
             }
 

@@ -1162,27 +1162,25 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Implements Python's `list.insert(index, item)` method.
     #[pymethod(Insert)]
     fn insert<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (index_obj, item) = args.get_two_args("insert", vm.heap)?;
-        defer_drop!(index_obj, vm);
-        let mut item_guard = DropGuard::new(item, vm);
-        let vm = item_guard.ctx();
-        // Python's insert() handles negative indices by adding len
-        // If still negative after adding len, clamps to 0
-        // If >= len, appends to end
-        let index_i64 = index_obj.as_int(vm)?;
-        let len = list.get(vm.heap).items.len();
-        let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
-        let index = if index_i64 < 0 {
-            // Negative index: add length, clamp to 0 if still negative
-            let adjusted = index_i64 + len_i64;
-            usize::try_from(adjusted).unwrap_or(0)
-        } else {
-            // Positive index: clamp to len if too large
-            usize::try_from(index_i64).unwrap_or(len)
-        };
-        let (item, heap) = item_guard.into_parts();
-        list.insert(heap, index, item)?;
-        Ok(Value::None)
+        args.get_two_args("insert", vm.heap)?
+            .with_defer_drop_mut(vm, |(index_obj, item), vm| {
+                // Python's insert() handles negative indices by adding len
+                // If still negative after adding len, clamps to 0
+                // If >= len, appends to end
+                let index_i64 = index_obj.as_int(vm)?;
+                let len = list.get(vm.heap).items.len();
+                let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
+                let index = if index_i64 < 0 {
+                    // Negative index: add length, clamp to 0 if still negative
+                    let adjusted = index_i64 + len_i64;
+                    usize::try_from(adjusted).unwrap_or(0)
+                } else {
+                    // Positive index: clamp to len if too large
+                    usize::try_from(index_i64).unwrap_or(len)
+                };
+                list.insert(vm, index, item.take())?;
+                Ok(Value::None)
+            })
     }
 
     /// Implements Python's `list.pop([index])` method.

@@ -89,12 +89,13 @@ assert d.get('missing') is None
 assert d.get('missing', 'default') == 'default'
 
 # === Dict.pop() method ===
-d = {'a': 1, 'b': 2}
-assert d.pop('a') == 1
+stored = []
+fallback = []
+d = {'a': stored, 'b': 2}
+assert d.pop('a', fallback) is stored
 assert d == {'b': 2}
-
-d = {'a': 1}
-assert d.pop('missing', 'default') == 'default'
+assert d.pop('missing', fallback) is fallback
+assert d.pop('missing', None) is None
 
 # === Dict with native immutable keys ===
 d = {(1, 2): 'tuple', b'key': 'bytes'}

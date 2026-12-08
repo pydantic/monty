@@ -32,7 +32,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{DropGuard, HeapReader},
+    heap::{DropWithContext, HeapReader},
     intern::StaticStrings,
     modules::ModuleFunctions,
     string_builder::StringBuilder,
@@ -112,22 +112,16 @@ fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `ValueError("no such name")` when the character has no name and no
 /// `default` is supplied; otherwise returns `default`.
 fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let NameArgs {
-        chr: chr_val,
-        default: default_val,
-    } = NameArgs::from_args(args, vm)?;
-    defer_drop!(chr_val, vm);
-    let mut default_guard = DropGuard::new(default_val, vm);
-    let vm = default_guard.ctx();
-    let c = single_char(chr_val, "name", Some(1), vm)?;
-
-    match unicode_names2::name(c) {
-        Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
-        None => match default_guard.into_inner() {
-            Some(default) => Ok(default),
-            None => Err(SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
-        },
-    }
+    NameArgs::from_args(args, vm)?.with_defer_drop_mut(vm, |args, vm| {
+        let c = single_char(&args.chr, "name", Some(1), vm)?;
+        match unicode_names2::name(c) {
+            Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
+            None => args
+                .default
+                .take()
+                .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
+        }
+    })
 }
 
 /// `unicodedata.lookup(name)` — the character with a given Unicode name.
@@ -156,25 +150,25 @@ fn uni_combining(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `unicodedata.normalize(form, unistr)` — normalize a string to NFC/NFD/NFKC/NFKD.
 fn uni_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let NormalizeArgs { form, unistr } = NormalizeArgs::from_args(args, vm)?;
-    defer_drop!(form, vm);
-    defer_drop!(unistr, vm);
-    let form = NormForm::parse(form.as_str(vm))?;
-    normalize_with(form, unistr.as_str(vm), vm.heap)
+    NormalizeArgs::from_args(args, vm)?.with_defer_drop(vm, |args, vm| {
+        let form = NormForm::parse(args.form.as_str(vm))?;
+        normalize_with(form, args.unistr.as_str(vm), vm.heap)
+    })
 }
 
 /// `unicodedata.is_normalized(form, unistr)` — whether a string is already normalized.
 fn uni_is_normalized(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let IsNormalizedArgs { form, unistr } = IsNormalizedArgs::from_args(args, vm)?;
-    defer_drop!(form, vm);
-    defer_drop!(unistr, vm);
-    let normalized = match NormForm::parse(form.as_str(vm))? {
-        NormForm::Nfc => unicode_normalization::is_nfc(unistr.as_str(vm)),
-        NormForm::Nfd => unicode_normalization::is_nfd(unistr.as_str(vm)),
-        NormForm::Nfkc => unicode_normalization::is_nfkc(unistr.as_str(vm)),
-        NormForm::Nfkd => unicode_normalization::is_nfkd(unistr.as_str(vm)),
-    };
-    Ok(Value::Bool(normalized))
+    IsNormalizedArgs::from_args(args, vm)?.with_defer_drop(vm, |args, vm| {
+        let form = NormForm::parse(args.form.as_str(vm))?;
+        let text = args.unistr.as_str(vm);
+        let normalized = match form {
+            NormForm::Nfc => unicode_normalization::is_nfc(text),
+            NormForm::Nfd => unicode_normalization::is_nfd(text),
+            NormForm::Nfkc => unicode_normalization::is_nfkc(text),
+            NormForm::Nfkd => unicode_normalization::is_nfkd(text),
+        };
+        Ok(Value::Bool(normalized))
+    })
 }
 
 /// Argument shape for `name(chr, default=..., /)`.

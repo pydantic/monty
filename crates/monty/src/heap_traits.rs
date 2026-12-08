@@ -59,6 +59,30 @@ pub(crate) trait DropWithContext<C: ?Sized> {
     /// Implementations owning raw `HeapId`s may call [`ContainsHeap::dec_ref`] here. Callers
     /// should prefer a guard unless this is a simple, linear cleanup path.
     fn drop_with(self, ctx: &mut C);
+
+    /// Borrows the value for `f` and releases it when the closure returns.
+    #[inline]
+    fn with_defer_drop<R>(self, ctx: &mut C, f: impl FnOnce(&Self, &mut C) -> R) -> R
+    where
+        Self: Sized,
+        C: Sized,
+    {
+        let value = self;
+        crate::defer_drop!(value, ctx);
+        f(value, ctx)
+    }
+
+    /// Lends the value and context to `f`, then drops what the value still owns.
+    #[inline]
+    fn with_defer_drop_mut<R>(self, ctx: &mut C, f: impl FnOnce(&mut Self, &mut C) -> R) -> R
+    where
+        Self: Sized,
+        C: Sized,
+    {
+        let value = self;
+        crate::defer_drop_mut!(value, ctx);
+        f(value, ctx)
+    }
 }
 
 impl<C, U: DropWithContext<C>> DropWithContext<C> for Option<U> {

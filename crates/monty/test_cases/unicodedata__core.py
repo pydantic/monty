@@ -27,7 +27,15 @@ assert u.name('A') == 'LATIN CAPITAL LETTER A'
 assert u.name(NFC_E) == 'LATIN SMALL LETTER E WITH ACUTE'
 assert u.lookup('LATIN SMALL LETTER A') == 'a'
 assert u.lookup('GREEK SMALL LETTER ALPHA') == 'α'
-assert u.name(UNNAMED, 'DEFAULT') == 'DEFAULT'
+default = []
+assert u.name(UNNAMED, default) is default
+assert u.name('A', default) == 'LATIN CAPITAL LETTER A'
+try:
+    u.name('too long', default)
+except TypeError:
+    pass
+else:
+    raise AssertionError('expected a single character')
 
 # An unknown name raises KeyError whose single arg is the (unquoted) message;
 # str() of a KeyError repr-quotes it, matching CPython.

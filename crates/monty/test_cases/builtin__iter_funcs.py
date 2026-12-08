@@ -5,6 +5,8 @@ assert sum([1, 2, 3], 10) == 16
 assert sum([1, 2, 3], start=10) == 16
 assert sum(()) == 0
 assert sum([], 5) == 5
+start = []
+assert sum([], start) is start
 assert sum(range(5)) == 10
 assert sum([1.5, 2.5, 3.0], 0.0) == 7.0
 # Note: sum of floats without start requires py_add to support int+float
