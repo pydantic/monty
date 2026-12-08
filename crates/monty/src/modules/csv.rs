@@ -14,7 +14,6 @@ use std::mem;
 
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -68,7 +67,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::DictWriter, Type::CsvDictWriter),
         (StaticStrings::DialectClass, Type::CsvDialect),
     ] {
-        module.set_attr(name, Value::Builtin(Builtins::Type(type_)), vm);
+        module.set_attr(name, Value::from(type_), vm);
     }
     for (name, quoting) in [
         (StaticStrings::QuoteMinimal, Quoting::Minimal),
@@ -80,11 +79,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, Value::Int(quoting.as_int()), vm);
     }
-    module.set_attr(
-        StaticStrings::ErrorClass,
-        Value::Builtin(Builtins::Type(Type::CsvError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ErrorClass, Value::from(Type::CsvError), vm);
     module.set_attr(StaticStrings::DunderVersion, Value::from_str("1.0", vm.heap), vm);
     // CPython's are classes; Monty exposes the resolved dialects, which `dialect=` accepts alike.
     for (name, dialect) in [
@@ -120,7 +115,7 @@ fn call_reader(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `csv.DictReader(f, ...)` as called from Python, loading an unread file first.
 pub(crate) fn dict_reader_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let callable = Value::Builtin(Builtins::Type(Type::CsvDictReader));
+    let callable = Value::from(Type::CsvDictReader);
     match load_then_call(callable, args, Some("f"), vm) {
         Ok(load) => Ok(load),
         Err(args) => dict_reader_init(vm, args).map(CallResult::Value),

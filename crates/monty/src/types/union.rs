@@ -189,7 +189,7 @@ impl Union {
 /// `None` is stored as `NoneType`, which is what `__args__` reports.
 fn push_unique(flat: &mut TupleVec, member: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     let member = match member {
-        Value::None => Value::Builtin(Builtins::Type(Type::NoneType)),
+        Value::None => Value::from(Type::NoneType),
         other => other.clone_with_heap(vm),
     };
     defer_drop!(member, vm);
@@ -368,9 +368,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match attr.static_string(vm) {
             Some(StaticStrings::DunderArgs) => Ok(Some(CallResult::Value(self.get(vm.heap).args(vm.heap)))),
-            Some(StaticStrings::DunderOrigin) => {
-                Ok(Some(CallResult::Value(Value::Builtin(Builtins::Type(Type::Union)))))
-            }
+            Some(StaticStrings::DunderOrigin) => Ok(Some(CallResult::Value(Value::from(Type::Union)))),
             Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(Tuple::empty(vm.heap)))),
             _ => Ok(None),
         }

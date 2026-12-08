@@ -11,7 +11,6 @@ use monty_macros::pyattrs;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -81,8 +80,8 @@ const ITERTOOLS_TYPES: &[(StaticStrings, Type)] = &[
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Itertools, vm.interns);
 
-    for (name, type_) in ITERTOOLS_TYPES {
-        module.set_attr(*name, Value::Builtin(Builtins::Type(*type_)), vm);
+    for &(name, type_) in ITERTOOLS_TYPES {
+        module.set_attr(name, Value::from(type_), vm);
     }
     module.set_attr(
         StaticStrings::Tee,

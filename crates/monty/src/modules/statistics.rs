@@ -18,7 +18,6 @@ use num_traits::{One, Signed, Zero};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -73,11 +72,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Statistics(function)), vm);
     }
-    module.set_attr(
-        StaticStrings::StatisticsError,
-        Value::Builtin(Builtins::Type(Type::StatisticsError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::StatisticsError, Value::from(Type::StatisticsError), vm);
     module
 }
 

@@ -145,14 +145,14 @@ impl GenericAlias {
     /// `Annotated[T, ...]` reports `T`; the other forms report themselves.
     pub(crate) fn origin_value(&self, heap: &HeapReader<'_>) -> Value {
         match self.origin {
-            AliasOrigin::Builtin(origin) => Value::Builtin(Builtins::Type(origin)),
+            AliasOrigin::Builtin(origin) => Value::from(origin),
             AliasOrigin::Special(form) => match form.0 {
-                StaticStrings::ListType => Value::Builtin(Builtins::Type(Type::List)),
-                StaticStrings::DictType => Value::Builtin(Builtins::Type(Type::Dict)),
-                StaticStrings::TupleType => Value::Builtin(Builtins::Type(Type::Tuple)),
-                StaticStrings::SetType => Value::Builtin(Builtins::Type(Type::Set)),
-                StaticStrings::FrozenSet => Value::Builtin(Builtins::Type(Type::FrozenSet)),
-                StaticStrings::Type => Value::Builtin(Builtins::Type(Type::Type)),
+                StaticStrings::ListType => Value::from(Type::List),
+                StaticStrings::DictType => Value::from(Type::Dict),
+                StaticStrings::TupleType => Value::from(Type::Tuple),
+                StaticStrings::SetType => Value::from(Type::Set),
+                StaticStrings::FrozenSet => Value::from(Type::FrozenSet),
+                StaticStrings::Type => Value::from(Type::Type),
                 StaticStrings::Annotated => self.annotated_type(heap),
                 _ => Value::Marker(form),
             },
@@ -390,7 +390,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                 Ok(Some(CallResult::Value(Tuple::allocate(metadata, vm.heap))))
             }
             _ => match origin {
-                AliasOrigin::Builtin(origin) => Value::Builtin(Builtins::Type(origin)).py_getattr(attr, vm).map(Some),
+                AliasOrigin::Builtin(origin) => Value::from(origin).py_getattr(attr, vm).map(Some),
                 // CPython's `_BaseGenericAlias.__getattr__`: a dunder raises with
                 // the bare name, anything else is looked up on the origin.
                 AliasOrigin::Special(_) => {
@@ -480,12 +480,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
 /// (`key` itself when it is not a tuple), taking and returning ownership. The
 /// copy is preflighted like any container copy.
 fn none_to_none_type(key: Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Value> {
-    let none_type = || Value::Builtin(Builtins::Type(Type::NoneType));
     // The reader on `key` must be released before `key`, possibly the last
     // reference to a fresh tuple, is dropped below.
     let converted = {
         let Some(items) = key.read_as::<Tuple>(vm.heap) else {
-            return Ok(if matches!(key, Value::None) { none_type() } else { key });
+            return Ok(if matches!(key, Value::None) {
+                Value::from(Type::NoneType)
+            } else {
+                key
+            });
         };
         let count = items.get(vm.heap).as_slice().len();
         if let Err(err) = vm.heap.tracker().check_allocation(count.saturating_mul(VALUE_SIZE)) {
@@ -497,7 +500,7 @@ fn none_to_none_type(key: Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Val
         for index in 0..count {
             let item = items.clone_item(index, vm);
             converted.push(if index < limit && matches!(item, Value::None) {
-                none_type()
+                Value::from(Type::NoneType)
             } else {
                 item
             });

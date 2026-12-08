@@ -38,7 +38,6 @@ use monty_types::ResourceTracker;
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -160,29 +159,13 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     module.set_attr(StaticStrings::AsciiA, Value::Int(i64::from(ASCII)), vm);
 
     // Exception types
-    module.set_attr(
-        StaticStrings::PatternError,
-        Value::Builtin(Builtins::Type(Type::RePatternError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::PatternError, Value::from(Type::RePatternError), vm);
     // `re.error` is the historical alias for `re.PatternError` (still widely used)
-    module.set_attr(
-        StaticStrings::Error,
-        Value::Builtin(Builtins::Type(Type::RePatternError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Error, Value::from(Type::RePatternError), vm);
 
     // Constructed types
-    module.set_attr(
-        StaticStrings::PatternClass,
-        Value::Builtin(Builtins::Type(Type::RePattern)),
-        vm,
-    );
-    module.set_attr(
-        StaticStrings::MatchClass,
-        Value::Builtin(Builtins::Type(Type::ReMatch)),
-        vm,
-    );
+    module.set_attr(StaticStrings::PatternClass, Value::from(Type::RePattern), vm);
+    module.set_attr(StaticStrings::MatchClass, Value::from(Type::ReMatch), vm);
 
     module
 }

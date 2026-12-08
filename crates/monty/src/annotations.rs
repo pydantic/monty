@@ -15,7 +15,6 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::FunctionDefaults,
     intern::{FunctionId, StaticStrings},
-    modules::ModuleFunctions,
     types::{Dict, dict, str::PyStr},
     value::Value,
 };
@@ -153,8 +152,8 @@ pub(crate) fn class_annotations(class_id: HeapId, vm: &mut VM<'_>) -> RunResult<
                 Value::Ref(class_id),
                 annotate.clone_with_heap(vm),
                 classdict.clone_with_heap(vm),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CallAnnotate)),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CacheClassAnnotations)),
+                Value::from(FrozenFunctions::CallAnnotate),
+                Value::from(FrozenFunctions::CacheClassAnnotations),
             ],
         )
     } else {
