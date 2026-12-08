@@ -219,7 +219,7 @@ impl<'h> HeapReadMut<'h, List> {
         let mut first_removed: Option<usize> = None;
         while if step > 0 { index < stop } else { index > stop } {
             let slot = usize::try_from(index).expect("slice index is non-negative");
-            let item = mem::replace(&mut self.get_mut(vm.heap).items[slot], Value::Undefined);
+            let item = self.get_mut(vm.heap).items[slot].take();
             item.drop_with(vm);
             first_removed = Some(first_removed.map_or(slot, |first| first.min(slot)));
             index = index.saturating_add(step);
