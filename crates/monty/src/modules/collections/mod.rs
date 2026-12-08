@@ -200,7 +200,7 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
     )
 }
 
-/// Attaches the factory after consuming a synchronous dict source.
+/// Runs synchronously for a dict source, attaching the factory after copying.
 /// `Ok(None)` leaves the arguments for the fallback.
 fn try_defaultdict_init_sync(
     vm: &mut VM<'_>,
@@ -208,7 +208,7 @@ fn try_defaultdict_init_sync(
     factory: &mut Option<Value>,
     extras: &mut KwargsValues,
 ) -> RunResult<Option<Value>> {
-    if Dict::is_sync_source(source, vm) {
+    if source.get_as::<Dict>(vm.heap).is_some() {
         let source = mem::replace(source, Value::Undefined);
         let extras = mem::replace(extras, KwargsValues::Empty);
         return defaultdict_init_sync(vm, factory.take(), Some(source), extras).map(Some);

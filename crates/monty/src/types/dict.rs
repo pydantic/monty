@@ -40,7 +40,6 @@ use crate::{
             TableWalk,
         },
         key_hash::dict_key_hash,
-        sequence::SequenceItems,
         str::PyStr,
     },
     value::{VALUE_SIZE, Value, eq_bigint, eq_bytes, eq_f64, eq_i64, eq_str},
@@ -844,36 +843,10 @@ impl Dict {
         )
     }
 
-    /// Dict item views always yield tuples. For a list or tuple of pairs, also check the keys:
-    /// a user-defined hash or equality method could replace the next pair with a suspendable iterable.
-    pub(crate) fn is_sync_source(source: &Value, vm: &VM<'_>) -> bool {
-        let ty = source.py_type(vm);
-        if matches!(ty.native(), Some(Type::DictItems | Type::DictItemIterator))
-            || source.get_as::<Self>(vm.heap).is_some()
-        {
-            return true;
-        }
-        let Some(items) = SequenceItems::from_value(source, vm.heap) else {
-            return false;
-        };
-        ty.is_sync_iterable()
-            && items
-                .map(|item| {
-                    let Some([key, _]) = item.get_as::<Tuple>(vm.heap).map(Tuple::as_slice) else {
-                        return false;
-                    };
-                    matches!(
-                        key.py_type(vm).native(),
-                        Some(Type::NoneType | Type::Bool | Type::Int | Type::Float | Type::Str | Type::Bytes)
-                    )
-                })
-                .all(|safe| safe)
-    }
-
-    /// Copies a mapping or consumes native pairs.
+    /// Runs synchronously for a dict source, reusing cached hashes.
     /// `Ok(None)` leaves the arguments for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
-        if Self::is_sync_source(source, vm) {
+        if source.get_as::<Self>(vm.heap).is_some() {
             let source = mem::replace(source, Value::Undefined);
             let extras = mem::replace(extras, KwargsValues::Empty);
             return Self::init_sync(vm, Some(source), extras).map(Some);

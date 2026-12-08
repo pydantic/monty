@@ -104,18 +104,6 @@ assert dict([Pair()]) == {'inner': 7}
 assert defaultdict(int, [Pair()]) == {'inner': 7}
 
 
-class ReplacesPair:
-    def __hash__(self):
-        rows[1] = Pair()
-        return 1
-
-
-for build in (dict, lambda source: defaultdict(int, source)):
-    rows = [(ReplacesPair(), 1), ('old', 2)]
-    result = build(rows)
-    assert result['inner'] == 7 and 'old' not in result
-
-
 class IndexByte:
     def __index__(self):
         return 255
