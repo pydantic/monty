@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command};
 
-use monty_refcount_lint::{Finding, Mir, ScanMode, discover_context_owners, scan};
+use monty_refcount_lint::{Finding, Mir, ScanMode, ScanOptions, discover_context_owners, scan, scan_with_options};
 use tempfile::tempdir;
 
 #[test]
@@ -67,28 +67,88 @@ fn scans_rustc_emitted_context_owners_and_discards() {
             .any(|f| f.function == "discard_generic" && f.operation == "std::mem::drop")
     );
 
-    let vm = scan(&mir, policy, ScanMode::VmTransfers, false).unwrap();
-    let combined = scan(&mir, policy, ScanMode::Combined, false).unwrap();
-    assert!(!vm.is_empty());
-    for finding in &vm {
-        assert_eq!(
-            combined
-                .iter()
-                .filter(|candidate| candidate.vm_exception && same_site(candidate, finding))
-                .count(),
-            1,
-            "{finding:?}"
-        );
-    }
+    let whole_crate = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
     for finding in &explicit {
         assert_eq!(
-            combined
+            whole_crate
                 .iter()
                 .filter(|candidate| same_site(candidate, finding))
                 .count(),
             1,
             "{finding:?}"
         );
+    }
+}
+
+#[test]
+fn configured_storage_accepts_only_the_named_field() {
+    let mir = Mir::parse(
+        r"
+fn save(_1: Owner, _2: Owner) -> state::Saved {
+    let mut _0: state::Saved;
+    bb0: {
+        _0 = state::Saved { accepted: move _1, unchecked: move _2 };
+        return;
+    }
+}",
+    )
+    .unwrap();
+    let policy = "owned = ['Owner']\n[aggregate_storage]\n'state::Saved' = { __struct__ = ['accepted'] }";
+    let findings = scan_with_options(&mir, Some(policy), ScanMode::WholeCrate, ScanOptions::default()).unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].place, "_2");
+    assert_eq!(findings[0].operation, "unmodeled ownership transfer");
+}
+
+#[test]
+fn infers_nested_aggregate_owners_but_not_borrowers() {
+    let mir = Mir::parse(
+        r"
+fn discard(_1: state::Outer, _2: state::Borrowed) -> () {
+    bb0: {
+        drop(_1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop(_2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+}
+fn wrap(_1: state::Record) -> state::Outer {
+    let mut _0: state::Outer;
+    bb0: {
+        _0 = Outer::Saved(move _1);
+        return;
+    }
+}
+fn save(_1: std::vec::Vec<Owner>) -> state::Record {
+    let mut _0: state::Record;
+    bb0: {
+        _0 = Record { field: move _1 };
+        return;
+    }
+}
+fn borrow(_1: &Owner) -> state::Borrowed {
+    let mut _0: state::Borrowed;
+    bb0: {
+        _0 = Borrowed { field: copy _1 };
+        return;
+    }
+}
+fn <impl at example.rs:1:1: 1:1>::drop_with(_1: Owner, _2: &mut ()) -> () {
+    bb0: {
+        return;
+    }
+}",
+    )
+    .unwrap();
+    for policy in ["owned = []", "owned = ['Owner']"] {
+        let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].function, "discard");
+        assert_eq!(findings[0].ty, "state::Outer");
+        assert_eq!(findings[0].operation, "drop");
     }
 }
 

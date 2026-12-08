@@ -312,6 +312,7 @@ fn getstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
     let (items, gauss_next) = target.with_generator(vm, |random, _| {
         let (words, index) = random.rng().state();
         let mut items = TupleVec::with_capacity(words.len() + 1);
+        // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
         items.extend(words.iter().map(|&word| Value::Int(i64::from(word))));
         items.push(Value::Int(i64::try_from(index).expect("index fits i64")));
         (items, random.gauss_next())

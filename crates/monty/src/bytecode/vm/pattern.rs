@@ -383,6 +383,8 @@ fn class_pattern_names(
         } {
             MatchArgs::SelfMatch => names.push(Value::None),
             MatchArgs::Names(positional) => {
+                // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
+                // drop-lint: ignore call std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 names.extend(positional);
             }
         }

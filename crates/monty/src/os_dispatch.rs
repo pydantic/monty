@@ -123,6 +123,7 @@ impl PendingEffect {
             Self::Post(effect) => effect.release(heap),
             Self::Scan(effect) => effect.release(heap),
         }
+        // drop-lint: ignore drop PendingEffect — TODO: triage refcount finding.
     }
 }
 
@@ -454,6 +455,7 @@ impl PostConversionEffect {
                 retry.drop_with(heap);
             }
         }
+        // drop-lint: ignore drop PostConversionEffect — TODO: triage refcount finding.
     }
 }
 

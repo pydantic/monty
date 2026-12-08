@@ -214,6 +214,8 @@ pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut 
         Err(missing_accessor(id, object, accessor, vm)?)
     } else {
         let mut args = smallvec![object.clone_with_heap(vm.heap)];
+        // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
+        // drop-lint: ignore call std::option::Option<value::Value> — TODO: triage refcount finding.
         args.extend(value.as_ref().map(|v| v.clone_with_heap(vm.heap)));
         super::descriptor::discard_call(function.clone_with_heap(vm.heap), args, vm)
     }

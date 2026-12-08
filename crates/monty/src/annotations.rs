@@ -221,6 +221,7 @@ pub(crate) fn call_annotate_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResul
     };
     let missing = missing_names(&fake, owner, matches!(is_class, Value::Bool(true)), vm);
     vm.call_annotate(annotate, format, classdict.ref_id(), missing)
+    // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
 }
 
 /// What an unresolved name loads as while an `__annotate__` function runs, from

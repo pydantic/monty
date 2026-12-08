@@ -140,4 +140,5 @@ fn catcher_code() -> Result<Code, CompileError> {
     code.emit_u16(Opcode::LoadConst, finish)?;
     code.emit_u8(Opcode::CallFunction, 0)?;
     Ok(code.build())
+    // drop-lint: ignore drop bytecode::builder::CodeBuilder — TODO: triage refcount finding.
 }

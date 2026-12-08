@@ -10,7 +10,7 @@ use std::{
 
 use monty_refcount_lint::{BodyKind, Finding, Mir, ScanMode, audit_findings, scalar_reachability, scan};
 
-const USAGE: &str = "usage: monty-refcount-lint <mir> [--layout | --flow | --flow-layout | --audit <policy> <source-dir> <findings.json> | --scan-{drops,vm,discards,whole,combined} <policy> [--include-unwind]]";
+const USAGE: &str = "usage: monty-refcount-lint <mir> [--layout | --flow | --flow-layout | --audit <policy> <source-dir> <findings.json> | --scan-{drops,discards,whole} <policy> [--include-unwind]]";
 
 fn main() -> ExitCode {
     match run() {
@@ -27,15 +27,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let diagnostic = args.get(1).and_then(|flag| flag.to_str()).is_some_and(|flag| {
         matches!(
             flag,
-            "--layout"
-                | "--flow"
-                | "--flow-layout"
-                | "--audit"
-                | "--scan-drops"
-                | "--scan-vm"
-                | "--scan-discards"
-                | "--scan-whole"
-                | "--scan-combined"
+            "--layout" | "--flow" | "--flow-layout" | "--audit" | "--scan-drops" | "--scan-discards" | "--scan-whole"
         )
     });
     if !diagnostic {
@@ -74,10 +66,8 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         .or_else(|| mode.is_none().then_some(""));
     if let Some(scan_mode) = match mode {
         Some("--scan-drops") => Some(ScanMode::Drops),
-        Some("--scan-vm") => Some(ScanMode::VmTransfers),
         Some("--scan-discards") => Some(ScanMode::ExplicitDiscards),
         Some("--scan-whole") => Some(ScanMode::WholeCrate),
-        Some("--scan-combined") => Some(ScanMode::Combined),
         _ => None,
     } {
         let policy = fs::read_to_string(args.next().ok_or(USAGE)?)?;

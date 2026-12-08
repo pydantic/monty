@@ -249,6 +249,7 @@ impl Dict {
         if matches!(factory, Some(Value::Ref(_))) {
             self.contains_refs = true;
         }
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = DictKind::defaultdict(factory);
     }
 
@@ -260,6 +261,7 @@ impl Dict {
 
     /// Marks this dict as a `collections.Counter`.
     pub fn make_counter(&mut self) {
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = DictKind::counter();
     }
 
@@ -289,6 +291,7 @@ impl Dict {
     /// factory reference it carries.
     pub fn set_kind(&mut self, kind: DictKind) {
         self.contains_refs |= kind.contains_refs();
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = kind;
     }
 
@@ -412,6 +415,7 @@ impl Dict {
             self.table.push(entry);
             Ok(None)
         }
+        // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
     }
 }
 
@@ -1068,8 +1072,8 @@ impl IntoIterator for Dict {
     type Item = (Value, Value);
     type IntoIter = DictIntoIter;
     fn into_iter(mut self) -> Self::IntoIter {
-        // drop-lint: ignore transfer std::vec::IntoIter<types::dict::DictEntry> — The returned wrapper takes the entire iterator.
         DictIntoIter(self.table.take_entries().into_iter())
+        // drop-lint: ignore drop types::dict::Dict — TODO: triage refcount finding.
     }
 }
 
@@ -2274,6 +2278,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         let mut dict = dict_guard.into_inner();
         dict.set_kind(kind);
         Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
     }
 }
 

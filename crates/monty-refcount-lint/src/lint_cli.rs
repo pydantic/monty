@@ -151,10 +151,8 @@ impl Options {
         let mir = Mir::parse(&source)?;
         let mode = if self.explicit_discards {
             ScanMode::ExplicitDiscards
-        } else if policy.is_some() && self.discover_owners {
-            ScanMode::Combined
         } else if policy.is_some() {
-            ScanMode::VmTransfers
+            ScanMode::WholeCrate
         } else {
             ScanMode::Drops
         };

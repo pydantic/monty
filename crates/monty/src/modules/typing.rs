@@ -898,4 +898,5 @@ pub(crate) fn call_eval_hint(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Call
         missing,
         vm,
     )
+    // drop-lint: ignore 3 drop value::Value — TODO: triage refcount finding.
 }

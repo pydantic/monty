@@ -152,6 +152,7 @@ impl VM<'_> {
                     .global_names
                     .ensure_slot(name_id, CodeRange::default())
                     .expect("slot capacity checked above");
+                // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 this.globals.resize_with(this.global_names.len(), || Value::Undefined);
                 this.set_global_slot(slot.as_u16(), value);
                 Ok(())

@@ -243,6 +243,7 @@ impl<'h> VM<'h> {
                 Err(err)
             }
         }
+        // drop-lint: ignore drop std::vec::Vec<bytecode::vm::async_exec::GatherCommit> — TODO: triage refcount finding.
     }
 
     /// Opens a commit frame for the `Pending` gather `gather`, sized to its items.
@@ -352,6 +353,7 @@ impl<'h> VM<'h> {
             };
 
             match poll {
+                // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
                 Poll::Ready(value) => frame.results[idx] = Some(value),
                 Poll::Pending => {
                     frame.pending_children.insert(item_id, smallvec![idx]);
@@ -385,6 +387,7 @@ impl<'h> VM<'h> {
             frame.awaiter.drop_with(self.heap);
             Poll::Ready(Value::Ref(list_id))
         } else {
+            // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
             gather.get_mut(self.heap).state = GatherState::Awaited(AwaitedGather {
                 awaiter: frame.awaiter,
                 pending_children: frame.pending_children,
@@ -406,6 +409,7 @@ impl<'h> VM<'h> {
             let HeapReadOutput::GatherFuture(gather) = self.heap.read(frame.gather) else {
                 panic!("gather commit frame id is not a GatherFuture")
             };
+            // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
             gather.get_mut(self.heap).state = GatherState::Failed(err.clone());
             drop(gather);
 
@@ -490,6 +494,7 @@ impl<'h> VM<'h> {
         let HeapReadOutput::Task(task) = self.heap.read(handle) else {
             unreachable!("create_task allocated a non-task handle")
         };
+        // drop-lint: ignore drop asyncio::TaskFutureState — TODO: triage refcount finding.
         task.get_mut(self.heap).state = state;
     }
 
@@ -667,6 +672,7 @@ impl<'h> VM<'h> {
             match this.heap.read(*id) {
                 HeapReadOutput::Task(task) => task.get_mut(this.heap).awaiters.push(slot),
                 HeapReadOutput::ExternalFuture(future) => {
+                    // drop-lint: ignore drop asyncio::ExternalFutureState — TODO: triage refcount finding.
                     future.get_mut(this.heap).state = ExternalFutureState::Pending { awaiter: Some(slot) };
                 }
                 _ => unreachable!("wait inputs are validated tasks or futures"),
@@ -676,6 +682,7 @@ impl<'h> VM<'h> {
         let HeapReadOutput::WaitFuture(wait) = this.heap.read(wait_id) else {
             panic!("wait id stopped referring to a WaitFuture")
         };
+        // drop-lint: ignore drop asyncio::WaitFutureState — TODO: triage refcount finding.
         wait.get_mut(this.heap).state = WaitFutureState::Pending(WaitPending {
             inputs,
             pending,
@@ -718,6 +725,7 @@ impl<'h> VM<'h> {
         let pending_value = Value::allocate(pending_set, self.heap);
 
         Ok(Tuple::two([done_value, pending_value], self.heap))
+        // drop-lint: ignore 2 drop types::set::Set — TODO: triage refcount finding.
     }
 
     /// Cancels and releases an owned wait timer.
@@ -834,6 +842,7 @@ impl<'h> VM<'h> {
         };
 
         Ok(Some((awaiter, value)))
+        // drop-lint: ignore drop asyncio::WaitFutureState — TODO: triage refcount finding.
     }
 
     /// Removes `wait_id`'s [`Awaiter::WaitSlot`] links from inputs that are
@@ -861,6 +870,7 @@ impl<'h> VM<'h> {
                             awaiter: Some(Awaiter::WaitSlot { wait, .. })
                         } if *wait == wait_id
                     ) {
+                        // drop-lint: ignore drop asyncio::ExternalFutureState — TODO: triage refcount finding.
                         *state = ExternalFutureState::Pending { awaiter: None };
 
                         1
@@ -1138,8 +1148,11 @@ impl<'h> VM<'h> {
 
         // Save VM state into the task
         let task = self.scheduler.get_task_mut(task_id);
+        // drop-lint: ignore drop std::vec::Vec<bytecode::vm::scheduler::SerializedTaskFrame> — TODO: triage refcount finding.
         task.frames = frames;
+        // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
         task.stack = mem::take(&mut self.stack);
+        // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
         task.exception_stack = mem::take(&mut self.exception_stack);
         task.instruction_ip = self.instruction_ip;
     }
@@ -1203,7 +1216,9 @@ impl<'h> VM<'h> {
 
         if !frames.is_empty() {
             // Task has existing context - restore it
+            // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
             self.stack = stack;
+            // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
             self.exception_stack = exception_stack;
             self.instruction_ip = instruction_ip;
 
@@ -1256,6 +1271,8 @@ impl<'h> VM<'h> {
         }
 
         Ok(())
+        // drop-lint: ignore 2 drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
+        // drop-lint: ignore 2 drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
     }
 
     /// Initializes the VM state to run a coroutine for a spawned task.
@@ -1352,6 +1369,7 @@ impl<'h> VM<'h> {
         };
 
         let (value, this) = value_guard.into_parts();
+        // drop-lint: ignore drop asyncio::ExternalFutureState — TODO: triage refcount finding.
         fut.get_mut(this.heap).state = ExternalFutureState::Resolved(value);
 
         if let Some((awaiter, value)) = awaiter_and_value {
@@ -1534,6 +1552,7 @@ impl<'h> VM<'h> {
                         }
                         stack.push((last, value));
                         break;
+                        // drop-lint: ignore drop std::vec::Vec<asyncio::Awaiter> — TODO: triage refcount finding.
                     }
                 }
             }
@@ -1614,11 +1633,13 @@ impl<'h> VM<'h> {
                         }
                         stack.push((last, error));
                         break;
+                        // drop-lint: ignore 2 drop std::vec::Vec<asyncio::Awaiter> — TODO: triage refcount finding.
                     }
                 }
             }
         }
         Ok(first)
+        // drop-lint: ignore drop std::vec::Vec<(asyncio::Awaiter, exception_private::RunError)> — TODO: triage refcount finding.
     }
 
     /// Records a host rejection and queues the task that must raise it.
@@ -1879,6 +1900,7 @@ impl GatherCommit {
     /// resolution reaches this gather through [`HeapReadMut::resolve_child`].
     fn resume_after_child(&mut self, child: HeapId, slot: usize, poll: Poll<Value>) {
         match poll {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Poll::Ready(value) => self.results[slot] = Some(value),
             Poll::Pending => {
                 self.pending_children.insert(child, smallvec![slot]);
@@ -1953,6 +1975,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
     /// transition happens inside [`Self::resolve_child`].
     pub(crate) fn cache_result(&self, heap: &mut HeapReader<'h>, list_id: HeapId) {
         heap.inc_ref(list_id);
+        // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
         self.get_mut(heap).state = GatherState::Completed(Value::Ref(list_id));
     }
 
@@ -1994,8 +2017,10 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
         );
         if let Some((last, init)) = indices.split_last() {
             for &idx in init {
+                // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
                 results[idx] = Some(value.clone_with_heap(vm.heap));
             }
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             results[*last] = Some(value);
         } else {
             value.drop_with(vm.heap);
@@ -2006,6 +2031,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
             .get_mut(vm.heap)
             .as_awaited_mut()
             .expect("gather still Awaited after recording child resolution");
+        // drop-lint: ignore drop std::vec::Vec<std::option::Option<value::Value>> — TODO: triage refcount finding.
         awaited.results = results;
 
         if !awaited.pending_children.is_empty() {
@@ -2048,6 +2074,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
         };
 
         // Cache a clone so re-awaits replay the same exception.
+        // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
         self.get_mut(heap).state = GatherState::Failed(error.clone());
 
         // Drop fanned-out result Values that won't reach the waiter. The

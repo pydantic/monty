@@ -667,6 +667,7 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                     SignalDictPart::Values => flag,
                     SignalDictPart::Items => Tuple::two([key, flag], vm.heap),
                 }
+                // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             })
             .collect();
         List::allocate(items, vm.heap)

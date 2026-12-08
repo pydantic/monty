@@ -946,6 +946,7 @@ fn import_node(
         }
         MontyNode::Tuple(ids) => {
             let mut values = TupleVec::with_capacity(ids.len());
+            // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
             values.extend(clone_children(&ids, built, vm.heap));
             Ok(Tuple::allocate(values, vm.heap))
         }

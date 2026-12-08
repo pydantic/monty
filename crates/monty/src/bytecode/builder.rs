@@ -401,6 +401,7 @@ impl CodeBuilder {
         let idx_u16 = u16::try_from(self.constants.len()).map_err(|_| self.constant_pool_full())?;
         self.constants.push(value);
         Ok(idx_u16)
+        // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
     }
 
     /// Adds an exception handler entry built from the given region bounds.

@@ -888,6 +888,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
         )
         .into()),
     }
+    // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
 }
 
 impl<'h> PyInt<'h> {

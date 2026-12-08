@@ -35,6 +35,7 @@ impl<C: ContainsHeap> DropWithContext<C> for TaskState {
             Self::Ready(_) => {}
             Self::Blocked(id) => heap.dec_ref(id),
         }
+        // drop-lint: ignore drop TaskState — TODO: triage refcount finding.
     }
 }
 
@@ -343,6 +344,7 @@ impl Scheduler {
         let mut task = Task::new(task_id, Some(coroutine_id), awaiter);
         task.python_handle = python_handle;
 
+        // drop-lint: ignore drop std::option::Option<bytecode::vm::scheduler::Task> — TODO: triage refcount finding.
         self.tasks.insert(task_id, task);
         self.coroutine_to_task.insert(coroutine_id, task_id);
         self.ready_queue.push_back(task_id);

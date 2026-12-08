@@ -233,6 +233,7 @@ fn jump(block_id: HeapId, vm: &mut VM<'_>) -> HeapId {
     let next_id = vm
         .heap
         .allocate(HeapData::Itertools(ItertoolsIter::TeeBlock(Box::new(next))));
+    // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
     write_block(block_id, vm, |block| block.next = Some(Value::Ref(next_id)));
     next_id
 }

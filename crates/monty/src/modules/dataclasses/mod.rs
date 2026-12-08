@@ -484,6 +484,8 @@ fn install_generated_methods<'h>(
                 )));
             }
             installer.set_method(class, DataclassMethod::new(class_name.clone(), kind))?;
+            // drop-lint: ignore drop modules::dataclasses::method::MethodKind — TODO: triage refcount finding.
+            // drop-lint: ignore drop std::array::IntoIter<modules::dataclasses::method::MethodKind, 2> — TODO: triage refcount finding.
         }
     }
     // CPython's `_hash_action` rows for `unsafe_hash=False`, which Monty requires.

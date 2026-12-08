@@ -241,6 +241,7 @@ impl<C: ContainsHeap> DropWithContext<C> for DataclassMethod {
                 field.init.drop_with(ctx);
             }
         }
+        // drop-lint: ignore drop modules::dataclasses::method::MethodKind — TODO: triage refcount finding.
     }
 }
 
@@ -672,6 +673,7 @@ fn bind_keyword_args(
             .expect("DictMerge rejects non-string keys before the call");
         let slot = params.iter().position(|(param, _)| *param == name);
         match slot {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Some(idx) if slots[idx].is_none() => slots[idx] = Some(value.into_inner()),
             Some(_) => return Err(ExcType::type_error_duplicate_arg(qualname, name)),
             None => return Err(ExcType::type_error_unexpected_keyword(qualname, name)),

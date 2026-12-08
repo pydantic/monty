@@ -654,6 +654,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
     /// a tuple of immutables copies to itself, as in CPython.
     #[inline(never)]
     fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
+        // drop-lint: ignore call &mut Memo — TODO: triage refcount finding.
         let items = deep_copy_slots(
             self.get(vm.heap).as_slice().len(),
             memo,

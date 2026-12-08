@@ -22,9 +22,6 @@ pub struct Finding {
     pub operation: String,
     pub place: String,
     pub ty: String,
-    /// Also flagged by the dedicated VM ownership rules.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub vm_exception: bool,
     /// A derive visitor eligible for detached-origin analysis.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub snapshot: bool,
@@ -144,9 +141,8 @@ pub fn report_findings(
             },
             SourceSpan::location,
         );
-        let check = if finding.vm_exception { " [VM exception]" } else { "" };
         let text = format!(
-            "{location}: {} ({}; MIR line {}): {qualifier}{} of {}: {}{check}",
+            "{location}: {} ({}; MIR line {}): {qualifier}{} of {}: {}",
             finding.function, finding.block, finding.line, finding.operation, finding.place, finding.ty
         );
         if let Some(ignores) = &ignores
@@ -355,6 +351,7 @@ struct Ignore {
     ty: String,
     location: String,
     reason: String,
+    expected: usize,
     matches: usize,
 }
 
@@ -384,25 +381,41 @@ impl IgnorePolicy {
         }
         let lines = self.index.entry(path.canonicalize().map_err(io_error)?).or_default();
         let mut pending = Vec::new();
-        for (index, text) in text.lines().enumerate() {
-            let text = text.trim();
+        let mut source = text.lines().map(str::trim).enumerate().peekable();
+        while let Some((index, text)) = source.next() {
             let line = index + 1;
             if text.starts_with("// drop-lint:") {
                 let location = format!("{}:{line}", path.display());
-                let ((operation, ty), reason) = text
+                let ((expected, operation, ty), reason) = text
                     .strip_prefix("// drop-lint: ignore ")
-                    .and_then(|directive| directive.split_once(" — "))
-                    .and_then(|(selector, reason)| Some((selector.split_once(' ')?, reason)))
-                    .filter(|((operation, ty), reason)| {
-                        matches!(*operation, "drop" | "call" | "transfer")
-                            && !ty.trim().is_empty()
-                            && !reason.trim().is_empty()
+                    .and_then(|directive| {
+                        [" -- ", " — "]
+                            .into_iter()
+                            .filter_map(|separator| {
+                                directive
+                                    .split_once(separator)
+                                    .or_else(|| directive.strip_suffix(separator.trim_end()).map(|selector| (selector, "")))
+                            })
+                            .min_by_key(|(selector, _)| selector.len())
                     })
+                    .and_then(|(selector, reason)| Some((ignore_selector(selector)?, reason)))
                     .ok_or_else(|| {
                         AuditError(format!(
-                            "{location}: expected `// drop-lint: ignore <drop|call|transfer> <type> — <reason>`"
+                            "{location}: expected `// drop-lint: ignore [count] <drop|call|transfer> <type> -- <reason>`"
                         ))
                     })?;
+                let mut reason = reason.trim().to_owned();
+                while let Some((_, continuation)) =
+                    source.next_if(|(_, text)| text.starts_with("// ") && !text.starts_with("// drop-lint:"))
+                {
+                    if !reason.is_empty() {
+                        reason.push(' ');
+                    }
+                    reason.push_str(continuation[3..].trim());
+                }
+                if reason.is_empty() {
+                    return Err(AuditError(format!("{location}: missing drop-lint ignore reason")));
+                }
                 if pending.iter().any(|&index: &usize| {
                     let prior = &self.ignores[index];
                     prior.operation == operation && prior.ty == ty
@@ -416,7 +429,8 @@ impl IgnorePolicy {
                     operation: operation.to_owned(),
                     ty: ty.to_owned(),
                     location,
-                    reason: reason.to_owned(),
+                    reason,
+                    expected,
                     matches: 0,
                 });
             } else if !pending.is_empty() {
@@ -430,14 +444,11 @@ impl IgnorePolicy {
         Ok(())
     }
 
-    /// Count all candidates before granting a waiver: ambiguity suppresses nothing.
+    /// Count every match before suppressing any findings.
     fn match_findings(&mut self, mir: &Mir<'_>, findings: &[&Finding]) -> Vec<Option<usize>> {
         findings
             .iter()
             .map(|finding| {
-                if finding.vm_exception {
-                    return None;
-                }
                 let operation = match finding.operation.as_str() {
                     "drop" => "drop",
                     "unmodeled ownership transfer" => "transfer",
@@ -461,18 +472,23 @@ impl IgnorePolicy {
 
     fn reason(&self, index: Option<usize>) -> Option<&str> {
         let entry = &self.ignores[index?];
-        (entry.matches == 1).then_some(entry.reason.as_str())
+        (entry.matches == entry.expected).then_some(entry.reason.as_str())
     }
 
     fn validate(&self, color: bool) -> Result<(), AuditError> {
-        let mut invalid = self.ignores.iter().filter(|entry| entry.matches != 1).peekable();
+        let mut invalid = self
+            .ignores
+            .iter()
+            .filter(|entry| entry.matches != entry.expected)
+            .peekable();
         if invalid.peek().is_none() {
             return Ok(());
         }
-        let mut message =
-            String::from("refcount ignore policy is out of date (each ignore must cover exactly one finding):");
+        let mut message = String::from("refcount ignore policy is out of date (ignore counts must match exactly):");
         for entry in invalid {
-            let problem = if entry.matches == 0 {
+            let problem = if entry.expected != 1 {
+                format!("ignore expected {} findings, matched {}", entry.expected, entry.matches)
+            } else if entry.matches == 0 {
                 "stale ignore: no finding matched".to_owned()
             } else {
                 format!("ambiguous ignore: {} findings matched", entry.matches)
@@ -487,6 +503,19 @@ impl IgnorePolicy {
         }
         Err(AuditError(message))
     }
+}
+
+/// Parse an exact count (default one), operation, and MIR type.
+fn ignore_selector(selector: &str) -> Option<(usize, &str, &str)> {
+    let (first, rest) = selector.split_once(' ')?;
+    let (expected, operation, ty) = if first.starts_with(|ch: char| ch.is_ascii_digit()) {
+        let (operation, ty) = rest.split_once(' ')?;
+        (first.parse().ok()?, operation, ty)
+    } else {
+        (1, first, rest)
+    };
+    (expected > 0 && matches!(operation, "drop" | "call" | "transfer") && !ty.trim().is_empty())
+        .then_some((expected, operation, ty))
 }
 
 fn source_paths(root: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {

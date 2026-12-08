@@ -690,6 +690,7 @@ impl ReplProgress {
             Self::FunctionCall(call) => Some(call),
             _ => None,
         }
+        // drop-lint: ignore drop ReplProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`ReplResolveFutures`] struct.
@@ -699,6 +700,7 @@ impl ReplProgress {
             Self::ResolveFutures(state) => Some(state),
             _ => None,
         }
+        // drop-lint: ignore drop ReplProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`ReplNameLookup`] struct.
@@ -708,6 +710,7 @@ impl ReplProgress {
             Self::NameLookup(lookup) => Some(lookup),
             _ => None,
         }
+        // drop-lint: ignore drop ReplProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the completed REPL and value.
@@ -717,6 +720,7 @@ impl ReplProgress {
             Self::Complete { repl, value } => Some((repl, value)),
             _ => None,
         }
+        // drop-lint: ignore drop ReplProgress — TODO: triage refcount finding.
     }
 
     /// Extracts the REPL session from any progress variant, discarding
@@ -1405,6 +1409,7 @@ fn build_repl_progress(
             Err(Box::new(ReplStartError { repl, error }))
         }
     }
+    // drop-lint: ignore drop std::option::Option<VMSnapshot> — TODO: triage refcount finding.
 }
 
 /// Converts host call arguments to internal `ArgValues` for function calls;

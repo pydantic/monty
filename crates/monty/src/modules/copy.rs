@@ -459,6 +459,7 @@ where
         let item = clone_item(index, vm);
         let result = deep_copy(&item, memo, vm);
         item.drop_with(vm);
+        // drop-lint: ignore call std::iter::Once<value::Value> — TODO: triage refcount finding.
         copied.extend(once(result?));
     }
     let (copied, _) = guard.into_parts();

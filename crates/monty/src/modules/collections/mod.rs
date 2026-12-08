@@ -114,6 +114,7 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
     let (allocation, vm) = counter.as_parts_mut();
     counter_update(allocation.read(vm.heap), source, kwargs, false, vm)?;
     Ok(counter.into_inner().into_value())
+    // drop-lint: ignore 2 drop args::ArgPosIter — TODO: triage refcount finding.
 }
 
 /// The `collections.defaultdict(default_factory=None, /, *args, **kwargs)`

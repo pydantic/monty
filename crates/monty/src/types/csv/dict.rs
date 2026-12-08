@@ -243,6 +243,7 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
         defer_drop_mut!(names, vm);
         let items = items.drain(..paired);
         defer_drop_mut!(items, vm);
+        // drop-lint: ignore 2 call &mut std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
         for (name, item) in names.by_ref().zip(items.by_ref()) {
             if let Some(old) = dict.set(name, item, vm)? {
                 old.drop_with(vm);

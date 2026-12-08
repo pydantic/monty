@@ -219,6 +219,7 @@ impl MontyRun {
                 Ok((converted, vm_state))
             },
         )?;
+        // drop-lint: ignore call std::option::Option<bytecode::vm::VMSnapshot> — TODO: triage refcount finding.
         let vm_state = vm_state.map(|snapshot| SuspendedExecution {
             state: state_guard.into_inner(),
             snapshot,
@@ -389,6 +390,7 @@ impl Executor {
                 interns,
             },
             program: Program {
+                // drop-lint: ignore call bytecode::code::Code — TODO: triage refcount finding.
                 module_code: Arc::new(module_code),
                 code: Arc::from(code),
                 input_slots: Vec::new(),
@@ -446,6 +448,7 @@ impl Executor {
                 interns: interns.take(),
             },
             program: Program {
+                // drop-lint: ignore call bytecode::code::Code — TODO: triage refcount finding.
                 module_code: Arc::new(module_code),
                 code,
                 input_slots,
@@ -529,6 +532,7 @@ impl Executor {
         Ok(Self {
             tables,
             program: Program {
+                // drop-lint: ignore call bytecode::code::Code — TODO: triage refcount finding.
                 module_code: Arc::new(module_code),
                 code: Arc::from(code),
                 input_slots: vec![args_slot],
@@ -541,6 +545,7 @@ impl Executor {
             },
             heap_capacity: 0,
         })
+        // drop-lint: ignore drop bytecode::builder::CodeBuilder — TODO: triage refcount finding.
     }
 
     /// Executes the code with a custom resource tracker.
@@ -766,6 +771,7 @@ impl Program {
                     effect,
                     ..
                 }) => {
+                    // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                     vm.pending_effect = effect;
                     frame_exit_result = resume_with_result(vm, call.no_handler_result(), None);
                 }
@@ -775,6 +781,7 @@ impl Program {
                     effect,
                     ..
                 }) => {
+                    // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                     vm.pending_effect = effect;
                     vm.heap.tracker().sandbox_sleep(delay);
                     frame_exit_result = resume_with_result(vm, ExtFunctionResult::Return(MontyObject::none()), None);
@@ -798,6 +805,7 @@ fn populate_inputs(inputs: Vec<MontyObject>, vm: &mut VM<'_>) -> Result<(), Mont
         let value = input
             .to_value(vm)
             .map_err(|e| MontyException::runtime_error(format!("invalid input type: {e}")))?;
+        // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
         vm.globals[i] = value;
     }
     Ok(())

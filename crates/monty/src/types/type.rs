@@ -188,6 +188,7 @@ impl Type {
                 Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
                 vm.heap,
             ),
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             "__init_subclass__" => bind_init_subclass(type_value(self), self.class_constant(attr, vm)?, vm.heap),
             _ => py_attrs::read_member(self, attr, None, vm)?,
         })

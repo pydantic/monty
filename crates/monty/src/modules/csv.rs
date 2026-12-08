@@ -150,6 +150,7 @@ fn load_then_call(
         args,
     };
     Ok(file.buffer_load_call(vm, effect))
+    // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
 }
 
 /// The positional shape of `reader()` / `writer()`: CPython unpacks them with

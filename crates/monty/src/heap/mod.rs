@@ -215,6 +215,8 @@ impl<'a> HeapReader<'a> {
 
                 // Collect child IDs and push onto work stack for iterative processing
                 py_dec_ref_ids_for_data(value.data.0.get_mut(), &mut work_stack);
+                // drop-lint: ignore drop heap::HeapEntry -- The heap hook disarms the
+                // payload and queues all owned child IDs for decref below.
             }
 
             let Some(next_id) = work_stack.pop() else {
@@ -1728,6 +1730,8 @@ impl Heap {
             // White grandchildren — we do *not* `dec_ref` these children
             // (`MarkGray`/`ScanBlack` already balanced their refcounts).
             py_dec_ref_ids_for_data(value.data.0.get_mut(), &mut work_stack);
+            // drop-lint: ignore drop heap::HeapEntry -- Trial deletion already accounted
+            // for the entry's outgoing edges.
         }
         freed
     }
@@ -1954,6 +1958,8 @@ impl Drop for Heap {
             if let Some(mut entry) = self.entries.entry(HeapId::from_index(id)) {
                 // Mark all `Value::Ref` payloads as `Dereferenced` so they don't panic when dropped
                 py_dec_ref_ids_for_data(entry.get_mut().data.0.get_mut(), &mut Vec::new());
+                // drop-lint: ignore drop heap::HeapEntry -- The hook disarms the payload
+                // before free; no child needs a decref during whole-arena teardown.
                 entry.free();
             }
         }

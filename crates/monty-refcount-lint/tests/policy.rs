@@ -21,7 +21,6 @@ fn finding(line: usize, function: &str, operation: &str) -> Finding {
         operation: operation.to_owned(),
         place: "_1".to_owned(),
         ty: "Value".to_owned(),
-        vm_exception: false,
         snapshot: false,
         detached: false,
     }
@@ -107,6 +106,41 @@ fn source_ignore_survives_mir_changes_but_requires_the_same_source_line_operatio
 }
 
 #[test]
+fn source_ignore_reason_can_span_multiple_comment_lines() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("owner.rs");
+    for reason in [" audited here\n// and here", "\n// audited here\n// and here"] {
+        fs::write(
+            &source,
+            format!("// drop-lint: ignore drop Value --{reason}\ndrop(value);\n"),
+        )
+        .unwrap();
+        let text = annotated(&source, reason.lines().count() + 1);
+        let mir = Mir::parse(&text).unwrap();
+        let audit = audit_findings(&mir, &[finding(3, "owner", "drop")], "", root.path()).unwrap();
+        assert_eq!(audit.entries[0].ignore_reason.as_deref(), Some("audited here and here"));
+        assert!(audit.validation_error.is_none());
+    }
+    let text = annotated(&source, 4);
+    let mir = Mir::parse(&text).unwrap();
+    fs::write(
+        &source,
+        "// drop-lint: ignore drop Value -- audited\n// continuation\n\ndrop(value);\n",
+    )
+    .unwrap();
+    let audit = audit_findings(&mir, &[finding(3, "owner", "drop")], "", root.path()).unwrap();
+    assert!(audit.entries[0].ignore_reason.is_none());
+    assert!(audit.validation_error.is_some());
+
+    fs::write(&source, "// drop-lint: ignore drop Value --\ndrop(value);\n").unwrap();
+    let error = audit_findings(&mir, &[], "", root.path()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("{}:1: missing drop-lint ignore reason", source.display())
+    );
+}
+
+#[test]
 fn ambiguous_source_ignore_suppresses_neither_finding() {
     let root = tempdir().unwrap();
     let source = root.path().join("owner.rs");
@@ -122,6 +156,44 @@ fn ambiguous_source_ignore_suppresses_neither_finding() {
         source.display()
     );
     assert_eq!(error.lines().nth(1), Some(diagnostic.as_str()));
+}
+
+#[test]
+fn counted_source_ignore_suppresses_only_an_exact_count() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("owner.rs");
+    fs::write(
+        &source,
+        "// drop-lint: ignore 2 drop Value -- TODO: audit ownership\ndrop(value);\n",
+    )
+    .unwrap();
+    let text = annotated(&source, 2);
+    let mir = Mir::parse(&text).unwrap();
+    for count in 0..=3 {
+        let findings: Vec<_> = (0..count).map(|_| finding(3, "owner", "drop")).collect();
+        let audit = audit_findings(&mir, &findings, "", root.path()).unwrap();
+        assert!(
+            audit
+                .entries
+                .iter()
+                .all(|entry| entry.ignore_reason.is_some() == (count == 2))
+        );
+        if count == 2 {
+            assert!(audit.validation_error.is_none());
+        } else {
+            let error = audit.validation_error.unwrap().to_string();
+            assert!(error.contains(&format!(
+                "ignore expected 2 findings, matched {count}: {}:1",
+                source.display()
+            )));
+        }
+    }
+    fs::write(
+        &source,
+        "// drop-lint: ignore 0 drop Value -- TODO: audit ownership\ndrop(value);\n",
+    )
+    .unwrap();
+    assert!(audit_findings(&mir, &[], "", root.path()).is_err());
 }
 
 #[test]

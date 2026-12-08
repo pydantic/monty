@@ -35,13 +35,17 @@ impl Owners {
             ..Self::default()
         };
         for ty in owned {
-            result.spellings.extend(qualified_suffixes(&ty).map(str::to_owned));
-            if let Some((_, base)) = ty.rsplit_once("::") {
-                result.spellings.insert(format!("::{base}"));
-            }
-            result.spellings.insert(ty);
+            result.insert(ty);
         }
         result
+    }
+
+    fn insert(&mut self, ty: String) {
+        self.spellings.extend(qualified_suffixes(&ty).map(str::to_owned));
+        if let Some((_, base)) = ty.rsplit_once("::") {
+            self.spellings.insert(format!("::{base}"));
+        }
+        self.spellings.insert(ty);
     }
 
     pub(super) fn may_own(&self, ty: &str, guards: bool) -> bool {
@@ -143,6 +147,71 @@ pub(super) fn enum_owners<'a>(mir: &Mir<'a>, known: &Owners) -> BTreeSet<&'a str
         }
     }
     owners
+}
+
+/// Infer concrete struct and enum owners from the typed operands of MIR constructors.
+pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, mut known: Owners, excluded: &BTreeSet<String>) -> Vec<&'a str> {
+    let mut edges = HashSet::new();
+    for body in &mir.bodies {
+        let Some(locals) = locals(mir, body) else {
+            continue;
+        };
+        for block in &mir.blocks[body.blocks.clone()] {
+            for statement in &mir.statements[block.statements.clone()] {
+                let StatementKind::Assign { place, value } = statement.kind else {
+                    continue;
+                };
+                let Some((head, _)) = value.split_once(" { ").or_else(|| value.split_once('(')) else {
+                    continue;
+                };
+                if !TYPE_PATH.is_match(head) {
+                    continue;
+                }
+                let Cow::Borrowed(ty) = place_type(place, &locals) else {
+                    continue;
+                };
+                if !TYPE_PATH.is_match(ty)
+                    || container(ty)
+                    || excluded.contains(ty)
+                    || excluded.contains(basename(ty))
+                    || known.may_own(ty, false)
+                {
+                    continue;
+                }
+                if !same_spelling(head, ty)
+                    && !head
+                        .rsplit_once("::")
+                        .is_some_and(|(outer, _)| same_spelling(outer, ty))
+                {
+                    continue;
+                }
+                edges.extend(
+                    operands(value, &locals)
+                        .filter_map(|(_, field)| (!field.starts_with(['&', '*'])).then_some((ty, field))),
+                );
+            }
+        }
+    }
+    let mut inferred = BTreeSet::new();
+    loop {
+        let mut changed = false;
+        edges.retain(|(target, field)| {
+            if inferred.contains(target) {
+                false
+            } else if known.may_own(field, false) {
+                known.insert((*target).to_owned());
+                inferred.insert(*target);
+                changed = true;
+                false
+            } else {
+                true
+            }
+        });
+        if !changed {
+            break;
+        }
+    }
+    inferred.into_iter().collect()
 }
 
 pub(super) fn signature<'a>(body: &Body<'a>) -> Option<(&'a str, &'a str)> {

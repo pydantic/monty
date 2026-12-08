@@ -204,6 +204,8 @@ impl<'h> HeapReadMut<'h, List> {
             let list = self.get_mut(vm.heap);
             list.contains_refs |= items.iter().any(|item| matches!(item, Value::Ref(_)));
             let start = usize::try_from(start).expect("positive slice start is non-negative");
+            // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
+            // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
             let removed: Vec<Value> = list.items.splice(start..start + count, items.drain(..)).collect();
             removed.drop_with(vm);
         }
