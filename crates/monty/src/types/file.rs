@@ -115,7 +115,7 @@ impl FileName {
     fn to_value(&self, heap: &Heap) -> Value {
         match self {
             Self::Str(name) => Value::from_str(name.as_str(), heap),
-            Self::Bytes(name) => Value::allocate(Bytes::new(name.clone()), heap),
+            Self::Bytes(name) => Bytes::allocate(name.clone(), heap),
         }
     }
 }
@@ -1066,7 +1066,7 @@ fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut 
         }
         Value::InternBytes(bytes_id) => {
             let bytes = vm.interns.get_bytes(*bytes_id).to_vec();
-            Some(Value::allocate(Bytes::new(bytes), vm.heap))
+            Some(Bytes::allocate(bytes, vm.heap))
         }
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Str(text) if translate && text.as_str().contains('\r') => {
@@ -1288,7 +1288,7 @@ fn compute_readlines<'h>(
                 tracker.check_memory_time_every(lines.len())?;
                 let end = tail.iter().position(|b| *b == b'\n').map_or(tail.len(), |i| i + 1);
                 let (line, rest) = tail.split_at(end);
-                lines.push_with(|| Ok(Value::allocate(Bytes::new(line.to_vec()), vm.heap)))?;
+                lines.push_with(|| Ok(Bytes::allocate(line.to_vec(), vm.heap)))?;
                 tail = rest;
             }
             buffer.len()
@@ -1438,7 +1438,7 @@ fn compute_slice_binary<'h>(
                     vm.heap.inc_ref(buffer_id);
                     Value::Ref(buffer_id)
                 } else {
-                    Value::allocate(Bytes::new(tail.to_vec()), vm.heap)
+                    Bytes::allocate(tail.to_vec(), vm.heap)
                 };
                 // Preserve `position` if it was already past `buffer_total`
                 // (set there by `seek()`) — CPython's read-at-EOF leaves the
@@ -1452,7 +1452,7 @@ fn compute_slice_binary<'h>(
                 // instead of snapping it back to `buffer_total`.
                 let new_pos = position + take;
                 (
-                    Value::allocate(Bytes::new(tail[..take].to_vec()), vm.heap),
+                    Bytes::allocate(tail[..take].to_vec(), vm.heap),
                     new_pos,
                     new_pos >= buffer_total,
                 )
@@ -1463,7 +1463,7 @@ fn compute_slice_binary<'h>(
                 // without rewinding `position`.
                 let new_pos = position + end;
                 (
-                    Value::allocate(Bytes::new(tail[..end].to_vec()), vm.heap),
+                    Bytes::allocate(tail[..end].to_vec(), vm.heap),
                     new_pos,
                     new_pos >= buffer_total,
                 )
@@ -1666,7 +1666,7 @@ fn parse_read_size_arg(size_arg: Option<Value>, vm: &mut VM<'_>) -> RunResult<Re
 /// Text mode reuses the canonical empty string without a heap allocation.
 fn empty_result(binary: bool, vm: &VM<'_>) -> Value {
     if binary {
-        Value::allocate(Bytes::new(Vec::new()), vm.heap)
+        Bytes::allocate(Vec::new(), vm.heap)
     } else {
         Value::from_str("", vm.heap)
     }

@@ -27,15 +27,18 @@ use crate::{
     bytecode::VM,
     intern::StaticStrings,
     modules::StandardLib,
-    types::{List, Module, NamedTuple, allocate_tuple, long_int::INT_MAX_STR_DIGITS},
+    types::{List, Module, NamedTuple, Tuple, long_int::INT_MAX_STR_DIGITS},
     value::{EitherStr, Marker, Value},
 };
 
-/// `sys.hexversion` for the version Monty reports: `3.14.0` final, encoded as
-/// CPython encodes it — `major << 24 | minor << 16 | micro << 8 | level << 4 | serial`.
-const MONTY_HEXVERSION: i64 = 0x030E_00F0;
+/// CPython release Monty targets.
+const MONTY_PYTHON_VERSION: [i64; 3] = [3, 15, 2];
 
-/// `sys.api_version` — the CPython 3.14 C API version.
+/// `sys.hexversion` packs the release components and `0xF0` for a final release.
+const MONTY_HEXVERSION: i64 =
+    (MONTY_PYTHON_VERSION[0] << 24) | (MONTY_PYTHON_VERSION[1] << 16) | (MONTY_PYTHON_VERSION[2] << 8) | 0xF0;
+
+/// `sys.api_version` — the CPython 3.15 C API version.
 ///
 /// Monty has no C API; the number is reported so version-gated code reads the
 /// value it expects from the Python version Monty targets.
@@ -169,8 +172,9 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     module
 }
 
-/// Builds `sys.version_info`: `(major=3, minor=14, micro=0, releaselevel='final', serial=0)`.
+/// Builds `sys.version_info` for the target CPython release.
 fn version_info(vm: &VM<'_>) -> Value {
+    let [major, minor, micro] = MONTY_PYTHON_VERSION;
     let named_tuple = NamedTuple::new(
         EitherStr::Interned(vm.interns.intern_static(StaticStrings::SysVersionInfo)),
         vec![
@@ -181,9 +185,9 @@ fn version_info(vm: &VM<'_>) -> Value {
             EitherStr::Interned(vm.interns.intern_static(StaticStrings::Serial)),
         ],
         vec![
-            Value::Int(3),
-            Value::Int(14),
-            Value::Int(0),
+            Value::Int(major),
+            Value::Int(minor),
+            Value::Int(micro),
             Value::InternString(vm.interns.intern_static(StaticStrings::Final)),
             Value::Int(0),
         ],
@@ -201,7 +205,7 @@ fn version_info(vm: &VM<'_>) -> Value {
 /// `limitations/modules.md`).
 fn argv(vm: &VM<'_>) -> Value {
     let script = Value::from_str(vm.env.script_basename(), vm.heap);
-    Value::allocate(List::new(vec![script]), vm.heap)
+    List::allocate(vec![script], vm.heap)
 }
 
 /// Builds `sys.float_info` from Rust's `f64` constants.
@@ -243,14 +247,8 @@ fn float_info(vm: &VM<'_>) -> Value {
     Value::allocate(named_tuple, vm.heap)
 }
 
-/// Builds `sys.flags` — the switches the interpreter was started with.
-///
-/// Monty is started with none, so every switch reads `0`/`False`. Two fields
-/// are not merely "unset" but describe the sandbox: `dont_write_bytecode` is
-/// `1` to agree with `sys.dont_write_bytecode`, and `hash_randomization` is
-/// `0` because Monty seeds no hashes. `int_max_str_digits` reports the limit
-/// Monty actually enforces, though it has no `sys.set_int_max_str_digits` to
-/// change it.
+/// Builds `sys.flags` with fixed sandbox settings, not host switches.
+/// Monty writes no bytecode, uses UTF-8, and does not seed hashes.
 fn flags(vm: &VM<'_>) -> Value {
     let named_tuple = NamedTuple::new(
         EitherStr::Interned(vm.interns.intern_static(StaticStrings::SysFlags)),
@@ -289,7 +287,7 @@ fn flags(vm: &VM<'_>) -> Value {
             Value::Int(0),      // hash_randomization
             Value::Int(0),      // isolated
             Value::Bool(false), // dev_mode
-            Value::Int(0),      // utf8_mode
+            Value::Int(1),      // utf8_mode
             Value::Int(0),      // warn_default_encoding
             Value::Bool(false), // safe_path
             int_max_str_digits(),
@@ -309,7 +307,7 @@ fn builtin_module_names(vm: &VM<'_>) -> Value {
     names.sort_unstable();
 
     let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
-    allocate_tuple(values, vm.heap)
+    Tuple::allocate(values, vm.heap)
 }
 
 /// Dispatches a `sys` module function call.

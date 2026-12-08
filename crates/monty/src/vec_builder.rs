@@ -31,6 +31,10 @@ impl<'t, T> VecBuilder<'t, T> {
         self.inner.len()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
     pub(crate) fn tracker(&self) -> &'t ResourceTracker {
         self.tracker
     }

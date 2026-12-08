@@ -54,8 +54,20 @@ impl<'a> SequenceItems<'a> {
     }
 
     pub(crate) fn to_vec(self, heap: &HeapReader<'_>) -> RunResult<Vec<Value>> {
-        heap.tracker().check_allocation(self.len().saturating_mul(VALUE_SIZE))?;
-        Ok(self.cloned(heap).collect())
+        self.collect_cloned(heap, Vec::with_capacity)
+    }
+
+    /// Checks the allocation budget before cloning the items.
+    pub(crate) fn collect_cloned<Items: Extend<Value>>(
+        self,
+        heap: &HeapReader<'_>,
+        with_capacity: impl FnOnce(usize) -> Items,
+    ) -> RunResult<Items> {
+        let len = self.len();
+        heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        let mut items = with_capacity(len);
+        items.extend(self.cloned(heap));
+        Ok(items)
     }
 
     /// Appends clones with deadline checks. The caller owns the partial copy on error.

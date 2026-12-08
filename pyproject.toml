@@ -172,14 +172,16 @@ docstring-code-format = true
 quote-style = "single"
 
 [tool.pyright]
-pythonVersion = "3.14"
+pythonVersion = "3.15"
 typeCheckingMode = "strict"
 reportUnnecessaryTypeIgnoreComment = true
 include = ["scripts", "crates/monty/test_cases", "crates/monty-python", "crates/monty-type-checking", "examples"]
 exclude = [
     # setting `exclude` drops pyright's default, which covers this
     "**/node_modules",
+    # The Rust harness checks these fixtures against Monty's vendored stubs.
     "crates/monty-type-checking/tests/bad_types.py",
+    "crates/monty-type-checking/tests/good_types.py",
     "crates/monty-type-checking/tests/reveal_types.py",
     # the type-check warm-up is bare expression statements, unused by design
     "crates/monty-type-checking/src/warm_up.py",
@@ -302,7 +304,7 @@ reportUnusedImport = false
 reportDuplicateImport = false
 reportAssignmentType = false
 reportFunctionMemberAccess = false
-# ~bool is deprecated in Python 3.16 but valid in 3.14
+# ~bool is deprecated in Python 3.16 but valid in 3.15
 reportDeprecated = false
 # star import test intentionally uses `from sys import *`
 reportWildcardImportFromLibrary = false

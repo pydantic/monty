@@ -29,7 +29,6 @@ use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -39,7 +38,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     resource_checks::{check_mult_size, check_product_size},
-    types::{LongInt, Module, PyTrait, allocate_tuple, decimal, long_int::bigint_to_f64_checked},
+    types::{LongInt, Module, PyTrait, Tuple, decimal, long_int::bigint_to_f64_checked},
     value::Value,
 };
 
@@ -790,16 +789,102 @@ struct IscloseArgs {
     abs_tol: Value,
 }
 
-/// `math.nextafter(x, y)` — returns the next float after x towards y.
+/// `math.nextafter(x, y, /, *, steps=None)` — returns the float `steps` floats
+/// after `x` towards `y` (one step when `steps` is `None`).
+///
+/// `steps` must be a non-negative integer (`ValueError` otherwise); a count
+/// larger than any float distance stops at `y`, as in CPython.
 fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (x_val, y_val) = args.get_two_args("math.nextafter", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(y_val, vm);
+    let NextafterArgs { x, y, steps } = NextafterArgs::from_args(args, vm)?;
+    defer_drop!(x, vm);
+    defer_drop!(y, vm);
+    defer_drop!(steps, vm);
 
-    let x = value_to_float(x_val, vm)?;
-    let y = value_to_float(y_val, vm)?;
+    let x = value_to_float(x, vm)?;
+    let y = value_to_float(y, vm)?;
+    if matches!(steps, Value::None) {
+        return Ok(Value::Float(libm::nextafter(x, y)));
+    }
 
-    Ok(Value::Float(libm::nextafter(x, y)))
+    // A user-defined `__index__` can re-enter dispatch with a fresh checkpoint countdown.
+    if steps.is_instance(vm.heap) {
+        vm.heap.tracker().check_time()?;
+    }
+    let index = steps.py_index(vm)?;
+    defer_drop!(index, vm);
+    // Read a long int by reference rather than cloning it, and saturate:
+    // any count beyond `u64` already covers every float between `x` and `y`.
+    let steps = match index {
+        Value::Int(n) => u64::try_from(*n).ok(),
+        Value::Bool(b) => Some(u64::from(*b)),
+        _ => {
+            let n = index.as_long_int(vm).expect("py_index returned an integer");
+            (!n.is_negative()).then(|| n.to_u64().unwrap_or(u64::MAX))
+        }
+    };
+    let Some(steps) = steps else {
+        return Err(SimpleException::new_msg(ExcType::ValueError, "steps must be a non-negative integer").into());
+    };
+    Ok(Value::Float(nextafter_steps(x, y, steps)))
+}
+
+/// Argument shape for `math.nextafter(x, y, /, *, steps=None)`.
+///
+/// `steps` is held as a raw `Value` so the body converts it after `x` and `y`,
+/// matching CPython's error order.
+#[derive(FromArgs)]
+#[from_args(name = "nextafter", style = c_named, at_most_total)]
+struct NextafterArgs {
+    #[from_args(pos_only)]
+    x: Value,
+    #[from_args(pos_only)]
+    y: Value,
+    #[from_args(kw_only, default = Value::None)]
+    steps: Value,
+}
+
+/// Moves `x` by `steps` floats towards `y`, stopping at `y`.
+///
+/// A port of CPython's `math_nextafter_impl`: finite floats of one sign are
+/// ordered like their bit patterns, so a step is one unit of the magnitude's
+/// bits, and crossing zero continues from the other sign's zero.
+fn nextafter_steps(x: f64, y: f64, steps: u64) -> f64 {
+    const SIGN_BIT: u64 = 1 << 63;
+
+    if steps == 0 || x.is_nan() {
+        return x;
+    }
+    if y.is_nan() {
+        return y;
+    }
+    let (ux, uy) = (x.to_bits(), y.to_bits());
+    if ux == uy {
+        return x;
+    }
+    let ax = ux & !SIGN_BIT;
+    let ay = uy & !SIGN_BIT;
+
+    if (ux ^ uy) & SIGN_BIT != 0 {
+        // Opposite signs: `ax + ay` cannot overflow, neither has the sign bit.
+        if ax + ay <= steps {
+            y
+        } else if ax < steps {
+            // `<` rather than `<=`: landing exactly on zero keeps `x`'s sign.
+            f64::from_bits((uy & SIGN_BIT) | (steps - ax))
+        } else {
+            f64::from_bits(ux - steps)
+        }
+    } else if ax > ay {
+        if ax - ay >= steps {
+            f64::from_bits(ux - steps)
+        } else {
+            y
+        }
+    } else if ay - ax >= steps {
+        f64::from_bits(ux + steps)
+    } else {
+        y
+    }
 }
 
 /// `math.ulp(x)` — returns the value of the least significant bit of x.
@@ -1264,8 +1349,7 @@ fn math_modf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let f = value_to_float(value, vm)?;
     let (fractional, integer) = libm::modf(f);
-    let tuple = allocate_tuple(smallvec![Value::Float(fractional), Value::Float(integer)], vm.heap);
-    Ok(tuple)
+    Ok(Tuple::two([Value::Float(fractional), Value::Float(integer)], vm.heap))
 }
 
 /// `math.frexp(x)` — returns (mantissa, exponent) such that `x == mantissa * 2**exponent`.
@@ -1278,8 +1362,7 @@ fn math_frexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let f = value_to_float(value, vm)?;
     let (m, exp) = libm::frexp(f);
-    let tuple = allocate_tuple(smallvec![Value::Float(m), Value::Int(i64::from(exp))], vm.heap);
-    Ok(tuple)
+    Ok(Tuple::two([Value::Float(m), Value::Int(i64::from(exp))], vm.heap))
 }
 
 /// `math.ldexp(x, i)` — returns `x * 2**i`, the inverse of `frexp`.

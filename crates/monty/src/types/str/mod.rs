@@ -13,7 +13,6 @@ pub(crate) use iterator::StringIterator;
 use monty_macros::pyattrs;
 use monty_types::ResourceTracker;
 pub use monty_types::{StringRepr, string_repr_fmt};
-use smallvec::smallvec;
 
 use self::fast_offsets::Anchor;
 use super::{
@@ -94,7 +93,7 @@ impl<'h> PyStr<'h> {
         let encoding = ctor_str_arg(encoding.as_ref(), "utf-8", vm)?;
         let errors = ctor_str_arg(errors.as_ref(), "strict", vm)?;
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let s = codec.decode(bytes, errors)?;
+        let s = codec.decode(bytes, errors, vm.heap.tracker())?;
         Ok(Value::from_str(s, vm.heap))
     }
 
@@ -153,6 +152,16 @@ impl<'h> PyStr<'h> {
             PyStr::Heap(heap_string) => heap_string.get(vm.heap).is_ascii(),
             PyStr::Interned(id) => vm.interns.str_is_ascii(*id),
             PyStr::Inline(text) => text.is_ascii(),
+        }
+    }
+
+    fn checked_is_ascii(&self, vm: &VM<'h>) -> RunResult<bool> {
+        let tracker = vm.heap.tracker();
+        match self {
+            Self::Heap(value) if tracker.has_time_limit() => {
+                Ok(value.get(vm.heap).checked_is_ascii(|| tracker.check_time())?)
+            }
+            _ => Ok(self.is_ascii(vm)),
         }
     }
 
@@ -263,11 +272,7 @@ impl<'h> PyStr<'h> {
         }
         let text = self.as_str(vm);
         let check_time = || vm.heap.tracker().check_time();
-        let ascii = match self {
-            Self::Heap(value) => value.get(vm.heap).checked_is_ascii(check_time)?,
-            _ => self.is_ascii(vm),
-        };
-        if ascii {
+        if self.checked_is_ascii(vm)? {
             return Ok(byte_offset);
         }
         // The shorter suffix saves work only when we can subtract it from a cached total.
@@ -726,8 +731,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
             None => dict_pairs(x, vm)?,
         };
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
+        Ok(CallResult::Value(Dict::allocate_from_pairs(pairs, vm)?))
     }
 
     #[pymethod(Lower)]
@@ -865,7 +869,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Isascii)]
     fn isascii(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isascii", vm.heap)?;
-        Ok(Value::Bool(s.is_ascii(vm)))
+        Ok(Value::Bool(s.checked_is_ascii(vm)?))
     }
 
     #[pymethod(Isdecimal)]
@@ -1203,10 +1207,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(super::allocate_tuple(
-            smallvec![before_val, sep_val, after_val],
-            vm.heap,
-        ))
+        Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.rpartition(sep)` method.
@@ -1233,10 +1234,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(super::allocate_tuple(
-            smallvec![before_val, sep_val, after_val],
-            vm.heap,
-        ))
+        Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.replace(old, new, count?)` method.
@@ -1469,8 +1467,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// Implements Python's `str.encode(encoding='utf-8', errors='strict')` method.
     ///
     /// Returns an encoded version of the string as a bytes object. Encoding-name
-    /// resolution and the codec implementations (UTF-8, ASCII, UTF-16/32
-    /// families) live in [`crate::codecs`]. Like CPython, the error handler name
+    /// resolution and the codec implementations live in [`crate::codecs`]. Like CPython, the error handler name
     /// is only looked up (and validated) when an actual encoding error occurs —
     /// `'hello'.encode('ascii', 'bogus')` succeeds because there's nothing for
     /// the handler to do.
@@ -1484,7 +1481,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
 
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
         let bytes = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
-        Ok(Value::allocate(Bytes::new(bytes), vm.heap))
+        Ok(Bytes::allocate(bytes, vm.heap))
     }
 
     #[pymethod(Isidentifier)]
@@ -2280,8 +2277,10 @@ mod tests {
                     assert_eq!(text.checked_char_len(vm).unwrap(), 16);
                     assert_eq!(separator.checked_char_len(vm).unwrap(), 8);
                 }
-                let items = List::new(vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)]);
-                let iterable = Value::allocate(items, vm.heap);
+                let iterable = List::allocate(
+                    vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)],
+                    vm.heap,
+                );
                 let result = str_join(&separator, iterable, vm).unwrap();
                 defer_drop!(result, vm);
                 let joined = PyStr::from_value(result, vm).unwrap();

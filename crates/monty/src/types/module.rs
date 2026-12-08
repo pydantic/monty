@@ -171,8 +171,7 @@ impl Module {
             })
             .map(Value::InternString)
             .collect();
-        let all = Value::allocate(List::new(names), vm.heap);
-        self.set_attr(StaticStrings::DunderAll, all, vm);
+        self.set_attr(StaticStrings::DunderAll, List::allocate(names, vm.heap), vm);
     }
 
     /// Calls `on_child` for every heap reference the module holds, for the cycle collector.

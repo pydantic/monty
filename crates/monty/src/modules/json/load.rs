@@ -18,7 +18,7 @@ use crate::{
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
-        Dict, LongInt, PyTrait,
+        Dict, List, LongInt, PyTrait,
         file::apply_buffer_store,
         list::ListBuilder,
         long_int::{check_decimal_digit_count, decimal_digit_count_ascii},
@@ -338,15 +338,20 @@ fn parse_json_array(
 ) -> ParseResult<Value> {
     check_json_recursion_limit(jiter, depth)?;
 
-    let mut next = jiter.known_array()?;
+    let Some(mut next) = jiter.known_array()? else {
+        return Ok(List::empty(vm.heap));
+    };
     let tracker = vm.heap.tracker();
     let mut values_guard = DropGuard::new(ListBuilder::new(tracker), vm);
     let (values, vm) = values_guard.as_parts_mut();
-    while let Some(peek) = next {
+    loop {
         tracker.check_memory_time_every(values.len()).map_err(RunError::from)?;
-        let value = parse_json_value_from_peek(peek, jiter, depth + 1, cache, hooks, vm)?;
+        let value = parse_json_value_from_peek(next, jiter, depth + 1, cache, hooks, vm)?;
         values.push(value, vm.heap)?;
-        next = jiter.array_step()?;
+        let Some(peek) = jiter.array_step()? else {
+            break;
+        };
+        next = peek;
     }
 
     let (values, vm) = values_guard.into_parts();

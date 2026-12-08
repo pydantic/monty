@@ -9,7 +9,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
     resource_checks::check_estimated_size,
     types::{
-        TupleVec, allocate_tuple,
+        Tuple, TupleVec,
         itertools::{ItertoolsIter, step::next_source},
     },
     value::{VALUE_SIZE, Value},
@@ -75,7 +75,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     // Still not preallocated to `n`: the preflight above bounds an exact-hint
     // source, but `n` is an arbitrary user integer and a hint-less source gets
     // no estimate. The batch grows with what the source actually yields.
-    let mut batch_guard = DropGuard::new(Vec::new(), vm);
+    let mut batch_guard = DropGuard::new(TupleVec::new(), vm);
     let (batch, vm) = batch_guard.as_parts_mut();
     while batch.len() < n {
         // A large `n` fills for a long time without reaching the VM's dispatch
@@ -110,7 +110,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     }
 
     let (batch, vm) = batch_guard.into_parts();
-    Ok(Some(allocate_tuple(TupleVec::from_vec(batch), vm.heap)))
+    Ok(Some(Tuple::allocate(batch, vm.heap)))
 }
 
 /// Latches the adaptor, releasing the source as soon as it stops being reachable.

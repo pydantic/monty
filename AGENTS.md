@@ -18,7 +18,7 @@ Project goals:
 - **Simplicity**: Clean, understandable implementation focused on a Python subset
 - **Snapshotting and iteration**: Plan is to allow code to be iteratively executed and snapshotted at each function call
 - **Cross-platform**: Runs on Linux, macOS, and Windows (and any other OS that can run Rust)
-- Targets the latest stable version of Python, currently Python 3.14
+- Targets the latest stable version of Python, currently Python 3.15
 
 ## `monty-types` — shared boundary types
 
@@ -565,13 +565,8 @@ The mechanisms below apply when a memory check is justified:
 Do not use per-iteration `check_time()` polls for memory accounting.
 For loops allocating per item, a preflight on the result buffer cannot see what the items themselves cost.
 `tracker.check_memory_time_every(i)` is the amortized poll for that, as in
-`parse_json_array` and `re_pattern`'s match and split loops. `*args`, parsed
-JSON arrays, `str`/`bytes` split pieces and `re.findall` with at most one capture
-group are preflighted now — each killed the worker on ordinary code while listed
-as bounded-by-input above. `re.finditer` scans spans under growth and time checks,
-then preflights the whole build pass with a per-match estimate, since it cannot
-stop part way; a wider `findall` allocates per match between the checks and is
-still open. Test each graceful path in
+`parse_json_array`. `re.findall`, `re.finditer` and `re.split` scan spans under growth and time checks,
+then preflight the whole build pass, since it cannot stop part way. Test each graceful path in
 `large_allocations_are_rejected_before_the_hard_limit`
 (`crates/monty-runtime/tests/subprocess.rs`) — the interpreter's own tests
 never arm the allocator, so only subprocess tests exercise `max_memory`.
@@ -917,6 +912,7 @@ Unknown keys, wrong types and malformed blocks are errors, and every key default
 - `mount-fs = true` to mount a fixture directory: `/mnt` for Monty, a real temp dir for CPython, `root` in both;
     modules written there import on both sides (it is first on CPython's `sys.path`; write every file before the first import)
 - `skip-cpython-windows = true` to skip the CPython side on Windows (POSIX path semantics)
+- `cpython-requires-decimal = true` for cases that assert `_decimal` semantics rather than `_pydecimal` fallback behavior
 - `cpython-main-module = true` to set `__name__ = '__main__'` on CPython only
 - `gc-interval = <N>` to override the GC interval
 - `timezone = 'Europe/London'` to run the case in an IANA zone rather than the UTC default:
@@ -1143,7 +1139,7 @@ where they are. Change one and you must change all of them:
 ### Reviewer Notes
 
 Monty implements a limited subset of CPython.
-Its behaviour should match CPython 3.14 except where documented in `limitations`.
+Its behaviour should match CPython 3.15 except where documented in `limitations`.
 
 The list of stdlib modules in `docs/limitations/index.md` must be updated if a new standard library module is implemented.
 

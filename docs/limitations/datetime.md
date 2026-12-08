@@ -60,15 +60,6 @@ see "Reading the clock" below.
 `fromtimestamp()` reads the [session zone](#reading-the-clock) where CPython reads the host's.
 Its errors differ as `datetime.fromtimestamp()`'s do (below).
 
-Constructor overflow wording on Windows: CPython's `i` converter goes
-through C `long`, which is 32 bits on Windows, so `date(2**40, 1, 1)`
-raises `OverflowError: Python int too large to convert to C long` there,
-while 64-bit-`long` platforms raise the sign-aware `signed integer is greater than maximum` / `less than minimum`.
-Monty's ints are i64 on
-every host, so it always uses the 64-bit wording, matching CPython on
-Linux/macOS but not on Windows. Same for `datetime`; values wider than
-i64 raise the `C long` message on all platforms, matching CPython.
-
 ## `datetime`
 
 Constructor: `datetime(year, month, day, hour=0, minute=0, second=0, microsecond=0, tzinfo=None, *, fold=0)`. `fold` is

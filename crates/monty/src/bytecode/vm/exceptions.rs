@@ -211,7 +211,7 @@ impl VM<'_> {
 
     /// Allocates `exc_type()` with no message, for `raise ExcType from ...` and its cause.
     fn allocate_exception(&mut self, exc_type: ExcType) -> Value {
-        Value::allocate(ExceptionValue::from(SimpleException::new_none(exc_type)), self.heap)
+        ExceptionValue::allocate(SimpleException::new_none(exc_type), self.heap)
     }
 
     /// Stores `cause` (an owned reference) as `__cause__` of the exception `id`,
@@ -664,8 +664,7 @@ impl VM<'_> {
     ///
     /// Allocates an Exception on the heap and returns a Value::Ref to it.
     fn create_exception_value(&mut self, exc: &ExceptionRaise) -> Value {
-        let exception = exc.exc.clone();
-        Value::allocate(ExceptionValue::from(exception), self.heap)
+        ExceptionValue::allocate(exc.exc.clone(), self.heap)
     }
 
     /// Wraps an escaping `StopIteration` as a `RuntimeError` (PEP 479).

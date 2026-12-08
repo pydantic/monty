@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,349 +1,55 @@
+@@ -1,350 +1,55 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -32,10 +32,10 @@ Register only Monty's selected modules and their type-checking dependencies.
 -_asyncio: 3.0-
 -_bisect: 3.0-
 -_blake2: 3.6-
--_bootlocale: 3.4-3.9
 -_bz2: 3.3-
 -_codecs: 3.0-
  _collections_abc: 3.3-
+-_colorize: 3.13-
 -_compat_pickle: 3.1-
 -_compression: 3.5-3.13
 -_contextvars: 3.7-
@@ -54,7 +54,8 @@ Register only Monty's selected modules and their type-checking dependencies.
 -_interpchannels: 3.13-
 -_interpqueues: 3.13-
 -_interpreters: 3.13-
--_io: 3.0-
++_heapq: 3.0-  # not importable at runtime, only for type checking (heapq re-exports from it)
+ _io: 3.0-
 -_json: 3.0-
 -_locale: 3.0-
 -_lsprof: 3.0-
@@ -70,6 +71,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -_pydecimal: 3.5-
 -_queue: 3.7-
 -_random: 3.0-
+-_remote_debugging: 3.15-
 -_sitebuiltins: 3.4-
 -_socket: 3.0-  # present in 3.0 at runtime, but not in typeshed
 -_sqlite3: 3.0-
@@ -80,8 +82,6 @@ Register only Monty's selected modules and their type-checking dependencies.
 -_threading_local: 3.0-
 -_tkinter: 3.0-
 -_tracemalloc: 3.4-
-+_heapq: 3.0-  # not importable at runtime, only for type checking (heapq re-exports from it)
-+_io: 3.0-
 +_stat: 3.0-  # not importable at runtime, only for type checking (stat re-exports from it)
  _typeshed: 3.0-  # not present at runtime, only for type checking
 -_warnings: 3.0-
@@ -157,7 +157,6 @@ Register only Monty's selected modules and their type-checking dependencies.
 -dis: 3.0-
 -distutils: 3.0-3.11
 -distutils.command.bdist_msi: 3.0-3.10
--distutils.command.bdist_wininst: 3.0-3.9
 -doctest: 3.0-
 -email: 3.0-
 -encodings: 3.0-
@@ -174,7 +173,6 @@ Register only Monty's selected modules and their type-checking dependencies.
 -filecmp: 3.0-
 -fileinput: 3.0-
  fnmatch: 3.0-
--formatter: 3.0-3.9
 -fractions: 3.0-
 -ftplib: 3.0-
  functools: 3.0-
@@ -212,9 +210,8 @@ Register only Monty's selected modules and their type-checking dependencies.
 -importlib.resources.simple: 3.11-
 -importlib.simple: 3.11-
 -inspect: 3.0-
--io: 3.0-
+ io: 3.0-
 -ipaddress: 3.3-
-+io: 3.0-
  itertools: 3.0-
  json: 3.0-
  keyword: 3.0-
@@ -227,6 +224,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -mailcap: 3.0-3.12
 -marshal: 3.0-
  math: 3.0-
+-math.integer: 3.15-
 -mimetypes: 3.0-
 -mmap: 3.0-
 -modulefinder: 3.0-
@@ -247,7 +245,6 @@ Register only Monty's selected modules and their type-checking dependencies.
 -optparse: 3.0-
  os: 3.0-
 -ossaudiodev: 3.0-3.12
--parser: 3.0-3.9
 +os.path: 3.0-
  pathlib: 3.4-
  pathlib.types: 3.14-
@@ -263,6 +260,7 @@ Register only Monty's selected modules and their type-checking dependencies.
  posixpath: 3.0-
 -pprint: 3.0-
 -profile: 3.0-
+-profiling: 3.15-
 -pstats: 3.0-
 -pty: 3.0-
 -pwd: 3.0-
@@ -297,9 +295,9 @@ Register only Monty's selected modules and their type-checking dependencies.
 -socketserver: 3.0-
 -spwd: 3.0-3.12
 -sqlite3: 3.0-
--sre_compile: 3.0-
--sre_constants: 3.0-
--sre_parse: 3.0-
+-sre_compile: 3.0-3.14
+-sre_constants: 3.0-3.14
+-sre_parse: 3.0-3.14
 -ssl: 3.0-
  stat: 3.0-
  statistics: 3.4-
@@ -309,9 +307,9 @@ Register only Monty's selected modules and their type-checking dependencies.
 -struct: 3.0-
 -subprocess: 3.0-
 -sunau: 3.0-3.12
--symbol: 3.0-3.9
 -symtable: 3.0-
  sys: 3.0-
+-sys.__jit: 3.14-        # Similar to sys._monitoring
 -sys._monitoring: 3.12-  # Doesn't actually exist. See comments in the stub.
 -sysconfig: 3.0-
 -syslog: 3.0-
@@ -358,6 +356,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -wsgiref.types: 3.11-
 -xdrlib: 3.0-3.12
 -xml: 3.0-
+-xml.utils: 3.15-
 -xmlrpc: 3.0-
 -xxlimited: 3.2-
 -zipapp: 3.5-

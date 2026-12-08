@@ -64,7 +64,7 @@ impl<'h> ListBuilder<'h> {
     }
 
     pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
-        Value::allocate(List::new(self.items.into_vec()), heap)
+        List::allocate(self.items.into_vec(), heap)
     }
 }
 
@@ -119,6 +119,16 @@ pub(crate) struct List {
 }
 
 impl List {
+    /// Allocates a fresh empty list.
+    pub(crate) fn empty(heap: &Heap) -> Value {
+        Self::allocate(Vec::new(), heap)
+    }
+
+    /// Allocates a fresh list and takes ownership of its items.
+    pub(crate) fn allocate(items: Vec<Value>, heap: &Heap) -> Value {
+        Value::allocate(Self::new(items), heap)
+    }
+
     /// Creates a new list from a vector of values.
     ///
     /// Automatically computes the `contains_refs` flag by checking if any value
@@ -351,10 +361,10 @@ impl List {
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let value = args.get_zero_one_arg("list", vm.heap)?;
         match value {
-            None => Ok(Value::allocate(Self::new(Vec::new()), vm.heap)),
+            None => Ok(Self::empty(vm.heap)),
             Some(v) => {
                 let items = collect_owned_iterable(v, vm)?;
-                Ok(Value::allocate(Self::new(items), vm.heap))
+                Ok(Self::allocate(items, vm.heap))
             }
         }
     }
@@ -368,7 +378,7 @@ impl<'h> HeapRead<'h, List> {
         let items = slice_collect_iterator(vm, slice, self.get(vm.heap).items.iter(), |item| {
             item.clone_with_heap(vm.heap)
         })?;
-        Ok(Value::allocate(List::new(items), vm.heap))
+        Ok(List::allocate(items, vm.heap))
     }
 
     /// Clones the item at the given index with proper refcount management.
@@ -716,7 +726,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         let (left, vm) = items.as_parts_mut();
         left.extend(other.clone_all_items(vm)?);
         let (items, vm) = items.into_parts();
-        Ok(Some(Value::allocate(List::new(items), vm.heap)))
+        Ok(Some(List::allocate(items, vm.heap)))
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -727,7 +737,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         // An empty operand yields `[]` however large `count` is; without this the
         // loop below would spin `count` times over nothing.
         if count == 0 || len == 0 {
-            return Ok(Some(Value::allocate(List::new(Vec::new()), vm.heap)));
+            return Ok(Some(List::empty(vm.heap)));
         }
         let total = repeated_len(len, count, VALUE_SIZE)?;
         check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
@@ -739,7 +749,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             vm.heap.tracker().check_time_every(rep)?;
         }
         let (items, vm) = result.into_parts();
-        Ok(Some(Value::allocate(List::new(items), vm.heap)))
+        Ok(Some(List::allocate(items, vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -1199,7 +1209,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     fn copy<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("list.copy", vm.heap)?;
         let items = list.get(vm.heap).items().to_vec(vm.heap)?;
-        Ok(Value::allocate(List::new(items), vm.heap))
+        Ok(List::allocate(items, vm.heap))
     }
 
     /// Implements Python's `list.extend(iterable)` method.

@@ -1267,6 +1267,35 @@ impl PrintWriterCallback for CpuConsumingOutput {
     }
 }
 
+#[test]
+fn timeout_before_crc_seed_callback() {
+    for checksum in ["crc32", "crc_hqx"] {
+        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        repl.feed_run(
+            "import binascii\nclass Seed:\n    def __index__(self):\n        print('callback', end='')\n        return 0\nseed = Seed()",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+
+        let budget = Duration::from_millis(50);
+        repl.tracker_mut().set_max_feed_duration(budget);
+        let mut printed = CpuConsumingOutput {
+            output: String::new(),
+            burn: Some(budget * 2),
+        };
+        let exc = repl
+            .feed_run(
+                &format!("print('ready', end='')\nbinascii.{checksum}(b'data', seed)"),
+                vec![],
+                PrintWriter::Callback(&mut printed),
+            )
+            .expect_err("the elapsed budget must prevent the seed callback from running");
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{checksum}");
+        assert_eq!(printed.output, "ready", "{checksum}");
+    }
+}
+
 /// A `default_factory` re-enters `run()` with a fresh dispatch countdown, so a
 /// construction whose factories are each shorter than the interval reaches no
 /// checkpoint of its own. The binder therefore polls the clock itself, like
@@ -2336,20 +2365,18 @@ fn timeout_in_native_filter_loops() {
     }
 }
 
-/// Test that `a85decode` respects the time limit when `ignorechars` is large.
-///
-/// Every byte that is no Ascii85 digit reaches `x in ignorechars`, a linear
-/// scan for `bytes`, so the decode is quadratic in the two lengths while
-/// allocating nothing — a deadline problem no allocation preflight would catch.
-/// The lengths are set so that running to completion takes far longer than the
-/// promptness bound: without a poll in the loop the builtin returns to the VM's
-/// checkpoint only after tens of seconds.
+/// Ignoring Ascii85 bytes must not scan the full ignore list for each byte.
 #[test]
-fn timeout_in_a85decode_ignorechars() {
-    assert_timeout_in_builtin(
-        "import base64\ndata = b'\\0' * 1000000\nignore = b'\\xff' * 1000000 + b'\\0'\nbase64.a85decode(data, ignorechars=ignore)",
-        "a85decode with large ignorechars",
-    );
+fn a85decode_ignorechars_is_linear() {
+    let code = "import base64\ndata = b'\\0' * 1000000\nignore = b'\\xff' * 1000000 + b'\\0'\nbase64.a85decode(data, ignorechars=ignore)";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_secs(2));
+    let start = ThreadTime::now();
+    let result = ex
+        .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+        .unwrap();
+    assert_eq!(result, MontyObject::bytes(vec![]));
+    assert!(start.elapsed() < Duration::from_secs(2));
 }
 
 /// A refused unpacked call must release the kwargs it never passed on.
@@ -2414,26 +2441,31 @@ fn assert_never_caps_the_repr_it_builds() {
     assert_eq!(exc.message(), Some(expected.as_str()));
 }
 
-/// A named tuple clones the right operand before it preflights its own items.
-/// Refusal at the second check must release the first operand's heap references.
 #[test]
-fn refused_namedtuple_concatenation_releases_cloned_operand() {
+fn namedtuple_concatenation_checks_combined_allocation() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
-        "from collections import namedtuple\nLarge = namedtuple('Large', ['f' + str(i) for i in range(32)])\nSmall = namedtuple('Small', ['x'])\nlarge = Large(*([None] * 32))\nsmall = Small([])",
+        "from collections import namedtuple\nRecord = namedtuple('Record', ['f' + str(i) for i in range(32)])\nrecord = Record(*([None] * 31 + [[]]))\nplain = (None,) * 32",
         vec![],
         PrintWriter::Disabled,
     )
     .unwrap();
-    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(128));
-    let error = repl
-        .feed_run("large + small", vec![], PrintWriter::Disabled)
-        .unwrap_err();
-    assert_eq!(error.exc_type(), ExcType::MemoryError);
+
+    // Either operand fits in 768 bytes, and the 64-item result requires 1,024.
+    for expression in ["record + plain", "plain + record", "record + record"] {
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(768));
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+    }
+
     *repl.tracker_mut() = ResourceTracker::default();
     assert_eq!(
-        repl.feed_run("large[0] is None and small[0] == []", vec![], PrintWriter::Disabled)
-            .unwrap(),
+        repl.feed_run(
+            "len(record + plain) == 64 and (plain + record)[-1] is record[-1]",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap(),
         MontyObject::bool(true)
     );
 }

@@ -1,3 +1,5 @@
+import sys
+
 # Tests for BigInt (arbitrary precision integer) support
 
 import binascii
@@ -8,6 +10,17 @@ from collections import Counter, deque
 # === Setup constants ===
 MAX_I64 = 9223372036854775807  # i64::MAX
 MIN_I64 = -MAX_I64 - 1  # i64::MIN (compute to avoid type checker overflow)
+
+
+# CPython's specialized repetition slots may report a C ssize_t overflow.
+def check_repetition_overflow(exc, sequence):
+    expected = "cannot fit 'int' into an index-sized integer"
+    if sys.platform == 'monty' or isinstance(sequence, (list, tuple)):
+        assert str(exc) == expected
+    else:
+        # CPython's specialized str and bytes repetition can report C ssize_t overflow instead.
+        assert str(exc) in (expected, 'Python int too large to convert to C ssize_t')
+
 
 # === BigInt literals ===
 # Monty supports parsing integer literals larger than i64
@@ -95,16 +108,16 @@ for n in [literal, computed]:
             sequence * n
             assert False, 'expected an oversized repetition count to raise'
         except OverflowError as exc:
-            assert str(exc) == "cannot fit 'int' into an index-sized integer"
+            check_repetition_overflow(exc, sequence)
         try:
             n * sequence
             assert False, 'expected an oversized repetition count to raise'
         except OverflowError as exc:
-            assert str(exc) == "cannot fit 'int' into an index-sized integer"
+            check_repetition_overflow(exc, sequence)
     for render, message in [
-        (lambda: '%c' % n, '%c arg not in range(0x110000)'),
-        (lambda: b'%c' % n, '%c arg not in range(256)'),
-        (lambda: '%*s' % (n, 'a'), 'Python int too large to convert to C ssize_t'),
+        (lambda: '%c' % n, 'format argument: %c argument not in range(0x110000)'),
+        (lambda: b'%c' % n, 'format argument: %c argument not in range(256)'),
+        (lambda: '%*s' % (n, 'a'), 'format argument 1: too big for width'),
         (lambda: deque([1]).rotate(n), 'Python int too large to convert to C ssize_t'),
     ]:
         try:

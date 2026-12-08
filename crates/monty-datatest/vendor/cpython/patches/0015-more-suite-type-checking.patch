@@ -81,7 +81,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_getitem_fallback(self):
          c = seq(1)
-@@ -113,7 +113,7 @@
+@@ -108,7 +108,7 @@
          bc = BlockContains()
          self.assertFalse(0 in c)
          self.assertFalse(0 in list(bc))
@@ -167,7 +167,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
      unittest.main()
 --- a/test/test_dictviews.py
 +++ b/test/test_dictviews.py
-@@ -168,8 +168,8 @@
+@@ -168,7 +168,7 @@
          d4 = {'d': 4}
  
          class CustomSet(set):
@@ -176,7 +176,6 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
                  return CustomSet(super().intersection(other))
  
          self.assertIs(type(d4.keys() & CustomSet(d3.keys())), set)
- 
 @@ -234,10 +234,10 @@
          self.assertFalse(d1.items().isdisjoint(d2.items()))
          self.assertFalse(d1.items().isdisjoint(list(d2.items())))
@@ -259,7 +258,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
 --- a/test/test_positional_only_arg.py
 +++ b/test/test_positional_only_arg.py
-@@ -18,6 +18,6 @@
+@@ -18,7 +18,7 @@
  
      def assertRaisesSyntaxError(self, codestr, regex="invalid syntax"):
          with self.assertRaisesRegex(SyntaxError, regex):
@@ -267,6 +266,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
 +            compile(codestr + "\n", "<test>", "single")  # ty: ignore[unresolved-reference]
  
      def test_invalid_syntax_errors(self):
+         check_syntax_error(self, "def f(a, b = 5, /, c): pass", "parameter without a default follows parameter with a default")
 @@ -71,11 +71,11 @@
          self.assertEqual(f(1, 2, 3), 6)
          self.assertEqual(f(1, 2, c=3), 6)
@@ -417,8 +417,7 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
      def test_change_default_pos_only(self):
          def f(a, b=2, /, c=3):
-@@ -260,12 +260,12 @@
-         self.assertEqual(Example.f(Example(), 1, 2), (1, 2))
+@@ -261,11 +261,11 @@
          self.assertRaises(TypeError, Example.f, 1, 2)
          expected = r"f\(\) got some positional-only arguments passed as keyword arguments: 'b'"
          with self.assertRaisesRegex(TypeError, expected):

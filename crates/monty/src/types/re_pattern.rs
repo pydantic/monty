@@ -1,7 +1,7 @@
 //! Compiled regex pattern type for the `re` module.
 //!
 //! `RePattern` wraps a compiled `fancy_regex::Regex` with the original Python pattern
-//! string and flags. The `fancy_regex` crate supports backreferences, lookahead/lookbehind,
+//! source and flags. The `fancy_regex` crate supports backreferences, lookahead/lookbehind,
 //! and other advanced features, but uses backtracking which means patterns are susceptible
 //! to ReDoS. Monty's resource limits (time and allocation budgets) are the primary defense
 //! against catastrophic backtracking in untrusted patterns.
@@ -9,13 +9,16 @@
 //! Patterns are translated from CPython's syntax by [`re_syntax::translate`] before `fancy_regex`
 //! sees them, so CPython's errors are raised and `fancy_regex`'s own extensions are unreachable.
 //!
-//! Custom serde serializes only the pattern string and flags, recompiling the regex
+//! Custom serde serializes only the pattern source and flags, recompiling the regex
 //! on deserialization. This supports Monty's snapshot/restore feature.
 
-use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write, iter, mem, str};
+use std::{cell::OnceCell, cmp::Ordering, fmt::Write, iter, rc::Rc};
 
-use fancy_regex::{CompileError, Error as RegexError, Regex, RegexBuilder};
+use fancy_regex::{
+    BytesMode, Captures, CompileError, Error as RegexError, Expr, Input, Regex, RegexInput, RegexOptionsBuilder,
+};
 use monty_macros::pyattrs;
+use monty_types::{ResourceError, ResourceTracker};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use smallvec::SmallVec;
 
@@ -28,53 +31,43 @@ use crate::{
     intern::StaticStrings,
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
     py_attrs::PyAttrs,
-    resource_checks::check_estimated_size,
+    string_builder::{BytesBuilder, StringBuilder},
     types::{
-        LazyHeapSet, List, PyTrait, ReMatch, Type, TypeRef, allocate_tuple, re_syntax,
-        str::{PyStr, string_repr_fmt},
-        tuple::TupleVec,
+        LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef,
+        re_syntax::{self, Replacement},
+        re_text::{ReInput, ReText},
+        str::{InlineStr, PyStr},
+        tuple::{TupleVec, tuple_items_allocation_size},
     },
     value::{VALUE_SIZE, Value},
 };
 
+type Span = (usize, usize);
+type ReCaptures<'a> = Captures<'a, ReInput<'a>>;
+
 /// A compiled regular expression pattern.
 ///
-/// Wraps a `fancy_regex::Regex` with the original Python pattern string and flags.
+/// Wraps a `fancy_regex::Regex` with the original Python pattern and flags.
 /// The `fancy_regex` crate supports backtracking features like backreferences and
 /// lookaround, but this means patterns are susceptible to ReDoS — Monty's resource
 /// limits are the defense against catastrophic backtracking.
 ///
-/// Custom serde serializes only the pattern string and flags, recompiling the
+/// Custom serde serializes only the pattern source and flags, recompiling the
 /// regex on deserialization. This supports Monty's snapshot/restore feature.
 #[derive(Debug, Clone)]
 pub(crate) struct RePattern {
-    /// The original Python regex pattern string.
-    pattern: String,
+    /// The original Python regex source.
+    pattern: ReText,
     /// Python regex flags bitmask (IGNORECASE=2, MULTILINE=8, DOTALL=16, VERBOSE=64, ASCII=256).
     flags: u16,
-    /// The compiled Rust regex, unanchored.
+    /// The compiled regex used for both unanchored searches and `match()`.
     compiled: Regex,
-    /// The regex anchored with `\A(?:...)` for `match()`, compiled lazily on first
-    /// use (most patterns are only ever `search`/`split`/`sub`ed).
-    ///
-    /// Uses `\A` (absolute start anchor) instead of `^` so the MULTILINE flag
-    /// doesn't cause it to match at line boundaries. This correctly handles
-    /// alternations — e.g. `match('b|ab', 'ab')` must match `ab`, not fail
-    /// because the engine found only `b` starting at position 1.
-    compiled_match: OnceCell<Regex>,
-    /// The regex anchored with `\A(?:...)\z` for `fullmatch()`, compiled lazily on
-    /// first use (see `compiled_match`).
-    ///
-    /// Uses `\A`/`\z` (absolute anchors) instead of `^`/`$` so the MULTILINE flag
-    /// doesn't cause them to match at line boundaries. This correctly handles
-    /// alternations — e.g. `fullmatch('a|ab', 'ab')` must match `ab`, not fail
-    /// because the engine found `a` first.
+    /// Lazy `\A(?:pattern)\z` variant for `fullmatch()`.
     compiled_fullmatch: OnceCell<Regex>,
-    /// The `delegate_size_limit` the plain regex was compiled with, forwarded to
-    /// the anchored variants above so a *cached* entry's total retained compiled
-    /// size stays bounded (the anchors add only O(1) bytes, so a pattern that fit
-    /// unanchored still fits anchored). `None` = the engine's default limit. Not
-    /// serialized — restored patterns recompile at the default limit.
+    /// Lazy non-empty retry for a standalone pattern; `None` keeps it local to each scan.
+    compiled_nonempty: Option<OnceCell<Option<Rc<Regex>>>>,
+    /// The `delegate_size_limit` also applies to the lazy `fullmatch()` variant.
+    /// `None` uses the engine's default limit. Restored patterns use that default.
     delegate_size_limit: Option<usize>,
 }
 
@@ -86,46 +79,55 @@ impl PartialEq for RePattern {
 
 /// Failure of [`RePattern::compile_bounded`], separating "valid pattern whose
 /// compiled form exceeds the size cap" (the caller retries uncached at default
-/// limits) from a genuine pattern error (reported to the user).
+/// limits) from failures that must be reported to the user.
 pub(crate) enum BoundedCompileError {
     /// The compiled regex exceeded the requested `delegate_size_limit`.
     TooBig,
-    /// The pattern itself is invalid, already converted to `re.PatternError`.
+    /// Compilation failed or was refused by the resource tracker.
     Invalid(RunError),
 }
 
 impl RePattern {
-    /// Creates a compiled pattern from a Python regex string and flags.
+    /// Creates a compiled pattern from a Python regex source and flags.
     ///
-    /// Translates Python flag constants into inline regex flag prefixes and compiles
-    /// the unanchored pattern. The anchored variants used by `match`/`fullmatch` are
-    /// compiled lazily on first use (see [`RePattern::match_regex`]).
+    /// The `fullmatch` variant compiles on first use.
     ///
     /// # Errors
     ///
-    /// Returns `re.PatternError` if the pattern is invalid.
-    pub fn compile(pattern: String, flags: u16) -> RunResult<Self> {
-        let source = re_syntax::translate(&pattern, flags)?;
-        Self::compile_inner(pattern, &source, flags, None).map_err(ExcType::re_pattern_error)
+    /// Returns `re.PatternError` if the pattern is invalid, or `MemoryError` if compilation is over budget.
+    pub fn compile(pattern: ReText, flags: u16, tracker: &ResourceTracker) -> RunResult<Self> {
+        let source = re_syntax::translate(pattern.as_input(), flags, tracker)?;
+        let compiled = regex_options(source.len(), flags, None, pattern.is_bytes(), tracker)?
+            .build(source)
+            .map_err(ExcType::re_pattern_error)?;
+        Ok(Self::from_compiled(pattern, flags, None, compiled))
     }
 
-    /// As [`RePattern::compile`], but caps the compiled size of the delegated regex
-    /// (`RegexBuilder::delegate_size_limit`) so the `re` module's pattern cache can
-    /// retain entries with a hard per-entry memory ceiling. The limit is retained
-    /// and applied to the lazily-compiled anchored `match`/`fullmatch` variants
-    /// too, so a cached entry cannot pin large regexes via `.match()`/`.fullmatch()`.
+    /// Compiles a module-cache entry with an approximate size limit per delegated
+    /// regex. The `fullmatch` variant inherits the limit; empty-match retries are scan-local.
     pub(crate) fn compile_bounded(
-        pattern: String,
+        pattern: ReText,
         flags: u16,
         delegate_size_limit: usize,
+        tracker: &ResourceTracker,
     ) -> Result<Self, BoundedCompileError> {
-        let source = re_syntax::translate(&pattern, flags).map_err(BoundedCompileError::Invalid)?;
-        Self::compile_inner(pattern, &source, flags, Some(delegate_size_limit)).map_err(|err| {
-            if is_size_limit_error(&err) {
-                BoundedCompileError::TooBig
-            } else {
-                BoundedCompileError::Invalid(ExcType::re_pattern_error(err))
-            }
+        let source = re_syntax::translate(pattern.as_input(), flags, tracker).map_err(BoundedCompileError::Invalid)?;
+        let limit = Some(delegate_size_limit);
+        let options = regex_options(source.len(), flags, limit, pattern.is_bytes(), tracker)
+            .map_err(|err| BoundedCompileError::Invalid(err.into()))?;
+        match options.build(source) {
+            Ok(compiled) => Ok(Self::from_compiled(pattern, flags, limit, compiled)),
+            Err(err) if is_size_limit_error(&err) => Err(BoundedCompileError::TooBig),
+            Err(err) => Err(BoundedCompileError::Invalid(ExcType::re_pattern_error(err))),
+        }
+    }
+
+    /// Copies a module-cache entry into a standalone Python pattern with its own retry cache.
+    pub(crate) fn clone_for_python(&self, tracker: &ResourceTracker) -> RunResult<Self> {
+        tracker.check_allocation(self.pattern.as_input().len())?;
+        Ok(Self {
+            compiled_nonempty: Some(OnceCell::new()),
+            ..self.clone()
         })
     }
 
@@ -134,116 +136,97 @@ impl RePattern {
     /// Lets the `re` module's pattern cache confirm a slot on a hash hit without
     /// storing its own copy of the key — the compiled pattern already owns both,
     /// and duplicating the source text is what makes a cached entry expensive.
-    pub(crate) fn is_compiled_from(&self, pattern: &str, flags: u16) -> bool {
-        self.flags == flags && self.pattern == pattern
+    pub(crate) fn is_compiled_from(&self, pattern: ReInput<'_>, flags: u16) -> bool {
+        self.flags == flags && self.pattern.as_input() == pattern
     }
 
-    /// Shared constructor for [`RePattern::compile`] / [`RePattern::compile_bounded`].
-    ///
-    /// `source` is `pattern` translated by [`re_syntax::translate`].
-    fn compile_inner(
-        pattern: String,
-        source: &str,
-        flags: u16,
-        delegate_size_limit: Option<usize>,
-    ) -> Result<Self, RegexError> {
-        let compiled = compile_regex_limited(source, flags, delegate_size_limit)?;
-        Ok(Self {
+    /// Keeps the original pattern alongside the engine so it can be restored or recompiled.
+    fn from_compiled(pattern: ReText, flags: u16, delegate_size_limit: Option<usize>, compiled: Regex) -> Self {
+        Self {
             pattern,
             flags,
             compiled,
-            compiled_match: OnceCell::new(),
             compiled_fullmatch: OnceCell::new(),
+            compiled_nonempty: delegate_size_limit.is_none().then(OnceCell::new),
             delegate_size_limit,
-        })
-    }
-
-    /// Returns the `\A(?:pattern)` regex for `match()`, compiling it on first use.
-    ///
-    /// The pattern is translated again rather than kept, since cached patterns should stay small.
-    /// Wrapping a pattern that already compiled essentially never fails, so any
-    /// error surfaces (as `re.PatternError`) at `match()` rather than `re.compile()`.
-    fn match_regex(&self) -> RunResult<&Regex> {
-        if let Some(regex) = self.compiled_match.get() {
-            return Ok(regex);
         }
-        let source = re_syntax::translate(&self.pattern, self.flags)?;
-        let compiled = compile_regex_limited(&anchored_source(&source, ""), self.flags, self.delegate_size_limit)
-            .map_err(ExcType::re_pattern_error)?;
-        // `set` only fails on a concurrent init, impossible on the single-threaded VM.
-        let _ = self.compiled_match.set(compiled);
-        Ok(self.compiled_match.get().expect("cell was just initialised"))
     }
 
     /// Returns the `\A(?:pattern)\z` regex for `fullmatch()`, compiling on first use.
-    fn fullmatch_regex(&self) -> RunResult<&Regex> {
+    fn fullmatch_regex(&self, tracker: &ResourceTracker) -> RunResult<&Regex> {
         if let Some(regex) = self.compiled_fullmatch.get() {
             return Ok(regex);
         }
-        let source = re_syntax::translate(&self.pattern, self.flags)?;
-        let compiled = compile_regex_limited(&anchored_source(&source, "\\z"), self.flags, self.delegate_size_limit)
-            .map_err(ExcType::re_pattern_error)?;
+        let source = {
+            let translated = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
+            fullmatch_source(&translated, tracker)?
+        };
+        let compiled = regex_options(
+            source.len(),
+            self.flags,
+            self.delegate_size_limit,
+            self.pattern.is_bytes(),
+            tracker,
+        )?
+        .build(source)
+        .map_err(ExcType::re_pattern_error)?;
         let _ = self.compiled_fullmatch.set(compiled);
         Ok(self.compiled_fullmatch.get().expect("cell was just initialised"))
     }
 
-    /// Builds a single `ReMatch` heap value from one match's spans (see
-    /// [`ReMatch::from_spans`]), keeping the subject alive by refcount
-    /// (`subject.clone_with_heap`) rather than copying its text. `all_ascii` is
-    /// precomputed by the caller (once per `finditer`).
-    fn build_match(
+    /// Borrows a subject of the same kind as the pattern.
+    pub(crate) fn subject_input<'a>(
         &self,
-        text: &str,
-        spans: &[Option<(usize, usize)>],
-        subject: &Value,
-        all_ascii: bool,
-        heap: &HeapReader<'_>,
-    ) -> Value {
-        let m = ReMatch::from_spans(text, spans, subject.clone_with_heap(heap), all_ascii, &self.compiled);
-        Value::allocate(m, heap)
+        value: &'a Value,
+        vm: &'a VM<'_>,
+        invalid_type: impl FnOnce() -> RunError,
+    ) -> RunResult<ReInput<'a>> {
+        let input = ReInput::from_value(value, vm).ok_or_else(invalid_type)?;
+        if input.is_bytes() == self.pattern.is_bytes() {
+            Ok(input)
+        } else {
+            Err(ExcType::re_subject_mismatch(self.pattern.is_bytes()))
+        }
     }
 
-    /// Builds the `ReMatch` for a single-match search (`search`, `match`, `fullmatch`).
-    ///
-    /// The spans sit on the stack for patterns with up to seven groups, so a search
-    /// allocates nothing beyond the match itself.
-    fn build_single_match(
+    /// Borrows a method subject, retaining Monty's wording for other input types.
+    fn method_subject<'a>(&self, subject: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
+        self.subject_input(subject, vm, || method_subject_error(subject, vm))
+    }
+
+    /// Finds a single match, keeping up to seven capture spans on the stack.
+    fn find_match(
         &self,
-        text: &str,
-        caps: &fancy_regex::Captures<'_, str>,
+        regex: &Regex,
         subject: &Value,
+        input: RegexInput<'_, ReInput<'_>>,
         heap: &HeapReader<'_>,
-    ) -> Value {
-        let spans: SmallVec<[Option<(usize, usize)>; 8]> =
-            caps.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect();
-        self.build_match(text, &spans, subject, text.is_ascii(), heap)
+    ) -> RunResult<Value> {
+        let byte_offsets = input.haystack().byte_offsets();
+        let Some(captures) = regex.captures_input(input).map_err(ExcType::re_pattern_error)? else {
+            return Ok(Value::None);
+        };
+        let spans: SmallVec<[Option<Span>; 8]> = captures.iter().collect();
+        Ok(self.build_match(&spans, subject, byte_offsets, heap))
+    }
+
+    /// Builds a match from spans and keeps its original subject alive by refcount.
+    fn build_match(&self, spans: &[Option<Span>], subject: &Value, byte_offsets: bool, heap: &HeapReader<'_>) -> Value {
+        let m = ReMatch::from_spans(spans, subject.clone_with_heap(heap), byte_offsets, &self.compiled);
+        Value::allocate(m, heap)
     }
 
     /// `pattern.search(string)` — find first match anywhere in the string.
     ///
     /// `subject` is the subject `Value` (stored by the match); `text` is its
     /// borrowed contents. Returns a `ReMatch` heap object, or `Value::None`.
-    pub fn search(&self, subject: &Value, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
-        match self.compiled.captures(text) {
-            Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
-            Ok(None) => Ok(Value::None),
-            Err(err) => Err(ExcType::re_pattern_error(err)),
-        }
+    pub fn search(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
+        self.find_match(&self.compiled, subject, RegexInput::new(&text), heap)
     }
 
-    /// `pattern.match(string)` — match anchored at the start of the string.
-    ///
-    /// Uses a pre-compiled `\A(?:pattern)` regex to correctly handle alternations.
-    /// For example, `match('b|ab', 'ab')` correctly matches `ab` because the
-    /// anchor forces the engine to try all alternatives at position 0.
-    ///
-    /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
-    pub fn match_start(&self, subject: &Value, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
-        match self.match_regex()?.captures(text) {
-            Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
-            Ok(None) => Ok(Value::None),
-            Err(err) => Err(ExcType::re_pattern_error(err)),
-        }
+    /// `pattern.match(string)` — match at the start of the string.
+    pub fn match_start(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
+        self.find_match(&self.compiled, subject, RegexInput::new(&text).anchored(true), heap)
     }
 
     /// `pattern.fullmatch(string)` — match the entire string.
@@ -253,147 +236,116 @@ impl RePattern {
     /// anchors force the engine to try all alternatives for a full-string match.
     ///
     /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
-    pub fn fullmatch(&self, subject: &Value, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
-        match self.fullmatch_regex()?.captures(text) {
-            Ok(Some(caps)) => Ok(self.build_single_match(text, &caps, subject, heap)),
-            Ok(None) => Ok(Value::None),
-            Err(err) => Err(ExcType::re_pattern_error(err)),
-        }
+    pub fn fullmatch(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
+        let regex = self.fullmatch_regex(heap.tracker())?;
+        self.find_match(regex, subject, RegexInput::new(&text), heap)
     }
 
-    /// `pattern.findall(string)` — return all non-overlapping matches.
-    ///
-    /// Follows CPython's semantics:
-    /// - No capture groups: returns a list of matched strings
-    /// - One capture group: returns a list of the group's matched strings
-    /// - Multiple capture groups: returns a list of tuples of matched strings
-    ///
-    /// The scan collects borrowed `&str` slices and a second pass allocates them,
-    /// so only the scan can fail: a scan abandoned half way through a list of heap
-    /// values could not release them, since `dec_ref` needs `&mut Heap` while the
-    /// match iterator borrows the compiled pattern out of it.
-    pub fn findall(&self, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
-        let cap_count = self.compiled.captures_len();
-
-        match cap_count {
-            // No capture groups — return list of full match strings
-            0 | 1 => {
-                let mut matches = Vec::new();
-                for m in self.compiled.find_iter(text) {
-                    check_slice_growth(&matches, heap)?;
-                    matches.push(m.map_err(ExcType::re_pattern_error)?.as_str());
-                }
-                allocate_str_list(&matches, heap)
+    /// Returns matches, one capture per match, or tuples of captures, depending on the group count.
+    pub fn findall(&self, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
+        let groups = self.compiled.captures_len() - 1;
+        let mut spans = Vec::new();
+        if groups == 0 {
+            for span in self.matches(&text, heap.tracker()) {
+                check_slice_growth(&spans, heap)?;
+                spans.push(Some(span?));
             }
-            // One capture group — return list of the group's strings
-            2 => {
-                let mut matches = Vec::new();
-                for caps in self.compiled.captures_iter(text) {
-                    check_slice_growth(&matches, heap)?;
-                    let caps = caps.map_err(ExcType::re_pattern_error)?;
-                    matches.push(caps.get(1).map_or("", |m| m.as_str()));
+        } else {
+            for captures in self.captures(&text, heap.tracker()) {
+                for capture in captures?.iter().skip(1) {
+                    check_slice_growth(&spans, heap)?;
+                    spans.push(Some(capture.unwrap_or((0, 0))));
                 }
-                allocate_str_list(&matches, heap)
-            }
-            // Multiple capture groups — return list of tuples, collected flat
-            // and cut back into rows of `groups` once the scan has succeeded.
-            _ => {
-                let groups = cap_count - 1;
-                let mut flat = Vec::new();
-                for caps in self.compiled.captures_iter(text) {
-                    let caps = caps.map_err(ExcType::re_pattern_error)?;
-                    for cap in caps.iter().skip(1) {
-                        check_slice_growth(&flat, heap)?;
-                        flat.push(cap.map_or("", |m| m.as_str()));
-                    }
-                }
-                allocate_tuple_list(&flat, groups, heap)
             }
         }
+        allocate_slices(text, &spans, groups, heap)
     }
 
-    /// `pattern.sub(repl, string, count=0)` — substitute matches with a replacement.
-    ///
-    /// When `count` is 0, all matches are replaced. Otherwise, at most `count`
-    /// replacements are made. The replacement string supports `$1`, `$2`, etc.
-    /// for backreferences to captured groups.
-    ///
-    /// Builds the result string in a single pass by iterating matches and appending
-    /// replacements directly. Checks the running output size against resource limits
-    /// after each match, bailing out immediately if the budget is exceeded. This
-    /// avoids both false rejections from conservative pre-estimates and untracked
-    /// Rust heap allocations from delegating to `fancy_regex::replace_all()`.
-    pub fn sub(&self, repl: &str, text: &str, count: usize, heap: &HeapReader<'_>) -> RunResult<Value> {
-        // Translate Python-style backreferences (\1, \2) to regex crate style ($1, $2)
-        let rust_repl = translate_replacement(repl)?;
-        let effective_count = if count == 0 { usize::MAX } else { count };
-
-        let mut result = String::new();
-        let mut last_end = 0;
-
-        for caps in self.compiled.captures_iter(text).take(effective_count) {
-            let caps = caps.map_err(ExcType::re_pattern_error)?;
-            let m = caps.get(0).expect("capture group 0 always exists");
-            result.push_str(&text[last_end..m.start()]);
-            caps.expand(rust_repl.as_ref(), &mut result);
-            last_end = m.end();
-            // Check running size: current result + remaining unprocessed text.
-            check_estimated_size(result.len() + (text.len() - last_end), heap.tracker())?;
-        }
-
-        result.push_str(&text[last_end..]);
-        Ok(Value::from_str(result, heap))
-    }
-
-    /// `pattern.split(string, maxsplit=0)` — split string by pattern occurrences.
-    ///
-    /// Returns a list of strings, with each capture group's text (or `None`) after
-    /// the piece before its match. If `maxsplit` is positive, at most `maxsplit`
-    /// splits occur and the remainder of the string is returned as the final
-    /// element; if it is negative, no splits occur at all (CPython's split loop
-    /// runs zero times), returning the whole subject as a single element.
-    pub fn split(&self, text: &str, maxsplit: i64, heap: &HeapReader<'_>) -> RunResult<Value> {
-        if self.compiled.captures_len() > 1 {
-            return self.split_with_groups(text, maxsplit, heap);
-        }
-        let pieces = match maxsplit.cmp(&0) {
-            Ordering::Less => vec![text],
-            Ordering::Equal => collect_slices(self.compiled.split(text), heap)?,
-            Ordering::Greater => {
-                // `maxsplit + 1` pieces = at most `maxsplit` splits; saturate
-                // for absurdly large limits (splitn caps at the piece count).
-                let limit = usize::try_from(maxsplit).unwrap_or(usize::MAX).saturating_add(1);
-                collect_slices(self.compiled.splitn(text, limit), heap)?
+    /// Validates the template before the subject, even for a negative count.
+    pub(crate) fn sub(
+        &self,
+        repl: &Value,
+        subject: &Value,
+        count: Option<usize>,
+        vm: &VM<'_>,
+        invalid_subject: impl FnOnce() -> RunError,
+    ) -> RunResult<Value> {
+        let repl = ReInput::from_value(repl, vm).ok_or_else(|| {
+            if repl.is_callable(vm) {
+                ExcType::type_error("callable replacement is not yet supported in re.sub()")
+            } else {
+                ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm))
             }
+        })?;
+        let heap = &*vm.heap;
+        let tracker = heap.tracker();
+        let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
+        let text = self.subject_input(subject, vm, invalid_subject)?;
+        let Some(count) = count else {
+            return Ok(subject.clone_with_heap(heap));
         };
-
-        allocate_str_list(&pieces, heap)
+        let limit = if count == 0 { usize::MAX } else { count };
+        let bytes = text.as_bytes();
+        let mixed = repl.is_bytes() != text.is_bytes();
+        let mut output = BytesBuilder::from_existing(Vec::new(), tracker);
+        let mut last_end = 0;
+        let mut mixed_at = None;
+        for (i, caps) in self.captures(&text, tracker).take(limit).enumerate() {
+            tracker.check_time_every(i)?;
+            let caps = caps?;
+            let (start, end) = full_span(&caps);
+            if mixed {
+                check_mixed_expansion(&replacement, &caps, repl.is_bytes(), tracker)?;
+                mixed_at.get_or_insert(usize::from(start != 0));
+            } else {
+                output.push_slice(&bytes[last_end..start])?;
+                append_replacement(&replacement, &caps, bytes, &mut output, tracker)?;
+            }
+            last_end = end;
+        }
+        if let Some(index) = mixed_at {
+            Err(sub_join_error(text.is_bytes(), index))
+        } else if last_end == 0 && output.is_empty() {
+            Ok(subject.clone_with_heap(heap))
+        } else {
+            output.push_slice(&bytes[last_end..])?;
+            Ok(text.output_value(output.finish(), heap))
+        }
     }
 
-    /// [`RePattern::split`] for a pattern with capture groups, whose text CPython puts after
-    /// the piece before each match: one entry per group, `None` for a group that didn't take part.
-    fn split_with_groups(&self, text: &str, maxsplit: i64, heap: &HeapReader<'_>) -> RunResult<Value> {
+    /// Splits at most `maxsplit` times, retaining capture groups (`None` for unmatched groups).
+    pub fn split(&self, text: ReInput<'_>, maxsplit: i64, heap: &HeapReader<'_>) -> RunResult<Value> {
         let limit = match maxsplit.cmp(&0) {
             Ordering::Less => 0,
             Ordering::Equal => usize::MAX,
             Ordering::Greater => usize::try_from(maxsplit).unwrap_or(usize::MAX),
         };
-        let mut pieces: Vec<Option<&str>> = Vec::new();
-        let mut last_end = 0;
-        for caps in self.compiled.captures_iter(text).take(limit) {
-            let caps = caps.map_err(ExcType::re_pattern_error)?;
-            let m = caps.get(0).expect("capture group 0 always exists");
+        let mut pieces = Vec::new();
+        let mut push_piece = |span| -> RunResult<()> {
             check_slice_growth(&pieces, heap)?;
-            pieces.push(Some(&text[last_end..m.start()]));
-            for group in caps.iter().skip(1) {
-                check_slice_growth(&pieces, heap)?;
-                pieces.push(group.map(|g| g.as_str()));
+            pieces.push(span);
+            Ok(())
+        };
+        let mut last_end = 0;
+        if self.compiled.captures_len() == 1 {
+            for span in self.matches(&text, heap.tracker()).take(limit) {
+                let (start, end) = span?;
+                push_piece(Some((last_end, start)))?;
+                last_end = end;
             }
-            last_end = m.end();
+        } else {
+            for caps in self.captures(&text, heap.tracker()).take(limit) {
+                let caps = caps?;
+                let (start, end) = full_span(&caps);
+                push_piece(Some((last_end, start)))?;
+                for group in caps.iter().skip(1) {
+                    push_piece(group)?;
+                }
+                last_end = end;
+            }
         }
-        check_slice_growth(&pieces, heap)?;
-        pieces.push(Some(&text[last_end..]));
-        allocate_optional_str_list(&pieces, heap)
+        push_piece(Some((last_end, text.len())))?;
+        allocate_slices(text, &pieces, 0, heap)
     }
 
     /// `pattern.finditer(string)` — return all matches as a list.
@@ -406,26 +358,16 @@ impl RePattern {
     /// see the whole cost, and a scan error leaves no half-built match objects behind.
     /// The build pass that follows is preflighted as a whole, since it cannot stop
     /// part way without leaking the matches it has built.
-    pub fn finditer(&self, subject: &Value, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
+    pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
         let stride = self.compiled.captures_len();
-        let mut spans: Vec<Option<(usize, usize)>> = Vec::new();
-        let mut text_len = 0usize;
-        for (count, caps) in self.compiled.captures_iter(text).enumerate() {
-            let caps = caps.map_err(ExcType::re_pattern_error)?;
-            // `check_slice_growth` for a push of `stride` spans at once.
+        let mut spans = Vec::new();
+        for (count, caps) in self.captures(&text, heap.tracker()).enumerate() {
+            let caps = caps?;
             heap.tracker().check_time_every(count)?;
-            heap.tracker().check_growth(
-                spans.len() + stride - 1,
-                spans.capacity(),
-                mem::size_of::<Option<(usize, usize)>>(),
-            )?;
+            heap.tracker()
+                .check_growth(spans.len() + stride - 1, spans.capacity(), size_of::<Option<Span>>())?;
             spans.reserve(stride);
-            push_spans(&caps, &mut spans);
-            // Saturating: on 32-bit targets overlapping captures can sum past `usize::MAX`.
-            text_len = caps
-                .iter()
-                .flatten()
-                .fold(text_len, |total, m| total.saturating_add(m.end() - m.start()));
+            spans.extend(caps.iter());
         }
 
         let count = spans.len() / stride;
@@ -435,86 +377,218 @@ impl RePattern {
             .flatten()
             .fold((0, 0), |(count, len), name| (count + 1, len + name.len()));
         let per_match = VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len);
-        heap.tracker()
-            .check_allocation(count.saturating_mul(per_match).saturating_add(text_len))?;
+        heap.tracker().check_allocation(count.saturating_mul(per_match))?;
         // Every match shares one refcounted subject reference, not a copy each.
-        let all_ascii = text.is_ascii();
+        let byte_offsets = text.byte_offsets();
         let results = spans
             .chunks_exact(stride)
-            .map(|spans| self.build_match(text, spans, subject, all_ascii, heap))
+            .map(|spans| self.build_match(spans, subject, byte_offsets, heap))
             .collect();
-        Ok(Value::allocate(List::new(results), heap))
+        Ok(List::allocate(results, heap))
+    }
+
+    /// Visits matches without collecting captures.
+    fn matches<'a>(
+        &'a self,
+        text: &'a ReInput<'a>,
+        tracker: &'a ResourceTracker,
+    ) -> impl Iterator<Item = RunResult<Span>> + 'a {
+        self.scan(text, tracker, |regex, input| regex.find_input(input), |span| *span)
+    }
+
+    /// Visits captures with Python's empty-match progression.
+    fn captures<'a>(
+        &'a self,
+        text: &'a ReInput<'a>,
+        tracker: &'a ResourceTracker,
+    ) -> impl Iterator<Item = RunResult<ReCaptures<'a>>> + 'a {
+        self.scan(text, tracker, Regex::captures_input, full_span)
+    }
+
+    /// After an empty match, retry a non-empty match at the same position before advancing.
+    fn scan<'a, T: 'a>(
+        &'a self,
+        text: &'a ReInput<'a>,
+        tracker: &'a ResourceTracker,
+        search: impl Fn(&Regex, RegexInput<'a, ReInput<'a>>) -> Result<Option<T>, RegexError> + 'a,
+        span: impl Fn(&T) -> Span + 'a,
+    ) -> impl Iterator<Item = RunResult<T>> + 'a {
+        let mut pos = 0;
+        let mut after_empty = false;
+        let mut nonempty = None;
+        iter::from_fn(move || {
+            let mut next = || -> RunResult<Option<T>> {
+                while pos <= text.len() {
+                    let input = RegexInput::new(text).from_pos(pos);
+                    let found = if after_empty {
+                        if pos == text.len() {
+                            return Ok(None);
+                        }
+                        after_empty = false;
+                        if nonempty.is_none() {
+                            tracker.check_time()?;
+                            nonempty = Some(self.nonempty_regex(tracker)?);
+                        }
+                        let found = if let Some(Some(regex)) = &nonempty {
+                            // A failed retry can still scan the entire remaining suffix.
+                            tracker.check_time()?;
+                            let found = search(regex, input.anchored(true));
+                            tracker.check_time()?;
+                            found.map_err(ExcType::re_pattern_error)?
+                        } else {
+                            None
+                        };
+                        if found.is_none() {
+                            pos = text.advance_position(pos);
+                            continue;
+                        }
+                        found
+                    } else {
+                        search(&self.compiled, input).map_err(ExcType::re_pattern_error)?
+                    };
+                    return Ok(found.inspect(|found| {
+                        let (start, end) = span(found);
+                        pos = end;
+                        after_empty = start == end;
+                    }));
+                }
+                Ok(None)
+            };
+            next().transpose()
+        })
+    }
+
+    /// Standalone patterns retain their retry across scans; module-cache entries do not.
+    fn nonempty_regex(&self, tracker: &ResourceTracker) -> RunResult<Option<Rc<Regex>>> {
+        let cache = self.compiled_nonempty.as_ref();
+        if let Some(regex) = cache.and_then(OnceCell::get) {
+            return Ok(regex.clone());
+        }
+        let regex = self.compile_nonempty(tracker)?.map(Rc::new);
+        if let Some(cache) = cache {
+            cache.get_or_init(|| regex.clone());
+        }
+        Ok(regex)
+    }
+
+    /// A pattern that can only match empty needs no retry engine.
+    fn compile_nonempty(&self, tracker: &ResourceTracker) -> RunResult<Option<Regex>> {
+        let source = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
+        match regex_options(source.len(), self.flags, None, self.pattern.is_bytes(), tracker)?
+            .find_not_empty(true)
+            .build(source)
+        {
+            Ok(regex) => Ok(Some(regex)),
+            Err(RegexError::CompileError(err)) if matches!(*err, CompileError::PatternCanNeverMatch) => Ok(None),
+            Err(err) => Err(ExcType::re_pattern_error(err)),
+        }
     }
 }
 
-/// Appends one match's byte spans to `spans`: the full match, then each group.
-fn push_spans(caps: &fancy_regex::Captures<'_, str>, spans: &mut Vec<Option<(usize, usize)>>) {
-    spans.extend(caps.iter().map(|m| m.map(|m| (m.start(), m.end()))));
+/// The full match of a successful capture search.
+fn full_span(caps: &ReCaptures<'_>) -> Span {
+    caps.get(0).expect("capture group 0 always exists")
 }
 
-/// Preflights the growth one more scan result would cause, for a buffer of borrowed
-/// match slices (`&str`, or `Option<&str>` where a split's group may be missing).
-///
-/// A scan buffer grows as long as the subject allows with no instruction checkpoint
-/// in between, so without this its doubling can clear the allocator's hard-limit
-/// headroom and kill the worker. Also polls the time limit, amortized with `check_time_every`.
-fn check_slice_growth<T>(slices: &Vec<T>, heap: &HeapReader<'_>) -> RunResult<()> {
-    heap.tracker().check_time_every(slices.len())?;
+fn method_subject_error(subject: &Value, vm: &VM<'_>) -> RunError {
+    ExcType::type_error(format!("expected string, not {}", subject.py_type_name(vm)))
+}
+
+/// Preflights the span buffer's growth while scanning, before the output list exists.
+fn check_slice_growth(spans: &Vec<Option<Span>>, heap: &HeapReader<'_>) -> RunResult<()> {
+    heap.tracker().check_time_every(spans.len())?;
     Ok(heap
         .tracker()
-        .check_growth(slices.len(), slices.capacity(), mem::size_of::<T>())?)
+        .check_growth(spans.len(), spans.capacity(), size_of::<Option<Span>>())?)
 }
 
-/// Collects the pieces an iterator yields, preflighting the buffer as it grows.
-///
-/// A split's piece buffer is bounded only by the subject and is filled before the
-/// result list exists, so the check on that list comes too late.
-fn collect_slices<'t>(
-    pieces: impl Iterator<Item = Result<&'t str, RegexError>>,
+/// Preflights the list, any tuple rows, and the copied payloads before allocating Python values.
+fn allocate_slices(
+    text: ReInput<'_>,
+    spans: &[Option<Span>],
+    groups: usize,
     heap: &HeapReader<'_>,
-) -> RunResult<Vec<&'t str>> {
-    let mut collected = Vec::new();
-    for piece in pieces {
-        check_slice_growth(&collected, heap)?;
-        collected.push(piece.map_err(ExcType::re_pattern_error)?);
+) -> RunResult<Value> {
+    let mut size = if groups > 1 {
+        let row_size = (HEAP_ENTRY_SIZE + VALUE_SIZE).saturating_add(tuple_items_allocation_size(groups));
+        (spans.len() / groups).saturating_mul(row_size)
+    } else {
+        spans.len().saturating_mul(VALUE_SIZE)
+    };
+    for &(start, end) in spans.iter().flatten() {
+        let len = end - start;
+        if text.is_bytes() || len > InlineStr::CAPACITY {
+            size = size.saturating_add(HEAP_ENTRY_SIZE).saturating_add(len);
+        }
     }
-    Ok(collected)
+    heap.tracker().check_allocation(size)?;
+    let copy = |span: &Option<Span>| span.map_or(Value::None, |(start, end)| text.slice(start, end).copy_value(heap));
+    let results = if groups > 1 {
+        spans
+            .chunks_exact(groups)
+            .map(|row| {
+                let mut values = TupleVec::with_capacity(row.len());
+                values.extend(row.iter().map(copy));
+                Tuple::allocate(values, heap)
+            })
+            .collect()
+    } else {
+        spans.iter().map(copy).collect()
+    };
+    Ok(List::allocate(results, heap))
 }
 
-/// Allocates one heap string per slice and returns them as a list.
+/// Writes cooked literals and matched groups in template order.
+fn append_replacement(
+    replacement: &Replacement<'_>,
+    caps: &ReCaptures<'_>,
+    subject: &[u8],
+    output: &mut BytesBuilder<'_>,
+    tracker: &ResourceTracker,
+) -> RunResult<()> {
+    let mut start = 0;
+    for (i, &(end, group)) in replacement.groups.iter().enumerate() {
+        tracker.check_time_every(i)?;
+        output.push_slice(&replacement.literals[start..end])?;
+        if let Some((start, end)) = caps.get(group) {
+            output.push_slice(&subject[start..end])?;
+        }
+        start = end;
+    }
+    output.push_slice(&replacement.literals[start..])
+}
+
+/// A mixed template's inner join starts with a literal (even when empty), then skips
+/// unmatched captures and empty intervening literals, as in [CPython's `expand_template`].
 ///
-/// Fallible only before the first allocation, so no half-built list of heap
-/// values can be stranded by a refused one.
-fn allocate_str_list(slices: &[&str], heap: &HeapReader<'_>) -> RunResult<Value> {
-    heap.tracker()
-        .check_allocation(slices.len().saturating_mul(VALUE_SIZE))?;
-    let results = slices.iter().map(|s| Value::from_str(*s, heap)).collect();
-    Ok(Value::allocate(List::new(results), heap))
+/// [CPython's `expand_template`]: https://github.com/python/cpython/blob/b703b2c5e704341d61e367b9b940b77ed11dded0/Modules/_sre/sre.c#L3024-L3075
+fn check_mixed_expansion(
+    replacement: &Replacement<'_>,
+    caps: &ReCaptures<'_>,
+    bytes: bool,
+    tracker: &ResourceTracker,
+) -> RunResult<()> {
+    let mut index = 1;
+    let mut last = None;
+    for (i, &(offset, group)) in replacement.groups.iter().enumerate() {
+        tracker.check_time_every(i)?;
+        if last.is_some_and(|start| start != offset) {
+            index += 1;
+        }
+        if caps.get(group).is_some() {
+            return Err(sub_join_error(bytes, index));
+        }
+        last = Some(offset);
+    }
+    Ok(())
 }
 
-/// [`allocate_str_list`] for a split with capture groups, where a missing group becomes `None`.
-fn allocate_optional_str_list(pieces: &[Option<&str>], heap: &HeapReader<'_>) -> RunResult<Value> {
-    heap.tracker()
-        .check_allocation(pieces.len().saturating_mul(VALUE_SIZE))?;
-    let results = pieces
-        .iter()
-        .map(|piece| piece.map_or(Value::None, |s| Value::from_str(s, heap)))
-        .collect();
-    Ok(Value::allocate(List::new(results), heap))
-}
-
-/// [`allocate_str_list`] for rows of `groups` slices, one tuple per row.
-fn allocate_tuple_list(flat: &[&str], groups: usize, heap: &HeapReader<'_>) -> RunResult<Value> {
-    let rows = flat.len() / groups;
-    heap.tracker().check_allocation(rows.saturating_mul(VALUE_SIZE))?;
-    let results = flat
-        .chunks_exact(groups)
-        .map(|row| {
-            let elements: TupleVec = row.iter().map(|s| Value::from_str(*s, heap)).collect();
-            allocate_tuple(elements, heap)
-        })
-        .collect();
-    Ok(Value::allocate(List::new(results), heap))
+fn sub_join_error(bytes: bool, index: usize) -> RunError {
+    if bytes {
+        ExcType::type_error_bytes_join_item(index, "str")
+    } else {
+        ExcType::type_error_join_item(index, "bytes")
+    }
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
@@ -537,7 +611,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let this = self.get(vm.heap);
         write!(f, "re.compile(")?;
-        string_repr_fmt(&this.pattern, f)?;
+        this.pattern.as_input().repr_fmt(f)?;
         if this.flags != 0 {
             let mut flag_parts = SmallVec::<[&'static str; 5]>::new();
             if this.flags & IGNORECASE != 0 {
@@ -563,7 +637,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RePattern> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match attr.static_string(vm) {
             Some(StaticStrings::PatternAttr) => {
-                let v = Value::from_str(self.get(vm.heap).pattern.as_str(), vm.heap);
+                let v = self.get(vm.heap).pattern.as_input().to_value(vm.heap)?;
                 Ok(Some(CallResult::Value(v)))
             }
             Some(StaticStrings::Flags) => Ok(Some(CallResult::Value(Value::Int(i64::from(self.get(vm.heap).flags))))),
@@ -654,60 +728,46 @@ pub(crate) fn extract_count(val: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
     }
 }
 
-/// Returns `\A(?:pattern)` followed by `suffix`: the anchored source for `match()` and `fullmatch()`.
-///
-/// A `(?x)` pattern can end in a `#` comment, which runs to the next line break and would hide the closing `)`.
-/// So the group closes on a new line.
-/// If VERBOSE is off at the end of the pattern, the `(?x)` before the line break makes it whitespace, not a literal.
-/// The group's `)` ends that flag, so it does not apply to `suffix`.
-fn anchored_source(pattern: &str, suffix: &str) -> String {
-    format!("\\A(?:{pattern}(?x)\n){suffix}")
+/// Wraps all alternatives in absolute anchors. The newline ends any trailing
+/// verbose comment, and `(?x)` keeps it from becoming a literal otherwise.
+fn fullmatch_source(pattern: &str, tracker: &ResourceTracker) -> RunResult<String> {
+    const PREFIX: &str = "\\A(?:";
+    const SUFFIX: &str = "(?x)\n)\\z";
+    let len = pattern.len().saturating_add(PREFIX.len() + SUFFIX.len());
+    let mut source = StringBuilder::with_capacity(len, tracker)?;
+    source.push_str(PREFIX)?;
+    source.push_str(pattern)?;
+    source.push_str(SUFFIX)?;
+    source.finish_raw()
 }
 
-/// Compiles a pattern already translated by [`re_syntax::translate`], with flags, into a Rust `Regex`.
-///
-/// Translates Python flag constants into inline regex flag prefixes:
-/// - `re.IGNORECASE` (2) → `(?i)` prefix
-/// - `re.MULTILINE` (8) → `(?m)` prefix
-/// - `re.DOTALL` (16) → `(?s)` prefix
-///
-/// `delegate_size_limit` optionally caps the compiled size of the delegated
-/// regex (`RegexBuilder::delegate_size_limit`) — used to bound cached patterns;
-/// `None` uses the engine's default limit.
-///
-/// # Errors
-///
-/// Returns the raw `fancy_regex` error so callers can distinguish a size-limit
-/// overflow from an invalid pattern (see [`is_size_limit_error`]) before
-/// converting to `re.PatternError`.
-fn compile_regex_limited(pattern: &str, flags: u16, delegate_size_limit: Option<usize>) -> Result<Regex, RegexError> {
-    let mut prefix = String::new();
-    if flags & IGNORECASE != 0 {
-        prefix.push('i');
-    }
-    if flags & MULTILINE != 0 {
-        prefix.push('m');
-    }
-    if flags & DOTALL != 0 {
-        prefix.push('s');
-    }
-    // Note: re.ASCII (256) is accepted but has no effect on the regex compilation.
-    // `fancy_regex` doesn't support `(?-u)` to disable Unicode mode, so `\w`, `\d`, `\s`
-    // always match Unicode characters. This is a known limitation — Python 3 defaults to
-    // Unicode mode anyway, so the behavioral difference only matters for non-ASCII input.
+/// Preflights the parser's working memory and configures the engine for the translated source.
+fn regex_options(
+    source_len: usize,
+    flags: u16,
+    delegate_size_limit: Option<usize>,
+    is_bytes: bool,
+    tracker: &ResourceTracker,
+) -> Result<RegexOptionsBuilder, ResourceError> {
+    // Dense patterns can create one expression per source byte before engine size limits apply.
+    // Allow for geometric growth of the parser's concatenation and alternation vectors.
+    let ast_bytes = source_len.saturating_add(1).saturating_mul(2 * size_of::<Expr>());
+    tracker.check_allocation(ast_bytes)?;
 
-    let full_pattern = if prefix.is_empty() {
-        pattern.to_owned()
-    } else {
-        format!("(?{prefix}){pattern}")
-    };
-
-    let mut builder = RegexBuilder::new(&full_pattern);
-    builder.max_prog_size(MAX_PROG_SIZE);
+    let mut builder = RegexOptionsBuilder::new();
+    builder
+        .case_insensitive(flags & IGNORECASE != 0)
+        .multi_line(flags & MULTILINE != 0)
+        .dot_matches_new_line(flags & DOTALL != 0)
+        .max_prog_size(MAX_PROG_SIZE);
+    // `re.ASCII` has no effect on str patterns; bytes patterns are always ASCII-mode.
+    if is_bytes {
+        builder.bytes_mode(BytesMode::Ascii);
+    }
     if let Some(limit) = delegate_size_limit {
         builder.delegate_size_limit(limit);
     }
-    builder.build()
+    Ok(builder)
 }
 
 /// Cap on the backtracking VM's instructions; translated patterns grow it only linearly with their length.
@@ -725,151 +785,17 @@ fn is_size_limit_error(err: &RegexError) -> bool {
     }
 }
 
-/// Translates Python-style replacement backreferences to `fancy_regex` syntax.
-///
-/// Python uses `\1`, `\2`, `\g<1>`, `\g<name>` for backreferences in replacement strings.
-/// `fancy_regex` uses `$1`, `$2`, `${1}`, `${name}`. This function converts between them.
-///
-/// # Supported translations
-///
-/// - `\1`–`\9` → `$1`–`$9` (single-digit backreferences)
-/// - `\g<N>` → `${N}` (numeric backreference with explicit syntax)
-/// - `\g<name>` → `${name}` (named group backreference)
-/// - `\\` → literal backslash
-/// - `$` → `$$` (escape literal `$` so `fancy_regex` doesn't misinterpret it)
-///
-/// Returns a `Cow` to avoid allocation when no translation is needed.
-///
-/// # Limitations
-///
-/// TODO: Multi-digit backreferences like `\10` are not fully supported. CPython
-/// greedily reads all digits after `\` and interprets them as a group number if
-/// that group exists, otherwise falls back to octal escapes. Currently `\10` is
-/// translated as `$1` followed by literal `0`, which is wrong when 10+ groups
-/// exist. Fixing this requires passing the pattern's capture group count into
-/// this function to disambiguate.
-pub(crate) fn translate_replacement(repl: &str) -> RunResult<Cow<'_, str>> {
-    // Fast path: no backslashes and no literal `$` means nothing to translate or escape.
-    if !repl.contains('\\') && !repl.contains('$') {
-        return Ok(Cow::Borrowed(repl));
-    }
-
-    let mut result = String::with_capacity(repl.len());
-    let mut chars = repl.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.peek() {
-                Some(&d) if d.is_ascii_digit() => {
-                    // A leading zero or three octal digits makes this an octal escape.
-                    let octal_len = chars
-                        .clone()
-                        .take_while(|digit| matches!(digit, '0'..='7'))
-                        .take(3)
-                        .count();
-                    if d == '0' || octal_len == 3 {
-                        let mut octal = 0;
-                        for _ in 0..octal_len {
-                            let digit = chars.next().expect("octal digits were checked");
-                            octal = octal * 8 + digit.to_digit(8).expect("octal digit");
-                        }
-                        if octal > 0o377 {
-                            // The iterator has consumed the backslash and octal digits.
-                            let position = repl.chars().count() - chars.clone().count() - 1 - octal_len;
-                            return Err(ExcType::re_pattern_error(format!(
-                                "octal escape value \\{octal:03o} outside of range 0-0o377 at position {position}"
-                            )));
-                        }
-                        let decoded = char::from_u32(octal).expect("validated octal escape is a valid character");
-                        if decoded == '$' {
-                            // Keep an octal-escaped dollar literal in the regex replacement syntax.
-                            result.push_str("$$");
-                        } else {
-                            result.push(decoded);
-                        }
-                    } else {
-                        // TODO: This only handles single-digit backrefs (\1–\9).
-                        // Multi-digit like \10 should be ${10} when group 10 exists,
-                        // but that requires knowing the group count. See docstring.
-                        result.push('$');
-                        result.push(d);
-                        chars.next();
-                    }
-                }
-                Some(&'g') => {
-                    chars.next(); // consume 'g'
-                    translate_g_backref(&mut chars, &mut result);
-                }
-                Some(&'\\') => {
-                    result.push('\\');
-                    chars.next();
-                }
-                _ => {
-                    result.push('\\');
-                }
-            }
-        } else if c == '$' {
-            // Escape literal `$` as `$$` so `fancy_regex` doesn't interpret `$1` etc.
-            // as backreferences.
-            result.push('$');
-            result.push('$');
-        } else {
-            result.push(c);
-        }
-    }
-
-    Ok(Cow::Owned(result))
-}
-
-/// Translates a `\g<...>` backreference to `fancy_regex` `${...}` syntax.
-///
-/// Called after `\g` has been consumed. Reads `<name_or_number>` from the iterator
-/// and writes `${name_or_number}` to the result. If the syntax is malformed
-/// (missing `<` or `>`), the literal characters are written through unchanged.
-fn translate_g_backref(chars: &mut iter::Peekable<str::Chars<'_>>, result: &mut String) {
-    if chars.peek() != Some(&'<') {
-        // Not \g<...>, just literal \g
-        result.push('\\');
-        result.push('g');
-        return;
-    }
-    chars.next(); // consume '<'
-
-    // Collect everything until '>'
-    let mut name = String::new();
-    loop {
-        match chars.next() {
-            Some('>') => break,
-            Some(ch) => name.push(ch),
-            None => {
-                // Unterminated \g<... — emit literally
-                result.push('\\');
-                result.push('g');
-                result.push('<');
-                result.push_str(&name);
-                return;
-            }
-        }
-    }
-
-    // Write as ${name_or_number} for fancy_regex
-    result.push('$');
-    result.push('{');
-    result.push_str(&name);
-    result.push('}');
-}
-
 impl Serialize for RePattern {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Serialize only pattern string and flags; regex is recompiled on deserialize.
+        // The regex is recompiled on deserialize.
         (&self.pattern, self.flags).serialize(serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for RePattern {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let (pattern, flags): (String, u16) = Deserialize::deserialize(deserializer)?;
-        Self::compile(pattern, flags).map_err(|e| de::Error::custom(format!("{e:?}")))
+        let (pattern, flags): (ReText, u16) = Deserialize::deserialize(deserializer)?;
+        Self::compile(pattern, flags, &ResourceTracker::default()).map_err(|e| de::Error::custom(format!("{e:?}")))
     }
 }
 
@@ -883,32 +809,32 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
     fn search<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let arg = args.get_one_arg("Pattern.search", vm.heap)?;
         defer_drop!(arg, vm);
-        let text = arg.try_as_str(vm)?;
-        value.get(vm.heap).search(arg, text, vm.heap)
+        let pattern = value.get(vm.heap);
+        pattern.search(arg, pattern.method_subject(arg, vm)?, vm.heap)
     }
 
     #[pymethod(Match)]
     fn r#match<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let arg = args.get_one_arg("Pattern.match", vm.heap)?;
         defer_drop!(arg, vm);
-        let text = arg.try_as_str(vm)?;
-        value.get(vm.heap).match_start(arg, text, vm.heap)
+        let pattern = value.get(vm.heap);
+        pattern.match_start(arg, pattern.method_subject(arg, vm)?, vm.heap)
     }
 
     #[pymethod(Fullmatch)]
     fn fullmatch<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let arg = args.get_one_arg("Pattern.fullmatch", vm.heap)?;
         defer_drop!(arg, vm);
-        let text = arg.try_as_str(vm)?;
-        value.get(vm.heap).fullmatch(arg, text, vm.heap)
+        let pattern = value.get(vm.heap);
+        pattern.fullmatch(arg, pattern.method_subject(arg, vm)?, vm.heap)
     }
 
     #[pymethod(Findall)]
     fn findall<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let arg = args.get_one_arg("Pattern.findall", vm.heap)?;
         defer_drop!(arg, vm);
-        let text = arg.try_as_str(vm)?;
-        value.get(vm.heap).findall(text, vm.heap)
+        let pattern = value.get(vm.heap);
+        pattern.findall(pattern.method_subject(arg, vm)?, vm.heap)
     }
 
     /// Handles `pattern.sub(repl, string, count=0)` argument extraction and dispatch.
@@ -925,29 +851,9 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         defer_drop!(string_val, vm);
 
         let count = extract_count(count_val, vm)?;
-
-        // Check that repl is a string — callable replacement is not supported.
-        // CPython processes the replacement template *before* its match loop, so
-        // this check must precede the negative-count early return below: a bad
-        // repl raises even when zero substitutions will run.
-        let Ok(repl) = repl_val.try_as_str(vm) else {
-            return Err(ExcType::type_error(
-                "callable replacement is not yet supported in re.sub()",
-            ));
-        };
-        let Some(count) = count else {
-            // Validate octal escapes even when the negative count skips matching.
-            translate_replacement(repl)?;
-            // Negative count — Pattern.sub returns the input string unchanged.
-            // The subject is still type-checked (`to_str` raises this method's
-            // `expected string, not {t}` wording) before the refcount bump; no
-            // need to re-allocate.
-            let _ = string_val.try_as_str(vm)?;
-            return Ok(string_val.clone_with_heap(vm.heap));
-        };
-
-        let text = string_val.try_as_str(vm)?;
-        pattern.get(vm.heap).sub(repl, text, count, vm.heap)
+        pattern
+            .get(vm.heap)
+            .sub(repl_val, string_val, count, vm, || method_subject_error(string_val, vm))
     }
 
     /// Handles `pattern.split(string, maxsplit=0)` argument extraction and dispatch.
@@ -962,15 +868,19 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         defer_drop!(string_val, vm);
 
         let maxsplit = extract_maxsplit(maxsplit_val, vm)?;
-        let text = string_val.try_as_str(vm)?.to_owned();
-        pattern.get(vm.heap).split(&text, maxsplit, vm.heap)
+        let pattern = pattern.get(vm.heap);
+        pattern.split(pattern.method_subject(string_val, vm)?, maxsplit, vm.heap)
     }
 
     #[pymethod(Finditer)]
     fn finditer<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let arg = args.get_one_arg("Pattern.finditer", vm.heap)?;
         defer_drop!(arg, vm);
-        let text = arg.try_as_str(vm)?;
-        value.get(vm.heap).finditer(arg, text, vm.heap)
+        let pattern = value.get(vm.heap);
+        pattern.finditer(arg, pattern.method_subject(arg, vm)?, vm.heap)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/re_pattern.rs"]
+mod tests;

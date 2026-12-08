@@ -18,7 +18,6 @@ use monty_types::{
     local_wall_clock, sleep_duration, unix_seconds,
 };
 use num_traits::ToPrimitive;
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -30,10 +29,9 @@ use crate::{
     os_dispatch::PostConversionEffect,
     string_builder::StringBuilder,
     types::{
-        Module, NamedTuple, PyTrait, date, datetime as datetime_type,
+        Module, NamedTuple, PyTrait, Tuple, date, datetime as datetime_type,
         datetime::{TimestampRounding, sandbox_instant, sandbox_local_wall_clock},
         timezone::tzname_string,
-        tuple::allocate_tuple,
     },
     value::{EitherStr, Value},
 };
@@ -115,8 +113,8 @@ fn set_zone_constants(module: &mut Module, vm: &mut VM<'_>) {
     module.set_attr(StaticStrings::Timezone, west(&constants.standard), vm);
     module.set_attr(StaticStrings::Altzone, west(&constants.daylight_zone), vm);
     module.set_attr(StaticStrings::Daylight, Value::Int(i64::from(constants.daylight)), vm);
-    let tzname = allocate_tuple(
-        smallvec![name(&constants.standard, vm), name(&constants.daylight_zone, vm)],
+    let tzname = Tuple::two(
+        [name(&constants.standard, vm), name(&constants.daylight_zone, vm)],
         vm.heap,
     );
     module.set_attr(StaticStrings::Tzname, tzname, vm);
@@ -348,10 +346,7 @@ fn index_seconds(index: &Value, vm: &VM<'_>) -> f64 {
     }
 }
 
-/// Converts a sleep length to float seconds the way CPython's
-/// `_PyTime_FromSecondsObject` does: a float passes straight through, and
-/// anything else goes through `__index__`, so a `str` — or a class with only
-/// `__float__` — is rejected as non-integral rather than as a non-number.
+/// Converts a sleep length to float seconds, preferring `__index__` to `__float__`.
 ///
 /// An integer too large for `f64` becomes infinity, which the caller's range
 /// check turns into the same `OverflowError` CPython raises for it.
@@ -364,7 +359,9 @@ fn sleep_seconds(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
                 index.drop_with(vm);
                 Ok(seconds)
             }
-            None => Err(ExcType::type_error_not_integer_or_float(&value.py_type_name(vm))),
+            None => value
+                .py_float_impl(vm)?
+                .ok_or_else(|| ExcType::type_error_not_real_number(&value.py_type_name(vm))),
         },
     }
 }
@@ -890,11 +887,9 @@ fn tuple_zone(year: i32, isdst: i64, vm: &VM<'_>) -> Option<MontyTimeZone> {
 fn optional_instant(seconds: &Value, vm: &mut VM<'_>) -> RunResult<Option<DateTime>> {
     match seconds {
         Value::None => sandbox_instant(vm),
-        // CPython's `_PyTime_ObjectToTime_t` floors to whole seconds, as for
-        // `date.fromtimestamp()`, but words a rejection as a plain non-integer.
         value => match datetime_type::timestamp_parts(value, TimestampRounding::Floor, vm)? {
             Some((whole, _)) => instant_in_range(whole, 0).map(Some),
-            None => Err(ExcType::type_error_not_integer(&value.py_type_name(vm))),
+            None => Err(ExcType::type_error_not_real_number(&value.py_type_name(vm))),
         },
     }
 }

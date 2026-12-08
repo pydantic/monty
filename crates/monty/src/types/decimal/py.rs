@@ -13,7 +13,6 @@ use monty_macros::pyattrs;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Pow, ToPrimitive, Zero};
-use smallvec::smallvec;
 use strum::IntoStaticStr;
 
 use super::{
@@ -35,8 +34,8 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     types::{
-        CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Type, TypeRef, sequence::SequenceItems,
-        str::PyStr, tuple::allocate_tuple,
+        CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Tuple, Type, TypeRef, sequence::SequenceItems,
+        str::PyStr,
     },
     value::{EitherStr, Value},
 };
@@ -157,7 +156,7 @@ fn decimal_at<'a>(vm: &'a VM<'_>, id: HeapId) -> &'a Decimal {
 
 /// Arguments of `decimal.Decimal(value='0', context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "Decimal", style = c)]
+#[from_args(name = "Decimal", style = c_named)]
 struct DecimalArgs {
     /// `Undefined` stands for the omitted argument, `Decimal()` being `Decimal('0')`.
     #[from_args(default = Value::Undefined)]
@@ -682,8 +681,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 this.divmod(&other, ctx)
             }
         })?;
-        let pair = smallvec![decimal_value(q, vm), decimal_value(r, vm)];
-        Ok(Some(allocate_tuple(pair, vm.heap)))
+        Ok(Some(Tuple::two([decimal_value(q, vm), decimal_value(r, vm)], vm.heap)))
     }
 
     /// `self ** other [% modulus]`, or reflected `other ** self [% modulus]`.
@@ -743,14 +741,14 @@ impl<'h> HeapObjectRead<'h, Decimal> {
     /// Calls a `Decimal` method.
     fn call_method(&self, method: DecimalMethod, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let id = self.id();
-        let qualname = |method: DecimalMethod| format!("Decimal.{}", <&'static str>::from(method));
+        let name = <&'static str>::from(method);
         match method.shape() {
             MethodShape::NoArgs => {
-                args.check_zero_args(&qualname(method), vm.heap)?;
+                args.check_zero_args(&format!("Decimal.{name}"), vm.heap)?;
                 self.no_arg_method(method, vm)
             }
             MethodShape::Context => {
-                let ContextOnlyArgs { context } = ContextOnlyArgs::from_args(args, vm)?;
+                let ContextOnlyArgs { context } = ContextOnlyArgs::from_args(args, vm, name)?;
                 defer_drop!(context, vm);
                 let ctx_id = context_arg(context, vm)?;
                 let unary = method.unary().expect("context-only methods are unary ops");
@@ -758,7 +756,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 Ok(result.into_value(vm))
             }
             MethodShape::Other => {
-                let OtherArgs { other, context } = OtherArgs::from_args(args, vm)?;
+                let OtherArgs { other, context } = OtherArgs::from_args(args, vm, name)?;
                 defer_drop!(other, vm);
                 defer_drop!(context, vm);
                 let ctx_id = context_arg(context, vm)?;
@@ -780,11 +778,13 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::Adjusted => Value::Int(d.adjusted()),
             DecimalMethod::AsIntegerRatio => {
                 let (n, den) = d.as_integer_ratio(&Ctx::new(DecContext::DEFAULT, vm.heap.tracker()))?;
-                let pair = smallvec![
-                    LongInt::new(n).into_value(vm.heap),
-                    LongInt::new(den).into_value(vm.heap)
-                ];
-                allocate_tuple(pair, vm.heap)
+                Tuple::two(
+                    [
+                        LongInt::new(n).into_value(vm.heap),
+                        LongInt::new(den).into_value(vm.heap),
+                    ],
+                    vm.heap,
+                )
             }
             DecimalMethod::AsTuple => as_tuple(d, vm),
             DecimalMethod::Canonical | DecimalMethod::Conjugate | DecimalMethod::DunderCopy => {
@@ -803,8 +803,8 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::Radix => decimal_value(Decimal::from_i64(10), vm),
             DecimalMethod::DunderReduce => {
                 let text = Value::from_str(d.to_sci_string(false, true), vm.heap);
-                let args = allocate_tuple(smallvec![text], vm.heap);
-                allocate_tuple(smallvec![Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
+                let args = Tuple::one(text, vm.heap);
+                Tuple::two([Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
             }
             DecimalMethod::DunderComplex => {
                 let real = d.to_f64()?;
@@ -849,7 +849,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 Ok(decimal_value(result, vm))
             }
             DecimalMethod::ToIntegral | DecimalMethod::ToIntegralExact | DecimalMethod::ToIntegralValue => {
-                let RoundingArgs { rounding, context } = RoundingArgs::from_args(args, vm)?;
+                let RoundingArgs { rounding, context } = RoundingArgs::from_args(args, vm, method.into())?;
                 let fields = [rounding, context];
                 defer_drop!(fields, vm);
                 let [rounding, context] = fields;
@@ -878,7 +878,10 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                     return Err(ExcType::type_error("optional argument must be a dict"));
                 }
                 let Some(spec) = spec.as_str(vm) else {
-                    return Err(ExcType::type_error("format arg must be str"));
+                    return Err(ExcType::type_error(format!(
+                        "__format__() argument 1 must be str, not {}",
+                        spec.py_type_name(vm)
+                    )));
                 };
                 let spec = spec.to_owned();
                 self.format(&spec, vm)
@@ -928,12 +931,12 @@ fn format_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Option<Val
 
 /// `as_tuple()`: `DecimalTuple(sign, digits, exponent)`.
 fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
-    let digits: smallvec::SmallVec<[Value; 3]> = d
+    let digits = d
         .coeff_digits()
         .bytes()
         .map(|b| Value::Int(i64::from(b - b'0')))
         .collect();
-    let digits = allocate_tuple(digits.into_iter().collect(), vm.heap);
+    let digits = Tuple::allocate(digits, vm.heap);
     let exponent = match d.special() {
         Special::Finite => Value::Int(d.exponent()),
         Special::Infinite => Value::from_str("F", vm.heap),
@@ -952,7 +955,7 @@ fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
 
 /// Arguments of the methods taking only `context=None`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct ContextOnlyArgs {
     #[from_args(default = Value::None)]
     context: Value,
@@ -960,7 +963,7 @@ struct ContextOnlyArgs {
 
 /// Arguments of the binary methods, `(other, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct OtherArgs {
     other: Value,
     #[from_args(default = Value::None)]
@@ -969,7 +972,7 @@ struct OtherArgs {
 
 /// Arguments of `quantize(exp, rounding=None, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "quantize", style = c_named)]
 struct QuantizeArgs {
     exp: Value,
     #[from_args(default = Value::None)]
@@ -980,7 +983,7 @@ struct QuantizeArgs {
 
 /// Arguments of `fma(other, third, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "fma", style = c_named)]
 struct FmaArgs {
     other: Value,
     third: Value,
@@ -990,7 +993,7 @@ struct FmaArgs {
 
 /// Arguments of the `to_integral*` methods, `(rounding=None, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct RoundingArgs {
     #[from_args(default = Value::None)]
     rounding: Value,
@@ -1017,7 +1020,7 @@ impl OpResult {
             Self::Decimal(d) => decimal_value(d, vm),
             Self::Bool(b) => Value::Bool(b),
             Self::Str(s) => Value::from_str(s, vm.heap),
-            Self::Pair(a, b) => allocate_tuple(smallvec![decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
+            Self::Pair(a, b) => Tuple::two([decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
         }
     }
 }
@@ -1346,7 +1349,7 @@ pub(crate) enum ContextMethod {
 
 /// Arguments of `Context.power(a, b, modulo=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "power", style = c_named)]
 struct PowerArgs {
     a: Value,
     b: Value,
@@ -1364,9 +1367,7 @@ pub(crate) fn call_context_method(
     match method {
         ContextMethod::Unary(op) => {
             let name: &'static str = op.into();
-            let qualname = format!("Context.{name}");
-            let args = args.reject_kwargs(&qualname, vm.heap)?;
-            let a = args.get_one_arg(&qualname, vm.heap)?;
+            let [a] = exact_args::<1>(args, name, vm)?;
             defer_drop!(a, vm);
             if op == UnaryOp::Canonical && a.get_as::<Decimal>(vm.heap).is_none() {
                 return Err(ExcType::type_error("argument must be a Decimal"));
@@ -1410,10 +1411,13 @@ pub(crate) fn call_context_method(
             Ok(decimal_value(result, vm))
         }
         ContextMethod::CreateDecimal => {
-            let args = args.reject_kwargs("create_decimal", vm.heap)?;
-            let num = args
-                .get_zero_one_arg("create_decimal", vm.heap)
-                .map_err(|_| ExcType::type_error("function takes at most 1 argument (2 given)"))?;
+            let args = args.reject_kwargs("Context.create_decimal", vm.heap)?;
+            let count = args.count();
+            if count > 1 {
+                args.drop_with(vm);
+                return Err(ExcType::type_error_at_most("create_decimal", 1, count));
+            }
+            let num = args.get_zero_one_arg("create_decimal", vm.heap)?;
             defer_drop!(num, vm);
             let exact = match num {
                 Some(num) => {
@@ -1459,13 +1463,16 @@ fn create_fix(value: &Decimal, ctx: &mut Ctx<'_>) -> RunResult<Decimal> {
     }
 }
 
-/// Unpacks exactly `N` positional arguments with C `PyArg_ParseTuple`'s wording.
+/// Checks positional arity before rejecting unsupported keywords.
 fn exact_args<const N: usize>(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<[Value; N]> {
-    let args = args.reject_kwargs(name, vm.heap)?;
     let count = args.count();
     if count != N {
         args.drop_with(vm);
-        return Err(ExcType::type_error_function_exact(N, count));
+        return Err(if N == 1 && count > 1 {
+            ExcType::type_error_method_at_most(name, N, count, false)
+        } else {
+            ExcType::type_error_named_positional(name, N, count, true)
+        });
     }
     let values: Vec<Value> = args.into_pos_only(name, vm.heap)?.collect();
     Ok(<[Value; N]>::try_from(values).unwrap_or_else(|_| unreachable!("count checked above")))

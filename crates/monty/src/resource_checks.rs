@@ -7,6 +7,21 @@ use crate::{
     value::{VALUE_SIZE, Value},
 };
 
+/// Polls before each chunk of an ASCII scan of at least 64 KiB.
+pub(crate) fn check_ascii<E>(bytes: &[u8], check_time: impl Fn() -> Result<(), E>) -> Result<bool, E> {
+    const CHUNK: usize = 64 * 1024;
+    if bytes.len() < CHUNK {
+        return Ok(bytes.is_ascii());
+    }
+    for chunk in bytes.chunks(CHUNK) {
+        check_time()?;
+        if !chunk.is_ascii() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Pre-checks that an operation producing `item_len * count` bytes won't exceed resource limits.
 ///
 /// Used for sequence repeats (`'x' * 999_999_999`), padding operations
@@ -161,26 +176,21 @@ pub(crate) fn check_entry_table_growth(
     indices: &HashTable<usize>,
     tracker: &ResourceTracker,
 ) -> Result<(), ResourceError> {
-    let pending =
-        ResourceTracker::growth_bytes(entries_len, entries_capacity, entry_size).saturating_add(table_growth(indices));
+    let pending = ResourceTracker::growth_bytes(entries_len, entries_capacity, entry_size).saturating_add(
+        hash_table_growth(indices.len(), indices.capacity(), indices.allocation_size()),
+    );
     tracker.check_pending_allocation(pending)
 }
 
-/// The bytes an insertion into a full index table would allocate, and zero if
-/// the table has room.
+/// Estimates the bytes an insertion would allocate for a hashbrown table.
 ///
-/// hashbrown rehashes into a table of roughly double the current allocation and
-/// keeps the old one live until the move finishes, so the increment is about
-/// twice `allocation_size()`.
-fn table_growth(indices: &HashTable<usize>) -> usize {
-    let current = indices.allocation_size();
-    // An unallocated table reports `allocation_size() == 0` with `len == capacity == 0`,
-    // so the doubling model has nothing to work from; its first table is a few dozen
-    // bytes, far below the headroom this check guards.
-    if current == 0 || indices.len() < indices.capacity() {
-        0
+/// On growth the old buckets stay live until the entries have moved. The first
+/// allocation is small enough to ignore for these checks.
+pub(crate) fn hash_table_growth(len: usize, capacity: usize, allocation_size: usize) -> usize {
+    if len == capacity {
+        allocation_size.saturating_mul(2)
     } else {
-        current.saturating_mul(2)
+        0
     }
 }
 

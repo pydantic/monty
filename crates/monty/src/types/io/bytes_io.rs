@@ -20,7 +20,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, bytes::allocate_bytes, list::ListBuilder, str::PyStr},
+    types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, list::ListBuilder, str::PyStr},
     value::Value,
 };
 
@@ -334,7 +334,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
     /// A new `bytes` of the buffer's `range`, preflighted since the stream can be most of the budget.
     fn copy_out(&self, range: Range<usize>, vm: &VM<'h>) -> RunResult<Value> {
         vm.heap.tracker().check_allocation(range.len())?;
-        Ok(allocate_bytes(self.get(vm.heap).buf[range].to_vec(), vm.heap))
+        Ok(Bytes::allocate(self.get(vm.heap).buf[range].to_vec(), vm.heap))
     }
 
     /// `read(size=-1, /)` and `read1(size=-1, /)`: a negative or `None` size reads to the end.

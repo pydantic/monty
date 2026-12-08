@@ -85,7 +85,7 @@ fn open_code(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 }
 
 /// `_io.text_encoding(encoding, stacklevel=2, /)`: `encoding` unless it is
-/// `None`, then `'locale'`, which `open()` accepts as Monty's UTF-8.
+/// `None`, then `'utf-8'`.
 fn text_encoding(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (encoding, stacklevel) = args
         .reject_kwargs("_io.text_encoding", vm.heap)?
@@ -100,7 +100,7 @@ fn text_encoding(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     let (encoding, vm) = encoding_guard.into_parts();
     Ok(match encoding {
-        Value::None => Value::from_str("locale", vm.heap),
+        Value::None => Value::from_str("utf-8", vm.heap),
         encoding => encoding,
     })
 }
