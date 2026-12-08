@@ -413,7 +413,7 @@ struct DictWriterArgs {
 
 /// Builds a `csv.DictWriter`; the wrapped `_csv.writer` gets `f`, `dialect` and the extras.
 pub(crate) fn dict_writer_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    args.bind_in_mut(vm, |args: &mut DictWriterArgs, vm| {
+    args.bind_mut(vm, |args: &mut DictWriterArgs, vm| {
         materialize_fieldnames(&mut args.fieldnames, vm)?;
         let lowered = check_extrasaction(&args.extrasaction, vm)?;
         mem::replace(&mut args.extrasaction, lowered).drop_with(vm);

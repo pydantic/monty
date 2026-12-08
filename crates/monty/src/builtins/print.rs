@@ -24,7 +24,7 @@ use crate::{
 /// - `flush`: whether to flush the stream (accepted but ignored — Monty
 ///   doesn't buffer stdout)
 pub fn builtin_print(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    args.bind_in(vm, |args: &PrintArgs, vm| {
+    args.bind(vm, |args: &PrintArgs, vm| {
         // `sep` and `end` are checked before `file` because CPython reports them in
         // that order: `print(x, sep=1, file=3)` raises about `sep`, not the file.
         let sep_str = extract_string_kwarg(&args.sep, "sep", vm)?;

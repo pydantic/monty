@@ -112,7 +112,7 @@ fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `ValueError("no such name")` when the character has no name and no
 /// `default` is supplied; otherwise returns `default`.
 fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    args.bind_in_mut(vm, |args: &mut NameArgs, vm| {
+    args.bind_mut(vm, |args: &mut NameArgs, vm| {
         let c = single_char(&args.chr, "name", Some(1), vm)?;
         match unicode_names2::name(c) {
             Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
@@ -150,7 +150,7 @@ fn uni_combining(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `unicodedata.normalize(form, unistr)` — normalize a string to NFC/NFD/NFKC/NFKD.
 fn uni_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    args.bind_in(vm, |args: &NormalizeArgs, vm| {
+    args.bind(vm, |args: &NormalizeArgs, vm| {
         let form = NormForm::parse(args.form.as_str(vm))?;
         normalize_with(form, args.unistr.as_str(vm), vm.heap)
     })
@@ -158,7 +158,7 @@ fn uni_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `unicodedata.is_normalized(form, unistr)` — whether a string is already normalized.
 fn uni_is_normalized(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    args.bind_in(vm, |args: &IsNormalizedArgs, vm| {
+    args.bind(vm, |args: &IsNormalizedArgs, vm| {
         let form = NormForm::parse(args.form.as_str(vm))?;
         let text = args.unistr.as_str(vm);
         let normalized = match form {
