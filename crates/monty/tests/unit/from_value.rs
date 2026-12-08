@@ -24,7 +24,7 @@ fn with_test_vm<R>(f: impl for<'h> FnOnce(&mut VM<'h>) -> R) -> R {
 #[test]
 fn native_attr_lookup_borrows_heap_strings() {
     with_test_vm(|vm| {
-        let name = Value::from_str("symmetric_difference", vm.heap);
+        let name = Value::from_str("symmetric_difference", vm.heap).unwrap();
         defer_drop!(name, vm);
         let attr = PyStr::from_value(name, vm).unwrap();
         assert!(matches!(
@@ -46,7 +46,7 @@ struct HeapKeywordArgs {
 #[test]
 fn positional_only_name_retains_heap_keyword_identity() {
     with_test_vm(|vm| {
-        let key = Value::from_str("as_integer_ratio", vm.heap);
+        let key = Value::from_str("as_integer_ratio", vm.heap).unwrap();
         defer_drop!(key, vm);
         let key_id = key.ref_id().unwrap();
         let args = ArgValues::from_parts(
@@ -74,7 +74,7 @@ fn access_allocated_payload_by_type() {
     with_test_vm(|vm| {
         let bytes = Value::allocate(Bytes::new(vec![1, 2]), vm.heap);
         let point = Value::allocate(
-            NamedTuple::new(EitherStr::new("Point", vm.heap), vec![], vec![]),
+            NamedTuple::new(EitherStr::from_str("Point", vm.heap).unwrap(), vec![], vec![]),
             vm.heap,
         );
 
@@ -318,12 +318,12 @@ fn bool_conversions() {
 #[test]
 fn str_arg_conversions() {
     with_test_vm(|vm| {
-        let s = Value::from_str("hello", vm.heap);
+        let s = Value::from_short_str("hello");
         let str_arg = StrArg::from_value(s, vm).unwrap();
         assert_eq!(str_arg.as_str(vm), "hello");
         str_arg.drop_extracted(vm.heap);
 
-        let s2 = Value::from_str("world", vm.heap);
+        let s2 = Value::from_short_str("world");
         let str_arg2 = StrArg::from_value(s2, vm).unwrap();
         str_arg2.drop_with(vm);
 
@@ -342,7 +342,7 @@ fn option_and_lax_bool_and_value() {
         // Option<T>
         assert_eq!(Option::<i64>::from_value(Value::Int(42), vm).unwrap(), Some(42));
         Option::<StrArg>::drop_extracted(None, vm.heap);
-        let s = Value::from_str("opt", vm.heap);
+        let s = Value::from_short_str("opt");
         let opt = Option::<StrArg>::from_value(s, vm).unwrap();
         opt.drop_extracted(vm.heap);
 
@@ -423,7 +423,7 @@ fn default_trait_impls_and_unconstrained() {
 fn long_int_and_index_dunder_edge_cases() {
     with_test_vm(|vm| {
         // non-LongInt heap value
-        let s = Value::from_str("a heap-allocated string", vm.heap);
+        let s = Value::from_str("a heap-allocated string", vm.heap).unwrap();
         assert!(s.as_long_int(vm).is_none());
         assert!(Value::None.as_long_int(vm).is_none());
 

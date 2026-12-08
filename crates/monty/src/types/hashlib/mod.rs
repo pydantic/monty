@@ -471,7 +471,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HashObject> {
         };
         let hash = self.get(vm.heap);
         let value = match name {
-            StaticStrings::Name => Value::from_str(hash.algorithm.name(), vm.heap),
+            StaticStrings::Name => Value::from_short_str(hash.algorithm.name()),
             StaticStrings::DigestSize => size_value(hash.digest_size()),
             StaticStrings::BlockSize => size_value(hash.algorithm.block_size()),
             _ => match hash.algorithm.py_type().class_constant(attr, vm) {
@@ -588,7 +588,7 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
         {
             args.check_zero_args(&method("hexdigest"), vm.heap)?;
             let digest = this.get(vm.heap).digest();
-            Ok(CallResult::Value(Value::from_str(hex_string(&digest), vm.heap)))
+            Ok(CallResult::Value(Value::from_string(hex_string(&digest), vm.heap)))
         }
     }
 
@@ -643,7 +643,7 @@ impl<'heap> PyAttrs<'heap> for PyHashXofImpl {
         // The raw digest stays live while its hex is built.
         let length = xof_length(length, 3, vm)?;
         let digest = this.get(vm.heap).digest_xof(length, vm.heap.tracker())?;
-        Ok(CallResult::Value(Value::from_str(hex_string(&digest), vm.heap)))
+        Ok(CallResult::Value(Value::from_string(hex_string(&digest), vm.heap)))
     }
 
     #[pymethod(Copy)]

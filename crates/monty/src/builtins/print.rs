@@ -80,10 +80,8 @@ impl PrintTarget<'_> {
         match (self, text) {
             (Self::Output(stream), Some(text)) => Ok(vm.print_writer.write(*stream, text.into())?),
             (Self::Output(stream), None) => Ok(vm.print_writer.push(*stream, default)?),
-            (Self::Stream(stream), Some(text)) => write_to_stream(stream, Value::from_str(text, vm.heap), vm),
-            (Self::Stream(stream), None) => {
-                write_to_stream(stream, Value::from_str(&*default.encode_utf8(&mut [0; 4]), vm.heap), vm)
-            }
+            (Self::Stream(stream), Some(text)) => write_to_stream(stream, Value::from_str(text, vm.heap)?, vm),
+            (Self::Stream(stream), None) => write_to_stream(stream, Value::from_char(default, vm.heap), vm),
         }
     }
 }

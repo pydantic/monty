@@ -88,19 +88,15 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     );
     module.set_attr(
         StaticStrings::FirstCompleted,
-        Value::from_str("FIRST_COMPLETED", vm.heap),
+        Value::from_short_str("FIRST_COMPLETED"),
         vm,
     );
     module.set_attr(
         StaticStrings::FirstException,
-        Value::from_str("FIRST_EXCEPTION", vm.heap),
+        Value::from_short_str("FIRST_EXCEPTION"),
         vm,
     );
-    module.set_attr(
-        StaticStrings::AllCompleted,
-        Value::from_str("ALL_COMPLETED", vm.heap),
-        vm,
-    );
+    module.set_attr(StaticStrings::AllCompleted, Value::from_short_str("ALL_COMPLETED"), vm);
 
     module
 }

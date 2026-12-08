@@ -154,6 +154,12 @@ impl Bytes {
         Value::allocate(Self::new(bytes), heap)
     }
 
+    /// Copies borrowed bytes, checking the budget before allocating the buffer.
+    pub(crate) fn from_slice(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Value> {
+        heap.tracker().check_pending_allocation(bytes.len())?;
+        Ok(Self::allocate(bytes.to_vec(), heap))
+    }
+
     /// Creates a new Bytes from a byte vector.
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
@@ -1016,7 +1022,7 @@ fn bytes_strip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
         None | Some(Value::None) => bytes_strip_whitespace_both(bytes.get(vm.heap)),
         Some(v) => bytes_strip_both(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
     };
-    Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    Bytes::from_slice(result, vm.heap)
 }
 
 /// Implements Python's `bytes.lstrip([chars])` method.
@@ -1029,7 +1035,7 @@ fn bytes_lstrip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
         None | Some(Value::None) => bytes_strip_whitespace_start(bytes.get(vm.heap)),
         Some(v) => bytes_strip_start(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
     };
-    Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    Bytes::from_slice(result, vm.heap)
 }
 
 /// Implements Python's `bytes.rstrip([chars])` method.
@@ -1042,7 +1048,7 @@ fn bytes_rstrip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
         None | Some(Value::None) => bytes_strip_whitespace_end(bytes.get(vm.heap)),
         Some(v) => bytes_strip_end(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
     };
-    Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    Bytes::from_slice(result, vm.heap)
 }
 
 /// Strips bytes in `chars` from both ends of the byte slice.
@@ -1102,12 +1108,7 @@ fn bytes_removeprefix<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: 
     let prefix = extract_bytes_only(prefix_value, vm)?;
 
     let bytes = bytes.get(vm.heap);
-    let result = if bytes.starts_with(prefix) {
-        bytes[prefix.len()..].to_vec()
-    } else {
-        bytes.to_vec()
-    };
-    Ok(Bytes::allocate(result, vm.heap))
+    Bytes::from_slice(bytes.strip_prefix(prefix).unwrap_or(bytes), vm.heap)
 }
 
 /// Implements Python's `bytes.removesuffix(suffix)` method.
@@ -1120,12 +1121,7 @@ fn bytes_removesuffix<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: 
     let suffix = extract_bytes_only(suffix_value, vm)?;
 
     let bytes = bytes.get(vm.heap);
-    let result = if bytes.ends_with(suffix) && !suffix.is_empty() {
-        bytes[..bytes.len() - suffix.len()].to_vec()
-    } else {
-        bytes.to_vec()
-    };
-    Ok(Bytes::allocate(result, vm.heap))
+    Bytes::from_slice(bytes.strip_suffix(suffix).unwrap_or(bytes), vm.heap)
 }
 
 // =============================================================================
@@ -1171,7 +1167,7 @@ fn bytes_split<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
     *list_items = Vec::with_capacity(parts.len());
     for (i, part) in parts.into_iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(i)?;
-        list_items.push(Bytes::allocate(part.to_vec(), vm.heap));
+        list_items.push(Bytes::from_slice(part, vm.heap)?);
     }
 
     let (list_items, vm) = items_guard.into_parts();
@@ -1219,7 +1215,7 @@ fn bytes_rsplit<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
     *list_items = Vec::with_capacity(parts.len());
     for (i, part) in parts.into_iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(i)?;
-        list_items.push(Bytes::allocate(part.to_vec(), vm.heap));
+        list_items.push(Bytes::from_slice(part, vm.heap)?);
     }
 
     let (list_items, vm) = items_guard.into_parts();
@@ -1239,9 +1235,12 @@ fn coerce_bytes_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunR
     // `maxsplit` converts first, as in CPython's clinic, which reads it while
     // `sep` is still an unchecked object — a raising `__index__` costs no copy.
     let maxsplit_int = maxsplit.as_int(vm)?;
-    let sep = match sep {
-        Value::None => None,
-        _ => Some(extract_bytes_only(sep, vm)?.to_owned()),
+    let sep = if matches!(sep, Value::None) {
+        None
+    } else {
+        let sep = extract_bytes_only(sep, vm)?;
+        vm.heap.tracker().check_pending_allocation(sep.len())?;
+        Some(sep.to_vec())
     };
     Ok((sep, maxsplit_int))
 }
@@ -1492,7 +1491,11 @@ fn bytes_splitlines<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
         } else {
             &bytes[start..line_end]
         };
-        lines.push(Bytes::allocate(line.to_vec(), vm.heap));
+        vm.heap
+            .tracker()
+            .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
+        lines.reserve(1);
+        lines.push(Bytes::from_slice(line, vm.heap)?);
         start = end;
     }
 
@@ -1537,16 +1540,11 @@ fn bytes_partition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mu
     }
 
     let bytes = bytes.get(vm.heap);
-    let (before, sep_found, after) = match find_subsequence(bytes, sep, vm.heap.tracker())? {
-        Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
-        None => (bytes.to_vec(), Vec::new(), Vec::new()),
+    let parts = match find_subsequence(bytes, sep, vm.heap.tracker())? {
+        Some(pos) => [&bytes[..pos], sep, &bytes[pos + sep.len()..]],
+        None => [bytes, b"", b""],
     };
-
-    let before_val = Bytes::allocate(before, vm.heap);
-    let sep_val = Bytes::allocate(sep_found, vm.heap);
-    let after_val = Bytes::allocate(after, vm.heap);
-
-    Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+    bytes_partition_tuple(parts, vm.heap)
 }
 
 /// Implements Python's `bytes.rpartition(sep)` method.
@@ -1562,16 +1560,21 @@ fn bytes_rpartition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     }
 
     let bytes = bytes.get(vm.heap);
-    let (before, sep_found, after) = match rfind_subsequence(bytes, sep, vm.heap.tracker())? {
-        Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
-        None => (Vec::new(), Vec::new(), bytes.to_vec()),
+    let parts = match rfind_subsequence(bytes, sep, vm.heap.tracker())? {
+        Some(pos) => [&bytes[..pos], sep, &bytes[pos + sep.len()..]],
+        None => [b"", b"", bytes],
     };
+    bytes_partition_tuple(parts, vm.heap)
+}
 
-    let before_val = Bytes::allocate(before, vm.heap);
-    let sep_val = Bytes::allocate(sep_found, vm.heap);
-    let after_val = Bytes::allocate(after, vm.heap);
-
-    Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+/// Builds the three partition results after checking their combined payload size.
+fn bytes_partition_tuple(parts: [&[u8]; 3], heap: &HeapReader<'_>) -> RunResult<Value> {
+    heap.tracker()
+        .check_pending_allocation(parts.iter().map(|part| part.len()).sum())?;
+    Ok(Tuple::three(
+        parts.map(|part| Bytes::allocate(part.to_vec(), heap)),
+        heap,
+    ))
 }
 
 // =============================================================================
@@ -2061,7 +2064,7 @@ fn bytes_hex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'
         hex_chars.iter().collect()
     };
 
-    Ok(Value::from_str(result, vm.heap))
+    Ok(Value::from_string(result, vm.heap))
 }
 
 /// Parses arguments for bytes.hex method.
@@ -2388,7 +2391,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
         let s = codec.decode(bytes.get(vm.heap), errors, vm.heap.tracker())?;
-        Ok(Value::from_str(s, vm.heap))
+        Ok(Value::from_string(s, vm.heap))
     }
 
     #[pymethod(Lower)]

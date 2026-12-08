@@ -69,7 +69,7 @@ pub(crate) enum OsFunctions {
 /// Functions yield to the host via `OsFunction` callbacks (except the pure
 /// `fspath`); constants are fixed POSIX values since the sandbox path model
 /// is always POSIX.
-pub fn create_module(vm: &mut VM<'_>) -> Module {
+pub fn create_module(vm: &mut VM<'_>) -> RunResult<Module> {
     /// Shorthand for the function-attribute entries in the table below.
     fn function(f: OsFunctions) -> Value {
         Value::ModuleFunction(ModuleFunctions::Os(f))
@@ -100,7 +100,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
             Value::Property(Property::Os(ZeroArgOsProperty::GetEnviron)),
         ),
         // `os.path` is its own module object, like CPython's `posixpath`.
-        (StaticStrings::Path, Value::Ref(StandardLib::OsPath.create(vm))),
+        (StaticStrings::Path, Value::Ref(StandardLib::OsPath.create(vm)?)),
         // POSIX path constants — the sandbox path model is POSIX on every host.
         (StaticStrings::Sep, Value::InternString(StringId::from_ascii(b'/'))),
         (StaticStrings::Pathsep, Value::InternString(StringId::from_ascii(b':'))),
@@ -130,7 +130,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     for (attr, value) in attrs {
         module.set_attr(attr, value, vm);
     }
-    module
+    Ok(module)
 }
 
 /// Dispatches a call to an os module function.
@@ -261,7 +261,7 @@ fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// directory, held by the VM so no host round-trip is needed.
 fn getcwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     args.check_zero_args("getcwd", vm.heap)?;
-    Ok(CallResult::Value(Value::from_str(vm.cwd.as_ref(), vm.heap)))
+    Value::from_str(vm.cwd.as_ref(), vm.heap).map(CallResult::Value)
 }
 
 /// Implementation of `os.getcwdb()`: the working directory as bytes.
@@ -270,7 +270,7 @@ fn getcwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// filesystem encoding involved.
 fn getcwdb(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     args.check_zero_args("getcwdb", vm.heap)?;
-    Ok(CallResult::Value(Bytes::allocate(vm.cwd.as_bytes().to_vec(), vm.heap)))
+    Bytes::from_slice(vm.cwd.as_bytes(), vm.heap).map(CallResult::Value)
 }
 
 /// `os.chdir(path)` accepts a positional or keyword path, with CPython's total-count check.
@@ -614,7 +614,7 @@ fn fspath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         Some(Type::Path | Type::DirEntry) => {
             let text = value_to_owned_string(&path, vm.heap, vm.interns).expect("a path-like always yields a string");
             path.drop_with(vm.heap);
-            Ok(CallResult::Value(Value::from_str(text, vm.heap)))
+            Ok(CallResult::Value(Value::from_string(text, vm.heap)))
         }
         _ => {
             let type_name = path.py_type_name_heap(vm.heap, vm.interns).into_owned();

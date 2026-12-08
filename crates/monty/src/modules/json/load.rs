@@ -14,7 +14,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, DropGuard, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{DropGuard, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
@@ -270,7 +270,7 @@ fn parse_json_value_from_peek(
 fn allocate_cached_string(s: String, cache: &mut JsonStringCache, heap: &HeapReader<'_>) -> Value {
     if s.len() <= 15 {
         // Empty and single-char strings are interned; 2–15 byte strings are inline.
-        Value::from_str(s, heap.heap())
+        Value::from_string(s, heap)
     } else {
         cache.get_or_allocate(s, heap)
     }
@@ -299,8 +299,8 @@ fn parse_json_number(
         hooks.float
     };
     if let Some(hook) = hook {
-        let text = String::from_utf8_lossy(token).into_owned();
-        let text = Value::from_str(text, vm.heap);
+        let text = str::from_utf8(token).expect("JSON number tokens are ASCII");
+        let text = Value::from_str(text, vm.heap)?;
         return Ok(vm.evaluate_function(hook, ArgValues::One(text))?);
     }
     if is_integer {

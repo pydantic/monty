@@ -26,7 +26,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     fstring::{MAX_FLOAT_PRECISION, ParsedFormatSpec, Sign, TypeChar, format_float_e, format_float_f, format_float_g},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapReader},
     py_value::PyValue,
     resource_checks::check_repeat_size,
     string_builder::{BytesBuilder, StringBuilder},
@@ -80,7 +80,7 @@ trait Target: Sized {
     /// Appends `template[range]` to the output.
     fn push_literal(builder: &mut Self::Builder<'_>, template: &Self::Template, range: Range<usize>) -> RunResult<()>;
     /// A `%(key)` as a value of the template's type.
-    fn key_value(template: &Self::Template, range: Range<usize>, heap: &Heap) -> Value;
+    fn key_value(template: &Self::Template, range: Range<usize>, heap: &HeapReader<'_>) -> RunResult<Value>;
     /// An ASCII fragment (digits, signs, exponents) as an output value.
     fn from_ascii(text: String) -> Self::Output;
     /// The size of an output fragment in bytes.
@@ -149,7 +149,7 @@ impl Target for StrTarget {
         builder.push_text(&template[range])
     }
 
-    fn key_value(template: &str, range: Range<usize>, heap: &Heap) -> Value {
+    fn key_value(template: &str, range: Range<usize>, heap: &HeapReader<'_>) -> RunResult<Value> {
         Value::from_str(&template[range], heap)
     }
 
@@ -217,7 +217,7 @@ impl Target for StrTarget {
     }
 
     fn allocate(output: String, heap: &Heap) -> Value {
-        Value::from_str(output, heap)
+        Value::from_string(output, heap)
     }
 }
 
@@ -239,8 +239,8 @@ impl Target for BytesTarget {
         Ok(builder.push_slice(&template[range])?)
     }
 
-    fn key_value(template: &[u8], range: Range<usize>, heap: &Heap) -> Value {
-        Bytes::allocate(template[range].to_vec(), heap)
+    fn key_value(template: &[u8], range: Range<usize>, heap: &HeapReader<'_>) -> RunResult<Value> {
+        Bytes::from_slice(&template[range], heap)
     }
 
     fn from_ascii(text: String) -> Vec<u8> {
@@ -607,7 +607,7 @@ fn render_directive<T: Target>(
         let key_end = find_key_end(bytes, index + 1).ok_or_else(|| {
             ExcType::value_error(format!("stray % or incomplete format key at position {}", position()))
         })?;
-        let key = T::key_value(template, index + 1..key_end, vm.heap);
+        let key = T::key_value(template, index + 1..key_end, vm.heap)?;
         index = key_end + 1;
         Some(key)
     } else if cursor.keyed {

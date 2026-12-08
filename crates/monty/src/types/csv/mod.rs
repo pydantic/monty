@@ -180,7 +180,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CsvObject> {
                 writer.extrasaction.clone_with_heap(vm.heap)
             }
             (CsvObject::DictWriter(writer), StaticStrings::Writer) => writer.writer.clone_with_heap(vm.heap),
-            (CsvObject::Dialect(dialect), name) => match dialect.attr(name, vm) {
+            (CsvObject::Dialect(dialect), name) => match dialect.attr(name, vm)? {
                 Some(value) => value,
                 None => return Ok(None),
             },

@@ -22,7 +22,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
-    heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead},
+    heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapReader},
     intern::{Interns, StaticStrings},
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
@@ -542,9 +542,9 @@ impl Path {
     /// `stem`, `suffix`, `suffixes`, `parts`), or `None` if the variant doesn't
     /// correspond to a Path attribute. Used by `py_getattr` to share logic between
     /// the interned fast path and the heap string slow path.
-    pub(crate) fn getattr_by_static(&self, ss: StaticStrings, heap: &Heap) -> Option<Value> {
+    fn getattr_by_static(&self, ss: StaticStrings, heap: &HeapReader<'_>) -> RunResult<Option<Value>> {
         let v = match ss {
-            StaticStrings::Name => Value::from_str(self.name(), heap),
+            StaticStrings::Name => Value::from_str(self.name(), heap)?,
             StaticStrings::Parent => {
                 if let Some(parent) = self.parent() {
                     let parent_path = Self::new(parent.to_owned());
@@ -555,30 +555,28 @@ impl Path {
                     Value::allocate(same_path, heap)
                 }
             }
-            StaticStrings::Stem => Value::from_str(self.stem(), heap),
-            StaticStrings::Suffix => Value::from_str(self.suffix(), heap),
+            StaticStrings::Stem => Value::from_str(self.stem(), heap)?,
+            StaticStrings::Suffix => Value::from_str(self.suffix(), heap)?,
             StaticStrings::Suffixes => {
                 let suffixes = self.suffixes();
                 let mut items = Vec::with_capacity(suffixes.len());
-                for suffix in suffixes {
-                    items.push(Value::from_str(suffix, heap));
-                }
+                Value::check_str_copies(suffixes.iter().copied(), heap)?;
+                items.extend(suffixes.into_iter().map(|s| Value::from_str_preflighted(s, heap)));
                 List::allocate(items, heap)
             }
             StaticStrings::Parts => {
                 let parts = self.parts();
                 let mut items = SmallVec::with_capacity(parts.len());
-                for part in parts {
-                    items.push(Value::from_str(part, heap));
-                }
+                Value::check_str_copies(parts.iter().copied(), heap)?;
+                items.extend(parts.into_iter().map(|s| Value::from_str_preflighted(s, heap)));
                 Tuple::allocate(items, heap)
             }
-            StaticStrings::Anchor => Value::from_str(self.anchor(), heap),
-            StaticStrings::Drive => Value::from_str(self.drive(), heap),
-            StaticStrings::Root => Value::from_str(self.root(), heap),
-            _ => return None,
+            StaticStrings::Anchor => Value::from_str(self.anchor(), heap)?,
+            StaticStrings::Drive => Value::from_str(self.drive(), heap)?,
+            StaticStrings::Root => Value::from_str(self.root(), heap)?,
+            _ => return Ok(None),
         };
-        Some(v)
+        Ok(Some(v))
     }
 }
 
@@ -626,7 +624,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(Value::from_str(self.get(vm.heap).as_str(), vm.heap))
+        Value::from_str(self.get(vm.heap).as_str(), vm.heap)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -634,10 +632,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        Ok(attr
-            .static_string(vm)
-            .and_then(|name| self.get(vm.heap).getattr_by_static(name, vm.heap))
-            .map(CallResult::Value))
+        if let Some(name) = attr.static_string(vm) {
+            Ok(self
+                .get(vm.heap)
+                .getattr_by_static(name, vm.heap)?
+                .map(CallResult::Value))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -778,7 +780,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         let method = StaticStrings::AsPosix;
         ({
             args.check_zero_args(method.into(), vm.heap)?;
-            Ok(Value::from_str(this.get(vm.heap).as_posix(), vm.heap))
+            Value::from_str(this.get(vm.heap).as_posix(), vm.heap)
         })
         .map(CallResult::Value)
     }
@@ -788,7 +790,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         let method = StaticStrings::Fspath;
         ({
             args.check_zero_args(method.into(), vm.heap)?;
-            Ok(Value::from_str(this.get(vm.heap).as_posix(), vm.heap))
+            Value::from_str(this.get(vm.heap).as_posix(), vm.heap)
         })
         .map(CallResult::Value)
     }

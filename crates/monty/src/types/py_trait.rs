@@ -232,7 +232,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Returns the Python `repr()` as a `str` value.
     fn py_repr(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(Value::from_str(self.py_repr_string(vm)?, vm.heap))
+        Ok(Value::from_string(self.py_repr_string(vm)?, vm.heap))
     }
 
     /// Returns the Python `repr()` as a resource-tracked Rust string.

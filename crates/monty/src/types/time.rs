@@ -513,7 +513,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let time = self.get(vm.heap);
         let s = format_isoformat(time, attached_offset(time, vm.heap), TimeSpec::Auto);
-        Ok(Value::from_str(s, vm.heap))
+        Ok(Value::from_string(s, vm.heap))
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
@@ -626,7 +626,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         };
         let time = value.get(vm.heap);
         let s = format_isoformat(time, attached_offset(time, vm.heap), spec);
-        Ok(Value::from_str(s, vm.heap))
+        Ok(Value::from_string(s, vm.heap))
     }
 
     #[pymethod(Strftime)]
@@ -636,7 +636,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         let time = value.get(vm.heap).clone();
         let tz = attached_timezone(&time, vm.heap);
         let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), vm.heap.tracker())?;
-        Ok(Value::from_str(formatted, vm.heap))
+        Ok(Value::from_string(formatted, vm.heap))
     }
 
     #[pymethod(Replace)]
@@ -657,8 +657,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         let Some(tz) = attached_timezone(value.get(vm.heap), vm.heap) else {
             return Ok(Value::None);
         };
-        let name = timezone::tzname_string(tz.offset_seconds, tz.name.as_deref());
-        Ok(Value::from_str(name, vm.heap))
+        timezone::tzname_value(tz.offset_seconds, tz.name.as_deref(), vm.heap)
     }
 
     #[pymethod(Dst)]

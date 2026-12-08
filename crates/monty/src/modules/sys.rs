@@ -20,11 +20,12 @@ use smallvec::SmallVec;
 #[cfg(feature = "test-hooks")]
 use crate::{
     args::ArgValues,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt},
     modules::ModuleFunctions,
 };
 use crate::{
     bytecode::VM,
+    exception_private::RunResult,
     intern::StaticStrings,
     modules::StandardLib,
     types::{List, Module, NamedTuple, Tuple, long_int::INT_MAX_STR_DIGITS},
@@ -69,7 +70,8 @@ pub(crate) enum SysFunctions {
 }
 
 /// Creates the `sys` module.
-pub fn create_module(vm: &mut VM<'_>) -> Module {
+pub fn create_module(vm: &mut VM<'_>) -> RunResult<Module> {
+    let argv = argv(vm)?;
     let mut module = Module::new(StaticStrings::Sys, vm.interns);
 
     // Interpreter identity. `platform` is "monty" rather than the host OS, which
@@ -93,7 +95,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         vm,
     );
     module.set_attr(StaticStrings::BuiltinModuleNames, builtin_module_names(vm), vm);
-    module.set_attr(StaticStrings::Argv, argv(vm), vm);
+    module.set_attr(StaticStrings::Argv, argv, vm);
 
     // Numeric and text limits of the value representations Monty actually uses.
     module.set_attr(StaticStrings::Maxsize, Value::Int(MAXSIZE), vm);
@@ -169,7 +171,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         vm,
     );
 
-    module
+    Ok(module)
 }
 
 /// Builds `sys.version_info` for the target CPython release.
@@ -203,9 +205,9 @@ fn version_info(vm: &VM<'_>) -> Value {
 /// the sandbox. Like CPython's, the list is mutable — but Monty builds a fresh
 /// module per `import`, so edits do not survive one (see
 /// `limitations/modules.md`).
-fn argv(vm: &VM<'_>) -> Value {
-    let script = Value::from_str(vm.env.script_basename(), vm.heap);
-    List::allocate(vec![script], vm.heap)
+fn argv(vm: &VM<'_>) -> RunResult<Value> {
+    let script = Value::from_str(vm.env.script_basename(), vm.heap)?;
+    Ok(List::allocate(vec![script], vm.heap))
 }
 
 /// Builds `sys.float_info` from Rust's `f64` constants.
@@ -306,7 +308,7 @@ fn builtin_module_names(vm: &VM<'_>) -> Value {
     let mut names: SmallVec<[&str; 32]> = StandardLib::names().collect();
     names.sort_unstable();
 
-    let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
+    let values = names.into_iter().map(Value::from_short_str).collect();
     Tuple::allocate(values, vm.heap)
 }
 

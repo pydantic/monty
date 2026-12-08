@@ -2794,6 +2794,125 @@ fn native_value_buffers_stay_graceful() {
     }
 }
 
+#[test]
+fn split_copies_are_preflighted_before_the_hard_limit() {
+    for (input, method, limit_mb) in [
+        ("('x' * 98_999 + ',') * 128", "split(',')", 19),
+        ("(b'x' * 98_999 + b',') * 128", "rsplit(b',')", 19),
+        ("'x' * (16 * 1024 * 1024)", "splitlines()", 24),
+        ("b'x' * (16 * 1024 * 1024)", "splitlines()", 24),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(limit_mb * 1024 * 1024));
+        child.feed_complete(&format!("s = {input}"));
+        let (_, event) = child.feed(&format!("s.{method}"));
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{input}.{method}");
+        assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+        child.shutdown();
+    }
+}
+
+#[test]
+fn string_and_bytes_copies_are_preflighted_before_the_hard_limit() {
+    for (input, expression) in [
+        ("'x' * (12 * 1024 * 1024)", "s[1:]"),
+        ("'a' * (12 * 1024 * 1024)", "s.removeprefix('a')"),
+        ("'x' * (12 * 1024 * 1024)", "s.strip()"),
+        ("'ax' * (6 * 1024 * 1024)", "s.partition('x')"),
+        ("b'x' * (12 * 1024 * 1024)", "s.strip()"),
+        ("b'ax' * (6 * 1024 * 1024)", "s.partition(b'x')"),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(19 * 1024 * 1024));
+        child.feed_complete(&format!("s = {input}"));
+        let (_, event) = child.feed(expression);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{expression}");
+        assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+        child.shutdown();
+    }
+}
+
+#[test]
+fn file_readlines_checks_memory_before_advancing_the_file() {
+    for (binary, long_line) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        let mode = if binary { "rb" } else { "r" };
+        let method = if long_line { "seek(0)" } else { "readlines()" };
+        let (_, event) = child.feed(&format!("f = open('/file', '{mode}')\nf.{method}"));
+        let pb::worker_event::Kind::OsCall(call) = event else {
+            panic!("expected Open, got {event:?}");
+        };
+        assert!(matches!(&call.call, Some(pb::os_call::Call::Open(args)) if args.mode == mode));
+        let (_, event) = child.resume_return(
+            call.call_id,
+            MontyObject::file_handle(MontyFileHandle {
+                path: "/file".to_owned(),
+                mode: FileMode::Read(binary),
+                position: 0,
+            }),
+        );
+        let pb::worker_event::Kind::OsCall(call) = event else {
+            panic!("expected a buffered read, got {event:?}");
+        };
+        let contents = if long_line {
+            format!("\n{}", "x".repeat(8 * 1024 * 1024))
+        } else {
+            "\n".repeat(2_000_000)
+        };
+        let (read, data, first_line) = if binary {
+            (
+                pb::os_call::Call::ReadBytes("/file".to_owned()),
+                MontyObject::bytes(contents.into_bytes()),
+                MontyObject::bytes(vec![b'\n']),
+            )
+        } else {
+            (
+                pb::os_call::Call::ReadText("/file".to_owned()),
+                MontyObject::string(contents),
+                MontyObject::string("\n"),
+            )
+        };
+        assert_eq!(call.call, Some(read));
+        let (_, event) = child.resume_return(call.call_id, data);
+        let error_event = if long_line {
+            assert_eq!(expect_complete(event), MontyObject::int(0));
+            // Fit the file buffer and ballast, but not a second copy of the long line.
+            child.feed_complete("ballast = 'x' * (15 * 1024 * 1024)");
+            child.feed("f.readlines()").1
+        } else {
+            event
+        };
+        assert_eq!(expect_error(error_event).exc_type, "MemoryError");
+        assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(0));
+        assert_eq!(child.feed_complete("f.readline()"), first_line);
+        child.shutdown();
+    }
+}
+
+#[test]
+fn memory_stream_readlines_checks_memory_before_advancing() {
+    for (stream, first_line) in [
+        (
+            "BytesIO(b'ax\\n' + b'\\n' * 2_000_000)",
+            MontyObject::bytes(b"x\n".to_vec()),
+        ),
+        ("StringIO('éx\\n' + '\\n' * 2_000_000)", MontyObject::string("x\n")),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        assert_eq!(
+            child.feed_complete(&format!("from io import BytesIO, StringIO\nf = {stream}\nf.seek(1)")),
+            MontyObject::int(1)
+        );
+        let (_, event) = child.feed("f.readlines()");
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{stream}");
+        assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(1));
+        assert_eq!(child.feed_complete("f.readline()"), first_line);
+        child.shutdown();
+    }
+}
+
 /// A consumer that is dropped stops holding the read-ahead back: the blocks it
 /// would have read are freed as the surviving consumer moves past them, so a
 /// long source costs a block at a time rather than all of it.

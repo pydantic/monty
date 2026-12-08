@@ -9,11 +9,7 @@ use crate::{
     bytecode::VM,
     exception_private::RunResult,
     heap::{Heap, HeapReader},
-    types::{
-        Bytes,
-        bytes::bytes_repr_fmt,
-        str::{InlineStr, string_repr_fmt},
-    },
+    types::{Bytes, bytes::bytes_repr_fmt, str::string_repr_fmt},
     value::Value,
 };
 
@@ -79,10 +75,10 @@ impl<'a> ReInput<'a> {
 
     /// Copies this slice into a Python value, preflighting any heap buffer.
     pub(crate) fn to_value(self, heap: &HeapReader<'_>) -> RunResult<Value> {
-        if self.is_bytes() || self.len() > InlineStr::CAPACITY {
-            heap.tracker().check_allocation(self.len())?;
+        match self {
+            Self::Str(s) => Value::from_str(s, heap),
+            Self::Bytes(b) => Bytes::from_slice(b, heap),
         }
-        Ok(self.copy_value(heap))
     }
 
     pub(crate) fn repr_fmt(self, f: &mut impl Write) -> fmt::Result {
@@ -95,7 +91,7 @@ impl<'a> ReInput<'a> {
     /// Copies a slice into a Python value after the caller has preflighted the result.
     pub(crate) fn copy_value(self, heap: &Heap) -> Value {
         match self {
-            Self::Str(s) => Value::from_str(s, heap),
+            Self::Str(s) => Value::from_str_preflighted(s, heap),
             Self::Bytes(b) => Bytes::allocate(b.to_vec(), heap),
         }
     }
@@ -105,7 +101,7 @@ impl<'a> ReInput<'a> {
         if self.is_bytes() {
             Bytes::allocate(output, heap)
         } else {
-            Value::from_str(String::from_utf8(output).expect("text regex output is UTF-8"), heap)
+            Value::from_string(String::from_utf8(output).expect("text regex output is UTF-8"), heap)
         }
     }
 }

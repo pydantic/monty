@@ -113,12 +113,16 @@ impl BytesIo {
     /// The range of the next `\n`-terminated line, cut to `limit` bytes when given.
     fn readline(&mut self, limit: Option<usize>) -> Range<usize> {
         let start = self.pos.min(self.buf.len());
-        let tail = &self.buf[start..];
-        // Only the first `limit` bytes are searched, so repeated short reads stay linear.
-        let window = &tail[..limit.map_or(tail.len(), |limit| limit.min(tail.len()))];
-        let end = start + window.iter().position(|&b| b == b'\n').map_or(window.len(), |i| i + 1);
+        let end = self.line_end(start, limit);
         self.pos = self.pos.max(end);
         start..end
+    }
+
+    /// Finds the end of the line, searching at most `limit` bytes.
+    fn line_end(&self, start: usize, limit: Option<usize>) -> usize {
+        let tail = &self.buf[start..];
+        let window = &tail[..limit.map_or(tail.len(), |limit| limit.min(tail.len()))];
+        start + window.iter().position(|&b| b == b'\n').map_or(window.len(), |i| i + 1)
     }
 }
 
@@ -329,8 +333,7 @@ fn check_open<'h>(this: &HeapObjectRead<'h, BytesIo>, name: &str, args: ArgValue
 impl<'h> HeapObjectRead<'h, BytesIo> {
     /// A new `bytes` of the buffer's `range`, preflighted since the stream can be most of the budget.
     fn copy_out(&self, range: Range<usize>, vm: &VM<'h>) -> RunResult<Value> {
-        vm.heap.tracker().check_allocation(range.len())?;
-        Ok(Bytes::allocate(self.get(vm.heap).buf[range].to_vec(), vm.heap))
+        Bytes::from_slice(&self.get(vm.heap).buf[range], vm.heap)
     }
 
     /// `read(size=-1, /)` and `read1(size=-1, /)`: a negative or `None` size reads to the end.
@@ -357,27 +360,25 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
             Some(value) if value.as_long_int(vm).is_some() => return Err(ExcType::overflow_c_ssize_t()),
             Some(value) => return Err(ExcType::type_error_integer_argument_expected(&value.py_type_name(vm))),
         };
-        // Guarded so a limit error mid-loop releases the lines built so far.
+        let tracker = vm.heap.tracker();
         let mut lines_guard = DropGuard::new(Vec::new(), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
-        let mut total = 0usize;
-        loop {
-            vm.heap.tracker().check_memory_time_every(lines.len())?;
-            let line = self.get_mut(vm.heap).readline(None);
-            if line.is_empty() {
-                break;
-            }
-            total += line.len();
-            // Short lines cost no heap entry, so the poll alone misses the list's own doubling.
-            vm.heap
-                .tracker()
-                .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
-            lines.push(self.copy_out(line, vm)?);
-            if hint.is_some_and(|hint| hint > 0 && total >= hint) {
+        let stream = self.get(vm.heap);
+        let start = stream.pos;
+        let mut pos = start;
+        while pos < stream.buf.len() {
+            tracker.check_memory_time_every(lines.len())?;
+            let end = stream.line_end(pos, None);
+            tracker.check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
+            lines.reserve(1);
+            lines.push(Bytes::from_slice(&stream.buf[pos..end], vm.heap)?);
+            pos = end;
+            if hint.is_some_and(|hint| hint > 0 && pos - start >= hint) {
                 break;
             }
         }
         let (lines, vm) = lines_guard.into_parts();
+        self.get_mut(vm.heap).pos = pos;
         Ok(List::allocate(lines, vm.heap))
     }
 

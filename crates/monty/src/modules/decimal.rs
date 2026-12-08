@@ -81,7 +81,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         module.set_attr(name, Value::from(Type::from(exc_type)), vm);
     }
     for (name, rounding) in ROUNDING_NAMES.into_iter().zip(Rounding::ALL) {
-        module.set_attr(name, Value::from_str(rounding.name(), vm.heap), vm);
+        module.set_attr(name, Value::from_short_str(rounding.name()), vm);
     }
     for (name, template) in [
         (StaticStrings::DefaultContext, Template::Default),
@@ -103,12 +103,8 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     }
     module.set_attr(StaticStrings::HaveThreads, Value::Bool(true), vm);
     module.set_attr(StaticStrings::HaveContextvar, Value::Bool(true), vm);
-    module.set_attr(StaticStrings::DunderVersion, Value::from_str("1.70", vm.heap), vm);
-    module.set_attr(
-        StaticStrings::DunderLibmpdecVersion,
-        Value::from_str("4.0.1", vm.heap),
-        vm,
-    );
+    module.set_attr(StaticStrings::DunderVersion, Value::from_short_str("1.70"), vm);
+    module.set_attr(StaticStrings::DunderLibmpdecVersion, Value::from_short_str("4.0.1"), vm);
     let decimal_tuple = decimal_tuple_class(vm);
     module.set_attr(StaticStrings::DecimalTuple, decimal_tuple, vm);
     module

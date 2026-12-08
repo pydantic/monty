@@ -155,7 +155,7 @@ impl<'t> StringBuilder<'t> {
     /// If a prior [`fmt::Write`] call captured a tracker error, that error is
     /// returned instead of the partial string.
     pub fn finish(self, heap: &Heap) -> RunResult<Value> {
-        Ok(Value::from_str(self.finish_raw()?, heap))
+        Ok(Value::from_string(self.finish_raw()?, heap))
     }
 
     /// Consumes the builder and returns the raw `String`.

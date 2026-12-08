@@ -210,8 +210,7 @@ fn format_items(
 ) -> RunResult<Value> {
     line.clear();
     format_row(dialect, terminator_chars, items, line, vm)?;
-    // From the slice: one exact-size allocation, bounded by the tracker-grown buffer.
-    Ok(Value::from_str(line.as_str(), vm.heap))
+    Value::from_str(line, vm.heap)
 }
 
 /// Appends one record to `out`: `join_append` per field plus the line terminator.

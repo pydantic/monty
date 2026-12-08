@@ -23,7 +23,7 @@ pub fn builtin_ascii(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if text.is_ascii() {
         Ok(repr_guard.into_inner())
     } else {
-        Ok(Value::from_str(escape_non_ascii(text, vm.heap.tracker())?, vm.heap))
+        Ok(Value::from_string(escape_non_ascii(text, vm.heap.tracker())?, vm.heap))
     }
 }
 

@@ -474,7 +474,7 @@ fn commonprefix(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CommonprefixArgs { m } = CommonprefixArgs::from_args(args, vm)?;
     defer_drop!(m, vm);
     if !m.py_bool(vm)? {
-        return Ok(Value::from_str("", vm.heap));
+        return Ok(Value::from_short_str(""));
     }
     let first = m.py_getitem(&Value::Int(0), vm)?;
     defer_drop!(first, vm);
@@ -521,7 +521,7 @@ fn common_leading_slice(s1: &Value, s2: &Value, vm: &mut VM<'_>) -> RunResult<Va
             let b = s2.as_str(vm).expect("checked str");
             let mismatch = a.char_indices().zip(b.chars()).find(|((_, x), y)| x != y);
             Ok(match mismatch {
-                Some(((end, _), _)) => Value::from_str(&a[..end], vm.heap),
+                Some(((end, _), _)) => Value::from_str(&a[..end], vm.heap)?,
                 None => s1.clone_with_heap(vm),
             })
         }
@@ -529,7 +529,7 @@ fn common_leading_slice(s1: &Value, s2: &Value, vm: &mut VM<'_>) -> RunResult<Va
             let a = s1.as_bytes(vm).expect("checked bytes");
             let b = s2.as_bytes(vm).expect("checked bytes");
             Ok(match a.iter().zip(b).position(|(x, y)| x != y) {
-                Some(end) => Bytes::allocate(a[..end].to_vec(), vm.heap),
+                Some(end) => Bytes::from_slice(&a[..end], vm.heap)?,
                 None => s1.clone_with_heap(vm),
             })
         }
@@ -1011,7 +1011,7 @@ fn realpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         return Err(ExcType::type_error_os_path("lstat", "path", accepted, "bytes"));
     }
     if text.bytes.is_empty() {
-        Ok(CallResult::Value(Value::from_str(vm.cwd.as_ref(), vm.heap)))
+        Value::from_str(vm.cwd.as_ref(), vm.heap).map(CallResult::Value)
     } else {
         let path = String::from_utf8(text.bytes).expect("str input");
         Ok(CallResult::OsCallWithEffect {
@@ -1240,7 +1240,7 @@ fn allocate_text(bytes: Vec<u8>, is_bytes: bool, heap: &Heap) -> Value {
         Bytes::allocate(bytes, heap)
     } else {
         let text = String::from_utf8(bytes).expect("path algorithms split at ASCII separators, preserving UTF-8");
-        Value::from_str(text, heap)
+        Value::from_string(text, heap)
     }
 }
 

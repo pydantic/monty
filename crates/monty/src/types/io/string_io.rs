@@ -252,8 +252,14 @@ impl StringIo {
         if self.pos >= self.char_len {
             return 0..0;
         }
-        let start = self.byte_pos;
-        // Only the first `limit` chars are searched, as in CPython, so repeated short reads stay linear.
+        let (line, chars) = self.line_at(self.byte_pos, limit);
+        self.pos += chars;
+        self.byte_pos = line.end;
+        line
+    }
+
+    /// Finds the line at `start` and its char count, searching at most `limit` chars.
+    fn line_at(&self, start: usize, limit: Option<usize>) -> (Range<usize>, usize) {
         let window = limit.map_or(self.buf.len(), |limit| self.advance(start, limit));
         let end = start + self.newline.line_len(&self.buf[start..window]);
         let chars = if self.is_ascii() {
@@ -261,9 +267,7 @@ impl StringIo {
         } else {
             self.buf[start..end].chars().count()
         };
-        self.pos += chars;
-        self.byte_pos = end;
-        start..end
+        (start..end, chars)
     }
 
     /// Cuts the text to `size` chars, leaving the position where it was.
@@ -502,8 +506,7 @@ fn open_capability<'h>(
 impl<'h> HeapObjectRead<'h, StringIo> {
     /// A new `str` of the buffer's byte `range`, preflighted since the stream can be most of the budget.
     fn copy_out(&self, range: Range<usize>, vm: &VM<'h>) -> RunResult<Value> {
-        vm.heap.tracker().check_allocation(range.len())?;
-        Ok(Value::from_str(self.get(vm.heap).buf[range].to_owned(), vm.heap))
+        Value::from_str(&self.get(vm.heap).buf[range], vm.heap)
     }
 
     /// `read(size=-1, /)`: a negative or `None` size reads to the end.
@@ -530,34 +533,33 @@ impl<'h> HeapObjectRead<'h, StringIo> {
     /// after the line that takes the total past `hint`.
     fn readlines(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let hint = args.reject_kwargs("_IOBase.readlines", vm.heap)?;
-        let hint = optional_size(hint.get_zero_one_arg("readlines", vm.heap)?, vm)?.unwrap_or(-1);
+        let hint = non_negative(optional_size(hint.get_zero_one_arg("readlines", vm.heap)?, vm)?);
         if self.get(vm.heap).closed {
             return Err(ExcType::value_error_closed_file());
         }
-        // Guarded so a limit error mid-loop releases the lines built so far.
+        let tracker = vm.heap.tracker();
         let mut lines_guard = DropGuard::new(Vec::new(), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
-        let mut total: i64 = 0;
-        loop {
-            vm.heap.tracker().check_memory_time_every(lines.len())?;
-            let line = self.get_mut(vm.heap).readline(None);
-            if line.is_empty() {
+        let stream = self.get(vm.heap);
+        let start = stream.pos;
+        let mut pos = start;
+        let mut byte_pos = stream.byte_pos;
+        while pos < stream.char_len {
+            tracker.check_memory_time_every(lines.len())?;
+            let (line, chars) = stream.line_at(byte_pos, None);
+            byte_pos = line.end;
+            tracker.check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
+            lines.reserve(1);
+            lines.push(Value::from_str(&stream.buf[line], vm.heap)?);
+            pos += chars;
+            if hint.is_some_and(|hint| hint > 0 && pos - start > hint) {
                 break;
-            }
-            let length = i64::try_from(self.get(vm.heap).buf[line.clone()].chars().count()).unwrap_or(i64::MAX);
-            // Short lines cost no heap entry, so the poll alone misses the list's own doubling.
-            vm.heap
-                .tracker()
-                .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
-            lines.push(self.copy_out(line, vm)?);
-            if hint > 0 {
-                if length > hint - total {
-                    break;
-                }
-                total += length;
             }
         }
         let (lines, vm) = lines_guard.into_parts();
+        let stream = self.get_mut(vm.heap);
+        stream.pos = pos;
+        stream.byte_pos = byte_pos;
         Ok(List::allocate(lines, vm.heap))
     }
 

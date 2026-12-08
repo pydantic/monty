@@ -19,7 +19,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader},
     intern::Interns,
     py_attrs::PyAttrs,
     types::{
@@ -220,6 +220,15 @@ pub(crate) fn tzname_string(offset_seconds: i32, name: Option<&str>) -> String {
     }
 }
 
+/// Builds the Python name of a fixed-offset zone, charging any copy of a supplied name.
+pub(crate) fn tzname_value(offset_seconds: i32, name: Option<&str>, heap: &HeapReader<'_>) -> RunResult<Value> {
+    if let Some(name) = name {
+        Value::from_str(name, heap)
+    } else {
+        Ok(Value::from_string(tzname_string(offset_seconds, None), heap))
+    }
+}
+
 /// Builds the value `utcoffset()` returns: a `timedelta` for a fixed offset,
 /// `None` for a naive value. Shared by `timezone`, `datetime` and `time`.
 pub(crate) fn utcoffset_value(offset_seconds: Option<i32>, heap: &Heap) -> Value {
@@ -329,8 +338,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeZone> {
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let tz = self.get(vm.heap);
-        let s = tzname_string(tz.offset_seconds, tz.name.as_deref());
-        Ok(Value::from_str(s, vm.heap))
+        tzname_value(tz.offset_seconds, tz.name.as_deref(), vm.heap)
     }
 }
 
@@ -365,8 +373,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeZoneImpl {
     fn tzname<'h>(value: &mut HeapObjectRead<'h, TimeZone>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         take_dt_arg("timezone.tzname", args, vm)?;
         let tz = value.get(vm.heap);
-        let name = tzname_string(tz.offset_seconds, tz.name.as_deref());
-        Ok(Value::from_str(name, vm.heap))
+        tzname_value(tz.offset_seconds, tz.name.as_deref(), vm.heap)
     }
 
     #[pymethod(Dst)]

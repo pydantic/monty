@@ -2180,7 +2180,7 @@ impl<'h> VM<'h> {
     /// Loads a native module before consulting the file cache, vendored sources or host.
     pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
         match static_name.and_then(StandardLib::from_static) {
-            Some(module) => Ok(CallResult::Value(Value::Ref(module.create(self)))),
+            Some(module) => Ok(CallResult::Value(Value::Ref(module.create(self)?))),
             None => self.import_top_level(name),
         }
     }
@@ -2849,7 +2849,7 @@ impl<'h> VM<'h> {
         let value = match self.interns.get_str(name_id) {
             "__name__" => Value::InternString(self.interns.intern_static(StaticStrings::DunderMain)),
             "__debug__" => Value::Bool(true),
-            "__file__" => Value::from_str(self.env.file(), self.heap),
+            "__file__" => Value::from_string(self.env.file(), self.heap),
             "__annotations__" => Value::allocate(Dict::new(), self.heap),
             "__doc__" | "__spec__" | "__package__" => Value::None,
             _ => return None,

@@ -28,7 +28,7 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
 
     let mut numbering = Numbering::default();
     let rendered = render(template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
-    Ok(Value::from_str(rendered, vm.heap))
+    Ok(Value::from_string(rendered, vm.heap))
 }
 
 /// Renders a runtime format string by indexing `mapping` directly for named fields.
@@ -36,7 +36,7 @@ pub(crate) fn str_format_map(template: &str, mapping: &Value, vm: &mut VM<'_>) -
     let arguments = FormatArguments::Mapping(mapping);
     let mut numbering = Numbering::default();
     let rendered = render(template, &arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
-    Ok(Value::from_str(rendered, vm.heap))
+    Ok(Value::from_string(rendered, vm.heap))
 }
 
 /// Arguments accepted by `str.format()`.
@@ -402,12 +402,12 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>)
                 }
             }
 
-            let key = Value::from_str(name, vm.heap);
+            let key = Value::from_str(name, vm.heap)?;
             defer_drop!(key, vm);
             Err(ExcType::key_error(key, vm))
         }
         FormatArguments::Mapping(mapping) => {
-            let key = Value::from_str(name, vm.heap);
+            let key = Value::from_str(name, vm.heap)?;
             defer_drop!(key, vm);
             mapping.py_getitem(key, vm)
         }
@@ -420,7 +420,7 @@ fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Val
     let name = if let Some(id) = vm.interns.get_string_id_by_name(name) {
         Value::InternString(id)
     } else {
-        Value::from_str(name, vm.heap)
+        Value::from_str(name, vm.heap)?
     };
     defer_drop!(name, vm);
     let name = PyStr::from_value(name, vm).expect("allocated a string");
@@ -448,7 +448,7 @@ fn item_key(item: &str, vm: &VM<'_>) -> RunResult<Value> {
             i64::try_from(index).expect("index is bounded by isize::MAX"),
         ))
     } else {
-        Ok(Value::from_str(item, vm.heap))
+        Value::from_str(item, vm.heap)
     }
 }
 

@@ -577,10 +577,10 @@ mod tests {
         program.with_test_vm(&mut heap, &mut tables, |vm| {
             let bound = vec![
                 (Value::Int(1), Value::Int(10)),
-                (Value::from_str("key", vm.heap), Value::Int(20)),
+                (Value::from_short_str("key"), Value::Int(20)),
             ];
             defer_drop!(bound, vm);
-            let key = Value::from_str("key", vm.heap);
+            let key = Value::from_short_str("key");
             defer_drop!(key, vm);
 
             assert_eq!(keyword_index(bound, key, vm), Some(1));

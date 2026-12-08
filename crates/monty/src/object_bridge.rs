@@ -938,7 +938,7 @@ fn import_node(
         MontyNode::BigInt(bi) => Ok(LongInt::new(bi).into_value(vm.heap)),
         MontyNode::Float(f) => Ok(Value::Float(f)),
         MontyNode::Complex(c) => Ok(Complex::new(c.real, c.imag).into_value(vm.heap)),
-        MontyNode::String(s) => Ok(Value::from_str(s, vm.heap)),
+        MontyNode::String(s) => Ok(Value::from_string(s, vm.heap)),
         MontyNode::Bytes(b) => Ok(Bytes::allocate(b, vm.heap)),
         MontyNode::List(ids) => {
             let values = clone_children(&ids, built, vm.heap).collect();
@@ -964,9 +964,13 @@ fn import_node(
             let values = clone_children(&values, built, vm.heap).collect();
             let field_name_strs = field_names
                 .into_iter()
-                .map(|name| EitherStr::new(name, vm.heap))
+                .map(|name| EitherStr::new(name.into_boxed_str(), vm.heap))
                 .collect();
-            let nt = NamedTuple::new(EitherStr::new(type_name, vm.heap), field_name_strs, values);
+            let nt = NamedTuple::new(
+                EitherStr::new(type_name.into_boxed_str(), vm.heap),
+                field_name_strs,
+                values,
+            );
             Ok(Value::allocate(nt, vm.heap))
         }
         MontyNode::Dict(pairs) => {
@@ -1208,7 +1212,7 @@ fn intern_host_class_type(
 ) -> Result<HeapId, InvalidInputError> {
     let attrs =
         Dict::from_pairs(attr_pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable class attr keys"))?;
-    let name = EitherStr::new(name, vm.heap);
+    let name = EitherStr::new(name.into_boxed_str(), vm.heap);
     match vm.heap.resolve_host_type(&type_id) {
         Some(class_id) => {
             vm.heap.inc_ref(class_id);

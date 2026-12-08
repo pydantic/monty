@@ -364,6 +364,8 @@ impl<'d> Parser<'d> {
     /// Closes the current field: an unquoted empty field is `None` under `QUOTE_NOTNULL` /
     /// `QUOTE_STRINGS`, an unquoted non-empty one a `float` under `QUOTE_NONNUMERIC` / `QUOTE_STRINGS`.
     fn save_field(&mut self, fields: &mut Vec<Value>, heap: &HeapReader<'_>) -> RunResult<()> {
+        heap.tracker()
+            .check_growth(fields.len(), fields.capacity(), VALUE_SIZE)?;
         let quoting = self.dialect.quoting;
         let unquoted = self.unquoted_field;
         let value = if unquoted && self.field_len == 0 && matches!(quoting, Quoting::Notnull | Quoting::Strings) {
@@ -372,13 +374,11 @@ impl<'d> Parser<'d> {
             Value::Float(parse_f64_from_str(&self.field)?)
         } else {
             // From the slice: one exact-size allocation, and the buffer keeps its capacity.
-            Value::from_str(self.field.as_str(), heap)
+            Value::from_str(&self.field, heap)?
         };
         self.field.clear();
         self.field_len = 0;
         self.unquoted_field = false;
-        heap.tracker()
-            .check_growth(fields.len(), fields.capacity(), VALUE_SIZE)?;
         fields.push(value);
         Ok(())
     }

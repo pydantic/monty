@@ -96,7 +96,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
 fn algorithm_names(vm: &mut VM<'_>) -> Value {
     let mut names = Set::with_capacity(HashAlgorithm::ALL.len());
     for algorithm in HashAlgorithm::ALL {
-        let name = Value::from_str(algorithm.name(), vm.heap);
+        let name = Value::from_short_str(algorithm.name());
         // Adding a str to a set of strs hashes and compares without Python
         // code, so the only failure is a memory limit already past its hard ceiling.
         names

@@ -17,6 +17,7 @@ use crate::{
     parse::CodeRange,
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
+    string_builder::StringBuilder,
     types::{
         LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         long_int::INT_MAX_STR_DIGITS,
@@ -3142,11 +3143,11 @@ impl ExceptionValue {
 
     /// A new reference to `StopIteration.value`: the stored value, else the message
     /// of one built from text alone (raised by the host), else `None`.
-    pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
+    pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> RunResult<Value> {
         match (&self.value, &self.exception.arg) {
-            (Some(value), _) => value.clone_with_heap(vm.heap),
-            (None, Some(message)) => Value::from_str(message.as_str(), vm.heap),
-            (None, None) => Value::None,
+            (Some(value), _) => Ok(value.clone_with_heap(vm.heap)),
+            (None, Some(message)) => Value::from_str(message, vm.heap),
+            (None, None) => Ok(Value::None),
         }
     }
 }
@@ -3366,7 +3367,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
 
     /// Gets `args`, exception chaining attributes and `StopIteration.value`.
     /// Returns `None` for all other attributes.
-    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
+    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let name = attr.static_string(vm);
         let exc = self.get(vm.heap);
         let value = match name {
@@ -3375,12 +3376,12 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => match &exc.value {
                 Some(value) => Tuple::one(value.clone_with_heap(vm.heap), vm.heap),
-                None => args_tuple(exc.arg.as_deref(), vm),
+                None => args_tuple(exc.arg.as_deref(), vm)?,
             },
-            Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
-            _ => return None,
+            Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm)?,
+            _ => return Ok(None),
         };
-        Some(CallResult::Value(value))
+        Ok(Some(CallResult::Value(value)))
     }
 
     /// `repr(exc)`, formatting a `StopIteration` value with its own `repr`.
@@ -3399,7 +3400,16 @@ impl<'h> HeapRead<'h, ExceptionValue> {
     /// `str(exc)`: a `StopIteration` value's own `str`, else the message.
     pub(crate) fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let Some(value) = self.stop_value(vm) else {
-            return Ok(Value::from_str(self.get(vm.heap).exception.py_str(), vm.heap));
+            let exc = &self.get(vm.heap).exception;
+            return match (exc.exc_type, &exc.arg) {
+                (ExcType::KeyError, Some(arg)) => {
+                    let mut builder = StringBuilder::new(vm.heap.tracker());
+                    let _ = write!(builder, "{}", StringRepr(arg));
+                    builder.finish(vm.heap)
+                }
+                (_, Some(arg)) => Value::from_str(arg, vm.heap),
+                (_, None) => Ok(Value::from_short_str("")),
+            };
         };
         defer_drop!(value, vm);
         let mut guard = vm.recursion_guard()?;
@@ -3416,11 +3426,11 @@ impl<'h> HeapRead<'h, ExceptionValue> {
 }
 
 /// `exc.args`: a tuple holding the message, or empty.
-fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
-    match arg {
-        Some(arg) => Tuple::one(Value::from_str(arg, vm.heap), vm.heap),
+fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> RunResult<Value> {
+    Ok(match arg {
+        Some(arg) => Tuple::one(Value::from_str(arg, vm.heap)?, vm.heap),
         None => Tuple::empty(vm.heap),
-    }
+    })
 }
 
 /// A new reference to a chained exception, or `None`.

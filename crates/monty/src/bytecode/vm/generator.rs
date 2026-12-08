@@ -553,15 +553,16 @@ impl VM<'_> {
 
     /// A `StopIteration` escaping a `yield from` delegate's frame ends the
     /// delegation: the delegating generator resumes with the exception's `value`.
-    pub(super) fn end_yield_from_with(&mut self, stop: Value) {
+    pub(super) fn end_yield_from_with(&mut self, stop: Value) -> RunResult<()> {
         let result = match &stop {
             Value::Ref(id) => match self.heap.get(*id) {
                 HeapData::Exception(exception) => exception.stop_iteration_value(self),
-                _ => Value::None,
+                _ => Ok(Value::None),
             },
-            _ => Value::None,
+            _ => Ok(Value::None),
         };
         stop.drop_with(self);
+        let result = result?;
         let is_initializer = self.current_frame.is_initializer;
         self.pop_frame();
         if is_initializer {
@@ -569,6 +570,7 @@ impl VM<'_> {
             self.pop().drop_with(self);
         }
         self.finish_yield_from(result);
+        Ok(())
     }
 }
 

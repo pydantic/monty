@@ -427,7 +427,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
             let day_word = if days.abs() == 1 { "day" } else { "days" };
             format!("{days} {day_word}, {time}")
         };
-        Ok(Value::from_str(s, vm.heap))
+        Ok(Value::from_string(s, vm.heap))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

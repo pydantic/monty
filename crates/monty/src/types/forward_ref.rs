@@ -333,7 +333,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
             vm.heap.inc_ref(id);
         }
         let composed = ForwardRef {
-            arg: Value::from_str(text, vm.heap),
+            arg: Value::from_string(text, vm.heap),
             module: Value::None,
             owner: this.owner.clone_with_heap(vm.heap),
             is_argument: false,
@@ -493,7 +493,7 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
 
 /// A fresh dict holding a newly created bundled module's attributes.
 fn bundled_module_dict(bundled: StandardLib, vm: &mut VM<'_>) -> RunResult<Value> {
-    let module_id = bundled.create(vm);
+    let module_id = bundled.create(vm)?;
     let module = Value::Ref(module_id);
     defer_drop!(module, vm);
     let HeapData::Module(module) = vm.heap.get(module_id) else {

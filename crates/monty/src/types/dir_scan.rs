@@ -266,8 +266,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let value = match (self.get(vm.heap), attr.static_string(vm)) {
-            (DirScan::Entry(entry), Some(StaticStrings::Name)) => Value::from_str(entry.name.as_str(), vm.heap),
-            (DirScan::Entry(entry), Some(StaticStrings::Path)) => Value::from_str(entry.path.as_str(), vm.heap),
+            (DirScan::Entry(entry), Some(StaticStrings::Name)) => Value::from_str(&entry.name, vm.heap)?,
+            (DirScan::Entry(entry), Some(StaticStrings::Path)) => Value::from_str(&entry.path, vm.heap)?,
             _ => return Ok(None),
         };
         Ok(Some(CallResult::Value(value)))
@@ -381,26 +381,29 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                 files,
             } => {
                 let path_flavor = walk_mut(this, vm).path_flavor;
+                let (dirpath, pending) = if let Some(relative) = relative {
+                    let dirpath = if path_flavor {
+                        vm.heap.tracker().check_pending_allocation(spelled.len())?;
+                        Path::allocate(spelled.clone(), vm.heap)
+                    } else {
+                        Value::from_str(&spelled, vm.heap)?
+                    };
+                    (dirpath, Some((relative, spelled)))
+                } else if path_flavor {
+                    (Path::allocate(spelled, vm.heap), None)
+                } else {
+                    (Value::from_string(spelled, vm.heap), None)
+                };
                 let dirs = string_list(dirs, vm);
                 let files = string_list(files, vm);
-                let dirpath = match (relative, &dirs) {
-                    (Some(relative), Value::Ref(dirnames)) => {
-                        let dirpath = if path_flavor {
-                            Path::allocate(spelled.clone(), vm.heap)
-                        } else {
-                            Value::from_str(spelled.as_str(), vm.heap)
-                        };
-                        vm.heap.inc_ref(*dirnames);
-                        walk_mut(this, vm).pending = Some(PendingDirnames {
-                            relative,
-                            spelled,
-                            dirnames: *dirnames,
-                        });
-                        dirpath
-                    }
-                    _ if path_flavor => Path::allocate(spelled, vm.heap),
-                    _ => Value::from_str(spelled, vm.heap),
-                };
+                if let (Some((relative, spelled)), Value::Ref(dirnames)) = (pending, &dirs) {
+                    vm.heap.inc_ref(*dirnames);
+                    walk_mut(this, vm).pending = Some(PendingDirnames {
+                        relative,
+                        spelled,
+                        dirnames: *dirnames,
+                    });
+                }
                 return Ok(Some(Tuple::three([dirpath, dirs, files], vm.heap)));
             }
         }
@@ -490,7 +493,10 @@ fn walk_mut<'a, 'h>(this: &'a mut HeapObjectRead<'h, DirScan>, vm: &'a mut VM<'h
 
 /// Allocates a list of `str`.
 fn string_list(items: Vec<String>, vm: &VM<'_>) -> Value {
-    let items = items.into_iter().map(|item| Value::from_str(item, vm.heap)).collect();
+    let items = items
+        .into_iter()
+        .map(|item| Value::from_string(item, vm.heap))
+        .collect();
     List::allocate(items, vm.heap)
 }
 
@@ -1079,7 +1085,7 @@ impl<'heap> PyAttrs<'heap> for PyDirEntryImpl {
         let path = entry.path.clone();
         let value = {
             args.check_zero_args("__fspath__", vm.heap)?;
-            Value::from_str(path, vm.heap)
+            Value::from_string(path, vm.heap)
         };
         Ok(CallResult::Value(value))
     }

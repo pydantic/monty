@@ -239,12 +239,17 @@ fn namedtuple(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `'x, y'` all yield `['x', 'y']`); any other value is iterated and each
 /// element is `str()`-converted, matching CPython's `list(map(str, ...))`.
 fn parse_field_names(field_names: &Value, vm: &mut VM<'_>) -> RunResult<Vec<EitherStr>> {
-    if let Some(text) = field_names.as_str(vm) {
-        Ok(text
+    if field_names.is_str(vm.heap) {
+        let mut names_guard = DropGuard::new(Vec::new(), vm);
+        let (names, vm) = names_guard.as_parts_mut();
+        let text = field_names.as_str(vm).expect("checked str");
+        for name in text
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|name| !name.is_empty())
-            .map(|name| EitherStr::new(name, vm.heap))
-            .collect())
+        {
+            names.push(EitherStr::from_str(name, vm.heap)?);
+        }
+        Ok(names_guard.into_inner())
     } else {
         let items = collect_owned_iterable::<Vec<Value>>(field_names.clone_with_heap(vm.heap), vm)?;
         let mut names_guard = DropGuard::new(Vec::with_capacity(items.len()), vm);
@@ -290,7 +295,7 @@ fn apply_rename(names: &mut [EitherStr], vm: &mut VM<'_>) {
             || text.starts_with('_')
             || original[..index].iter().any(|s| s.as_str(vm.heap, vm.interns) == text);
         if invalid {
-            let replacement = EitherStr::new(format!("_{index}"), vm.heap);
+            let replacement = EitherStr::new(format!("_{index}").into_boxed_str(), vm.heap);
             mem::replace(name, replacement).drop_with(vm);
         }
     }

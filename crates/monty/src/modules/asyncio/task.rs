@@ -130,10 +130,7 @@ pub(crate) fn task_call_method<'h>(
         StaticStrings::GetName => {
             args.check_zero_args("Task.get_name", vm.heap)?;
             let name = &task.get(vm.heap).name;
-            if let Err(error) = vm.heap.tracker().check_allocation(name.len()) {
-                return Err(error.into());
-            }
-            Value::from_str(name.as_str(), vm.heap)
+            Value::from_str(name, vm.heap)?
         }
         StaticStrings::SetName => {
             let name = args.get_one_arg("Task.set_name", vm.heap)?;

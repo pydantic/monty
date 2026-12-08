@@ -78,7 +78,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
             let TranslateArgs { pat } = TranslateArgs::from_args(args, vm)?;
             defer_drop!(pat, vm);
             let pat = Text::from_pattern_str(pat, vm)?;
-            Ok(Value::from_str(translate(&compile(&pat)), vm.heap))
+            Ok(Value::from_string(translate(&compile(&pat)), vm.heap))
         }
     }
 }

@@ -17,7 +17,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropWithContext, Heap},
+    heap::{DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
     py_attrs::{self, AttrDef},
@@ -160,22 +160,25 @@ impl Type {
             let name = format!("{}.__class_getitem__", self.dunder_name());
             let key = args.get_one_arg(&name, vm.heap)?;
             Ok(CallResult::Value(GenericAlias::subscript(self, key, vm)))
-        } else if let Some(value) = self.class_getattr(attr, vm) {
+        } else {
+            let mut args_guard = DropGuard::new(args, vm);
+            let (_, vm) = args_guard.as_parts_mut();
+            let value = self
+                .class_getattr(attr, vm)?
+                .ok_or_else(|| self.attribute_error(attr, vm))?;
+            let (args, vm) = args_guard.into_parts();
             defer_drop!(value, vm);
             vm.call_function(value, args)
-        } else {
-            args.drop_with(vm.heap);
-            Err(self.attribute_error(attr, vm))
         }
     }
 
     /// Resolves an attribute read on a type object itself — `list.__name__`,
     /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
     /// there is no such member so the caller raises [`Self::attribute_error`].
-    pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        Some(match attr.as_str(vm) {
-            "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
-            "__module__" => Value::from_str(self.dunder_module(), vm.heap),
+    pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(Some(match attr.as_str(vm) {
+            "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap)?,
+            "__module__" => Value::from_str(self.dunder_module(), vm.heap)?,
             "__doc__" => Value::None,
             "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(Value::from).collect(), vm.heap),
             "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
@@ -183,9 +186,14 @@ impl Type {
             "__class__" => Value::from(Self::Type),
             "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
             "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
-            "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => py_attrs::read_member(self, attr, None, vm)?,
-        })
+            "__init_subclass__" => {
+                let Some(value) = self.class_constant(attr, vm) else {
+                    return Ok(None);
+                };
+                bind_init_subclass(Value::from(self), value, vm.heap)
+            }
+            _ => return Ok(py_attrs::read_member(self, attr, None, vm)),
+        }))
     }
 
     /// The class-level members of the type or a native ancestor (`time.max`,

@@ -84,7 +84,7 @@ impl NativeMethod {
     }
 
     fn qualname(self, owner: &str, vm: &VM<'_>) -> Value {
-        Value::from_str(format!("{owner}.{}", vm.interns.get_str(self.name)), vm.heap)
+        Value::from_string(format!("{owner}.{}", vm.interns.get_str(self.name)), vm.heap)
     }
 
     /// Exposes an unbound descriptor's metadata.

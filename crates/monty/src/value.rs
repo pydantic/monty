@@ -474,8 +474,8 @@ impl<'h> PyTrait<'h> for Value {
             Self::NotImplemented => Ok(Self::InternString(
                 vm.interns.intern_static(StaticStrings::NotImplementedRepr),
             )),
-            Self::Int(i) => Ok(Self::from_str(itoa::Buffer::new().format(*i), vm.heap)),
-            _ => Ok(Self::from_str(self.py_repr_string(vm)?, vm.heap)),
+            Self::Int(i) => Self::from_str(itoa::Buffer::new().format(*i), vm.heap),
+            _ => Ok(Self::from_string(self.py_repr_string(vm)?, vm.heap)),
         }
     }
 
@@ -1374,7 +1374,7 @@ impl Value {
             // all live with the type, including the `AttributeError`.
             Self::Builtin(Builtins::Type(t)) => {
                 return t
-                    .class_getattr(attr, vm)
+                    .class_getattr(attr, vm)?
                     .map(CallResult::Value)
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
@@ -1382,25 +1382,25 @@ impl Value {
                 "__name__" => {
                     let full_name: &'static str = (*func).into();
                     let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
-                    return Ok(CallResult::Value(Self::from_str(name, vm.heap)));
+                    return Self::from_str(name, vm.heap).map(CallResult::Value);
                 }
                 "__qualname__" => {
                     let full_name: &'static str = (*func).into();
-                    return Ok(CallResult::Value(Self::from_str(full_name, vm.heap)));
+                    return Self::from_str(full_name, vm.heap).map(CallResult::Value);
                 }
                 "__doc__" => return Ok(CallResult::Value(Self::None)),
                 "__module__" => {
-                    return Ok(CallResult::Value(Self::from_str("builtins", vm.heap)));
+                    return Ok(CallResult::Value(Self::from_short_str("builtins")));
                 }
                 _ => {}
             },
             Self::ModuleFunction(func) => match attr.as_str(vm) {
                 "__name__" | "__qualname__" => {
-                    return Ok(CallResult::Value(Self::from_str(func.to_string(), vm.heap)));
+                    return Ok(CallResult::Value(Self::from_string(func.to_string(), vm.heap)));
                 }
                 "__doc__" => return Ok(CallResult::Value(Self::None)),
                 "__module__" => {
-                    return Ok(CallResult::Value(Self::from_str(func.module_name(), vm.heap)));
+                    return Self::from_str(func.module_name(), vm.heap).map(CallResult::Value);
                 }
                 _ => {}
             },
@@ -2202,13 +2202,23 @@ impl<C: ContainsHeap> DropWithContext<C> for EitherStr {
 }
 
 impl EitherStr {
-    /// Allocates a name supplied from outside the interpreter.
-    pub fn new(text: impl AsRef<str> + Into<Box<str>>, heap: &Heap) -> Self {
-        match Value::from_str(text, heap) {
+    /// Takes ownership of a name supplied from outside the interpreter.
+    pub fn new(text: Box<str>, heap: &Heap) -> Self {
+        Self::from_string_value(Value::from_boxed_str(text, heap))
+    }
+
+    /// Copies a borrowed name, checking the budget before allocating.
+    pub fn from_str(text: &str, heap: &HeapReader<'_>) -> RunResult<Self> {
+        Value::from_str(text, heap).map(Self::from_string_value)
+    }
+
+    /// Transfers ownership of a known string value.
+    fn from_string_value(value: Value) -> Self {
+        match value {
             Value::InternString(id) => Self::Interned(id),
             Value::InlineString(text) => Self::Inline(text),
             value @ Value::Ref(_) => Self::Heap(value.into_ref_id().expect("matched a heap reference")),
-            _ => unreachable!("Value::from_str always returns a string"),
+            _ => unreachable!("expected a string value"),
         }
     }
 
@@ -2511,13 +2521,13 @@ mod tests {
     fn inline_string_capacity_is_fifteen_utf8_bytes() {
         let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         for text in ["123456789012345", "ééééééabc"] {
-            let value = Value::from_str(text.to_owned(), &heap);
+            let value = Value::from_string(text.to_owned(), &heap);
             assert!(matches!(value, Value::InlineString(_)));
             assert_eq!(value.inline_str(), Some(text));
             value.drop_with(&mut heap);
         }
         for text in ["1234567890123456", "ééééééabcd"] {
-            let value = Value::from_str(text.to_owned(), &heap);
+            let value = Value::from_string(text.to_owned(), &heap);
             assert!(matches!(value, Value::Ref(_)));
             value.drop_with(&mut heap);
         }
@@ -2549,7 +2559,7 @@ mod tests {
     #[test]
     fn clone_either_str_keeps_inline_text_inline() {
         let mut heap = TrackedHeap::new(16, ResourceTracker::default());
-        let value = Value::from_str("abcdefghijklmno".to_owned(), &heap);
+        let value = Value::from_string("abcdefghijklmno".to_owned(), &heap);
 
         let name = value.clone_either_str(&heap).unwrap();
         assert!(matches!(name, EitherStr::Inline(_)));
@@ -2565,7 +2575,7 @@ mod tests {
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
             let start = vm.interns.intern_static(StaticStrings::Start);
-            let value = Value::from_str("start", vm.heap);
+            let value = Value::from_short_str("start");
             defer_drop!(value, vm);
             let name = PyStr::from_value(value, vm).unwrap();
             assert!(name.matches(start, vm));
@@ -2573,7 +2583,7 @@ mod tests {
             assert_eq!(name.static_string(vm), vm.interns.static_string(start));
             assert!(matches!(name.resolve_interned(vm), PyStr::Interned(id) if id == start));
 
-            let value = Value::from_str("zzq", vm.heap);
+            let value = Value::from_short_str("zzq");
             defer_drop!(value, vm);
             let name = PyStr::from_value(value, vm).unwrap().resolve_interned(vm);
             assert!(matches!(name, PyStr::Inline(_)));

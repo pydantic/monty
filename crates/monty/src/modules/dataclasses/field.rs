@@ -331,7 +331,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
             "name" => match self.get(vm.heap).name {
                 Some(name) => {
                     let name = vm.interns.get_str(name).to_owned();
-                    Value::from_str(name, vm.heap)
+                    Value::from_string(name, vm.heap)
                 }
                 None => Value::None,
             },

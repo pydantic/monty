@@ -580,7 +580,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             else {
                 match self {
                     Self::Module(m) => Ok(m.py_getattr(attr, vm)),
-                    Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
+                    Self::Exception(e) => e.py_getattr(attr, vm),
                     _ => Ok(None),
                 }
             }
@@ -1119,7 +1119,7 @@ mod tests {
     fn native_method_descriptor_preserves_its_value_semantics() {
         with_vm(|vm, _| {
             let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Append));
-            let descriptor = Type::List.class_getattr(&name, vm).unwrap();
+            let descriptor = Type::List.class_getattr(&name, vm).unwrap().unwrap();
             defer_drop!(descriptor, vm);
             let view = descriptor.py_value(vm);
             assert_eq!(view.py_type(vm), Type::MethodDescriptor);

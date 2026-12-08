@@ -213,12 +213,12 @@ impl<'h> HeapRead<'h, ReMatch> {
         let subject = this.subject_input(vm);
         for (name, idx) in &this.named_groups {
             let group = idx.checked_sub(1).and_then(|index| this.group_spans.get(index));
-            let value = match group {
+            let key = Value::from_str(name, vm.heap)?;
+            pairs.push((key, Value::None));
+            pairs.last_mut().expect("inserted group").1 = match group {
                 Some(Some(span)) => this.capture_value(subject, *span, vm.heap)?,
                 _ => default.clone_with_heap(vm),
             };
-            let key = Value::from_str(name.as_str(), vm.heap);
-            pairs.push((key, value));
         }
         let (pairs, vm) = pairs_guard.into_parts();
         Dict::allocate_from_pairs(pairs, vm)

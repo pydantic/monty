@@ -239,18 +239,18 @@ impl Dialect {
     }
 
     /// The value of a `_csv.Dialect` attribute, or `None` for a name that is not one.
-    pub(crate) fn attr(&self, attr: StaticStrings, vm: &VM<'_>) -> Option<Value> {
-        Some(match attr {
+    pub(crate) fn attr(&self, attr: StaticStrings, vm: &VM<'_>) -> RunResult<Option<Value>> {
+        Ok(Some(match attr {
             StaticStrings::Delimiter => Value::from_char(self.delimiter, vm.heap),
             StaticStrings::Quotechar => self.quotechar.map_or(Value::None, |c| Value::from_char(c, vm.heap)),
             StaticStrings::Escapechar => self.escapechar.map_or(Value::None, |c| Value::from_char(c, vm.heap)),
             StaticStrings::Doublequote => Value::Bool(self.doublequote),
             StaticStrings::Skipinitialspace => Value::Bool(self.skipinitialspace),
-            StaticStrings::Lineterminator => Value::from_str(self.lineterminator.as_str(), vm.heap),
+            StaticStrings::Lineterminator => Value::from_str(&self.lineterminator, vm.heap)?,
             StaticStrings::Quoting => Value::Int(self.quoting.as_int()),
             StaticStrings::Strict => Value::Bool(self.strict),
-            _ => return None,
-        })
+            _ => return Ok(None),
+        }))
     }
 }
 
@@ -271,7 +271,7 @@ impl Base<'_> {
         }
         match self {
             Self::Defaults => Ok(None),
-            Self::Dialect(dialect) => Ok(dialect.attr(attr, vm)),
+            Self::Dialect(dialect) => dialect.attr(attr, vm),
             Self::Object(object) => {
                 let name = PyStr::Interned(vm.interns.intern_static(attr));
                 match object.py_getattr(&name, vm) {

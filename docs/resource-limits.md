@@ -76,6 +76,7 @@ When the host and local workers share a container, use `max_processes` (`maxProc
 Size the container for the host and all workers together, including each worker's baseline, headroom above `max_memory`, and memory outside the allocator.
 
 Monty can reject oversized operations before allocating, for example `'x' * 10**12`, or while building a large result, such as `repr()`, `json.dumps()` or `re.findall()` output.
+For example, `str.splitlines()` and `bytes.splitlines()` check both the entries in the result list and the bytes copied into each line.
 The worker can still terminate if memory use rises too quickly to report a soft `MemoryError`.
 This can happen while handling large inputs, type checking, or restoring a snapshot into a checkout with a smaller budget.
 Leave room for values crossing to the host: a result or callback argument may need several times its size while it is being transferred.

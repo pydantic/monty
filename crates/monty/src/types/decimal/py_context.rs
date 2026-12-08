@@ -359,10 +359,10 @@ impl ContextField {
     }
 
     /// Reads the attribute; `flags` and `traps` are handled by the caller.
-    fn get(self, settings: &DecContext, vm: &VM<'_>) -> Value {
+    fn get(self, settings: &DecContext) -> Value {
         match self {
             Self::Prec => Value::Int(settings.prec),
-            Self::Rounding => Value::from_str(settings.rounding.name(), vm.heap),
+            Self::Rounding => Value::from_short_str(settings.rounding.name()),
             Self::Emin => Value::Int(settings.emin),
             Self::Emax => Value::Int(settings.emax),
             Self::Capitals => Value::Int(i64::from(settings.capitals)),
@@ -532,7 +532,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
                 };
                 Value::allocate(dict, vm.heap)
             }
-            _ => field.get(self.get(vm.heap), vm),
+            _ => field.get(self.get(vm.heap)),
         };
         Ok(Some(CallResult::Value(value)))
     }

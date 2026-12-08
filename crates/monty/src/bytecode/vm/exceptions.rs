@@ -556,8 +556,10 @@ impl VM<'_> {
                 let is_delegate = !role.is_plain() && kind.is_none();
                 if is_delegate {
                     let (stop, this) = exc_guard.into_parts();
-                    this.end_yield_from_with(stop);
-                    return ExceptionHandlingResult::Caught;
+                    return match this.end_yield_from_with(stop) {
+                        Ok(()) => ExceptionHandlingResult::Caught,
+                        Err(error) => ExceptionHandlingResult::Unhandled(this.unwind_for_traceback(error)),
+                    };
                 }
                 if let Some(kind) = kind {
                     let (stop, this) = exc_guard.into_parts();

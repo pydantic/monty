@@ -529,7 +529,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
         let ctx_id = current_context(vm);
         let capitals = settings_of(vm, ctx_id).capitals;
         let text = self.get(vm.heap).to_sci_string(false, capitals);
-        Ok(Value::from_str(text, vm.heap))
+        Ok(Value::from_string(text, vm.heap))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -801,7 +801,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::IsZero => Value::Bool(d.is_zero()),
             DecimalMethod::Radix => decimal_value(Decimal::from_i64(10), vm),
             DecimalMethod::DunderReduce => {
-                let text = Value::from_str(d.to_sci_string(false, true), vm.heap);
+                let text = Value::from_string(d.to_sci_string(false, true), vm.heap);
                 let args = Tuple::one(text, vm.heap);
                 Tuple::two([Value::from(Type::Decimal), args], vm.heap)
             }
@@ -906,7 +906,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
         let id = self.id();
         let ctx_id = current_context(vm);
         let text = with_ctx(vm, ctx_id, |ctx, vm| decimal_at(vm, id).format_spec(spec, ctx))?;
-        Ok(Value::from_str(text, vm.heap))
+        Ok(Value::from_string(text, vm.heap))
     }
 }
 
@@ -938,9 +938,9 @@ fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
     let digits = Tuple::allocate(digits, vm.heap);
     let exponent = match d.special() {
         Special::Finite => Value::Int(d.exponent()),
-        Special::Infinite => Value::from_str("F", vm.heap),
-        Special::QuietNan => Value::from_str("n", vm.heap),
-        Special::SignalingNan => Value::from_str("N", vm.heap),
+        Special::Infinite => Value::from_short_str("F"),
+        Special::QuietNan => Value::from_short_str("n"),
+        Special::SignalingNan => Value::from_short_str("N"),
     };
     let fields = vec![
         EitherStr::Interned(vm.interns.intern_static(StaticStrings::Sign)),
@@ -1018,7 +1018,7 @@ impl OpResult {
         match self {
             Self::Decimal(d) => decimal_value(d, vm),
             Self::Bool(b) => Value::Bool(b),
-            Self::Str(s) => Value::from_str(s, vm.heap),
+            Self::Str(s) => Value::from_string(s, vm.heap),
             Self::Pair(a, b) => Tuple::two([decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
         }
     }

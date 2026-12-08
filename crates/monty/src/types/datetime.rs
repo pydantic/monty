@@ -1052,7 +1052,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let dt = self.get(vm.heap);
         let Some((year, month, day, hour, minute, second, microsecond)) = to_components(dt) else {
-            return Ok(Value::from_str("<out of range>", vm.heap));
+            return Ok(Value::from_short_str("<out of range>"));
         };
         let mut s = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}");
         if microsecond != 0 {
@@ -1061,7 +1061,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
         if let Some(offset) = offset_seconds(dt) {
             s.push_str(&timezone::format_offset_hms(offset));
         }
-        Ok(Value::from_str(s, vm.heap))
+        Ok(Value::from_string(s, vm.heap))
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -1233,7 +1233,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         };
         let dt = this.get(vm.heap);
         let s = format_isoformat(dt, separator, spec);
-        Ok(Value::from_str(s, vm.heap))
+        Ok(Value::from_string(s, vm.heap))
     }
 
     pub(crate) fn strftime<'h>(
@@ -1245,13 +1245,13 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         defer_drop!(format, vm);
         let dt = this.get(vm.heap);
         let formatted = format_datetime_strftime(dt, format.as_str(vm), vm.heap.tracker())?;
-        Ok(Value::from_str(formatted, vm.heap))
+        Ok(Value::from_string(formatted, vm.heap))
     }
 
     #[pymethod(Ctime)]
     fn ctime<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("datetime.ctime", vm.heap)?;
-        Ok(Value::from_str(date::format_ctime(this.get(vm.heap).naive), vm.heap))
+        Ok(Value::from_string(date::format_ctime(this.get(vm.heap).naive), vm.heap))
     }
 
     #[pymethod(Replace)]
@@ -1308,8 +1308,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         let Some(offset_seconds) = dt.offset_seconds else {
             return Ok(Value::None);
         };
-        let name = timezone::tzname_string(offset_seconds, dt.timezone_name.as_deref());
-        Ok(Value::from_str(name, vm.heap))
+        timezone::tzname_value(offset_seconds, dt.timezone_name.as_deref(), vm.heap)
     }
 
     #[pymethod(Dst)]

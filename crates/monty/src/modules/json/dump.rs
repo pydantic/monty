@@ -199,7 +199,7 @@ pub(super) fn call_dumps(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(kwargs, vm);
     let config = JsonDumpsConfig::from_kwargs(kwargs, EncoderChecks::for_call(obj, false, vm), vm)?;
     let output = encode(obj, &config, &kwargs.default_fn, vm)?;
-    Ok(Value::from_str(output, vm.heap))
+    Ok(Value::from_string(output, vm.heap))
 }
 
 /// Implements `json.dump(obj, fp, **kwargs)` with the same keyword subset as

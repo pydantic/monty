@@ -176,14 +176,14 @@ impl StandardLib {
 
     /// Creates a new instance of this module on the heap, with an `__all__`
     /// when CPython's module defines one.
-    pub fn create(self, vm: &mut VM<'_>) -> HeapId {
+    pub fn create(self, vm: &mut VM<'_>) -> RunResult<HeapId> {
         let mut module = match self {
             Self::Errno => errno::create_module(vm),
-            Self::Sys => sys::create_module(vm),
+            Self::Sys => sys::create_module(vm)?,
             Self::Typing => typing::create_module(vm),
             Self::Asyncio => asyncio::create_module(vm),
             Self::Pathlib => pathlib::create_module(vm),
-            Self::Os => os::create_module(vm),
+            Self::Os => os::create_module(vm)?,
             Self::OsPath => os_path::create_module(vm),
             Self::Math => math::create_module(vm),
             Self::Json => json::create_module(vm),
@@ -214,7 +214,7 @@ impl StandardLib {
         if let Some(excluded) = self.excluded_from_all() {
             module.set_dunder_all(excluded, vm);
         }
-        vm.heap.allocate(HeapData::Module(Box::new(module)))
+        Ok(vm.heap.allocate(HeapData::Module(Box::new(module))))
     }
 
     /// For a module whose CPython counterpart defines `__all__`, the public

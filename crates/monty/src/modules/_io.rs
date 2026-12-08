@@ -79,8 +79,8 @@ struct OpenCodeArgs {
 fn open_code(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let OpenCodeArgs { path } = OpenCodeArgs::from_args(args, vm)?;
     defer_drop!(path, vm);
-    let path = Value::from_str(path.as_str(vm), vm.heap);
-    builtin_open(vm, ArgValues::Two(path, Value::from_str("rb", vm.heap)))
+    let path = Value::from_str(path.as_str(vm), vm.heap)?;
+    builtin_open(vm, ArgValues::Two(path, Value::from_short_str("rb")))
 }
 
 /// `_io.text_encoding(encoding, stacklevel=2, /)`: `encoding` unless it is
@@ -97,9 +97,9 @@ fn text_encoding(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let stacklevel = stacklevel.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
         i32::try_from(stacklevel).map_err(|_| ExcType::overflow_c_int())?;
     }
-    let (encoding, vm) = encoding_guard.into_parts();
+    let encoding = encoding_guard.into_inner();
     Ok(match encoding {
-        Value::None => Value::from_str("utf-8", vm.heap),
+        Value::None => Value::from_short_str("utf-8"),
         encoding => encoding,
     })
 }

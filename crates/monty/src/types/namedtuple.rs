@@ -593,7 +593,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         {
             let value = if static_attr == StaticStrings::DunderDoc {
                 let doc = synthesise_doc(class, vm.heap, vm.interns);
-                Value::from_str(doc, vm.heap)
+                Value::from_string(doc, vm.heap)
             } else {
                 class.module().clone_with_heap(vm.heap)
             };
@@ -927,7 +927,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             ),
             Some(StaticStrings::DunderDoc) => {
                 let doc = synthesise_doc(self.get(vm.heap), vm.heap, vm.interns);
-                Value::from_str(doc, vm.heap)
+                Value::from_string(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
             _ if attr.as_str(vm) == "__class__" => Value::from(Type::Type),

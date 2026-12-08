@@ -56,7 +56,7 @@ impl VM<'_> {
             result.push_str(s);
         }
 
-        let value = Value::from_str(result, this.heap);
+        let value = Value::from_string(result, this.heap);
         this.push(value);
         Ok(())
     }
@@ -95,7 +95,7 @@ impl VM<'_> {
             None => this.format_runtime_value(value, conversion, None)?,
         };
 
-        let result = Value::from_str(formatted, this.heap);
+        let result = Value::from_string(formatted, this.heap);
         this.push(result);
         Ok(())
     }

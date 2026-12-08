@@ -79,7 +79,7 @@ impl JsonStringCache {
     pub fn get_or_allocate(&mut self, s: String, heap: &HeapReader<'_>) -> Value {
         let len = s.len();
         if !(MIN_LEN..=MAX_LEN).contains(&len) {
-            return Value::from_str(s, heap.heap());
+            return Value::from_string(s, heap.heap());
         }
 
         let inner = self.inner.get_or_insert_with(CacheInner::new);
@@ -142,14 +142,14 @@ impl CacheInner {
             }
         }
         // All 5 probe slots occupied — allocate without caching.
-        Value::from_str(s, heap.heap())
+        Value::from_string(s, heap.heap())
     }
 
     /// Allocates `s` on the heap, stores a clone in `entries[index]`, and
     /// returns the original `Value`.
     fn insert_at(&mut self, index: usize, hash: u64, s: String, heap: &HeapReader<'_>) -> Value {
         let key = s.clone().into_boxed_str();
-        let value = Value::from_str(s, heap.heap());
+        let value = Value::from_string(s, heap.heap());
         let cached = value.clone_with_heap(heap);
         self.entries[index] = Some((hash, key, cached));
         value

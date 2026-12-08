@@ -341,7 +341,7 @@ impl VM<'_> {
         let Some(namespace) = namespace else {
             return Ok(());
         };
-        let key = Value::from_str(leaf, self.heap);
+        let key = Value::from_str(leaf, self.heap)?;
         self.heap.inc_ref(module);
         let HeapReadOutput::Dict(dict) = self.heap.read(namespace) else {
             unreachable!("a file module's namespace is a dict")
@@ -368,7 +368,7 @@ impl VM<'_> {
     /// pushes it as the import's result, then pushes its body's frame, which
     /// leaves it there on return (see `CallFrame::is_initializer`).
     fn run_file_module(&mut self, name: &str, path: &str, source: &Arc<str>) -> RunResult<()> {
-        let namespace = self.module_namespace(name, path);
+        let namespace = self.module_namespace(name, path)?;
         let module = Module::file(name.to_owned(), namespace, path.to_owned());
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
         self.modules.insert(name.to_owned(), module_id, self.heap);
@@ -403,30 +403,29 @@ impl VM<'_> {
     /// A new module's globals: `__name__`, `__file__`, `__package__`, and
     /// `__path__` for a package, which a `path` ending in `/__init__.py` is.
     /// Returns an owned reference.
-    fn module_namespace(&mut self, name: &str, path: &str) -> HeapId {
+    fn module_namespace(&mut self, name: &str, path: &str) -> RunResult<HeapId> {
         let package_dir = path.strip_suffix("/__init__.py");
         let package = match (package_dir, name.rsplit_once('.')) {
             (Some(_), _) => name,
             (None, Some((parent, _))) => parent,
             (None, None) => "",
         };
-        let mut entries = vec![
-            ("__name__", Value::from_str(name, self.heap)),
-            ("__file__", Value::from_str(path, self.heap)),
-            ("__package__", Value::from_str(package, self.heap)),
-        ];
-        if let Some(dir) = package_dir {
-            let dir = Value::from_str(dir, self.heap);
-            entries.push(("__path__", List::allocate(vec![dir], self.heap)));
-        }
+        let entries = [("__name__", name), ("__file__", path), ("__package__", package)];
+        Value::check_str_copies(entries.iter().map(|(_, text)| *text).chain(package_dir), self.heap)?;
         let mut dict = Dict::new();
-        for (key, value) in entries {
-            let key = Value::from_str(key, self.heap);
+        for (key, text) in entries {
+            let value = Value::from_str_preflighted(text, self.heap);
             // Few string keys into an empty dict: hashing cannot fail and growth is negligible.
-            dict.set_without_growth_check(key, value, self)
+            dict.set_without_growth_check(Value::from_short_str(key), value, self)
                 .expect("module dunder keys are strings, so hashing cannot fail");
         }
-        self.heap.allocate(HeapData::Dict(dict))
+        if let Some(dir) = package_dir {
+            let dir = Value::from_str_preflighted(dir, self.heap);
+            let value = List::allocate(vec![dir], self.heap);
+            dict.set_without_growth_check(Value::from_short_str("__path__"), value, self)
+                .expect("module dunder keys are strings, so hashing cannot fail");
+        }
+        Ok(self.heap.allocate(HeapData::Dict(dict)))
     }
 
     /// `value` as a file module, with what an import of one of its submodules needs.

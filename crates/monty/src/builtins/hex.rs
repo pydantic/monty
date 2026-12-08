@@ -12,5 +12,5 @@ pub fn builtin_hex(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let PyValue::Int(integer) = index.py_value(vm) else {
         unreachable!("py_index returned an integer");
     };
-    Ok(Value::from_str(integer.radix_repr(16, vm), vm.heap))
+    Ok(Value::from_string(integer.radix_repr(16, vm), vm.heap))
 }
