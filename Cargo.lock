@@ -2395,6 +2395,7 @@ dependencies = [
  "smallvec",
  "speedate",
  "strum",
+ "subtle",
  "unicode-general-category",
  "unicode-normalization",
  "unicode_names2",

@@ -68,6 +68,7 @@ assert sys.pycache_prefix is None
 # `gc` is only registered in test builds, so compare against the production set.
 assert tuple(name for name in sys.builtin_module_names if name != 'gc') == (
     '_io',
+    '_operator',
     'annotationlib',
     'asyncio',
     'base64',

@@ -11,4 +11,5 @@ retains only the supported type aliases and class helpers, and avoids list slice
 assignment and namespace introspection. In operator, Monty accepts native ints in index and
 native sequences in concat and iconcat without looking up their dunder methods.
 In difflib, Monty replaces the lazy _colorize import with a theme that never
-colours unified_diff output. See patches/ for the source changes.
+colours unified_diff output. In hmac, Monty checks keys against bytes alone, having no
+bytearray. See patches/ for the source changes.

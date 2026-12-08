@@ -210,7 +210,9 @@ impl Error for ModuleStubError {}
 /// Imports of these names never reach the host, even when the runtime does not provide the module.
 /// Keep in sync with the runtime's `StandardLib` and the vendored modules in `crates/monty/stdlib/vendor.toml`.
 pub const SANDBOX_MODULE_NAMES: &[&str] = &[
+    "_hashlib",
     "_heapq",
+    "_hmac",
     "_io",
     "_markupbase",
     "_operator",
@@ -235,6 +237,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "gc",
     "hashlib",
     "heapq",
+    "hmac",
     "html",
     "io",
     "itertools",

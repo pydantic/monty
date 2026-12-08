@@ -3340,6 +3340,9 @@ pub enum StaticStrings {
     /// `NamedTuple._asdict()` method.
     #[strum(serialize = "_asdict")]
     UnderAsdict,
+    /// `_operator._compare_digest()`, which `hmac` re-exports as `compare_digest`.
+    #[strum(serialize = "_compare_digest")]
+    UnderCompareDigest,
     /// `NamedTuple._field_defaults` — dict of defaulted field names to values.
     #[strum(serialize = "_field_defaults")]
     UnderFieldDefaults,
@@ -3352,6 +3355,14 @@ pub enum StaticStrings {
     /// `NamedTuple._make(iterable)` classmethod.
     #[strum(serialize = "_make")]
     UnderMake,
+    /// Module name for `import _operator`.
+    #[strum(serialize = "_operator")]
+    UnderOperator,
+    /// `_operator.__doc__`, CPython's text, which `operator` imports as its own docstring.
+    #[strum(
+        serialize = "Operator interface.\n\nThis module exports a set of functions implemented in C corresponding\nto the intrinsic operators of Python.  For example, operator.add(x, y)\nis equivalent to the expression x+y.  The function names are those\nused for special methods; variants without leading and trailing\n'__' are also provided for convenience."
+    )]
+    UnderOperatorDoc,
     /// `NamedTuple._replace(**kwargs)` method.
     #[strum(serialize = "_replace")]
     UnderReplace,

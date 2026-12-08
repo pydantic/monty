@@ -143,6 +143,8 @@ serde_bytes = "0.11"
 # so `make check-proto` (regenerate + git diff) is reproducible
 prost = "=0.14.6"
 sha2 = { version = "0.11", default-features = false }
+# constant-time byte comparison for `_operator._compare_digest`
+subtle = { version = "2.6", default-features = false }
 insta = "1.47"
 clap = { version = "4", features = ["derive"] }
 # gRPC over HTTP/2 for the pool's remote transport. Only the version is pinned

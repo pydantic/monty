@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub(crate) mod _io;
+pub(crate) mod _operator;
 pub(crate) mod annotationlib;
 pub(crate) mod asyncio;
 pub(crate) mod base64;
@@ -125,6 +126,8 @@ pub(crate) enum StandardLib {
     UnderIo,
     /// The `pydantic` module: `TypeAdapter` and `ValidationError`.
     Pydantic,
+    /// The `_operator` module, reduced to `_compare_digest` for the vendored `hmac`.
+    UnderOperator,
     /// The `gc` module exposing a single `collect()` for tests. Only present
     /// under the `test-hooks` feature so production sandboxes never see it.
     ///
@@ -168,6 +171,7 @@ impl StandardLib {
             StaticStrings::Statistics => Some(Self::Statistics),
             StaticStrings::UnderIo => Some(Self::UnderIo),
             StaticStrings::Pydantic => Some(Self::Pydantic),
+            StaticStrings::UnderOperator => Some(Self::UnderOperator),
             #[cfg(feature = "test-hooks")]
             StaticStrings::Gc => Some(Self::Gc),
             _ => None,
@@ -218,6 +222,7 @@ impl StandardLib {
             Self::Statistics => statistics::create_module(vm),
             Self::UnderIo => _io::create_module(vm),
             Self::Pydantic => pydantic::create_module(vm),
+            Self::UnderOperator => _operator::create_module(vm),
             #[cfg(feature = "test-hooks")]
             Self::Gc => gc::create_module(vm),
         };
@@ -242,7 +247,8 @@ impl StandardLib {
             | Self::Bisect
             | Self::Decimal
             | Self::Errno
-            | Self::UnderIo => None,
+            | Self::UnderIo
+            | Self::UnderOperator => None,
             #[cfg(feature = "test-hooks")]
             Self::Gc => None,
             Self::Base64 => Some(&[StaticStrings::MaxBinSize, StaticStrings::MaxLineSize]),
@@ -275,7 +281,7 @@ impl StandardLib {
 /// Every dump reaches these through `Value::ModuleFunction`, encoded by variant
 /// name, so renaming a variant needs `#[serde(alias)]` (see `DUMP_VERSION`).
 /// Explicit discriminants are permanent module identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0xd95b_d548_e8bd_d94c)]
+#[monty_macros::explicit_discriminants(checksum = 0x4743_235d_3e2b_7c19)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, strum::EnumDiscriminants)]
 #[repr(u8)]
 pub(crate) enum ModuleFunctions {
@@ -319,6 +325,8 @@ pub(crate) enum ModuleFunctions {
     #[cfg(feature = "test-hooks")]
     Sys(sys::SysFunctions) = 27,
     Descriptor(DescriptorMethod) = 29,
+    /// `_operator` module functions, which the vendored `hmac` re-exports.
+    Operator(_operator::OperatorFunctions) = 30,
 }
 
 impl fmt::Display for ModuleFunctions {
@@ -352,6 +360,7 @@ impl fmt::Display for ModuleFunctions {
             Self::Annotationlib(func) => write!(f, "{func}"),
             Self::Statistics(func) => write!(f, "{func}"),
             Self::Io(func) => write!(f, "{func}"),
+            Self::Operator(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
             Self::Gc(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
@@ -393,6 +402,7 @@ impl ModuleFunctions {
             Self::Annotationlib(_) => "annotationlib",
             Self::Statistics(_) => "statistics",
             Self::Io(_) => "_io",
+            Self::Operator(_) => "_operator",
             #[cfg(feature = "test-hooks")]
             Self::Gc(_) => "gc",
             #[cfg(feature = "test-hooks")]
@@ -434,6 +444,7 @@ impl ModuleFunctions {
             Self::Annotationlib(functions) => annotationlib::call(vm, functions, args),
             Self::Statistics(functions) => statistics::call(vm, functions, args).map(CallResult::Value),
             Self::Io(functions) => _io::call(vm, functions, args),
+            Self::Operator(functions) => _operator::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]
             Self::Gc(functions) => gc::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]
