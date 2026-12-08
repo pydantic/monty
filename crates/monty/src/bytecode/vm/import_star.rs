@@ -68,8 +68,7 @@ impl VM<'_> {
         let mut names_guard = DropGuard::new(Vec::new(), self);
         let (names, this) = names_guard.as_parts_mut();
         for index in 0_i64.. {
-            // A `__getitem__` call runs its own `VM::run()`, whose instruction
-            // countdown restarts, so this loop polls the time limit itself.
+            // A native `__getitem__` can produce names without dispatching bytecode.
             this.heap.tracker().check_time_every(names.len())?;
             // Checked before reading the entry, so an error leaves nothing to release.
             this.heap
