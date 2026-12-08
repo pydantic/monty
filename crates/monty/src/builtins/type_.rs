@@ -101,7 +101,12 @@ fn create_class(
 
     let Some(source) = namespace.get_as::<Dict>(vm.heap) else {
         let got = namespace.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
-        return Err(ExcType::type_error_bad_arg_pos("type.__new__", 3, "dict", got));
+        return Err(ExcType::type_error_bad_arg_pos(
+            "type.__new__",
+            3,
+            "dict or frozendict",
+            got,
+        ));
     };
 
     // Monty divergence: CPython only emits a `RuntimeWarning` for non-string
@@ -192,7 +197,7 @@ fn class_bases(bases: &Value, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
     };
     let mut out: Vec<TypeRef> = Vec::with_capacity(tuple.as_slice().len());
     for (index, base) in tuple.as_slice().iter().enumerate() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let Some(base) = TypeRef::from_value(base, vm.heap) else {
             return Err(ExcType::type_error(
                 "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the \
@@ -231,7 +236,7 @@ fn linearize(bases: &[TypeRef], vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
     }
     let mut sequences: Vec<Vec<TypeRef>> = bases.iter().map(|base| base.mro(vm.heap).collect()).collect();
     sequences.push(bases.to_vec());
-    c3_merge(sequences, &vm.heap.tracker)?.map_err(|pending| {
+    c3_merge(sequences, vm.heap.tracker())?.map_err(|pending| {
         let names: Vec<String> = pending
             .iter()
             .map(|ty| ty.dunder_name(vm.heap, vm.interns).into_owned())
@@ -267,7 +272,7 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
     let mut guard = DropGuard::new(kwargs, vm);
     let (_, vm) = guard.as_parts_mut();
     // Re-entry restarts the dispatch countdown, so poll before running a class hook.
-    vm.heap.tracker.check_time()?;
+    vm.heap.tracker().check_time()?;
     let callable = if descriptor::has_get(hook, vm) {
         descriptor::get(hook, None, class_id, vm)?.require_synchronous(vm)?
     } else {
@@ -314,5 +319,5 @@ pub(crate) fn builtin_type_mro(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
         )));
     }
     let items: Vec<Value> = ty.mro(vm.heap).map(|ty| ty.to_value(vm.heap)).collect();
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }

@@ -94,8 +94,7 @@ impl TimeZone {
 /// Argument shape for `timezone(offset, name=None)`.
 ///
 /// `timezone` is a C-implemented constructor that emits its function name in
-/// error messages (unlike `datetime`, which uses the bare `"function"`
-/// label). Hence `style = c_named`.
+/// error messages.
 ///
 /// Both `offset` and `name` are held as `Value` so the inner code can do its
 /// own custom validation (`offset` must be a `timedelta`; `name` must be a
@@ -128,10 +127,12 @@ impl Hash for TimeZone {
 
 fn extract_offset_seconds(offset_arg: &Value, heap: &Heap, interns: &Interns) -> RunResult<i32> {
     let bad_type = || {
-        ExcType::type_error(format!(
-            "timezone() argument 1 must be datetime.timedelta, not {}",
+        ExcType::type_error_bad_arg_named(
+            "timezone",
+            "offset",
+            "datetime.timedelta",
             offset_arg.py_type_heap(heap).cpython_arg_name(heap, interns),
-        ))
+        )
     };
     let Some(delta) = offset_arg.get_as::<TimeDelta>(heap) else {
         return Err(bad_type());
@@ -262,13 +263,15 @@ fn extract_name(name_arg: &Value, heap: &Heap, interns: &Interns) -> RunResult<O
         .map_err(|_| bad_name_arg(name_arg, heap, interns))
 }
 
-/// Builds the `timezone() argument 2 must be str, not <type>` error CPython
+/// Builds the `timezone() argument 'name' must be str, not <type>` error CPython
 /// raises for any non-`str` `name` argument (including explicit `None`).
 fn bad_name_arg(name_arg: &Value, heap: &Heap, interns: &Interns) -> RunError {
-    ExcType::type_error(format!(
-        "timezone() argument 2 must be str, not {}",
-        name_arg.py_type_heap(heap).cpython_arg_name(heap, interns)
-    ))
+    ExcType::type_error_bad_arg_named(
+        "timezone",
+        "name",
+        "str",
+        name_arg.py_type_heap(heap).cpython_arg_name(heap, interns),
+    )
 }
 
 impl HeapItem for TimeZone {

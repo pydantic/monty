@@ -145,7 +145,7 @@ mod tests {
     use super::*;
     use crate::{
         defer_drop,
-        heap::Heap,
+        heap::TrackedHeap,
         identity::Identity,
         intern::CompileInterns,
         run::{Program, SessionTables},
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn iterator_protocol_and_size_hints_across_storage_kinds() {
         let texts = ["", "ascii", "aé🐍b"];
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         let ids: Vec<_> = {

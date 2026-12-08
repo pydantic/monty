@@ -338,7 +338,7 @@ fn parse_json_array(
     check_json_recursion_limit(jiter, depth)?;
 
     let Some(mut next) = jiter.known_array()? else {
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::empty(vm.heap));
     };
 
     let values = Vec::new();
@@ -348,7 +348,7 @@ fn parse_json_array(
         // The buffer check below cannot see what the elements themselves cost:
         // `[{},{},...]` turns every three source bytes into a heap entry.
         vm.heap
-            .tracker
+            .tracker()
             .check_memory_time_every(values.len())
             .map_err(RunError::from)?;
         let value = parse_json_value_from_peek(next, jiter, depth + 1, cache, hooks, vm)?;
@@ -360,7 +360,7 @@ fn parse_json_array(
         value_guard
             .ctx()
             .heap
-            .tracker
+            .tracker()
             .check_growth(values.len(), values.capacity(), VALUE_SIZE)
             .map_err(RunError::from)?;
         values.push(value_guard.into_inner());
@@ -371,7 +371,7 @@ fn parse_json_array(
     }
 
     let values = values_guard.into_inner();
-    Ok(Value::allocate(List::new(values), vm.heap))
+    Ok(List::allocate(values, vm.heap))
 }
 
 /// Parses a JSON string and immediately copies it into an owned `String`.

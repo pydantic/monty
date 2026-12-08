@@ -41,7 +41,7 @@ try:
     datetime.timezone(datetime.timedelta(0), None)
     assert False, 'timezone(td, None) should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'timezone() argument 2 must be str, not None', f'timezone explicit None name: {e}'
+    assert str(e) == "timezone() argument 'name' must be str, not None", f'timezone explicit None name: {e}'
 assert (
     repr(datetime.timezone(datetime.timedelta(seconds=3600))) == 'datetime.timezone(datetime.timedelta(seconds=3600))'
 )
@@ -232,13 +232,13 @@ try:
     datetime.datetime(2024, 1, 1, 1, hour=2)
     assert False, 'datetime constructor should reject positional+keyword duplicate hour'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('hour') and position (4)"
+    assert str(e) == "argument for datetime() given by name ('hour') and position (4)"
 
 try:
     datetime.datetime(2024, 1, 1, 0, 0, 0, 0, datetime.timezone.utc, tzinfo=datetime.timezone.utc)
     assert False, 'datetime constructor should reject positional+keyword duplicate tzinfo'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('tzinfo') and position (8)"
+    assert str(e) == "argument for datetime() given by name ('tzinfo') and position (8)"
 
 try:
     datetime.timezone(datetime.timedelta(hours=1), offset=datetime.timedelta(hours=1))
@@ -252,37 +252,33 @@ try:
 except TypeError as e:
     assert str(e) == 'timezone() takes at most 2 arguments (3 given)', f'timezone 3-arg error: {e}'
 
-# === constructor arguments too wide for the C parameter type ===
-# CPython's `i` format converts to C long first ("too large to convert"), then
-# range-checks C int with sign-aware wording; timedelta components report C int.
-# On Windows C long is 32 bits, so ±2**40 already fails CPython's *long*
-# conversion with a different message — skip the sign-aware cases there.
-# Monty's ints are i64 on every host (sys.platform == 'monty', so these always
-# run under Monty) — divergence documented in limitations/datetime.md.
-if sys.platform != 'win32':
+# === constructor fields outside the C int range ===
+for constructor in (datetime.date, datetime.datetime):
+    for year in (2**40, -(2**40), 2**100):
+        try:
+            constructor(year, 1, 1)
+            assert False, 'year outside C int should raise OverflowError'
+        except OverflowError as e:
+            assert str(e) == 'Python int too large to convert to C int'
+
+# === fold range and validation order ===
+for invalid_fold in (-1, 2):
     try:
-        datetime.date(2**40, 1, 1)
-        assert False, 'date year above C int range should raise OverflowError'
-    except OverflowError as e:
-        assert str(e) == 'signed integer is greater than maximum', f'date year overflow: {e}'
+        datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc, fold=invalid_fold)
+        assert False, 'fold outside 0..1 should raise ValueError'
+    except ValueError as e:
+        assert str(e) == f'fold must be either 0 or 1, not {invalid_fold}'
 
+for month, hour, tzinfo, message in [
+    (13, 24, None, 'month must be in 1..12, not 13'),
+    (1, 24, None, 'hour must be in 0..23, not 24'),
+    (1, 0, 1, 'fold must be either 0 or 1, not 2'),
+]:
     try:
-        datetime.date(-(2**40), 1, 1)
-        assert False, 'date year below C int range should raise OverflowError'
-    except OverflowError as e:
-        assert str(e) == 'signed integer is less than minimum', f'date year underflow: {e}'
-
-try:
-    datetime.date(2**100, 1, 1)
-    assert False, 'date year beyond C long should raise OverflowError'
-except OverflowError as e:
-    assert str(e) == 'Python int too large to convert to C long', f'date year big-int: {e}'
-
-try:
-    datetime.datetime(2**100, 1, 1)
-    assert False, 'datetime year beyond C long should raise OverflowError'
-except OverflowError as e:
-    assert str(e) == 'Python int too large to convert to C long', f'datetime year big-int: {e}'
+        datetime.datetime(2020, month, 1, hour=hour, tzinfo=tzinfo, fold=2)
+        assert False, 'expected invalid constructor arguments to raise ValueError'
+    except ValueError as e:
+        assert str(e) == message
 
 try:
     datetime.timedelta(days=2**70)
@@ -476,10 +472,10 @@ except ValueError as e:
     assert str(e) == 'Unknown timespec value'
 
 for _args, _kwargs, _msg in [
-    ((5,), {}, 'isoformat() argument 1 must be a unicode character, not int'),
-    ((None,), {}, 'isoformat() argument 1 must be a unicode character, not None'),
-    (('TT',), {}, 'isoformat() argument 1 must be a unicode character, not a string of length 2'),
-    (('T', 5), {}, 'isoformat() argument 2 must be str, not int'),
+    ((5,), {}, "isoformat() argument 'sep' must be a unicode character, not int"),
+    ((None,), {}, "isoformat() argument 'sep' must be a unicode character, not None"),
+    (('TT',), {}, "isoformat(): argument 'sep' must be a unicode character, not a string of length 2"),
+    (('T', 5), {}, "isoformat() argument 'timespec' must be str, not int"),
     (('T', 'minutes', 'x'), {}, 'isoformat() takes at most 2 arguments (3 given)'),
     # a duplicate counts towards the total rather than reporting the conflict
     (('T',), {'timespec': 'minutes', 'sep': 'x'}, 'isoformat() takes at most 2 arguments (3 given)'),
@@ -616,13 +612,13 @@ try:
     datetime.date(2024, 1, 1, 1)
     assert False, 'date should reject too many positional args'
 except TypeError as e:
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'date too many args message: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'date too many args message: {e}'
 
 try:
     datetime.date(2024, 1, 1, foo=1)
     assert False, 'date should reject unknown keyword arg'
 except TypeError as e:
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'date unknown kwarg message: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'date unknown kwarg message: {e}'
 
 # === missing positional arguments for date ===
 
@@ -630,19 +626,19 @@ try:
     datetime.date()
     assert False, 'date() with no args should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'year' (pos 1)", f'date() no args message: {e}'
+    assert str(e) == "date() missing required argument 'year' (pos 1)", f'date() no args message: {e}'
 
 try:
     datetime.date(2024)
     assert False, 'date() with 1 arg should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'month' (pos 2)", f'date(year) message: {e}'
+    assert str(e) == "date() missing required argument 'month' (pos 2)", f'date(year) message: {e}'
 
 try:
     datetime.date(2024, 1)
     assert False, 'date() with 2 args should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'day' (pos 3)", f'date(year, month) message: {e}'
+    assert str(e) == "date() missing required argument 'day' (pos 3)", f'date(year, month) message: {e}'
 
 # === keyword-only construction for datetime ===
 
@@ -652,7 +648,7 @@ try:
     datetime.datetime(2024, 1, 1, foo=1)
     assert False, 'datetime should reject unknown keyword arg'
 except TypeError as e:
-    assert str(e) == "this function got an unexpected keyword argument 'foo'", f'datetime unknown kwarg message: {e}'
+    assert str(e) == "datetime() got an unexpected keyword argument 'foo'", f'datetime unknown kwarg message: {e}'
 
 # === missing positional arguments for datetime ===
 
@@ -660,19 +656,19 @@ try:
     datetime.datetime()
     assert False, 'datetime() with no args should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'year' (pos 1)", f'datetime() no args message: {e}'
+    assert str(e) == "datetime() missing required argument 'year' (pos 1)", f'datetime() no args message: {e}'
 
 try:
     datetime.datetime(2024)
     assert False, 'datetime() with 1 arg should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'month' (pos 2)", f'datetime(year) message: {e}'
+    assert str(e) == "datetime() missing required argument 'month' (pos 2)", f'datetime(year) message: {e}'
 
 try:
     datetime.datetime(2024, 1)
     assert False, 'datetime() with 2 args should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'day' (pos 3)", f'datetime(year, month) message: {e}'
+    assert str(e) == "datetime() missing required argument 'day' (pos 3)", f'datetime(year, month) message: {e}'
 
 # === aware datetime arithmetic ===
 
@@ -871,7 +867,7 @@ try:
     datetime.datetime(2024, 1, 1, 0, 0, 0, 0, datetime.timezone.utc, 'extra')
     assert False, 'datetime with 9 positional args should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'function takes at most 8 positional arguments (9 given)', f'datetime too many args: {e}'
+    assert str(e) == 'datetime() takes at most 8 positional arguments (9 given)', f'datetime too many args: {e}'
 
 # === datetime constructor error: duplicate keyword args (lines 244-286) ===
 
@@ -879,37 +875,37 @@ try:
     datetime.datetime(2024, 1, 1, year=2024)
     assert False, 'positional+keyword year should raise TypeError'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('year') and position (1)", f'dup year: {e}'
+    assert str(e) == "argument for datetime() given by name ('year') and position (1)", f'dup year: {e}'
 
 try:
     datetime.datetime(2024, 1, 1, day=1)
     assert False, 'positional+keyword day should raise TypeError'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('day') and position (3)", f'dup day: {e}'
+    assert str(e) == "argument for datetime() given by name ('day') and position (3)", f'dup day: {e}'
 
 try:
     datetime.datetime(2024, 1, 1, 0, 30, minute=30)
     assert False, 'positional+keyword minute should raise TypeError'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('minute') and position (5)", f'dup minute: {e}'
+    assert str(e) == "argument for datetime() given by name ('minute') and position (5)", f'dup minute: {e}'
 
 try:
     datetime.datetime(2024, 1, 1, 0, 0, 30, second=30)
     assert False, 'positional+keyword second should raise TypeError'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('second') and position (6)", f'dup second: {e}'
+    assert str(e) == "argument for datetime() given by name ('second') and position (6)", f'dup second: {e}'
 
 try:
     datetime.datetime(2024, 1, 1, 0, 0, 0, 500, microsecond=500)
     assert False, 'positional+keyword microsecond should raise TypeError'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('microsecond') and position (7)", f'dup microsecond: {e}'
+    assert str(e) == "argument for datetime() given by name ('microsecond') and position (7)", f'dup microsecond: {e}'
 
 try:
     datetime.datetime(2024, 1, 1, 0, 0, 0, 0, datetime.timezone.utc, tzinfo=datetime.timezone.utc)
     assert False, 'positional+keyword tzinfo should raise TypeError'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('tzinfo') and position (8)", f'dup tzinfo: {e}'
+    assert str(e) == "argument for datetime() given by name ('tzinfo') and position (8)", f'dup tzinfo: {e}'
 
 # === datetime.now() error: too many positional args (lines 350-357) ===
 
@@ -1136,7 +1132,7 @@ try:
     datetime.date(2024, 1, 1, foo=1)
     assert False, 'date with extra kwarg should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'date too many args: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'date too many args: {e}'
 
 # === date constructor: duplicate year kwarg (date.rs init) ===
 # A kwarg naming an already-positional parameter is a *leftover* in CPython's
@@ -1148,7 +1144,7 @@ try:
     datetime.date(2024, year=2024)
     assert False, 'date with duplicate year should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'month' (pos 2)", f'date dup year: {e}'
+    assert str(e) == "date() missing required argument 'month' (pos 2)", f'date dup year: {e}'
 
 # === date constructor: duplicate month kwarg (date.rs init) ===
 
@@ -1156,7 +1152,7 @@ try:
     datetime.date(2024, 1, month=1)
     assert False, 'date with duplicate month should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'day' (pos 3)", f'date dup month: {e}'
+    assert str(e) == "date() missing required argument 'day' (pos 3)", f'date dup month: {e}'
 
 # === date.replace() unexpected keyword (date.rs extract_date_replace_kwargs) ===
 
@@ -1192,7 +1188,7 @@ except TypeError as e:
     if _monty:
         assert str(e) == "argument for timedelta() given by name ('days') and position (1)", f'td dup days: {e}'
     else:
-        assert str(e) == "argument for __new__() given by name ('days') and position (1)", f'td dup days: {e}'
+        assert str(e) == "argument for timedelta() given by name ('days') and position (1)", f'td dup days: {e}'
 
 try:
     datetime.timedelta(1, 2, seconds=2)
@@ -1201,7 +1197,7 @@ except TypeError as e:
     if _monty:
         assert str(e) == "argument for timedelta() given by name ('seconds') and position (2)", f'td dup seconds: {e}'
     else:
-        assert str(e) == "argument for __new__() given by name ('seconds') and position (2)", f'td dup seconds: {e}'
+        assert str(e) == "argument for timedelta() given by name ('seconds') and position (2)", f'td dup seconds: {e}'
 
 try:
     datetime.timedelta(1, 2, 3, microseconds=3)
@@ -1212,7 +1208,9 @@ except TypeError as e:
             f'td dup micro: {e}'
         )
     else:
-        assert str(e) == "argument for __new__() given by name ('microseconds') and position (3)", f'td dup micro: {e}'
+        assert str(e) == "argument for timedelta() given by name ('microseconds') and position (3)", (
+            f'td dup micro: {e}'
+        )
 
 # === timedelta constructor: unexpected keyword (timedelta.rs init) ===
 
@@ -1223,7 +1221,7 @@ except TypeError as e:
     if _monty:
         assert str(e) == "timedelta() got an unexpected keyword argument 'foo'", f'td foo kw: {e}'
     else:
-        assert str(e) == "__new__() got an unexpected keyword argument 'foo'", f'td foo kw: {e}'
+        assert str(e) == "timedelta() got an unexpected keyword argument 'foo'", f'td foo kw: {e}'
 
 # === FromArgs migration: invalid argument-type coverage ===
 # Monty's int extraction reports CPython's `'<type>' object cannot be
@@ -1279,7 +1277,7 @@ try:
     datetime.datetime(year=2024, month=6)
     assert False, 'datetime missing day should raise TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'day' (pos 3)", f'dt missing day: {e}'
+    assert str(e) == "datetime() missing required argument 'day' (pos 3)", f'dt missing day: {e}'
 
 # datetime constructor: wrong type for required positional
 try:
@@ -1339,14 +1337,14 @@ try:
     datetime.timezone(3600)
     assert False, 'timezone(int) should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'timezone() argument 1 must be datetime.timedelta, not int', f'tz non-td offset: {e}'
+    assert str(e) == "timezone() argument 'offset' must be datetime.timedelta, not int", f'tz non-td offset: {e}'
 
 # None offset reports `None`, not `NoneType` (CPython _PyArg_BadArgument special case)
 try:
     datetime.timezone(None)
     assert False, 'timezone(None) should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'timezone() argument 1 must be datetime.timedelta, not None', f'tz None offset: {e}'
+    assert str(e) == "timezone() argument 'offset' must be datetime.timedelta, not None", f'tz None offset: {e}'
 
 # === timezone constructor: non-string name (timezone.rs extract_name) ===
 
@@ -1354,7 +1352,7 @@ try:
     datetime.timezone(datetime.timedelta(0), 123)
     assert False, 'timezone(td, int) should raise TypeError'
 except TypeError as e:
-    assert str(e) == 'timezone() argument 2 must be str, not int', f'tz non-str name: {e}'
+    assert str(e) == "timezone() argument 'name' must be str, not int", f'tz non-str name: {e}'
 
 # === timezone constructor: offset out of range (timezone.rs extract_offset_seconds) ===
 
@@ -1385,7 +1383,7 @@ try:
     datetime.datetime(2024, 1, 1, month=1)
     assert False, 'datetime with duplicate month should raise TypeError'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('month') and position (2)", f'dt dup month: {e}'
+    assert str(e) == "argument for datetime() given by name ('month') and position (2)", f'dt dup month: {e}'
 
 
 # === reprs and error messages carry the `datetime.` prefix, `__name__` does not ===
@@ -1598,8 +1596,8 @@ assert datetime.datetime.combine(datetime.datetime(2020, 5, 6, 7, 8), datetime.t
 for _args, _msg in [
     ((_d,), "combine() missing required argument 'time' (pos 2)"),
     ((_d, _t, utc, 1), 'combine() takes at most 3 arguments (4 given)'),
-    (('x', _t), 'combine() argument 1 must be datetime.date, not str'),
-    ((_d, 'x'), 'combine() argument 2 must be datetime.time, not str'),
+    (('x', _t), "combine() argument 'date' must be datetime.date, not str"),
+    ((_d, 'x'), "combine() argument 'time' must be datetime.time, not str"),
     # (a `date` as argument 2 is excluded: Monty names it `date` where CPython
     # says `datetime.date` — see limitations/datetime.md)
     ((_d, _t, 5), "tzinfo argument must be None or of a tzinfo subclass, not type 'int'"),
@@ -1689,8 +1687,8 @@ assert datetime.datetime(2020, 1, 1).fromtimestamp(0, datetime.timezone.utc) == 
 )
 
 for _bad, _exc, _msg in [
-    (('x',), TypeError, 'argument must be int or float, not str'),
-    ((None,), TypeError, 'argument must be int or float, not NoneType'),
+    (('x',), TypeError, 'must be real number, not str'),
+    ((None,), TypeError, 'must be real number, not NoneType'),
     ((1e20,), OverflowError, 'timestamp out of range for platform time_t'),
     ((2**63,), OverflowError, 'timestamp out of range for platform time_t'),
     ((float('inf'),), OverflowError, 'timestamp out of range for platform time_t'),
@@ -1712,7 +1710,7 @@ except TypeError as e:
     assert str(e) == 'fromtimestamp() takes at most 2 arguments (3 given)'
 
 for _bad, _exc, _msg in [
-    (('x',), TypeError, "'str' object cannot be interpreted as an integer"),
+    (('x',), TypeError, 'must be real number, not str'),
     ((1e20,), OverflowError, 'timestamp out of range for platform time_t'),
     ((), TypeError, 'date.fromtimestamp() takes exactly one argument (0 given)'),
     ((1, 2), TypeError, 'date.fromtimestamp() takes exactly one argument (2 given)'),
@@ -1827,20 +1825,20 @@ if sys.platform != 'win32' and sys.maxsize > 2**32:
         datetime.date.fromordinal(2**31)
         assert False
     except OverflowError as e:
-        assert str(e) == 'signed integer is greater than maximum'
+        assert str(e) == 'Python int too large to convert to C int'
 
     try:
         datetime.date.fromordinal(-(2**31) - 1)
         assert False
     except OverflowError as e:
-        assert str(e) == 'signed integer is less than minimum'
+        assert str(e) == 'Python int too large to convert to C int'
 
 # Error: BigInt overflow
 try:
     datetime.date.fromordinal(2**63)
     assert False
 except OverflowError as e:
-    assert str(e) == 'Python int too large to convert to C long'
+    assert str(e) == 'Python int too large to convert to C int'
 
 # Error: Wrong argument types
 for bad_arg in (1.0, '738945', None):
@@ -1855,38 +1853,38 @@ try:
     datetime.date.fromordinal(ordinal=1)
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes no keyword arguments'
+    assert str(e) == 'date.fromordinal() takes no keyword arguments'
 
 try:
     datetime.datetime.fromordinal(ordinal=1)
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes no keyword arguments'
+    assert str(e) == 'datetime.fromordinal() takes no keyword arguments'
 
 # Error: Arity checks
 try:
     datetime.date.fromordinal()
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes exactly 1 argument (0 given)'
+    assert str(e) == 'date.fromordinal() takes exactly one argument (0 given)'
 
 try:
     datetime.date.fromordinal(1, 2)
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes exactly 1 argument (2 given)'
+    assert str(e) == 'date.fromordinal() takes exactly one argument (2 given)'
 
 try:
     datetime.datetime.fromordinal()
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes exactly 1 argument (0 given)'
+    assert str(e) == 'datetime.fromordinal() takes exactly one argument (0 given)'
 
 try:
     datetime.datetime.fromordinal(1, 2)
     assert False
 except TypeError as e:
-    assert str(e) == 'fromordinal() takes exactly 1 argument (2 given)'
+    assert str(e) == 'datetime.fromordinal() takes exactly one argument (2 given)'
 
 try:
     datetime.date(2020, 1, 1).toordinal(1)
@@ -1904,4 +1902,4 @@ try:
     datetime.timezone([1], 'a long heap string of more than twenty bytes' + str(1))
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'timezone() argument 1 must be datetime.timedelta, not list'
+    assert str(exc) == "timezone() argument 'offset' must be datetime.timedelta, not list"

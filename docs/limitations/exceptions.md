@@ -36,7 +36,7 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 `InterruptedError`, `ProcessLookupError`, `ReferenceError`,
 `StopAsyncIteration`, `SystemError`, `TabError`, `IndentationError`,
 `UnicodeError` (parent), `UnicodeTranslateError`,
-`EncodingWarning`, `EnvironmentError` / `IOError` aliases,
+`EncodingWarning`,
 `ExceptionGroup` / `BaseExceptionGroup` (see [language.md](language.md)).
 
 ## Constructor signature

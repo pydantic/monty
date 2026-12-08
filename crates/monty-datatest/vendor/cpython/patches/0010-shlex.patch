@@ -15,7 +15,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
  
  
  # The original test data set was from shellwords, by Hartmut Goebel.
-@@ -328,6 +329,8 @@
+@@ -328,6 +324,8 @@
          self.assertEqual(list(s), ref)
  
      def testQuote(self):
@@ -24,7 +24,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          safeunquoted = string.ascii_letters + string.digits + '@%_-+=:,./'
          unicode_sample = '\xe9\xe0\xdf'  # e + acute accent, a + grave, sharp s
          unsafe = '"`$\\!' + unicode_sample
-@@ -395,6 +398,8 @@
+@@ -395,6 +393,8 @@
          self.assertListEqual(list(s), ["last", "first"])
  
      def testPushTokenDebug(self):
@@ -33,7 +33,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("")
          s.debug = 1
          tok = "a"
-@@ -413,6 +418,8 @@
+@@ -413,6 +413,8 @@
          self.assertListEqual(list(s), ["hello", "world"])
  
      def testPushSourceStreamDebug(self):
@@ -42,7 +42,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("")
          stream = io.StringIO("hello")
          s.debug = 1
-@@ -422,6 +429,8 @@
+@@ -422,6 +424,8 @@
  
      def testPushSourceNewfile(self):
          """shlex.push_source sets infile to newfile; pop_source restores the original on exhaustion."""
@@ -51,7 +51,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          original_file = "original.sh"
          new_file = "new.sh"
          s = shlex.shlex("b", infile=original_file)
-@@ -436,6 +445,8 @@
+@@ -436,6 +440,8 @@
  
      def testPopSourceDebug(self):
          """pop_source emits debug output when debug is set."""
@@ -60,7 +60,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("b")
          original_stream = s.instream
          s.push_source("a")
-@@ -469,6 +480,8 @@
+@@ -469,6 +475,8 @@
              list(s)
  
      def testSourcehookStripsQuotes(self):
@@ -69,7 +69,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", delete_on_close=False) as f:
              f.write("hello")
              f.close()
-@@ -478,6 +491,8 @@
+@@ -478,6 +486,8 @@
          self.assertEqual(newfile, f.name)
  
      def testSourcehookAbsolutePath(self):
@@ -78,7 +78,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          with tempfile.NamedTemporaryFile(mode="w", delete_on_close=False) as f:
              f.close()
              s = shlex.shlex("", infile="/some/dir/main.sh")
-@@ -486,6 +501,8 @@
+@@ -486,6 +496,8 @@
          self.assertEqual(newfile, f.name)
  
      def testSourcehookRelativePath(self):
@@ -87,7 +87,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          with tempfile.TemporaryDirectory() as d:
              fpath = os.path.join(d, "included.sh")
              with open(fpath, "w"):
-@@ -507,6 +524,8 @@
+@@ -507,6 +519,8 @@
          self.assertEqual(list(s), ["included", "remaining"])
  
      def testGetTokenPopsPushbackDebug(self):
@@ -96,7 +96,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("")
          s.push_token("hello")
          s.debug = 1  # set after push_token to isolate the pop-token branch
-@@ -516,6 +535,8 @@
+@@ -516,6 +530,8 @@
          mock_print.assert_called_once_with("shlex: popping token 'hello'")
  
      def testDebugWhitespaceInWhitespaceState(self):
@@ -105,7 +105,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex(" a")
          s.debug = 2
          with patch("builtins.print") as mock_print:
-@@ -523,6 +544,8 @@
+@@ -523,6 +539,8 @@
          mock_print.assert_any_call("shlex: I see whitespace in whitespace state")
  
      def testDebugWhitespaceInWordState(self):
@@ -114,7 +114,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("a b")
          s.debug = 2
          with patch("builtins.print") as mock_print:
-@@ -530,6 +553,8 @@
+@@ -530,6 +548,8 @@
          mock_print.assert_any_call("shlex: I see whitespace in word state")
  
      def testDebugPunctuationInWordState(self):
@@ -123,7 +123,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("a(")
          s.debug = 2
          with patch("builtins.print") as mock_print:
-@@ -537,6 +562,8 @@
+@@ -537,6 +557,8 @@
          mock_print.assert_any_call("shlex: I see punctuation in word state")
  
      def testDebugRawToken(self):
@@ -132,7 +132,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("hello")
          s.debug = 2
          with patch("builtins.print") as mock_print:
-@@ -544,6 +571,8 @@
+@@ -544,6 +566,8 @@
          mock_print.assert_any_call("shlex: raw token='hello'")
  
      def testDebugEOFInQuote(self):
@@ -141,7 +141,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex('"oops', posix=True)
          s.debug = 2
          with patch('builtins.print') as mock_print:
-@@ -553,6 +582,8 @@
+@@ -553,6 +577,8 @@
          self.assertTrue(any("EOF in quotes" in m for m in msgs))
  
      def testDebugEOFInEscape(self):
@@ -150,7 +150,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("oops\\", posix=True)
          s.debug = 2
          with patch("builtins.print") as mock_print:
-@@ -562,6 +593,8 @@
+@@ -562,6 +588,8 @@
          self.assertTrue(any("EOF in escape" in m for m in msgs))
  
      def testDebugStateTrace(self):
@@ -159,7 +159,7 @@ Defer imports used only by methods Monty cannot run (string, tempfile, unittest.
          s = shlex.shlex("a")
          s.debug = 3
          with patch("builtins.print") as mock_print:
-@@ -570,6 +603,8 @@
+@@ -570,6 +598,8 @@
  
      @cpython_only
      def test_lazy_imports(self):

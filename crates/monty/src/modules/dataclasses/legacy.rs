@@ -10,6 +10,8 @@
 //! Everything here exists only for that compatibility, so it can be deleted
 //! together once `MIN_SUPPORTED_DUMP_VERSION` passes [`LEGACY_DUMP_VERSION`].
 
+use monty_types::ResourceTracker;
+
 use super::{DataclassOptions, DataclassParams, Installer, install_generated_methods};
 use crate::{
     heap::{DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
@@ -25,7 +27,7 @@ pub(crate) const LEGACY_DUMP_VERSION: u16 = 13;
 /// dump, as [`crate::dump_upgrade`] calls before the session is handed out.
 pub(crate) fn upgrade_legacy_classes(heap: &mut Heap, interns: &Interns) {
     let class_ids = heap.ids_where(|data| matches!(data, HeapData::Class(_)));
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         // Owned references keep every class alive until all are upgraded:
         // replacing one class's hook can drop the last reference to another.
         let classes: Vec<Value> = class_ids

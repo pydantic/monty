@@ -58,10 +58,18 @@ pub struct TelemetryAdapterHandle {
 /// Distributed parent context and recorder for one checkout root.
 #[derive(Clone)]
 pub struct TelemetryContext {
-    parent: Option<SpanContext>,
+    parent: SessionParent,
     logfire: Logfire,
     /// The bridge re-creating spans in a foreign SDK, which assigns its own span IDs.
     adapter: Option<Arc<dyn TelemetryAdapter>>,
+}
+
+/// Selects how the recorder parents the session span.
+#[derive(Clone)]
+enum SessionParent {
+    Ambient,
+    Root,
+    Explicit(SpanContext),
 }
 
 impl TelemetryAdapterHandle {
@@ -104,7 +112,7 @@ impl TelemetryAdapterHandle {
             return Err("trace and span IDs must be non-zero".to_owned());
         }
         Ok(TelemetryContext {
-            parent: Some(SpanContext::new(
+            parent: SessionParent::Explicit(SpanContext::new(
                 trace_id,
                 span_id,
                 TraceFlags::new(trace_flags),
@@ -120,7 +128,7 @@ impl TelemetryAdapterHandle {
     #[must_use]
     pub fn unparented_context(&self) -> TelemetryContext {
         TelemetryContext {
-            parent: None,
+            parent: SessionParent::Ambient,
             logfire: self.logfire.clone(),
             adapter: Some(Arc::clone(&self.adapter)),
         }
@@ -155,17 +163,28 @@ impl TelemetryContext {
     #[must_use]
     pub fn for_logfire(logfire: Logfire) -> Self {
         Self {
-            parent: None,
+            parent: SessionParent::Ambient,
             logfire,
             adapter: None,
         }
     }
 
     /// Parents this checkout's session to `parent` while retaining its recorder.
-    /// Invalid contexts leave the existing ambient-parent behavior unchanged.
+    /// An invalid context falls back to the ambient span.
     #[must_use]
     pub fn with_parent(mut self, parent: SpanContext) -> Self {
-        self.parent = parent.is_valid().then_some(parent);
+        self.parent = if parent.is_valid() {
+            SessionParent::Explicit(parent)
+        } else {
+            SessionParent::Ambient
+        };
+        self
+    }
+
+    /// Starts the locally recorded session span in a new trace, even when a span is current.
+    #[must_use]
+    pub fn with_root(mut self) -> Self {
+        self.parent = SessionParent::Root;
         self
     }
 }
@@ -194,7 +213,7 @@ impl TelemetryContext {
     /// propagated span, as a remote worker's stream metadata; empty
     /// when the host captured no span.
     pub(crate) fn propagation_headers(&self) -> Vec<(String, String)> {
-        let Some(parent) = &self.parent else {
+        let SessionParent::Explicit(parent) = &self.parent else {
             return Vec::new();
         };
         let traceparent = format!(
@@ -211,10 +230,13 @@ impl TelemetryContext {
         headers
     }
 
-    /// Converts the propagated span into its OTel parent context.
+    /// Returns the explicit OTel parent context. An empty context starts a root.
     pub(crate) fn into_parent(self) -> Option<Context> {
-        self.parent
-            .map(|parent| Context::new().with_remote_span_context(parent))
+        match self.parent {
+            SessionParent::Ambient => None,
+            SessionParent::Root => Some(Context::new()),
+            SessionParent::Explicit(parent) => Some(Context::new().with_remote_span_context(parent)),
+        }
     }
 }
 

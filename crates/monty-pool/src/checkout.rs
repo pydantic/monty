@@ -320,11 +320,13 @@ pub enum TurnEvent {
     /// Answer host imports from the caller's modules before other handlers.
     /// [`OsFunctionCall::Import`] takes a module value, or, failing that, the module's
     /// [`ResumeValue::ModuleFile`] from its search path (the caller's `os` handler, then
-    /// [`Checkout::read_from_mounts`]), which the sandbox runs as sandbox code; `NotFound` /
-    /// `NotHandled` raise the statement's miss error (`ModuleNotFoundError`, or `ImportError`
-    /// for `from pkg import sub`), and an error is raised at the import.
-    /// [`OsFunctionCall::ImportStubs`] takes a dict of dotted module paths to `.pyi` source
-    /// or `None`, or `NotHandled` for no stubs.
+    /// [`Checkout::read_from_mounts`]). `NotFound` or `NotHandled` raise `ModuleNotFoundError`,
+    /// or `ImportError` when `from pkg import sub` cannot find `sub` in `pkg`.
+    /// Errors reading or running the file are raised at the import.
+    ///
+    /// Answer [`OsFunctionCall::ImportStubs`] with a dict of module names to `.pyi` text or
+    /// `None` for host modules without stubs; omit unserved names or answer `NotHandled` if none are served.
+    /// Answer [`OsFunctionCall::ImportTypeFile`] with a `.pyi` or `.py` file for the checker, or a miss.
     OsCall {
         function_name: String,
         /// One arena holding every positional and keyword argument.
@@ -409,8 +411,7 @@ pub enum ResumeValue {
     /// No handler exists for the called name — the sandbox raises
     /// `NameError` (`ModuleNotFoundError` for an `import`).
     NotFound,
-    /// The module's `.py` file, answering an `import` call with a non-empty
-    /// search path (see [`Checkout::read_from_mounts`]); the sandbox runs it.
+    /// A `.py` file for `import`, or a `.pyi` or `.py` file for the file-search form of `import_stubs`.
     ModuleFile(ModuleFile),
     /// No handler accepted this OS call — the sandbox raises the call's own
     /// no-handler default (`PermissionError` naming the path for filesystem
@@ -1185,6 +1186,7 @@ impl Checkout {
                 cwd,
                 async_functions: self.async_functions.clone().unwrap_or_default().into(),
                 stream_async_calls: self.feed_handler.is_some(),
+                resolve_type_check_imports: self.feed_mounts.is_some(),
             }),
             options,
         );
@@ -1210,22 +1212,16 @@ impl Checkout {
         else {
             return Err(PoolError::Protocol("no suspended call to resume".into()));
         };
-        if let Some(OsFunctionCall::ImportStubs(asked)) = os_call.as_deref() {
-            match &value {
-                ResumeValue::Return(answer) => {
-                    validate_import_stubs_answer(answer, asked)
-                        .map_err(|message| PoolError::Protocol(message.into()))?;
-                }
-                ResumeValue::Future => {
-                    return Err(PoolError::Protocol(
-                        "import_stubs cannot be answered with a future".into(),
-                    ));
-                }
-                ResumeValue::Error(_)
-                | ResumeValue::NotFound
-                | ResumeValue::NotHandled
-                | ResumeValue::ModuleFile(_) => {}
+        match (os_call.as_deref(), &value) {
+            (Some(OsFunctionCall::ImportStubs(asked)), ResumeValue::Return(answer)) => {
+                validate_import_stubs_answer(answer, asked).map_err(|message| PoolError::Protocol(message.into()))?;
             }
+            (Some(OsFunctionCall::ImportStubs(_) | OsFunctionCall::ImportTypeFile(_)), ResumeValue::Future) => {
+                return Err(PoolError::Protocol(
+                    "import_stubs cannot be answered with a future".into(),
+                ));
+            }
+            _ => {}
         }
         let (call_id, function_name, is_os_call) = (*call_id, function_name.clone(), os_call.is_some());
         if matches!(value, ResumeValue::NotHandled) && !is_os_call {
@@ -1236,7 +1232,7 @@ impl Checkout {
         // A worker that sent no search path predates file imports and cannot read the answer.
         let searches_files = matches!(
             os_call.as_deref(),
-            Some(OsFunctionCall::Import(args)) if !args.search_path.is_empty()
+            Some(OsFunctionCall::Import(args) | OsFunctionCall::ImportTypeFile(args)) if !args.search_path.is_empty()
         );
         if matches!(value, ResumeValue::ModuleFile(_)) && !searches_files {
             return Err(PoolError::Protocol(
@@ -1348,11 +1344,9 @@ impl Checkout {
         }
     }
 
-    /// Reads one candidate file of a pending `import` call through this feed's
-    /// mounts, without resuming the worker; [`ModuleRead::NotHandled`] when no
-    /// mount covers `path`. Any other pending suspension is a protocol error. A host answering an import itself reads each
-    /// [`ImportArgs::candidates`](monty_types::ImportArgs::candidates) path,
-    /// then resumes with [`ResumeValue::ModuleFile`] or [`ResumeValue::NotFound`].
+    /// Reads a candidate through the feed's mounts without resuming the worker.
+    /// Requires a pending `import` or `import_stubs` with a search path.
+    /// Returns [`ModuleRead::NotHandled`] if no mount covers the path.
     ///
     /// The read runs on tokio's blocking pool; dropping this future mid-read
     /// discards the worker on the next call, as for [`Self::resume_from_mounts`].
@@ -1361,7 +1355,8 @@ impl Checkout {
         let searches_files = matches!(
             &self.pending,
             Some(Pending::Call { os_call: Some(call), .. })
-                if matches!(call.as_ref(), OsFunctionCall::Import(args) if !args.search_path.is_empty())
+                if matches!(call.as_ref(), OsFunctionCall::Import(args) | OsFunctionCall::ImportTypeFile(args)
+                    if !args.search_path.is_empty())
         );
         if !searches_files {
             return Err(PoolError::Protocol(
@@ -2586,7 +2581,7 @@ impl Checkout {
                     };
                 }
                 Some(pb::worker_event::Kind::TypingError(typing)) => {
-                    // TypingError can only end a checked feed or its pending import_stubs call.
+                    // TypingError can only end a checked feed or a pending preflight call.
                     // Accepting it elsewhere would falsely mark a suspended feed complete.
                     let type_checked = match &request.message.kind {
                         Some(pb::client_request::Kind::Feed(feed)) => !feed.skip_type_check,

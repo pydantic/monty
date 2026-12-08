@@ -8,7 +8,6 @@ use std::{
 };
 
 use num_bigint::BigInt;
-use smallvec::smallvec;
 
 use crate::{
     annotations,
@@ -28,7 +27,7 @@ use crate::{
     modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
-        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union, allocate_tuple,
+        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
         long_int::{PyInt, arithmetic::float_binary, int_from_bytes},
@@ -353,10 +352,7 @@ impl<'h> PyValue<'h> {
                     }
                     Some(StaticStrings::AsIntegerRatio) => {
                         args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                        Ok(CallResult::Value(allocate_tuple(
-                            smallvec![Value::Int(i64::from(*value)), Value::Int(1)],
-                            vm.heap,
-                        )))
+                        Ok(CallResult::Value(Tuple::two([Value::Int(i64::from(*value)), Value::Int(1)], vm.heap)))
                     }
                     Some(StaticStrings::IsInteger) => {
                         args.check_zero_args("int.is_integer", vm.heap)?;
@@ -1028,7 +1024,7 @@ mod tests {
         builtins::BuiltinsFunctions,
         defer_drop_mut,
         exception_private::ExceptionValue,
-        heap::{DropGuard, HeapData},
+        heap::{DropGuard, HeapData, TrackedHeap},
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
@@ -1064,7 +1060,7 @@ mod tests {
                 function: FunctionId::from_index(0),
             }
         };
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         executor.program.with_test_vm(&mut heap, &mut executor.tables, |vm| {
             test(vm, ids);
         });
@@ -1095,7 +1091,7 @@ mod tests {
                 Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
                 allocate_string_on_heap("aé🐍b", vm.heap),
                 Value::InternBytes(ids.bytes),
-                Value::allocate(Bytes::new(b"a\0\xff".to_vec()), vm.heap),
+                Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
             ];
             defer_drop!(values, vm);
             for value in values {
@@ -1113,10 +1109,7 @@ mod tests {
             defer_drop!(cell, vm);
             assert_eq!(cell.py_value(vm).py_hash(vm).unwrap(), Some(identity_hash(cell_id)));
 
-            let exception = Value::allocate(
-                ExceptionValue::from(SimpleException::new(ExcType::ValueError, None)),
-                vm.heap,
-            );
+            let exception = ExceptionValue::allocate(SimpleException::new(ExcType::ValueError, None), vm.heap);
             defer_drop!(exception, vm);
             assert_eq!(exception.py_value(vm).py_hash(vm).unwrap(), None);
         });
@@ -1146,7 +1139,7 @@ mod tests {
                 Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
                 allocate_string_on_heap("aé🐍b", vm.heap),
                 Value::InternBytes(ids.bytes),
-                Value::allocate(Bytes::new(b"a\0\xff".to_vec()), vm.heap),
+                Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
             ];
             defer_drop_mut!(values, vm);
             while let Some(value) = values.pop() {

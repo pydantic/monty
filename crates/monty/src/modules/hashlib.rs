@@ -27,8 +27,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{
-        Module, Set, Type,
-        bytes::allocate_bytes,
+        Bytes, Module, Set, Type,
         hashlib::{Blake2Params, Blake2b, Blake2s, DigestBytes, HashAlgorithm, HashObject, hash_input},
     },
     value::Value,
@@ -211,7 +210,7 @@ fn construct(algorithm: HashAlgorithm, args: ConstructorArgs, vm: &mut VM<'_>) -
     let mut hash = HashObject::new(algorithm);
     if let Some(input) = initial_data(args.data.as_ref(), args.string.as_ref())? {
         let input = input.py_value(vm);
-        hash.update(hash_input(&input, vm)?, &vm.heap.tracker)?;
+        hash.update(hash_input(&input, vm)?, vm.heap.tracker())?;
     }
     Ok(hash.allocate(vm.heap))
 }
@@ -288,14 +287,14 @@ fn call_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let algorithm = HashAlgorithm::from_name(name).ok_or_else(|| unsupported_hash_type(name))?;
     let mut hash = HashObject::new(algorithm);
     if let Some(input) = input_bytes {
-        hash.update(input, &vm.heap.tracker)?;
+        hash.update(input, vm.heap.tracker())?;
     }
     Ok(hash.allocate(vm.heap))
 }
 
-/// `ValueError: unsupported hash type <name>`, from `hashlib.new()`.
+/// `ValueError: unsupported hash algorithm <name>`, from `hashlib.new()`.
 fn unsupported_hash_type(name: &str) -> RunError {
-    ExcType::value_error(format!("unsupported hash type {name}"))
+    ExcType::value_error(format!("unsupported hash algorithm {name}"))
 }
 
 // ============================================================================
@@ -320,11 +319,11 @@ impl Blake2Kind {
         }
     }
 
-    /// The capitalized name the `digest_size` message uses.
+    /// The lowercase algorithm name used in `digest_size` errors.
     fn display_name(self) -> &'static str {
         match self {
-            Self::Blake2b => "Blake2b",
-            Self::Blake2s => "Blake2s",
+            Self::Blake2b => "blake2b",
+            Self::Blake2s => "blake2s",
         }
     }
 
@@ -517,40 +516,43 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
         .filter(|size| (1..=max_digest).contains(size))
         .ok_or_else(|| {
             ExcType::value_error(format!(
-                "digest_size for {} must be between 1 and {max_digest} bytes, here it is {digest_size}",
+                "digest_size for {} must be between 1 and {max_digest} bytes, got {digest_size}",
                 kind.display_name()
             ))
         })?;
+    if key.len() > usize::from(max_digest) {
+        return Err(ExcType::value_error(format!(
+            "maximum key length is {max_digest} bytes, got {}",
+            key.len()
+        )));
+    }
     let salt_size = kind.salt_size();
     if salt.len() > salt_size {
         return Err(ExcType::value_error(format!(
-            "maximum salt length is {salt_size} bytes"
+            "maximum salt length is {salt_size} bytes, got {}",
+            salt.len()
         )));
     }
     if person.len() > salt_size {
         return Err(ExcType::value_error(format!(
-            "maximum person length is {salt_size} bytes"
+            "maximum person length is {salt_size} bytes, got {}",
+            person.len()
         )));
     }
-    let fanout = u8::try_from(fanout).map_err(|_| ExcType::value_error("fanout must be between 0 and 255"))?;
+    let fanout = u8::try_from(fanout).map_err(|_| ExcType::value_error("'fanout' must be between 0 and 255"))?;
     let depth = u8::try_from(depth)
         .ok()
         .filter(|depth| *depth >= 1)
-        .ok_or_else(|| ExcType::value_error("depth must be between 1 and 255"))?;
-    let leaf_size = u32::try_from(leaf_size).map_err(|_| overflow_error("leaf_size is too large"))?;
-    if node_offset > kind.max_node_offset() {
-        return Err(overflow_error("node_offset is too large"));
-    }
+        .ok_or_else(|| ExcType::value_error("'depth' must be between 1 and 255"))?;
+    let leaf_size = u32::try_from(leaf_size).map_err(|_| overflow_error("'leaf_size' is too large"))?;
     let node_depth =
-        u8::try_from(node_depth).map_err(|_| ExcType::value_error("node_depth must be between 0 and 255"))?;
+        u8::try_from(node_depth).map_err(|_| ExcType::value_error("'node_depth' must be between 0 and 255"))?;
     let inner_size = u8::try_from(inner_size)
         .ok()
         .filter(|size| *size <= max_digest)
-        .ok_or_else(|| ExcType::value_error(format!("inner_size must be between 0 and is {max_digest}")))?;
-    if key.len() > usize::from(max_digest) {
-        return Err(ExcType::value_error(format!(
-            "maximum key length is {max_digest} bytes"
-        )));
+        .ok_or_else(|| ExcType::value_error(format!("'inner_size' must be between 0 and {max_digest}")))?;
+    if node_offset > kind.max_node_offset() {
+        return Err(overflow_error("'node_offset' is too large"));
     }
     let py_input = input.map(|input| input.py_value(vm));
     let input = py_input.as_ref().map(|input| hash_input(input, vm)).transpose()?;
@@ -573,7 +575,7 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
         Blake2Kind::Blake2s => HashObject::blake2s(params),
     };
     if let Some(input) = input {
-        hash.update(input, &vm.heap.tracker)?;
+        hash.update(input, vm.heap.tracker())?;
     }
     Ok(hash.allocate(vm.heap))
 }
@@ -680,9 +682,9 @@ fn call_pbkdf2_hmac(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if algorithm.is_xof() {
         return Err(ExcType::value_error("[Provider routines] xof digests not allowed"));
     }
-    vm.heap.tracker.check_allocation(dklen)?;
-    let key = pbkdf2(algorithm, password, salt, iterations, dklen, &vm.heap.tracker)?;
-    Ok(allocate_bytes(key, vm.heap))
+    vm.heap.tracker().check_allocation(dklen)?;
+    let key = pbkdf2(algorithm, password, salt, iterations, dklen, vm.heap.tracker())?;
+    Ok(Bytes::allocate(key, vm.heap))
 }
 
 /// PBKDF2 with HMAC-`algorithm` as the pseudorandom function.

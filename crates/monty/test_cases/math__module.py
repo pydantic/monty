@@ -1224,6 +1224,61 @@ except TypeError:
     threw = True
 assert threw
 
+# nextafter() with steps= moves several floats at once and stops at y
+assert math.nextafter(1.0, 2.0, steps=2) == 1.0000000000000004
+assert math.nextafter(2.0, 1.0, steps=3) == 1.9999999999999993
+assert math.nextafter(1.0, 2.0, steps=0) == 1.0
+assert math.nextafter(1.0, 2.0, steps=None) == 1.0000000000000002
+assert math.nextafter(1.0, 2.0, steps=True) == 1.0000000000000002
+assert math.nextafter(1.0, 2.0, steps=2**64 - 1) == 2.0
+assert math.nextafter(1.0, 2.0, steps=2**80) == 2.0
+assert math.nextafter(0.0, -1.0, steps=3) == -1.5e-323
+assert math.nextafter(-5e-324, 5e-324, steps=2) == 5e-324
+assert math.nextafter(1.0, -1.0, steps=2**62) == -2.2250738585072014e-308
+assert math.nextafter(float('inf'), 0.0, steps=1) == 1.7976931348623157e308
+assert math.isnan(math.nextafter(1.0, float('nan'), steps=1))
+assert math.isnan(math.nextafter(float('nan'), 1.0, steps=5))
+# crossing zero: an exact landing keeps x's sign, reaching y takes y's
+assert math.copysign(1.0, math.nextafter(5e-324, -1.0, steps=1)) == 1.0
+assert math.copysign(1.0, math.nextafter(-5e-324, 5e-324, steps=1)) == -1.0
+assert math.copysign(1.0, math.nextafter(0.0, -0.0, steps=1)) == -1.0
+
+for steps, exc_type, message in [
+    (-1, ValueError, 'steps must be a non-negative integer'),
+    (-(2**70), ValueError, 'steps must be a non-negative integer'),
+    (1.0, TypeError, "'float' object cannot be interpreted as an integer"),
+    ('1', TypeError, "'str' object cannot be interpreted as an integer"),
+]:
+    try:
+        math.nextafter(1.0, 2.0, steps=steps)
+        assert False, 'expected an error'
+    except exc_type as e:
+        assert str(e) == message
+# x and y are converted before steps
+try:
+    math.nextafter(1.0, 'y', steps=-1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'must be real number, not str'
+
+
+# steps goes through __index__, like any other integer argument
+class Steps:
+    def __init__(self, n):
+        self.n = n
+
+    def __index__(self):
+        return self.n
+
+
+assert math.nextafter(1.0, 2.0, steps=Steps(2)) == 1.0000000000000004
+assert math.nextafter(1.0, 2.0, steps=Steps(2**80)) == 2.0
+try:
+    math.nextafter(1.0, 2.0, steps=Steps(-1))
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'steps must be a non-negative integer'
+
 # === math.ulp() ===
 assert math.ulp(1.0) == 2.220446049250313e-16
 assert math.ulp(-1.0) == 2.220446049250313e-16

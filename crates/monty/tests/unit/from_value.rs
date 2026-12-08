@@ -6,7 +6,7 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::VM,
     defer_drop, defer_drop_mut,
-    heap::{Heap, HeapData},
+    heap::{HeapData, TrackedHeap},
     intern::{CompileInterns, Interns},
     py_attrs::AttrDef,
     run::{Program, SessionTables},
@@ -15,7 +15,7 @@ use crate::{
 };
 
 fn with_test_vm<R>(f: impl for<'h> FnOnce(&mut VM<'h>) -> R) -> R {
-    let mut heap = Heap::new(16, ResourceTracker::default());
+    let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     program.with_test_vm(&mut heap, &mut tables, |vm| f(vm))
@@ -102,7 +102,7 @@ fn access_allocated_payload_by_type() {
 fn borrow_bytes_from_intern_table_or_heap() {
     let mut interns = Interns::default();
     let id = CompileInterns::direct(&mut interns).intern_bytes(b"literal");
-    let mut heap = Heap::new(16, ResourceTracker::default());
+    let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     let literal = Value::InternBytes(id);
     let allocated = Value::allocate(Bytes::from(&b"allocated"[..]), &heap);
     assert_eq!(literal.as_bytes_heap(&heap, &interns), Some(&b"literal"[..]));

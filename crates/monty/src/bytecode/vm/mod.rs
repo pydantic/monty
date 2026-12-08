@@ -27,7 +27,7 @@ mod recursion;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{mem, sync::Arc};
+use std::{hint::cold_path, mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -53,7 +53,7 @@ use crate::{
     },
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader, TrackedHeap},
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
     modules::{
@@ -730,7 +730,7 @@ impl VMSnapshot {
     /// restored, releasing every heap reference it holds (operand and exception
     /// stacks, scheduler tasks, pending resume effects). Only unfinished
     /// imports are removed from the session's state.
-    pub(crate) fn abandon(self, state: &mut ExecutionState, heap: &mut Heap) {
+    pub(crate) fn abandon(self, state: &mut ExecutionState, heap: &mut TrackedHeap) {
         let Self {
             stack,
             frames,
@@ -740,7 +740,7 @@ impl VMSnapshot {
             pending_lookup_effect,
             ..
         } = self;
-        HeapReader::with(heap, &mut (), |heap, ()| {
+        heap.with(&mut (), |heap, ()| {
             release_pending_effect(pending_effect, heap);
             pending_lookup_effect.drop_with(heap);
             exception_stack.drop_with(heap);
@@ -1131,9 +1131,9 @@ impl<'h> VM<'h> {
     /// (task switches, `evaluate_function`) uses the raw private [`Self::run`]
     /// instead, whose time is already inside the enclosing window.
     pub(crate) fn run_external(&mut self) -> Result<FrameExit, RunError> {
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.run();
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         self.finish_host_turn(result)
     }
 
@@ -1143,11 +1143,11 @@ impl<'h> VM<'h> {
     /// the loop (`os.getenv`'s default) is already on the clock and calls
     /// `export` directly.
     pub(crate) fn export_on_clock<T>(&mut self, export: impl FnOnce(&mut Self) -> RunResult<T>) -> RunResult<T> {
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = export(self);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         // A container repr truncates on timeout (`...[timeout]`) rather than failing.
-        result.and_then(|value| match self.heap.tracker.check_time() {
+        result.and_then(|value| match self.heap.tracker().check_time() {
             Ok(()) => Ok(value),
             Err(err) => Err(err.into()),
         })
@@ -1174,14 +1174,14 @@ impl<'h> VM<'h> {
         // trial deletion could free live entries; ordinary Python exceptions
         // unwind through the drop machinery, so they still collect.
         if !matches!(result, Err(RunError::UncatchableExc(_))) && self.heap.should_gc() {
-            self.heap.tracker.on_execution_start();
+            self.heap.tracker().on_execution_start();
             self.run_gc();
-            self.heap.tracker.on_execution_stop();
+            self.heap.tracker().on_execution_stop();
         }
         // Checked for erroring turns too: session state survives Python
         // exceptions, so allocate-then-raise feeds must not evade the limits.
         // The uncatchable resource error out-ranks the turn's own error.
-        match self.heap.tracker.check_memory_time() {
+        match self.heap.tracker().check_memory_time() {
             Ok(()) => result,
             Err(e) => {
                 if let Ok(value) = result {
@@ -1255,7 +1255,7 @@ impl<'h> VM<'h> {
     #[inline(never)]
     fn dispatch_checkpoint(&mut self, check_limits: bool, poll_print: bool) -> Result<(), RunError> {
         if check_limits {
-            self.heap.tracker.check_memory_time()?;
+            self.heap.tracker().check_memory_time()?;
         }
         if self.heap.should_gc() {
             self.run_gc();
@@ -1298,7 +1298,7 @@ impl<'h> VM<'h> {
         // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the
         // host boundary), so with none configured the whole checkpoint reduces
         // to this one hoisted, well-predicted branch per instruction.
-        let check_limits = self.heap.tracker.has_memory_time_limit();
+        let check_limits = self.heap.tracker().has_memory_time_limit();
         // Likewise hoisted: only a `Callback` writer can buffer, so every other
         // variant skips the poll — and the clock read behind it — entirely.
         let poll_print = self.print_writer.wants_poll();
@@ -2259,9 +2259,9 @@ impl<'h> VM<'h> {
             }
             // Parsing runs outside `run_external`, so it needs its own execution-clock window.
             Some(PendingEffect::Post(PostConversionEffect::JsonLoad { file_id })) => {
-                self.heap.tracker.on_execution_start();
+                self.heap.tracker().on_execution_start();
                 let parsed = apply_json_load(file_id, value, self);
-                self.heap.tracker.on_execution_stop();
+                self.heap.tracker().on_execution_stop();
                 parsed
             }
             Some(PendingEffect::Post(PostConversionEffect::BufferLoad { file_id })) => {
@@ -2332,9 +2332,9 @@ impl<'h> VM<'h> {
         }
         // The replay runs Python (a `fieldnames` iterator, a dialect object's attributes)
         // outside `run_external`, so it needs its own execution-clock window.
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.call_function(&callable, args);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         callable.drop_with(self);
         match result {
             Ok(CallResult::Value(value)) => {
@@ -2589,7 +2589,7 @@ impl<'h> VM<'h> {
     /// globals, exception stack, scheduler tasks, JSON-string cache, etc.
     /// already keeps its referent alive via refcount, so the collector treats
     /// any non-zero refcount as proof of liveness. See
-    /// [`Heap::collect_cycles`].
+    /// [`HeapReader::collect_cycles`].
     ///
     /// Returns the number of unreachable heap entries freed during the sweep.
     fn run_gc(&mut self) -> usize {
@@ -2722,15 +2722,23 @@ impl<'h> VM<'h> {
     /// `LoadLocal*` slot is registered as assigned by the compiler, so an undefined
     /// value can only mean access-before-assignment.
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
-        let index = self.current_frame.stack_base() + slot as usize;
-        if matches!(self.stack[index], Value::Undefined) {
-            let name = self.current_frame.code.local_name(slot);
-            Err(self.unbound_local_error(slot, name))
-        } else {
-            let value = self.stack[index].clone_with_heap(self.heap);
-            self.push(value);
-            Ok(())
+        let index = self.current_frame.stack_base() + usize::from(slot);
+        match self.stack[index] {
+            Value::Ref(id) => {
+                self.stack.reserve(1);
+                self.heap.inc_ref(id);
+                self.push(Value::Ref(id));
+            }
+            Value::Int(value) => self.push(Value::Int(value)),
+            Value::Float(value) => self.push(Value::Float(value)),
+            Value::Undefined => {
+                cold_path();
+                let name = self.current_frame.code.local_name(slot);
+                return Err(self.unbound_local_error(slot, name));
+            }
+            ref value => self.push(value.copy_immediate()),
         }
+        Ok(())
     }
 
     /// Loads a global variable in call context, pushing an external function for undefined names.
@@ -3069,8 +3077,12 @@ impl ContainsHeap for VM<'_> {
     fn heap(&self) -> &Heap {
         self.heap
     }
-    fn heap_mut(&mut self) -> &mut Heap {
-        self.heap
+    fn dec_ref(&mut self, id: HeapId) {
+        self.heap.dec_ref(id);
+    }
+
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R {
+        f(self.heap)
     }
 }
 

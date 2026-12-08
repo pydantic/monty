@@ -257,10 +257,7 @@ impl VM<'_> {
 
     /// Allocates `exc_type()` with no message, for `raise ExcType from ...` and its cause.
     fn allocate_exception(&self, exc_type: ExcType) -> OwnedException {
-        OwnedException(Value::allocate(
-            ExceptionValue::from(SimpleException::new_none(exc_type)),
-            self.heap,
-        ))
+        OwnedException(ExceptionValue::allocate(SimpleException::new_none(exc_type), self.heap))
     }
 
     /// Stores `cause` (an owned reference) as `__cause__` of the exception `id`,
@@ -300,7 +297,7 @@ impl VM<'_> {
                 self.set_exception_context(cursor, None);
                 break;
             }
-            self.heap.tracker.check_time_every(step)?;
+            self.heap.tracker().check_time_every(step)?;
             cursor = next;
         }
         self.heap.inc_ref(handled_id);
@@ -671,7 +668,7 @@ impl VM<'_> {
 
     /// Creates a Python object for an exception that does not already have one.
     fn materialize_exception(&self, trace: ExceptionRaise) -> RaisedException {
-        let object = OwnedException(Value::allocate(ExceptionValue::from(trace.exc.clone()), self.heap));
+        let object = OwnedException(ExceptionValue::allocate(trace.exc.clone(), self.heap));
         RaisedException { trace, object }
     }
 

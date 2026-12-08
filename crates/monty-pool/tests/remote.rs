@@ -1061,6 +1061,7 @@ async fn duration_backstop_arms_on_the_raw_path() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1136,6 +1137,7 @@ async fn a_raw_load_adopts_the_dumps_duration_budget() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1199,6 +1201,7 @@ async fn lifecycle_requests_are_refused_on_the_raw_path() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1257,6 +1260,7 @@ async fn an_oversize_raw_load_keeps_the_duration_budget() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1303,6 +1307,7 @@ async fn a_shutdown_dump_on_the_raw_path_discards_the_worker() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1633,6 +1638,7 @@ async fn suspension_limit_is_enforced_on_the_raw_path() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1736,6 +1742,7 @@ async fn rejected_raw_load_keeps_the_suspension_count() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };
@@ -1948,6 +1955,7 @@ async fn aborted_restored_suspension_keeps_the_dump_limit() {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         ..pb::ClientRequest::default()
     };

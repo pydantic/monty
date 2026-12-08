@@ -49,7 +49,7 @@ impl MapFilter {
                     .require_synchronous(vm)?;
             }
             let ((function, iterators), vm) = inputs.into_parts();
-            let iterators = Value::allocate(List::new(iterators), vm.heap);
+            let iterators = List::allocate(iterators, vm.heap);
             Ok(CallResult::Value(
                 Self::Map {
                     function,
@@ -59,7 +59,7 @@ impl MapFilter {
                 .allocate(vm),
             ))
         } else {
-            let iterables = Value::allocate(List::new(iterables), vm.heap);
+            let iterables = List::allocate(iterables, vm.heap);
             vm.call_frozen_exact(
                 FrozenFunction::MapInit,
                 [
@@ -251,7 +251,7 @@ fn filter_truthy<'h>(iterator: &mut PyValue<'h>, vm: &mut VM<'h>) -> RunResult<O
         let mut item = DropGuard::new(item, vm);
         let (value, vm) = item.as_parts_mut();
         seen += 1;
-        vm.heap.tracker.check_memory_time_every(seen)?;
+        vm.heap.tracker().check_memory_time_every(seen)?;
         if value.py_bool(vm)? {
             return Ok(Some(item.into_inner()));
         }

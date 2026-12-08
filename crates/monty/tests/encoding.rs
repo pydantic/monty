@@ -160,15 +160,13 @@ fn unicode_error_data_omitted_for_huge_objects() {
     );
 }
 
-/// `latin-1` is a real CPython codec that Monty does not implement — pin the
-/// `LookupError` so the divergence stays visible and documented.
 #[test]
-fn latin1_reports_unknown_encoding() {
-    insta::assert_snapshot!(run_err("'hi'.encode('latin-1')"), @r#"
+fn unsupported_cpython_codec_reports_unknown_encoding() {
+    insta::assert_snapshot!(run_err("'hi'.encode('cp1252')"), @r#"
     Traceback (most recent call last):
       File "test.py", line 1, in <module>
-        'hi'.encode('latin-1')
-        ~~~~~~~~~~~~~~~~~~~~~~
-    LookupError: unknown encoding: latin-1
+        'hi'.encode('cp1252')
+        ~~~~~~~~~~~~~~~~~~~~~
+    LookupError: unknown encoding: cp1252
     "#);
 }

@@ -331,7 +331,7 @@ fn sum_squares(items: &[Value], vm: &mut VM<'_>) -> RunResult<(Total, bool, usiz
     let mut sx = ExactSum::new();
     let mut sxx = Dyadic::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         let (elem, is_float) = element(item, vm)?;
         if let Elem::Finite(num, exp) = &elem {
             sxx.add(num * num, exp * 2);
@@ -354,7 +354,7 @@ fn sum_squares(items: &[Value], vm: &mut VM<'_>) -> RunResult<(Total, bool, usiz
 fn sum_squares_about(items: &[Value], center: &Value, vm: &mut VM<'_>) -> RunResult<(Total, bool, usize)> {
     let mut sum = ExactSum::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         let deviation = item.py_sub(center, vm)?;
         defer_drop!(deviation, vm);
         let square = deviation.py_mul(deviation, vm)?;
@@ -380,7 +380,7 @@ fn float_sqrt_of_frac(n: &BigInt, m: &BigInt, vm: &mut VM<'_>) -> RunResult<Valu
     Ok(Value::Float(bigint_true_divide(
         &numerator,
         &denominator,
-        &vm.heap.tracker,
+        vm.heap.tracker(),
     )?))
 }
 
@@ -520,7 +520,7 @@ fn cut_points(items: &[Value], n: i64, inclusive: bool, vm: &mut VM<'_>) -> RunR
     let n_wide = i128::from(n);
     for i in 1..n {
         vm.heap
-            .tracker
+            .tracker()
             .check_memory_time_every(usize::try_from(i).unwrap_or(usize::MAX))?;
         let scaled = i128::from(i) * m;
         // Exclusive cut points are clamped to the interior, so their `delta` can fall outside `0..n`.
@@ -610,12 +610,12 @@ data_args!(MultimodeArgs, "multimode");
 
 /// Allocates `items` as a new `list`.
 fn list_value(items: Vec<Value>, vm: &mut VM<'_>) -> Value {
-    Value::allocate(List::new(items), vm.heap)
+    List::allocate(items, vm.heap)
 }
 
 /// An empty buffer with room for exactly `count` values, after checking that it fits the memory budget.
 fn reserve_values(count: usize, vm: &VM<'_>) -> RunResult<Vec<Value>> {
-    vm.heap.tracker.check_allocation(count.saturating_mul(VALUE_SIZE))?;
+    vm.heap.tracker().check_allocation(count.saturating_mul(VALUE_SIZE))?;
     try_vec_with_capacity(count)
 }
 
@@ -623,7 +623,7 @@ fn reserve_values(count: usize, vm: &VM<'_>) -> RunResult<Vec<Value>> {
 fn exact_sum(items: &[Value], vm: &VM<'_>) -> RunResult<(Total, bool, usize)> {
     let mut sum = ExactSum::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         sum.add(item, vm)?;
     }
     Ok(sum.finish())
@@ -749,7 +749,7 @@ fn convert(frac: Frac, has_float: bool, vm: &mut VM<'_>) -> RunResult<Value> {
         Ok(Value::Float(bigint_true_divide(
             &frac.num,
             &frac.den,
-            &vm.heap.tracker,
+            vm.heap.tracker(),
         )?))
     }
 }

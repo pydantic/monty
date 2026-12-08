@@ -1543,6 +1543,25 @@ mod tests {
         assert_eq!(session.parent_span_id, ambient_context.span().span_context().span_id());
     }
 
+    #[test]
+    fn explicit_root_starts_a_new_trace_under_an_ambient_span() {
+        let (logfire, spans, _logs) = test_logfire();
+        let _guard = set_local_logfire(logfire.clone());
+        let ambient = logfire::span!("ambient");
+        let ambient_trace_id = ambient.context().span().span_context().trace_id();
+        let _entered = ambient.enter();
+
+        let mut recorder = Recorder::new(Some(42));
+        recorder.set_adapter_context(TelemetryContext::for_logfire(logfire).with_root());
+        recorder.begin_turn(&request(pb::client_request::Kind::Configure(pb::Configure::default())));
+        recorder.begin_turn(&request(pb::client_request::Kind::Reset(pb::Reset {})));
+
+        let spans = spans.get_finished_spans().unwrap();
+        let session = spans.iter().find(|s| s.name == "session {script_name}").unwrap();
+        assert_eq!(session.parent_span_id, SpanId::INVALID);
+        assert_ne!(session.span_context.trace_id(), ambient_trace_id);
+    }
+
     fn request(kind: pb::client_request::Kind) -> pb::ClientRequest {
         pb::ClientRequest {
             kind: Some(kind),
@@ -1593,6 +1612,7 @@ mod tests {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })));
         recorder.event(&event(pb::worker_event::Kind::FunctionCall(WireFunctionCall::new(
             "double".to_owned(),
@@ -1885,6 +1905,7 @@ mod tests {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })));
         recorder.event(&event(pb::worker_event::Kind::Complete(pb::Complete::from(
             MontyObject::int(1),
@@ -2035,6 +2056,7 @@ mod tests {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })));
         recorder.event(&event(pb::worker_event::Kind::Complete(pb::Complete::from(
             MontyObject::int(1),

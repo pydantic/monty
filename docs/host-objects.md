@@ -300,6 +300,9 @@ A dataclass with a user-defined `__hash__` but the generated `__eq__` hashes the
 Nor does it run a host object's `__eq__` or `__hash__` on the sandbox's behalf: a dataclass proxy whose fields hold a host object compares and hashes by `id`.
 [classes.md](limitations/classes.md) lists where that differs from the sandbox's own `==`.
 
+A sandbox-defined class reaches a Python host as a [`MontyClassTypeProxy`][pydantic_monty.MontyClassTypeProxy].
+Passing the type proxy back into the same session resolves to the original class while it is still live.
+
 ## Snapshots
 
 `feed_start` suspends on a method call or a lazy attribute read as it does on a host function: [`FunctionSnapshot`][pydantic_monty.FunctionSnapshot] and

@@ -4,6 +4,9 @@
 //! cross the wire (ty's structured diagnostics borrow the checker's database).
 //! The client therefore chooses the rendering up front, on `Configure`.
 
+#[cfg(feature = "worker")]
+use std::collections::BTreeSet;
+
 use monty_types::{
     ModuleStub, MontyObject, TypeCheckingConfig, TypeCheckingFormat,
     unstable::{MontyNode, graph_parts},
@@ -65,7 +68,7 @@ const MAX_EXPANDED_STUB_BYTES: usize = 64 * 1024 * 1024;
 /// Counts shared strings and ancestor paths per entry; excludes `None` entries.
 /// This is not a limit on total type-checker memory.
 pub fn validate_import_stubs_answer(answer: &MontyObject, asked: &[String]) -> Result<(), String> {
-    validated_stub_pairs(answer, asked).map(|_| ())
+    validated_stub_pairs(answer, asked, |_| {}).map(|_| ())
 }
 
 /// Validates a dict of dotted module paths to `.pyi` source or `None`.
@@ -73,13 +76,39 @@ pub fn validate_import_stubs_answer(answer: &MontyObject, asked: &[String]) -> R
 /// Validates the entire reply before copying sources into owned module stubs.
 /// Uses the same estimated storage budget as [`validate_import_stubs_answer`].
 pub fn import_stubs_from_answer(answer: &MontyObject, asked: &[String]) -> Result<Vec<ModuleStub>, String> {
-    validated_stub_pairs(answer, asked)?
+    owned_stubs(validated_stub_pairs(answer, asked, |_| {})?)
+}
+
+/// Distinguishes a host module with no stub from a name the host doesn't serve.
+#[cfg(feature = "worker")]
+pub(crate) fn import_stub_offers(
+    answer: &MontyObject,
+    asked: &[String],
+    offered: &mut BTreeSet<String>,
+) -> Result<Vec<ModuleStub>, String> {
+    let mut roots = BTreeSet::new();
+    let pairs = validated_stub_pairs(answer, asked, |name| {
+        roots.insert(name);
+    })?;
+    let stubs = owned_stubs(pairs)?;
+    offered.extend(roots.into_iter().map(str::to_owned));
+    Ok(stubs)
+}
+
+/// Builds owned stubs after reply validation.
+fn owned_stubs(pairs: Vec<(&str, &str)>) -> Result<Vec<ModuleStub>, String> {
+    pairs
         .into_iter()
         .map(|(module, source)| ModuleStub::new(module, source).map_err(|err| format!("import_stubs: {err}")))
         .collect()
 }
 
-fn validated_stub_pairs<'a>(answer: &'a MontyObject, asked: &[String]) -> Result<Vec<(&'a str, &'a str)>, String> {
+/// Validates the reply and visits each host-offered root, including `None` entries.
+fn validated_stub_pairs<'a>(
+    answer: &'a MontyObject,
+    asked: &[String],
+    mut offer: impl FnMut(&'a str),
+) -> Result<Vec<(&'a str, &'a str)>, String> {
     let (graph, root) = graph_parts(answer);
     let MontyNode::Dict(pairs) = graph.node(root) else {
         return Err("import_stubs must be answered with a dict of module to stub source".to_owned());
@@ -122,6 +151,7 @@ fn validated_stub_pairs<'a>(answer: &'a MontyObject, asked: &[String]) -> Result
         } else if value.type_name() != "NoneType" {
             return Err(format!("import_stubs answer for {module:?} must be a str or None"));
         }
+        offer(top_level);
     }
     Ok(stubs)
 }

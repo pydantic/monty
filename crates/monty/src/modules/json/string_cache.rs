@@ -169,14 +169,14 @@ mod tests {
     use monty_types::ResourceTracker;
 
     use super::*;
-    use crate::{heap::Heap, types::HeapStr, value::Value};
+    use crate::{heap::TrackedHeap, types::HeapStr, value::Value};
 
     #[test]
     fn inline_strings_bypass_the_cache() {
         let mut cache = JsonStringCache::default();
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
 
-        HeapReader::with(&mut heap, &mut (), |reader, ()| {
+        heap.with(&mut (), |reader, ()| {
             let value = cache.get_or_allocate("123456789012345".to_owned(), reader);
             assert!(matches!(value, Value::InlineString(_)));
         });
@@ -187,9 +187,9 @@ mod tests {
     #[test]
     fn sixteen_byte_strings_use_the_cache() {
         let mut cache = JsonStringCache::default();
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
 
-        HeapReader::with(&mut heap, &mut (), |reader, ()| {
+        heap.with(&mut (), |reader, ()| {
             let first = cache.get_or_allocate("1234567890123456".to_owned(), reader);
             let second = cache.get_or_allocate("1234567890123456".to_owned(), reader);
             assert!(matches!((&first, &second), (Value::Ref(a), Value::Ref(b)) if a == b));
@@ -205,9 +205,9 @@ mod tests {
         let mut cache = JsonStringCache {
             inner: Some(CacheInner::new()),
         };
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
 
-        HeapReader::with(&mut heap, &mut (), |reader, ()| {
+        heap.with(&mut (), |reader, ()| {
             let key = "cache probe overflow";
             let inner = cache.inner.as_mut().unwrap();
             let hash = inner.hash_builder.hash_one(key);
