@@ -373,6 +373,9 @@ assert 'hello'.replace('l', 'L', 1) == 'heLlo'
 assert 'hello'.replace('x', 'y') == 'hello'
 assert 'aaa'.replace('a', 'b') == 'bbb'
 assert ''.replace('a', 'b') == ''
+assert 'é猫'.replace('', '-') == '-é-猫-'
+assert 'é猫'.replace('', '-', 2) == '-é-猫'
+assert 'é猫'.replace('', '-', 0) == 'é猫'
 
 # center()
 assert 'hi'.center(6) == '  hi  '

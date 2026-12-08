@@ -1080,6 +1080,19 @@ fn json_empty_arrays_do_not_write_indent() {
     child.shutdown();
 }
 
+#[test]
+fn replace_charges_actual_matches() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    for code in [
+        "len(('a' + 'b' * 8000).replace('a', 'x' * 60_000))",
+        "len((b'a' + b'b' * 8000).replace(b'a', b'x' * 60_000))",
+    ] {
+        assert_eq!(child.feed_complete(code), MontyObject::int(68_000));
+    }
+    child.shutdown();
+}
+
 /// Crossing the interpreter's soft limit raises an ordinary session error
 /// rather than killing the worker, and unwinding releases the incomplete result.
 #[test]
@@ -1433,7 +1446,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("import math\nmath.perm(4_000_000, 2_000_000)", 11_049_748),
         // `math.lcm` of two large coprime ints is a product, preflighted like `*`.
         ("import math\nx = 1 << 2_000_000\nmath.lcm(x + 1, x - 1)", 1_300_095),
-        ("('a' * 1000).replace('a', 'b' * 2000)", 2_047_795),
+        ("('a' * 1000).replace('a', 'b' * 2000)", 1_071_770),
         // Every `%Z` copies the zone name into a `StringBuilder`, refused at a
         // capacity doubling like the formatter cases above: fixed-size pushes
         // make that step deterministic. Formatting borrows the receiver's zone name.
@@ -1655,7 +1668,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\nrow = {i: None for i in range(10_000)}\ncsv.DictWriter(S(), []).writerow(row)",
-            1_080_189,
+            1_056_349,
         ),
         // A key can return an existing repr; copying repeated reprs into the error
         // message must still respect the budget.
@@ -1719,6 +1732,33 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // A few large repr writes can hit the ceiling before the container polls.
         (
             "s = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\nrepr([C(), C(), C()])",
+            24 * 1024 * 1024,
+        ),
+        (
+            "from dataclasses import dataclass\ns = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\n@dataclass\nclass D:\n    a: object\n    b: object\n    c: object\nD(C(), C(), C()).__repr__()",
+            24 * 1024 * 1024,
+        ),
+        (
+            "from annotationlib import ForwardRef, Format\ns = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\nForwardRef('Missing(a, a, a)').evaluate(globals={'a': C()}, format=Format.FORWARDREF)",
+            24 * 1024 * 1024,
+        ),
+        (
+            "from annotationlib import get_annotations, Format\ns = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\nclass D:\n    pass\nD.__annotations__ = {'x': [C(), C(), C()]}\nget_annotations(D, format=Format.STRING)",
+            24 * 1024 * 1024,
+        ),
+        ("s = 'x' * (8 * 1024 * 1024)\n''.join([s, s, s])", 24 * 1024 * 1024),
+        ("s = b'x' * (8 * 1024 * 1024)\nb''.join([s, s, s])", 24 * 1024 * 1024),
+        ("(b'x' * (8 * 1024 * 1024)).hex()", 24 * 1024 * 1024),
+        (
+            "from os.path import join\ns = 'x' * (8 * 1024 * 1024)\njoin(s, s, s)",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import csv\nclass S:\n    def write(self, t):\n        pass\ns = '\"' * (10 * 1024 * 1024)\ncsv.writer(S()).writerow([s])",
+            24 * 1024 * 1024,
+        ),
+        (
+            "s = b'x' * (8 * 1024 * 1024)\nb'aaa'.replace(b'a', s)",
             24 * 1024 * 1024,
         ),
         // JSON escaping, even for a single scalar or key, can amplify the input.
@@ -2067,9 +2107,7 @@ fn dict_writer_rows_are_rejected_before_the_hard_limit() {
     child.shutdown();
 }
 
-/// `os.path.expandvars` amplifies its input by the length of the values it
-/// substitutes, so the result's growth is charged like a `StringBuilder`'s:
-/// refused at a capacity doubling, before the worker reaches its hard ceiling.
+/// Refuse `os.path.expandvars` output growth before it reaches the hard ceiling.
 #[test]
 fn expandvars_growth_is_rejected_before_the_hard_limit() {
     let code = "import os\nos.path.expandvars('$V' * 20_000)";
@@ -2084,7 +2122,7 @@ fn expandvars_growth_is_rejected_before_the_hard_limit() {
     let error = expect_error(event);
     assert_eq!(error.exc_type, "MemoryError", "{code}");
     let message = error.message.expect("MemoryError should have a message");
-    assert_reported_usage(&message, 1_374_228, code);
+    assert_reported_usage(&message, 1_118_207, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
     child.shutdown();
 }

@@ -118,6 +118,7 @@ trait OutputBuilder<'t>: Sized {
     fn push_fill(&mut self, fill: u8, count: usize) -> RunResult<()>;
     /// Appends a rendered fragment.
     fn push_output(&mut self, fragment: &Self::Output) -> RunResult<()>;
+    fn is_empty(&self) -> bool;
     /// Consumes the builder.
     fn finish(self) -> RunResult<Self::Output>;
 }
@@ -342,6 +343,10 @@ impl<'t> OutputBuilder<'t> for StringBuilder<'t> {
         Ok(self.push_str(fragment)?)
     }
 
+    fn is_empty(&self) -> bool {
+        StringBuilder::is_empty(self)
+    }
+
     fn finish(self) -> RunResult<String> {
         self.finish_raw()
     }
@@ -370,6 +375,10 @@ impl<'t> OutputBuilder<'t> for BytesBuilder<'t> {
         Ok(self.push_slice(fragment)?)
     }
 
+    fn is_empty(&self) -> bool {
+        BytesBuilder::is_empty(self)
+    }
+
     fn finish(self) -> RunResult<Vec<u8>> {
         Ok(BytesBuilder::finish(self))
     }
@@ -383,17 +392,16 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
     let cursor = Cursor::default();
     defer_drop_mut!(cursor, vm);
 
-    let mut output = T::Output::default();
+    let tracker = vm.heap.tracker();
+    let mut output = T::Builder::from_existing(T::Output::default(), tracker);
     let mut index = 0;
     let mut steps = 0;
     while index < bytes.len() {
-        vm.heap.tracker().check_time_every(steps)?;
+        tracker.check_time_every(steps)?;
         steps += 1;
-        let literal_end = find_percent(bytes, index, vm.heap.tracker())?;
+        let literal_end = find_percent(bytes, index, tracker)?;
         if literal_end > index {
-            output = extend::<T>(output, vm.heap.tracker(), |builder| {
-                T::push_literal(builder, template, index..literal_end)
-            })?;
+            T::push_literal(&mut output, template, index..literal_end)?;
         }
         if literal_end == bytes.len() {
             break;
@@ -401,16 +409,15 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
         index = literal_end + 1;
         // Only an immediate `%%` is an escape: `%5%` is a directive whose conversion is `%`.
         if bytes.get(index) == Some(&b'%') {
-            output = extend::<T>(output, vm.heap.tracker(), |builder| builder.push_text("%"))?;
+            output.push_text("%")?;
             index += 1;
         } else {
             let (rendered, next) = render_directive::<T>(template, index, arguments, cursor, vm)?;
-            // A directive that opens the template (the whole of `'%s' % s`) is the output so far.
-            output = if T::byte_len(&output) == 0 {
-                rendered
+            if output.is_empty() {
+                output = T::Builder::from_existing(rendered, tracker);
             } else {
-                extend::<T>(output, vm.heap.tracker(), |builder| builder.push_output(&rendered))?
-            };
+                output.push_output(&rendered)?;
+            }
             index = next;
         }
     }
@@ -424,7 +431,7 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
             arguments.positional.len()
         )))
     } else {
-        Ok(T::allocate(output, vm.heap))
+        Ok(T::allocate(output.finish()?, vm.heap))
     }
 }
 
@@ -438,18 +445,6 @@ fn find_percent(bytes: &[u8], start: usize, tracker: &ResourceTracker) -> RunRes
         }
     }
     Ok(bytes.len())
-}
-
-/// Appends to `output` through a short-lived tracked builder, so the tracker
-/// borrow ends before the VM is needed again.
-fn extend<T: Target>(
-    output: T::Output,
-    tracker: &ResourceTracker,
-    push: impl FnOnce(&mut T::Builder<'_>) -> RunResult<()>,
-) -> RunResult<T::Output> {
-    let mut builder = <T::Builder<'_>>::from_existing(output, tracker);
-    push(&mut builder)?;
-    builder.finish()
 }
 
 /// The right-hand operand, split the way CPython's `PyUnicode_Format` sees it.

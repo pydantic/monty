@@ -33,7 +33,7 @@ use crate::{
     percent_format::percent_format,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    resource_checks::{check_estimated_size, check_replace_size, collect_checked, push_checked, repeated_len},
+    resource_checks::{check_estimated_size, collect_checked, push_checked, repeated_len},
     str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
     types::{
@@ -1344,19 +1344,17 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let old = old.as_str(vm);
         let new = new.as_str(vm);
         let s = s.as_str(vm);
-        let count = count.0;
-
-        check_replace_size(s.len(), old.len(), new.len(), count, vm.heap.tracker())?;
-
-        let result = if count < 0 {
-            s.replace(old, new)
-        } else {
-            // Safe cast: we've checked count >= 0
-            let n = usize::try_from(count).unwrap_or(usize::MAX);
-            s.replacen(old, new, n)
-        };
-
-        Ok(Value::from_str(result, vm.heap))
+        let limit = usize::try_from(count.0).unwrap_or(usize::MAX);
+        let tracker = vm.heap.tracker();
+        let mut result = StringBuilder::new(tracker);
+        let mut start = 0;
+        for (index, (pos, _)) in s.match_indices(old).take(limit).enumerate() {
+            tracker.check_time_every(index)?;
+            result.push_str_parts([&s[start..pos], new])?;
+            start = pos + old.len();
+        }
+        result.push_str(&s[start..])?;
+        result.finish(vm.heap)
     }
 
     /// Implements Python's `str.center(width, fillchar?)` method.
@@ -1646,29 +1644,25 @@ fn str_join<'h>(separator: &PyStr<'h>, iterable: Value, vm: &mut VM<'h>) -> RunR
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
 
-    // Build result string, tracking index for error messages
-    let mut result = String::new();
+    let mut result = StringBuilder::new(vm.heap.tracker());
     let mut index = 0usize;
     let mut char_len = Some(0);
 
     while let Some(item) = iter.py_next(vm)? {
         defer_drop!(item, vm);
+        let text =
+            PyStr::from_value(item, vm).ok_or_else(|| ExcType::type_error_join_item(index, &item.py_type_name(vm)))?;
         if index > 0 {
-            result.push_str(separator.as_str(vm));
+            result.push_str_parts([separator.as_str(vm), text.as_str(vm)])?;
             char_len = char_len.and_then(|len| separator.known_char_len(vm).map(|count| len + count));
-        }
-
-        if let Some(text) = PyStr::from_value(item, vm) {
-            result.push_str(text.as_str(vm));
-            // Counts cannot exceed the byte length of the successfully appended text.
-            char_len = char_len.and_then(|len| text.known_char_len(vm).map(|count| len + count));
         } else {
-            let t = item.py_type_name(vm);
-            return Err(ExcType::type_error_join_item(index, &t));
+            result.push_str(text.as_str(vm))?;
         }
+        char_len = char_len.and_then(|len| text.known_char_len(vm).map(|count| len + count));
         index += 1;
     }
 
+    let result = result.finish_raw()?;
     match char_len {
         Some(char_len) if result.len() > 15 => Ok(Value::allocate(
             HeapStr::with_char_len(result.into_boxed_str(), char_len),

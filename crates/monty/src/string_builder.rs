@@ -124,13 +124,35 @@ impl<'t> StringBuilder<'t> {
         Ok(())
     }
 
+    pub(crate) fn as_str(&self) -> &str {
+        &self.inner
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// Clears the text without releasing its capacity.
+    pub(crate) fn clear(&mut self) {
+        self.inner.clear();
+    }
+
     /// Appends formatted text, surfacing any resource error immediately.
     pub fn push_fmt(&mut self, args: fmt::Arguments<'_>) -> RunResult<()> {
-        let result = fmt::Write::write_fmt(self, args);
+        self.push_with(|out| Ok(fmt::Write::write_fmt(out, args)?))
+    }
+
+    /// Runs a formatter, preferring a tracked allocation error to its `fmt::Error`.
+    pub(crate) fn push_with(&mut self, render: impl FnOnce(&mut Self) -> RunResult<()>) -> RunResult<()> {
+        let result = render(self);
         if let Some(error) = self.pending_error.take() {
             Err(error.into())
         } else {
-            result.map_err(Into::into)
+            result
         }
     }
 
@@ -169,8 +191,9 @@ impl<'t> StringBuilder<'t> {
         }
     }
 
+    /// Reserves space for `additional` bytes without appending them.
     #[inline]
-    fn reserve(&mut self, additional: usize) -> Result<(), ResourceError> {
+    pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), ResourceError> {
         if additional <= self.inner.capacity() - self.inner.len() {
             Ok(())
         } else {
@@ -196,6 +219,10 @@ pub struct BytesBuilder<'t> {
 }
 
 impl<'t> BytesBuilder<'t> {
+    pub fn new(tracker: &'t ResourceTracker) -> Self {
+        Self::from_existing(Vec::new(), tracker)
+    }
+
     /// Existing capacity is already tracker-accounted; only later growth needs preflight.
     pub fn from_existing(inner: Vec<u8>, tracker: &'t ResourceTracker) -> Self {
         Self { inner, tracker }
