@@ -77,6 +77,11 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                                 "use one Python attribute annotation per function",
                             ));
                         }
+                        if matches!(kind, Kind::New) {
+                            attr.meta.require_path_only()?;
+                            annotation = Some((kind, syn::Ident::new("DunderNew", Span::call_site())));
+                            continue;
+                        }
                         let args = attr.parse_args_with(Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)?;
                         let mut args = args.into_iter();
                         let name = args
@@ -111,6 +116,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                     Kind::ClassMethod => quote! {
                         crate::py_attrs::AttrDef::ClassMethod(|this, args, vm| <#owner>::#handler(#key, this, args, vm))
                     },
+                    Kind::New => quote!(crate::py_attrs::AttrDef::New(<#owner>::#handler)),
                     Kind::Value => quote!(crate::py_attrs::AttrDef::Value(<#owner>::#handler)),
                 };
                 register(&name, definition)?;
@@ -216,6 +222,7 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
 
 #[derive(Clone, Copy)]
 enum Kind {
+    New,
     Method,
     ClassMethod,
     Value,
@@ -223,7 +230,9 @@ enum Kind {
 
 impl Kind {
     fn from_attr(attr: &Attribute) -> Option<Self> {
-        if attr.path().is_ident("pymethod") {
+        if attr.path().is_ident("pynew") {
+            Some(Self::New)
+        } else if attr.path().is_ident("pymethod") {
             Some(Self::Method)
         } else if attr.path().is_ident("pyclassmethod") {
             Some(Self::ClassMethod)

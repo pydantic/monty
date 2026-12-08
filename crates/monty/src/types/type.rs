@@ -13,14 +13,14 @@ use super::native::Constructor;
 pub use super::native::Type;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::BuiltinsFunctions,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
-    py_attrs::{self, AttrDef},
+    py_attrs::{self, AttrDef, NewCall},
     py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
@@ -118,6 +118,14 @@ impl Type {
             .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
     }
 
+    /// Finds the constructor declared by the owner stored on a saved `__new__`.
+    pub(crate) fn new_method(self) -> Option<NewCall> {
+        match (self.def().attrs?.lookup)(StaticStrings::DunderNew)? {
+            AttrDef::New(call) => Some(call),
+            _ => None,
+        }
+    }
+
     /// Calls registered methods on existing views, binding class methods to the receiver's class.
     pub(crate) fn call_attr<'h>(
         self,
@@ -127,6 +135,7 @@ impl Type {
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
+            Some((_, AttrDef::New(call))) => call(vm, args).map(CallResult::Value),
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
@@ -143,6 +152,7 @@ impl Type {
     /// Generic classes also support a direct call to `__class_getitem__`.
     pub(crate) fn call_on_class<'h>(self, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
+            Some((_, AttrDef::New(call))) => return call(vm, args).map(CallResult::Value),
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
             }
@@ -196,6 +206,7 @@ impl Type {
     /// `False` where CPython caches (see limitations/datetime.md).
     pub(crate) fn class_constant<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
         match self.lookup_attr(attr, vm) {
+            Some((owner, AttrDef::New(_))) => Some(Value::Builtin(Builtins::New(owner))),
             Some((_, AttrDef::Value(get))) => Some(get(vm)),
             _ => None,
         }

@@ -6,6 +6,7 @@ use std::mem;
 
 use crate::{
     args::ArgValues,
+    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -16,6 +17,8 @@ use crate::{
     value::Value,
 };
 
+/// The caller passes the class to a native `__new__` as its first positional argument.
+pub(crate) type NewCall = for<'h> fn(&mut VM<'h>, ArgValues) -> RunResult<Value>;
 /// The receiver is the bound class object, including when called through an instance.
 pub(crate) type ClassMethodCall = for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 /// A generated handler that borrows the concrete payload from a receiver view.
@@ -37,6 +40,7 @@ pub(crate) struct AttrTable {
 #[derive(Clone, Copy)]
 pub(crate) enum AttrDef {
     Method(MethodCall),
+    New(NewCall),
     ClassMethod(ClassMethodCall),
     Value(fn(&mut VM<'_>) -> Value),
 }
@@ -124,6 +128,7 @@ pub(crate) fn read_member<'h>(ty: Type, attr: &PyStr<'h>, instance: Option<&Valu
     let key = attr.static_string(vm)?;
     let (owner, definition) = ty.lookup_static_attr(key)?;
     let receiver = match definition {
+        AttrDef::New(_) => return Some(Value::Builtin(Builtins::New(owner))),
         AttrDef::Value(get) => return instance.is_none().then(|| get(vm)),
         AttrDef::ClassMethod(_) => Some(instance.map_or(Value::from(ty), |value| value.py_class(vm).to_value(vm.heap))),
         AttrDef::Method(_) => instance.map(|value| value.clone_with_heap(vm)),

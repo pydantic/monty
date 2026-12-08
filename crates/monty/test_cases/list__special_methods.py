@@ -1,3 +1,10 @@
+make = [].__new__
+assert make is list.__new__
+assert make.__self__ is list
+assert make.__name__ == '__new__'
+assert make.__qualname__ == 'list.__new__'
+assert make(list, [42]) == []
+
 items = list.__new__(list, [1])
 assert items == []
 assert list.__init__(items, (1, 2)) is None

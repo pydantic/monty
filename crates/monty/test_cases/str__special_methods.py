@@ -1,3 +1,10 @@
+make = ''.__new__
+assert make is str.__new__
+assert make.__self__ is str
+assert make.__name__ == '__new__'
+assert make.__qualname__ == 'str.__new__'
+assert make(str, 42) == '42'
+
 assert str.__new__(str) == ''
 assert str.__new__(str, b'abc', encoding='ascii') == 'abc'
 text = 'Å' + str(1234567890123456789)

@@ -273,6 +273,34 @@ Dynamic.self_ref = Dynamic
         .unwrap();
 }
 
+/// A saved constructor keeps its defining type across a host round trip and a session dump.
+#[test]
+fn native_new_preserves_its_owner() {
+    let mut repl = MontyRepl::new("new.py", ResourceTracker::default(), CompileOptions::default());
+    let methods = repl
+        .feed_run("(str.__new__, list.__new__)", vec![], PrintWriter::Disabled)
+        .unwrap();
+    repl.feed_run(
+        "text_new, list_new = methods\nby_method = {text_new: 'str', list_new: 'list'}",
+        vec![("methods".to_owned(), methods)],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let bytes = dump("new.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    restored
+        .feed_run(
+            "assert text_new is str.__new__ and list_new is list.__new__\n\
+         assert by_method[str.__new__] == 'str' and by_method[list.__new__] == 'list'\n\
+         assert text_new(str, 42) == '42' and list_new(list, [42]) == []",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
 /// Checks that the current-version fixture still loads and runs.
 /// If the format changed, check both compatibility directions against published releases
 /// before updating the fixture with `UPDATE_DUMP_FIXTURE=1 cargo test -p monty --test dump_compat`.

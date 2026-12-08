@@ -7,7 +7,10 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-use monty_types::{BuiltinsFunctions, MontyType, StringRepr, unstable::MontyNode};
+use monty_types::{
+    MontyType, StringRepr,
+    unstable::{BuiltinCallable, MontyNode},
+};
 use pyo3::prelude::*;
 
 /// Read-only proxy for a builtin function, or a type object outside the
@@ -65,7 +68,7 @@ impl PyMontyStdTypeProxy {
 #[derive(PartialEq)]
 pub(super) enum StdTypeRef {
     Type(MontyType),
-    Function(BuiltinsFunctions),
+    Function(BuiltinCallable),
 }
 
 impl StdTypeRef {

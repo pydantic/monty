@@ -1,7 +1,13 @@
 //! [`BuiltinsFunctions`] — the name-level identity of every interpreter-native
 //! Python builtin, carried by [`MontyObject::builtin_function`](crate::MontyObject::builtin_function).
 
-use strum::{Display, EnumString, FromRepr, IntoStaticStr, VariantNames};
+use std::{borrow::Cow, fmt, str::FromStr};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+use strum::{Display, EnumString, FromRepr, IntoStaticStr, ParseError, VariantNames};
+
+use crate::MontyType;
+
 /// Enumerates every interpreter-native Python builtin function.
 ///
 /// Listed alphabetically per <https://docs.python.org/3/library/functions.html>
@@ -12,7 +18,7 @@ use strum::{Display, EnumString, FromRepr, IntoStaticStr, VariantNames};
 /// Uses strum derives for automatic `Display`, `FromStr`, and `IntoStaticStr` implementations.
 /// All variants serialize to lowercase (e.g., `Print` -> "print").
 /// Explicit discriminants are bytecode operands and identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x8731_f09a_8fbf_343f)]
+#[monty_macros::explicit_discriminants(checksum = 0x907c_dada_d059_22db)]
 #[derive(
     Debug,
     Clone,
@@ -145,12 +151,50 @@ pub enum BuiltinsFunctions {
     Ascii = 43,
     /// `callable(obj, /)`, checks whether an object appears callable.
     Callable = 44,
-    /// Allocate an empty list through `list.__new__`.
-    #[strum(serialize = "list.__new__")]
-    #[serde(rename = "list.__new__")]
-    ListNew = 45,
-    /// Construct a string through `str.__new__`.
-    #[strum(serialize = "str.__new__")]
-    #[serde(rename = "str.__new__")]
-    StrNew = 46,
+}
+
+/// A builtin function crossing the host boundary, including a type's `__new__`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinCallable {
+    /// A named function with a bytecode operand.
+    Function(BuiltinsFunctions),
+    /// The defining type of a native `__new__` method.
+    New(MontyType),
+}
+
+impl fmt::Display for BuiltinCallable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Function(func) => func.fmt(f),
+            Self::New(owner) => write!(f, "{owner}.__new__"),
+        }
+    }
+}
+
+impl FromStr for BuiltinCallable {
+    type Err = ParseError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        if let Some(owner) = name.strip_suffix(".__new__").and_then(MontyType::from_type_name)
+            && matches!(owner, MontyType::Str | MontyType::List)
+        {
+            Ok(Self::New(owner))
+        } else {
+            name.parse().map(Self::Function)
+        }
+    }
+}
+
+impl Serialize for BuiltinCallable {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for BuiltinCallable {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Cow::<'de, str>::deserialize(deserializer)?
+            .parse()
+            .map_err(D::Error::custom)
+    }
 }

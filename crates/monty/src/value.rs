@@ -1272,6 +1272,7 @@ impl Value {
             Self::NotImplemented => Ok(Some(hash_named("singleton", "NotImplemented"))),
             Self::None => Ok(Some(hash_named("singleton", "None"))),
             Self::Builtin(Builtins::Function(function)) => Ok(Some(hash_named("builtin", (*function).into()))),
+            Self::Builtin(Builtins::New(owner)) => Ok(Some(hash_named("builtin.__new__", owner.name()))),
             // `type` was a builtin function before it joined the type table;
             // keeping that hash keeps stored dicts keyed by `type` valid.
             Self::Builtin(Builtins::Type(Type::Type)) => Ok(Some(hash_named("builtin", "type"))),
@@ -1392,6 +1393,17 @@ impl Value {
                     .map(CallResult::Value)
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
+            Self::Builtin(Builtins::New(owner)) => match attr.as_str(vm) {
+                "__name__" => {
+                    return Ok(CallResult::Value(Self::InternString(
+                        vm.interns.intern_static(StaticStrings::DunderNew),
+                    )));
+                }
+                "__qualname__" => return Ok(CallResult::Value(Self::from_str(format!("{owner}.__new__"), vm.heap))),
+                "__self__" => return Ok(CallResult::Value(Self::from(*owner))),
+                "__doc__" | "__module__" => return Ok(CallResult::Value(Self::None)),
+                _ => {}
+            },
             Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
                 "__name__" => {
                     let full_name: &'static str = (*func).into();

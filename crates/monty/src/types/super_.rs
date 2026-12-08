@@ -165,6 +165,7 @@ impl<'h> HeapRead<'h, Super> {
                             && let Some(definition) = (attrs.lookup)(key)
                         {
                             return Some(match definition {
+                                AttrDef::New(_) => Member::Value(Value::Builtin(Builtins::New(ty))),
                                 AttrDef::Value(get) => {
                                     let value = get(vm);
                                     self.bind_value(value, attr.as_str(vm), receiver_type, vm)

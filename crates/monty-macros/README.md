@@ -143,13 +143,15 @@ The sequence adapters handle length, ordering, concatenation and repetition for 
 In-place operations return the mutated receiver.
 A handwritten attribute and a `PyTrait` adapter cannot register the same key.
 
-Each annotation names its `StaticStrings` key explicitly:
+The attribute annotations are:
 
 - `#[pymethod(Sort)]` registers an instance method with a native receiver, `ArgValues`, and `&mut VM`.
   Methods return `RunResult<Value>` or `RunResult<CallResult>`; the adapter converts values and preserves suspension.
   Inherited methods are registered only on their defining base; MRO lookup supplies the owner for receiver validation.
 - `#[pyclassmethod(Fromkeys)]` registers `(StaticStrings, TypeRef, ArgValues, &mut VM) -> RunResult<CallResult>`.
   The adapter supplies the registered key and bound class, including calls through instances.
+- `#[pynew]` registers `__new__` with signature `(&mut VM, ArgValues) -> RunResult<Value>`.
+  Reading it through a class or instance returns the same callable. The caller passes the class explicitly.
 - `#[pyvalue(Min)]` registers `(&mut VM) -> Value`.
 
 `Receiver` declares the view borrowed from `PyValue`:

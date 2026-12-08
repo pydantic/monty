@@ -9,7 +9,7 @@ use std::{
 
 use monty_types::{
     BuiltinsFunctions, MontyException, MontyObject,
-    unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
+    unstable::{self, BuiltinCallable, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 use pyo3::{
     exceptions::{PyRecursionError, PyValueError},
@@ -212,7 +212,9 @@ impl<'a> Decoder<'a, '_> {
             },
             // `type` is the one builtin function on the host-class allowlist; every
             // other one crosses as a proxy carrying its name, never the host's callable
-            MontyNode::BuiltinFunction(BuiltinsFunctions::Type) => import_builtins(py)?.getattr(py, "type"),
+            MontyNode::BuiltinFunction(BuiltinCallable::Function(BuiltinsFunctions::Type)) => {
+                import_builtins(py)?.getattr(py, "type")
+            }
             MontyNode::BuiltinFunction(f) => std_type_proxy(py, StdTypeRef::Function(*f)),
             // a registered host class resolves to the original class object,
             // anything else to a read-only `MontyClassTypeProxy`

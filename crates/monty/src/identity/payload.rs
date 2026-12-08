@@ -16,6 +16,7 @@ const MAX_BYTES: usize = 14;
 pub(super) fn builtin(value: Builtins) -> u128 {
     match value {
         Builtins::Function(function) => indices_payload(&[0, function as u32]),
+        Builtins::New(owner) => indices_payload(&[3, owner.legacy_index()]),
         Builtins::Type(Type::Type) => indices_payload(&[0, BuiltinsFunctions::Type as u32]),
         Builtins::Type(ty) => match ty.exc_type() {
             Some(exception) => indices_payload(&[1, exception as u32]),

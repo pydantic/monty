@@ -2527,6 +2527,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.interns.get_string_id_by_name(name)?
             }
             Builtins::Type(type_) => self.interns.get_string_id_by_name(type_.builtin_name()?)?,
+            Builtins::New(_) => return None,
         };
 
         u16::try_from(name_id.index()).ok()

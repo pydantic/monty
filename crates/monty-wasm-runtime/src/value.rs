@@ -11,9 +11,11 @@ use std::borrow::Cow;
 
 use monty_proto::DEFAULT_MAX_DECODE_BYTES;
 use monty_types::{
-    BuiltinsFunctions, FileMode, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyTime, MontyTimeDelta,
-    MontyTimeZone, MontyType, MontyUuid,
-    unstable::{ClassEq, ClassHash, ClassTypeNode as MontyClassTypeNode, MontyGraph, MontyNode, NodeId},
+    FileMode, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyTime, MontyTimeDelta, MontyTimeZone,
+    MontyType, MontyUuid,
+    unstable::{
+        BuiltinCallable, ClassEq, ClassHash, ClassTypeNode as MontyClassTypeNode, MontyGraph, MontyNode, NodeId,
+    },
 };
 
 use crate::bindings::exports::pydantic::monty::worker::{
@@ -230,7 +232,7 @@ fn node_from_component(node: ValueNode) -> Result<MontyNode, String> {
         })),
         ValueNode::BuiltinFunction(value) => MontyNode::BuiltinFunction(
             value
-                .parse::<BuiltinsFunctions>()
+                .parse::<BuiltinCallable>()
                 .map_err(|_| format!("unknown builtin function {value:?}"))?,
         ),
         ValueNode::Path(value) => MontyNode::Path(value),

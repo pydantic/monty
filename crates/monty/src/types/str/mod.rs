@@ -28,7 +28,6 @@ use super::{
 };
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, StrArg},
-    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
@@ -318,30 +317,6 @@ impl<'h> PyStr<'h> {
             Self::Interned(id) => vm.interns.get_str(*id),
             Self::Inline(text) => text.as_str(),
             Self::Heap(heap_string) => heap_string.get(vm.heap).as_str(),
-        }
-    }
-}
-
-pub(crate) fn str_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (class, args) = match py_attrs::take_receiver(args) {
-        Ok(parts) => parts,
-        Err(args) => {
-            args.drop_with(vm);
-            return Err(ExcType::type_error("str.__new__(): not enough arguments"));
-        }
-    };
-    defer_drop!(class, vm);
-    match TypeRef::from_value(class, vm.heap) {
-        Some(TypeRef::Native(Type::Str)) => PyStr::init(vm, args),
-        Some(ty) => {
-            args.drop_with(vm);
-            let name = ty.dunder_name_ref(vm.heap, vm.interns);
-            str_method_type_error(vm, format_args!("str.__new__({name}): {name} is not a subtype of str"))
-        }
-        None => {
-            args.drop_with(vm);
-            let name = class.py_type_name_ref(vm);
-            str_method_type_error(vm, format_args!("str.__new__(X): X is not a type object ({name})"))
         }
     }
 }
@@ -761,9 +736,29 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::StrNew))
+    #[pynew]
+    fn __new__(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+        let (class, args) = match py_attrs::take_receiver(args) {
+            Ok(parts) => parts,
+            Err(args) => {
+                args.drop_with(vm);
+                return Err(ExcType::type_error("str.__new__(): not enough arguments"));
+            }
+        };
+        defer_drop!(class, vm);
+        match TypeRef::from_value(class, vm.heap) {
+            Some(TypeRef::Native(Type::Str)) => PyStr::init(vm, args),
+            Some(ty) => {
+                args.drop_with(vm);
+                let name = ty.dunder_name_ref(vm.heap, vm.interns);
+                str_method_type_error(vm, format_args!("str.__new__({name}): {name} is not a subtype of str"))
+            }
+            None => {
+                args.drop_with(vm);
+                let name = class.py_type_name_ref(vm);
+                str_method_type_error(vm, format_args!("str.__new__(X): X is not a type object ({name})"))
+            }
+        }
     }
 
     #[pymethod(DunderFormat)]

@@ -11,7 +11,6 @@ use super::{
 };
 use crate::{
     args::ArgValues,
-    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -131,31 +130,6 @@ impl List {
         if self.contains_refs {
             self.items.iter().filter_map(Value::ref_id).for_each(on_child);
         }
-    }
-}
-
-pub(crate) fn list_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (class, rest) = match py_attrs::take_receiver(args) {
-        Ok(parts) => parts,
-        Err(args) => {
-            args.drop_with(vm);
-            return Err(ExcType::type_error("list.__new__(): not enough arguments"));
-        }
-    };
-    rest.drop_with(vm);
-    defer_drop!(class, vm);
-    match TypeRef::from_value(class, vm.heap) {
-        Some(TypeRef::Native(Type::List)) => Ok(Value::allocate(List::default(), vm.heap)),
-        Some(ty) => {
-            let name = ty.dunder_name_ref(vm.heap, vm.interns);
-            let mut message = StringBuilder::new(vm.heap.tracker());
-            message.push_fmt(format_args!("list.__new__({name}): {name} is not a subtype of list"))?;
-            Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
-        }
-        None => Err(ExcType::type_error(format!(
-            "list.__new__(X): X is not a type object ({})",
-            class.py_type_name(vm)
-        ))),
     }
 }
 
@@ -1084,9 +1058,30 @@ pub(crate) struct PyListImpl;
 impl<'heap> PyAttrs<'heap> for PyListImpl {
     type Receiver = HeapObjectRead<'heap, List>;
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ListNew))
+    #[pynew]
+    fn __new__(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+        let (class, rest) = match py_attrs::take_receiver(args) {
+            Ok(parts) => parts,
+            Err(args) => {
+                args.drop_with(vm);
+                return Err(ExcType::type_error("list.__new__(): not enough arguments"));
+            }
+        };
+        rest.drop_with(vm);
+        defer_drop!(class, vm);
+        match TypeRef::from_value(class, vm.heap) {
+            Some(TypeRef::Native(Type::List)) => Ok(Value::allocate(List::default(), vm.heap)),
+            Some(ty) => {
+                let name = ty.dunder_name_ref(vm.heap, vm.interns);
+                let mut message = StringBuilder::new(vm.heap.tracker());
+                message.push_fmt(format_args!("list.__new__({name}): {name} is not a subtype of list"))?;
+                Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
+            }
+            None => Err(ExcType::type_error(format!(
+                "list.__new__(X): X is not a type object ({})",
+                class.py_type_name(vm)
+            ))),
+        }
     }
 
     #[pymethod(DunderInit)]

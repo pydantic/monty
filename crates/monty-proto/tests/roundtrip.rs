@@ -226,16 +226,16 @@ fn exception_and_type_values_round_trip() {
     ));
     let builtin = MontyObject::builtin_function_from_name("len").expect("len is a builtin");
     assert_value_round_trip(&builtin);
-    // A dotted builtin name must survive too: `object.__setattr__` is the one
-    // whose name is not just its lowercased variant, so it is the only variant
-    // that can drift between the strum and serde spellings.
-    let dotted =
-        MontyObject::builtin_function_from_name("object.__setattr__").expect("object.__setattr__ is a builtin");
-    assert_value_round_trip(&dotted);
-    assert_eq!(
-        serde_json::to_string(unstable::root_node(&dotted)).expect("serializes"),
-        r#"{"BuiltinFunction":"object.__setattr__"}"#
-    );
+    for name in ["object.__setattr__", "str.__new__", "list.__new__"] {
+        let method = MontyObject::builtin_function_from_name(name).unwrap();
+        assert_value_round_trip(&method);
+        let json = serde_json::to_string(unstable::root_node(&method)).unwrap();
+        assert_eq!(json, format!(r#"{{"BuiltinFunction":"{name}"}}"#));
+        assert_eq!(
+            serde_json::from_str::<unstable::MontyNode>(&json).unwrap(),
+            *unstable::root_node(&method)
+        );
+    }
 }
 
 #[test]
