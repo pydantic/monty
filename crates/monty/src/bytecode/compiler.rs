@@ -716,12 +716,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.emit_unpack_store(targets, *targets_position)?;
             }
             Node::OpAssign { target, op, value } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        target.position,
-                    ));
-                };
+                let opcode = operator_to_inplace_opcode(op);
                 self.compile_name(target)?;
                 self.compile_expr(value)?;
                 self.code.emit(opcode)?;
@@ -734,12 +729,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 value,
                 target_position,
             } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        *target_position,
-                    ));
-                };
+                let opcode = operator_to_inplace_opcode(op);
                 self.compile_expr(target)?;
                 self.compile_expr(index)?;
                 self.code.emit(Opcode::Dup2)?;
@@ -767,12 +757,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 value,
                 target_position,
             } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        *target_position,
-                    ));
-                };
+                let opcode = operator_to_inplace_opcode(op);
                 let name_id = *attr;
                 let name_idx = check_name_index_u16(name_id, *target_position)?;
                 // Stack: compile object, dup for later store, load attr, apply op, rotate, store
@@ -4375,28 +4360,28 @@ fn operator_to_opcode(op: &Operator) -> Opcode {
 
 /// Maps an `Operator` to its in-place (augmented assignment) `Opcode`.
 ///
-/// Returns `None` for `MatMult`: ordinary `@` supports user slots, but `@=` is
-/// still rejected. Returns `Some(opcode)` for all other valid augmented assignment operators.
+/// `@=` compiles to `BinaryMatMul`: no native type implements `@`, and user
+/// in-place dunders are not dispatched, so it is always the binary operator.
 ///
 /// # Panics
 ///
 /// Panics if called with `And` or `Or` operators, which cannot be used in augmented
 /// assignments (this would be a parser bug).
-fn operator_to_inplace_opcode(op: &Operator) -> Option<Opcode> {
+fn operator_to_inplace_opcode(op: &Operator) -> Opcode {
     match op {
-        Operator::Add => Some(Opcode::InplaceAdd),
-        Operator::Sub => Some(Opcode::InplaceSub),
-        Operator::Mult => Some(Opcode::InplaceMul),
-        Operator::Div => Some(Opcode::InplaceDiv),
-        Operator::FloorDiv => Some(Opcode::InplaceFloorDiv),
-        Operator::Mod => Some(Opcode::InplaceMod),
-        Operator::Pow => Some(Opcode::InplacePow),
-        Operator::BitAnd => Some(Opcode::InplaceAnd),
-        Operator::BitOr => Some(Opcode::InplaceOr),
-        Operator::BitXor => Some(Opcode::InplaceXor),
-        Operator::LShift => Some(Opcode::InplaceLShift),
-        Operator::RShift => Some(Opcode::InplaceRShift),
-        Operator::MatMult => None,
+        Operator::Add => Opcode::InplaceAdd,
+        Operator::Sub => Opcode::InplaceSub,
+        Operator::Mult => Opcode::InplaceMul,
+        Operator::Div => Opcode::InplaceDiv,
+        Operator::FloorDiv => Opcode::InplaceFloorDiv,
+        Operator::Mod => Opcode::InplaceMod,
+        Operator::Pow => Opcode::InplacePow,
+        Operator::BitAnd => Opcode::InplaceAnd,
+        Operator::BitOr => Opcode::InplaceOr,
+        Operator::BitXor => Opcode::InplaceXor,
+        Operator::LShift => Opcode::InplaceLShift,
+        Operator::RShift => Opcode::InplaceRShift,
+        Operator::MatMult => Opcode::BinaryMatMul,
         Operator::And | Operator::Or => {
             unreachable!("And/Or operators cannot be used in augmented assignment")
         }

@@ -12,7 +12,7 @@
 //! Custom serde serializes only the pattern source and flags, recompiling the regex
 //! on deserialization. This supports Monty's snapshot/restore feature.
 
-use std::{cell::OnceCell, cmp::Ordering, fmt::Write, iter, rc::Rc};
+use std::{cell::OnceCell, cmp::Ordering, fmt::Write, iter, ops::Range, rc::Rc};
 
 use fancy_regex::{
     BytesMode, Captures, CompileError, Error as RegexError, Expr, Input, Regex, RegexInput, RegexOptionsBuilder,
@@ -29,14 +29,14 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{HEAP_ENTRY_SIZE, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
-    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
+    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, SubStep, VERBOSE, finish_sub, is_callable_repl},
     py_attrs::PyAttrs,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef,
         re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
-        str::{InlineStr, PyStr},
+        str::{InlineStr, PyStr, clamped_range},
         tuple::{TupleVec, tuple_items_allocation_size},
     },
     value::{VALUE_SIZE, Value},
@@ -62,7 +62,7 @@ pub(crate) struct RePattern {
     flags: u16,
     /// The compiled regex used for both unanchored searches and `match()`.
     compiled: Regex,
-    /// Lazy `\A(?:pattern)\z` variant for `fullmatch()`.
+    /// Lazy `(?:pattern)\z` variant for `fullmatch()`, run as an anchored search.
     compiled_fullmatch: OnceCell<Regex>,
     /// Lazy non-empty retry for a standalone pattern; `None` keeps it local to each scan.
     compiled_nonempty: Option<OnceCell<Option<Rc<Regex>>>>,
@@ -152,7 +152,7 @@ impl RePattern {
         }
     }
 
-    /// Returns the `\A(?:pattern)\z` regex for `fullmatch()`, compiling on first use.
+    /// Returns the `(?:pattern)\z` regex for `fullmatch()`, compiling on first use.
     fn fullmatch_regex(&self, tracker: &ResourceTracker) -> RunResult<&Regex> {
         if let Some(regex) = self.compiled_fullmatch.get() {
             return Ok(regex);
@@ -221,24 +221,42 @@ impl RePattern {
     /// `subject` is the subject `Value` (stored by the match); `text` is its
     /// borrowed contents. Returns a `ReMatch` heap object, or `Value::None`.
     pub fn search(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        self.find_match(&self.compiled, subject, RegexInput::new(&text), heap)
+        self.find_in_span(PatternFind::Search, subject, text, 0..text.len(), heap)
     }
 
     /// `pattern.match(string)` — match at the start of the string.
     pub fn match_start(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        self.find_match(&self.compiled, subject, RegexInput::new(&text).anchored(true), heap)
+        self.find_in_span(PatternFind::Match, subject, text, 0..text.len(), heap)
     }
 
     /// `pattern.fullmatch(string)` — match the entire string.
     ///
-    /// Uses a pre-compiled `\A(?:pattern)\z` regex to correctly handle alternations.
-    /// For example, `fullmatch('a|ab', 'ab')` correctly matches `ab` because the
-    /// anchors force the engine to try all alternatives for a full-string match.
-    ///
-    /// Returns a `ReMatch` heap object on success, or `Value::None` if no match.
+    /// An anchored search with `(?:pattern)\z` tries every alternative, so
+    /// `fullmatch('a|ab', 'ab')` matches `ab` rather than failing after `a`.
     pub fn fullmatch(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        let regex = self.fullmatch_regex(heap.tracker())?;
-        self.find_match(regex, subject, RegexInput::new(&text), heap)
+        self.find_in_span(PatternFind::Fullmatch, subject, text, 0..text.len(), heap)
+    }
+
+    /// Runs `find` once over the byte range `span`, as CPython does for `pos` and `endpos`.
+    ///
+    /// The text after the span is cut off, so `$` matches at its end, while the text before
+    /// it stays visible: lookbehinds and `\b` see it, and `^` does not match at its start.
+    fn find_in_span(
+        &self,
+        find: PatternFind,
+        subject: &Value,
+        text: ReInput<'_>,
+        span: Range<usize>,
+        heap: &HeapReader<'_>,
+    ) -> RunResult<Value> {
+        let (regex, anchored) = match find {
+            PatternFind::Search => (&self.compiled, false),
+            PatternFind::Match => (&self.compiled, true),
+            PatternFind::Fullmatch => (self.fullmatch_regex(heap.tracker())?, true),
+        };
+        let haystack = text.slice(0, span.end);
+        let input = RegexInput::new(&haystack).from_pos(span.start).anchored(anchored);
+        self.find_match(regex, subject, input, heap)
     }
 
     /// Returns matches, one capture per match, or tuples of captures, depending on the group count.
@@ -261,8 +279,26 @@ impl RePattern {
         allocate_slices(text, &spans, groups, heap)
     }
 
+    /// The work shared by `re.sub` and `Pattern.sub`: a template `repl` is expanded here, while a callable one
+    /// leaves the matches for [`finish_sub`] to call it on.
+    pub(crate) fn sub_step(
+        &self,
+        repl: &Value,
+        subject: &Value,
+        count: Option<usize>,
+        vm: &VM<'_>,
+        invalid_subject: impl FnOnce() -> RunError,
+    ) -> RunResult<SubStep> {
+        if is_callable_repl(repl, vm) {
+            self.sub_parts(subject, count, vm, invalid_subject)
+                .map(SubStep::CallRepl)
+        } else {
+            self.sub(repl, subject, count, vm, invalid_subject).map(SubStep::Done)
+        }
+    }
+
     /// Validates the template before the subject, even for a negative count.
-    pub(crate) fn sub(
+    fn sub(
         &self,
         repl: &Value,
         subject: &Value,
@@ -270,13 +306,8 @@ impl RePattern {
         vm: &VM<'_>,
         invalid_subject: impl FnOnce() -> RunError,
     ) -> RunResult<Value> {
-        let repl = ReInput::from_value(repl, vm).ok_or_else(|| {
-            if repl.is_callable(vm) {
-                ExcType::type_error("callable replacement is not yet supported in re.sub()")
-            } else {
-                ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm))
-            }
-        })?;
+        let repl = ReInput::from_value(repl, vm)
+            .ok_or_else(|| ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm)))?;
         let heap = &*vm.heap;
         let tracker = heap.tracker();
         let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
@@ -353,15 +384,70 @@ impl RePattern {
     /// Unlike CPython's lazy `callable_iterator`, every match is found and built when
     /// `finditer` is called, so errors are raised by the call itself, `next()` on the
     /// result raises `TypeError`, and the list can be iterated again.
-    ///
-    /// The scan records each match's spans in one flat buffer, so its growth checks
-    /// see the whole cost, and a scan error leaves no half-built match objects behind.
-    /// The build pass that follows is preflighted as a whole, since it cannot stop
-    /// part way without leaking the matches it has built.
     pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
+        let spans = self.scan_matches(text, usize::MAX, 0, heap)?;
+        // Every match shares one refcounted subject reference, not a copy each.
+        let byte_offsets = text.byte_offsets();
+        let results = spans
+            .chunks_exact(self.compiled.captures_len())
+            .map(|spans| self.build_match(spans, subject, byte_offsets, heap))
+            .collect();
+        Ok(List::allocate(results, heap))
+    }
+
+    /// The matches `sub` with a callable `repl` replaces, at most `count` (0 for all), as the list
+    /// `[text, match, text, ..., match, text]`: the subject's text between them alternating with
+    /// the matches, for the frozen loop in `modules::re` to call `repl` on each match.
+    ///
+    /// Returns `None` for a negative count, after checking the subject's type.
+    fn sub_parts(
+        &self,
+        subject: &Value,
+        count: Option<usize>,
+        vm: &VM<'_>,
+        invalid_subject: impl FnOnce() -> RunError,
+    ) -> RunResult<Option<Value>> {
+        let text = self.subject_input(subject, vm, invalid_subject)?;
+        let Some(count) = count else {
+            return Ok(None);
+        };
+        let heap = &*vm.heap;
+        let limit = if count == 0 { usize::MAX } else { count };
+        let per_segment = VALUE_SIZE + HEAP_ENTRY_SIZE;
+        let spans = self.scan_matches(text, limit, per_segment, heap)?;
+        heap.tracker()
+            .check_allocation(text.len().saturating_add(per_segment))?;
+        let byte_offsets = text.byte_offsets();
+        let stride = self.compiled.captures_len();
+        // `spans` holds `stride` entries per match; `parts` holds two values per match plus the tail.
+        let mut parts = Vec::with_capacity(spans.len() / stride * 2 + 1);
+        let mut last_end = 0;
+        for spans in spans.chunks_exact(stride) {
+            let (start, end) = spans[0].expect("group 0 always takes part in a match");
+            parts.push(text.slice(last_end, start).copy_value(heap));
+            parts.push(self.build_match(spans, subject, byte_offsets, heap));
+            last_end = end;
+        }
+        parts.push(text.slice(last_end, text.len()).copy_value(heap));
+        Ok(Some(List::allocate(parts, heap)))
+    }
+
+    /// Finds up to `limit` matches, returning each one's capture spans in one flat buffer.
+    ///
+    /// The buffer's growth checks see the whole scan, and a scan error leaves no half-built
+    /// match objects behind. The build pass that follows is preflighted here as a whole,
+    /// with `extra_per_match` bytes for whatever the caller builds beside each match,
+    /// since it cannot stop part way without leaking the values it has built.
+    fn scan_matches(
+        &self,
+        text: ReInput<'_>,
+        limit: usize,
+        extra_per_match: usize,
+        heap: &HeapReader<'_>,
+    ) -> RunResult<Vec<Option<Span>>> {
         let stride = self.compiled.captures_len();
         let mut spans = Vec::new();
-        for (count, caps) in self.captures(&text, heap.tracker()).enumerate() {
+        for (count, caps) in self.captures(&text, heap.tracker()).take(limit).enumerate() {
             let caps = caps?;
             heap.tracker().check_time_every(count)?;
             heap.tracker()
@@ -376,15 +462,10 @@ impl RePattern {
             .capture_names()
             .flatten()
             .fold((0, 0), |(count, len), name| (count + 1, len + name.len()));
-        let per_match = VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len);
+        let per_match =
+            VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len) + extra_per_match;
         heap.tracker().check_allocation(count.saturating_mul(per_match))?;
-        // Every match shares one refcounted subject reference, not a copy each.
-        let byte_offsets = text.byte_offsets();
-        let results = spans
-            .chunks_exact(stride)
-            .map(|spans| self.build_match(spans, subject, byte_offsets, heap))
-            .collect();
-        Ok(List::allocate(results, heap))
+        Ok(spans)
     }
 
     /// Visits matches without collecting captures.
@@ -668,6 +749,84 @@ struct PatternSubArgs {
     count: Option<Value>,
 }
 
+/// Declares the argument shapes of `Pattern.search`, `match` and `fullmatch`:
+/// `(string, pos=0, endpos=sys.maxsize)`. They differ only in the name `FromArgs`
+/// puts in error messages; `match` uses `prefixmatch`, which it aliases in CPython 3.15.
+///
+/// See `PatternSubArgs` for why `string` uses `static_string`.
+macro_rules! pattern_find_args {
+    ($($args:ident = $name:tt),* $(,)?) => {$(
+        #[derive(FromArgs)]
+        #[from_args(name = $name, style = c_named, at_most_total)]
+        struct $args {
+            #[from_args(static_string = "StringAttr")]
+            string: Value,
+            #[from_args(default = Value::Int(0))]
+            pos: Value,
+            #[from_args(default = Value::Int(i64::MAX))]
+            endpos: Value,
+        }
+    )*};
+}
+
+pattern_find_args!(
+    PatternSearchArgs = "search",
+    PatternMatchArgs = "prefixmatch",
+    PatternFullmatchArgs = "fullmatch",
+);
+
+/// Declares `Pattern.findall(string)` and `finditer(string)`; Monty does not accept their `pos` and `endpos`.
+macro_rules! pattern_scan_args {
+    ($($args:ident = $name:tt),* $(,)?) => {$(
+        #[derive(FromArgs)]
+        #[from_args(name = $name, style = c_named)]
+        struct $args {
+            #[from_args(static_string = "StringAttr")]
+            string: Value,
+        }
+    )*};
+}
+
+pattern_scan_args!(PatternFindallArgs = "findall", PatternFinditerArgs = "finditer");
+
+/// Which single-match method [`RePattern::find_in_span`] runs.
+#[derive(Clone, Copy)]
+enum PatternFind {
+    Search,
+    Match,
+    Fullmatch,
+}
+
+/// Shared body of `Pattern.search`, `match` and `fullmatch` once their arguments are bound.
+///
+/// CPython converts `pos` and `endpos` while parsing arguments, before it checks `string`.
+fn find_with_args<'h>(
+    pattern: &HeapRead<'h, RePattern>,
+    find: PatternFind,
+    string: Value,
+    pos: Value,
+    endpos: Value,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    defer_drop!(string, vm);
+    defer_drop!(pos, vm);
+    defer_drop!(endpos, vm);
+    let pos = pos.as_int(vm)?;
+    let endpos = endpos.as_int(vm)?;
+    let pattern = pattern.get(vm.heap);
+    let text = pattern.method_subject(string, vm)?;
+    let span = match text {
+        ReInput::Str(_) => PyStr::from_value(string, vm)
+            .expect("method_subject accepted a str")
+            .clamped_byte_range(pos, endpos, vm)?,
+        ReInput::Bytes(bytes) => clamped_range(pos, endpos, bytes.len()),
+    };
+    match span {
+        Some(span) => pattern.find_in_span(find, string, text, span, vm.heap),
+        None => Ok(Value::None),
+    }
+}
+
 /// Argument shape for `Pattern.split(string, maxsplit=0)`.
 ///
 /// See `PatternSubArgs` for why `string` uses `static_string`.
@@ -728,10 +887,10 @@ pub(crate) fn extract_count(val: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
     }
 }
 
-/// Wraps all alternatives in absolute anchors. The newline ends any trailing
+/// Wraps all alternatives before an absolute end anchor; callers anchor the start. The newline ends any trailing
 /// verbose comment, and `(?x)` keeps it from becoming a literal otherwise.
 fn fullmatch_source(pattern: &str, tracker: &ResourceTracker) -> RunResult<String> {
-    const PREFIX: &str = "\\A(?:";
+    const PREFIX: &str = "(?:";
     const SUFFIX: &str = "(?x)\n)\\z";
     let len = pattern.len().saturating_add(PREFIX.len() + SUFFIX.len());
     let mut source = StringBuilder::with_capacity(len, tracker)?;
@@ -807,31 +966,25 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
     #[pymethod(Search)]
     fn search<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let arg = args.get_one_arg("Pattern.search", vm.heap)?;
-        defer_drop!(arg, vm);
-        let pattern = value.get(vm.heap);
-        pattern.search(arg, pattern.method_subject(arg, vm)?, vm.heap)
+        let PatternSearchArgs { string, pos, endpos } = PatternSearchArgs::from_args(args, vm)?;
+        find_with_args(value, PatternFind::Search, string, pos, endpos, vm)
     }
 
     #[pymethod(Match)]
     fn r#match<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let arg = args.get_one_arg("Pattern.match", vm.heap)?;
-        defer_drop!(arg, vm);
-        let pattern = value.get(vm.heap);
-        pattern.match_start(arg, pattern.method_subject(arg, vm)?, vm.heap)
+        let PatternMatchArgs { string, pos, endpos } = PatternMatchArgs::from_args(args, vm)?;
+        find_with_args(value, PatternFind::Match, string, pos, endpos, vm)
     }
 
     #[pymethod(Fullmatch)]
     fn fullmatch<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let arg = args.get_one_arg("Pattern.fullmatch", vm.heap)?;
-        defer_drop!(arg, vm);
-        let pattern = value.get(vm.heap);
-        pattern.fullmatch(arg, pattern.method_subject(arg, vm)?, vm.heap)
+        let PatternFullmatchArgs { string, pos, endpos } = PatternFullmatchArgs::from_args(args, vm)?;
+        find_with_args(value, PatternFind::Fullmatch, string, pos, endpos, vm)
     }
 
     #[pymethod(Findall)]
     fn findall<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let arg = args.get_one_arg("Pattern.findall", vm.heap)?;
+        let PatternFindallArgs { string: arg } = PatternFindallArgs::from_args(args, vm)?;
         defer_drop!(arg, vm);
         let pattern = value.get(vm.heap);
         pattern.findall(pattern.method_subject(arg, vm)?, vm.heap)
@@ -841,7 +994,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
     ///
     /// Supports `count` as either positional or keyword argument.
     #[pymethod(Sub)]
-    fn sub<'h>(pattern: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    fn sub<'h>(pattern: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let PatternSubArgs {
             repl: repl_val,
             string: string_val,
@@ -851,9 +1004,9 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         defer_drop!(string_val, vm);
 
         let count = extract_count(count_val, vm)?;
-        pattern
-            .get(vm.heap)
-            .sub(repl_val, string_val, count, vm, || method_subject_error(string_val, vm))
+        let pattern = pattern.get(vm.heap);
+        let step = pattern.sub_step(repl_val, string_val, count, vm, || method_subject_error(string_val, vm))?;
+        finish_sub(step, repl_val, string_val, vm)
     }
 
     /// Handles `pattern.split(string, maxsplit=0)` argument extraction and dispatch.
@@ -874,7 +1027,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
     #[pymethod(Finditer)]
     fn finditer<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let arg = args.get_one_arg("Pattern.finditer", vm.heap)?;
+        let PatternFinditerArgs { string: arg } = PatternFinditerArgs::from_args(args, vm)?;
         defer_drop!(arg, vm);
         let pattern = value.get(vm.heap);
         pattern.finditer(arg, pattern.method_subject(arg, vm)?, vm.heap)

@@ -135,6 +135,7 @@ Known caret divergences:
     binary expression.
 
 Monty never emits CPython's `Did you mean: '...'?` suggestions on
-`NameError`/`AttributeError`. This divergence is invisible to the test
+`NameError`/`AttributeError`, nor the `Did you mean 'name'?` that CPython adds to an unexpected keyword argument
+error. This divergence is invisible to the test
 suite: `scripts/run_traceback.py` strips the suggestions from CPython's output
 before comparison, so traceback tests cannot catch it.

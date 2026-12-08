@@ -355,6 +355,24 @@ fn split_suffix(name: &str) -> (&str, &str) {
 }
 
 /// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
+/// Declares `PurePath.with_name(name)`, `with_stem(stem)` and `with_suffix(suffix)`.
+macro_rules! path_with_args {
+    ($($args:ident = $name:tt { $field:ident: $string:tt }),* $(,)?) => {$(
+        #[derive(FromArgs)]
+        #[from_args(name = $name, style = def)]
+        struct $args {
+            #[from_args(static_string = $string)]
+            $field: Value,
+        }
+    )*};
+}
+
+path_with_args!(
+    PathWithNameArgs = "PurePath.with_name" { name: "Name" },
+    PathWithStemArgs = "PurePath.with_stem" { stem: "Stem" },
+    PathWithSuffixArgs = "PurePath.with_suffix" { suffix: "Suffix" },
+);
+
 #[derive(FromArgs)]
 #[from_args(name = "Path.glob", style = def)]
 struct PathGlobArgs {
@@ -713,7 +731,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithName)]
     fn with_name<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            let name_val = args.get_one_arg("with_name", vm.heap)?;
+            let PathWithNameArgs { name: name_val } = PathWithNameArgs::from_args(args, vm)?;
             defer_drop!(name_val, vm);
             let name = name_val.try_as_str(vm)?.to_owned();
             let result = this
@@ -728,7 +746,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithStem)]
     fn with_stem<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            let stem_val = args.get_one_arg("with_stem", vm.heap)?;
+            let PathWithStemArgs { stem: stem_val } = PathWithStemArgs::from_args(args, vm)?;
             defer_drop!(stem_val, vm);
             let stem = stem_val.try_as_str(vm)?.to_owned();
             let result = this
@@ -743,7 +761,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithSuffix)]
     fn with_suffix<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            let suffix_val = args.get_one_arg("with_suffix", vm.heap)?;
+            let PathWithSuffixArgs { suffix: suffix_val } = PathWithSuffixArgs::from_args(args, vm)?;
             defer_drop!(suffix_val, vm);
             let suffix = suffix_val.try_as_str(vm)?.to_owned();
             let result = this

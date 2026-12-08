@@ -1137,6 +1137,9 @@ pub enum StaticStrings {
     /// `Decimal.__complex__()`.
     #[strum(serialize = "__complex__")]
     DunderComplex,
+    /// `dict.__contains__()`, `set.__contains__()` and `frozenset.__contains__()`.
+    #[strum(serialize = "__contains__")]
+    DunderContains,
     /// `__context__` of an exception: the one being handled when it was raised.
     #[strum(serialize = "__context__")]
     DunderContext,
@@ -1418,6 +1421,8 @@ pub enum StaticStrings {
     Encoding,
     /// `match.end()` method
     End,
+    /// `endpos` parameter of `Pattern.search()`, `match()` and `fullmatch()`.
+    Endpos,
     /// `endswith()` method, shared by `str` and `bytes`.
     Endswith,
     #[strum(serialize = "ENETDOWN")]
@@ -2565,6 +2570,8 @@ pub enum StaticStrings {
     Popleft,
     /// `population` parameter of `random.choices()` and `random.sample()`.
     Population,
+    /// `pos` parameter of `Pattern.search()`, `match()` and `fullmatch()`.
+    Pos,
     /// Value of `os.name`.
     Posix,
     /// Module name for `import posixpath`, and the name `os.path` reports.

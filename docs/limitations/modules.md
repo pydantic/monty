@@ -109,11 +109,6 @@ They differ from CPython's modules in how they are loaded:
 - The host is never asked for these names, so neither a host module nor a same-named `.py` file in the working
     directory can shadow them; in CPython a script's directory comes before the standard library on `sys.path`.
 
-Monty patches `keyword.iskeyword` and `keyword.issoftkeyword` to be Python functions, where CPython binds
-`frozenset.__contains__`.
-A wrong argument count raises `TypeError: iskeyword() missing 1 required positional argument: 's'` (CPython:
-`frozenset.__contains__() takes exactly one argument (0 given)`), and their `repr()` differs.
-
 `stat` always uses the pure-Python definitions.
 The type checker resolves `_stat` for the `stat` stub, but the runtime reserves the name: `import _stat` raises
 `ModuleNotFoundError` without consulting the host.
