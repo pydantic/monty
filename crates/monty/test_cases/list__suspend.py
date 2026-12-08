@@ -53,13 +53,13 @@ class Bad(Source):
 
 try:
     list(Bad())
-    assert False
+    assert False, 'list accepted a failing iterator'
 except ValueError as exc:
     assert str(exc) == 'failed'
 
 try:
     tuple(Bad())
-    assert False
+    assert False, 'tuple accepted a failing iterator'
 except ValueError as exc:
     assert str(exc) == 'failed'
 
@@ -89,7 +89,7 @@ def pairs():
 assert dict(pairs(), third=3) == {'first': 1, 'second': 2, 'third': 3}
 try:
     dict(iter([('ok', 1), ('short',)]))
-    assert False
+    assert False, 'dict accepted a one-item pair'
 except ValueError as exc:
     assert str(exc) == 'dictionary update sequence element #1 has length 1; 2 is required'
 
@@ -101,7 +101,27 @@ class Pair:
 
 
 assert dict([Pair()]) == {'inner': 7}
+assert defaultdict(int, [Pair()]) == {'inner': 7}
 
+
+class ReplacesPair:
+    def __hash__(self):
+        rows[1] = Pair()
+        return 1
+
+
+for build in (dict, lambda source: defaultdict(int, source)):
+    rows = [(ReplacesPair(), 1), ('old', 2)]
+    result = build(rows)
+    assert result['inner'] == 7 and 'old' not in result
+
+
+class IndexByte:
+    def __index__(self):
+        return 255
+
+
+assert bytes(x for x in (False, IndexByte(), True)) == b'\x00\xff\x01'
 assert bytes(Source()) == b'\x01\x02\x03'
 events = []
 
@@ -115,7 +135,7 @@ def bad_bytes():
 
 try:
     bytes(bad_bytes())
-    assert False
+    assert False, 'bytes accepted an item outside 0..255'
 except ValueError:
     pass
 assert events == ['first']
@@ -136,7 +156,7 @@ for constructor, bad in ((set, []), (frozenset, []), (Counter, []), (dict, ([], 
 
     try:
         constructor(invalid_first())
-        assert False
+        assert False, f'{constructor.__name__} accepted an invalid first item'
     except TypeError:
         pass
     assert observed == ['first']

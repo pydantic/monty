@@ -892,7 +892,7 @@ impl Set {
         // Suspendable path
         // Hash each item before advancing the iterator again.
         let (source, vm) = input.into_parts();
-        vm.call_frozen_exact(FrozenFunction::Set, [source, Value::Builtin(Builtins::Type(Type::Set))])
+        vm.call_frozen_exact(FrozenFunction::Set, [source])
     }
 
     /// Runs synchronously when iteration needs no Python execution or suspension.
@@ -1513,11 +1513,7 @@ impl FrozenSet {
         let (source, vm) = input.into_parts();
         vm.call_frozen_exact(
             FrozenFunction::FrozenSet,
-            [
-                source,
-                Value::Builtin(Builtins::Type(Type::Set)),
-                Value::Builtin(Builtins::Type(Type::FrozenSet)),
-            ],
+            [source, Value::Builtin(Builtins::Type(Type::FrozenSet))],
         )
     }
 

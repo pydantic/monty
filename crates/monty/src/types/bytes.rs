@@ -79,11 +79,12 @@ use crate::{
     codecs::Codec,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    frozen::FrozenFunction,
+    frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView, heap_read_ref_as_field},
     identity::Identity,
     intern::{BytesId, StaticStrings},
+    modules::ModuleFunctions,
     percent_format::{copy_bytes_template, percent_format_bytes},
     py_attrs::PyAttrs,
     py_value::PyValue,
@@ -213,7 +214,7 @@ impl Bytes {
                 source,
                 Value::Builtin(Builtins::Type(Type::Iterator)),
                 Value::Builtin(Builtins::Type(Type::BytesIo)),
-                Value::Builtin(Builtins::Type(Type::Bytes)),
+                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AppendByte)),
                 Value::Builtin(Builtins::Type(Type::TypeError)),
                 Value::Builtin(Builtins::Type(Type::Type)),
                 Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
@@ -323,16 +324,7 @@ pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> R
     while let Some(item) = iterator.py_next(vm)? {
         let byte = {
             defer_drop!(item, vm);
-            let index_val = item.py_index(vm)?;
-            defer_drop!(index_val, vm);
-            match index_val {
-                Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range())?,
-                Value::Bool(b) => u8::from(*b),
-                _ => index_val
-                    .as_long_int(vm)
-                    .and_then(ToPrimitive::to_u8)
-                    .ok_or_else(ExcType::value_error_bytes_range)?,
-            }
+            index_byte(item, vm)?
         };
         vm.heap.tracker().check_growth(bytes.len(), bytes.capacity(), 1)?;
         bytes.push(byte);
@@ -341,6 +333,20 @@ pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> R
     }
 
     Ok(bytes)
+}
+
+/// Converts one item from an iterable passed to `bytes()`.
+pub(crate) fn index_byte(item: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
+    let index = item.py_index(vm)?;
+    defer_drop!(index, vm);
+    match index {
+        Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range()),
+        Value::Bool(b) => Ok(u8::from(*b)),
+        _ => index
+            .as_long_int(vm)
+            .and_then(ToPrimitive::to_u8)
+            .ok_or_else(ExcType::value_error_bytes_range),
+    }
 }
 
 /// Argument shape for `bytes(source=..., encoding=..., errors=...)`, all

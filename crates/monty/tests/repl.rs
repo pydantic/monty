@@ -3640,6 +3640,10 @@ import collections
 import io
 import itertools
 mapping = {'a': 1, 'b': 2}
+for pairs in ([('a', 1), ('b', 2)], zip(mapping, (1, 2)), mapping.items()):
+    assert dict(pairs) == mapping
+    result = collections.defaultdict(int, pairs, b=3)
+    assert result == {'a': 1, 'b': 3} and result.default_factory is int
 assert collections.Counter(collections.Counter(a=3))['a'] == 3
 assert collections.Counter(collections.defaultdict(int, a=3))['a'] == 3
 sources = [

@@ -783,6 +783,20 @@ with open(root / 'iter_empty.txt') as f:
     for line in f:
         assert False, 'empty file yielded a line'
 
+# Synchronous list collection needs the file buffer to be loaded first.
+if is_monty:
+    with open(root / 'iter.txt') as f:
+        try:
+            list._sync(f)
+            assert False, 'synchronous list collection consumed an unread file'
+        except NotImplementedError as exc:
+            assert (
+                str(exc)
+                == 'iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it'
+            )
+        f.seek(0)
+        assert list._sync(f) == ['first\n', 'second\n', 'third']
+
 # list() loads an unread file on its first step.
 with open(root / 'iter.txt') as f:
     assert list(f) == ['first\n', 'second\n', 'third']

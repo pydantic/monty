@@ -36,20 +36,14 @@ def __monty_tuple(object, tuple_type):
 
 /// Inserts each item before advancing the source again.
 pub(crate) const SET_SOURCE: &str = r"
-def __monty_set(object, set_type):
-    result = set_type()
-    for item in object:
-        result.add(item)
-    return result
+def __monty_set(object):
+    return {item for item in object}
 ";
 
 /// Builds immutable storage after inserting all items.
 pub(crate) const FROZENSET_SOURCE: &str = r"
-def __monty_frozenset(object, set_type, frozen_type):
-    result = set_type()
-    for item in object:
-        result.add(item)
-    return frozen_type(result)
+def __monty_frozenset(object, frozen_type):
+    return frozen_type({item for item in object})
 ";
 
 /// Appends items as they arrive, respecting the deque's bound.
@@ -86,7 +80,7 @@ def __monty_dict(object, extras, dict_type, value_error):
 
 /// Validates each byte before advancing the source.
 pub(crate) const BYTES_SOURCE: &str = r#"
-def __monty_bytes(object, iter_type, buffer_type, bytes_type, type_error, type_type, next_fn, stop_iteration):
+def __monty_bytes(object, iter_type, buffer_type, append_byte, type_error, type_type, next_fn, stop_iteration):
     try:
         iterator = iter_type(object)
     except type_error:
@@ -97,7 +91,7 @@ def __monty_bytes(object, iter_type, buffer_type, bytes_type, type_error, type_t
             item = next_fn(iterator)
         except stop_iteration:
             break
-        result.write(bytes_type((item,)))
+        append_byte(result, item)
     return result.getvalue()
 "#;
 
