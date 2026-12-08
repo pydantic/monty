@@ -36,7 +36,7 @@ use std::{fmt, iter};
 
 use monty_types::{ResourceError, ResourceTracker};
 
-use crate::{exception_private::RunResult, heap::Heap, value::Value};
+use crate::{exception_private::RunResult, heap::Heap, value::Value, vec_builder::VecBuilder};
 
 /// Resource-tracked builder for a `String`.
 ///
@@ -214,8 +214,8 @@ impl<'t> StringBuilder<'t> {
 /// Resource-tracked builder for a `Vec<u8>`: the [`StringBuilder`]
 /// counterpart for byte output, with the same preflighted 2× growth.
 pub struct BytesBuilder<'t> {
-    inner: Vec<u8>,
-    tracker: &'t ResourceTracker,
+    inner: VecBuilder<'t, u8>,
+    fill_chunks: usize,
 }
 
 impl<'t> BytesBuilder<'t> {
@@ -225,39 +225,33 @@ impl<'t> BytesBuilder<'t> {
 
     /// Existing capacity is already tracker-accounted; only later growth needs preflight.
     pub fn from_existing(inner: Vec<u8>, tracker: &'t ResourceTracker) -> Self {
-        Self { inner, tracker }
+        Self {
+            inner: VecBuilder::from_existing(inner, tracker),
+            fill_chunks: 0,
+        }
     }
 
     /// Creates a builder with `capacity` bytes reserved up front, after one tracker check.
-    pub fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> Result<Self, ResourceError> {
-        tracker.check_allocation(capacity)?;
-        check_string_capacity(capacity)?;
+    pub fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> RunResult<Self> {
         Ok(Self {
-            inner: Vec::with_capacity(capacity),
-            tracker,
+            inner: VecBuilder::with_capacity(capacity, tracker)?,
+            fill_chunks: 0,
         })
     }
 
     /// Appends a byte slice after checking any required capacity increase.
-    pub fn push_slice(&mut self, bytes: &[u8]) -> Result<(), ResourceError> {
-        let needed = self.inner.len().saturating_add(bytes.len());
-        self.ensure(needed)?;
-        self.inner.extend_from_slice(bytes);
-        Ok(())
+    pub fn push_slice(&mut self, bytes: &[u8]) -> RunResult<()> {
+        self.inner.extend_from_slice(bytes)
     }
 
-    /// Appends `count` copies of `byte`, in chunks with the tracker's clock
-    /// polled between them so a wide padding request stays interruptible.
-    pub fn push_repeated(&mut self, byte: u8, count: usize) -> Result<(), ResourceError> {
+    /// Appends `count` copies of `byte`, polling the clock across successive fills.
+    pub fn push_repeated(&mut self, byte: u8, count: usize) -> RunResult<()> {
         let mut remaining = count;
-        let mut chunk = 0;
         while remaining > 0 {
-            self.tracker.check_time_every(chunk)?;
-            chunk += 1;
+            self.inner.tracker().check_time_every(self.fill_chunks)?;
             let take = remaining.min(FILL_CHUNK);
-            let needed = self.inner.len().saturating_add(take);
-            self.ensure(needed)?;
-            self.inner.resize(needed, byte);
+            self.inner.extend_repeated(byte, take)?;
+            self.fill_chunks += 1;
             remaining -= take;
         }
         Ok(())
@@ -275,16 +269,7 @@ impl<'t> BytesBuilder<'t> {
 
     /// Consumes the builder and returns the bytes.
     pub fn finish(self) -> Vec<u8> {
-        self.inner
-    }
-
-    fn ensure(&mut self, needed: usize) -> Result<(), ResourceError> {
-        let capacity = self.inner.capacity();
-        if needed > capacity {
-            let target = growth_capacity(capacity, needed, self.tracker)?;
-            self.inner.reserve_exact(target - self.inner.len());
-        }
-        Ok(())
+        self.inner.into_vec()
     }
 }
 

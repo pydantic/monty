@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, fmt::Write, mem};
 
 use monty_macros::pyattrs;
-use monty_types::ResourceError;
+use monty_types::{ResourceError, ResourceTracker};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -15,8 +15,8 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{
-        DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
-        HeapReadOutput, HeapReader,
+        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
+        HeapReadMut, HeapReadOutput, HeapReader,
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::PyAttrs,
@@ -26,10 +26,53 @@ use crate::{
     types::{
         LazyHeapSet, Slice, Type, TypeRef,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
     },
     value::{VALUE_SIZE, Value},
+    vec_builder::VecBuilder,
 };
+
+/// Builds a list of unknown length. Keep it in a `DropGuard` until it is finished.
+pub(crate) struct ListBuilder<'h> {
+    items: VecBuilder<'h, Value>,
+}
+
+impl<'h> ListBuilder<'h> {
+    pub(crate) fn new(tracker: &'h ResourceTracker) -> Self {
+        Self {
+            items: VecBuilder::new(tracker),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Checks growth after producing the item, so the check includes its allocations.
+    pub(crate) fn push(&mut self, value: Value, heap: &mut HeapReader<'h>) -> RunResult<()> {
+        let value = DropGuard::new(value, heap);
+        self.items.push_with(|| Ok(value.into_inner()))
+    }
+
+    /// Reserves space first when the source borrows the heap and cannot drop a rejected item.
+    pub(crate) fn push_with(&mut self, make_value: impl FnOnce() -> RunResult<Value>) -> RunResult<()> {
+        self.items.push_with(make_value)
+    }
+
+    pub(crate) fn reverse(&mut self) {
+        self.items.as_mut_slice().reverse();
+    }
+
+    pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
+        List::allocate(self.items.into_vec(), heap)
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ListBuilder<'_> {
+    fn drop_with(self, ctx: &mut C) {
+        self.items.into_vec().drop_with(ctx);
+    }
+}
 
 /// Python list type, wrapping a Vec of Values.
 ///
@@ -1188,31 +1231,12 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Raises ValueError if the value is not found.
     #[pymethod(Index)]
     fn index<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let pos_args = args.into_pos_only("list.index", vm.heap)?;
-        defer_drop!(pos_args, vm);
-
-        // Bounds are coerced before the length is read: the coercion may dispatch a
-        // user `__index__` that mutates this list, and CPython normalizes against the
-        // length *after* argument parsing. Reading it first would resolve a negative
-        // bound against a stale length and search the wrong window.
-        let (value, start_arg, end_arg) = match pos_args.as_slice() {
-            [] => return Err(ExcType::type_error_at_least("list.index", 1, 0)),
-            [value] => (value, None, None),
-            [value, start_arg] => (value, Some(value_to_i64_bound(start_arg, vm)?), None),
-            [value, start_arg, end_arg] => (
-                value,
-                Some(value_to_i64_bound(start_arg, vm)?),
-                Some(value_to_i64_bound(end_arg, vm)?),
-            ),
-            other => return Err(ExcType::type_error_at_most("list.index", 3, other.len())),
-        };
-
+        let (value, start, stop) = sequence_index_args(args, "list.index", vm)?;
+        defer_drop!(value, vm);
+        // A bound's __index__ may mutate the list before the search starts.
         let len = list.get(vm.heap).items.len();
-        let start = start_arg.map_or(0, |i| normalize_sequence_index(i, len));
-        let end = end_arg.map_or(len, |i| normalize_sequence_index(i, len)).max(start);
-
-        // Nested short offset searches may never reach an iterator checkpoint.
-        vm.heap.tracker().check_time()?;
+        let start = normalize_sequence_index(start, len);
+        let end = normalize_sequence_index(stop, len).max(start);
 
         let mut iter = list.iter(vm)?;
         // Excluded prefix entries need neither equality calls nor reference-count traffic.

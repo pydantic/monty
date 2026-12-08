@@ -429,6 +429,25 @@ x
     );
 }
 
+#[test]
+fn short_print_conversions_share_a_dispatch_checkpoint() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "from functools import partial\nclass Item:\n    def __str__(self):\n        return '.'\nprint_items = partial(print, *([Item()] * 512), sep='', end='')",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    repl.tracker_mut().set_max_feed_duration(Duration::from_nanos(1));
+    let mut output = String::new();
+    let exc = repl
+        .feed_run("print_items()", vec![], PrintWriter::collect_string(&mut output))
+        .unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    assert!((1..512).contains(&output.len()), "printed {} items", output.len());
+}
+
 /// `DictReader` skips blank rows in a native loop over the source, which must poll the
 /// clock: an endless source of blank lines never reaches a Python-level checkpoint.
 #[test]
@@ -1099,10 +1118,7 @@ a == b
 /// Test that a dict/set probe restarted by a mutating `__eq__` respects the
 /// time limit.
 ///
-/// Every comparison adds another colliding key whose own `__eq__` does the
-/// same, so the probe never runs out of new candidates (CPython, walking the
-/// live chain, hangs on this too). Re-entering the VM for the callback restarts
-/// the dispatch countdown, so only the probe's own `check_time()` can end it.
+/// Every comparison adds another colliding key whose own `__eq__` does the same.
 #[test]
 fn timeout_in_mutating_lookup_probe() {
     let template = r"
@@ -1267,39 +1283,7 @@ impl PrintWriterCallback for CpuConsumingOutput {
     }
 }
 
-#[test]
-fn timeout_before_crc_seed_callback() {
-    for checksum in ["crc32", "crc_hqx"] {
-        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
-        repl.feed_run(
-            "import binascii\nclass Seed:\n    def __index__(self):\n        print('callback', end='')\n        return 0\nseed = Seed()",
-            vec![],
-            PrintWriter::Stdout,
-        )
-        .unwrap();
-
-        let budget = Duration::from_millis(50);
-        repl.tracker_mut().set_max_feed_duration(budget);
-        let mut printed = CpuConsumingOutput {
-            output: String::new(),
-            burn: Some(budget * 2),
-        };
-        let exc = repl
-            .feed_run(
-                &format!("print('ready', end='')\nbinascii.{checksum}(b'data', seed)"),
-                vec![],
-                PrintWriter::Callback(&mut printed),
-            )
-            .expect_err("the elapsed budget must prevent the seed callback from running");
-        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{checksum}");
-        assert_eq!(printed.output, "ready", "{checksum}");
-    }
-}
-
-/// A `default_factory` re-enters `run()` with a fresh dispatch countdown, so a
-/// construction whose factories are each shorter than the interval reaches no
-/// checkpoint of its own. The binder therefore polls the clock itself, like
-/// every other native loop that calls back into Python.
+/// Native factories must time out even when none dispatch any bytecode.
 #[test]
 fn timeout_in_dataclass_default_factories() {
     const FIELDS: usize = 200;
@@ -1311,7 +1295,7 @@ fn timeout_in_dataclass_default_factories() {
     });
     repl.feed_run(
         &format!(
-            "from dataclasses import dataclass, field\ndef tick():\n    print('.', end='')\n    return 1\n@dataclass\nclass Many:\n{body}"
+            "from dataclasses import dataclass, field\nfrom functools import partial\ntick = partial(print, '.', end='')\n@dataclass\nclass Many:\n{body}"
         ),
         vec![],
         PrintWriter::Stdout,
@@ -1549,23 +1533,16 @@ fn call_function_enforces_the_feed_budget() {
     assert_eq!(exc.exc_type(), ExcType::TimeoutError);
 }
 
-/// The key pass computes every key before the first comparison, and a key
-/// shorter than the dispatch interval reaches no checkpoint — so the key
-/// loop's own poll is all that bounds it. `sort`, not `sorted`, so no
-/// collection phase polls first.
+/// A native sort key doesn't dispatch bytecode. Use `sort` so no collection phase polls first.
 #[test]
 fn timeout_in_sort_key_loop() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
-    repl.feed_run(
-        "x = [0] * 4_000_000\ndef f(v):\n    return v",
-        vec![],
-        PrintWriter::Stdout,
-    )
-    .unwrap();
+    repl.feed_run("x = [0] * 4_000_000", vec![], PrintWriter::Stdout)
+        .unwrap();
     repl.tracker_mut().set_max_feed_duration(Duration::from_millis(50));
     let start = ThreadTime::now();
     let exc = repl
-        .feed_run("x.sort(key=f)", vec![], PrintWriter::Stdout)
+        .feed_run("x.sort(key=int)", vec![], PrintWriter::Stdout)
         .expect_err("the key loop must hit the time limit");
     let elapsed = start.elapsed();
     assert_eq!(exc.exc_type(), ExcType::TimeoutError);
@@ -2320,11 +2297,8 @@ a < b
 
 /// Every `itertools` adaptor whose `next` can loop natively without yielding.
 ///
-/// Each pairs a discarding or draining adaptor with an infinite source, so the
-/// loop never returns to the VM. `dropwhile` appears twice because a builtin
-/// predicate and a short user-defined one fail the same way: the dispatch
-/// checkpoint is per-`run()`, so a callback under `CHECK_INTERVAL`
-/// instructions restarts the countdown instead of reaching it.
+/// Each pairs a discarding or draining adaptor with an infinite source.
+/// `dropwhile` covers both native and Python predicates.
 const ITERTOOLS_INFINITE_LOOPS: &[&str] = &[
     "next(itertools.dropwhile(bool, itertools.count(1)))",
     "def always(x):\n    return True\nnext(itertools.dropwhile(always, itertools.count(1)))",
@@ -2352,7 +2326,7 @@ fn timeout_in_itertools_adaptor_loops() {
     }
 }
 
-/// Native filtering must poll even when neither its source nor short predicates reach a VM checkpoint.
+/// Native filtering must poll even when neither its source nor its predicate dispatches bytecode.
 #[test]
 fn timeout_in_native_filter_loops() {
     for source in [

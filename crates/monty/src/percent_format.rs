@@ -237,7 +237,7 @@ impl Target for BytesTarget {
     }
 
     fn push_literal(builder: &mut BytesBuilder<'_>, template: &[u8], range: Range<usize>) -> RunResult<()> {
-        Ok(builder.push_slice(&template[range])?)
+        builder.push_slice(&template[range])
     }
 
     fn key_value(template: &[u8], range: Range<usize>, heap: &Heap) -> Value {
@@ -360,19 +360,19 @@ impl<'t> OutputBuilder<'t> for BytesBuilder<'t> {
     }
 
     fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> RunResult<Self> {
-        Ok(BytesBuilder::with_capacity(capacity, tracker)?)
+        BytesBuilder::with_capacity(capacity, tracker)
     }
 
     fn push_text(&mut self, text: &str) -> RunResult<()> {
-        Ok(self.push_slice(text.as_bytes())?)
+        self.push_slice(text.as_bytes())
     }
 
     fn push_fill(&mut self, fill: u8, count: usize) -> RunResult<()> {
-        Ok(self.push_repeated(fill, count)?)
+        self.push_repeated(fill, count)
     }
 
     fn push_output(&mut self, fragment: &Vec<u8>) -> RunResult<()> {
-        Ok(self.push_slice(fragment)?)
+        self.push_slice(fragment)
     }
 
     fn is_empty(&self) -> bool {

@@ -1442,6 +1442,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             wall: naive,
             second,
             offset_seconds,
+            ..
         } = strptime::parse(&date_string, &fmt, vm.env.os_policy, heap.tracker())?;
 
         if !year_in_python_range(naive.date().year()) {

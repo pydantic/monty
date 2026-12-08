@@ -29,6 +29,25 @@ These raise `NameError`:
 - **Construction / coercion**: `bytearray`, `frozendict`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
 
+## The `builtins` module
+
+`import builtins` gives a module whose attributes are the builtins above, the exception classes Monty exposes as
+builtin names (see [exceptions.md](exceptions.md)), and the constants `True`, `False`, `None`, `Ellipsis`, `NotImplemented` and
+`__debug__`.
+It differs from CPython's:
+
+- **Read-only.** Assigning an attribute raises
+    `AttributeError: 'module' object has no attribute 'len' and no __dict__ for setting new attributes`;
+    deleting one raises `AttributeError: 'module' object has no attribute 'len'`.
+    In CPython `builtins.len = f` succeeds and changes what the bare name `len` means in every module;
+    Monty resolves bare builtin names from a fixed table, so no write can change them.
+- **Only implemented builtins.** The names listed as not implemented above, the exception classes Monty lacks
+    (such as `ExceptionGroup` and `StopAsyncIteration`), `__import__` and `__build_class__` raise `AttributeError`.
+    So do module dunders such as `__name__`, `__doc__`, `__spec__` and `__dict__`.
+- **Not shared.** Each `import builtins` builds a new module object, as for other native modules
+    (see [modules.md](modules.md)).
+- **`repr()`** is `<module 'builtins'>`, without CPython's `(built-in)`.
+
 ## Behavioural divergences
 
 - **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
@@ -38,6 +57,9 @@ These raise `NameError`:
 - **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
     even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
+    `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
+    defines it too; use `item in x`.
 - **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
     (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot

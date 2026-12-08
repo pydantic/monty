@@ -1397,8 +1397,7 @@ fn run_with_expired_time_limit(code: &str) -> (ExcType, usize) {
 
 #[test]
 fn nested_synchronous_class_hooks_poll_the_time_limit() {
-    // Each nested hook runs too few instructions to reach a dispatch checkpoint,
-    // so only a poll on hook entry stops the tree before it completes.
+    // Each hook is shorter than a checkpoint interval; only the combined work reaches one.
     let (exc_type, printed) = run_with_expired_time_limit(
         r"
 depth = 0
@@ -1415,7 +1414,7 @@ Tree()
 ",
     );
     assert_eq!(exc_type, ExcType::TimeoutError);
-    assert!(printed < 10, "printed {printed} lines before timing out");
+    assert!((1..64).contains(&printed), "printed {printed} lines before timing out");
 
     let (exc_type, printed) = run_with_expired_time_limit(
         r"
@@ -1433,7 +1432,7 @@ class Start(Root):
 ",
     );
     assert_eq!(exc_type, ExcType::TimeoutError);
-    assert!(printed < 10, "printed {printed} lines before timing out");
+    assert!((1..64).contains(&printed), "printed {printed} lines before timing out");
 }
 
 #[test]
