@@ -110,3 +110,44 @@ for args, message in [
         assert str(exc) == message
     else:
         assert False
+
+
+class Lookup(type):
+    pass
+
+
+class Allocator(type, metaclass=Lookup):
+    def __new__(mcls, name, bases, ns):
+        return super().__new__(mcls, name, bases, ns)
+
+
+class InheritsNative(type, metaclass=Lookup):
+    pass
+
+
+class Parent(metaclass=Allocator):
+    pass
+
+
+def intercepted(meta):
+    def allocate(mcls, name, bases, ns):
+        assert meta is mcls
+        return name
+
+    return allocate
+
+
+Lookup.__new__ = property(intercepted)
+
+
+class Intercepted(metaclass=Allocator):
+    pass
+
+
+assert Intercepted == 'Intercepted'
+assert type('Child', (Parent,), {}) == 'Child'
+assert Allocator.__new__(Allocator, 'Explicit', (), {}) == 'Explicit'
+assert type(InheritsNative('Native', (), {})) is InheritsNative
+
+Lookup.__new__ = staticmethod(lambda *args: 'shadowed')
+assert type(Allocator('Own', (), {})) is Allocator

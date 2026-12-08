@@ -401,9 +401,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         let mut guard = DropGuard::new(args, vm);
         let (_, vm) = guard.as_parts_mut();
         // Synthesized metaclass attributes must follow the same read path as LoadAttr.
-        if attr
-            .static_string(vm)
-            .is_some_and(|s| matches!(s, StaticStrings::DunderCall | StaticStrings::DunderPrepare))
+        let name = attr.static_string(vm);
+        if matches!(name, Some(StaticStrings::DunderCall | StaticStrings::DunderPrepare))
+            || (name == Some(StaticStrings::DunderNew) && self.get(vm.heap).is_metaclass())
         {
             let (args, vm) = guard.into_parts();
             return descriptor::call_attr(self.clone_value(vm.heap), attr, args, vm);
@@ -451,6 +451,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
         "__call__" => return class_type_hook(class_id, StaticStrings::DunderCall, vm).map(Some),
+        "__new__" if class.is_metaclass() => return class_type_hook(class_id, StaticStrings::DunderNew, vm).map(Some),
         "__prepare__" => return class_type_hook(class_id, StaticStrings::DunderPrepare, vm).map(Some),
         "__class__" => class.metaclass().to_value(vm.heap),
         "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
@@ -537,6 +538,9 @@ fn class_type_hook(class_id: HeapId, hook: StaticStrings, vm: &mut VM<'_>) -> Ru
         let member = member.clone_with_heap(vm.heap);
         defer_drop!(member, vm);
         return descriptor::get(member, instance, owner, vm);
+    }
+    if hook == StaticStrings::DunderNew {
+        return Ok(CallResult::Value(Value::from(BuiltinsFunctions::TypeNew)));
     }
     let receiver = if hook == StaticStrings::DunderPrepare {
         let owner = if unbound {

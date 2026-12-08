@@ -54,10 +54,9 @@ pub fn builtin_type(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 pub(crate) fn call_type(id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let mut pending = DropGuard::new(args, vm);
     let vm = pending.ctx();
-    if let Some(hook) = lookup_type_hook(id, "__new__", vm)? {
-        let hook = hook.clone_with_heap(vm.heap);
+    if lookup_type_hook(id, "__new__", vm)?.is_some() {
         let (args, vm) = pending.into_parts();
-        call_custom_new(id, hook, args, Some(TypeRef::Class(id)), vm)
+        call_custom_new(id, args, Some(TypeRef::Class(id)), vm)
     } else {
         let (args, vm) = pending.into_parts();
         let (pos, kwargs) = args.into_parts();
@@ -66,22 +65,11 @@ pub(crate) fn call_type(id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> RunResu
 }
 
 /// A custom allocator receives the original arguments, including a non-dict prepared mapping.
-fn call_custom_new(
-    id: HeapId,
-    hook: Value,
-    args: ArgValues,
-    caller: Option<TypeRef>,
-    vm: &mut VM<'_>,
-) -> RunResult<CallResult> {
-    let mut pending = DropGuard::new(hook, vm);
-    let vm = pending.ctx();
+fn call_custom_new(id: HeapId, args: ArgValues, caller: Option<TypeRef>, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let (pos, kwargs) = descriptor::pack_args(args, vm)?;
-    let (hook, vm) = pending.into_parts();
     vm.call_frozen_exact(
         FrozenFunction::MetaclassNew,
         [
-            Value::from(FrozenFunctions::BindDescriptor),
-            hook,
             TypeRef::Class(id).to_value(vm.heap),
             pos,
             kwargs,
@@ -92,8 +80,8 @@ fn call_custom_new(
 }
 
 pub(crate) const METACLASS_NEW_SOURCE: &str = r"
-def _new(bind, hook, meta, args, kwargs, caller, finish):
-    cls = bind(hook, None, meta)(meta, *args, **kwargs)
+def _new(meta, args, kwargs, caller, finish):
+    cls = meta.__new__(meta, *args, **kwargs)
     if caller is not None:
         finish(caller, cls, args, kwargs)
     return cls
@@ -246,10 +234,7 @@ fn create_class(
     // `M(name, bases, namespace)` starts with `M`, and a base can supply a more-derived metaclass.
     let metaclass = select_metaclass(initial_metaclass, base_tuple, vm)?;
     if let TypeRef::Class(id) = metaclass {
-        if metaclass != initial_metaclass
-            && let Some(hook) = lookup_type_hook(id, "__new__", vm)?
-        {
-            let hook = hook.clone_with_heap(vm.heap);
+        if metaclass != initial_metaclass && lookup_type_hook(id, "__new__", vm)?.is_some() {
             let args = ArgValues::from_parts(
                 vec![
                     name.clone_with_heap(vm.heap),
@@ -258,7 +243,7 @@ fn create_class(
                 ],
                 mem::replace(kwargs, KwargsValues::Empty),
             );
-            return call_custom_new(id, hook, args, initialize.then_some(initial_metaclass), vm);
+            return call_custom_new(id, args, initialize.then_some(initial_metaclass), vm);
         }
         if initialize {
             reject_metaclass_hooks(id, &["__init__", "mro"], vm)?;
