@@ -49,6 +49,8 @@ struct Signature {
     /// wording first, modeling `tp_vectorcall` fast paths (`int`, `str`) that
     /// only fall back to the clinic parser when keywords are present.
     vectorcall: bool,
+    /// Generate contextual cleanup for handlers that guard the whole argument struct.
+    guarded: Option<Span>,
     /// Override for the function name in the unknown-kwarg error only.
     /// Used by `json.dumps`, which forwards unmatched kwargs to
     /// `JSONEncoder.__init__` and so reports that name instead.
@@ -184,6 +186,7 @@ impl Signature {
             style,
             at_most_total,
             vectorcall,
+            guarded,
             kwarg_error_name,
             bad_arg,
             kwargs_not_supported_yet,
@@ -217,6 +220,7 @@ impl Signature {
             varkwargs_idx,
             at_most_total,
             vectorcall,
+            guarded,
             kwarg_error_name,
             bad_arg,
             kwargs_not_supported_yet,
@@ -472,6 +476,27 @@ impl Signature {
         let name_arg = self.func_name.is_none().then(|| quote! { __func_name: &'static str, });
         let conversions = named.iter().map(|f| self.render_conversion(f));
         let build_fields = self.fields.iter().map(render_build_field);
+        let drop_fields = self.fields.iter().map(|field| {
+            let ident = &field.ident;
+            let ty = &field.ty;
+            match field.kind {
+                FieldKind::Varargs | FieldKind::Varkwargs => {
+                    quote!(crate::heap::DropWithContext::drop_with(self.#ident, heap);)
+                }
+                _ => quote!(<#ty as crate::args::FromValue>::drop_extracted(self.#ident, heap);),
+            }
+        });
+
+        let drop_impl = self.guarded.is_some().then(|| {
+            quote! {
+                #[automatically_derived]
+                impl<__C: crate::heap::ContainsHeap> crate::heap::DropWithContext<__C> for #struct_ident {
+                    fn drop_with(self, heap: &mut __C) {
+                        #(#drop_fields)*
+                    }
+                }
+            }
+        });
 
         quote! {
             /// Owning slots for the corresponding `from_args`: the raw bound
@@ -494,6 +519,8 @@ impl Signature {
                     )*
                 }
             }
+
+            #drop_impl
 
             #[automatically_derived]
             impl #struct_ident {
@@ -904,6 +931,7 @@ struct StructAttrs {
     style: Style,
     at_most_total: bool,
     vectorcall: bool,
+    guarded: Option<Span>,
     kwarg_error_name: Option<String>,
     bad_arg: Option<BadArgStyle>,
     kwargs_not_supported_yet: bool,
@@ -915,6 +943,7 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
     let mut style: Option<Style> = None;
     let mut at_most_total = false;
     let mut vectorcall = false;
+    let mut guarded = None;
     let mut kwarg_error_name: Option<String> = None;
     let mut bad_arg: Option<BadArgStyle> = None;
     let mut kwargs_not_supported_yet = false;
@@ -963,6 +992,13 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
             } else if meta.path.is_ident("at_most_total") {
                 at_most_total = true;
                 Ok(())
+            } else if meta.path.is_ident("guarded") {
+                if let Some(first) = guarded.replace(meta.path.span()) {
+                    let mut error = meta.error("duplicate `guarded` attribute");
+                    error.combine(syn::Error::new(first, "first specified here"));
+                    return Err(error);
+                }
+                Ok(())
             } else if meta.path.is_ident("vectorcall") {
                 vectorcall = true;
                 Ok(())
@@ -988,7 +1024,7 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
             } else {
                 Err(meta.error(
                     "unknown struct attribute; expected `name = \"...\"|dynamic`, `style = def|clinic|c|c_named|unpack|parse_tuple`, \
-                     `at_most_total`, `vectorcall`, `kwarg_error_name = \"...\"`, `bad_arg`, `bad_arg_named`, \
+                     `at_most_total`, `guarded`, `vectorcall`, `kwarg_error_name = \"...\"`, `bad_arg`, `bad_arg_named`, \
                      or `kwargs_not_supported_yet`",
                 ))
             }
@@ -1005,6 +1041,7 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
         style: style.unwrap_or(Style::Clinic),
         at_most_total,
         vectorcall,
+        guarded,
         kwarg_error_name,
         bad_arg,
         kwargs_not_supported_yet,

@@ -168,6 +168,20 @@ impl<'a, C, V: DropWithContext<C>> DropGuard<'a, C, V> {
         }
     }
 
+    /// Lends the value and context together so a temporary guard can cover one expression.
+    #[inline]
+    pub(crate) fn with<R>(&mut self, f: impl FnOnce(&V, &mut C) -> R) -> R {
+        let (value, ctx) = self.as_parts();
+        f(value, ctx)
+    }
+
+    /// Lends the value mutably. When the guard drops, it releases the fields the closure left behind.
+    #[inline]
+    pub(crate) fn with_mut<R>(&mut self, f: impl FnOnce(&mut V, &mut C) -> R) -> R {
+        let (value, ctx) = self.as_parts_mut();
+        f(value, ctx)
+    }
+
     /// Consumes the guard and returns the contained value without dropping it.
     ///
     /// Use this when the value should survive beyond the guard's scope (e.g. returning
