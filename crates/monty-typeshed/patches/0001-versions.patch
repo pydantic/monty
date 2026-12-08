@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,350 +1,59 @@
+@@ -1,350 +1,61 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -60,7 +60,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -_locale: 3.0-
 -_lsprof: 3.0-
 -_lzma: 3.3-
--_markupbase: 3.0-
+ _markupbase: 3.0-
 -_msi: 3.0-3.12
 -_multibytecodec: 3.0-
 -_operator: 3.4-
@@ -190,7 +190,7 @@ Register only Monty's selected modules and their type-checking dependencies.
  hashlib: 3.0-
  heapq: 3.0-
 -hmac: 3.0-
--html: 3.0-
+ html: 3.0-
 -http: 3.0-
 -imaplib: 3.0-
 -imghdr: 3.0-3.12

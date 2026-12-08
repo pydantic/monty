@@ -40,6 +40,9 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `functools`     | [functools.md](functools.md)          |
 | `hashlib`       | [hashlib.md](hashlib.md)              |
 | `heapq`         | [vendored](#vendored-cpython-modules) |
+| `html`          | [vendored](#vendored-cpython-modules) |
+| `html.entities` | [vendored](#vendored-cpython-modules) |
+| `html.parser`   | [vendored](#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                        |
 | `itertools`     | [itertools.md](itertools.md)          |
 | `json`          | [json.md](json.md)                    |
@@ -100,16 +103,16 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
+`colorsys`, `heapq`, `html` (with `html.entities`, `html.parser` and their helper `_markupbase`), `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
 copied from the CPython 3.15 release pinned in `crates/monty/stdlib/vendor.toml`.
 See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
     [module from a file](#modules-from-files); a session dump keeps it.
-- `__file__` is `<stdlib>/<name>.py` or `<stdlib>/<name>/__init__.py`, which is not a path in the sandbox's
-    filesystem.
-    Tracebacks through the module show that name where CPython shows its installation path.
+- `__file__` is `<stdlib>/` followed by the file's path under `Lib/` (`<stdlib>/shlex.py`, `<stdlib>/html/parser.py`),
+    which is not a path in the sandbox's filesystem, and tracebacks through the module show that name where CPython
+    shows its installation path.
 - Their globals are those of a [module from a file](#modules-from-files): `__spec__`, `__loader__`, `__cached__`,
     `__builtins__` and `__doc__` are not defined.
 - The host is never asked for these names, so neither a host module nor a same-named `.py` file in the working
@@ -191,6 +194,13 @@ as attributes:
 
 `quopri.main()`, the `python -m quopri` command line, imports `getopt`, which Monty does not provide, so it raises
 `ModuleNotFoundError` unless the host supplies a `getopt` module.
+
+`html.parser.HTMLParser` relies on `re`, so it shares that module's divergences (see [re.md](re.md)).
+A start tag left open across about a megabyte of input, such as `<a href='` with no closing quote, raises
+`re.PatternError` from the backtracking limit.
+Monty ignores `re.ASCII`, so inside `<script>`, `<style>`, `<title>` and the other raw-text elements an end tag whose
+name differs only by a non-ASCII case variant is not kept as text: `<style>a</ſtyle>b</style>` reports the data `a`
+and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
 
 ## Star imports
 
