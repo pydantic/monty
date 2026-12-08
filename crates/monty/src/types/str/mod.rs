@@ -270,7 +270,7 @@ impl<'h> PyStr<'h> {
     pub(crate) fn clamped_byte_range(&self, pos: i64, endpos: i64, vm: &VM<'h>) -> RunResult<Option<Range<usize>>> {
         let bytes = self.as_str(vm).len();
         // A string has no more characters than bytes, so these bounds cover all of it.
-        if pos <= 0 && usize::try_from(endpos).is_ok_and(|end| end >= bytes) {
+        if pos <= 0 && i64::try_from(bytes).is_ok_and(|bytes| endpos >= bytes) {
             return Ok(Some(0..bytes));
         }
         let characters = self.checked_char_len(vm)?;

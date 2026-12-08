@@ -354,7 +354,6 @@ fn split_suffix(name: &str) -> (&str, &str) {
     }
 }
 
-/// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
 /// Declares `PurePath.with_name(name)`, `with_stem(stem)` and `with_suffix(suffix)`.
 macro_rules! path_with_args {
     ($($args:ident = $name:tt { $field:ident: $string:tt }),* $(,)?) => {$(
@@ -373,6 +372,7 @@ path_with_args!(
     PathWithSuffixArgs = "PurePath.with_suffix" { suffix: "Suffix" },
 );
 
+/// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
 #[derive(FromArgs)]
 #[from_args(name = "Path.glob", style = def)]
 struct PathGlobArgs {

@@ -385,7 +385,7 @@ impl RePattern {
     /// `finditer` is called, so errors are raised by the call itself, `next()` on the
     /// result raises `TypeError`, and the list can be iterated again.
     pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        let spans = self.scan_matches(text, usize::MAX, 0, heap)?;
+        let spans = self.scan_matches(text, usize::MAX, 0, 0, heap)?;
         // Every match shares one refcounted subject reference, not a copy each.
         let byte_offsets = text.byte_offsets();
         let results = spans
@@ -414,9 +414,8 @@ impl RePattern {
         let heap = &*vm.heap;
         let limit = if count == 0 { usize::MAX } else { count };
         let per_segment = VALUE_SIZE + HEAP_ENTRY_SIZE;
-        let spans = self.scan_matches(text, limit, per_segment, heap)?;
-        heap.tracker()
-            .check_allocation(text.len().saturating_add(per_segment))?;
+        // The text between matches is copied once in total, plus the trailing segment.
+        let spans = self.scan_matches(text, limit, per_segment, text.len().saturating_add(per_segment), heap)?;
         let byte_offsets = text.byte_offsets();
         let stride = self.compiled.captures_len();
         // `spans` holds `stride` entries per match; `parts` holds two values per match plus the tail.
@@ -436,13 +435,14 @@ impl RePattern {
     ///
     /// The buffer's growth checks see the whole scan, and a scan error leaves no half-built
     /// match objects behind. The build pass that follows is preflighted here as a whole,
-    /// with `extra_per_match` bytes for whatever the caller builds beside each match,
-    /// since it cannot stop part way without leaking the values it has built.
+    /// with `extra_per_match` bytes for whatever the caller builds beside each match and
+    /// `extra_total` for the rest, since it cannot stop part way without leaking what it built.
     fn scan_matches(
         &self,
         text: ReInput<'_>,
         limit: usize,
         extra_per_match: usize,
+        extra_total: usize,
         heap: &HeapReader<'_>,
     ) -> RunResult<Vec<Option<Span>>> {
         let stride = self.compiled.captures_len();
@@ -464,7 +464,8 @@ impl RePattern {
             .fold((0, 0), |(count, len), name| (count + 1, len + name.len()));
         let per_match =
             VALUE_SIZE + HEAP_ENTRY_SIZE + ReMatch::estimated_size(stride - 1, name_count, names_len) + extra_per_match;
-        heap.tracker().check_allocation(count.saturating_mul(per_match))?;
+        heap.tracker()
+            .check_allocation(count.saturating_mul(per_match).saturating_add(extra_total))?;
         Ok(spans)
     }
 
