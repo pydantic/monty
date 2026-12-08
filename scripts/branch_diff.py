@@ -90,7 +90,7 @@ RULES: list[tuple[str, Category]] = [
     ('scripts/cpython_watchdog.py', TEST),
     ('scripts/run_traceback.py', TEST),
     ('scripts/test_fixtures.py', TEST),
-    ('scripts/test_vendor_common.py', TEST),
+    ('scripts/test_vendor_*.py', TEST),
     # tooling that is never shipped, including the API docs generator
     ('crates/monty-apidoc/**', OTHER),
     ('crates/monty-js/scripts/**', OTHER),
