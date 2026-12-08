@@ -1359,12 +1359,38 @@ impl Value {
                     .map(CallResult::Value)
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
+            Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+                "__name__" => {
+                    let full_name: &'static str = (*func).into();
+                    let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
+                    return Ok(CallResult::Value(Self::from_str(name, vm.heap)));
+                }
+                "__qualname__" => {
+                    let full_name: &'static str = (*func).into();
+                    return Ok(CallResult::Value(Self::from_str(full_name, vm.heap)));
+                }
+                "__doc__" => return Ok(CallResult::Value(Self::None)),
+                "__module__" => {
+                    return Ok(CallResult::Value(Self::from_str("builtins", vm.heap)));
+                }
+                _ => {}
+            },
+            Self::ModuleFunction(func) => match attr.as_str(vm) {
+                "__name__" | "__qualname__" => {
+                    return Ok(CallResult::Value(Self::from_str(func.to_string(), vm.heap)));
+                }
+                "__doc__" => return Ok(CallResult::Value(Self::None)),
+                "__module__" => {
+                    return Ok(CallResult::Value(Self::from_str(func.module_name(), vm.heap)));
+                }
+                _ => {}
+            },
             Self::NativeMethod(method) => {
                 if let Some(value) = method.attr(attr.as_str(vm), vm) {
                     return Ok(CallResult::Value(value));
                 }
             }
-            // A plain `def` has its PEP 649 and defaults attributes and nothing else.
+            // A plain `def` has its PEP 649, defaults, and introspection attributes and nothing else.
             Self::DefFunction(func_id) => {
                 if let Some(result) = annotations::function_getattr(*func_id, None, &[], attr, vm) {
                     return result;
