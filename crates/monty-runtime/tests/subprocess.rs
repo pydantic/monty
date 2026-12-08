@@ -1697,6 +1697,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
     }
 
     for (code, max_memory) in [
+        ("(0).to_bytes(64 * 1024 * 1024)", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na *= 2", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na += range(1_000_000)", 24 * 1024 * 1024),
         (
