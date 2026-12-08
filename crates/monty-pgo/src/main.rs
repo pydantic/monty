@@ -13,7 +13,7 @@ use monty_pool::{
     Checkout, MountSpec, MountSpecMode, OnPrint, Pool, PoolConfig, PoolError, ReplConfig, ResumeValue, TurnEvent,
     on_print_sync,
 };
-use monty_types::{IMPORT_CALL, ImportArgs, ModuleFile, ModuleRead, MontyObject, ResourceLimits};
+use monty_types::{IMPORT_CALL, ImportArgs, ModuleFile, ModuleRead, MontyObject, PrintStream, ResourceLimits};
 use tempfile::TempDir;
 
 /// Cases excluded from type checking after ty hung on names rebound through
@@ -125,16 +125,16 @@ async fn train_stdlib(pool: &Pool, directory: &Path) -> Result<usize, Box<dyn Er
         let mut session = pool
             .checkout(&ReplConfig {
                 script_name: script_name.to_string(),
-                limits: Some(
-                    ResourceLimits::default()
-                        .max_memory(MEMORY_LIMIT)
-                        .max_recursion_depth(50),
-                ),
+                limits: Some(ResourceLimits::default().max_memory(MEMORY_LIMIT)),
                 ..ReplConfig::default()
             })
             .await?;
         println!("Training on CPython suite {script_name}");
-        let mut on_print = on_print_sync(|_, _| {});
+        let mut on_print = on_print_sync(|stream, text| {
+            if stream == PrintStream::Stderr {
+                eprint!("{text}");
+            }
+        });
         run_code(&mut session, &code, vec![mount.clone()], true, &mut on_print)
             .await
             .map_err(|error| format!("CPython suite {script_name}: {error}"))?;

@@ -13,25 +13,37 @@ from types import ModuleType
 
 # This runs inside Monty, where the vendored unittest has no runner.
 MONTY_RUNNER = """
+import sys as _monty_sys
+
+
 def _monty_run_unittest(cls, method):
     case = cls(method)
+    errors = []
+    primary_failed = True
     try:
         case.setUp()
         try:
             getattr(case, method)()
-        finally:
+        except BaseException:
+            try:
+                case.tearDown()
+            except BaseException as exc:
+                errors.append(('tearDown', exc))
+            raise
+        else:
             case.tearDown()
+        primary_failed = False
     finally:
-        cleanup_error = None
         while case._cleanups:
             function, args, kwargs = case._cleanups.pop()
             try:
                 function(*args, **kwargs)
             except BaseException as exc:
-                if cleanup_error is None:
-                    cleanup_error = exc
-        if cleanup_error is not None:
-            raise cleanup_error
+                errors.append(('cleanup', exc))
+        for phase, exc in errors[0 if primary_failed else 1:]:
+            print(f'Additional {phase} failure: {exc!r}', file=_monty_sys.stderr)
+        if errors and not primary_failed:
+            raise errors[0][1]
 """
 
 
