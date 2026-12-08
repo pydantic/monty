@@ -1,5 +1,7 @@
 //! Exercises an installed, instrumented `monty` binary for PGO training.
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     env,
     error::Error,
@@ -97,6 +99,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 /// Stages the patched upstream sources and discovers test methods with Maturin's Python.
 fn prepare_stdlib() -> Result<TempDir, Box<dyn Error>> {
+    #[cfg(unix)]
+    let directory = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    #[cfg(not(unix))]
     let directory = TempDir::new()?;
     let script = workspace_root().join("scripts/vendor_stdlib.py");
     let status = Command::new("python")
