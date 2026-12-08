@@ -20,7 +20,8 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
-    types::Tuple,
+    py_value::PyValue,
+    types::{PyTrait, Tuple, TypeRef},
     value::Value,
 };
 
@@ -377,7 +378,7 @@ pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(owner, vm);
     let instance = match instance {
         Value::None => None,
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
+        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_) | HeapData::Class(_)) => Some(*id),
         _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
     };
     if let Value::Ref(owner) = owner
@@ -404,10 +405,10 @@ struct BindingArgs {
 /// Call a class-only special method, binding native functions directly and suspending getters.
 pub(crate) fn call_member(member: &Value, instance: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     if has_get(member, vm) {
-        let HeapData::Instance(object) = vm.heap.get(instance) else {
-            unreachable!("special method receiver is an instance")
+        let TypeRef::Class(owner) = PyValue::from_heap(instance, vm.heap).py_type(vm) else {
+            unreachable!("special method receiver has a Python class")
         };
-        bind_and_call(member, Some(instance), object.class(), args, vm)
+        bind_and_call(member, Some(instance), owner, args, vm)
     } else if is_method_value(member, vm) {
         vm.heap.inc_ref(instance);
         vm.call_function(member, args.prepend(Value::Ref(instance)))

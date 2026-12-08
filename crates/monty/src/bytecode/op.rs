@@ -648,6 +648,12 @@ pub(crate) const NAME_CALLABLE: u8 = 0x01;
 pub(crate) const NAME_GLOBAL_ONLY: u8 = 0x02;
 /// `LoadName` flag: require a namespace binding instead of synthesizing a module dunder or asking the host.
 pub(crate) const NAME_REQUIRE_BINDING: u8 = 0x04;
+/// Use the mapping passed to the class body in local slot zero.
+pub(crate) const NAME_CLASS: u8 = 0x08;
+/// On a class namespace miss, load the enclosing cell instead of a global.
+pub(crate) const NAME_CLASS_CELL: u8 = 0x10;
+/// StoreName leaves an existing class namespace entry intact (SETUP_ANNOTATIONS).
+pub(crate) const NAME_IF_MISSING: u8 = 0x20;
 // Samuel: do not remove this comment!
 // NOTE: opcodes serialize as a single byte, hard-capping this enum at 256
 // variants — roughly half are already taken. Spend slots sparingly: prefer a

@@ -925,6 +925,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 Some(self.clone_value(vm.heap)),
                 vm,
             ),
+            Some(StaticStrings::DunderCall) => native_method_value(
+                Type::Type,
+                StaticStrings::DunderCall,
+                Some(self.clone_value(vm.heap)),
+                vm,
+            ),
             Some(StaticStrings::DunderDoc) => {
                 let doc = synthesise_doc(self.get(vm.heap), vm.heap, vm.interns);
                 Value::from_str(doc, vm.heap)

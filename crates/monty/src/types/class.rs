@@ -4,14 +4,15 @@ use monty_types::MontyUuid;
 use smallvec::smallvec;
 
 use super::{
-    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, instance::is_method_value,
+    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
+    instance::{is_method_value, namespace_member},
 };
 use crate::{
     annotations,
     args::ArgValues,
     boundary_uuid::create_uuid,
     builtins::{BuiltinsFunctions, type_},
-    bytecode::{CallResult, VM},
+    bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -21,6 +22,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
+    py_attrs::native_method_value,
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -274,36 +276,56 @@ impl<'h> HeapReadMut<'h, Class> {
     }
 }
 
+/// Look for a Python override before the native hook in the receiver's MRO.
+fn lookup_type_hook<'a>(class: HeapId, name: &str, vm: &'a VM<'_>) -> RunResult<Option<&'a Value>> {
+    for (index, ty) in TypeRef::Class(class).mro(vm.heap).enumerate() {
+        vm.heap.tracker().check_time_every(index)?;
+        match ty {
+            TypeRef::Class(id) => {
+                if let Some(member) = namespace_member(id, name, vm.heap, vm.interns) {
+                    return Ok(Some(member));
+                }
+            }
+            TypeRef::Native(Type::Type) => break,
+            TypeRef::Native(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+impl<'h> HeapObjectRead<'h, Class> {
+    /// The inherited `type.__call__` bypasses overrides on the metaclass.
+    pub(crate) fn default_call(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        if self.get(vm.heap).is_metaclass() {
+            type_::call_type(TypeRef::Class(self.id()), vm, args)
+        } else {
+            vm.instantiate_class(self.id(), args)
+        }
+    }
+}
+
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
     /// Calling an ordinary class `C` creates an instance of `C` by default.
     /// Calling a metaclass `M` as `M(name, bases, namespace)` creates a class object.
     /// That class is an instance of the selected metaclass, which can be a subclass of `M`.
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        let class = self.get(vm.heap);
-        // `C(...)` looks up `__call__` on `type(C)`. When `type(C) is M`, this
-        // checks `M` for an override. Monty implements the inherited
-        // `type.__call__` here and raises `NotImplementedError` for overrides.
-        if let TypeRef::Class(metaclass_id) = class.metaclass()
-            && let Err(error) = type_::reject_metaclass_hooks(metaclass_id, &["__call__"], vm)
-        {
+        let TypeRef::Class(meta) = self.get(vm.heap).metaclass() else {
+            return self.default_call(args, vm);
+        };
+        let mut pending = DropGuard::new(args, vm);
+        let (_, vm) = pending.as_parts_mut();
+        let member = lookup_type_hook(meta, "__call__", vm)?.map(|value| value.clone_with_heap(vm.heap));
+        let (args, vm) = pending.into_parts();
+        let Some(member) = member else {
+            return self.default_call(args, vm);
+        };
+        defer_drop!(member, vm);
+        // A callable stored as __call__ can re-enter native dispatch without pushing a frame.
+        if let Err(error) = vm.enter_run_reentry() {
             args.drop_with(vm);
-            return Err(error);
+            return Err(error.into());
         }
-
-        // A subclass of `type` allocates a `Class` with its own namespace and
-        // bases. All three positional arguments are required. The supplied
-        // namespace means a direct call skips the `__prepare__` step.
-        if class.is_metaclass() {
-            // Allocation and MRO calculation use the native implementation.
-            // Overrides of `__new__`, `__init__`, or `mro` on the selected
-            // metaclass raise `NotImplementedError`.
-            return type_::call_type(TypeRef::Class(self.id()), vm, args);
-        }
-
-        // Ordinary classes support a custom `__new__`. The VM runs `__init__`
-        // on a result with ordinary instance storage whose class is `C` or a
-        // subclass of `C`.
-        vm.instantiate_class(self.id(), args)
+        descriptor::call_member(member, self.id(), args, &mut RunReentryGuard::new(vm))
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
@@ -379,6 +401,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         let mut guard = DropGuard::new(args, vm);
         let (_, vm) = guard.as_parts_mut();
         // Synthesized metaclass attributes must follow the same read path as LoadAttr.
+        if attr
+            .static_string(vm)
+            .is_some_and(|s| matches!(s, StaticStrings::DunderCall | StaticStrings::DunderPrepare))
+        {
+            let (args, vm) = guard.into_parts();
+            return descriptor::call_attr(self.clone_value(vm.heap), attr, args, vm);
+        }
         if !matches!(
             attr.as_str(vm),
             "__name__"
@@ -421,6 +450,8 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     let attr_str = attr.as_str(vm);
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
+        "__call__" => return class_type_hook(class_id, StaticStrings::DunderCall, vm).map(Some),
+        "__prepare__" => return class_type_hook(class_id, StaticStrings::DunderPrepare, vm).map(Some),
         "__class__" => class.metaclass().to_value(vm.heap),
         "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
         "__qualname__" => class
@@ -479,6 +510,45 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             }
         }
     })))
+}
+
+/// Explicit hook lookup honors data descriptors on the metaclass before members of the class.
+fn class_type_hook(class_id: HeapId, hook: StaticStrings, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let HeapData::Class(class) = vm.heap.get(class_id) else {
+        unreachable!()
+    };
+    let meta_member = match class.metaclass() {
+        TypeRef::Class(id) => lookup_type_hook(id, hook.into(), vm)?.map(|member| (member, Some(class_id), id)),
+        TypeRef::Native(_) => None,
+    };
+    let unbound = class.is_metaclass();
+    let selected = if meta_member
+        .is_some_and(|(member, _, _)| descriptor::has_get(member, vm) && descriptor::is_data(member, vm))
+    {
+        meta_member
+    } else if let Some(member) = lookup_type_hook(class_id, hook.into(), vm)? {
+        Some((member, None, class_id))
+    } else if unbound {
+        None
+    } else {
+        meta_member
+    };
+    if let Some((member, instance, owner)) = selected {
+        let member = member.clone_with_heap(vm.heap);
+        defer_drop!(member, vm);
+        return descriptor::get(member, instance, owner, vm);
+    }
+    let receiver = if hook == StaticStrings::DunderPrepare {
+        let owner = if unbound {
+            TypeRef::Class(class_id)
+        } else {
+            class.metaclass()
+        };
+        Some(owner.to_value(vm.heap))
+    } else {
+        (!unbound).then(|| TypeRef::Class(class_id).to_value(vm.heap))
+    };
+    Ok(CallResult::Value(native_method_value(Type::Type, hook, receiver, vm)))
 }
 
 /// `cls.__bases__`: the declared bases, or `(object,)` for a class with none.

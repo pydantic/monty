@@ -13,14 +13,14 @@ use super::native::Constructor;
 pub use super::native::Type;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::BuiltinsFunctions,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
-    py_attrs::{self, AttrDef},
+    py_attrs::{self, AttrDef, PyAttrs},
     py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
@@ -30,6 +30,27 @@ use crate::{
     },
     value::Value,
 };
+
+#[monty_macros::pyattrs]
+impl<'h> PyAttrs<'h> for Type {
+    type Receiver = PyValue<'h>;
+
+    #[pyclassmethod(DunderPrepare)]
+    #[expect(clippy::unnecessary_wraps, reason = "native classmethod signature")]
+    fn __prepare__(_name: StaticStrings, _cls: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        args.drop_with(vm);
+        Ok(CallResult::Value(Value::allocate(super::Dict::new(), vm.heap)))
+    }
+
+    #[pymethod(DunderCall)]
+    fn __call__<'h>(receiver: &mut PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        match receiver {
+            PyValue::Class(class) => class.default_call(args, vm),
+            PyValue::Builtin(Builtins::Type(ty)) => ty.call(vm, args),
+            other => other.py_call(args, vm),
+        }
+    }
+}
 
 impl Type {
     /// The name CPython's `__name__` reports: [`name`](Self::name) with any
@@ -184,7 +205,8 @@ impl Type {
             "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
             "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => py_attrs::read_member(self, attr, None, vm)?,
+            _ => py_attrs::read_member(self, attr, None, vm)
+                .or_else(|| py_attrs::read_member(Self::Type, attr, Some(&Value::from(self)), vm))?,
         })
     }
 

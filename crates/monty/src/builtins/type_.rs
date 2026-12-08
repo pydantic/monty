@@ -5,9 +5,11 @@ use std::mem;
 use super::object::builtin_object_init_subclass;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     types::{Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, type_ref::c3_merge},
@@ -256,16 +258,110 @@ fn metaclass_conflict() -> RunError {
     )
 }
 
-/// Select before the class body can run Python or suspend.
-pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<Value> {
-    let Some(initial_metaclass) = TypeRef::from_value(initial_metaclass, vm.heap).filter(|ty| ty.is_metaclass(vm.heap))
-    else {
-        return Err(ExcType::not_implemented("Monty requires a metaclass derived from type").into());
+/// The names used inside this function are parameters so user globals cannot replace them.
+pub(crate) const BUILD_CLASS_SOURCE: &str = r"
+def _build(meta, name, bases, kwargs, body, check, get):
+    missing = []
+    prepare = get(meta, '__prepare__', missing)
+    namespace = {} if prepare is missing else check(meta, prepare(name, bases, **kwargs))
+    body(namespace)
+    return meta(name, bases, namespace, **kwargs)
+";
+
+#[derive(FromArgs)]
+#[from_args(name = "__build_class__")]
+struct BuildClassArgs {
+    #[from_args(pos_only)]
+    body: Value,
+    #[from_args(pos_only)]
+    name: Value,
+    #[from_args(pos_only)]
+    bases: Value,
+    #[from_args(pos_only)]
+    candidate: Value,
+    #[from_args(varkwargs)]
+    kwargs: KwargsValues,
+}
+
+pub(crate) fn build_class(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let BuildClassArgs {
+        body,
+        name,
+        bases,
+        candidate,
+        kwargs,
+    } = BuildClassArgs::from_args(args, vm)?;
+    defer_drop!(candidate, vm);
+    let mut pending = DropGuard::new([body, name, bases], vm);
+    let ([_, _, bases], vm) = pending.as_parts_mut();
+    let kwargs = Dict::allocate_from_pairs(kwargs.into_iter().collect(), vm)?;
+    let mut guarded = DropGuard::new(kwargs, vm);
+    let (_, vm) = guarded.as_parts();
+    let meta = selected_metaclass(candidate, bases, vm)?.to_value(vm.heap);
+    let (kwargs, _) = guarded.into_parts();
+    let ([body, name, bases], vm) = pending.into_parts();
+    vm.call_frozen_exact(
+        FrozenFunction::BuildClass,
+        [
+            meta,
+            name,
+            bases,
+            kwargs,
+            body,
+            Value::from(FrozenFunctions::ClassNamespace),
+            Value::from(BuiltinsFunctions::Getattr),
+        ],
+    )
+}
+
+pub(crate) fn class_namespace(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let (meta, namespace) = args.get_two_args("__prepare__", vm.heap)?;
+    defer_drop!(meta, vm);
+    let mut guard = DropGuard::new(namespace, vm);
+    let (namespace, vm) = guard.as_parts();
+    let mapping = match namespace.py_type(vm) {
+        TypeRef::Class(id) => {
+            let HeapData::Class(class) = vm.heap.get(id) else {
+                unreachable!("class type refers to a Class")
+            };
+            class
+                .try_lookup("__getitem__", vm.heap, vm.interns, |i| {
+                    vm.heap.tracker().check_time_every(i)
+                })?
+                .is_some()
+        }
+        TypeRef::Native(ty) => matches!(
+            ty,
+            Type::Dict
+                | Type::List
+                | Type::Tuple
+                | Type::Str
+                | Type::Bytes
+                | Type::Range
+                | Type::NamedTuple
+                | Type::DefaultDict
+                | Type::Counter
+                | Type::DecimalSignalDict
+                | Type::GenericAlias
+                | Type::Union
+                | Type::ReMatch
+        ),
     };
-    let bases = bases
-        .get_as::<Tuple>(vm.heap)
-        .expect("compiler builds class bases as a tuple");
-    let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
+    if mapping {
+        Ok(guard.into_parts().0)
+    } else {
+        let name = TypeRef::from_value(meta, vm.heap).map(|ty| ty.dunder_name(vm.heap, vm.interns));
+        let got = namespace.py_type_name(vm);
+        Err(ExcType::type_error(format!(
+            "{}.__prepare__() must return a mapping, not {got}",
+            name.as_deref().unwrap_or("<metaclass>")
+        )))
+    }
+}
+
+/// Older class-body bytecode builds its own dict after selection.
+pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<Value> {
+    let metaclass = selected_metaclass(initial_metaclass, bases, vm)?;
     if let TypeRef::Class(metaclass_id) = metaclass {
         // Ordinary attribute lookup for `M.__prepare__` can find the hook on `M` or `type(M)`.
         reject_metaclass_hooks(metaclass_id, &["__prepare__"], vm)?;
@@ -276,6 +372,17 @@ pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &V
         }
     }
     Ok(metaclass.to_value(vm.heap))
+}
+
+fn selected_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<TypeRef> {
+    let Some(initial_metaclass) = TypeRef::from_value(initial_metaclass, vm.heap).filter(|ty| ty.is_metaclass(vm.heap))
+    else {
+        return Err(ExcType::not_implemented("Monty requires a metaclass derived from type").into());
+    };
+    let bases = bases
+        .get_as::<Tuple>(vm.heap)
+        .ok_or_else(|| ExcType::type_error("class bases must be a tuple"))?;
+    select_metaclass(initial_metaclass, bases, vm)
 }
 
 /// Rejects unsupported overrides in the given metaclass's Python MRO.

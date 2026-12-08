@@ -949,6 +949,8 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let ty = match self {
+            // Class objects resolve members in their own namespace before metaclass methods.
+            Self::Class(_) | Self::HostClassType(_) | Self::Builtin(Builtins::Type(_)) => None,
             // These markers report TextIOWrapper for type(), but carry no file methods.
             Self::Marker(Marker(StaticStrings::Stdout | StaticStrings::Stderr)) => None,
             // Namedtuple instances report their class in TypeRef but share native tuple storage.
