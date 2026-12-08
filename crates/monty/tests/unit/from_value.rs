@@ -69,6 +69,25 @@ fn positional_only_name_retains_heap_keyword_identity() {
     });
 }
 
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn bound_args_release_remaining_fields_on_error() {
+    with_test_vm(|vm| {
+        let value = Value::from_str("as_integer_ratio", vm.heap);
+        let id = value.ref_id().unwrap();
+        let args = ArgValues::from_parts(
+            vec![value.clone_with_heap(vm.heap)],
+            KwargsValues::Pairs(vec![(value.clone_with_heap(vm.heap), value)]),
+        );
+        let args = HeapKeywordArgs::from_args(args, vm).unwrap();
+        let result: Result<(), Value> = args.with_defer_drop_mut(vm, |args, _| Err(args.as_integer_ratio.take()));
+        let taken = result.unwrap_err();
+        defer_drop!(taken, vm);
+        assert_eq!(taken.ref_id(), Some(id));
+        assert_eq!(vm.heap.get_refcount(id), 1);
+    });
+}
+
 #[test]
 fn access_allocated_payload_by_type() {
     with_test_vm(|vm| {

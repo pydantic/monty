@@ -1902,14 +1902,7 @@ impl Value {
     #[must_use]
     #[inline]
     pub(crate) fn take(&mut self) -> Self {
-        self.replace(Self::Undefined)
-    }
-
-    /// Stores `new` and returns ownership of the previous value.
-    #[must_use]
-    #[inline]
-    pub(crate) fn replace(&mut self, new: Self) -> Self {
-        mem::replace(self, new)
+        mem::replace(self, Self::Undefined)
     }
 
     /// Clones a value with proper heap reference counting.
