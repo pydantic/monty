@@ -1422,7 +1422,14 @@ impl<'i, 'g> Prepare<'i, 'g> {
             let name_str = self.interner.get_str(name.name_id);
             let already_bound =
                 self.names_assigned_in_order.contains(&name.name_id) || self.globals.globals.contains(name.name_id);
-            if !already_bound && let Ok(builtin) = name_str.parse::<Builtins>() {
+            // Comprehension targets are tracked separately from module bindings.
+            if !already_bound
+                && let Ok(builtin) = name_str.parse::<Builtins>()
+                && !self
+                    .comp_name_scopes
+                    .iter()
+                    .any(|scope| scope.contains_key(&name.name_id))
+            {
                 return Ok(Expr::Builtin(builtin));
             }
         }
