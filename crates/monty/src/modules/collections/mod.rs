@@ -77,6 +77,16 @@ pub(super) fn call(vm: &mut VM<'_>, function: CollectionsFunctions, args: ArgVal
     }
 }
 
+/// Counts each item before advancing the source.
+pub(crate) const COUNTER_SOURCE: &str = r"
+def __monty_counter(object, extras, counter_type):
+    result = counter_type()
+    for item in object:
+        result.update((item,))
+    result.update(extras)
+    return result
+";
+
 /// The `collections.Counter(iterable_or_mapping=None, /, **kwargs)` constructor.
 /// Construction is `Counter().update(...)`: a mapping adds its counts, any
 /// other iterable counts occurrences, and keyword arguments add counts.
@@ -145,6 +155,15 @@ fn counter_init_sync(vm: &mut VM<'_>, source: Option<Value>, kwargs: KwargsValue
     counter_update(allocation.read(vm.heap), source, kwargs, false, vm)?;
     Ok(counter.into_inner().into_value())
 }
+
+/// Preserves the factory while the dict constructor consumes its source.
+pub(crate) const DEFAULTDICT_SOURCE: &str = r"
+def __monty_defaultdict(object, factory, extras, dict_type, defaultdict_type):
+    result = defaultdict_type(factory, dict_type(object))
+    if extras:
+        result.update(extras)
+    return result
+";
 
 /// The `collections.defaultdict(default_factory=None, /, *args, **kwargs)`
 /// constructor. The first positional argument is the `default_factory` (a

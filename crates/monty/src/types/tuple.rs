@@ -94,6 +94,12 @@ pub(crate) struct Tuple {
     cached_hash: Cell<Option<HashValue>>,
 }
 
+/// Collects before converting to a tuple, so iteration can suspend.
+pub(crate) const TUPLE_SOURCE: &str = r"
+def __monty_tuple(object, tuple_type):
+    return tuple_type([item for item in object])
+";
+
 impl Tuple {
     /// Returns the heap's shared empty tuple.
     pub(crate) fn empty(heap: &Heap) -> Value {

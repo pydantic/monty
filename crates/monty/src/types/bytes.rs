@@ -152,6 +152,23 @@ impl PartialEq for Bytes {
     }
 }
 
+/// Validates each byte before advancing the source.
+pub(crate) const BYTES_SOURCE: &str = r#"
+def __monty_bytes(object, iter_type, buffer_type, append_byte, type_error, type_type, next_fn, stop_iteration):
+    try:
+        iterator = iter_type(object)
+    except type_error:
+        raise type_error(f"cannot convert '{type_type(object).__name__}' object to bytes")
+    result = buffer_type()
+    while True:
+        try:
+            item = next_fn(iterator)
+        except stop_iteration:
+            break
+        append_byte(result, item)
+    return result.getvalue()
+"#;
+
 impl Bytes {
     /// Takes ownership of the byte buffer and allocates its Python value.
     pub(crate) fn allocate(bytes: Vec<u8>, heap: &Heap) -> Value {

@@ -856,6 +856,12 @@ impl<'h> HeapRead<'h, Set> {
     }
 }
 
+/// Inserts each item before advancing the source again.
+pub(crate) const SET_SOURCE: &str = r"
+def __monty_set(object):
+    return {item for item in object}
+";
+
 impl Set {
     /// Returns the internal storage (for set operations between Set and FrozenSet).
     pub(crate) fn storage(&self) -> &SetStorage {
@@ -1480,6 +1486,12 @@ impl FrozenSet {
         &self.storage
     }
 }
+
+/// Builds immutable storage after inserting all items.
+pub(crate) const FROZENSET_SOURCE: &str = r"
+def __monty_frozenset(object, frozen_type):
+    return frozen_type({item for item in object})
+";
 
 impl FrozenSet {
     /// Creates a frozenset from a Set, consuming the Set's storage.

@@ -178,6 +178,15 @@ impl Deque {
     }
 }
 
+/// Appends items as they arrive, respecting the deque's bound.
+pub(crate) const DEQUE_SOURCE: &str = r"
+def __monty_deque(object, deque_type, maxlen):
+    result = deque_type((), maxlen)
+    for item in object:
+        result.append(item)
+    return result
+";
+
 impl Deque {
     /// Constructs a deque from the `collections.deque(...)` call.
     ///

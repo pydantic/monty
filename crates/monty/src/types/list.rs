@@ -356,6 +356,12 @@ impl<'h> HeapReadMut<'h, List> {
     }
 }
 
+/// Collects an iterable without synchronous re-entry into its methods.
+pub(crate) const LIST_SOURCE: &str = r"
+def __monty_list(object):
+    return [item for item in object]
+";
+
 impl List {
     /// Creates a list from the `list()` constructor call.
     ///
