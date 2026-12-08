@@ -162,16 +162,6 @@ fn simple_classes_compile_successfully() {
 }
 
 #[test]
-fn class_metaclass_returns_not_implemented_error() {
-    let err = get_parse_err("class Foo(metaclass=Meta): pass");
-    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-    assert_snapshot!(
-        err.message().unwrap(),
-        @"The monty syntax parser does not yet support metaclasses"
-    );
-}
-
-#[test]
 fn class_inheritance_compiles_successfully() {
     let result = MontyRun::new(
         "class Foo(Bar): pass".to_owned(),
@@ -748,14 +738,6 @@ fn deeply_nested_boolean_or_exceed_limit() {
     let err = get_parse_err(code);
     assert_eq!(err.exc_type(), ExcType::SyntaxError);
     assert_snapshot!(err.message().unwrap(), @"Source is too deeply nested");
-}
-
-#[test]
-fn matrix_multiplication_augmented_assignment_returns_syntax_error() {
-    // The @= operator (augmented matrix multiplication) is not supported at compile time
-    let err = get_parse_err("a = 1\na @= 2");
-    assert_eq!(err.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(err.message().unwrap(), @"matrix multiplication augmented assignment (@=) is not yet supported");
 }
 
 #[test]

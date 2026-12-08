@@ -11,6 +11,7 @@ use crate::{
     hash::HashValue,
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
     identity::Identity,
+    string_builder::StringBuilder,
     types::str::PyStr,
     value::Value,
 };
@@ -147,25 +148,18 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         self.py_default_repr_fmt(f, vm)
     }
 
-    /// Returns the Python `repr()` string for this value as a heap `str` `Value`.
-    ///
-    /// Convenience wrapper around `py_repr_fmt` that allocates the result.
-    ///
-    /// TODO: the intermediate `String` here is *not* tracked, so recursive
-    /// `repr()` of nested containers can amplify into a multi-gigabyte
-    /// host-side buffer before `Value::from_str` consults the tracker.
-    /// `StringBuilder` is the canonical fix: now that `py_repr` returns a
-    /// `Value`, the builder can be `finish`ed here (outside the recursion),
-    /// but `py_repr_fmt` still borrows `&mut vm` while writing, so plugging it
-    /// in first needs `py_repr_fmt` to no longer need `&mut vm` while the
-    /// builder is alive. Today's per-type protections (`INT_MAX_STR_DIGITS`,
-    /// `check_repeat_size`, etc.) blunt the worst amplifications but don't
-    /// fully cover container `repr()`.
+    /// Returns the Python `repr()` as a `str` value.
     fn py_repr(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        let mut s = String::new();
-        let mut heap_ids = LazyHeapSet::default();
-        self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-        Ok(Value::from_str(s, vm.heap))
+        Ok(Value::from_str(self.py_repr_string(vm)?, vm.heap))
+    }
+
+    /// Returns the Python `repr()` as a resource-tracked Rust string.
+    fn py_repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
+        let mut out = StringBuilder::new(vm.heap.tracker());
+        let result = self.py_repr_fmt(&mut out, vm, &mut LazyHeapSet::default());
+        let text = out.finish_raw()?;
+        result?;
+        Ok(text)
     }
 
     /// Returns the Python `str()` string for this value.

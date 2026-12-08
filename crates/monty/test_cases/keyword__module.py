@@ -1,4 +1,4 @@
-# keyword is vendored from CPython's own source, with a patch; see crates/monty/stdlib/
+# keyword is vendored unmodified from CPython's own source; see crates/monty/stdlib/
 import keyword
 from keyword import iskeyword, issoftkeyword, kwlist, softkwlist
 
@@ -26,3 +26,18 @@ try:
     assert False, 'expected TypeError'
 except TypeError as exc:
     assert str(exc) == "cannot use 'list' as a set element (unhashable type: 'list')"
+
+# === Bound frozenset methods ===
+assert type(iskeyword).__name__ == 'builtin_function_or_method'
+assert iskeyword.__name__ == '__contains__'
+try:
+    iskeyword()
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == 'frozenset.__contains__() takes exactly one argument (0 given)'
+try:
+    iskeyword(s='for')
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == 'frozenset.__contains__() takes no keyword arguments'
+assert iskeyword(set()) is False

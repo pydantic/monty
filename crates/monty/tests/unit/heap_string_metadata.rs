@@ -36,6 +36,16 @@ fn ascii_detection_polls_until_classified() {
 }
 
 #[test]
+fn ascii_detection_polls_starting_at_one_chunk() {
+    let short = HeapStr::new("a".repeat(64 * 1024 - 1).into_boxed_str());
+    assert_eq!(short.checked_is_ascii(|| Err("deadline")), Ok(true));
+
+    let full_chunk = HeapStr::new("a".repeat(64 * 1024).into_boxed_str());
+    assert_eq!(full_chunk.checked_is_ascii(|| Err("deadline")), Err("deadline"));
+    assert_eq!(full_chunk.known_char_len(), None);
+}
+
+#[test]
 fn interrupted_character_count_is_retried_before_caching() {
     let value = HeapStr::new("a中".repeat(40_000).into_boxed_str());
     let checks = Cell::new(0);

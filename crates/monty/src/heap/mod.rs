@@ -19,11 +19,9 @@ use std::{
 use monty_types::{DEFAULT_GC_INTERVAL, MontyUuid, ResourceTracker};
 use serde::{de::Error as _, ser::SerializeStruct};
 
-#[cfg(feature = "ref-count-return")]
-use crate::types::TypeRef;
 use crate::{
     asyncio::{Awaiter, ExternalFutureState, GatherState, TaskFutureState, WaitFutureState},
-    types::{ExtFunction, HostClassType, TimeZone, Tuple, decimal::py_context::DecimalSlot},
+    types::{ExtFunction, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
     value::Value,
 };
 // Re-export items moved to `heap_traits` so that `crate::heap::DropGuard` etc. continue
@@ -2144,7 +2142,10 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             if let Some(id) = class.name().heap_id() {
                 on_child(id);
             }
-            // Base classes the class owns; must match `Class::py_dec_ref_ids`.
+            // Count each owned edge as in `Class::py_dec_ref_ids`, even if the metaclass is also a base.
+            if let TypeRef::Class(id) = class.metaclass() {
+                on_child(id);
+            }
             for base in class.bases() {
                 if let Some(id) = base.class_id() {
                     on_child(id);

@@ -124,28 +124,6 @@ fn class_instance_method_call_in_standard_mode_errors() {
     );
 }
 
-/// Test that subscript augmented matrix multiplication reports the dedicated
-/// unsupported-operation compile error.
-///
-/// CPython supports `@=` syntax, so the comparative Python test-case suite
-/// cannot cover Monty's current compile-time rejection of this operator. Keep
-/// this as a Rust-side regression test until augmented matrix multiplication
-/// is supported; ordinary `@` already dispatches user slots.
-#[test]
-fn subscript_augassign_matmul_reports_not_supported() {
-    let err = MontyRun::new(
-        "d = {'x': 1}\nd['x'] @= 2".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "Traceback (most recent call last):\n  File \"test.py\", line 2\n    d['x'] @= 2\n    ~~~~~~\nSyntaxError: matrix multiplication augmented assignment (@=) is not yet supported"
-    );
-}
-
 /// Multiline traceback previews dedent by the common leading-whitespace
 /// *prefix* of the displayed lines; with mixed tab/space indentation there is
 /// no common prefix, so lines keep their original indentation (matching
@@ -712,7 +690,7 @@ fn class_with_native_base_raises_type_error() {
             Some(
                 format!(
                     "Monty does not support subclassing '{base}': classes can only inherit from classes defined in \
-                     Python and object"
+                     Python, object and type"
                 )
                 .as_str()
             )
@@ -1035,4 +1013,25 @@ p = functools.partial(len, Mutator())
         ex.run_no_limits(vec![]).unwrap().py_repr(),
         "[[[1, 2, 3]], Repr('functools.partial(<built-in function len>, m)'), Holder(x=[9])]"
     );
+}
+
+#[test]
+fn function_introspection_attributes() {
+    let code = r"
+def outer():
+    x = 10
+    def inner():
+        return x
+    return inner
+
+fn = outer()
+class C:
+    def meth(self):
+        pass
+c = C()
+(fn.__name__, fn.__qualname__, fn.__doc__, fn.__module__, c.meth.__name__, c.meth.__qualname__)
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let res = ex.run_no_limits(vec![]).unwrap();
+    assert_eq!(res.py_repr(), "('inner', 'inner', None, '__main__', 'meth', 'meth')");
 }

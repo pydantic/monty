@@ -45,6 +45,13 @@ use crate::{
 
 const MICROSECONDS_PER_DAY: i128 = 86_400_000_000;
 
+/// English weekday abbreviations from Monday, as `ctime()` and `time.asctime()` print them.
+pub(crate) const WEEKDAY_ABBREVIATIONS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/// English month abbreviations from January, as `ctime()` and `time.asctime()` print them.
+pub(crate) const MONTH_ABBREVIATIONS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 /// `datetime.date` storage backed by `jiff::civil::Date`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Date(pub(crate) CivilDate);
@@ -354,6 +361,22 @@ pub(crate) fn format_date_strftime(date: Date, format: &str, tracker: &ResourceT
     render_strftime(anchored, &format, tracker)
 }
 
+/// Formats CPython's `date.ctime()` and `datetime.ctime()` layout, `'Mon Jan  1 05:06:07 2024'`.
+///
+/// Any timezone is ignored. Unlike `time.asctime()`, the year is zero-padded to four digits.
+pub(crate) fn format_ctime(wall: civil::DateTime) -> String {
+    let weekday = WEEKDAY_ABBREVIATIONS[usize::from(wall.weekday().to_monday_zero_offset().unsigned_abs())];
+    let month = MONTH_ABBREVIATIONS[usize::try_from(wall.month() - 1).expect("month in 1..=12")];
+    format!(
+        "{weekday} {month} {:2} {:02}:{:02}:{:02} {:04}",
+        wall.day(),
+        wall.hour(),
+        wall.minute(),
+        wall.second(),
+        wall.year()
+    )
+}
+
 /// Substitutes the zone directives CPython fills from `utcoffset()` and
 /// `tzname()`: `%z` (`±HHMM[SS]`), `%:z` (`±HH:MM[:SS]`) and `%Z` (the zone
 /// name), all empty for a naive value. Jiff renders the naive components
@@ -597,6 +620,13 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         defer_drop!(format, vm);
         let formatted = format_date_strftime(date, format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
+    }
+
+    #[pymethod(Ctime)]
+    fn ctime<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("date.ctime", vm.heap)?;
+        let midnight = value.get(vm.heap).0.to_datetime(civil::Time::midnight());
+        Ok(Value::from_str(format_ctime(midnight), vm.heap))
     }
 
     #[pymethod(Replace)]

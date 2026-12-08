@@ -20,7 +20,6 @@ pub(crate) use wait::wait;
 use crate::{
     args::{ArgValues, FromArgs},
     asyncio::GatherFuture,
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -81,10 +80,10 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         Value::ModuleFunction(ModuleFunctions::Asyncio(AsyncioFunctions::Wait)),
         vm,
     );
-    module.set_attr(StaticStrings::Task, Value::Builtin(Builtins::Type(Type::Task)), vm);
+    module.set_attr(StaticStrings::Task, Value::from(Type::Task), vm);
     module.set_attr(
         StaticStrings::InvalidStateError,
-        Value::Builtin(Builtins::Type(Type::InvalidStateError)),
+        Value::from(Type::InvalidStateError),
         vm,
     );
     module.set_attr(

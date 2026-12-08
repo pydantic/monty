@@ -6,14 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
-    modules::ModuleFunctions,
     py_value::PyValue,
     types::{LazyHeapSet, List, PyTrait, Type, TypeRef},
     value::Value,
@@ -49,7 +48,7 @@ impl MapFilter {
                     .require_synchronous(vm)?;
             }
             let ((function, iterators), vm) = inputs.into_parts();
-            let iterators = Value::allocate(List::new(iterators), vm.heap);
+            let iterators = List::allocate(iterators, vm.heap);
             Ok(CallResult::Value(
                 Self::Map {
                     function,
@@ -59,15 +58,15 @@ impl MapFilter {
                 .allocate(vm),
             ))
         } else {
-            let iterables = Value::allocate(List::new(iterables), vm.heap);
+            let iterables = List::allocate(iterables, vm.heap);
             vm.call_frozen_exact(
                 FrozenFunction::MapInit,
                 [
                     function,
                     iterables,
                     Value::Bool(strict),
-                    Value::Builtin(Builtins::Type(Type::Iterator)),
-                    Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BuildMap)),
+                    Value::from(Type::Iterator),
+                    Value::from(FrozenFunctions::BuildMap),
                 ],
             )
         }
@@ -88,8 +87,8 @@ impl MapFilter {
                 [
                     function,
                     iterable,
-                    Value::Builtin(Builtins::Type(Type::Iterator)),
-                    Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BuildFilter)),
+                    Value::from(Type::Iterator),
+                    Value::from(FrozenFunctions::BuildFilter),
                 ],
             )
         }
@@ -191,9 +190,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
                     function.clone_with_heap(vm),
                     iterators.clone_with_heap(vm),
                     Value::Bool(*strict),
-                    Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-                    Value::Builtin(Builtins::Type(Type::StopIteration)),
-                    Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::MapLengthError)),
+                    Value::from(BuiltinsFunctions::Next),
+                    Value::from(Type::StopIteration),
+                    Value::from(FrozenFunctions::MapLengthError),
                 ];
                 vm.call_frozen_exact(FrozenFunction::MapNext, args).map(Some)
             }
@@ -206,7 +205,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
                 let args = [
                     function.clone_with_heap(vm),
                     iterator.clone_with_heap(vm),
-                    Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+                    Value::from(BuiltinsFunctions::Next),
                 ];
                 vm.call_frozen_exact(FrozenFunction::FilterNext, args).map(Some)
             }

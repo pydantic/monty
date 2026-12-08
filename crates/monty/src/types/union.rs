@@ -10,7 +10,6 @@
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
-use smallvec::SmallVec;
 
 use crate::{
     builtins::Builtins,
@@ -21,8 +20,8 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload},
     intern::StaticStrings,
     types::{
-        LazyHeapSet, PyTrait, Tuple, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
-        str::PyStr, tuple::allocate_tuple,
+        LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
+        str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -123,7 +122,7 @@ impl Union {
     /// running to completion.
     pub(crate) fn from_members(members: Vec<Value>, vm: &mut VM<'_>) -> RunResult<Value> {
         defer_drop!(members, vm);
-        let mut guard = DropGuard::new(Vec::new(), vm);
+        let mut guard = DropGuard::new(TupleVec::new(), vm);
         let (flat, vm) = guard.as_parts_mut();
         for (index, member) in members.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
@@ -143,7 +142,7 @@ impl Union {
         if flat.len() == 1 {
             Ok(flat.remove(0))
         } else {
-            let args = allocate_tuple(SmallVec::from_vec(flat), vm.heap);
+            let args = Tuple::allocate(flat, vm.heap);
             Ok(Value::allocate(Self { args }, vm.heap))
         }
     }
@@ -188,9 +187,9 @@ impl Union {
 
 /// Appends `member` to `flat` unless an equal member is already there.
 /// `None` is stored as `NoneType`, which is what `__args__` reports.
-fn push_unique(flat: &mut Vec<Value>, member: &Value, vm: &mut VM<'_>) -> RunResult<()> {
+fn push_unique(flat: &mut TupleVec, member: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     let member = match member {
-        Value::None => Value::Builtin(Builtins::Type(Type::NoneType)),
+        Value::None => Value::from(Type::NoneType),
         other => other.clone_with_heap(vm),
     };
     defer_drop!(member, vm);
@@ -263,15 +262,6 @@ impl<C: ContainsHeap> DropWithContext<C> for Union {
 impl HeapItem for Union {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         self.args.py_dec_ref_ids(stack);
-    }
-}
-
-impl<'h> HeapObjectRead<'h, Union> {
-    /// The union's repr as a plain string, for error messages that name it.
-    fn repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
-        let mut repr = String::new();
-        self.py_repr_fmt(&mut repr, vm, &mut LazyHeapSet::default())?;
-        Ok(repr)
     }
 }
 
@@ -378,10 +368,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match attr.static_string(vm) {
             Some(StaticStrings::DunderArgs) => Ok(Some(CallResult::Value(self.get(vm.heap).args(vm.heap)))),
-            Some(StaticStrings::DunderOrigin) => {
-                Ok(Some(CallResult::Value(Value::Builtin(Builtins::Type(Type::Union)))))
-            }
-            Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(vm.heap.get_empty_tuple()))),
+            Some(StaticStrings::DunderOrigin) => Ok(Some(CallResult::Value(Value::from(Type::Union)))),
+            Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(Tuple::empty(vm.heap)))),
             _ => Ok(None),
         }
     }
@@ -397,7 +385,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     /// A union has no type variables to fill, so `(int | str)[bytes]` fails
     /// as it does for a generic alias.
     fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        let repr = self.repr_string(vm)?;
+        let repr = self.py_repr_string(vm)?;
         Err(ExcType::type_error_not_generic_class(&repr))
     }
 }

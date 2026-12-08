@@ -838,13 +838,8 @@ pub enum Node<F> {
     /// synthetic zero-argument function ([`body`](Self::ClassDef::body), riding
     /// the same `F` = Raw→Prepared pipeline as [`Node::FunctionDef`]) that
     /// executes the class statements top-to-bottom into its own scope, then
-    /// assembles the namespace and returns a `Class`. Methods are ordinary
-    /// `FunctionDef`s in that body (with `self` as the first parameter); class
-    /// variables are `Assign`s. Class decorators and single/multiple inheritance
-    /// are supported (see [`bases`](Self::ClassDef::bases) and
-    /// [`decorators`](Self::ClassDef::decorators)); metaclasses and decorators on
-    /// methods — including `classmethod`/`staticmethod`/`property` — are
-    /// rejected at parse time. See `limitations/classes.md`.
+    /// assembles and returns the class namespace. The enclosing scope selects the
+    /// metaclass, constructs the class and applies its decorators.
     ClassDef {
         /// The class name identifier (resolved to an enclosing-scope slot at prepare time).
         name: Identifier,

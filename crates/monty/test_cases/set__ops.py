@@ -552,6 +552,61 @@ assert _capture_error(lambda: set([Plain(), [], Plain()])) == UNHASHABLE
 assert _capture_error(lambda: frozenset([Plain(), [], Plain()])) == UNHASHABLE
 assert _capture_error(lambda: {x for x in (Plain(), [], Plain())}) == UNHASHABLE
 
+# === a set key is looked up as the equal frozenset ===
+nested = {frozenset({1, 2}), 3}
+assert {1, 2} in nested
+assert {2, 1} in frozenset(nested)
+assert set() not in nested
+assert nested.__contains__({1, 2})
+assert frozenset([frozenset()]).__contains__(set())
+assert not frozenset().__contains__({1})
+nested.discard({9})
+nested.remove({2, 1})
+assert nested == {3}
+try:
+    nested.remove({9})
+    assert False, 'expected KeyError'
+except KeyError:
+    pass
+assert _capture_error(lambda: [{1}] in nested) == (
+    'TypeError',
+    "cannot use 'list' as a set element (unhashable type: 'list')",
+)
+# only `in`, `remove` and `discard` fall back: difference_update hashes the set strictly
+nested = {frozenset({1}), 2}
+assert _capture_error(lambda: nested.difference_update([{1}])) == (
+    'TypeError',
+    "cannot use 'set' as a set element (unhashable type: 'set')",
+)
+assert nested == {frozenset({1}), 2}
+
+# === __contains__ as a bound method ===
+contains = {1, 'a'}.__contains__
+assert contains(1)
+assert not contains(2)
+assert frozenset([3]).__contains__(3)
+assert set.__contains__({1}, 1)
+assert not frozenset.__contains__(frozenset([2]), 3)
+assert hasattr(set(), '__contains__')
+assert hasattr(frozenset(), '__contains__')
+assert _capture_error(lambda: set().__contains__()) == (
+    'TypeError',
+    'set.__contains__() takes exactly one argument (0 given)',
+)
+assert _capture_error(lambda: frozenset().__contains__(1, 2)) == (
+    'TypeError',
+    'frozenset.__contains__() takes exactly one argument (2 given)',
+)
+assert _capture_error(lambda: set().__contains__(k=1)) == ('TypeError', 'set.__contains__() takes no keyword arguments')
+assert _capture_error(lambda: frozenset().__contains__(1, k=1)) == (
+    'TypeError',
+    'frozenset.__contains__() takes no keyword arguments',
+)
+assert _capture_error(lambda: set().add(x=1)) == ('TypeError', 'set.add() takes no keyword arguments')
+assert _capture_error(lambda: set().__contains__([])) == (
+    'TypeError',
+    "cannot use 'list' as a set element (unhashable type: 'list')",
+)
 
 # === difference_update / intersection_update / symmetric_difference_update ===
 s = {1, 2, 3}

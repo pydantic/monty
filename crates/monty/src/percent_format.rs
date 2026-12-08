@@ -31,10 +31,7 @@ use crate::{
     resource_checks::check_repeat_size,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        LongInt, PyTrait, Type,
-        bytes::{allocate_bytes, bytes_repr_fmt},
-        long_int::check_bits_str_digits_limit,
-        str::StringRepr,
+        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -239,11 +236,11 @@ impl Target for BytesTarget {
     }
 
     fn push_literal(builder: &mut BytesBuilder<'_>, template: &[u8], range: Range<usize>) -> RunResult<()> {
-        Ok(builder.push_slice(&template[range])?)
+        builder.push_slice(&template[range])
     }
 
     fn key_value(template: &[u8], range: Range<usize>, heap: &Heap) -> Value {
-        allocate_bytes(template[range].to_vec(), heap)
+        Bytes::allocate(template[range].to_vec(), heap)
     }
 
     fn from_ascii(text: String) -> Vec<u8> {
@@ -307,7 +304,7 @@ impl Target for BytesTarget {
     }
 
     fn allocate(output: Vec<u8>, heap: &Heap) -> Value {
-        allocate_bytes(output, heap)
+        Bytes::allocate(output, heap)
     }
 }
 
@@ -358,19 +355,19 @@ impl<'t> OutputBuilder<'t> for BytesBuilder<'t> {
     }
 
     fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> RunResult<Self> {
-        Ok(BytesBuilder::with_capacity(capacity, tracker)?)
+        BytesBuilder::with_capacity(capacity, tracker)
     }
 
     fn push_text(&mut self, text: &str) -> RunResult<()> {
-        Ok(self.push_slice(text.as_bytes())?)
+        self.push_slice(text.as_bytes())
     }
 
     fn push_fill(&mut self, fill: u8, count: usize) -> RunResult<()> {
-        Ok(self.push_repeated(fill, count)?)
+        self.push_repeated(fill, count)
     }
 
     fn push_output(&mut self, fragment: &Vec<u8>) -> RunResult<()> {
-        Ok(self.push_slice(fragment)?)
+        self.push_slice(fragment)
     }
 
     fn finish(self) -> RunResult<Vec<u8>> {

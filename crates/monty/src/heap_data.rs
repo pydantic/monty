@@ -402,8 +402,8 @@ impl HeapData {
             Self::HostClass(instance) => return TypeRef::Class(instance.class_id()),
             Self::Instance(instance) => return TypeRef::Class(instance.class()),
             Self::Object(_) => Type::Object,
-            // A class object's type is `type`.
-            Self::HostClassType(_) | Self::Class(_) => Type::Type,
+            Self::Class(class) => return class.metaclass(),
+            Self::HostClassType(_) => Type::Type,
             Self::BuiltinDescriptor(d) => d.kind(),
             Self::BoundMethod(method) => method.kind(),
             Self::Super(_) => Type::Super,

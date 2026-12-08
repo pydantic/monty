@@ -9,15 +9,15 @@ use std::{
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive};
 use serde::de::Error as _;
-use smallvec::smallvec;
 
 use crate::{
     annotations,
-    builtins::Builtins,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     comparison::{Number, RichCompareOp, compare_bytes, compare_str},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    frozen::FrozenFunctions,
     hash::{HashValue, hash_f64, hash_named, hash_one},
     heap::{
         ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput, HeapReader,
@@ -28,12 +28,11 @@ use crate::{
     py_attrs::{self, NativeMethod},
     py_value::PyValue,
     types::{
-        Bytes, BytesIterator, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef,
+        Bytes, BytesIterator, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type, TypeRef,
         bytes::PyBytes,
         instance::{class_defines, instance_getattr, instance_str, subclass_overrides},
         long_int::{PyInt, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64},
         str::{InlineStr, PyStr},
-        tuple::allocate_tuple,
     },
 };
 
@@ -242,6 +241,24 @@ impl From<bool> for Value {
     }
 }
 
+impl From<Type> for Value {
+    fn from(ty: Type) -> Self {
+        Self::Builtin(Builtins::Type(ty))
+    }
+}
+
+impl From<BuiltinsFunctions> for Value {
+    fn from(function: BuiltinsFunctions) -> Self {
+        Self::Builtin(Builtins::Function(function))
+    }
+}
+
+impl From<FrozenFunctions> for Value {
+    fn from(function: FrozenFunctions) -> Self {
+        Self::ModuleFunction(ModuleFunctions::Frozen(function))
+    }
+}
+
 impl<'h> PyTrait<'h> for Value {
     /// Forwards to the inherent [`Value::py_type_name`], so generic `PyTrait`
     /// callers also see the real class name of a named tuple or host instance.
@@ -383,12 +400,7 @@ impl<'h> PyTrait<'h> for Value {
                 vm.interns.intern_static(StaticStrings::NotImplementedRepr),
             )),
             Self::Int(i) => Ok(Self::from_str(itoa::Buffer::new().format(*i), vm.heap)),
-            _ => {
-                let mut s = String::new();
-                let mut heap_ids = LazyHeapSet::default();
-                self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-                Ok(Self::from_str(s, vm.heap))
-            }
+            _ => Ok(Self::from_str(self.py_repr_string(vm)?, vm.heap)),
         }
     }
 
@@ -1161,12 +1173,38 @@ impl Value {
                     .map(CallResult::Value)
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
+            Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+                "__name__" => {
+                    let full_name: &'static str = (*func).into();
+                    let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
+                    return Ok(CallResult::Value(Self::from_str(name, vm.heap)));
+                }
+                "__qualname__" => {
+                    let full_name: &'static str = (*func).into();
+                    return Ok(CallResult::Value(Self::from_str(full_name, vm.heap)));
+                }
+                "__doc__" => return Ok(CallResult::Value(Self::None)),
+                "__module__" => {
+                    return Ok(CallResult::Value(Self::from_str("builtins", vm.heap)));
+                }
+                _ => {}
+            },
+            Self::ModuleFunction(func) => match attr.as_str(vm) {
+                "__name__" | "__qualname__" => {
+                    return Ok(CallResult::Value(Self::from_str(func.to_string(), vm.heap)));
+                }
+                "__doc__" => return Ok(CallResult::Value(Self::None)),
+                "__module__" => {
+                    return Ok(CallResult::Value(Self::from_str(func.module_name(), vm.heap)));
+                }
+                _ => {}
+            },
             Self::NativeMethod(method) => {
                 if let Some(value) = method.attr(attr.as_str(vm), vm) {
                     return Ok(CallResult::Value(value));
                 }
             }
-            // A plain `def` has its PEP 649 and defaults attributes and nothing else.
+            // A plain `def` has its PEP 649, defaults, and introspection attributes and nothing else.
             Self::DefFunction(func_id) => {
                 if let Some(result) = annotations::function_getattr(*func_id, None, &[], attr, vm) {
                     return result;
@@ -1672,12 +1710,10 @@ impl Value {
     #[must_use]
     #[inline]
     pub fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
-        if let Self::Ref(id) = self {
-            heap.heap().inc_ref(*id);
-            Self::Ref(*id)
-        } else {
-            self.copy_immediate()
-        }
+        self.copy_with_ref(|id| {
+            heap.heap().inc_ref(id);
+            Self::Ref(id)
+        })
     }
 
     /// Copies a value that holds no heap reference, for contexts with no heap
@@ -1691,6 +1727,11 @@ impl Value {
     #[must_use]
     #[inline]
     pub fn copy_immediate(&self) -> Self {
+        self.copy_with_ref(|_| panic!("heap reference copied without refcounting"))
+    }
+
+    #[inline]
+    fn copy_with_ref(&self, copy_ref: impl FnOnce(HeapId) -> Self) -> Self {
         match self {
             Self::Undefined => Self::Undefined,
             Self::Ellipsis => Self::Ellipsis,
@@ -1709,7 +1750,7 @@ impl Value {
             Self::InternLongInt(bi) => Self::InternLongInt(*bi),
             Self::Marker(m) => Self::Marker(*m),
             Self::Property(p) => Self::Property(*p),
-            Self::Ref(_) => panic!("heap reference copied without refcounting"),
+            Self::Ref(id) => copy_ref(*id),
             #[cfg(feature = "memory-model-checks")]
             Self::Dereferenced => panic!("Cannot copy Dereferenced object"),
         }
@@ -2135,10 +2176,7 @@ pub(crate) fn int_divmod_tuple(lhs: i64, rhs: i64, heap: &Heap) -> RunResult<Val
     if rhs == 0 {
         Err(ExcType::zero_division().into())
     } else if let Some((quotient, remainder)) = floor_divmod(lhs, rhs) {
-        Ok(allocate_tuple(
-            smallvec![Value::Int(quotient), Value::Int(remainder)],
-            heap,
-        ))
+        Ok(Tuple::two([Value::Int(quotient), Value::Int(remainder)], heap))
     } else {
         Ok(bigint_divmod_tuple(&BigInt::from(lhs), &BigInt::from(rhs), heap))
     }
@@ -2152,10 +2190,7 @@ pub(crate) fn float_divmod_tuple(lhs: f64, rhs: f64, heap: &Heap) -> RunResult<V
         Err(ExcType::zero_division().into())
     } else {
         let (quotient, remainder) = py_float_divmod(lhs, rhs);
-        Ok(allocate_tuple(
-            smallvec![Value::Float(quotient), Value::Float(remainder)],
-            heap,
-        ))
+        Ok(Tuple::two([Value::Float(quotient), Value::Float(remainder)], heap))
     }
 }
 

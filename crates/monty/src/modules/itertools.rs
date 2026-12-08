@@ -11,7 +11,6 @@ use monty_macros::pyattrs;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -21,7 +20,7 @@ use crate::{
     py_attrs::PyAttrs,
     resource_checks::check_estimated_size,
     types::{
-        ItertoolsIter, Module, TupleVec, Type, allocate_tuple,
+        ItertoolsIter, Module, Tuple, Type,
         iter::collect_owned_iterable,
         itertools::{
             Accumulate, Batched, Chain, Combinations, Compress, Count, Cycle, DropWhile, FilterFalse, GroupBy, Islice,
@@ -81,8 +80,8 @@ const ITERTOOLS_TYPES: &[(StaticStrings, Type)] = &[
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Itertools, vm.interns);
 
-    for (name, type_) in ITERTOOLS_TYPES {
-        module.set_attr(*name, Value::Builtin(Builtins::Type(*type_)), vm);
+    for &(name, type_) in ITERTOOLS_TYPES {
+        module.set_attr(name, Value::from(type_), vm);
     }
     module.set_attr(
         StaticStrings::Tee,
@@ -920,7 +919,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // iterable in that case: `tee(5, 0)` is the empty tuple, not a `TypeError`.
     if consumers == 0 {
         iterable.drop_with(vm);
-        return Ok(allocate_tuple(TupleVec::new(), vm.heap));
+        return Ok(Tuple::empty(vm.heap));
     }
 
     // Resolved first, then tested: CPython calls `iter()` before it reaches for
@@ -936,7 +935,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         tee::new_group(source, consumers, vm)
     };
-    Ok(allocate_tuple(TupleVec::from_vec(tees), vm.heap))
+    Ok(Tuple::allocate(tees, vm.heap))
 }
 
 /// Coerces `tee`'s `n` and enforces CPython's "not negative" floor.

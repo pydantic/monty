@@ -10,8 +10,6 @@
 
 use std::mem;
 
-use smallvec::smallvec;
-
 use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{CallResult, VM},
@@ -25,8 +23,8 @@ use crate::{
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
-        Dict, List, PyTrait, Type, allocate_tuple, dict::dict_update, iter::collect_owned_iterable,
-        key_hash::plain_hash, str::PyStr,
+        Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
+        str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -435,7 +433,7 @@ pub(crate) fn counter_most_common<'h>(
 
     // CPython's `heapq.nlargest(0, ...)` returns before comparing anything.
     if limit == Some(0) {
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::empty(vm.heap));
     }
     // Snapshot the entries before ordering: comparing counts can run a user
     // `__eq__` that mutates the Counter, so the ordered indices must refer to
@@ -458,13 +456,10 @@ pub(crate) fn counter_most_common<'h>(
         .iter()
         .map(|&i| {
             let (key, count) = &pairs[i];
-            allocate_tuple(
-                smallvec![key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)],
-                vm.heap,
-            )
+            Tuple::two([key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)], vm.heap)
         })
         .collect();
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// Indices of the `n` largest of `counts` (`n > 0`), largest first, picked as CPython's
@@ -632,7 +627,7 @@ pub(crate) fn counter_elements<'h>(
             items.push(key.clone_with_heap(vm.heap));
         }
     }
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// The four binary `Counter` algebra operators.

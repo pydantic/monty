@@ -15,7 +15,6 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::FunctionDefaults,
     intern::{FunctionId, StaticStrings},
-    modules::ModuleFunctions,
     types::{Dict, dict, str::PyStr},
     value::Value,
 };
@@ -33,9 +32,9 @@ def __monty_class_annotations(cls, annotate, classdict, call_annotate, cache):
     return result
 ";
 
-/// `f.__annotate__`, `f.__annotations__`, `f.__defaults__` and `f.__kwdefaults__`
-/// of a `def`, the only attributes Monty's functions have (see `limitations/language.md`);
-/// `None` for any other name. `globals` is the exec dict the `def` was made under, if any.
+/// `f.__name__`, `f.__qualname__`, `f.__doc__`, `f.__module__`, `f.__annotate__`,
+/// `f.__annotations__`, `f.__defaults__`, and `f.__kwdefaults__` of a `def`,
+/// closure, or function with defaults; `None` for any other name.
 pub(crate) fn function_getattr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
@@ -44,6 +43,24 @@ pub(crate) fn function_getattr<'h>(
     vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
     match attr.as_str(vm) {
+        "__name__" | "__qualname__" => {
+            let function = vm.interns.get_function(func_id);
+            Some(Ok(CallResult::Value(Value::InternString(function.name.name_id))))
+        }
+        "__doc__" => Some(Ok(CallResult::Value(Value::None))),
+        "__module__" => {
+            if let Some(globals_id) = globals
+                && let HeapData::Dict(dict) = vm.heap.get(globals_id)
+            {
+                return match dict.get_by_str(StaticStrings::DunderName.into(), vm.heap, vm.interns) {
+                    Some(mod_name) => Some(Ok(CallResult::Value(mod_name.clone_with_heap(vm.heap)))),
+                    None => Some(Ok(CallResult::Value(Value::None))),
+                };
+            }
+            Some(Ok(CallResult::Value(Value::InternString(
+                vm.interns.intern_static(StaticStrings::DunderMain),
+            ))))
+        }
         "__defaults__" => {
             let sig = &vm.interns.get_function(func_id).signature;
             Some(Ok(CallResult::Value(sig.defaults_tuple(defaults, vm.heap))))
@@ -135,8 +152,8 @@ pub(crate) fn class_annotations(class_id: HeapId, vm: &mut VM<'_>) -> RunResult<
                 Value::Ref(class_id),
                 annotate.clone_with_heap(vm),
                 classdict.clone_with_heap(vm),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CallAnnotate)),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CacheClassAnnotations)),
+                Value::from(FrozenFunctions::CallAnnotate),
+                Value::from(FrozenFunctions::CacheClassAnnotations),
             ],
         )
     } else {
@@ -199,8 +216,7 @@ pub(crate) fn class_namespace_copy(class_id: HeapId, vm: &mut VM<'_>) -> RunResu
         .iter()
         .map(|(name, value)| (name.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)))
         .collect();
-    let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::allocate(dict, vm.heap))
+    Dict::allocate_from_pairs(pairs, vm)
 }
 
 /// Frozen helper: calls `annotate(format)` under `classdict` for `owner`, with

@@ -6,20 +6,19 @@ use std::{
 };
 
 use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
-use smallvec::smallvec;
 
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{DropWithContext, HeapId, HeapRead},
+    heap::{DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
     parse::CodeRange,
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr, string_repr_fmt},
     },
@@ -2336,6 +2335,14 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Creates a TypeError when a bytes join encounters an incompatible item.
+    #[must_use]
+    fn type_error_bytes_join_item(index: usize, item_type: &str) -> RunError {
+        Self::type_error(format!(
+            "sequence item {index}: expected a bytes-like object, {item_type} found"
+        ))
+    }
+
     /// Creates a TypeError for `str.translate()` when a mapping returns something other than an int, `None` or str.
     ///
     /// Matches CPython's format: `TypeError: character mapping must return integer, None or str`
@@ -2689,6 +2696,17 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn re_pattern_error(msg: impl fmt::Display) -> RunError {
         SimpleException::new_msg(ExcType::RePatternError, msg).into()
+    }
+
+    /// Creates the mixed `str`/`bytes` error raised by regex matching.
+    #[must_use]
+    fn re_subject_mismatch(bytes_pattern: bool) -> RunError {
+        let msg = if bytes_pattern {
+            "cannot use a bytes pattern on a string-like object"
+        } else {
+            "cannot use a string pattern on a bytes-like object"
+        };
+        Self::type_error(msg)
     }
 
     /// Creates a `json.JSONDecodeError` with CPython-compatible location suffix,
@@ -3069,7 +3087,7 @@ impl ExcTypeExt for ExcType {
                 "exceptions can only be called with zero or one string argument",
             )),
         }?;
-        Ok(Value::allocate(ExceptionValue::from(exc), vm.heap))
+        Ok(ExceptionValue::allocate(exc, vm.heap))
     }
 }
 
@@ -3117,6 +3135,11 @@ pub(crate) struct ExceptionValue {
 }
 
 impl ExceptionValue {
+    /// Allocates the exception with its stored `value` field set to `None`.
+    pub(crate) fn allocate(exception: SimpleException, heap: &Heap) -> Value {
+        Value::allocate(Self::from(exception), heap)
+    }
+
     /// A new reference to `StopIteration.value`: the stored value, else the message
     /// of one built from text alone (raised by the host), else `None`.
     pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
@@ -3351,7 +3374,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderContext) => chained_value(exc.context(), vm),
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => match &exc.value {
-                Some(value) => allocate_tuple(smallvec![value.clone_with_heap(vm.heap)], vm.heap),
+                Some(value) => Tuple::one(value.clone_with_heap(vm.heap), vm.heap),
                 None => args_tuple(exc.arg.as_deref(), vm),
             },
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
@@ -3394,11 +3417,10 @@ impl<'h> HeapRead<'h, ExceptionValue> {
 
 /// `exc.args`: a tuple holding the message, or empty.
 fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
-    let elements = match arg {
-        Some(arg) => smallvec![Value::from_str(arg, vm.heap)],
-        None => smallvec![],
-    };
-    allocate_tuple(elements, vm.heap)
+    match arg {
+        Some(arg) => Tuple::one(Value::from_str(arg, vm.heap), vm.heap),
+        None => Tuple::empty(vm.heap),
+    }
 }
 
 /// A new reference to a chained exception, or `None`.
@@ -3671,10 +3693,8 @@ impl From<FormatError> for RunError {
 impl From<fmt::Error> for RunError {
     /// Converts a `fmt::Error` into a `RunError`.
     ///
-    /// In practice, writing to a `String` buffer never fails, so `fmt::Error` only
-    /// arises from our explicit error returns (e.g. INT_MAX_STR_DIGITS checks in
-    /// `py_repr_fmt`). This impl exists so `write!()?` in `py_repr_fmt` auto-converts
-    /// when the method returns `RunResult<()>`.
+    /// A fallible writer can carry more specific information. In particular,
+    /// `StringBuilder::finish_raw` returns the original resource error.
     fn from(err: fmt::Error) -> Self {
         Self::internal(format!("unexpected formatting error: {err}"))
     }

@@ -73,6 +73,7 @@ assert tuple(name for name in sys.builtin_module_names if name != 'gc') == (
     'base64',
     'binascii',
     'bisect',
+    'builtins',
     'collections',
     'copy',
     'csv',

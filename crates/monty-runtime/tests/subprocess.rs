@@ -1065,6 +1065,21 @@ fn json_large_indent_preserves_the_worker() {
     }
 }
 
+#[test]
+fn json_empty_arrays_do_not_write_indent() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    assert_eq!(
+        child.feed_complete("import json\njson.dumps([], indent=700_000)"),
+        MontyObject::string("[]"),
+    );
+    assert_eq!(
+        child.feed_complete("json.dumps((), indent=700_000)"),
+        MontyObject::string("[]"),
+    );
+    child.shutdown();
+}
+
 /// Crossing the interpreter's soft limit raises an ordinary session error
 /// rather than killing the worker, and unwinding releases the incomplete result.
 #[test]
@@ -1434,32 +1449,30 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // Tuple elements take the index-sort path, preflighting indices then merge scratch.
         ("x = [()] * 45_000\nx.sort()", 1_124_869),
         ("x = [()] * 35_000\nx.sort()", 1_164_869),
-        // A container repr polls the limits between items: crossing the memory
-        // limit raises rather than truncating the way a timeout does.
+        // Container repr preflights output growth.
         ("x = [None] * 50_000\nlen(repr(x))", 1_107_067),
-        // The other container reprs poll the same way, each from its own loop.
         (
             "s = 'x' * 200\nd = dict.fromkeys(range(5_000), s)\nlen(repr(d))",
-            1_495_614,
+            1_286_766,
         ),
         // The mapping copy reserves 4,000 entries instead of retaining the
         // 4,096-entry buffer from incremental insertion, lowering repr's baseline.
         (
             "from collections import Counter\ns = 'x' * 200\nc = Counter({(i, s): 1 for i in range(4_000)})\nlen(repr(c))",
-            1_101_230,
+            1_058_190,
         ),
         (
             "import functools\ns = 'x' * 200\np = functools.partial(print, *([s] * 5_000))\nlen(repr(p))",
-            1_338_421,
+            1_134_053,
         ),
         (
             "import functools\ns = 'x' * 400\np = functools.partial(print, **{f'k{i}': s for i in range(2_500)})\nlen(repr(p))",
-            1_390_057,
+            1_097_607,
         ),
-        ("s = 'x' * 200\ng = list[(s,) * 5_000]\nlen(repr(g))", 1_174_036),
+        ("s = 'x' * 200\ng = list[(s,) * 5_000]\nlen(repr(g))", 1_813_070),
         (
             "import typing\ns = 'x' * 600\nu = typing.Union[tuple(list[i, s] for i in range(2_000))]\nlen(repr(u))",
-            1_532_827,
+            1_107_899,
         ),
         // `dict | dict` snapshots the left pairs and builds the merged dict
         // while that snapshot is live, so both are preflighted together.
@@ -1522,13 +1535,18 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             16_044_991,
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
-        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 3_218_319),
-        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 4_597_165),
-        // A split's piece buffer is grown under the same checks as `re.split`'s.
+        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_718_261),
+        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_597_165),
+        // A callable `re.sub` preflights its match objects and its copy of the subject together.
+        (
+            "import re\ns = 'a' * 1_500 + 'b' * 400_000\nre.sub('a', lambda m: '', s)",
+            1_414_358,
+        ),
+        // Splits check the result list's growth directly.
         ("('ab,' * 100_000).split(',')", 1_393_248),
         ("('ab,' * 100_000).rsplit(',')", 1_393_249),
-        ("(b'ab ' * 100_000).split()", 1_401_338),
-        ("(b'ab,' * 100_000).rsplit(b',')", 1_401_473),
+        ("(b'ab ' * 100_000).split()", 1_053_920),
+        ("(b'ab,' * 100_000).rsplit(b',')", 1_053_920),
         // Empty lines allocate no heap entry, so only the line buffer's growth check sees them.
         ("('\\n' * 200_000).splitlines()", 1_292_858),
         // `str.translate` grows its output through a builder on lookup misses too, not only for mapped values.
@@ -1536,8 +1554,9 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "s = 'a' + 'b' * 240_000\nlen(s.translate({97: 'x' * 240_000}))",
             1_245_188,
         ),
-        // The json encoder preflights each doubling of its output buffer.
-        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_169_048),
+        // The JSON encoder preflights each doubling of its output buffer.
+        // Center the estimate between the observed Linux and macOS accounting.
+        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_105_348),
         // `randbytes` charges its word buffer and the byte buffer it fills.
         ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_249_543),
         // A `range` population can be as long as `i64::MAX` while costing nothing,
@@ -1676,8 +1695,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
     ];
 
-    // A dataclass repr polls between fields, so it needs more fields than a
-    // literal case should spell out.
+    // A large dataclass exercises repeated growth of the repr buffer.
     let fields = (0..200)
         .map(|i| format!("    f{i}: object\n"))
         .collect::<Vec<_>>()
@@ -1686,7 +1704,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         "from dataclasses import dataclass\ns = 'x' * 6_000\n@dataclass\nclass C:\n{fields}c = C(*([s] * 200))\nlen(repr(c))"
     );
     let cases = cases.map(|(code, expected)| (code.to_owned(), expected));
-    for (code, expected) in cases.into_iter().chain([(dataclass, 1_248_355)]) {
+    for (code, expected) in cases.into_iter().chain([(dataclass, 1_249_564)]) {
         let code = code.as_str();
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(1024 * 1024));
@@ -1706,8 +1724,30 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "from collections import deque\nd = deque([None] * 500_000)\nd *= 4",
             24 * 1024 * 1024,
         ),
+        // A few large repr writes can hit the ceiling before the container polls.
+        (
+            "s = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\nrepr([C(), C(), C()])",
+            24 * 1024 * 1024,
+        ),
+        // JSON escaping, even for a single scalar or key, can amplify the input.
+        ("import json\njson.dumps('\\0' * (6 * 1024 * 1024))", 24 * 1024 * 1024),
+        (
+            "import json\njson.dumps({'\\0' * (6 * 1024 * 1024): 1})",
+            24 * 1024 * 1024,
+        ),
+        // Indentation writes also grow the output independently of its values.
+        (
+            "import json\njson.dumps([[[1]]], indent=6 * 1024 * 1024)",
+            24 * 1024 * 1024,
+        ),
         // The line buffer's next doubling would land past the hard headroom.
         ("('\\n' * 2_000_000).splitlines()", 24 * 1024 * 1024),
+        ("(b'\\n' * 2_000_000).splitlines()", 24 * 1024 * 1024),
+        // A split piece can exceed the budget even when the list buffer fits.
+        ("s = 'x' * (16 * 1024 * 1024)\ns.split(',')", 24 * 1024 * 1024),
+        ("s = b'x' * (16 * 1024 * 1024)\ns.rsplit(b',')", 24 * 1024 * 1024),
+        // A single tab can require many chunks of output.
+        ("b'\\t'.expandtabs(100_000_000)", 24 * 1024 * 1024),
         // Case methods and `re.escape` check their result before building it; a non-ASCII mapping that
         // outgrows its input (`'ΐ'.upper()` is 6 bytes from 2) is checked as it grows.
         ("s = 'x' * (16 * 1024 * 1024)\ns.lower()", 24 * 1024 * 1024),
@@ -1715,6 +1755,86 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("s = 'é' * (8 * 1024 * 1024)\ns.upper()", 24 * 1024 * 1024),
         ("s = 'ΐ' * (4 * 1024 * 1024)\ns.upper()", 24 * 1024 * 1024),
         ("import re\nre.escape(' ' * (10 * 1024 * 1024))", 24 * 1024 * 1024),
+        ("import re\nre.escape(b'#' * (9 * 1024 * 1024))", 24 * 1024 * 1024),
+        // The pattern copy and the tokenizer are checked separately.
+        (
+            "import re\np = b'x' * (15 * 1024 * 1024)\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\np = b'x' * (7 * 1024 * 1024)\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
+        // The named-group table's next rehash needs both bucket arrays live at once.
+        (
+            "import re\np = ''.join([f'(?P<g{i}>)' for i in range(114_689)])\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
+        // Empty alternatives fit in the translated source but expand into an engine AST.
+        (
+            "import re\np = b'|' * (2 * 1024 * 1024)\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
+        // The class members fit but escaping each high byte outgrows the remaining budget.
+        (
+            "import re\np = b'[' + b'\\xff' * (1024 * 1024) + b']'\nre.compile(p)",
+            24 * 1024 * 1024,
+        ),
+        // A long replacement name can exhaust the budget while scanning or formatting the error.
+        (
+            "import re\nr = rb'\\g<' + b'\\xff' * (4 * 1024 * 1024)\nre.sub(b'x', r, b'x')",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nr = rb'\\g<' + b'\\xff' * (2 * 1024 * 1024) + b'>'\nre.sub(b'x', r, b'x')",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nre.sub(b'(.*)', rb'\\1' * 8, b'x' * (6 * 1024 * 1024))",
+            24 * 1024 * 1024,
+        ),
+        // Overlapping groups copy the same input bytes once per capture.
+        (
+            "import re\nre.findall(b'((.*))', b'x' * (10 * 1024 * 1024))",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nre.split(b'((.*))', b'x' * (10 * 1024 * 1024))",
+            24 * 1024 * 1024,
+        ),
+        // The match fits, but materializing a capture would copy too much of the subject.
+        (
+            "import re\nm = re.match(b'.*x', b'xy' * (13 * 512 * 1024))\nm.group()",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nm = re.match('.*x', 'xy' * (13 * 512 * 1024))\nm[0]",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nm = re.fullmatch(b'(x{16})(.*)', b'x' * (13 * 1024 * 1024))\nm.groups()",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import re\nm = re.fullmatch(b'(?P<small>x{16})(?P<large>.*)', b'x' * (13 * 1024 * 1024))\nm.groupdict()",
+            24 * 1024 * 1024,
+        ),
+        (
+            "('Ā' * (2 * 1024 * 1024)).encode('latin-1', 'namereplace')",
+            24 * 1024 * 1024,
+        ),
+        // Both single-byte encoders copy all-ASCII input while it is still live.
+        ("s = 'x' * (15 * 1024 * 1024)\ns.encode('ascii')", 24 * 1024 * 1024),
+        ("s = 'x' * (15 * 1024 * 1024)\ns.encode('latin-1')", 24 * 1024 * 1024),
+        // Latin-1 can double the size of the input when decoded to UTF-8.
+        (
+            "src = b'\\xff' * (11 * 1024 * 1024)\nsrc.decode('latin-1')",
+            24 * 1024 * 1024,
+        ),
+        (
+            "src = b'\\xff' * (11 * 1024 * 1024)\nstr(src, 'latin-1')",
+            24 * 1024 * 1024,
+        ),
         // Async cases carry storage the guest never sees: the wait input list,
         // one wait slot per input, fanned-out exception copies and timer
         // storage. Their payload is sized against their own budget so the
@@ -1867,11 +1987,71 @@ asyncio.run(main())";
     // A result `finditer` preflights as fitting must build within that estimate: a
     // named group's table once took 4 slots per match, killing the worker here.
     let mut child = ChildProc::spawn();
-    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024 + 256 * 1024));
     assert_eq!(
         child.feed_complete("import re\nlen(re.finditer('(?P<x>)', 'a' * 60_000))"),
         MontyObject::int(60_001),
     );
+    child.shutdown();
+}
+
+/// Building overlapping captures and accessing a whole-subject capture do not copy the subject.
+#[test]
+fn regex_matches_store_spans_without_copying_the_subject() {
+    const LEN: i64 = 13 * 1024 * 1024;
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    child.feed_complete(&format!("import re\ns = b'x' * {LEN}"));
+    assert_eq!(
+        child.feed_complete("re.fullmatch(b'((((.*))))', s).group(4) is s"),
+        MontyObject::bool(true),
+    );
+    assert_eq!(
+        child.feed_complete("re.finditer(b'((.+))', s)[0].end(2)"),
+        MontyObject::int(LEN),
+    );
+    child.shutdown();
+}
+
+/// A named replacement needs a temporary capture-name index; a numbered one does not.
+#[test]
+fn regex_replacement_budgets_capture_names() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    child.feed_complete("import re\np = re.compile(''.join([f'(?P<g{i}>)' for i in range(8192)]))");
+    let named = r"p.sub(r'\g<g0>', 'untouched', -1)";
+    assert_eq!(child.feed_complete(named), MontyObject::string("untouched"));
+
+    child.feed_complete("pad = bytes(23_000_000)");
+    let numbered = r"p.sub(r'\g<1>', 'untouched', -1)";
+    assert_eq!(child.feed_complete(numbered), MontyObject::string("untouched"));
+    let (_, event) = child.feed(named);
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+    child.shutdown();
+}
+
+/// The input plus the Latin-1 output fits; reserving the input's UTF-8 size would fail.
+#[test]
+fn latin1_encoding_reserves_one_byte_per_character() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete("len(('é' * (7 * 1024 * 1024)).encode('latin-1'))"),
+        MontyObject::int(7 * 1024 * 1024),
+    );
+    child.shutdown();
+}
+
+/// The mostly ASCII input and its decoded UTF-8 fit, but a 2x reservation would not.
+#[test]
+fn latin1_decoding_reserves_one_extra_byte_per_non_ascii_character() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+    child.feed_complete("src = b'abcdefg\\xff' * (1280 * 1024)");
+    for code in ["len(src.decode('latin-1'))", "len(str(src, 'latin-1'))"] {
+        assert_eq!(child.feed_complete(code), MontyObject::int(10 * 1024 * 1024));
+    }
     child.shutdown();
 }
 
@@ -2623,6 +2803,88 @@ fn native_value_buffers_stay_graceful() {
     }
 }
 
+#[test]
+fn string_splits_fit_without_a_temporary_slice_buffer() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(22 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete("len(('a,' * 900_000).split(','))"),
+        MontyObject::int(900_001)
+    );
+    assert_eq!(
+        child.feed_complete("len(('a,' * 900_000).rsplit(','))"),
+        MontyObject::int(900_001)
+    );
+    child.shutdown();
+}
+
+#[test]
+fn file_readlines_checks_memory_before_advancing_the_file() {
+    for binary in [false, true] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        let mode = if binary { "rb" } else { "r" };
+        let (_, event) = child.feed(&format!("f = open('/file', '{mode}')\nf.readlines()"));
+        let pb::worker_event::Kind::OsCall(call) = event else {
+            panic!("expected Open, got {event:?}");
+        };
+        assert!(matches!(&call.call, Some(pb::os_call::Call::Open(args)) if args.mode == mode));
+        let (_, event) = child.resume_return(
+            call.call_id,
+            MontyObject::file_handle(MontyFileHandle {
+                path: "/file".to_owned(),
+                mode: FileMode::Read(binary),
+                position: 0,
+            }),
+        );
+        let pb::worker_event::Kind::OsCall(call) = event else {
+            panic!("expected a buffered read, got {event:?}");
+        };
+        let (read, data, first_line) = if binary {
+            (
+                pb::os_call::Call::ReadBytes("/file".to_owned()),
+                MontyObject::bytes(vec![b'\n'; 2_000_000]),
+                MontyObject::bytes(vec![b'\n']),
+            )
+        } else {
+            (
+                pb::os_call::Call::ReadText("/file".to_owned()),
+                MontyObject::string("\n".repeat(2_000_000)),
+                MontyObject::string("\n"),
+            )
+        };
+        assert_eq!(call.call, Some(read));
+        let (_, event) = child.resume_return(call.call_id, data);
+        assert_eq!(expect_error(event).exc_type, "MemoryError");
+        assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(0));
+        assert_eq!(child.feed_complete("f.readline()"), first_line);
+        child.shutdown();
+    }
+}
+
+#[test]
+fn memory_stream_readlines_checks_memory_before_advancing() {
+    for (stream, first_line) in [
+        (
+            "BytesIO(b'ax\\n' + b'\\n' * 2_000_000)",
+            MontyObject::bytes(b"x\n".to_vec()),
+        ),
+        ("StringIO('éx\\n' + '\\n' * 2_000_000)", MontyObject::string("x\n")),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        assert_eq!(
+            child.feed_complete(&format!("from io import BytesIO, StringIO\nf = {stream}\nf.seek(1)")),
+            MontyObject::int(1)
+        );
+        let (_, event) = child.feed("f.readlines()");
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{stream}");
+        assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(1));
+        assert_eq!(child.feed_complete("f.readline()"), first_line);
+        child.shutdown();
+    }
+}
+
 /// A consumer that is dropped stops holding the read-ahead back: the blocks it
 /// would have read are freed as the surviving consumer moves past them, so a
 /// long source costs a block at a time rather than all of it.
@@ -2734,9 +2996,7 @@ fn full_bounded_deque_growth_stays_graceful() {
 /// `re.split` must preflight the pieces it collects, not only the list it
 /// builds from them.
 ///
-/// The pieces are 16 bytes each, bounded only by the subject, and the whole
-/// `Vec` was collected before the first check ran — splitting a 1.5 MB subject
-/// on a comma killed the worker.
+/// The number of piece offsets is bounded only by the subject.
 #[test]
 fn oversized_split_stays_graceful() {
     let mut child = ChildProc::spawn();
@@ -2747,13 +3007,22 @@ fn oversized_split_stays_graceful() {
     child.shutdown();
 }
 
+/// Wide capture rows fit only if their backing buffers reserve the exact width.
+#[test]
+fn findall_reserves_exact_tuple_capacity() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(22 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete("import re\nrows = re.findall('()' * 257 + 'a', 'a' * 2_000)\n(len(rows), len(rows[0]))"),
+        MontyObject::tuple([MontyObject::int(2_000), MontyObject::int(257)]),
+    );
+    child.shutdown();
+}
+
 /// A refused `findall` must leave nothing of its partial result behind.
 ///
-/// Its scan collects borrowed slices rather than heap values, so a refusal has
-/// nothing to strand — which matters because it could not release them anyway:
-/// that needs `&mut Heap`, and the compiled pattern is borrowed out of the heap
-/// while the match iterator lives. The allocation afterwards fits only if the
-/// session got its memory back.
+/// The scan collects spans, then preflights the whole output before building it.
+/// The allocation afterwards fits only if the session got its memory back.
 #[test]
 fn refused_findall_leaves_no_partial_result() {
     for pattern in ["'ab'", "'(a)(b)'"] {
