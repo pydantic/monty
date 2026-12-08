@@ -65,6 +65,7 @@ Rust uses [`monty_types::ResourceLimits`](api/rust/monty-types.md#resourcelimits
 
 Memory-intensive operations generally try to raise `MemoryError` rather than terminate the worker when they exceed the memory budget.
 Native operations that run in linear time over existing inputs may skip time checks for performance, allowing a limited overrun of the time budget.
+The host-side backstops still apply when a native operation cannot be interrupted.
 
 ## Memory
 
@@ -74,7 +75,7 @@ The limit does not cover memory outside the allocator, such as thread stacks, or
 When the host and local workers share a container, use `max_processes` (`maxProcesses` in JavaScript) to cap the number of workers.
 Size the container for the host and all workers together, including each worker's baseline, headroom above `max_memory`, and memory outside the allocator.
 
-Monty can reject oversized operations before allocating, for example `'x' * 10**12`, or while building a large result, such as `repr()` or `json.dumps()` output.
+Monty can reject oversized operations before allocating, for example `'x' * 10**12`, or while building a large result, such as `repr()`, `json.dumps()` or `re.findall()` output.
 The worker can still terminate if memory use rises too quickly to report a soft `MemoryError`.
 This can happen while handling large inputs, type checking, or restoring a snapshot into a checkout with a smaller budget.
 Leave room for values crossing to the host: a result or callback argument may need several times its size while it is being transferred.

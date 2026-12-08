@@ -253,7 +253,7 @@ fn call_list_dialects(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         .iter()
         .map(|name| Value::from_str(*name, vm.heap))
         .collect();
-    Ok(Value::allocate(List::new(names), vm.heap))
+    Ok(List::allocate(names, vm.heap))
 }
 
 /// `get_dialect(name)`: Argument Clinic, so `name` may be a keyword.
@@ -462,8 +462,7 @@ fn materialize_fieldnames(fieldnames: &mut Value, vm: &mut VM<'_>) -> RunResult<
     defer_drop!(iterator, vm);
     if iterator.is(fieldnames) {
         let names = collect_iterable(fieldnames, vm)?;
-        let list = Value::allocate(List::new(names), vm.heap);
-        mem::replace(fieldnames, list).drop_with(vm);
+        mem::replace(fieldnames, List::allocate(names, vm.heap)).drop_with(vm);
     }
     Ok(())
 }

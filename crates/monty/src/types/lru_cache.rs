@@ -24,11 +24,11 @@ use crate::{
     modules::ModuleFunctions,
     py_attrs::PyAttrs,
     types::{
-        Dict, LazyHeapSet, NamedTuple, PyTrait, Type, TypeRef,
+        Dict, LazyHeapSet, NamedTuple, PyTrait, Tuple, Type, TypeRef,
         hash_table::{PyHashTable, Slot, TableEntry, TableProbe, TableSource},
         key_hash::plain_hash,
         str::PyStr,
-        tuple::{TupleVec, allocate_tuple},
+        tuple::TupleVec,
     },
     value::{EitherStr, Value},
 };
@@ -160,9 +160,8 @@ pub(crate) fn call(cache_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         Ok(CallResult::Value(value))
     } else {
         cache.get_mut(vm.heap).misses += 1;
-        let kwargs = Dict::from_pairs(take(keywords), vm)?;
-        let kwargs = Value::allocate(kwargs, vm.heap);
-        let args = allocate_tuple(TupleVec::from_vec(take(positional)), vm.heap);
+        let kwargs = Dict::allocate_from_pairs(take(keywords), vm)?;
+        let args = Tuple::allocate(TupleVec::from_vec(take(positional)), vm.heap);
         let store = Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::Store));
         let function = func.clone_with_heap(vm);
         vm.heap.inc_ref(cache_id);
@@ -346,7 +345,7 @@ fn make_key(positional: &[Value], keywords: &[(Value, Value)], typed: bool, vm: 
     // CPython hashes the key eagerly (that is what `_HashedSeq` is for), so an
     // unhashable argument is reported as `hash()` reports the key tuple: by the
     // innermost unhashable type, not as a dict key.
-    let key = allocate_tuple(items, vm.heap);
+    let key = Tuple::allocate(items, vm.heap);
     let mut key_guard = DropGuard::new(key, vm);
     let (key, vm) = key_guard.as_parts_mut();
     plain_hash(key, vm)?;
@@ -462,8 +461,7 @@ impl<'h> HeapObjectRead<'h, LruCache> {
                 Value::Bool(this.typed),
             ),
         ];
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(Value::allocate(dict, vm.heap))
+        Dict::allocate_from_pairs(pairs, vm)
     }
 }
 

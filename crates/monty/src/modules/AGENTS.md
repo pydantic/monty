@@ -3,7 +3,7 @@
 Guidance for the Python stdlib modules implemented in this directory
 (`re`, `json`, `math`, `datetime`, `unicodedata`, …). The overriding goal is
 **CPython parity**: signatures, error messages, and error *ordering* must
-match CPython 3.14 byte-for-byte. Verify every message against CPython with
+match CPython 3.15 byte-for-byte. Verify every message against CPython with
 the `/python-playground` skill before pinning it in a test.
 
 ## Always use `#[derive(FromArgs)]` for function parameters

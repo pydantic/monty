@@ -629,7 +629,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
             if locals.contains(name_id) {
                 let name_str = interner.get_str(name_id);
                 return Err(ParseError::syntax(
-                    format!("duplicate argument '{name_str}' in function definition"),
+                    format!("duplicate parameter '{name_str}' in function definition"),
                     position,
                 ));
             }

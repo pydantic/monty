@@ -9,7 +9,6 @@ use std::{
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive};
 use serde::de::Error as _;
-use smallvec::smallvec;
 
 use crate::{
     annotations,
@@ -29,7 +28,8 @@ use crate::{
     py_attrs::{self, NativeMethod},
     py_value::PyValue,
     types::{
-        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef,
+        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
+        TypeRef,
         bytes::PyBytes,
         decimal,
         instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
@@ -38,7 +38,6 @@ use crate::{
         },
         namedtuple::cmp_item_seqs,
         str::{InlineStr, PyStr},
-        tuple::allocate_tuple,
     },
 };
 
@@ -820,8 +819,8 @@ impl<'h> PyTrait<'h> for Value {
     }
 }
 
-/// Orders two heap values of the same kind: long ints, strings, bytes, sequences and
-/// temporal values; `Incomparable` for any other pair.
+/// Orders two heap values of the same kind: long ints, strings, bytes, sequences,
+/// temporal values and paths; `Incomparable` for any other pair.
 ///
 /// Separate from `py_cmp` so its read guards are released before the caller's
 /// `Decimal` fallback, which needs the heap mutably.
@@ -843,18 +842,18 @@ fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrde
         // cannot coexist with two live `HeapRead`s. Guard the first clone
         // while the second clone's memory check can still fail.
         (HeapReadOutput::NamedTuple(a), HeapReadOutput::NamedTuple(b)) => {
-            let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
-            let b_items = b.cloned_items(a_items.ctx())?;
+            let mut a_items = DropGuard::new(a.cloned_items(vm, Vec::with_capacity)?, vm);
+            let b_items = b.cloned_items(a_items.ctx(), Vec::with_capacity)?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::NamedTuple(a), HeapReadOutput::Tuple(b)) => {
-            let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
+            let mut a_items = DropGuard::new(a.cloned_items(vm, Vec::with_capacity)?, vm);
             let b_items = b.cloned_items(a_items.ctx())?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::Tuple(a), HeapReadOutput::NamedTuple(b)) => {
             let mut a_items = DropGuard::new(a.cloned_items(vm)?, vm);
-            let b_items = b.cloned_items(a_items.ctx())?;
+            let b_items = b.cloned_items(a_items.ctx(), Vec::with_capacity)?;
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::List(a), HeapReadOutput::List(b)) => a.py_cmp(&b, vm),
@@ -867,6 +866,7 @@ fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrde
         (HeapReadOutput::TimeDelta(a), HeapReadOutput::TimeDelta(b)) => {
             Ok(CmpOrder::from_total(a.get(vm.heap).partial_cmp(b.get(vm.heap))))
         }
+        (HeapReadOutput::Path(a), HeapReadOutput::Path(b)) => a.py_cmp(&b, vm),
         _ => Ok(CmpOrder::Incomparable),
     }
 }
@@ -1870,12 +1870,10 @@ impl Value {
     #[must_use]
     #[inline]
     pub fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
-        if let Self::Ref(id) = self {
-            heap.heap().inc_ref(*id);
-            Self::Ref(*id)
-        } else {
-            self.copy_immediate()
-        }
+        self.copy_with_ref(|id| {
+            heap.heap().inc_ref(id);
+            Self::Ref(id)
+        })
     }
 
     /// Copies a value that holds no heap reference, for contexts with no heap
@@ -1889,6 +1887,11 @@ impl Value {
     #[must_use]
     #[inline]
     pub fn copy_immediate(&self) -> Self {
+        self.copy_with_ref(|_| panic!("heap reference copied without refcounting"))
+    }
+
+    #[inline]
+    fn copy_with_ref(&self, copy_ref: impl FnOnce(HeapId) -> Self) -> Self {
         match self {
             Self::Undefined => Self::Undefined,
             Self::Ellipsis => Self::Ellipsis,
@@ -1907,7 +1910,7 @@ impl Value {
             Self::InternLongInt(bi) => Self::InternLongInt(*bi),
             Self::Marker(m) => Self::Marker(*m),
             Self::Property(p) => Self::Property(*p),
-            Self::Ref(_) => panic!("heap reference copied without refcounting"),
+            Self::Ref(id) => copy_ref(*id),
             #[cfg(feature = "memory-model-checks")]
             Self::Dereferenced => panic!("Cannot copy Dereferenced object"),
         }
@@ -2333,10 +2336,7 @@ pub(crate) fn int_divmod_tuple(lhs: i64, rhs: i64, heap: &Heap) -> RunResult<Val
     if rhs == 0 {
         Err(ExcType::zero_division().into())
     } else if let Some((quotient, remainder)) = floor_divmod(lhs, rhs) {
-        Ok(allocate_tuple(
-            smallvec![Value::Int(quotient), Value::Int(remainder)],
-            heap,
-        ))
+        Ok(Tuple::two([Value::Int(quotient), Value::Int(remainder)], heap))
     } else {
         Ok(bigint_divmod_tuple(&BigInt::from(lhs), &BigInt::from(rhs), heap))
     }
@@ -2350,10 +2350,7 @@ pub(crate) fn float_divmod_tuple(lhs: f64, rhs: f64, heap: &Heap) -> RunResult<V
         Err(ExcType::zero_division().into())
     } else {
         let (quotient, remainder) = py_float_divmod(lhs, rhs);
-        Ok(allocate_tuple(
-            smallvec![Value::Float(quotient), Value::Float(remainder)],
-            heap,
-        ))
+        Ok(Tuple::two([Value::Float(quotient), Value::Float(remainder)], heap))
     }
 }
 

@@ -1,4 +1,5 @@
 import binascii
+import sys
 
 # === hexlify / b2a_hex ===
 assert binascii.hexlify(data=b'ab') == b'6162'
@@ -91,17 +92,28 @@ assert binascii.unhexlify(b'') == b''
 # Unlike b16decode, either case is accepted without a flag.
 assert binascii.unhexlify(b'DeAd') == b'\xde\xad'
 
+for decode, name in [(binascii.unhexlify, 'unhexlify'), (binascii.a2b_hex, 'a2b_hex')]:
+    if sys.platform == 'monty':
+        try:
+            decode(b'61-62', ignorechars=b'-')
+            assert False, 'expected NotImplementedError for ignorechars='
+        except NotImplementedError as exc:
+            assert str(exc) == f'{name}() does not yet support keyword arguments'
+    else:
+        assert decode(b'61-62', ignorechars=b'-') == b'ab'
+
 try:
     binascii.unhexlify(b'abc')
     assert False, 'expected binascii.Error'
 except binascii.Error as exc:
-    assert str(exc) == 'Odd-length string'
+    assert str(exc) == 'Odd number of hexadecimal digits'
 
-try:
-    binascii.unhexlify(b'zz')
-    assert False, 'expected binascii.Error'
-except binascii.Error as exc:
-    assert str(exc) == 'Non-hexadecimal digit found'
+for data in (b'zz', b'abz'):
+    try:
+        binascii.unhexlify(data)
+        assert False, 'expected binascii.Error'
+    except binascii.Error as exc:
+        assert str(exc) == 'Non-hexadecimal digit found'
 
 try:
     binascii.unhexlify('caf\xe9')
@@ -222,6 +234,33 @@ try:
     assert False, 'expected TypeError'
 except TypeError as exc:
     assert str(exc) == "'float' object cannot be interpreted as an integer"
+
+
+# === CRC seed index protocol ===
+class CrcIndex:
+    def __index__(self):
+        return (1 << 100) + 37
+
+
+class FailingCrcIndex:
+    def __index__(self):
+        raise ValueError('index called')
+
+
+for crc in (binascii.crc32, binascii.crc_hqx):
+    assert crc(b'abc', CrcIndex()) == crc(b'abc', 37)
+
+    try:
+        crc('abc', FailingCrcIndex())
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == "a bytes-like object is required, not 'str'"
+
+    try:
+        crc(b'abc', FailingCrcIndex())
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == 'index called'
 
 # === b2a_uu ===
 assert binascii.b2a_uu(b'a') == b'!80  \n'

@@ -338,7 +338,7 @@ fn parse_json_array(
     check_json_recursion_limit(jiter, depth)?;
 
     let Some(mut next) = jiter.known_array()? else {
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::empty(vm.heap));
     };
 
     let values = Vec::new();
@@ -371,7 +371,7 @@ fn parse_json_array(
     }
 
     let values = values_guard.into_inner();
-    Ok(Value::allocate(List::new(values), vm.heap))
+    Ok(List::allocate(values, vm.heap))
 }
 
 /// Parses a JSON string and immediately copies it into an owned `String`.

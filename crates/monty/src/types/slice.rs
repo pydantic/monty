@@ -10,9 +10,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use smallvec::smallvec;
-
-use super::{LazyHeapSet, allocate_tuple};
+use super::LazyHeapSet;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -21,7 +19,7 @@ use crate::{
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    types::{PyTrait, Type, TypeRef, str::PyStr},
+    types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
     value::Value,
 };
 
@@ -141,8 +139,7 @@ impl Slice {
 /// Used for slice construction from both the `slice()` builtin and
 /// `[start:stop:step]` syntax, and for the `start`/`end` arguments of the
 /// sequence searches (`str.find`, `bytes.startswith`, ...) that accept `None`
-/// for the same purpose — CPython gives them all the same converter, hence the
-/// same "or None" in the `TypeError`.
+/// for the same purpose.
 pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<i64>> {
     match value {
         Value::None => Ok(None),
@@ -153,11 +150,9 @@ pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<O
     }
 }
 
-/// [`value_to_option_i64`] for the `index()` searches that do **not** accept
-/// `None` (`list.index`, `tuple.index`, `deque.index`), whose `TypeError` drops
-/// the "or None" because they have no bound to leave unset.
+/// Converts a bound for searches that do not accept `None`, such as `list.index`.
 pub(crate) fn value_to_i64_bound(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
-    saturating_slice_index(value, vm)?.ok_or_else(ExcType::type_error_slice_indices_no_none)
+    saturating_slice_index(value, vm)?.ok_or_else(ExcType::type_error_slice_indices)
 }
 
 /// [`value_to_option_i64`] normalized against a sequence length, which is the
@@ -293,11 +288,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
                 let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
                 let this = self.get(vm.heap);
                 let (start, stop, step) = this.indices(len_usize)?;
-                let tuple = allocate_tuple(
-                    smallvec![Value::Int(start), Value::Int(stop), Value::Int(step)],
+                Ok(CallResult::Value(Tuple::three(
+                    [Value::Int(start), Value::Int(stop), Value::Int(step)],
                     vm.heap,
-                );
-                Ok(CallResult::Value(tuple))
+                )))
             }
             _ => Err(ExcType::attribute_error_method(Type::Slice, attr, args, vm)),
         }

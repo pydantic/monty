@@ -14,7 +14,6 @@
 
 use std::{
     f64::consts::{E, PI, TAU},
-    iter::once,
     mem,
 };
 
@@ -24,7 +23,6 @@ use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::Signed;
 use serde::{Deserialize, Serialize};
-use smallvec::SmallVec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -37,12 +35,11 @@ use crate::{
     modules::ModuleFunctions,
     os_dispatch::{PostConversionEffect, urandom_reply_error},
     types::{
-        List, LongInt, Module, PyTrait, Tuple, Type,
-        bytes::allocate_bytes,
+        Bytes, List, LongInt, Module, PyTrait, Tuple, Type,
         iter::collect_owned_iterable,
         long_int::{bigint_to_f64_checked, integer_value},
         random::{Mt19937, RandomTarget, SEED_BYTES, seed_key_from_value},
-        tuple::{TupleVec, allocate_tuple},
+        tuple::TupleVec,
     },
     value::{VALUE_SIZE, Value, float_pow},
 };
@@ -312,21 +309,16 @@ fn version_number(version: &Value) -> i64 {
 /// `getstate()`: `(3, (624 words..., index), gauss_next)`.
 fn getstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     args.check_zero_args("Random.getstate", vm.heap)?;
-    let (words, index, gauss_next) = target.with_generator(vm, |random, _| {
+    let (items, gauss_next) = target.with_generator(vm, |random, _| {
         let (words, index) = random.rng().state();
-        (words.to_vec(), index, random.gauss_next())
+        let mut items = TupleVec::with_capacity(words.len() + 1);
+        items.extend(words.iter().map(|&word| Value::Int(i64::from(word))));
+        items.push(Value::Int(i64::try_from(index).expect("index fits i64")));
+        (items, random.gauss_next())
     });
-    let internal: TupleVec = words
-        .into_iter()
-        .map(|word| Value::Int(i64::from(word)))
-        .chain(once(Value::Int(i64::try_from(index).expect("index fits i64"))))
-        .collect();
-    let internal = allocate_tuple(internal, vm.heap);
+    let internal = Tuple::allocate(items, vm.heap);
     let gauss_next = gauss_next.map_or(Value::None, Value::Float);
-    Ok(allocate_tuple(
-        SmallVec::from_vec(vec![Value::Int(3), internal, gauss_next]),
-        vm.heap,
-    ))
+    Ok(Tuple::three([Value::Int(3), internal, gauss_next], vm.heap))
 }
 
 /// `setstate(state)` — a Python `def` wrapping the C `setstate`.
@@ -533,7 +525,7 @@ fn randbytes(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     let n = n.as_int_with_overflow(vm, ExcType::overflow_c_uint64)?;
     let n = usize::try_from(n).map_err(|_| ExcType::value_error_negative_int())?;
     if n == 0 {
-        return Ok(allocate_bytes(Vec::new(), vm.heap));
+        return Ok(Bytes::allocate(Vec::new(), vm.heap));
     }
     let bits = u64::try_from(n)
         .ok()
@@ -552,7 +544,7 @@ fn randbytes(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
         let take = (n - bytes.len()).min(4);
         bytes.extend_from_slice(&word.to_le_bytes()[..take]);
     }
-    Ok(allocate_bytes(bytes, vm.heap))
+    Ok(Bytes::allocate(bytes, vm.heap))
 }
 
 /// `randrange(start, stop=None, step=1)` — a Python `def`. `step` is optional
@@ -831,7 +823,7 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
             .map(|s| bisect_right(&cum_counts, i128::try_from(s).expect("selection below total")));
         collect_items(population, indices, vm)?
     };
-    Ok(Value::allocate(List::new(picks), vm.heap))
+    Ok(List::allocate(picks, vm.heap))
 }
 
 /// The positions `sample` picks from a population of `n` — the whole
@@ -1024,7 +1016,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         }
     };
     let picks = collect_items(population, indices.into_iter(), vm)?;
-    Ok(Value::allocate(List::new(picks), vm.heap))
+    Ok(List::allocate(picks, vm.heap))
 }
 
 /// `list(accumulate(weights))` for `choices`, as floats.

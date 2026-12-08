@@ -23,7 +23,6 @@ use monty_types::ResourceTracker;
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
-use smallvec::smallvec;
 
 use self::arithmetic::IntArithmetic;
 use crate::{
@@ -42,12 +41,11 @@ use crate::{
         check_div_size, check_lshift_size, check_mult_size, check_pow_size, check_repeat_size, try_vec_with_capacity,
     },
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
-        bytes::{PyBytes, allocate_bytes, collect_bytes_from_iterator},
+        Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
+        bytes::{PyBytes, collect_bytes_from_iterator},
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,
-        tuple::allocate_tuple,
     },
     value::{Value, eq_bigint, float_pow_value},
 };
@@ -239,25 +237,19 @@ impl<'h> PyInt<'h> {
 
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
-        allocate_tuple(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
+        Tuple::two([self.to_value(vm.heap), Value::Int(1)], vm.heap)
     }
 
     /// Implements `int.to_bytes(length=1, byteorder='big', *, signed=False)`.
     pub(crate) fn to_bytes(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let IntToBytesArgs {
-            length: SsizeArg(raw_len),
+            length: ByteLength(length),
             byteorder,
             signed,
         } = IntToBytesArgs::from_args(args, vm)?;
         defer_drop!(byteorder, vm);
         let signed = signed.bool();
-
-        // CPython checks `byteorder` before `length < 0`.
         let order = parse_byteorder(byteorder.as_ref(), vm)?;
-
-        let Ok(length) = usize::try_from(raw_len) else {
-            return Err(ExcType::value_error("length argument must be non-negative"));
-        };
 
         let is_neg = self.with_value(vm, |v| v < 0, BigInt::is_negative);
         if !signed && is_neg {
@@ -332,7 +324,7 @@ impl<'h> PyInt<'h> {
             }
         }
 
-        Ok(allocate_bytes(buf, vm.heap))
+        Ok(Bytes::allocate(buf, vm.heap))
     }
 }
 
@@ -768,11 +760,23 @@ impl FromValue for SsizeArg {
     }
 }
 
+/// Nonnegative `Py_ssize_t` length for `int.to_bytes()`.
+struct ByteLength(usize);
+
+impl FromValue for ByteLength {
+    fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        let SsizeArg(length) = SsizeArg::from_value(value, vm)?;
+        usize::try_from(length)
+            .map(Self)
+            .map_err(|_| FromValueFail::Raise(ExcType::value_error("length cannot be negative")))
+    }
+}
+
 #[derive(FromArgs)]
 #[from_args(name = "to_bytes", style = c_named, at_most_total, bad_arg_named)]
 struct IntToBytesArgs {
-    #[from_args(default = SsizeArg(1))]
-    length: SsizeArg,
+    #[from_args(default = ByteLength(1))]
+    length: ByteLength,
     #[from_args(default)]
     byteorder: Option<StrArg>,
     #[from_args(kw_only, default = LaxBool::new(false))]
@@ -1684,7 +1688,7 @@ pub(crate) fn bigint_divmod_tuple(lhs: &BigInt, rhs: &BigInt, heap: &Heap) -> Va
     let (quotient, remainder) = lhs.div_mod_floor(rhs);
     let quotient = LongInt::new(quotient).into_value(heap);
     let remainder = LongInt::new(remainder).into_value(heap);
-    allocate_tuple(smallvec![quotient, remainder], heap)
+    Tuple::two([quotient, remainder], heap)
 }
 
 impl From<BigInt> for LongInt {
