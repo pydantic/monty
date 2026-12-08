@@ -19,7 +19,6 @@ use num_traits::ToPrimitive;
 
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues, LaxBool, StrArg},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -84,16 +83,8 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     for (name, func) in HASHLIB_FUNCTIONS {
         module.set_attr(*name, Value::ModuleFunction(ModuleFunctions::Hashlib(*func)), vm);
     }
-    module.set_attr(
-        StaticStrings::Blake2b,
-        Value::Builtin(Builtins::Type(Type::Blake2b)),
-        vm,
-    );
-    module.set_attr(
-        StaticStrings::Blake2s,
-        Value::Builtin(Builtins::Type(Type::Blake2s)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Blake2b, Value::from(Type::Blake2b), vm);
+    module.set_attr(StaticStrings::Blake2s, Value::from(Type::Blake2s), vm);
     // Two sets, as in CPython, where mutating one leaves the other alone.
     for name in [StaticStrings::AlgorithmsGuaranteed, StaticStrings::AlgorithmsAvailable] {
         module.set_attr(name, algorithm_names(vm), vm);

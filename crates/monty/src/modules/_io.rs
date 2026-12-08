@@ -10,7 +10,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
-    builtins::{Builtins, BuiltinsFunctions, open::builtin_open},
+    builtins::{BuiltinsFunctions, open::builtin_open},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -36,24 +36,23 @@ pub(crate) enum IoFunctions {
 /// Creates the `_io` module. The vendored `io.py` imports every name it defines.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::UnderIo, vm.interns);
-    let ty = |ty| Value::Builtin(Builtins::Type(ty));
     let function = |function| Value::ModuleFunction(ModuleFunctions::Io(function));
     for (name, value) in [
         (StaticStrings::DefaultBufferSize, Value::Int(DEFAULT_BUFFER_SIZE)),
-        (StaticStrings::BlockingIoError, ty(Type::BlockingIOError)),
-        (StaticStrings::UnsupportedOperation, ty(Type::UnsupportedOperation)),
+        (StaticStrings::BlockingIoError, Value::from(Type::BlockingIOError)),
         (
-            StaticStrings::Open,
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Open)),
+            StaticStrings::UnsupportedOperation,
+            Value::from(Type::UnsupportedOperation),
         ),
+        (StaticStrings::Open, Value::from(BuiltinsFunctions::Open)),
         (StaticStrings::OpenCode, function(IoFunctions::OpenCode)),
         (StaticStrings::TextEncoding, function(IoFunctions::TextEncoding)),
-        (StaticStrings::StringIo, ty(Type::StringIo)),
-        (StaticStrings::BytesIo, ty(Type::BytesIo)),
-        (StaticStrings::TextIoWrapper, ty(Type::TextIOWrapper)),
-        (StaticStrings::BufferedReader, ty(Type::BufferedReader)),
-        (StaticStrings::BufferedWriter, ty(Type::BufferedWriter)),
-        (StaticStrings::BufferedRandom, ty(Type::BufferedRandom)),
+        (StaticStrings::StringIo, Value::from(Type::StringIo)),
+        (StaticStrings::BytesIo, Value::from(Type::BytesIo)),
+        (StaticStrings::TextIoWrapper, Value::from(Type::TextIOWrapper)),
+        (StaticStrings::BufferedReader, Value::from(Type::BufferedReader)),
+        (StaticStrings::BufferedWriter, Value::from(Type::BufferedWriter)),
+        (StaticStrings::BufferedRandom, Value::from(Type::BufferedRandom)),
     ] {
         module.set_attr(name, value, vm);
     }

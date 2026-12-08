@@ -21,7 +21,7 @@ use monty_types::{
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
-    builtins::{Builtins, BuiltinsFunctions, candidate_wins},
+    builtins::{BuiltinsFunctions, candidate_wins},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -625,7 +625,7 @@ fn attributes_equal(a: &Value, b: &Value, attr: StaticStrings, vm: &mut VM<'_>) 
 /// stat-like object works; a lazy host attribute reads as absent there.
 fn data_attribute(value: &Value, attr: StaticStrings, vm: &mut VM<'_>) -> RunResult<Value> {
     let name = Value::InternString(vm.interns.intern_static(attr));
-    let getattr = Value::Builtin(Builtins::Function(BuiltinsFunctions::Getattr));
+    let getattr = Value::from(BuiltinsFunctions::Getattr);
     vm.evaluate_function(&getattr, ArgValues::Two(value.clone_with_heap(vm), name))
 }
 

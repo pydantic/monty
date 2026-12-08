@@ -15,7 +15,6 @@ use monty_types::ResourceTracker;
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -84,14 +83,10 @@ const BINASCII_FUNCTIONS: &[(StaticStrings, BinasciiFunctions)] = &[
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Binascii, vm.interns);
 
-    module.set_attr(
-        StaticStrings::ErrorClass,
-        Value::Builtin(Builtins::Type(Type::BinasciiError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ErrorClass, Value::from(Type::BinasciiError), vm);
     module.set_attr(
         StaticStrings::IncompleteClass,
-        Value::Builtin(Builtins::Type(Type::BinasciiIncomplete)),
+        Value::from(Type::BinasciiIncomplete),
         vm,
     );
     for (name, func) in BINASCII_FUNCTIONS {

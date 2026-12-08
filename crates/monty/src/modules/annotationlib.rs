@@ -8,7 +8,6 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -26,11 +25,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Annotationlib, vm.interns);
     let format = format_class(vm);
     module.set_attr(StaticStrings::FormatClass, format, vm);
-    module.set_attr(
-        StaticStrings::ForwardRef,
-        Value::Builtin(Builtins::Type(Type::ForwardRef)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ForwardRef, Value::from(Type::ForwardRef), vm);
     module.set_attr(
         StaticStrings::GetAnnotations,
         Value::ModuleFunction(ModuleFunctions::Annotationlib(AnnotationlibFunctions::GetAnnotations)),

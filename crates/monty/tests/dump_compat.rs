@@ -192,6 +192,9 @@ const FIXTURE_CALL: &str = "Pending(xs, d, b).result + 1";
 
 /// Fed after restoring and resuming the fixture: every value must have survived.
 const FIXTURE_CHECK: &str = r"
+assert type(Counter) is Counter.__class__ is type
+class RestoredSubclass(Counter): pass
+assert type(RestoredSubclass) is type and isinstance(RestoredSubclass(1), Counter)
 assert big == 2**100 and neg == -7 and f == 3.5 and s == 'héllo'
 assert b == b'\x00\x01bytes'
 assert xs == [1, 2.5, 'three', None, True] and t == (1, 'two')
@@ -623,7 +626,9 @@ try:
     A.__delattr__(a, 'x')
     assert False, 'expected FrozenInstanceError'
 except dataclasses.FrozenInstanceError as e:
-    assert str(e) == "cannot delete field 'x'""#,
+    assert str(e) == "cannot delete field 'x'"
+attach()
+assert type(A.__delattr__) is type and A.__delattr__(3).y == 3"#,
         vec![],
         PrintWriter::Stdout,
     )

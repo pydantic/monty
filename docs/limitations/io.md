@@ -9,7 +9,7 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
 ## Missing names
 
 - `io.py` is patched to drop the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the `Reader`
-    and `Writer` protocols, since Monty has no metaclasses or `abc`.
+    and `Writer` protocols, since Monty does not implement `abc.ABCMeta`.
     They raise `AttributeError`, so `isinstance(f, io.TextIOBase)`-style checks fail, and `io.__all__` omits them.
 - `FileIO`, `BufferedRWPair` and `IncrementalNewlineDecoder` are missing from both modules, as are `_io`'s
     `_IOBase`, `_RawIOBase`, `_BufferedIOBase`, `_TextIOBase` and `_BytesIOBuffer`.

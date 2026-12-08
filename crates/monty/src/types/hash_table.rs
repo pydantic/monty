@@ -186,7 +186,7 @@ impl<E: TableEntry> PyHashTable<E> {
 
     /// Visits live entries without Python callbacks, polling across physical slots, including tombstones.
     #[inline]
-    fn for_each_copy_entry(&self, tracker: &ResourceTracker, visit: impl FnMut(&E)) -> RunResult<()> {
+    pub(crate) fn for_each_copy_entry(&self, tracker: &ResourceTracker, visit: impl FnMut(&E)) -> RunResult<()> {
         let dense = self.entries.len() == self.len();
         // Dense tables need neither tombstone checks nor a remaining-entry counter.
         match (tracker.has_time_limit(), dense) {

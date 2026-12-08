@@ -587,7 +587,7 @@ impl HeapItem for SignalDict {
 fn signal_keys() -> impl Iterator<Item = (Signal, Value)> {
     Signal::ALL
         .into_iter()
-        .map(|signal| (signal, Value::Builtin(Builtins::Type(Type::from(signal.exc_type())))))
+        .map(|signal| (signal, Value::from(Type::from(signal.exc_type()))))
 }
 
 impl<'h> HeapObjectRead<'h, SignalDict> {

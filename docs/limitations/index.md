@@ -10,7 +10,7 @@ The other pages in this section are the exhaustive record, one per builtin, modu
 They list every known divergence, including the ones that feel obvious, so a behaviour missing from them can be
 assumed to match CPython 3.15.
 They exist for development and for agents debugging code that runs on Monty; most users need only this page.
-For compilation and runtime limits, see [resource limits](resource_limits.md).
+For compilation and runtime limits, see [resource limits](../resource-limits.md).
 
 !!! tip
 
@@ -24,6 +24,9 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 - `def`, `async def`, nested functions, closures, `lambda`
 - Generator functions and expressions, `yield`, `yield from` and `send()`; see [generators.md](generators.md)
 - `object()` and `object.__new__(object)` for creating sentinels
+- Python-defined metaclasses with default construction.
+    Custom `__prepare__`, `__new__`, `__init__`, `mro`, and `__call__` hooks and callable factory metaclasses raise
+    `NotImplementedError`. See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
     `__contains__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`, `__floor__`/`__ceil__`/`__trunc__`,
@@ -35,6 +38,7 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
 - List, dict and set comprehensions
 - `try` / `except` / `else` / `finally`, `raise ... from ...`
+- `IOError` and `EnvironmentError` as aliases of `OSError`; see [exceptions.md](exceptions.md) for the supported exception classes and constructor limitations.
 - `del` on names, attributes, subscripts, and groups of targets
 - `for`, `while`, `if` / `elif` / `else`, `break`, `continue`, `pass`, `assert`, `global`, `nonlocal`, `return`
 - Descriptors, `property`, `classmethod`, `staticmethod`, and decorators on methods
@@ -56,7 +60,6 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 **Rejected at parse time**, with `NotImplementedError` before any code runs:
 
-- Metaclasses (`class Foo(metaclass=M):`)
 - Async generator functions and expressions
 - `try*` / `except*` exception groups
 - PEP 695 `type` aliases
@@ -152,7 +155,7 @@ Each links to the page that owns it, which is where the full account lives:
     The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise
     `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
-    (`@=` is rejected at compile time).
+    (`@=` uses the binary `@` protocol).
     `__bool__` and the `__getattr__` family are ignored silently, so an instance is always truthy
     ([classes.md](classes.md)).
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,

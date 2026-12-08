@@ -12,11 +12,12 @@ use serde::de::Error as _;
 
 use crate::{
     annotations,
-    builtins::Builtins,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
+    frozen::FrozenFunctions,
     hash::{HashValue, hash_f64, hash_named, hash_one},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput,
@@ -246,6 +247,24 @@ impl From<bool> for Value {
     }
 }
 
+impl From<Type> for Value {
+    fn from(ty: Type) -> Self {
+        Self::Builtin(Builtins::Type(ty))
+    }
+}
+
+impl From<BuiltinsFunctions> for Value {
+    fn from(function: BuiltinsFunctions) -> Self {
+        Self::Builtin(Builtins::Function(function))
+    }
+}
+
+impl From<FrozenFunctions> for Value {
+    fn from(function: FrozenFunctions) -> Self {
+        Self::ModuleFunction(ModuleFunctions::Frozen(function))
+    }
+}
+
 impl<'h> PyTrait<'h> for Value {
     /// Forwards to the inherent [`Value::py_type_name`], so generic `PyTrait`
     /// callers also see the real class name of a named tuple or host instance.
@@ -456,12 +475,7 @@ impl<'h> PyTrait<'h> for Value {
                 vm.interns.intern_static(StaticStrings::NotImplementedRepr),
             )),
             Self::Int(i) => Ok(Self::from_str(itoa::Buffer::new().format(*i), vm.heap)),
-            _ => {
-                let mut s = String::new();
-                let mut heap_ids = LazyHeapSet::default();
-                self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-                Ok(Self::from_str(s, vm.heap))
-            }
+            _ => Ok(Self::from_str(self.py_repr_string(vm)?, vm.heap)),
         }
     }
 
@@ -1364,12 +1378,38 @@ impl Value {
                     .map(CallResult::Value)
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
+            Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+                "__name__" => {
+                    let full_name: &'static str = (*func).into();
+                    let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
+                    return Ok(CallResult::Value(Self::from_str(name, vm.heap)));
+                }
+                "__qualname__" => {
+                    let full_name: &'static str = (*func).into();
+                    return Ok(CallResult::Value(Self::from_str(full_name, vm.heap)));
+                }
+                "__doc__" => return Ok(CallResult::Value(Self::None)),
+                "__module__" => {
+                    return Ok(CallResult::Value(Self::from_str("builtins", vm.heap)));
+                }
+                _ => {}
+            },
+            Self::ModuleFunction(func) => match attr.as_str(vm) {
+                "__name__" | "__qualname__" => {
+                    return Ok(CallResult::Value(Self::from_str(func.to_string(), vm.heap)));
+                }
+                "__doc__" => return Ok(CallResult::Value(Self::None)),
+                "__module__" => {
+                    return Ok(CallResult::Value(Self::from_str(func.module_name(), vm.heap)));
+                }
+                _ => {}
+            },
             Self::NativeMethod(method) => {
                 if let Some(value) = method.attr(attr.as_str(vm), vm) {
                     return Ok(CallResult::Value(value));
                 }
             }
-            // A plain `def` has its PEP 649 and defaults attributes and nothing else.
+            // A plain `def` has its PEP 649, defaults, and introspection attributes and nothing else.
             Self::DefFunction(func_id) => {
                 if let Some(result) = annotations::function_getattr(*func_id, None, &[], attr, vm) {
                     return result;

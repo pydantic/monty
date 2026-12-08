@@ -5,7 +5,7 @@ mod heap_str;
 mod inline_str;
 mod iterator;
 
-use std::{fmt::Write, iter, mem, str, str::FromStr};
+use std::{fmt::Write, iter, mem, ops::Range, str, str::FromStr};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
@@ -261,6 +261,28 @@ impl<'h> PyStr<'h> {
         let anchor = (end - start.character <= end.min(characters - end)).then_some(start);
         let end_byte = fast_offsets::byte_offset(text, characters, anchor, end, check_time)?;
         Ok((start, end_byte))
+    }
+
+    /// The byte range of the characters `pos..endpos`, clamped into the string as `re`'s
+    /// `pos` and `endpos` are, or `None` when `pos` is past `endpos`.
+    ///
+    /// A range covering the whole string needs only the byte length; others reuse the
+    /// cached character count and the fast offset scan.
+    pub(crate) fn clamped_byte_range(&self, pos: i64, endpos: i64, vm: &VM<'h>) -> RunResult<Option<Range<usize>>> {
+        let bytes = self.as_str(vm).len();
+        // A string has no more characters than bytes, so these bounds cover all of it.
+        if pos <= 0 && i64::try_from(bytes).is_ok_and(|bytes| endpos >= bytes) {
+            return Ok(Some(0..bytes));
+        }
+        let characters = self.checked_char_len(vm)?;
+        Ok(match clamped_range(pos, endpos, characters) {
+            None => None,
+            Some(range) if range == (0..characters) => Some(0..bytes),
+            Some(range) => {
+                let (start, end) = self.byte_range(range.start, range.end, vm)?;
+                Some(start.byte..end)
+            }
+        })
     }
 
     /// Converts a search match at or after the search start to a character index.
@@ -2426,6 +2448,15 @@ mod tests {
             }
         });
     }
+}
+
+/// Clamps `pos..endpos` into `0..len` as `re`'s `pos` and `endpos` are, or `None` when `pos` is past `endpos`.
+///
+/// Negative offsets clamp to 0, and offsets beyond `usize` (`i64::MAX` on 32-bit targets) to `len`.
+pub(crate) fn clamped_range(pos: i64, endpos: i64, len: usize) -> Option<Range<usize>> {
+    let clamp = |offset: i64| usize::try_from(offset.max(0)).map_or(len, |offset| offset.min(len));
+    let (start, end) = (clamp(pos), clamp(endpos));
+    (start <= end).then_some(start..end)
 }
 
 #[cfg(test)]

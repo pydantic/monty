@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::{Builtins, BuiltinsFunctions, object::object_method, type_::run_init_subclass},
+    builtins::{BuiltinsFunctions, object::object_method, type_::run_init_subclass},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -106,7 +106,7 @@ def _hasattr(get, obj, name, attribute_error):
 
 /// Private callable passed explicitly to frozen attribute continuations.
 pub(crate) fn attribute_helper() -> Value {
-    Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::GetAttribute))
+    Value::from(FrozenFunctions::GetAttribute)
 }
 
 /// Instances remain candidates even before their class defines descriptor hooks.
@@ -154,7 +154,7 @@ impl AttributeResolution<'_> {
             Self::Value(value) => Some(value.clone_with_heap(vm.heap)),
             Self::Method(value, receiver) => Some(bind_method(value, receiver, vm)),
             Self::ObjectMethod(f, receiver) => {
-                let method = Value::Builtin(Builtins::Function(f));
+                let method = Value::from(f);
                 Some(match receiver {
                     Some(id) => bind_method(&method, id, vm),
                     None => method,
@@ -433,7 +433,7 @@ pub(crate) fn bind_and_call(
     vm.call_frozen_exact(
         FrozenFunction::DescriptorBindCall,
         [
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BindDescriptor)),
+            Value::from(FrozenFunctions::BindDescriptor),
             member.clone_with_heap(vm.heap),
             instance,
             Value::Ref(owner),
@@ -500,7 +500,7 @@ pub(crate) fn mutate(
         vm.call_frozen_exact(
             FrozenFunction::DescriptorMutation,
             [
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BindDescriptor)),
+                Value::from(FrozenFunctions::BindDescriptor),
                 function,
                 Value::Ref(*instance),
                 Value::Ref(class),
@@ -543,8 +543,8 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         [
             class.clone_with_heap(vm.heap),
             members,
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SetNameLookup)),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::InitSubclass)),
+            Value::from(FrozenFunctions::SetNameLookup),
+            Value::from(FrozenFunctions::InitSubclass),
             kwargs,
         ],
     )

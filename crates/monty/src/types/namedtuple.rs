@@ -31,7 +31,7 @@ use monty_macros::pyattrs;
 use super::{CmpOrder, PyTrait, tuple::TupleIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
-    builtins::{Builtins, BuiltinsFunctions, type_::builtin_type_mro},
+    builtins::{BuiltinsFunctions, type_::builtin_type_mro},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     dump_upgrade::names::StoredNames,
@@ -930,8 +930,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 Value::from_str(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
-            _ if attr.as_str(vm) == "__class__" => Value::Builtin(Builtins::Type(Type::Type)),
-            _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::Builtin(Builtins::Type(Type::Tuple)), vm.heap),
+            _ if attr.as_str(vm) == "__class__" => Value::from(Type::Type),
+            _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::from(Type::Tuple), vm.heap),
             _ if attr.as_str(vm) == "__mro__" => {
                 let items = TypeRef::Class(self.id())
                     .mro(vm.heap)
@@ -941,7 +941,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             }
             _ if attr.as_str(vm) == "mro" => BoundMethod::allocate(
                 self.clone_value(vm.heap),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
+                Value::from(BuiltinsFunctions::TypeMro),
                 vm.heap,
             ),
             _ => {

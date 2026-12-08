@@ -3,7 +3,6 @@
 use super::{CallFrame, CallResult, VM};
 use crate::{
     args::{ArgValues, Signature},
-    builtins::Builtins,
     bytecode::{
         Code, CodeBuilder, Opcode,
         code::HandlerKind,
@@ -15,7 +14,6 @@ use crate::{
     function::Function,
     heap::DropGuard,
     intern::{CompileInterns, FunctionId},
-    modules::ModuleFunctions,
     parse::CodeRange,
     types::Type,
     value::Value,
@@ -127,16 +125,14 @@ fn catcher_code() -> Result<Code, CompileError> {
     let handler = code.current_offset();
     code.add_exception_entry(site, handler, handler, 0, 0, HandlerKind::Consuming)?;
     code.new_code_region(1);
-    let stop = code.add_const(Value::Builtin(Builtins::Type(Type::StopIteration)))?;
+    let stop = code.add_const(Value::from(Type::StopIteration))?;
     code.emit_u16(Opcode::LoadConst, stop)?;
     code.emit(Opcode::CheckExcMatch)?;
     let matched = code.emit_jump(Opcode::JumpIfTrue)?;
     code.emit(Opcode::Reraise)?;
     code.patch_jump(matched)?;
     code.emit(Opcode::Pop)?;
-    let finish = code.add_const(Value::ModuleFunction(ModuleFunctions::Frozen(
-        FrozenFunctions::EndForIter,
-    )))?;
+    let finish = code.add_const(Value::from(FrozenFunctions::EndForIter))?;
     code.emit_u16(Opcode::LoadConst, finish)?;
     code.emit_u8(Opcode::CallFunction, 0)?;
     Ok(code.build())

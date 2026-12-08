@@ -38,6 +38,9 @@ These raise `NameError`:
 - **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
     even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
+    `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
+    defines it too; use `item in x`.
 - **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
     (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
@@ -128,8 +131,9 @@ These raise `NameError`:
     or a tuple of those. Passing a host-supplied dataclass / namedtuple as the
     second argument raises `TypeError`.
 - **`iter()`** — see [iter.md](iter.md) for iterator and `iter(callable, sentinel)` divergences.
-- **`pow(base, exp)` with integer operands** raises `OverflowError` if the result cannot be materialized
-    (see [resource_limits.md](resource_limits.md)).
+- **`pow(base, exp)` and `base ** exp` with integer operands** raise `OverflowError: exponent too large` for positive exponents above `2**64 - 1`, except for bases 0, 1 and -1.
+    Within that range, an oversized result can still exceed the [memory budget](../resource-limits.md#memory).
+- **`pow(base, exp, mod)`** with large operands can run past the [execution-time budget](../resource-limits.md#time) before Monty stops it.
 - **`pow(base, exp)` and `**` with float operands and a real result** — overflow raises
     `OverflowError` like CPython, always worded
     `(34, 'Numerical result out of range')` (glibc's `strerror(ERANGE)`; CPython
