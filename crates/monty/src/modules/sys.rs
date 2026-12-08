@@ -200,9 +200,7 @@ fn version_info(vm: &VM<'_>) -> Value {
 /// Monty runs no command line, so there are no arguments after `argv[0]`;
 /// host-supplied ones are not wired up yet. The name is the script's final
 /// path component, the same basis as `__file__`, so a host path never reaches
-/// the sandbox. Like CPython's, the list is mutable — but Monty builds a fresh
-/// module per `import`, so edits do not survive one (see
-/// `limitations/modules.md`).
+/// the sandbox.
 fn argv(vm: &VM<'_>) -> Value {
     let script = Value::from_str(vm.env.script_basename(), vm.heap);
     List::allocate(vec![script], vm.heap)

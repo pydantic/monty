@@ -16,6 +16,7 @@ commit = "5e58eaad7c58df58dfa8ea549c87996e01dd1077"
 # Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
 files = [
     "colorsys.py",
+    "fnmatch.py",
     "heapq.py",
     "io.py",
     "keyword.py",

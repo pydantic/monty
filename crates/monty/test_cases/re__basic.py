@@ -855,15 +855,20 @@ for count in [0, -1]:
     except re.PatternError as e:
         assert str(e) == 'octal escape value \\400 outside of range 0-0o377 at position 0'
 
-# The positive-count Pattern.sub path still checks the subject type.
+for call in [pattern.search, pattern.match, pattern.fullmatch, pattern.findall, pattern.finditer, pattern.split]:
+    try:
+        call(123)
+    except TypeError as e:
+        assert str(e) == "expected string or bytes-like object, got 'int'"
+    else:
+        assert False, 'expected TypeError for non-string subject'
+
 try:
     pattern.sub('X', 123)
-    assert False, 'expected TypeError for non-string Pattern.sub subject'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'expected string, not int'
-    else:
-        assert str(e) == "expected string or bytes-like object, got 'int'"
+    assert str(e) == "expected string or bytes-like object, got 'int'"
+else:
+    assert False, 'expected TypeError for non-string Pattern.sub subject'
 
 # Three-digit octal escapes above 0o377 are invalid replacement templates.
 for repl, count, expected in [

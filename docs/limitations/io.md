@@ -14,7 +14,6 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
 - `FileIO`, `BufferedRWPair` and `IncrementalNewlineDecoder` are missing from both modules, as are `_io`'s
     `_IOBase`, `_RawIOBase`, `_BufferedIOBase`, `_TextIOBase` and `_BytesIOBuffer`.
 - The type checker's stubs omit the same names, except `_io`'s private base classes, which type the stream methods.
-- Every import of `_io` builds a fresh module, so `io._io is _io` is `False` (see [modules.md](modules.md)).
 
 ## File classes
 

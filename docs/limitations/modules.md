@@ -7,15 +7,9 @@ There is no `sys.path` or site-packages.
 
 `os.path` (also importable as `posixpath`) is the only submodule.
 
-Every import of a native module builds a fresh module object; there is no `sys.modules` cache, except for
-[vendored CPython modules](#vendored-cpython-modules) and [modules from files](#modules-from-files).
-Thus `import math as a; import math as b` leaves `a is not b`, and changes such as `sys.argv.append(...)` do not
-survive the next import.
+Native, vendored and file modules are cached for the session, but Python code cannot access or modify that cache as `sys.modules`.
 Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1`.
-[Host modules](#host-modules) are module objects too, bound afresh by every import.
-The one exception is `random`'s module-level generator, which is session
-state: a `random.seed(...)` is still in effect after a later `import random`,
-in the next feed, and after a dump (see [random.md](random.md)).
+[Host modules](#host-modules) are not cached.
 
 ## Modules available
 
@@ -96,7 +90,7 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.15's own `Lib/*.py`,
+`colorsys`, `fnmatch`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.15's own `Lib/*.py`,
 copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
 they use do.
 They differ from CPython's modules in how they are loaded:

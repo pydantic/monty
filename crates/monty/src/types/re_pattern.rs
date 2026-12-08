@@ -175,23 +175,13 @@ impl RePattern {
     }
 
     /// Borrows a subject of the same kind as the pattern.
-    pub(crate) fn subject_input<'a>(
-        &self,
-        value: &'a Value,
-        vm: &'a VM<'_>,
-        invalid_type: impl FnOnce() -> RunError,
-    ) -> RunResult<ReInput<'a>> {
-        let input = ReInput::from_value(value, vm).ok_or_else(invalid_type)?;
+    pub(crate) fn subject_input<'a>(&self, value: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
+        let input = ReInput::from_value(value, vm).ok_or_else(|| ExcType::re_subject_type(value.py_type_name(vm)))?;
         if input.is_bytes() == self.pattern.is_bytes() {
             Ok(input)
         } else {
             Err(ExcType::re_subject_mismatch(self.pattern.is_bytes()))
         }
-    }
-
-    /// Borrows a method subject, retaining Monty's wording for other input types.
-    fn method_subject<'a>(&self, subject: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
-        self.subject_input(subject, vm, || method_subject_error(subject, vm))
     }
 
     /// Finds a single match, keeping up to seven capture spans on the stack.
@@ -287,31 +277,22 @@ impl RePattern {
         subject: &Value,
         count: Option<usize>,
         vm: &VM<'_>,
-        invalid_subject: impl FnOnce() -> RunError,
     ) -> RunResult<SubStep> {
         if is_callable_repl(repl, vm) {
-            self.sub_parts(subject, count, vm, invalid_subject)
-                .map(SubStep::CallRepl)
+            self.sub_parts(subject, count, vm).map(SubStep::CallRepl)
         } else {
-            self.sub(repl, subject, count, vm, invalid_subject).map(SubStep::Done)
+            self.sub(repl, subject, count, vm).map(SubStep::Done)
         }
     }
 
     /// Validates the template before the subject, even for a negative count.
-    fn sub(
-        &self,
-        repl: &Value,
-        subject: &Value,
-        count: Option<usize>,
-        vm: &VM<'_>,
-        invalid_subject: impl FnOnce() -> RunError,
-    ) -> RunResult<Value> {
+    fn sub(&self, repl: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Value> {
         let repl = ReInput::from_value(repl, vm)
             .ok_or_else(|| ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm)))?;
         let heap = &*vm.heap;
         let tracker = heap.tracker();
         let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
-        let text = self.subject_input(subject, vm, invalid_subject)?;
+        let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
             return Ok(subject.clone_with_heap(heap));
         };
@@ -400,14 +381,8 @@ impl RePattern {
     /// the matches, for the frozen loop in `modules::re` to call `repl` on each match.
     ///
     /// Returns `None` for a negative count, after checking the subject's type.
-    fn sub_parts(
-        &self,
-        subject: &Value,
-        count: Option<usize>,
-        vm: &VM<'_>,
-        invalid_subject: impl FnOnce() -> RunError,
-    ) -> RunResult<Option<Value>> {
-        let text = self.subject_input(subject, vm, invalid_subject)?;
+    fn sub_parts(&self, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Option<Value>> {
+        let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
             return Ok(None);
         };
@@ -570,10 +545,6 @@ impl RePattern {
 /// The full match of a successful capture search.
 fn full_span(caps: &ReCaptures<'_>) -> Span {
     caps.get(0).expect("capture group 0 always exists")
-}
-
-fn method_subject_error(subject: &Value, vm: &VM<'_>) -> RunError {
-    ExcType::type_error(format!("expected string, not {}", subject.py_type_name(vm)))
 }
 
 /// Preflights the span buffer's growth while scanning, before the output list exists.
@@ -815,10 +786,10 @@ fn find_with_args<'h>(
     let pos = pos.as_int(vm)?;
     let endpos = endpos.as_int(vm)?;
     let pattern = pattern.get(vm.heap);
-    let text = pattern.method_subject(string, vm)?;
+    let text = pattern.subject_input(string, vm)?;
     let span = match text {
         ReInput::Str(_) => PyStr::from_value(string, vm)
-            .expect("method_subject accepted a str")
+            .expect("subject_input accepted a str")
             .clamped_byte_range(pos, endpos, vm)?,
         ReInput::Bytes(bytes) => clamped_range(pos, endpos, bytes.len()),
     };
@@ -988,7 +959,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         let PatternFindallArgs { string: arg } = PatternFindallArgs::from_args(args, vm)?;
         defer_drop!(arg, vm);
         let pattern = value.get(vm.heap);
-        pattern.findall(pattern.method_subject(arg, vm)?, vm.heap)
+        pattern.findall(pattern.subject_input(arg, vm)?, vm.heap)
     }
 
     /// Handles `pattern.sub(repl, string, count=0)` argument extraction and dispatch.
@@ -1006,7 +977,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
         let count = extract_count(count_val, vm)?;
         let pattern = pattern.get(vm.heap);
-        let step = pattern.sub_step(repl_val, string_val, count, vm, || method_subject_error(string_val, vm))?;
+        let step = pattern.sub_step(repl_val, string_val, count, vm)?;
         finish_sub(step, repl_val, string_val, vm)
     }
 
@@ -1023,7 +994,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
         let maxsplit = extract_maxsplit(maxsplit_val, vm)?;
         let pattern = pattern.get(vm.heap);
-        pattern.split(pattern.method_subject(string_val, vm)?, maxsplit, vm.heap)
+        pattern.split(pattern.subject_input(string_val, vm)?, maxsplit, vm.heap)
     }
 
     #[pymethod(Finditer)]
@@ -1031,7 +1002,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         let PatternFinditerArgs { string: arg } = PatternFinditerArgs::from_args(args, vm)?;
         defer_drop!(arg, vm);
         let pattern = value.get(vm.heap);
-        pattern.finditer(arg, pattern.method_subject(arg, vm)?, vm.heap)
+        pattern.finditer(arg, pattern.subject_input(arg, vm)?, vm.heap)
     }
 }
 

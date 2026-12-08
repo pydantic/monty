@@ -113,8 +113,6 @@ pub(crate) enum StandardLib {
     Tomllib,
     /// The `decimal` module: `Decimal`, `Context` and the signals.
     Decimal,
-    /// The `fnmatch` module: shell-style pattern matching.
-    Fnmatch,
     /// The `annotationlib` module: `Format`, `ForwardRef` and `get_annotations()`.
     Annotationlib,
     /// The `statistics` module: means, medians, modes, variances and quantiles.
@@ -160,7 +158,6 @@ impl StandardLib {
             StaticStrings::Csv => Some(Self::Csv),
             StaticStrings::Tomllib => Some(Self::Tomllib),
             StaticStrings::DecimalMod => Some(Self::Decimal),
-            StaticStrings::Fnmatch => Some(Self::Fnmatch),
             StaticStrings::Annotationlib => Some(Self::Annotationlib),
             StaticStrings::Statistics => Some(Self::Statistics),
             StaticStrings::UnderIo => Some(Self::UnderIo),
@@ -209,7 +206,6 @@ impl StandardLib {
             Self::Csv => csv::create_module(vm),
             Self::Tomllib => tomllib::create_module(vm),
             Self::Decimal => decimal::create_module(vm),
-            Self::Fnmatch => fnmatch::create_module(vm),
             Self::Annotationlib => annotationlib::create_module(vm),
             Self::Statistics => statistics::create_module(vm),
             Self::UnderIo => _io::create_module(vm),
@@ -257,7 +253,6 @@ impl StandardLib {
             | Self::Hashlib
             | Self::Csv
             | Self::Tomllib
-            | Self::Fnmatch
             | Self::Annotationlib
             | Self::Statistics => Some(&[]),
         }
@@ -296,6 +291,7 @@ pub(crate) enum ModuleFunctions {
     Csv(csv::CsvFunctions) = 19,
     Tomllib(tomllib::TomllibFunctions) = 20,
     Decimal(decimal::DecimalFunctions) = 21,
+    /// Native `fnmatch` callables from older dumps; new imports use the vendored module.
     Fnmatch(fnmatch::FnmatchFunctions) = 22,
     Typing(typing::TypingFunctions) = 23,
     Annotationlib(annotationlib::AnnotationlibFunctions) = 24,

@@ -422,14 +422,9 @@
 "test.test_errno.ErrorcodeTests.test_attributes_in_errorcode" = "Monty modules do not expose __dict__."
 
 [suites."test_fnmatch.py".exclude]
-"test.test_fnmatch.FilterFalseTestCase.test_case" = "Monty does not implement fnmatch.filterfalse."
-"test.test_fnmatch.FilterFalseTestCase.test_filterfalse" = "Monty does not implement fnmatch.filterfalse."
-"test.test_fnmatch.FilterFalseTestCase.test_mix_bytes_str" = "Monty does not implement fnmatch.filterfalse."
-"test.test_fnmatch.FilterFalseTestCase.test_sep" = "Monty does not implement fnmatch.filterfalse."
 "test.test_fnmatch.FnmatchTestCase.test_char_set" = "Monty does not provide the string module."
 "test.test_fnmatch.FnmatchTestCase.test_range" = "Monty does not provide the string module."
 "test.test_fnmatch.FnmatchTestCase.test_warnings" = "Monty does not provide the warnings module."
-"test.test_fnmatch.TranslateTestCase.test_star_indices_locations" = "Monty does not expose the private fnmatch._translate helper."
 
 [suites."test_heapq.py".exclude]
 "test.test_heapq.TestErrorHandlingC.test_arg_parsing" = "Tests the _heapq accelerator, which Monty does not have; the Python classes run these tests."

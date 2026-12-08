@@ -1,13 +1,4 @@
-//! The `fnmatch` module: shell-style pattern matching.
-//!
-//! A pattern is compiled once per call into [`Token`]s by the algorithm of
-//! CPython's `fnmatch.translate()`, so the odd corners of its character-class
-//! handling (`[a--]` never matches, `[!b-a]` matches any character) carry over.
-//! Names are matched against the tokens directly rather than through `re`;
-//! `translate()` renders the same tokens as the regex text CPython 3.14 writes.
-//!
-//! The sandbox's `os.path` is `posixpath`, whose `normcase` is the identity, so
-//! `fnmatch()` and `fnmatchcase()` differ only in how they convert their arguments.
+//! Native `fnmatch` callables kept for dumps written before `fnmatch` was vendored.
 
 use monty_types::{ResourceError, ResourceTracker};
 
@@ -17,10 +8,8 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::DropGuard,
-    intern::StaticStrings,
-    modules::ModuleFunctions,
     os_dispatch::value_as_path_str,
-    types::{List, Module},
+    types::List,
     value::Value,
 };
 
@@ -33,20 +22,6 @@ pub(crate) enum FnmatchFunctions {
     Fnmatchcase = 1,
     Filter = 2,
     Translate = 3,
-}
-
-/// Creates the `fnmatch` module.
-pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Fnmatch, vm.interns);
-    for (name, function) in [
-        (StaticStrings::Fnmatch, FnmatchFunctions::Fnmatch),
-        (StaticStrings::Fnmatchcase, FnmatchFunctions::Fnmatchcase),
-        (StaticStrings::Filter, FnmatchFunctions::Filter),
-        (StaticStrings::Translate, FnmatchFunctions::Translate),
-    ] {
-        module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Fnmatch(function)), vm);
-    }
-    module
 }
 
 /// Dispatches a call to one of the module's functions.
@@ -180,12 +155,7 @@ impl Text {
     /// A subject handed straight to the compiled pattern: `str` or `bytes`, with
     /// `re`'s error for anything else (a path object included).
     fn from_subject(value: &Value, vm: &VM<'_>) -> RunResult<Self> {
-        Self::extract_text(value, vm).ok_or_else(|| {
-            ExcType::type_error(format!(
-                "expected string or bytes-like object, got '{}'",
-                value.py_type_name(vm)
-            ))
-        })
+        Self::extract_text(value, vm).ok_or_else(|| ExcType::re_subject_type(value.py_type_name(vm)))
     }
 
     /// `fnmatchcase`'s pattern, which CPython reads with `len()` first: `str` or

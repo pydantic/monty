@@ -35,8 +35,7 @@ for name in [
     'BufferedRandom',
 ]:
     assert getattr(io, name) is getattr(_io, name)
-# Monty builds a fresh native module per import (see limitations/modules.md), so compare its contents
-assert io._io.StringIO is _io.StringIO
+assert io._io is _io
 assert io.__name__ == 'io'
 assert not hasattr(_io, 'SEEK_SET')
 assert not hasattr(_io, '__all__')
