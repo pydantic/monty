@@ -265,7 +265,7 @@ See [errno limitations](../limitations/errno.md) for differences from host CPyth
 For in-process use, add `monty-alloc` as a dependency if you plan to set `max_memory`.
 Before running with a memory budget, follow the [`monty-alloc` setup example](https://docs.rs/monty-alloc/latest/monty_alloc/#monty-alloc) to install the global allocator and arm its hard ceiling.
 
-This example sets only a time limit:
+This example sets a feed time limit and leaves the other settings at their defaults:
 
 ```rust
 use std::time::Duration;

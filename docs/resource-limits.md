@@ -71,7 +71,8 @@ Native operations that run in linear time over existing inputs may skip time che
 `max_memory` counts live bytes requested through the worker's allocator for the session, including compiled code, temporary values and type checking.
 Prewarmed type-checker state is outside the session budget.
 The limit does not cover memory outside the allocator, such as thread stacks, or memory in the host process.
-Leave room above the configured budget when setting an OS or container memory limit.
+When the host and local workers share a container, use `max_processes` (`maxProcesses` in JavaScript) to cap the number of workers.
+Size the container for the host and all workers together, including each worker's baseline, headroom above `max_memory`, and memory outside the allocator.
 
 Monty can reject oversized operations before allocating, for example `'x' * 10**12`, or while building a large result, such as `repr()` or `json.dumps()` output.
 The worker can still terminate if memory use rises too quickly to report a soft `MemoryError`.
