@@ -388,7 +388,6 @@ pub(crate) fn counter_update_method<'h>(
         kwargs.drop_with(vm);
         return Err(ExcType::type_error_too_many_positional_range(name, 1, 2, total + 1, 0));
     }
-    // drop-lint: ignore c37dcf65ecee0eb7,672666d55ef4d308 — The sole positional was taken before the arity check.
     let mut pending = DropGuard::new((source, kwargs), vm);
     let ((source, _), vm) = pending.as_parts_mut();
     let is_counter = counter.get(vm.heap).is_counter();

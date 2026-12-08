@@ -265,7 +265,7 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
     let Some(hook) = hook.map(|v| v.clone_with_heap(vm.heap)) else {
         vm.heap.inc_ref(class_id);
         let args = ArgValues::from_parts(vec![Value::Ref(class_id)], kwargs);
-        // drop-lint: ignore 66acaf09e91cb3cc — The builtin only returns Value::None on success.
+        // drop-lint: ignore drop value::Value — The builtin only returns Value::None on success.
         return builtin_object_init_subclass(vm, args).map(|_| ());
     };
     defer_drop!(hook, vm);

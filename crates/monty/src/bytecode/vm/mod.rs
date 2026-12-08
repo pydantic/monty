@@ -1878,7 +1878,18 @@ impl<'h> VM<'h> {
                 // Exception Handling
                 Opcode::Raise => {
                     let exc = self.pop();
-                    if let Some(result) = self.raise_exception(exc) {
+                    let error = self.make_exception(&exc, true); // is_raise=true, hide caret
+                    // Re-raise an instance as-is so `raise e` preserves `e`'s
+                    // identity, like CPython. A bare type or non-exception has
+                    // nothing to reuse and rebuilds from the error.
+                    let raised = match &exc {
+                        Value::Ref(id) if matches!(self.heap.get(*id), HeapData::Exception(_)) => Some(exc),
+                        _ => {
+                            exc.drop_with(self);
+                            None
+                        }
+                    };
+                    if let Some(result) = self.handle_exception_with_value(error, raised) {
                         return Err(result);
                     }
                     yield_if_parked!(self);
@@ -1905,7 +1916,10 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::Reraise => {
-                    if let Some(result) = self.reraise_exception() {
+                    // Clone rather than pop: a locally caught bare raise must
+                    // preserve its enclosing handler's active exception.
+                    let (error, raised) = self.reraise_exception();
+                    if let Some(result) = self.handle_exception_with_value(error, raised) {
                         return Err(result);
                     }
                     yield_if_parked!(self);

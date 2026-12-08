@@ -135,6 +135,13 @@ pub enum ScanMode {
     VmTransfers,
     ExplicitDiscards,
     WholeCrate,
+    Combined,
+}
+
+impl ScanMode {
+    fn whole_crate(self) -> bool {
+        matches!(self, Self::WholeCrate | Self::Combined)
+    }
 }
 
 #[derive(Deserialize)]
@@ -165,6 +172,8 @@ struct Verifier<'a> {
     aggregate_storage: HashMap<String, HashMap<String, Vec<String>>>,
 }
 
+type BodyFindings<'a, 'mir> = (&'a mut Vec<Finding>, Option<(&'a Verifier<'mir>, &'a mut Vec<Finding>)>);
+
 type Candidate<'a> = (&'static str, Cow<'a, str>, Cow<'a, str>);
 
 #[derive(Default)]
@@ -173,14 +182,14 @@ struct BlockFacts<'a> {
     borrowing: HashMap<&'a str, &'a str>,
 }
 
-/// Produce findings before policy exceptions for comparison with the Python checker.
+/// Produce findings before applying discard exceptions and source ignores.
 pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -> Result<Vec<Finding>, String> {
     scan_with_options(
         mir,
         Some(policy),
         mode,
         ScanOptions {
-            discover_owners: matches!(mode, ScanMode::ExplicitDiscards | ScanMode::WholeCrate),
+            discover_owners: mode == ScanMode::ExplicitDiscards || mode.whole_crate(),
             include_unwind,
             ..ScanOptions::default()
         },
@@ -209,6 +218,7 @@ pub fn scan_with_options(
     if !options.owned_types.is_empty() {
         policy.owned = options.owned_types.to_vec();
     }
+    let strict_owners = (mode == ScanMode::Combined).then(|| policy.owned.clone());
     if options.discover_owners {
         let discovered: BTreeSet<_> = discover_context_owners(mir).into_iter().map(str::to_owned).collect();
         let stale: Vec<_> = policy
@@ -235,7 +245,7 @@ pub fn scan_with_options(
                 .filter(|owner| !policy.discovery_non_owners.contains(*owner))
                 .map(str::to_owned),
         );
-        if mode == ScanMode::WholeCrate {
+        if mode.whole_crate() {
             let owners = Owners::new(policy.owned.iter().cloned(), HashSet::new());
             policy.owned.extend(
                 native_arg_owners(mir, &owners)
@@ -248,19 +258,33 @@ pub fn scan_with_options(
     let mut missing: BTreeSet<_> = policy.owned.iter().map(String::as_str).collect();
     let ref_tag = read_reference_tag();
     let (proven_sites, rejects_ref) = proven_sites(mir, ref_tag);
-    let mut tags = (mode == ScanMode::WholeCrate).then(|| RuntimeTags::collect(mir, ref_tag, rejects_ref));
+    let mut tags = mode
+        .whole_crate()
+        .then(|| RuntimeTags::collect(mir, ref_tag, rejects_ref));
+    let calls = regex_set(&policy.calls).map_err(|error| error.to_string())?;
+    let storage_calls = regex_set(&policy.storage_calls).map_err(|error| error.to_string())?;
+    let strict = strict_owners.map(|owners| Verifier {
+        mode: ScanMode::VmTransfers,
+        callees: None,
+        proven_sites: proven_sites.clone(),
+        factories: None,
+        owners: Owners::new(owners, policy.guards.clone()),
+        calls: calls.clone(),
+        storage_calls: storage_calls.clone(),
+        aggregate_storage: HashMap::new(),
+    });
     let verifier = Verifier {
         mode,
-        callees: (mode == ScanMode::WholeCrate).then(|| Callees::collect(mir)),
+        callees: mode.whole_crate().then(|| Callees::collect(mir)),
         proven_sites,
-        factories: (mode == ScanMode::WholeCrate).then(|| Factories::collect(mir)),
+        factories: mode.whole_crate().then(|| Factories::collect(mir)),
         owners: Owners::new(
             policy.owned.iter().cloned(),
             if transfers { policy.guards } else { HashSet::new() },
         ),
-        calls: regex_set(&policy.calls).map_err(|error| error.to_string())?,
-        storage_calls: regex_set(&policy.storage_calls).map_err(|error| error.to_string())?,
-        aggregate_storage: if mode == ScanMode::WholeCrate {
+        calls,
+        storage_calls,
+        aggregate_storage: if mode.whole_crate() {
             policy.aggregate_storage
         } else {
             HashMap::new()
@@ -274,6 +298,7 @@ pub fn scan_with_options(
     }
     let mut findings = Vec::new();
     let mut body_findings = Vec::new();
+    let mut strict_findings = Vec::new();
     let mut saw_body = false;
     for body in &mir.bodies {
         let BodyKind::Function { name, .. } = body.kind else {
@@ -291,7 +316,17 @@ pub fn scan_with_options(
             }
         }
         saw_body |= !body.blocks.is_empty();
-        verifier.scan_body(mir, body, name, &locals, include_unwind, &mut body_findings);
+        verifier.scan_body(
+            mir,
+            body,
+            name,
+            &locals,
+            include_unwind,
+            (
+                &mut body_findings,
+                strict.as_ref().map(|strict| (strict, &mut strict_findings)),
+            ),
+        );
         if !include_unwind
             && !body_findings.is_empty()
             && let Some(callees) = &verifier.callees
@@ -306,6 +341,9 @@ pub fn scan_with_options(
                 && let Some(flow) = reachable_blocks(mir, body, &locals, tags, factories, Facts::new(), false)
             {
                 body_findings.retain(|finding| {
+                    if mode == ScanMode::Combined && explicit_discard(&finding.operation) {
+                        return true;
+                    }
                     let block = finding.block.strip_prefix("bb").and_then(|block| block.parse().ok());
                     if block.is_some_and(|block| !flow.reachable.contains(&block)) {
                         return false;
@@ -318,6 +356,9 @@ pub fn scan_with_options(
                                 .is_some_and(|places| places.contains(finding.place.as_str())))
                 });
             }
+        }
+        if !strict_findings.is_empty() {
+            merge_strict_findings(&mut body_findings, &mut strict_findings);
         }
         findings.append(&mut body_findings);
     }
@@ -333,6 +374,26 @@ pub fn scan_with_options(
     Ok(findings)
 }
 
+/// Keep strict VM findings even when whole-crate analysis proves or detaches the same site.
+fn merge_strict_findings(findings: &mut Vec<Finding>, strict: &mut Vec<Finding>) {
+    for mut vm in strict.drain(..) {
+        if let Some(shared) = findings.iter_mut().find(|finding| {
+            finding.line == vm.line
+                && finding.operation == vm.operation
+                && finding.place == vm.place
+                && finding.ty == vm.ty
+        }) {
+            shared.vm_exception = true;
+            shared.snapshot = false;
+            shared.detached = false;
+        } else {
+            vm.vm_exception = true;
+            findings.push(vm);
+        }
+    }
+    findings.sort_by_key(|finding| finding.line);
+}
+
 impl<'a> Verifier<'a> {
     fn scan_body(
         &self,
@@ -341,7 +402,7 @@ impl<'a> Verifier<'a> {
         function: &str,
         locals: &Locals<'a>,
         include_unwind: bool,
-        findings: &mut Vec<Finding>,
+        (findings, mut strict): BodyFindings<'_, 'a>,
     ) {
         let mut facts = BlockFacts::default();
         let visitor = self
@@ -358,21 +419,33 @@ impl<'a> Verifier<'a> {
             facts.immediate.clear();
             facts.borrowing.clear();
             let mut box_alias: Option<(&str, &Statement<'_>)> = None;
-            let mut emit = |line, operation: &str, place: &str, ty: &str| {
-                if self.mode != ScanMode::ExplicitDiscards || operation != "drop" {
-                    findings.push(Finding {
+            let mut check = |statement, facts: &BlockFacts<'a>| {
+                let finding = |line, operation: &str, place: &str, ty: &str, vm_exception: bool| {
+                    let snapshot = !vm_exception && !explicit_discard(operation) && visitor.is_some();
+                    Finding {
                         line,
                         function: function.to_owned(),
                         block: format!("bb{}", block.number),
                         operation: operation.to_owned(),
                         place: place.to_owned(),
                         ty: ty.to_owned(),
-                        snapshot: !explicit_discard(operation) && visitor.is_some(),
-                        detached: !explicit_discard(operation)
+                        vm_exception,
+                        snapshot,
+                        detached: snapshot
                             && origins
                                 .as_ref()
                                 .and_then(|origins| origins.get(&line))
                                 .is_some_and(|roots| detached_place(place, roots)),
+                    }
+                };
+                self.statement(mir, statement, locals, facts, &mut |line, operation, place, ty| {
+                    if self.mode != ScanMode::ExplicitDiscards || operation != "drop" {
+                        findings.push(finding(line, operation, place, ty, false));
+                    }
+                });
+                if let Some((verifier, findings)) = &mut strict {
+                    verifier.statement(mir, statement, locals, facts, &mut |line, operation, place, ty| {
+                        findings.push(finding(line, operation, place, ty, true));
                     });
                 }
             };
@@ -390,7 +463,7 @@ impl<'a> Verifier<'a> {
                     {
                         continue;
                     }
-                    self.statement(mir, pending, locals, &facts, &mut emit);
+                    check(pending, &facts);
                     box_alias = None;
                 }
                 if let StatementKind::Assign { place, value } = statement.kind
@@ -402,7 +475,7 @@ impl<'a> Verifier<'a> {
                     box_alias = Some((place, statement));
                     continue;
                 }
-                self.statement(mir, statement, locals, &facts, &mut emit);
+                check(statement, &facts);
                 if statement.text.starts_with('(') || statement.text.starts_with("SetDiscriminant(") {
                     facts.immediate.clear();
                 }
@@ -461,7 +534,7 @@ impl<'a> Verifier<'a> {
             emit(statement.line, operation, place, ty);
             return;
         }
-        if !matches!(self.mode, ScanMode::VmTransfers | ScanMode::WholeCrate) {
+        if self.mode != ScanMode::VmTransfers && !self.mode.whole_crate() {
             return;
         }
         let with_borrows = matches!(statement.kind, StatementKind::Terminator { .. });

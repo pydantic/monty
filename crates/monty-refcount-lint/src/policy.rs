@@ -1,22 +1,17 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     error::Error,
     fmt::{self, Write as _},
     fs, io,
     io::Write,
+    mem,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use super::{BodyKind, Mir};
-
-static SOURCE_SPAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"((?:crates|scripts)/[^\s:{}<>"']+\.rs):\d+:\d+(?:: \d+:\d+)?"#).expect("valid span regex")
-});
+use super::Mir;
 
 /// An unfiltered ownership finding, identified by its original MIR coordinates.
 #[derive(Debug, Deserialize, Serialize)]
@@ -27,6 +22,9 @@ pub struct Finding {
     pub operation: String,
     pub place: String,
     pub ty: String,
+    /// Also flagged by the dedicated VM ownership rules.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vm_exception: bool,
     /// A derive visitor eligible for detached-origin analysis.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub snapshot: bool,
@@ -35,11 +33,9 @@ pub struct Finding {
     pub detached: bool,
 }
 
-/// The body and normalized site identify an exact finding even if source lines move.
+/// The source ignore applied to a finding, if any.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ReportEntry {
-    pub body: String,
-    pub id: String,
     pub ignore_reason: Option<String>,
 }
 
@@ -61,7 +57,7 @@ impl fmt::Display for AuditError {
 
 impl Error for AuditError {}
 
-/// Apply audited discard exceptions, then exact debt entries and source annotations.
+/// Apply audited discard exceptions and source annotations.
 /// No whole-crate ignore can waive an explicit discard. This does not discover findings.
 pub fn audit_findings(
     mir: &Mir<'_>,
@@ -69,47 +65,34 @@ pub fn audit_findings(
     policy: &str,
     source_root: &Path,
 ) -> Result<Audit, AuditError> {
-    let policy: FindingPolicy = toml::from_str(policy).map_err(|error| AuditError(error.to_string()))?;
-    let mut ignores = IgnorePolicy::load(policy.finding_ignores, source_root)?;
+    let policy = FindingPolicy::parse(policy)?;
+    let mut ignores = IgnorePolicy::load(source_root)?;
     let mut findings = filter_discard_exceptions(findings, &policy.discard_exceptions)?;
     findings.retain(|finding| !finding.detached || explicit_discard(&finding.operation));
-    let layouts: Vec<_> = findings
-        .iter()
-        .map(|finding| finding_body(mir, finding))
-        .collect::<Result<_, _>>()?;
-    let bodies = fingerprints(mir, layouts.iter().copied().collect());
-    let entries = findings
-        .iter()
-        .zip(layouts)
-        .map(|(finding, index)| {
-            let body = bodies[&index].clone();
-            let id = ignore_id(&finding.site(), &body);
-            let ignore_reason = if explicit_discard(&finding.operation) {
-                None
-            } else {
-                ignores.matched(&id)
-            };
-            ReportEntry {
-                body,
-                id,
-                ignore_reason,
-            }
+    let indices = ignores.match_findings(mir, &findings);
+    let entries = indices
+        .into_iter()
+        .map(|index| ReportEntry {
+            ignore_reason: ignores.reason(index).map(str::to_owned),
         })
         .collect();
     Ok(Audit {
         entries,
-        validation_error: ignores.validate().err(),
+        validation_error: ignores.validate(false).err(),
     })
 }
 
 /// Render the same three finding streams used by the command-line lint.
 pub struct Reports<'a> {
     pub mir_path: &'a Path,
+    pub color: bool,
+    pub color_policy_errors: bool,
     pub source_root: &'a Path,
     pub function: Option<&'a Regex>,
     pub stdout: &'a mut dyn Write,
     pub ignored: Option<&'a mut dyn Write>,
     pub detached: Option<&'a mut dyn Write>,
+    pub details: Option<&'a mut dyn Write>,
 }
 
 /// Apply the active exact-match gates and emit their diagnostics.
@@ -120,27 +103,20 @@ pub fn report_findings(
     check_discards: bool,
     mut reports: Reports<'_>,
 ) -> Result<bool, Box<dyn Error>> {
-    let policy: FindingPolicy = toml::from_str(policy_text.unwrap_or(""))?;
+    let policy = FindingPolicy::parse(policy_text.unwrap_or(""))?;
     let mut ignores = reports
         .ignored
         .is_some()
-        .then(|| IgnorePolicy::load(policy.finding_ignores, reports.source_root))
+        .then(|| IgnorePolicy::load(reports.source_root))
         .transpose()?;
     let findings = if check_discards {
         filter_discard_exceptions(findings, &policy.discard_exceptions)?
     } else {
         findings.iter().collect()
     };
-    let layouts = if ignores.is_some() {
-        findings
-            .iter()
-            .map(|finding| finding_body(mir, finding))
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        Vec::new()
-    };
-    let bodies = fingerprints(mir, layouts.iter().copied().collect());
+    let indices = ignores.as_mut().map(|ignores| ignores.match_findings(mir, &findings));
     let mut found = false;
+    let mut sources = HashMap::new();
     for (index, finding) in findings.into_iter().enumerate() {
         if reports
             .function
@@ -157,33 +133,36 @@ pub fn report_findings(
         } else {
             "possible context-free "
         };
-        let mut text = format!(
-            "{}:{}: {} ({}): {qualifier}{} of {}: {}",
-            reports.mir_path.display(),
-            finding.line,
-            finding.function,
-            finding.block,
-            finding.operation,
-            finding.place,
-            finding.ty
+        let span = mir.source_span(finding.line).and_then(SourceSpan::parse);
+        let location = span.as_ref().map_or_else(
+            || {
+                format!(
+                    "{}:{} (MIR; source location unavailable)",
+                    reports.mir_path.display(),
+                    finding.line
+                )
+            },
+            SourceSpan::location,
         );
-        if let Some(ignores) = &mut ignores {
-            let body = &bodies[&layouts[index]];
-            let id = ignore_id(&finding.site(), body);
-            if !explicit_discard(&finding.operation)
-                && let Some(report) = reports.ignored.as_deref_mut()
-                && let Some(reason) = ignores.matched(&id)
-            {
-                writeln!(report, "{text} [{reason}]")?;
-                continue;
-            }
-            write!(text, " [body: {body}; drop-lint: {id}]")?;
+        let check = if finding.vm_exception { " [VM exception]" } else { "" };
+        let text = format!(
+            "{location}: {} ({}; MIR line {}): {qualifier}{} of {}: {}{check}",
+            finding.function, finding.block, finding.line, finding.operation, finding.place, finding.ty
+        );
+        if let Some(ignores) = &ignores
+            && let Some(indices) = &indices
+            && let Some(report) = reports.ignored.as_deref_mut()
+            && let Some(reason) = ignores.reason(indices[index])
+        {
+            writeln!(report, "{text} [{reason}]")?;
+            continue;
         }
         if snapshot && let Some(report) = reports.detached.as_deref_mut() {
             writeln!(report, "{text}")?;
-        } else {
-            writeln!(reports.stdout, "{text}")?;
+        } else if let Some(details) = reports.details.as_deref_mut() {
+            writeln!(details, "{text}")?;
         }
+        write_diagnostic(reports.stdout, finding, &location, span, &mut sources, reports.color)?;
         found = true;
     }
     if let Some(report) = reports.ignored {
@@ -192,98 +171,133 @@ pub fn report_findings(
     if let Some(report) = reports.detached {
         report.flush()?;
     }
+    if let Some(report) = reports.details {
+        report.flush()?;
+    }
     reports.stdout.flush()?;
     if let Some(ignores) = ignores {
-        ignores.validate()?;
+        ignores.validate(reports.color_policy_errors)?;
     }
     Ok(found)
 }
 
-impl Finding {
-    fn site(&self) -> String {
-        let Self {
-            function,
-            block,
-            operation,
-            place,
-            ty,
-            ..
-        } = self;
-        let site = format!("{function} ({block}): {operation} of {place}: {ty}");
-        SOURCE_SPAN.replace_all(&site, "$1").into_owned()
+struct SourceSpan<'a> {
+    path: &'a str,
+    line: usize,
+    column: usize,
+    end_column: Option<usize>,
+}
+
+impl<'a> SourceSpan<'a> {
+    fn parse(span: &'a str) -> Option<Self> {
+        let (start, end) = span.rsplit_once(": ")?;
+        let (start, column) = start.rsplit_once(':')?;
+        let (path, line) = start.rsplit_once(':')?;
+        let (end_line, end_column) = end.split_once(':')?;
+        let line = line.parse().ok()?;
+        Some(Self {
+            path,
+            line,
+            column: column.parse().ok()?,
+            end_column: (end_line.parse() == Ok(line))
+                .then(|| end_column.parse().ok())
+                .flatten(),
+        })
+    }
+
+    fn location(&self) -> String {
+        format!("{}:{}:{}", self.path, self.line, self.column)
+    }
+
+    fn write_excerpt(&self, out: &mut dyn Write, source: &str, color: bool) -> io::Result<()> {
+        let Some(line) = self.line.checked_sub(1).and_then(|index| source.lines().nth(index)) else {
+            return Ok(());
+        };
+        let Some(start) = self.column.checked_sub(1) else {
+            return Ok(());
+        };
+        let len = line.chars().count();
+        if start > len {
+            return Ok(());
+        }
+        let end = self.end_column.map_or(len, |end| end.saturating_sub(1).min(len));
+        let marker = style(&"^".repeat(end.saturating_sub(start).max(1)), "1;31", color);
+        let padding: String = line
+            .chars()
+            .take(start)
+            .map(|ch| if ch == '\t' { '\t' } else { ' ' })
+            .collect();
+        let width = self.line.to_string().len();
+        writeln!(
+            out,
+            "{:width$} |\n{} | {line}\n{:width$} | {padding}{marker}",
+            "", self.line, ""
+        )
     }
 }
 
-fn finding_body(mir: &Mir<'_>, finding: &Finding) -> Result<usize, AuditError> {
-    let index = mir.bodies.partition_point(|body| body.lines.start < finding.line);
-    if let Some(index) = index.checked_sub(1)
-        && let Some(body) = mir.bodies.get(index)
-        && body.lines.contains(&finding.line)
-        && matches!(body.kind, BodyKind::Function { .. })
-    {
-        Ok(index)
+fn style(text: &str, code: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[{code}m{text}\x1b[0m")
     } else {
-        Err(AuditError(format!(
-            "line {}: finding is outside a MIR function body",
-            finding.line
-        )))
+        text.to_owned()
     }
 }
 
-fn fingerprints(mir: &Mir<'_>, wanted: BTreeSet<usize>) -> HashMap<usize, String> {
-    let mut lines = mir
-        .source
-        .lines()
-        .enumerate()
-        .map(|(index, line)| (index + 1, line))
-        .peekable();
-    let mut previous = "";
-    let mut result = HashMap::with_capacity(wanted.len());
-    for index in wanted {
-        let body = &mir.bodies[index];
-        while let Some((_, text)) = lines.next_if(|(line, _)| *line < body.lines.start) {
-            previous = text;
-        }
-        let mut hash = Sha256::new();
-        if previous.trim() == "// MIR FOR CTFE" {
-            hash.update(b"// MIR FOR CTFE\n");
-        }
-        while let Some((line, text)) = lines.next_if(|(line, _)| body.lines.contains(line)) {
-            previous = text;
-            let trimmed = text.trim_start();
-            if line + 1 == body.lines.end || trimmed.starts_with("debug ") || trimmed.starts_with("scope ") {
-                continue;
-            }
-            hash.update(SOURCE_SPAN.replace_all(text, "$1").as_bytes());
-            hash.update(b"\n");
-        }
-        result.insert(index, hex(&hash.finalize()));
+/// Render a source-first finding without inferring what construct produced a MIR drop.
+fn write_diagnostic<'a>(
+    out: &mut dyn Write,
+    finding: &Finding,
+    location: &str,
+    span: Option<SourceSpan<'a>>,
+    sources: &mut HashMap<&'a str, Option<String>>,
+    color: bool,
+) -> io::Result<()> {
+    let ty = finding
+        .ty
+        .replace("std::option::Option", "Option")
+        .replace("value::Value", "Value");
+    let operation = finding.operation.as_str();
+    let message = if operation == "drop" {
+        format!("`{ty}` may be dropped without `drop_with`")
+    } else if operation.starts_with("unmodeled call ") {
+        format!("cannot verify that this call handles ownership of `{ty}`")
+    } else if operation.starts_with("unmodeled") {
+        format!("cannot verify ownership transfer of `{ty}`")
+    } else {
+        format!("`{operation}` may discard `{ty}` without `drop_with`")
+    };
+    let label = style("error[refcount]", "1;31", color);
+    let arrow = style("-->", "1;34", color);
+    writeln!(out, "{label}: {message}\n  {arrow} {location}")?;
+    if let Some(span) = span
+        && let Some(source) = sources
+            .entry(span.path)
+            .or_insert_with(|| fs::read_to_string(span.path).ok())
+    {
+        span.write_excerpt(out, source, color)?;
     }
-    result
-}
-
-fn ignore_id(site: &str, body: &str) -> String {
-    let mut hash = Sha256::new();
-    hash.update(site.as_bytes());
-    hash.update(b"\n");
-    hash.update(body.as_bytes());
-    hex(&hash.finalize()[..8])
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(text, "{byte:02x}").expect("writing a string is infallible");
-    }
-    text
+    writeln!(out)
 }
 
 #[derive(Deserialize)]
 struct FindingPolicy {
-    #[serde(default)]
-    finding_ignores: Vec<PolicyIgnore>,
+    finding_ignores: Option<toml::Value>,
     #[serde(default)]
     discard_exceptions: Vec<PolicyDiscard>,
+}
+
+impl FindingPolicy {
+    fn parse(text: &str) -> Result<Self, AuditError> {
+        let policy: Self = toml::from_str(text).map_err(|error| AuditError(error.to_string()))?;
+        if policy.finding_ignores.is_some() {
+            Err(AuditError(
+                "TOML finding_ignores are no longer supported; audit findings in Rust source".to_owned(),
+            ))
+        } else {
+            Ok(policy)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -336,15 +350,9 @@ fn filter_discard_exceptions<'a>(
     Ok(remaining)
 }
 
-#[derive(Deserialize)]
-struct PolicyIgnore {
-    site: String,
-    body: String,
-    reason: String,
-}
-
 struct Ignore {
-    id: String,
+    operation: String,
+    ty: String,
     location: String,
     reason: String,
     matches: usize,
@@ -353,19 +361,12 @@ struct Ignore {
 #[derive(Default)]
 struct IgnorePolicy {
     ignores: Vec<Ignore>,
-    index: HashMap<String, usize>,
+    index: HashMap<PathBuf, HashMap<usize, Vec<usize>>>,
 }
 
 impl IgnorePolicy {
-    fn load(entries: Vec<PolicyIgnore>, root: &Path) -> Result<Self, AuditError> {
+    fn load(root: &Path) -> Result<Self, AuditError> {
         let mut result = Self::default();
-        for entry in entries {
-            let reason = entry.reason.trim();
-            if entry.site.is_empty() || !lower_hex(&entry.body, 64) || reason.is_empty() {
-                return Err(AuditError(format!("invalid finding ignore: {}", entry.site)));
-            }
-            result.add(ignore_id(&entry.site, &entry.body), entry.site, reason)?;
-        }
         let mut paths = Vec::new();
         source_paths(root, &mut paths).map_err(|error| AuditError(format!("{}: {error}", root.display())))?;
         paths.sort_unstable();
@@ -376,61 +377,111 @@ impl IgnorePolicy {
     }
 
     fn load_source(&mut self, path: &Path) -> Result<(), AuditError> {
-        let text = fs::read_to_string(path).map_err(|error| AuditError(format!("{}: {error}", path.display())))?;
-        for (index, line) in text.lines().enumerate() {
-            let trimmed = line.trim();
-            if !trimmed.starts_with("// drop-lint:") {
-                continue;
-            }
-            let location = format!("{}:{}", path.display(), index + 1);
-            let (ids, reason) = trimmed
-                .strip_prefix("// drop-lint: ignore ")
-                .and_then(|text| text.split_once(" — "))
-                .filter(|(ids, reason)| {
-                    reason.starts_with(|char: char| !char.is_whitespace()) && ids.split(',').all(|id| lower_hex(id, 16))
-                })
-                .ok_or_else(|| AuditError(format!("{location}: invalid drop-lint annotation")))?;
-            for id in ids.split(',') {
-                self.add(id.to_owned(), location.clone(), reason)?;
+        let io_error = |error| AuditError(format!("{}: {error}", path.display()));
+        let text = fs::read_to_string(path).map_err(io_error)?;
+        if !text.contains("// drop-lint:") {
+            return Ok(());
+        }
+        let lines = self.index.entry(path.canonicalize().map_err(io_error)?).or_default();
+        let mut pending = Vec::new();
+        for (index, text) in text.lines().enumerate() {
+            let text = text.trim();
+            let line = index + 1;
+            if text.starts_with("// drop-lint:") {
+                let location = format!("{}:{line}", path.display());
+                let ((operation, ty), reason) = text
+                    .strip_prefix("// drop-lint: ignore ")
+                    .and_then(|directive| directive.split_once(" — "))
+                    .and_then(|(selector, reason)| Some((selector.split_once(' ')?, reason)))
+                    .filter(|((operation, ty), reason)| {
+                        matches!(*operation, "drop" | "call" | "transfer")
+                            && !ty.trim().is_empty()
+                            && !reason.trim().is_empty()
+                    })
+                    .ok_or_else(|| {
+                        AuditError(format!(
+                            "{location}: expected `// drop-lint: ignore <drop|call|transfer> <type> — <reason>`"
+                        ))
+                    })?;
+                if pending.iter().any(|&index: &usize| {
+                    let prior = &self.ignores[index];
+                    prior.operation == operation && prior.ty == ty
+                }) {
+                    return Err(AuditError(format!(
+                        "{location}: duplicate drop-lint annotation for {operation} {ty}"
+                    )));
+                }
+                pending.push(self.ignores.len());
+                self.ignores.push(Ignore {
+                    operation: operation.to_owned(),
+                    ty: ty.to_owned(),
+                    location,
+                    reason: reason.to_owned(),
+                    matches: 0,
+                });
+            } else if !pending.is_empty() {
+                if text.is_empty() || text.starts_with("//") {
+                    pending.clear();
+                } else {
+                    lines.insert(line, mem::take(&mut pending));
+                }
             }
         }
         Ok(())
     }
 
-    fn add(&mut self, id: String, location: String, reason: &str) -> Result<(), AuditError> {
-        if let Some(previous) = self.index.get(&id) {
-            return Err(AuditError(format!(
-                "duplicate finding ignore {id}: {location}; first at {}",
-                self.ignores[*previous].location
-            )));
-        }
-        self.index.insert(id.clone(), self.ignores.len());
-        self.ignores.push(Ignore {
-            id,
-            location,
-            reason: reason.to_owned(),
-            matches: 0,
-        });
-        Ok(())
+    /// Count all candidates before granting a waiver: ambiguity suppresses nothing.
+    fn match_findings(&mut self, mir: &Mir<'_>, findings: &[&Finding]) -> Vec<Option<usize>> {
+        findings
+            .iter()
+            .map(|finding| {
+                if finding.vm_exception {
+                    return None;
+                }
+                let operation = match finding.operation.as_str() {
+                    "drop" => "drop",
+                    "unmodeled ownership transfer" => "transfer",
+                    operation if operation.starts_with("unmodeled call ") => "call",
+                    _ => return None,
+                };
+                if finding.snapshot && finding.detached {
+                    return None;
+                }
+                let span = SourceSpan::parse(mir.source_span(finding.line)?)?;
+                let path = Path::new(span.path).canonicalize().ok()?;
+                let index = self.index.get(&path)?.get(&span.line)?.iter().copied().find(|&index| {
+                    let entry = &self.ignores[index];
+                    entry.operation == operation && entry.ty == finding.ty
+                })?;
+                self.ignores[index].matches += 1;
+                Some(index)
+            })
+            .collect()
     }
 
-    fn matched(&mut self, id: &str) -> Option<String> {
-        let entry = &mut self.ignores[*self.index.get(id)?];
-        entry.matches += 1;
-        Some(entry.reason.clone())
+    fn reason(&self, index: Option<usize>) -> Option<&str> {
+        let entry = &self.ignores[index?];
+        (entry.matches == 1).then_some(entry.reason.as_str())
     }
 
-    fn validate(&self) -> Result<(), AuditError> {
+    fn validate(&self, color: bool) -> Result<(), AuditError> {
         let mut invalid = self.ignores.iter().filter(|entry| entry.matches != 1).peekable();
         if invalid.peek().is_none() {
             return Ok(());
         }
-        let mut message = String::from("finding ignores must match exactly once:");
+        let mut message =
+            String::from("refcount ignore policy is out of date (each ignore must cover exactly one finding):");
         for entry in invalid {
+            let problem = if entry.matches == 0 {
+                "stale ignore: no finding matched".to_owned()
+            } else {
+                format!("ambiguous ignore: {} findings matched", entry.matches)
+            };
+            let problem = style(&problem, "1;33", color);
             write!(
                 message,
-                "\n  {} matches: {} ({})",
-                entry.matches, entry.location, entry.id
+                "\n  {problem}: {} ({} {})",
+                entry.location, entry.operation, entry.ty
             )
             .expect("writing a string is infallible");
         }
@@ -451,13 +502,6 @@ fn source_paths(root: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-fn lower_hex(text: &str, length: usize) -> bool {
-    text.len() == length
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 pub(super) fn explicit_discard(operation: &str) -> bool {

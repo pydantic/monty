@@ -1,8 +1,9 @@
 use std::{
+    env,
     error::Error,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, IsTerminal, Write},
     path::{self, Component, Path, PathBuf},
     process::ExitCode,
 };
@@ -12,7 +13,8 @@ use regex::Regex;
 
 const HELP: &str = "usage: monty-refcount-lint <mir> [--owned-type <type>] [--function <regex>]
        [--include-unwind] [--explicit-discards] [--discover-owners]
-       [--transfer-policy <toml>] [--detached-report <path>] [--ignored-report <path>]";
+       [--transfer-policy <toml>] [--detached-report <path>] [--ignored-report <path>]
+       [--details-report <path>]";
 
 #[derive(Default)]
 struct Options {
@@ -20,6 +22,7 @@ struct Options {
     policy: Option<PathBuf>,
     detached: Option<PathBuf>,
     ignored: Option<PathBuf>,
+    details: Option<PathBuf>,
     function: Option<Regex>,
     owned_types: Vec<String>,
     include_unwind: bool,
@@ -71,6 +74,7 @@ impl Options {
                 "--transfer-policy" => options.policy = Some(value()?.into()),
                 "--detached-report" => options.detached = Some(value()?.into()),
                 "--ignored-report" => options.ignored = Some(value()?.into()),
+                "--details-report" => options.details = Some(value()?.into()),
                 "--include-unwind" if attached.is_none() => options.include_unwind = true,
                 "--explicit-discards" if attached.is_none() => options.explicit_discards = true,
                 "--discover-owners" if attached.is_none() => options.discover_owners = true,
@@ -122,6 +126,22 @@ impl Options {
                 }
             }
         }
+        if let Some(details) = &self.details {
+            let details = resolved(details)?;
+            for path in [
+                Some(self.mir.as_path()),
+                self.policy.as_deref(),
+                self.detached.as_deref(),
+                self.ignored.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if details == resolved(path)? {
+                    return Err("--details-report must not overwrite another input or report".into());
+                }
+            }
+        }
         Ok(())
     }
 
@@ -132,7 +152,7 @@ impl Options {
         let mode = if self.explicit_discards {
             ScanMode::ExplicitDiscards
         } else if policy.is_some() && self.discover_owners {
-            ScanMode::WholeCrate
+            ScanMode::Combined
         } else if policy.is_some() {
             ScanMode::VmTransfers
         } else {
@@ -155,14 +175,22 @@ impl Options {
             .map(File::create)
             .transpose()?
             .map(BufWriter::new);
-        let mut stdout = BufWriter::new(io::stdout().lock());
+        let mut details = self.details.as_ref().map(File::create).transpose()?.map(BufWriter::new);
+        let stdout = io::stdout().lock();
+        let use_color = env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+            && env::var_os("TERM").is_none_or(|value| value != "dumb");
+        let color = use_color && stdout.is_terminal();
+        let mut stdout = BufWriter::new(stdout);
         let reports = Reports {
             mir_path: &self.mir,
+            color,
+            color_policy_errors: use_color && io::stderr().is_terminal(),
             source_root: Path::new("crates/monty/src"),
             function: self.function.as_ref(),
             stdout: &mut stdout,
             ignored: ignored.as_mut().map(|file| file as &mut dyn Write),
             detached: detached.as_mut().map(|file| file as &mut dyn Write),
+            details: details.as_mut().map(|file| file as &mut dyn Write),
         };
         let found = report_findings(
             &mir,

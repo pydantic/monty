@@ -139,7 +139,7 @@ impl VM<'_> {
         };
         let result = compare(ordering);
 
-        // drop-lint: ignore 791baef2a92d3de8 — Both matched stack operands are immediate.
+        // drop-lint: ignore drop value::Value — Both matched stack operands are immediate.
         self.stack[len - 2] = Value::Bool(result);
         self.stack.truncate(len - 1);
         true

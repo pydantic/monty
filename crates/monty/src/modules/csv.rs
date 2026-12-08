@@ -142,7 +142,6 @@ fn load_then_call(
         .and_then(|value| value.read_as::<OpenFile>(vm.heap))
         .filter(|file| file.needs_buffer_load(vm))
     else {
-        // drop-lint: ignore 3187bcae7e1d8afb — Both callers pass an immediate builtin callable.
         return Err(args);
     };
     let effect = PostConversionEffect::LoadThenCall {

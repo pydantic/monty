@@ -178,7 +178,6 @@ impl VM<'_> {
     #[cold]
     fn match_descriptor_class(&mut self, cls: &Value, kwd_names: &Value, nargs: usize) -> RunResult<()> {
         let this = self;
-        // drop-lint: ignore db2f0ee0ba832b0d — call_frozen_exact only succeeds with FramePushed.
         let CallResult::FramePushed = this.call_frozen_exact(
             FrozenFunction::DescriptorMatchClass,
             [
@@ -192,6 +191,7 @@ impl VM<'_> {
         )?
         else {
             unreachable!("frozen class pattern lookup installs a frame")
+            // drop-lint: ignore drop bytecode::vm::call::CallResult — call_frozen_exact only succeeds with FramePushed.
         };
         // Both pattern continuations return the opcode's two stack values as a pair.
         this.current_frame_mut().result = FrameResult::MatchAttr;

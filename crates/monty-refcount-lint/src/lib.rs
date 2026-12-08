@@ -1,5 +1,4 @@
-//! Indexed input for the reference-count checker. The Python implementation
-//! remains the lint of record while the Rust analysis is being ported.
+//! Indexed textual MIR for the reference-count checker.
 
 use std::{error::Error, fmt, ops::Range};
 
@@ -76,6 +75,7 @@ pub struct Block {
 pub struct Statement<'a> {
     pub text: &'a str,
     pub line: usize,
+    pub source_span: Option<&'a str>,
     pub kind: StatementKind<'a>,
 }
 
@@ -203,6 +203,10 @@ impl<'a> Mir<'a> {
                 self.bodies.push(body);
                 return Ok(());
             }
+            if text.trim_start().starts_with("//") {
+                continue;
+            }
+            let (text, _) = statement_annotation(text);
             if let Some(header) = text.strip_prefix("    bb") {
                 let (number, cleanup) = block_header(header).ok_or(ParseError {
                     line,
@@ -231,6 +235,16 @@ impl<'a> Mir<'a> {
             line: start,
             message: "unterminated MIR body",
         })
+    }
+
+    /// Look up the compiler's source span for a MIR statement line, if emitted.
+    #[must_use]
+    pub fn source_span(&self, line: usize) -> Option<&'a str> {
+        let index = self
+            .statements
+            .binary_search_by_key(&line, |statement| statement.line)
+            .ok()?;
+        self.statements[index].source_span
     }
 
     /// A bare target of a diverging call can denote an unwind cleanup block.
@@ -281,13 +295,19 @@ impl<'a> Mir<'a> {
                 });
                 return Ok(());
             }
-            if !text.is_empty() {
+            if !text.is_empty() && !text.trim_start().starts_with("//") {
+                let (text, source_span) = statement_annotation(text);
                 let text = text.strip_prefix("        ").ok_or(ParseError {
                     line,
                     message: "unexpected indentation inside a MIR block",
                 })?;
                 let kind = self.statement_kind(text);
-                self.statements.push(Statement { text, line, kind });
+                self.statements.push(Statement {
+                    text,
+                    line,
+                    source_span,
+                    kind,
+                });
             }
         }
         Err(ParseError {
@@ -328,6 +348,21 @@ impl<'a> Mir<'a> {
             StatementKind::Other
         }
     }
+}
+
+/// Separate rustc's span annotation from the MIR without altering its line number.
+fn statement_annotation(text: &str) -> (&str, Option<&str>) {
+    let annotation = [" // return place in scope ", " // in scope ", " // scope "]
+        .into_iter()
+        .filter_map(|marker| text.rsplit_once(marker))
+        .filter_map(|(code, tail)| {
+            let (scope, span) = tail.split_once(" at ")?;
+            let code = code.trim_end();
+            (scope.parse::<u32>().is_ok() && (code.ends_with(';') || code.ends_with('{')))
+                .then_some((code, (span != "no-location").then_some(span)))
+        })
+        .max_by_key(|(code, _)| code.len());
+    annotation.unwrap_or((text, None))
 }
 
 fn body_kind(text: &str, ctfe: bool) -> Result<Option<BodyKind<'_>>, &'static str> {

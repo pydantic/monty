@@ -122,7 +122,10 @@ impl<'a> Callees<'a> {
             if let Some(index) = invokes_callback {
                 inventory.invokers.insert((id, index));
             }
-            if lines[body.lines.start - 1..body.lines.end - 1].contains(&"    debug self => _1;") {
+            if lines[body.lines.start - 1..body.lines.end - 1]
+                .iter()
+                .any(|line| super::statement_annotation(line).0 == "    debug self => _1;")
+            {
                 insert(&mut inventory.receivers, method, id);
             }
         }

@@ -158,7 +158,7 @@ impl CacheInner {
         let key = s.clone().into_boxed_str();
         let value = Value::from_str(s, heap.heap());
         let cached = value.clone_with_heap(heap);
-        // drop-lint: ignore 99553ee79858eb2a — The clone moves into a vacant slot in the guarded cache.
+        // drop-lint: ignore transfer std::option::Option<(u64, std::boxed::Box<str>, value::Value)> — The clone moves into a vacant slot in the guarded cache.
         self.entries[index] = Some((hash, key, cached));
         value
     }

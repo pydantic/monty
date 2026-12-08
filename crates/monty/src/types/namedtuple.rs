@@ -1185,7 +1185,6 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
 
     // Fill positional slots first, leaving the rest empty.
     let mut slots: Vec<Option<Value>> = pos.map(Some).collect();
-    // drop-lint: ignore 43283d8d417ed106 — The arity check ensures the new length is at least the positional count.
     slots.resize_with(n, || None);
 
     // Bind keyword arguments. Errors are deferred to one cleanup point so every

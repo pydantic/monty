@@ -50,7 +50,6 @@ impl VM<'_> {
         let mut dict_guard = DropGuard::new(Dict::with_capacity(count), this);
         loop {
             let (dict, this) = dict_guard.as_parts_mut();
-            // drop-lint: ignore 773dfd901183244c,d01d39d861a7f712 — The iterator starts with count * 2 items and advances in pairs.
             let (Some(key), Some(value)) = (items.next(), items.next()) else {
                 break;
             };

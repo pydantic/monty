@@ -10,7 +10,7 @@ use std::{
 
 use monty_refcount_lint::{BodyKind, Finding, Mir, ScanMode, audit_findings, scalar_reachability, scan};
 
-const USAGE: &str = "usage: monty-refcount-lint <mir> [--layout | --flow | --flow-layout | --audit <policy> <source-dir> <findings.json> | --scan-{drops,vm,discards,whole} <policy> [--include-unwind]]";
+const USAGE: &str = "usage: monty-refcount-lint <mir> [--layout | --flow | --flow-layout | --audit <policy> <source-dir> <findings.json> | --scan-{drops,vm,discards,whole,combined} <policy> [--include-unwind]]";
 
 fn main() -> ExitCode {
     match run() {
@@ -35,6 +35,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 | "--scan-vm"
                 | "--scan-discards"
                 | "--scan-whole"
+                | "--scan-combined"
         )
     });
     if !diagnostic {
@@ -76,6 +77,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         Some("--scan-vm") => Some(ScanMode::VmTransfers),
         Some("--scan-discards") => Some(ScanMode::ExplicitDiscards),
         Some("--scan-whole") => Some(ScanMode::WholeCrate),
+        Some("--scan-combined") => Some(ScanMode::Combined),
         _ => None,
     } {
         let policy = fs::read_to_string(args.next().ok_or(USAGE)?)?;

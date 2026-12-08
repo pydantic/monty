@@ -236,7 +236,6 @@ impl<'h> VM<'h> {
             }
         };
 
-        // drop-lint: ignore 0696a007bf677f83 — Success emptied the stack; unwind owns it on error.
         match outcome {
             Ok(poll) => Ok(poll),
             Err(err) => {
@@ -862,7 +861,6 @@ impl<'h> VM<'h> {
                             awaiter: Some(Awaiter::WaitSlot { wait, .. })
                         } if *wait == wait_id
                     ) {
-                        // drop-lint: ignore abf28c60a01e2091 — The removal count releases this exact wait ID below.
                         *state = ExternalFutureState::Pending { awaiter: None };
 
                         1
@@ -1354,7 +1352,6 @@ impl<'h> VM<'h> {
         };
 
         let (value, this) = value_guard.into_parts();
-        // drop-lint: ignore 3a90853d90be8b94 — The only returning arm took the Pending awaiter.
         fut.get_mut(this.heap).state = ExternalFutureState::Resolved(value);
 
         if let Some((awaiter, value)) = awaiter_and_value {

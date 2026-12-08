@@ -243,7 +243,6 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
         defer_drop_mut!(names, vm);
         let items = items.drain(..paired);
         defer_drop_mut!(items, vm);
-        // drop-lint: ignore 952163a0fcb4c187,ffd722c8c0c1e469 — The guarded drains have equal lengths.
         for (name, item) in names.by_ref().zip(items.by_ref()) {
             if let Some(old) = dict.set(name, item, vm)? {
                 old.drop_with(vm);

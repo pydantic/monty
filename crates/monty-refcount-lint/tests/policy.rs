@@ -1,6 +1,6 @@
-use std::fs;
+use std::{fs, path::Path};
 
-use monty_refcount_lint::{Finding, Mir, audit_findings};
+use monty_refcount_lint::{Finding, Mir, Reports, audit_findings, report_findings};
 use tempfile::tempdir;
 
 const OWNER: &str = "fn owner(_1: Value) -> () {
@@ -12,8 +12,6 @@ const OWNER: &str = "fn owner(_1: Value) -> () {
     }
 }
 ";
-const OWNER_BODY: &str = "a33b450a77fa48c90cabd82ed2ae8a928b8dc80c837079654496e0fcddf181ea";
-const OWNER_ID: &str = "48ea6129e6f889ab";
 
 fn finding(line: usize, function: &str, operation: &str) -> Finding {
     Finding {
@@ -23,75 +21,125 @@ fn finding(line: usize, function: &str, operation: &str) -> Finding {
         operation: operation.to_owned(),
         place: "_1".to_owned(),
         ty: "Value".to_owned(),
+        vm_exception: false,
         snapshot: false,
         detached: false,
     }
 }
 
+fn annotated(path: &Path, line: usize) -> String {
+    OWNER.replace(
+        "unwind continue];",
+        &format!("unwind continue]; // scope 0 at {}:{line}:5: {line}:16", path.display()),
+    )
+}
+
 #[test]
-fn exact_body_and_site_match_toml_debt() {
-    let mir = Mir::parse(OWNER).unwrap();
+fn reports_source_location_and_keeps_mir_coordinates_in_details() {
     let root = tempdir().unwrap();
-    let policy = format!(
-        "[[finding_ignores]]\nsite = 'owner (bb0): drop of _1: Value'\nbody = '{OWNER_BODY}'\nreason = ' TODO: triage '\n"
+    let source = root.path().join("example.rs");
+    fs::write(&source, "fn owner(value: Value) {\n    drop(value);\n}\n").unwrap();
+    let text = annotated(&source, 2);
+    let mir = Mir::parse(&text).unwrap();
+    let mut stdout = Vec::new();
+    let mut details = Vec::new();
+    assert!(
+        report_findings(
+            &mir,
+            &[finding(3, "owner", "drop")],
+            None,
+            false,
+            Reports {
+                mir_path: Path::new("temporary.mir"),
+                source_root: root.path(),
+                function: None,
+                color: true,
+                color_policy_errors: false,
+                stdout: &mut stdout,
+                ignored: None,
+                detached: None,
+                details: Some(&mut details),
+            }
+        )
+        .unwrap()
     );
-    let audit = audit_findings(&mir, &[finding(3, "owner", "drop")], &policy, root.path()).unwrap();
-    assert!(audit.validation_error.is_none());
-    let entry = &audit.entries[0];
-    assert_eq!(entry.body, OWNER_BODY);
-    assert_eq!(entry.id, OWNER_ID);
-    assert_eq!(entry.ignore_reason.as_deref(), Some("TODO: triage"));
+    let output = str::from_utf8(&stdout).unwrap();
+    assert!(output.starts_with("\x1b[1;31merror[refcount]\x1b[0m: `Value` may be dropped without `drop_with`"));
+    assert!(output.contains(&format!("  \x1b[1;34m-->\x1b[0m {}:2:5", source.display())));
+    assert!(output.contains("2 |     drop(value);\n  |     \x1b[1;31m^^^^^^^^^^^\x1b[0m"));
+    let details = str::from_utf8(&details).unwrap();
+    assert!(details.contains("bb0; MIR line 3"));
+    assert!(!details.contains('\x1b'));
 }
 
 #[test]
-fn preserves_ctfe_identity_but_not_source_offsets() {
-    let header = "owner::<impl at crates/monty/src/lib.rs:5:2: 5:9>::make";
-    let shifted_header = "owner::<impl at crates/monty/src/lib.rs:8:2: 8:9>::make";
-    let source = OWNER.replace("fn owner", &format!("fn {header}"));
-    let shifted = OWNER.replace("fn owner", &format!("fn {shifted_header}"));
-    let source = format!("{source}// MIR FOR CTFE\n{source}{shifted}");
-    let mir = Mir::parse(&source).unwrap();
-    let root = tempdir().unwrap();
-    let findings = [
-        finding(3, header, "drop"),
-        finding(12, header, "drop"),
-        finding(20, shifted_header, "drop"),
-    ];
-    let audit = audit_findings(&mir, &findings, "", root.path()).unwrap();
-    assert_eq!(audit.entries[0], audit.entries[2]);
-    assert_ne!(audit.entries[0].body, audit.entries[1].body);
-    assert_ne!(audit.entries[0].id, audit.entries[1].id);
-}
-
-#[test]
-fn reports_stale_ambiguous_and_duplicate_source_ignores() {
-    let mir = Mir::parse(OWNER).unwrap();
+fn source_ignore_survives_mir_changes_but_requires_the_same_source_line_operation_and_type() {
     let root = tempdir().unwrap();
     let source = root.path().join("owner.rs");
-    fs::write(&source, format!("    // drop-lint: ignore {OWNER_ID} — audited\n")).unwrap();
-    let audit = audit_findings(&mir, &[finding(3, "owner", "drop")], "", root.path()).unwrap();
+    fs::write(&source, "// drop-lint: ignore drop Value — audited\ndrop(value);\n").unwrap();
+    let text = annotated(&source, 2);
+    let changed = text.replace("drop(_1)", "drop(_7)").replace("bb0", "bb3");
+    let mut candidate = finding(3, "renamed_owner", "drop");
+    candidate.block = "bb3".to_owned();
+    candidate.place = "_7".to_owned();
+    let mir = Mir::parse(&changed).unwrap();
+    let audit = audit_findings(&mir, &[candidate], "", root.path()).unwrap();
     assert_eq!(audit.entries[0].ignore_reason.as_deref(), Some("audited"));
     assert!(audit.validation_error.is_none());
-    for copies in [0, 2] {
-        let findings: Vec<_> = (0..copies).map(|_| finding(3, "owner", "drop")).collect();
-        let audit = audit_findings(&mir, &findings, "", root.path()).unwrap();
+
+    let mut wrong_type = finding(3, "owner", "drop");
+    wrong_type.ty = "Other".to_owned();
+    for (text, candidate) in [
+        (text.clone(), wrong_type),
+        (text, finding(3, "owner", "unmodeled call consume")),
+        (annotated(&source, 3), finding(3, "owner", "drop")),
+        (OWNER.to_owned(), finding(3, "owner", "drop")),
+    ] {
+        let audit = audit_findings(&Mir::parse(&text).unwrap(), &[candidate], "", root.path()).unwrap();
+        assert!(audit.entries[0].ignore_reason.is_none());
         let error = audit.validation_error.unwrap().to_string();
-        let row = format!("  {copies} matches: {}:1 ({OWNER_ID})", source.display());
-        assert_eq!(error.lines().nth(1), Some(row.as_str()));
-    }
-    fs::write(
-        &source,
-        format!("// drop-lint: ignore {OWNER_ID},{OWNER_ID} — audited\n"),
-    )
-    .unwrap();
-    let error = audit_findings(&mir, &[], "", root.path()).unwrap_err().to_string();
-    assert_eq!(
-        error,
-        format!(
-            "duplicate finding ignore {OWNER_ID}: {}:1; first at {}:1",
-            source.display(),
+        let diagnostic = format!(
+            "  stale ignore: no finding matched: {}:1 (drop Value)",
             source.display()
-        )
+        );
+        assert_eq!(error.lines().nth(1), Some(diagnostic.as_str()));
+    }
+}
+
+#[test]
+fn ambiguous_source_ignore_suppresses_neither_finding() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("owner.rs");
+    fs::write(&source, "// drop-lint: ignore drop Value — audited\ndrop(value);\n").unwrap();
+    let text = annotated(&source, 2);
+    let mir = Mir::parse(&text).unwrap();
+    let findings = [finding(3, "owner", "drop"), finding(3, "other", "drop")];
+    let audit = audit_findings(&mir, &findings, "", root.path()).unwrap();
+    assert!(audit.entries.iter().all(|entry| entry.ignore_reason.is_none()));
+    let error = audit.validation_error.unwrap().to_string();
+    let diagnostic = format!(
+        "  ambiguous ignore: 2 findings matched: {}:1 (drop Value)",
+        source.display()
+    );
+    assert_eq!(error.lines().nth(1), Some(diagnostic.as_str()));
+}
+
+#[test]
+fn rejects_duplicate_and_legacy_ignores() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("owner.rs");
+    let mir = Mir::parse(OWNER).unwrap();
+    let error = audit_findings(&mir, &[], "[[finding_ignores]]\nsite = 'owner'", root.path()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "TOML finding_ignores are no longer supported; audit findings in Rust source"
+    );
+    let annotation = "// drop-lint: ignore drop Value — audited\n";
+    fs::write(&source, format!("{annotation}{annotation}drop(value);\n")).unwrap();
+    let error = audit_findings(&mir, &[], "", root.path()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("{}:2: duplicate drop-lint annotation for drop Value", source.display())
     );
 }
 
@@ -149,17 +197,13 @@ fn proven_detachment_does_not_waive_explicit_discards() {
 }
 
 #[test]
-fn explicit_discard_cannot_consume_a_whole_crate_ignore() {
-    let mir = Mir::parse(OWNER).unwrap();
+fn explicit_discard_cannot_consume_a_source_ignore() {
     let root = tempdir().unwrap();
-    let findings = [finding(3, "owner", "Option::filter")];
-    let audit = audit_findings(&mir, &findings, "", root.path()).unwrap();
-    fs::write(
-        root.path().join("owner.rs"),
-        format!("// drop-lint: ignore {} — audited\n", audit.entries[0].id),
-    )
-    .unwrap();
-    let audit = audit_findings(&mir, &findings, "", root.path()).unwrap();
+    let source = root.path().join("owner.rs");
+    fs::write(&source, "// drop-lint: ignore call Value — audited\ndiscard(value);\n").unwrap();
+    let text = annotated(&source, 2);
+    let mir = Mir::parse(&text).unwrap();
+    let audit = audit_findings(&mir, &[finding(3, "owner", "std::mem::drop")], "", root.path()).unwrap();
     assert!(audit.entries[0].ignore_reason.is_none());
     assert!(audit.validation_error.is_some());
 }

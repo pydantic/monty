@@ -28,6 +28,9 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    env:
+      # Keep in sync with REFCOUNT_NIGHTLY in Makefile.
+      REFCOUNT_NIGHTLY: nightly-2026-08-31
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -98,41 +101,34 @@ jobs:
       - name: Test the shared vendoring tools
         run: uv run python -m unittest discover -s scripts -p test_vendor_common.py
 
+      - name: Install the nightly pinned for refcount MIR
+        run: rustup toolchain install "$REFCOUNT_NIGHTLY" --profile minimal
+
       - name: Test the refcount checker
-        run: cargo test -p monty-refcount-lint
+        run: cargo +"$REFCOUNT_NIGHTLY" test -p monty-refcount-lint
 
       - name: Emit refcount-checking MIR
         run: |
           mir="$(mktemp -d)/monty.mir"
-          cargo rustc -p monty --lib --features memory-model-checks -- --emit=mir="$mir"
+          cargo +"$REFCOUNT_NIGHTLY" rustc -p monty --lib --features memory-model-checks -- \
+            -Zmir-include-spans=yes --emit=mir="$mir"
           echo "MONTY_REFCOUNT_MIR=$mir" >> "$GITHUB_ENV"
 
-      - name: Enforce explicit refcount discards across Monty
-        run: |
-          cargo run --quiet --release -p monty-refcount-lint -- "$MONTY_REFCOUNT_MIR" \
-            --transfer-policy scripts/vm_exception_refcounts.toml --discover-owners --explicit-discards
-
-      - name: Enforce VM exception refcounts
-        run: |
-          cargo run --quiet --release -p monty-refcount-lint -- "$MONTY_REFCOUNT_MIR" \
-            --transfer-policy scripts/vm_exception_refcounts.toml
-
-      - name: Enforce whole-crate refcount policy
+      - name: Enforce refcount policy
         id: refcount-gate
         run: |
           status=0
-          cargo run --quiet --release -p monty-refcount-lint -- "$MONTY_REFCOUNT_MIR" \
+          cargo +"$REFCOUNT_NIGHTLY" run --quiet --release -p monty-refcount-lint -- "$MONTY_REFCOUNT_MIR" \
             --transfer-policy scripts/vm_exception_refcounts.toml --discover-owners \
             --detached-report "$RUNNER_TEMP/refcount-detached-snapshots.txt" \
             --ignored-report "$RUNNER_TEMP/refcount-ignored.txt" \
-            > "$RUNNER_TEMP/refcount-findings.txt" || status=$?
-          [ "$status" -le 1 ] || exit "$status"
+            --details-report "$RUNNER_TEMP/refcount-findings.txt" || status=$?
           for report in refcount-findings refcount-detached-snapshots refcount-ignored; do
-            echo "$report: $(wc -l < "$RUNNER_TEMP/$report.txt")" >> "$GITHUB_STEP_SUMMARY"
+            file="$RUNNER_TEMP/$report.txt"
+            if [ -f "$file" ]; then
+              echo "$report: $(wc -l < "$file")" >> "$GITHUB_STEP_SUMMARY"
+            fi
           done
-          if [ "$status" -ne 0 ]; then
-            cat "$RUNNER_TEMP/refcount-findings.txt" "$RUNNER_TEMP/refcount-detached-snapshots.txt"
-          fi
           exit "$status"
 
       - uses: actions/upload-artifact@v7.0.2

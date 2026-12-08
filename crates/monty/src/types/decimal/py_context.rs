@@ -648,11 +648,12 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
     fn to_dict(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let set = self.get(vm.heap).read(vm);
         let mut dict = Dict::new();
-        // drop-lint: ignore 480a36aae60dceda,c0c6b15b5ebbdaef — Distinct builtin keys and bool values carry no refs.
         for (signal, key) in signal_keys() {
+            // drop-lint: ignore drop std::option::Option<value::Value> — Distinct builtin keys and bool values carry no refs.
             dict.set(key, Value::Bool(set.has_signal(signal)), vm)?;
         }
         Ok(Value::allocate(dict, vm.heap))
+        // drop-lint: ignore drop types::dict::Dict — Distinct builtin keys and bool values carry no refs.
     }
 
     /// A `list` of the keys, values or `(key, value)` items.
@@ -663,7 +664,6 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                 let flag = Value::Bool(set.has_signal(signal));
                 match part {
                     SignalDictPart::Keys => key,
-                    // drop-lint: ignore 0bc0ed258eba7c19 — The unused signal key is an immediate builtin type.
                     SignalDictPart::Values => flag,
                     SignalDictPart::Items => Tuple::two([key, flag], vm.heap),
                 }

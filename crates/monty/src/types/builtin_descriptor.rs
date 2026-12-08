@@ -442,9 +442,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let mut guard = DropGuard::new(args, vm);
         let (_, vm) = guard.as_parts_mut();
-        // drop-lint: ignore 3962a77c99cf8e54 — The getter only returns None or a Value result.
         let Some(CallResult::Value(callable)) = self.py_getattr(attr, vm)? else {
             return Err(ExcType::attribute_error(self.get(vm.heap).kind(), attr.as_str(vm)));
+            // drop-lint: ignore drop bytecode::vm::call::CallResult — The getter only returns None or a Value result.
         };
         let (args, vm) = guard.into_parts();
         defer_drop!(callable, vm);

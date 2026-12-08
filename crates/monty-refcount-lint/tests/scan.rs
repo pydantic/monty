@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command};
 
-use monty_refcount_lint::{Mir, ScanMode, discover_context_owners, scan};
+use monty_refcount_lint::{Finding, Mir, ScanMode, discover_context_owners, scan};
 use tempfile::tempdir;
 
 #[test]
@@ -66,6 +66,34 @@ fn scans_rustc_emitted_context_owners_and_discards() {
             .iter()
             .any(|f| f.function == "discard_generic" && f.operation == "std::mem::drop")
     );
+
+    let vm = scan(&mir, policy, ScanMode::VmTransfers, false).unwrap();
+    let combined = scan(&mir, policy, ScanMode::Combined, false).unwrap();
+    assert!(!vm.is_empty());
+    for finding in &vm {
+        assert_eq!(
+            combined
+                .iter()
+                .filter(|candidate| candidate.vm_exception && same_site(candidate, finding))
+                .count(),
+            1,
+            "{finding:?}"
+        );
+    }
+    for finding in &explicit {
+        assert_eq!(
+            combined
+                .iter()
+                .filter(|candidate| same_site(candidate, finding))
+                .count(),
+            1,
+            "{finding:?}"
+        );
+    }
+}
+
+fn same_site(left: &Finding, right: &Finding) -> bool {
+    left.line == right.line && left.operation == right.operation && left.place == right.place && left.ty == right.ty
 }
 
 #[test]
