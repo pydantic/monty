@@ -362,6 +362,8 @@ pub enum Expr {
     LambdaRaw {
         /// The interned `<lambda>` name ID.
         name_id: StringId,
+        /// What precedes `<lambda>` in the `__qualname__`; `None` when it is just `<lambda>`.
+        qualname_prefix: Option<StringId>,
         /// The parsed lambda signature (parameters and defaults).
         signature: ParsedSignature,
         /// The lambda body expression (not yet prepared).
@@ -1022,6 +1024,10 @@ pub struct PreparedFunctionDef {
     /// Whether this is a synthesized `__annotate__`, named so in tracebacks
     /// whatever a class body binds it as (`__annotate_func__`).
     pub is_annotate: bool,
+    /// What precedes the name in the `__qualname__`; `None` when the qualname is the name.
+    pub qualname_prefix: Option<StringId>,
+    /// The cleaned docstring, `__doc__`.
+    pub doc: Option<StringId>,
 }
 
 /// Type alias for prepared AST nodes (output of prepare phase).

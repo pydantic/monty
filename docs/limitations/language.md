@@ -31,9 +31,14 @@ Passing a non-iterable to a call, `f(*1)`, reports
 list literal. CPython instead names the callable by its module-qualified
 `__qualname__`: `__main__.f() argument after * must be an iterable, not int`,
 and correspondingly `__main__.C.m()`, `__main__.<lambda>()` or
-`__main__.outer.<locals>.inner()`. Monty's function `__qualname__` lacks module
-and enclosing-scope qualification (see the class-name note in [collections.md](collections.md)), so
-it reports the generic form.
+`__main__.outer.<locals>.inner()`. Monty does not build module-qualified names
+(see the class-name note in [collections.md](collections.md)), so it reports the generic form.
+
+A duplicate keyword from `**` unpacking names a `def` or `lambda` as CPython does, by module and
+`__qualname__` (`__main__.outer.<locals>.inner() got multiple values for keyword argument 'a'`).
+A method called through an attribute is named by its receiver's type instead: `obj.method(a=1, **{'a': 2})`
+reports `C.method()` and `C.method(obj, a=1, **{'a': 2})` reports `type.method()`, where CPython gives
+`__main__.C.method()` for both.
 
 Unpacking a named tuple into too few targets reports its total length, for example
 `ValueError: too many values to unpack (expected 1, got 2)`. CPython omits `got 2` for named tuples.
@@ -202,12 +207,12 @@ Functions support read-only `__name__`, `__qualname__`, `__doc__`, `__module__`,
 
 Divergences from CPython:
 
-- `__qualname__`: returns only the function's base identifier (`fn.__name__`). Monty does not track enclosing scopes at compile time, so nested functions and methods do not carry scope prefixes (`outer.<locals>.inner` or `Class.method`).
-- `__doc__`: always returns `None`. Docstrings in function bodies are discarded at compile time.
 - `__module__`: resolved on each access from the defining module's `__name__` global, rather than snapshotted at definition time.
+- `__qualname__`: each nested definition's qualified name repeats the names enclosing it, so Monty limits how much of that one source may build: past four bytes per source byte plus 1 MiB, compiling raises `SyntaxError: qualified names are too long: nested definitions repeat enclosing names too often`. Only source that nests many definitions under very long names reaches it; CPython has no such limit.
 - `__defaults__` and `__kwdefaults__`: built on each access (`f.__defaults__ is f.__defaults__` is `False` when non-`None`); CPython caches them on the function object and permits assignment.
 - Functions in the `os` module report `__module__ == 'os'` across all platforms rather than CPython's underlying platform module (`'posix'` or `'nt'`).
-- Attributes cannot be set on functions — `fn.tag = True` raises `AttributeError: 'function' object has no attribute 'tag' and no __dict__ for setting new attributes`. Functions have no `__dict__`.
+- Other native module functions report the module they are imported from where CPython reports the module that defines them: `functools.reduce`, `bisect`, `csv` and `decimal` functions give `'functools'`, `'bisect'`, `'csv'` and `'decimal'` rather than `'_functools'`, `'_bisect'`, `'_csv'` and `'_decimal'`; `asyncio.gather` gives `'asyncio'` rather than `'asyncio.tasks'`; `tomllib.loads` gives `'tomllib'` rather than `'tomllib._parser'`; `hashlib.md5` gives `'hashlib'` rather than `'_hashlib'`; and `random.random` gives `'random'` rather than `None`.
+- Attributes cannot be set on functions — `fn.tag = True` raises `AttributeError: 'function' object has no attribute 'tag' and no __dict__ for setting new attributes`, and `fn.__name__ = 'x'` raises the same error naming `__name__`. Functions have no `__dict__`, so `functools.wraps` and attribute tagging have no equivalent.
 
 ## Walrus assignments in lambda defaults
 

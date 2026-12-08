@@ -9,8 +9,6 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     `GeneratorExit` is not an exception class in Monty either (see [exceptions.md](exceptions.md)).
 - `gi_frame`, `gi_code`, `gi_running`, `gi_suspended`, `gi_yieldfrom`, `__name__` and `__qualname__` raise
     `AttributeError`.
-- `repr()` uses the function's name, not its qualified name: `<generator object inner at 0x...>` where CPython gives
-    `<generator object outer.<locals>.inner at 0x...>`.
 
 ## Behaviour that differs
 

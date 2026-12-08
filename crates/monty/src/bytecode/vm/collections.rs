@@ -4,6 +4,7 @@ use super::VM;
 use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    function,
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     intern::StringId,
     resource_checks::check_estimated_size,
@@ -178,7 +179,7 @@ impl VM<'_> {
     /// `dict_ref` (pushed back on success, dropped on error).
     pub(super) fn dict_merge(&mut self, func_name_id: u16) -> Result<(), RunError> {
         // CPython names the function object being called, not the expression that called it:
-        // after `g = f`, `g(a=1, **{'a': 2})` reports `f()`, and a lambda reports `<lambda>()`.
+        // after `g = f`, `g(a=1, **{'a': 2})` reports `__main__.f()`, and a lambda `__main__.<lambda>()`.
         // The callable sits 4 slots below TOS: `[callable, args_tuple, kwargs_dict, mapping]`.
         let callable_name = self
             .stack
@@ -189,20 +190,19 @@ impl VM<'_> {
         self.dict_merge_inner(&func_name)
     }
 
-    /// The `def`/`lambda` name of a Python function value (`<lambda>` for a lambda);
+    /// The [`display_name`](function::display_name) of a `def` or `lambda` value;
     /// `None` for any other callable (builtin, class, bound method, ...).
     fn def_function_name(&self, value: &Value) -> Option<String> {
-        let func_id = match value {
-            Value::DefFunction(func_id) => *func_id,
+        let (func_id, globals) = match value {
+            Value::DefFunction(func_id) => (*func_id, None),
             Value::Ref(id) => match self.heap.get(*id) {
-                HeapData::FunctionDefaults(function) => function.func_id,
-                HeapData::Closure(closure) => closure.func_id,
+                HeapData::FunctionDefaults(function) => (function.func_id, function.globals),
+                HeapData::Closure(closure) => (closure.func_id, closure.globals),
                 _ => return None,
             },
             _ => return None,
         };
-        let name_id = self.interns.get_function(func_id).name.name_id;
-        Some(self.interns.get_str(name_id).to_string())
+        Some(function::display_name(func_id, globals, self))
     }
 
     /// Method-call variant of [`Self::dict_merge`]. Qualifies the error wording

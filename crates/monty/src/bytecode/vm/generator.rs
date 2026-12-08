@@ -7,7 +7,7 @@
 //! `StopIteration(value)` in the caller. `for`, `next()` and synchronous
 //! consumers therefore drive generators through their existing frame handling.
 
-use std::{fmt::Write, mem};
+use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
@@ -105,9 +105,9 @@ impl Generator {
         format!("<generator object {}>", self.name(interns))
     }
 
-    /// The generator function's name, which both reprs show.
-    fn name<'a>(&self, interns: &'a Interns) -> &'a str {
-        interns.get_str(interns.get_function(self.function_id).name.name_id)
+    /// The generator function's `__qualname__`, which both reprs show.
+    fn name<'a>(&self, interns: &'a Interns) -> Cow<'a, str> {
+        interns.get_function(self.function_id).qualname().render(interns)
     }
 
     /// Visits every owned heap reference, for cycle collection.
