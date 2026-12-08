@@ -354,7 +354,7 @@ pub(crate) fn call_attr<'h>(
 }
 
 /// Keep call arguments alive in Python containers while a getter suspends.
-fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
+pub(crate) fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
     let pos = Tuple::allocate(pos.collect(), vm.heap);
     defer_drop!(pos, vm);

@@ -65,7 +65,7 @@ subclass-first rule for reflected operators and `==` all follow CPython.
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
 - **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
     Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
-- **Class allocation raises `NotImplementedError` for metaclasses that override `__new__`, `__init__` or `mro`.**
+- **Class allocation raises `NotImplementedError` for metaclasses that override `__init__` or `mro`.**
     Metaclass attributes and operator overrides other than `__prepare__` and `__call__` are unavailable on the resulting class.
     When an ordinary class's `__new__` returns a class object, Monty returns it directly.
     CPython may run its metaclass's `__init__` when the result is an instance of the class being called.
@@ -84,9 +84,9 @@ subclass-first rule for reflected operators and `==` all follow CPython.
     `__new__`, `__init_subclass__` and `__setattr__` come from `object`; its
     other dunders (`__repr__`, `__eq__`, `__hash__`, ...) raise `AttributeError`
     when looked up explicitly (`object.__repr__`, `Foo.__eq__`).
-- **`__new__` and `__init_subclass__` cannot suspend**: they run to completion
-    synchronously, so one that calls an external/OS function raises rather than
-    yielding to the host. `__init__` still can.
+- **An ordinary class's `__new__` and `__init_subclass__` run synchronously.**
+    Calling an external or OS function from either hook raises an exception.
+    Instance `__init__` and metaclass `__new__` can suspend.
 
 ## Dynamic class creation — `type(name, bases, dict)`
 

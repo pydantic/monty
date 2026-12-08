@@ -940,7 +940,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// `compile_body` is the only thing that varies: ordinary functions/lambdas
     /// use [`compile_function_body`](Self::compile_function_body) (implicit
     /// `return None` tail), while a class body uses
-    /// [`compile_class_body`](Self::compile_class_body) (returns the namespace). It receives the intern tables (nested functions are
+    /// [`compile_class_body`](Self::compile_class_body) (returns the implicit class cell). It receives the intern tables (nested functions are
     /// appended to them first, so they get lower ids) and this body's namespace
     /// size; it returns the compiled body code.
     fn emit_make_callable(
@@ -1115,10 +1115,13 @@ impl<'a, 'i> Compiler<'a, 'i> {
             .map_err(|_| CompileError::new("too many keyword arguments in class definition", position))?;
         self.code.set_location(position, None);
         if default_header {
-            self.emit_make_class_body(body, position)?;
             self.code.emit_u16(Opcode::BuildDict, 0)?;
+            self.code.emit(Opcode::Dup)?;
+            self.emit_make_class_body(body, position)?;
+            self.code.emit(Opcode::Rot2)?;
             self.code.set_location(position, None);
             self.code.emit_u8(Opcode::CallFunction, 1)?;
+            self.code.emit(Opcode::Pop)?;
             self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
         } else {
             if let Some(index) = metaclass_index {
@@ -1208,7 +1211,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(())
     }
 
-    /// Execute the body against its namespace argument and return that mapping.
+    /// Execute the body against its namespace and return the compiler-owned __class__ cell, if any.
     fn compile_class_body(
         body: &[PreparedNode],
         class_cell_slot: Option<NamespaceId>,
@@ -1226,12 +1229,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
         if let Some(cell_slot) = class_cell_slot {
             compiler.code.emit_load_local(cell_slot.as_u16())?;
+            compiler.code.emit(Opcode::Dup)?;
             let classcell_id = compiler.interns.intern_static(StaticStrings::DunderClasscell);
             compiler
                 .code
                 .emit_name_op(Opcode::StoreName, 0, classcell_id, NAME_CLASS)?;
+        } else {
+            compiler.code.emit(Opcode::LoadNone)?;
         }
-        compiler.code.emit_load_local(0)?;
         compiler.code.emit(Opcode::ReturnValue)?;
 
         Ok(compiler.finish().with_class_namespace())

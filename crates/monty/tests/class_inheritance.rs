@@ -21,23 +21,8 @@ fn run_err(code: &str, expected: &str) {
 }
 
 #[test]
-fn metaclass_hooks_fail_at_the_call_site() {
-    run(r"
-events = []
-class Allocate(type):
-    def __new__(cls, name, bases, ns): pass
-try:
-    class C(metaclass=Allocate):
-        field = events.append(2)
-except NotImplementedError: pass
-else: assert False
-assert events == [2]
-");
-}
-
-#[test]
 #[cfg(not(feature = "memory-model-checks"))]
-fn prepared_namespace_survives_suspension_in_hook_and_body() {
+fn metaclass_hooks_survive_suspension_during_class_creation() {
     let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     let mut progress = repl
         .feed_start(
@@ -50,6 +35,9 @@ def choose():
             ns = {'seed': ext_fn()}
             events.append(ns)
             return ns
+        def __new__(mcls, name, bases, ns):
+            ns['field'] += ext_fn()
+            return super().__new__(mcls, name, bases, ns)
     events.append(M)
     return M
 class C(metaclass=choose()):
@@ -62,7 +50,7 @@ C.field
             PrintWriter::Stdout,
         )
         .unwrap();
-    for value in [40, 2] {
+    for value in [37, 2, 3] {
         let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
         let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
             panic!("expected suspended class definition");

@@ -12,7 +12,7 @@ use strum::{Display, EnumString, FromRepr, IntoStaticStr, VariantNames};
 /// Uses strum derives for automatic `Display`, `FromStr`, and `IntoStaticStr` implementations.
 /// All variants serialize to lowercase (e.g., `Print` -> "print").
 /// Explicit discriminants are bytecode operands and identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x907c_dada_d059_22db)]
+#[monty_macros::explicit_discriminants(checksum = 0x7b3f_4897_cdcb_af58)]
 #[derive(
     Debug,
     Clone,
@@ -145,4 +145,8 @@ pub enum BuiltinsFunctions {
     Ascii = 43,
     /// `callable(obj, /)`, checks whether an object appears callable.
     Callable = 44,
+    /// Allocate a class through the native metaclass implementation.
+    #[strum(serialize = "type.__new__")]
+    #[serde(rename = "type.__new__")]
+    TypeNew = 45,
 }

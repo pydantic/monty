@@ -277,7 +277,7 @@ impl<'h> HeapReadMut<'h, Class> {
 }
 
 /// Look for a Python override before the native hook in the receiver's MRO.
-fn lookup_type_hook<'a>(class: HeapId, name: &str, vm: &'a VM<'_>) -> RunResult<Option<&'a Value>> {
+pub(crate) fn lookup_type_hook<'a>(class: HeapId, name: &str, vm: &'a VM<'_>) -> RunResult<Option<&'a Value>> {
     for (index, ty) in TypeRef::Class(class).mro(vm.heap).enumerate() {
         vm.heap.tracker().check_time_every(index)?;
         match ty {
@@ -297,7 +297,7 @@ impl<'h> HeapObjectRead<'h, Class> {
     /// The inherited `type.__call__` bypasses overrides on the metaclass.
     pub(crate) fn default_call(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         if self.get(vm.heap).is_metaclass() {
-            type_::call_type(TypeRef::Class(self.id()), vm, args)
+            type_::call_type(self.id(), vm, args)
         } else {
             vm.instantiate_class(self.id(), args)
         }

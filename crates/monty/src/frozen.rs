@@ -28,6 +28,9 @@ pub(crate) enum FrozenFunction {
     /// Prepare a class namespace and call the metaclass after the body returns.
     #[serde(rename = "builtins.__build_class__")]
     BuildClass,
+    /// Call a custom metaclass allocator and finish initialization after it returns.
+    #[serde(rename = "type.__call_new__")]
+    MetaclassNew,
     /// Suspendable fold loop behind `functools.reduce`.
     #[serde(rename = "functools.reduce")]
     FunctoolsReduce,
@@ -115,6 +118,7 @@ impl FrozenFunction {
         let mut overlay = CompileInterns::new(interns);
         let index = overlay.functions_len();
         let source = match self {
+            Self::MetaclassNew => type_::METACLASS_NEW_SOURCE,
             Self::BuildClass => type_::BUILD_CLASS_SOURCE,
             Self::ForIter => {
                 let id = compile_iteration_catcher(&mut overlay)?;
@@ -167,7 +171,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0xa2a3_d89b_9949_9fbb)]
+#[monty_macros::explicit_discriminants(checksum = 0x3424_810b_b45d_f227)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -209,11 +213,17 @@ pub(crate) enum FrozenFunctions {
     BuildClass = 17,
     /// Validate the mapping returned by a metaclass before executing the body.
     ClassNamespace = 18,
+    /// Check the cell returned by the class body against the metaclass result.
+    CheckClassCell = 19,
+    /// Validate inherited type initialization after a custom allocator returns.
+    FinishMetaclassNew = 20,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
 pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     match function {
+        FrozenFunctions::FinishMetaclassNew => type_::finish_metaclass_new(args, vm).map(CallResult::Value),
+        FrozenFunctions::CheckClassCell => type_::check_class_cell(args, vm).map(CallResult::Value),
         FrozenFunctions::BuildClass => type_::build_class(args, vm),
         FrozenFunctions::ClassNamespace => type_::class_namespace(args, vm).map(CallResult::Value),
         FrozenFunctions::AliasWith => generic_alias::call_alias_with(args, vm).map(CallResult::Value),

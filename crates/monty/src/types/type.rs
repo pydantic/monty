@@ -35,6 +35,11 @@ use crate::{
 impl<'h> PyAttrs<'h> for Type {
     type Receiver = PyValue<'h>;
 
+    #[pyvalue(DunderNew)]
+    fn __new__(_vm: &mut VM<'_>) -> Value {
+        Value::from(BuiltinsFunctions::TypeNew)
+    }
+
     #[pyclassmethod(DunderPrepare)]
     #[expect(clippy::unnecessary_wraps, reason = "native classmethod signature")]
     fn __prepare__(_name: StaticStrings, _cls: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
