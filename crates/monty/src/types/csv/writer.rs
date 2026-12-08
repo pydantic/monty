@@ -19,6 +19,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapRead},
     intern::StaticStrings,
     os_dispatch::{PendingEffect, PostConversionEffect},
+    resource_checks::check_estimated_size,
     string_builder::StringBuilder,
     types::{
         CsvObject, PyTrait, Type, TypeRef,
@@ -181,6 +182,7 @@ pub(super) fn writerow_now(
 ) -> RunResult<()> {
     line.clear();
     format_row(dialect, terminator_chars, items, line, vm)?;
+    check_estimated_size(line.len(), vm.heap.tracker())?;
     let line = Value::from_str(line.as_str(), vm.heap);
     let written = if is_memory_stream(target, vm.heap) {
         let name = vm.interns.intern_static(StaticStrings::Write);

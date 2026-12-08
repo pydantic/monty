@@ -1766,6 +1766,20 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "s = b'x' * (8 * 1024 * 1024)\nb'aaa'.replace(b'a', s)",
             24 * 1024 * 1024,
         ),
+        // The formatted record fits, but the copy passed to write() does not.
+        (
+            "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * (1024 * 1024)\ncsv.writer(S()).writerows([[s] * 12])",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * (1024 * 1024)\nnames = list(range(12))\ncsv.DictWriter(S(), names).writerows([dict.fromkeys(names, s)])",
+            24 * 1024 * 1024,
+        ),
+        // The extra-field diagnostic fits on its own, but not alongside a second copy.
+        (
+            "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * (1024 * 1024)\nclass Key:\n    def __repr__(self):\n        return s\ncsv.DictWriter(S(), []).writerow({Key(): None for _ in range(12)})",
+            24 * 1024 * 1024,
+        ),
         // JSON escaping, even for a single scalar or key, can amplify the input.
         ("import json\njson.dumps('\\0' * (6 * 1024 * 1024))", 24 * 1024 * 1024),
         (

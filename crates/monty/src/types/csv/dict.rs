@@ -9,7 +9,7 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
     string_builder::StringBuilder,
     types::{
@@ -544,7 +544,9 @@ fn check_extra_keys<'h>(dict: &HeapRead<'h, Dict>, known: &Value, vm: &mut VM<'h
     if wrong.is_empty() {
         Ok(())
     } else {
-        Err(ExcType::value_error(wrong.finish_raw()?))
+        // The worker copies the message into its error event, then encodes it into a frame.
+        tracker.check_allocation(wrong.len())?;
+        Err(SimpleException::new(ExcType::ValueError, Some(wrong.finish_raw()?)).into())
     }
 }
 
