@@ -1,0 +1,10 @@
+---
+source: crates/monty/tests/heap_reader_compile_fail.rs
+expression: actual
+---
+error[E0616]: field `heap` of struct `HeapReader` is private
+ --> crates/monty/src/../tests/heap_reader_compile_fail_cases/arena.rs:7:31
+  |
+7 |     let _: &mut Heap = reader.heap;
+  |                               ^^^^ private field
+For more information about this error, try `rustc --explain E0616`.

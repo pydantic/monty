@@ -101,9 +101,7 @@ impl HostClass {
 /// The class entry a [`HostClass`] owns.
 ///
 /// # Panics
-/// If `class_id` is not a live [`HostClassType`] entry — every producer of one
-/// (`Heap::allocate_host_type`, `Heap::resolve_host_type`) guarantees it is,
-/// so this is a programmer-error tripwire like `instance::class_name`.
+/// If `class_id` does not identify a live [`HostClassType`] entry.
 pub(crate) fn host_class_type(heap: &Heap, class_id: HeapId) -> &HostClassType {
     match heap.get(class_id) {
         HeapData::HostClassType(ty) => ty,

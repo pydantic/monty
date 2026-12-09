@@ -468,9 +468,9 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
 }
 
 /// The globals a `module=` name selects for `ForwardRef.evaluate()`, as CPython's
-/// `sys.modules[module].__dict__`: `None` (the session slots) for `__main__`, a file
-/// module's namespace, or a copy of a bundled module's attributes. Bundled modules
-/// need no prior import; a host module or unknown name gives `Ok(None)`.
+/// `sys.modules[module].__dict__`: `None` (the session slots) for `__main__`, an
+/// imported file module's namespace, or a copy of a native module's attributes.
+/// Only native modules can be found without a prior import.
 fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let Some(name) = module.as_str(vm) else {
         return Ok(None);

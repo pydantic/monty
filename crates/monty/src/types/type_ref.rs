@@ -14,7 +14,7 @@ use crate::{
     heap::{Heap, HeapData, HeapId},
     intern::Interns,
     types::{Type, native::NativeMro},
-    value::Value,
+    value::{EitherStr, Value},
 };
 
 /// A borrowed reference to a type: a native [`Type`] or a class object.
@@ -110,6 +110,14 @@ impl TypeRef {
         }
     }
 
+    /// Borrows the name when the caller can keep the class alive through formatting.
+    pub(crate) fn dunder_name_ref<'a>(self, heap: &'a Heap, interns: &'a Interns) -> &'a str {
+        match self {
+            Self::Native(ty) => ty.dunder_name(),
+            Self::Class(id) => class_like_name_field(id, heap).as_str(heap, interns),
+        }
+    }
+
     /// [`name`](Self::name) as CPython's "argument N must be X, not Y" errors
     /// render it, where `NoneType` reads `None`.
     #[must_use]
@@ -130,6 +138,12 @@ impl TypeRef {
     #[must_use]
     pub(crate) fn is_iterator(self) -> bool {
         self.native().is_some_and(Type::is_iterator)
+    }
+
+    /// Whether the type guarantees iterator acquisition and advancement without Python or suspension.
+    #[must_use]
+    pub(crate) fn is_sync_iterable(self) -> bool {
+        self.native().is_some_and(Type::is_sync_iterable)
     }
 
     /// This type then its ancestors, in method resolution order, ending at `object`.
@@ -270,10 +284,14 @@ fn class_like_mro(data: &HeapData) -> &[TypeRef] {
 
 /// The name of a class-like heap object.
 fn class_like_name<'i>(id: HeapId, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
+    class_like_name_field(id, heap).to_cow(heap, interns)
+}
+
+fn class_like_name_field(id: HeapId, heap: &Heap) -> &EitherStr {
     match heap.get(id) {
-        HeapData::Class(class) => class.name().to_cow(heap, interns),
-        HeapData::NamedTupleClass(class) => class.name_either().to_cow(heap, interns),
-        HeapData::HostClassType(class) => class.name_either().to_cow(heap, interns),
+        HeapData::Class(class) => class.name(),
+        HeapData::NamedTupleClass(class) => class.name_either(),
+        HeapData::HostClassType(class) => class.name_either(),
         _ => unreachable!("TypeRef::Class names a class object"),
     }
 }

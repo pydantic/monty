@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    heap::{ContainsHeap, DropWithContext, HeapId},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId},
     intern::StringId,
     value::Value,
 };
@@ -31,6 +31,16 @@ impl ModuleCache {
     /// Whether no module is cached.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Whether any cached module came from a file, including vendored source.
+    pub fn has_file_modules(&self, heap: &Heap) -> bool {
+        self.0.values().any(|cached| is_file_module(heap, cached.module))
+    }
+
+    /// Whether `name` identifies a cached file module.
+    pub fn is_file_module_cached(&self, name: &str, heap: &Heap) -> bool {
+        self.get_id(name).is_some_and(|id| is_file_module(heap, id))
     }
 
     /// An owned reference to the module cached as `name`.
@@ -112,6 +122,11 @@ impl ModuleCache {
             !cached.initializing
         });
     }
+}
+
+/// A file module has its own globals dict, even in dumps that omit the source ID.
+fn is_file_module(heap: &Heap, id: HeapId) -> bool {
+    matches!(heap.get(id), HeapData::Module(module) if module.namespace().is_some())
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for ModuleCache {

@@ -183,6 +183,37 @@ fn the_cache_survives_an_idle_dump() {
 }
 
 #[test]
+fn file_cache_queries_exclude_native_modules() {
+    let (repl, result) = feed(repl(), "import os", &[]);
+    result.unwrap();
+    assert!(!repl.has_cached_file_modules());
+    assert!(!repl.is_file_module_cached("os"));
+    assert!(!repl.is_file_module_cached("posixpath"));
+
+    let (repl, result) = feed(repl, "import fnmatch", &[]);
+    result.unwrap();
+    assert!(repl.has_cached_file_modules());
+    assert!(repl.is_file_module_cached("fnmatch"));
+    assert!(!repl.is_file_module_cached("os"));
+
+    let (repl, result) = feed(repl, "import foo", &[("/proj/foo.py", FOO)]);
+    result.unwrap();
+    assert!(repl.is_file_module_cached("foo"));
+}
+
+#[test]
+fn forward_ref_requires_a_prior_import_of_a_vendored_module() {
+    let (repl, result) = feed(
+        repl(),
+        "from annotationlib import ForwardRef\nref = ForwardRef('translate', module='fnmatch')\nref.evaluate()",
+        &[],
+    );
+    assert_eq!(result.unwrap_err(), "NameError: name 'translate' is not defined");
+    let (_, result) = feed(repl, "import fnmatch\nref.evaluate() is fnmatch.translate", &[]);
+    assert_eq!(result.unwrap(), MontyObject::bool(true));
+}
+
+#[test]
 fn a_missing_module_is_one_import_call() {
     let mut imports = Vec::new();
     let (_, result) = feed_logged(repl(), "import tools", &[], &mut imports);

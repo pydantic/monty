@@ -71,7 +71,6 @@ A search already running in the regex engine cannot be interrupted by a [duratio
 
 Attributes: `re`, `string`.
 Methods: `group`, `groups`, `groupdict`, `start`, `end`, `span`.
-`groups()` does not accept CPython's optional `default` argument; unmatched groups always produce `None`.
 
 Not implemented: `lastindex`, `lastgroup`, `expand`, `pos`, `endpos`,
 `regs`.
@@ -92,6 +91,9 @@ levels.
 
 With a [memory limit](../resource-limits.md#memory), Monty can refuse a pattern with `MemoryError` based on the estimated
 parser memory, even if the compiled pattern would be small.
+
+When the backtracking engine exceeds its limit of 1,000,000 backtracks in one search, Monty raises `re.PatternError`.
+CPython has no backtracking limit.
 
 In `str` patterns, `\s` follows Unicode's `White_Space` property, so it does not match `\x1c`–`\x1f`, which CPython's `\s` does.
 Case-insensitive backreferences in `str` patterns compare by Unicode case folding, so `(?i)(σ)\1` matches `Σς`, which CPython does not.

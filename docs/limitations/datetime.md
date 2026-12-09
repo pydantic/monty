@@ -48,8 +48,11 @@ raises `hour must be in 0..23, not 25` there, and
 
 Constructor: `date(year, month, day)`.
 Attributes: `year`, `month`, `day`.
-Methods: `isoformat`, `strftime`, `ctime`, `replace`, `weekday`, `isoweekday`, `toordinal`, `timetuple`.
+Methods: `isoformat`, `strftime`, `ctime`, `replace`, `weekday`, `isoweekday`, `isocalendar`, `toordinal`, `timetuple`.
 `timetuple()` returns a `struct_time`, which has 11 items rather than 9 (see [time.md](time.md)).
+`isocalendar()` returns a named tuple with `year`, `week` and `weekday` fields. It is an internal named
+tuple with no class object, so `type(x).__name__` reports `namedtuple` where CPython reports
+`IsoCalendarDate` (see [namedtuple.md](namedtuple.md)).
 
 Class methods supported: `today()`, `fromisoformat()`, `fromtimestamp()`, `fromordinal()`.
 `fromisocalendar()` is not implemented. `strptime()`, added in CPython 3.14, is not implemented
@@ -69,9 +72,10 @@ the stored value: Monty does not track DST-fold disambiguation.
 Attributes: `year`, `month`, `day`, `hour`, `minute`, `second`,
 `microsecond`, `tzinfo`.
 Methods: `isoformat(sep='T', timespec='auto')`, `strftime`, `ctime`, `replace`,
-`weekday`, `isoweekday`, `date`, `time`, `timetz`, `timestamp`, `toordinal`, `astimezone(tz=None)`,
+`weekday`, `isoweekday`, `isocalendar`, `date`, `time`, `timetz`, `timestamp`, `toordinal`, `astimezone(tz=None)`,
 `utcoffset`, `tzname`, `dst`, `timetuple`.
 `timetuple()` returns an 11-item `struct_time`, as `date.timetuple()` does.
+`isocalendar()` returns the same class-less `IsoCalendarDate` as `date.isocalendar()`.
 
 `astimezone()` and a naive `timestamp()` read the [session zone](#reading-the-clock) where CPython uses the host's;
 as in CPython the `tzinfo` `astimezone()` attaches is a `timezone` carrying the offset and abbreviation at that

@@ -208,20 +208,29 @@ pub(crate) fn float_as_ratio(value: f64) -> (BigInt, u32) {
     }
 }
 
-/// Computes `float.as_integer_ratio()`, returning `(numerator, denominator)` in lowest terms.
-pub(crate) fn float_as_integer_ratio(value: f64, heap: &Heap) -> RunResult<Value> {
+/// Signed `value.as_integer_ratio()` as `(n, k)` with denominator `2**k`, in lowest terms.
+///
+/// Raises CPython's `as_integer_ratio()` errors for infinities and NaN.
+pub(crate) fn float_exact_ratio(value: f64) -> RunResult<(BigInt, u32)> {
     if value.is_infinite() {
         return Err(ExcType::overflow_error("cannot convert Infinity to integer ratio"));
     }
     if value.is_nan() {
         return Err(ExcType::value_error("cannot convert NaN to integer ratio"));
     }
+    let (numerator, k) = float_as_ratio(value.abs());
+    Ok(if value.is_sign_negative() {
+        (-numerator, k)
+    } else {
+        (numerator, k)
+    })
+}
+
+/// Computes `float.as_integer_ratio()`, returning `(numerator, denominator)` in lowest terms.
+pub(crate) fn float_as_integer_ratio(value: f64, heap: &Heap) -> RunResult<Value> {
+    let (numerator, k) = float_exact_ratio(value)?;
     if value == 0.0 {
         return Ok(Tuple::two([Value::Int(0), Value::Int(1)], heap));
-    }
-    let (mut numerator, k) = float_as_ratio(value.abs());
-    if value.is_sign_negative() {
-        numerator = -numerator;
     }
     let num_val = LongInt::new(numerator).into_value(heap);
     let den_val = if k == 0 {

@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// CPython release Monty targets.
-const MONTY_PYTHON_VERSION: [i64; 3] = [3, 15, 2];
+const MONTY_PYTHON_VERSION: [i64; 3] = [3, 15, 3];
 
 /// `sys.hexversion` packs the release components and `0xF0` for a final release.
 const MONTY_HEXVERSION: i64 =

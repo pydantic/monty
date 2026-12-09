@@ -47,6 +47,16 @@ mod value;
 mod vec_builder;
 mod virtual_path;
 
+#[cfg(all(
+    heap_reader_compile_fail_tests,
+    any(
+        heap_reader_compile_fail_test_mutable_heap_field,
+        heap_reader_compile_fail_test_mutable_heap_deref
+    )
+))]
+#[path = "../tests/heap_reader_compile_fail_cases/arena.rs"]
+mod heap_reader_arena_compile_fail_cases;
+
 #[cfg(feature = "ref-count-return")]
 pub use crate::run::RefCountOutput;
 /// The import names of every module the sandbox provides itself; see `SANDBOX_MODULE_NAMES` in `monty_types`.

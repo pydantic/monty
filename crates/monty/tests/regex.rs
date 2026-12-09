@@ -133,15 +133,10 @@ fn inline_capture_does_not_need_a_copy_budget() {
 }
 
 #[test]
-fn match_groups_does_not_accept_a_default() {
+fn match_groups_accepts_a_default() {
     let result = run(r"
 import re
-try:
-    re.search('(a)', 'a').groups([1])
-except TypeError as exc:
-    assert str(exc) == 're.Match.groups() takes no arguments (1 given)'
-else:
-    assert False, 'Match.groups does not implement default'
+assert re.search('(a)|(b)', 'a').groups([1]) == ('a', [1])
 assert re.search('(a)', 'a').groups() == ('a',)
 'ok'
 

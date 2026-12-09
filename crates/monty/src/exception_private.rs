@@ -17,6 +17,7 @@ use crate::{
     parse::CodeRange,
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
+    string_builder::StringBuilder,
     types::{
         LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         long_int::INT_MAX_STR_DIGITS,
@@ -29,6 +30,13 @@ use crate::{
 pub type RunResult<T> = Result<T, RunError>;
 
 pub use monty_types::{ExcType, unicode_decode_error_msg};
+
+/// Charges diagnostic growth to the tracker and transfers the buffer to the exception.
+pub(crate) fn checked_type_error<T>(vm: &VM<'_>, args: fmt::Arguments<'_>) -> RunResult<T> {
+    let mut message = StringBuilder::new(vm.heap.tracker());
+    message.push_fmt(args)?;
+    Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
+}
 
 /// Crate-internal error constructors on [`ExcType`].
 ///
