@@ -10,6 +10,7 @@ import tarfile
 import tomllib
 import urllib.request
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import TemporaryDirectory
@@ -33,11 +34,18 @@ class Project:
 
 def prepare(*, check: bool = False, offline: bool = False) -> None:
     """Recreate complete source files, apply reasoned patches, and merge non-overlapping projects for mounting."""
-    expected = {WORK / 'site' / 'nodeids.txt': (CONFIG / 'nodeids.txt').read_text(encoding='utf-8')}
+    expected = {
+        WORK / 'site' / name: (CONFIG / name).read_text(encoding='utf-8')
+        for name in ('nodeids.txt', 'fixture_items.py')
+    }
+    contract = (CONFIG / 'fixture_lifecycle.py').read_text(encoding='utf-8')
+    for tree in ('reference', 'site'):
+        expected[WORK / tree / 'tests/fixture_lifecycle.py'] = contract
     for project in projects():
         upstream = sources(project, offline=offline)
         if project.name == 'pydantic-tests':
             expected.update({WORK / 'reference' / name: text for name, text in upstream.items()})
+            expected[WORK / 'site/suite_modules.py'] = module_registry(upstream)
         patched = apply_patches(upstream, sorted((CONFIG / 'patches' / project.name).glob('*.patch')))
         for name, text in patched.items():
             destination = WORK / 'site' / name
@@ -45,6 +53,23 @@ def prepare(*, check: bool = False, offline: bool = False) -> None:
                 raise ValueError(f'Projects overlap at {name}')
             expected[destination] = text
     sync_tree(expected, (WORK / 'site', WORK / 'reference'), check=check, hint='run make prepare-pydantic-tests')
+
+
+def module_registry(sources: Iterable[str]) -> str:
+    """Import every staged test module in Monty, independently of the reference node IDs."""
+    imports: list[str] = []
+    entries: list[str] = []
+    for name in sorted(sources):
+        path = PurePosixPath(name)
+        if path.parts[0] != 'tests' or not path.match('test_*.py'):
+            continue
+        parts = path.with_suffix('').parts
+        if not all(part.isidentifier() for part in parts):
+            raise ValueError(f'Invalid test module path: {name}')
+        alias = f'module_{len(imports)}'
+        imports.append(f'import {".".join(parts)} as {alias}')
+        entries.append(f'    {name!r}: {alias},')
+    return '\n'.join([*imports, '', 'modules = {', *entries, '}', ''])
 
 
 def projects() -> list[Project]:

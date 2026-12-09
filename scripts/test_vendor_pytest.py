@@ -11,7 +11,21 @@ from pathlib import Path
 import pytest
 import vendor_pytest
 from inline_snapshot import snapshot
-from vendor_pytest import Project, sources
+from vendor_pytest import Project, module_registry, sources
+
+
+def test_module_registry() -> None:
+    """Every staged test file gets its own module even when two files share a basename."""
+    files = ('tests/types/test_date.py', 'tests/conftest.py', 'tests/test_date.py', 'LICENSE')
+    assert module_registry(files) == snapshot("""\
+import tests.test_date as module_0
+import tests.types.test_date as module_1
+
+modules = {
+    'tests/test_date.py': module_0,
+    'tests/types/test_date.py': module_1,
+}
+""")
 
 
 @pytest.mark.parametrize('format_', ['wheel', 'tar.gz'])

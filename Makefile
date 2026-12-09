@@ -201,8 +201,8 @@ prepare-pydantic-tests: ## Prepare the pinned Pydantic reference and patched Mon
 
 .PHONY: test-pydantic
 test-pydantic: prepare-pydantic-tests ## Run the enabled upstream Pydantic cases on Monty and stock pytest
-	cargo run --locked -p monty-runtime -- --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/site::/suite::ro" --max-feed-duration 5 --max-memory 64MB $(PYDANTIC_SUITE)/run_monty.py
-	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run --isolated --no-project --python 3.14 --with pytest==9.0.3 --with pydantic==2.14.4 python -I -B $(PYDANTIC_SUITE)/run_reference.py
+	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run --isolated --no-project --python 3.14 --with pytest==9.0.3 --with pydantic==2.14.4 --with dirty-equals==0.11 python -I -B $(PYDANTIC_SUITE)/run_reference.py
+	cargo run --locked -p monty-runtime -- --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/site::/suite::ro" --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/collection::/collection::ro" --cwd /suite --max-feed-duration 5 --max-memory 64MB $(PYDANTIC_SUITE)/run_monty.py
 
 .PHONY: miri
 miri: ## Run library inline tests under miri (particularly relevant for heap.rs)
