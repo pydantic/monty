@@ -83,6 +83,17 @@ class OverriddenNext:
 
 assert list(merge(OverriddenNext(), [2, 4])) == [1, 2, 3, 4]
 
+# CPython delegates the last iterator to yield from, which uses its class's __next__.
+for key in (None, lambda value: value):
+    tail = merge(OverriddenNext(), key=key)
+    assert next(tail) == 1
+    try:
+        next(tail)
+    except AssertionError as exc:
+        assert str(exc) == 'merge used the class method'
+    else:
+        assert False, 'merge did not delegate to the last iterator'
+
 # merge is lazy and reads each input only as far as it needs
 lazy = merge(iter([1, 3, 5]), iter([2, 4]))
 assert next(lazy) == 1
