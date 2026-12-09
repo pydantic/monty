@@ -43,6 +43,9 @@ use crate::{
     value::Value,
 };
 
+const CIRCULAR_REFERENCE: &str = "Circular reference detected (id repeated)";
+const DEPTH_EXCEEDED: &str = "Maximum serialization depth exceeded";
+
 /// `dump_python(mode=...)`: Python objects as they are, or JSON-compatible ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -321,8 +324,8 @@ impl<'a> Serializer<'a> {
         if self.depth >= RECURSION_LIMIT {
             // The guard checks for a cycle before the depth.
             let reason = match value {
-                Value::Ref(id) if self.inferring.contains(id) => "id repeated",
-                _ => "depth exceeded",
+                Value::Ref(id) if self.inferring.contains(id) => CIRCULAR_REFERENCE,
+                _ => DEPTH_EXCEEDED,
             };
             self.recursion(value, reason, sink, vm)
         } else {
@@ -419,7 +422,7 @@ impl<'a> Serializer<'a> {
             self.inferring.remove(&id);
             written
         } else {
-            self.recursion(&borrowed_ref(id), "id repeated", sink, vm)
+            self.recursion(&borrowed_ref(id), CIRCULAR_REFERENCE, sink, vm)
         }
     }
 
@@ -434,8 +437,7 @@ impl<'a> Serializer<'a> {
 
     /// pydantic's recursion guard error, a `ValueError` that `dump_json` wraps.
     fn circular(&self, reason: &str) -> RunError {
-        self.surface
-            .wrap(ExcType::value_error(format!("Circular reference detected ({reason})")))
+        self.surface.wrap(ExcType::value_error(reason))
     }
 
     /// Serialize a list without retaining references to its element storage.
@@ -570,9 +572,9 @@ impl<'a> Serializer<'a> {
         body: impl FnOnce(&mut Self, &mut S) -> RunResult<()>,
     ) -> RunResult<()> {
         if self.defining.contains(&id) {
-            Err(self.circular("id repeated"))
+            Err(self.circular(CIRCULAR_REFERENCE))
         } else if self.depth >= RECURSION_LIMIT {
-            Err(self.circular("depth exceeded"))
+            Err(self.circular(DEPTH_EXCEEDED))
         } else {
             self.defining.insert(id);
             self.depth += 1;
@@ -676,7 +678,7 @@ impl<'a> Serializer<'a> {
         // A tuple key shared within itself expands once per reference, so keys count as steps too.
         self.step(vm)?;
         if depth >= RECURSION_LIMIT {
-            return Err(self.circular("depth exceeded"));
+            return Err(self.circular(DEPTH_EXCEEDED));
         }
         if let Some(text) = key.as_str(vm) {
             out.push_str(text)?;

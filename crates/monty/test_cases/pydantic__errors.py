@@ -10,12 +10,12 @@ try:
 except PydanticUserError as exc:
     assert isinstance(exc, RuntimeError)
     assert isinstance(exc, PydanticSchemaGenerationError)
-assert pydantic.VERSION == '2.13.4'
-assert pydantic.__version__ == '2.13.4'
+assert pydantic.VERSION == '2.14.4'
+assert pydantic.__version__ == '2.14.4'
 assert pydantic.__version__ is pydantic.VERSION
 
 # === Building one from line errors ===
-URL = 'https://errors.pydantic.dev/2.13/v/'
+URL = 'https://errors.pydantic.dev/2.14/v/'
 exc = ValidationError.from_exception_data(
     'Foo',
     [
@@ -309,7 +309,7 @@ try:
     ValidationError.from_exception_data('T', 5)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'line_errors': 'int' object is not an instance of 'list'"
+    assert str(exc) == "'int' object is not an instance of 'list'"
 
 try:
     ValidationError.from_exception_data('T', [], 'xml')
@@ -322,7 +322,7 @@ try:
     empty.json(indent='x')
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'indent': 'str' object cannot be interpreted as an integer"
+    assert str(exc) == "'str' object cannot be interpreted as an integer"
 try:
     empty.json(indent=-1)
     assert False, 'expected OverflowError'
@@ -369,7 +369,7 @@ float_entry = from_data('T', [{'type': 'greater_than', 'ctx': {'gt': FloatContex
 assert float_entry['msg'] == 'Input should be greater than 1.25'
 
 for error_type, message in [
-    ('string_sub_type', 'Input should be a string, not an instance of a subclass of str'),
+    ('recursion_depth_exceeded', 'Recursion error - maximum validation depth exceeded'),
     ('string_not_ascii', 'String should contain only ASCII characters'),
 ]:
     assert from_data('T', [{'type': error_type}]).errors()[0]['msg'] == message
@@ -446,12 +446,12 @@ for call, message in [
     (lambda: raised.errors(foo=1), "ValidationError.errors() got an unexpected keyword argument 'foo'"),
     (lambda: raised.json(1), 'ValidationError.json() takes 0 positional arguments but 1 was given'),
     (lambda: raised.json(foo=1), "ValidationError.json() got an unexpected keyword argument 'foo'"),
-    (lambda: raised.errors(include_url=None), "argument 'include_url': 'None' is not an instance of 'bool'"),
+    (lambda: raised.errors(include_url=None), "'None' is not an instance of 'bool'"),
     (
         lambda: raised.errors(include_context=0),
-        "argument 'include_context': 'int' object is not an instance of 'bool'",
+        "'int' object is not an instance of 'bool'",
     ),
-    (lambda: raised.json(include_input='a'), "argument 'include_input': 'str' object is not an instance of 'bool'"),
+    (lambda: raised.json(include_input='a'), "'str' object is not an instance of 'bool'"),
 ]:
     try:
         call()
@@ -479,12 +479,12 @@ assert raised.json(indent=False, include_url=False, include_input=False) == (
 
 # === from_exception_data argument errors ===
 for kwargs, message in [
-    ({'input_type': 1}, "argument 'input_type': 'int' object is not an instance of 'str'"),
-    ({'input_type': None}, "argument 'input_type': 'None' is not an instance of 'str'"),
-    ({'hide_input': None}, "argument 'hide_input': 'None' is not an instance of 'bool'"),
-    ({'hide_input': 1}, "argument 'hide_input': 'int' object is not an instance of 'bool'"),
-    ({'line_errors': ({'type': 'missing'},)}, "argument 'line_errors': 'tuple' object is not an instance of 'list'"),
-    ({'line_errors': None}, "argument 'line_errors': 'None' is not an instance of 'list'"),
+    ({'input_type': 1}, "'int' object is not an instance of 'str'"),
+    ({'input_type': None}, "'None' is not an instance of 'str'"),
+    ({'hide_input': None}, "'None' is not an instance of 'bool'"),
+    ({'hide_input': 1}, "'int' object is not an instance of 'bool'"),
+    ({'line_errors': ({'type': 'missing'},)}, "'tuple' object is not an instance of 'list'"),
+    ({'line_errors': None}, "'None' is not an instance of 'list'"),
     ({'line_errors': [{'type': 1}]}, '`type` should be a `str` or `PydanticCustomError`'),
     ({'line_errors': [{'type': 'missing', 'loc': 'ab'}]}, 'Location must be a list or tuple of strings and ints'),
     ({'line_errors': [{'type': 'missing', 'loc': None}]}, 'Location must be a list or tuple of strings and ints'),
@@ -533,7 +533,7 @@ except TypeError as exc:
 
 # === PydanticUserError's signature ===
 user_error = PydanticUserError('x', code='abc')
-assert str(user_error) == 'x\n\nFor further information visit https://errors.pydantic.dev/2.13/u/abc'
+assert str(user_error) == 'x\n\nFor further information visit https://errors.pydantic.dev/2.14/u/abc'
 assert repr(user_error) == "PydanticUserError('x')"
 assert user_error.args == ('x',)
 assert user_error.message == 'x'
@@ -543,7 +543,7 @@ assert str(user_error) == 'x'
 assert user_error.code is None
 schema_error = PydanticSchemaGenerationError('y')
 assert str(schema_error) == (
-    'y\n\nFor further information visit https://errors.pydantic.dev/2.13/u/schema-for-unknown-type'
+    'y\n\nFor further information visit https://errors.pydantic.dev/2.14/u/schema-for-unknown-type'
 )
 assert repr(schema_error) == "PydanticSchemaGenerationError('y')"
 assert schema_error.args == ('y',)

@@ -112,7 +112,7 @@ assert error(lambda: Any_.dump_python(b'\xff', mode='json')) == (
     "'utf-8' codec can't decode byte 0xff in position 0: invalid utf-8"
 )
 assert error(lambda: Any_.dump_python(b'a\xe2\x82', mode='json')) == (
-    "'utf-8' codec can't decode byte 0xe2 in position 1: invalid utf-8"
+    "'utf-8' codec can't decode bytes in position 1-2: invalid utf-8"
 )
 # the class in the message is `<class '__main__.Plain'>` on pydantic and `<class 'Plain'>` on Monty
 assert error(lambda: Any_.dump_python(plain, mode='json')).startswith('Unable to serialize unknown type: <class ')
@@ -220,7 +220,7 @@ try:
     Any_.dump_json([1], indent='x')
     assert False, 'expected a TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'indent': 'str' object cannot be interpreted as an integer"
+    assert str(exc) == "'str' object cannot be interpreted as an integer"
 try:
     Any_.dump_json([1], indent=-1)
     assert False, 'expected an OverflowError'
@@ -330,9 +330,9 @@ NodeAdapter = TypeAdapter(Node)
 ring = Node(None)
 ring.next = ring
 assert error(lambda: NodeAdapter.dump_python(ring)) == 'Circular reference detected (id repeated)'
-assert error(lambda: NodeAdapter.dump_python(chain(300))) == 'Circular reference detected (depth exceeded)'
+assert error(lambda: NodeAdapter.dump_python(chain(300))) == 'Maximum serialization depth exceeded'
 assert error(lambda: NodeAdapter.dump_json(chain(300))) == (
-    'Error serializing to JSON: ValueError: Circular reference detected (depth exceeded)'
+    'Error serializing to JSON: ValueError: Maximum serialization depth exceeded'
 )
 assert NodeAdapter.dump_python(chain(2)) == {'next': {'next': {'next': None}}}
 
@@ -390,22 +390,22 @@ try:
     Any_.dump_python(1, exclude_none=1)
     assert False, 'expected a TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'exclude_none': 'int' object is not an instance of 'bool'"
+    assert str(exc) == "'int' object is not an instance of 'bool'"
 try:
     Any_.dump_json(1, ensure_ascii=1)
     assert False, 'expected a TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'ensure_ascii': 'int' object is not an instance of 'bool'"
+    assert str(exc) == "'int' object is not an instance of 'bool'"
 try:
     Any_.dump_json(1, round_trip=3)
     assert False, 'expected a TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'round_trip': 'int' object is not an instance of 'bool'"
+    assert str(exc) == "'int' object is not an instance of 'bool'"
 try:
     Any_.dump_python(1, mode=3)
     assert False, 'expected a TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'mode': 'int' object is not an instance of 'str'"
+    assert str(exc) == "'int' object is not an instance of 'str'"
 try:
     Any_.dump_json()
     assert False, 'expected a TypeError'

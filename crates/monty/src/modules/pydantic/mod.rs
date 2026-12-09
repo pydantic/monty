@@ -30,7 +30,10 @@ use crate::{
 };
 
 /// The pydantic version whose messages, URLs and API the module follows.
-pub(crate) const PYDANTIC_VERSION: &str = "2.13.4";
+pub(crate) const PYDANTIC_VERSION: &str = "2.14.4";
+
+/// Leaves room on a 1 MiB stack for the VM and Pydantic's debug-build frames.
+pub(crate) const MAX_NATIVE_DEPTH: usize = 64;
 
 /// Creates the `pydantic` module.
 pub fn create_module(vm: &mut VM<'_>) -> Module {

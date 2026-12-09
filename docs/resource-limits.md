@@ -154,6 +154,7 @@ The default is 1000; sandbox code cannot change it with `sys.setrecursionlimit()
 
 Synchronous callbacks have a lower, fixed limit, including callbacks passed to `map`, `filter`, `sorted`, `min` and `max`, and recursive `__repr__` and `__str__` calls.
 Descriptor binding and other internal calls also have a separate limit of 1024 active calls per task.
+[Pydantic schema building and validation](limitations/pydantic.md) use a fixed native depth limit in addition to `max_recursion_depth`.
 Deeply nested operations such as comparison, `repr()` and `copy.deepcopy()` can terminate a worker before raising `RecursionError`, especially in WebAssembly.
 Set a lower `max_recursion_depth` to help the recursion check fire first.
 

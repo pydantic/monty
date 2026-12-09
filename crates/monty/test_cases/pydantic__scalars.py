@@ -70,22 +70,21 @@ assert Int.validate_python(Decimal('-1')) == -1
 assert Int.validate_python(Decimal('1.0')) == 1
 assert Int.validate_python(Decimal('-1E+3')) == -1000
 assert errors(Int, Decimal('1'), strict=True)[0]['type'] == 'int_type'
-# text over 4300 characters, its sign included, is too long; surrounding whitespace and
-# leading zeros are not counted
+# Text over 4300 digits is too long; the sign, whitespace and leading zeros do not count.
 size_error = {
     'type': 'int_parsing_size',
     'loc': (),
     'msg': 'Unable to parse input string as an integer, exceeded maximum size',
 }
 assert Int.validate_python('1' * 4300) == int('1' * 4300)
-assert Int.validate_python('-' + '1' * 4299) == -int('1' * 4299)
+assert Int.validate_python('-' + '1' * 4300) == -int('1' * 4300)
 assert errors(Int, '1' * 4301) == [size_error | {'input': '1' * 4301}]
-assert errors(Int, '-' + '1' * 4300) == [size_error | {'input': '-' + '1' * 4300}]
+assert errors(Int, '-' + '1' * 4301) == [size_error | {'input': '-' + '1' * 4301}]
 assert errors(Int, '1' * 4301 + ' ') == [size_error | {'input': '1' * 4301 + ' '}]
 assert Int.validate_python(' ' + '1' * 4300) == int('1' * 4300)
 assert Int.validate_python('0' * 4301) == 0
 assert Int.validate_python('00' + '1' * 4300) == int('1' * 4300)
-assert errors(Int, ' -' + '1' * 4300)[0]['type'] == 'int_parsing'
+assert Int.validate_python(' -' + '1' * 4300) == -int('1' * 4300)
 
 # === float ===
 Float = TypeAdapter(float)

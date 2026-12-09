@@ -45,7 +45,7 @@ except ValidationError as exc:
     assert str(exc) == (
         '1 validation error for int\n'
         '  JSON input should be string, bytes or bytearray [type=json_type, input_value=1, input_type=int]\n'
-        '    For further information visit https://errors.pydantic.dev/2.13/v/json_type'
+        '    For further information visit https://errors.pydantic.dev/2.14/v/json_type'
     )
 
 # === Documents that are not JSON ===
@@ -70,7 +70,7 @@ assert invalid(Int, '"\x01"') == 'control character (\\u0000-\\u001F) found whil
 assert invalid(Int, '﻿1') == 'expected value at line 1 column 1'
 assert invalid(Int, b'\xff') == 'expected value at line 1 column 1'
 assert invalid(Int, b'\xef\xbb\xbf1') == 'expected value at line 1 column 1'
-assert invalid(TypeAdapter(str), b'"\xff"') == 'invalid unicode code point at line 1 column 3'
+assert invalid(TypeAdapter(str), b'"\xff"') == 'invalid unicode code point at line 1 column 2'
 assert TypeAdapter(str).validate_json(b'"\xc3\xa9"') == 'é'
 try:
     Int.validate_json('x')
@@ -79,7 +79,7 @@ except ValidationError as exc:
     assert str(exc) == (
         '1 validation error for int\n'
         "  Invalid JSON: expected value at line 1 column 1 [type=json_invalid, input_value='x', input_type=str]\n"
-        '    For further information visit https://errors.pydantic.dev/2.13/v/json_invalid'
+        '    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid'
     )
 # the whole document is parsed: a syntax error after the failing value wins
 List = TypeAdapter(list[int])
@@ -341,10 +341,10 @@ except ValidationError as exc:
         '2 validation errors for list[int]\n'
         '1\n'
         "  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='x', input_type=str]\n"
-        '    For further information visit https://errors.pydantic.dev/2.13/v/int_parsing\n'
+        '    For further information visit https://errors.pydantic.dev/2.14/v/int_parsing\n'
         '2\n'
         '  Input should be a valid integer [type=int_type, input_value=None, input_type=NoneType]\n'
-        '    For further information visit https://errors.pydantic.dev/2.13/v/int_type'
+        '    For further information visit https://errors.pydantic.dev/2.14/v/int_type'
     )
 assert TypeAdapter(list[list[int]]).validate_json('[[1], [2, 3]]') == [[1], [2, 3]]
 Pair = TypeAdapter(tuple[int, str])
@@ -523,7 +523,7 @@ try:
 except ValidationError as exc:
     assert str(exc) == (
         '1 validation error for Foo\nx\n  Field required [type=missing, input_value={}, input_type=dict]\n'
-        '    For further information visit https://errors.pydantic.dev/2.13/v/missing'
+        '    For further information visit https://errors.pydantic.dev/2.14/v/missing'
     )
 
 
@@ -579,27 +579,38 @@ Point = namedtuple('Point', ['x', 'y'])
 PointAdapter = TypeAdapter(Point)
 assert PointAdapter.validate_json('[1, 2]') == Point(1, 2)
 assert PointAdapter.validate_json('{"x": 1, "y": 2}') == Point(1, 2)
-assert errors(PointAdapter, '[1]') == [
-    {'type': 'missing_argument', 'loc': ('y',), 'msg': 'Missing required argument', 'input': [1]}
-]
+assert PointAdapter.validate_json('{"x": 0, "x": 1, "y": 2}') == Point(1, 2)
+assert errors(PointAdapter, '[1]') == [{'type': 'missing', 'loc': (1,), 'msg': 'Field required', 'input': [1]}]
 assert errors(PointAdapter, '1') == [
-    {'type': 'arguments_type', 'loc': (), 'msg': 'Arguments must be an array or an object', 'input': 1}
+    {
+        'type': 'named_tuple_type',
+        'loc': (),
+        'msg': 'Input should be an array or an object',
+        'input': 1,
+        'ctx': {'class_name': 'Point'},
+    }
 ]
 assert errors(PointAdapter, '[1, 2, 3]') == [
-    {'type': 'unexpected_positional_argument', 'loc': (2,), 'msg': 'Unexpected positional argument', 'input': 3}
+    {
+        'type': 'too_long',
+        'loc': (),
+        'msg': 'NamedTuple should have at most 2 items after validation, not 3',
+        'input': [1, 2, 3],
+        'ctx': {'field_type': 'NamedTuple', 'max_length': 2, 'actual_length': 3},
+    }
 ]
 # a document cut off after an argument releases the arguments read so far
 assert invalid(PointAdapter, '{"x": "%s", "y": ' % ('a' * 40)) == 'EOF while parsing a value at line 1 column 55'
 assert invalid(PointAdapter, '["%s", ' % ('a' * 40)) == 'EOF while parsing a value at line 1 column 45'
 assert errors(PointAdapter, '{"x": 1, "z": 2}') == [
-    {'type': 'missing_argument', 'loc': ('y',), 'msg': 'Missing required argument', 'input': {'x': 1, 'z': 2}},
-    {'type': 'unexpected_keyword_argument', 'loc': ('z',), 'msg': 'Unexpected keyword argument', 'input': 2},
+    {'type': 'missing', 'loc': ('y',), 'msg': 'Field required', 'input': {'x': 1, 'z': 2}},
+    {'type': 'extra_forbidden', 'loc': ('z',), 'msg': 'Extra inputs are not permitted', 'input': 2},
 ]
 # every missing argument reports the whole input
 assert errors(PointAdapter, '{"q": [1, 2]}') == [
-    {'type': 'missing_argument', 'loc': ('x',), 'msg': 'Missing required argument', 'input': {'q': [1, 2]}},
-    {'type': 'missing_argument', 'loc': ('y',), 'msg': 'Missing required argument', 'input': {'q': [1, 2]}},
-    {'type': 'unexpected_keyword_argument', 'loc': ('q',), 'msg': 'Unexpected keyword argument', 'input': [1, 2]},
+    {'type': 'missing', 'loc': ('x',), 'msg': 'Field required', 'input': {'q': [1, 2]}},
+    {'type': 'missing', 'loc': ('y',), 'msg': 'Field required', 'input': {'q': [1, 2]}},
+    {'type': 'extra_forbidden', 'loc': ('q',), 'msg': 'Extra inputs are not permitted', 'input': [1, 2]},
 ]
 
 # === Arguments ===
@@ -612,12 +623,12 @@ try:
     Int.validate_json('1', strict='x')
     assert False, 'expected a TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'strict': 'str' object is not an instance of 'bool'"
+    assert str(exc) == "'str' object is not an instance of 'bool'"
 try:
     Int.validate_json('1', strict=1)
     assert False, 'expected a TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'strict': 'int' object is not an instance of 'bool'"
+    assert str(exc) == "'int' object is not an instance of 'bool'"
 try:
     Int.validate_json('1', foo=1)
     assert False, 'expected a TypeError'

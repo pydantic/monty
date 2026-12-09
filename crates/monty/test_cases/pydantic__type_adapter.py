@@ -79,7 +79,7 @@ except ValidationError as exc:
     assert str(exc) == (
         '1 validation error for tuple[int, ...]\n0\n  Input should be a valid integer, unable to parse string as an '
         "integer [type=int_parsing, input_value='x', input_type=str]\n"
-        '    For further information visit https://errors.pydantic.dev/2.13/v/int_parsing'
+        '    For further information visit https://errors.pydantic.dev/2.14/v/int_parsing'
     )
 try:
     TypeAdapter(Mapping[str, int]).validate_python({'a': 'x'})
@@ -100,7 +100,7 @@ SCHEMA_ERROR = (
     'If you got this error by calling handler(<some type>) within `__get_pydantic_core_schema__` then you likely need '
     'to call `handler.generate_schema(<some type>)` since we do not call `__get_pydantic_core_schema__` on '
     '`<some type>` otherwise to avoid infinite recursion.\n\n'
-    'For further information visit https://errors.pydantic.dev/2.13/u/schema-for-unknown-type'
+    'For further information visit https://errors.pydantic.dev/2.14/u/schema-for-unknown-type'
 )
 for bad in [5, 1.5, (1, 2), ...]:
     try:
@@ -187,9 +187,7 @@ try:
     adapter.validate_json('1', experimental_allow_partial=None)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == (
-        "argument 'allow_partial': Invalid partial mode, should be `'off'`, `'on'`, `'trailing-strings'` or a `bool`"
-    )
+    assert str(exc) == "Invalid partial mode, should be `'off'`, `'on'`, `'trailing-strings'` or a `bool`"
 
 # dump options are extracted as pydantic-core's `usize`, `bool` and `WarningsArg`
 assert TypeAdapter(list[int]).dump_json([1, 2], indent=True) == b'[\n 1,\n 2\n]'
@@ -208,12 +206,12 @@ try:
     adapter.dump_json(1, exclude_none=None)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "argument 'exclude_none': 'None' is not an instance of 'bool'"
+    assert str(exc) == "'None' is not an instance of 'bool'"
 for warnings in [True, False, 'none', 'warn', 'error']:
     assert adapter.dump_python(1, warnings=warnings) == 1
     assert adapter.dump_json(1, warnings=warnings) == b'1'
 WARNINGS_ERROR = (
-    "argument 'warnings': failed to extract enum WarningsArg ('Bool | Literal')\n"
+    "failed to extract enum WarningsArg ('Bool | Literal')\n"
     '- variant Bool (Bool): TypeError: failed to extract field WarningsArg::Bool.0, caused by TypeError: {} is not '
     "an instance of 'bool'\n"
     '- variant Literal (Literal): TypeError: failed to extract field WarningsArg::Literal.0, caused by {}: Invalid '

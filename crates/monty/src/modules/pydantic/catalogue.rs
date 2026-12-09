@@ -6,7 +6,9 @@
 //! byte. A variant holds exactly the fields its template names; `context()`
 //! reports them in declaration order, which is the order `errors()` shows.
 
-use monty_types::{MontyObject, ValidationInputType};
+use std::rc::Rc;
+
+use monty_types::{LARGE_RESULT_THRESHOLD, MontyObject, ResourceTracker, ValidationInputType};
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
@@ -14,6 +16,7 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     modules::pydantic::snapshot::{snapshot_value, str_string},
+    string_builder::StringBuilder,
     value::Value,
 };
 
@@ -55,6 +58,13 @@ macro_rules! error_types {
                 }
             }
 
+            /// Bytes of text copied into the context and message.
+            pub(crate) fn context_text_size(&self) -> usize {
+                match self {
+                    $( Self::$variant { $($field),* } => 0usize $(.saturating_add($field.text_size()))*, )+
+                }
+            }
+
             /// The template parameters as the message shows them.
             fn message_fields(&self) -> Vec<(&'static str, String)> {
                 match self {
@@ -71,6 +81,7 @@ error_types! {
     JsonType "json_type" {},
     NeedsPythonObject "needs_python_object" { method_name: String },
     RecursionLoop "recursion_loop" {},
+    RecursionDepthExceeded "recursion_depth_exceeded" {},
     Missing "missing" {},
     FrozenField "frozen_field" {},
     FrozenInstance "frozen_instance" {},
@@ -100,7 +111,6 @@ error_types! {
     StringTooLong "string_too_long" { max_length: usize },
     StringPatternMismatch "string_pattern_mismatch" { pattern: String },
     StringNotAscii "string_not_ascii" {},
-    StringSubType "string_sub_type" {},
     Enum "enum" { expected: String },
     DictType "dict_type" {},
     FrozenDictType "frozen_dict_type" {},
@@ -126,7 +136,7 @@ error_types! {
     BytesInvalidEncoding "bytes_invalid_encoding" { encoding: String, encoding_error: String },
     ValueError "value_error" { error: ErrorValue },
     AssertionError "assertion_error" { error: ErrorValue },
-    LiteralError "literal_error" { expected: String },
+    LiteralError "literal_error" { expected: Rc<String> },
     MissingSentinelError "missing_sentinel_error" {},
     EllipsisError "ellipsis_error" {},
     DateType "date_type" {},
@@ -191,6 +201,7 @@ impl ErrorType {
                 "Cannot check `{method_name}` when validating from json, use a JsonOrPython validator instead"
             }
             Self::RecursionLoop { .. } => "Recursion error - cyclic reference detected",
+            Self::RecursionDepthExceeded { .. } => "Recursion error - maximum validation depth exceeded",
             Self::Missing { .. } => "Field required",
             Self::FrozenField { .. } => "Field is frozen",
             Self::FrozenInstance { .. } => "Instance is frozen",
@@ -228,7 +239,6 @@ impl ErrorType {
             Self::StringTooLong { .. } => "String should have at most {max_length} character{expected_plural}",
             Self::StringPatternMismatch { .. } => "String should match pattern '{pattern}'",
             Self::StringNotAscii { .. } => "String should contain only ASCII characters",
-            Self::StringSubType { .. } => "Input should be a string, not an instance of a subclass of str",
             Self::Enum { .. } => "Input should be {expected}",
             Self::DictType { .. } => "Input should be a valid dictionary",
             Self::FrozenDictType { .. } => "Input should be a valid frozendict",
@@ -351,7 +361,11 @@ impl ErrorType {
 
     /// The rendered message for `input_type`: the template with each
     /// `{field}` replaced, plus the `{expected_plural}` suffix.
-    pub(crate) fn render_message(&self, input_type: ValidationInputType) -> String {
+    pub(crate) fn render_message(
+        &self,
+        input_type: ValidationInputType,
+        tracker: &ResourceTracker,
+    ) -> RunResult<String> {
         let template = match input_type {
             ValidationInputType::Python => self.message_template_python(),
             ValidationInputType::Json => self.message_template_json(),
@@ -359,14 +373,12 @@ impl ErrorType {
         let mut message = template.to_owned();
         for (field, text) in self.message_fields() {
             let placeholder = format!("{{{field}}}");
-            if message.contains(&placeholder) {
-                message = message.replace(&placeholder, &text);
-            }
+            message = replace_field(message, &placeholder, &text, tracker)?;
         }
         if let Some(count) = self.plural_count() {
-            message = message.replace("{expected_plural}", if count == 1 { "" } else { "s" });
+            message = replace_field(message, "{expected_plural}", if count == 1 { "" } else { "s" }, tracker)?;
         }
-        message
+        Ok(message)
     }
 
     /// The count a template's `{expected_plural}` agrees with.
@@ -400,6 +412,20 @@ fn context_display(value: &MontyObject) -> String {
     }
 }
 
+/// Earlier substitutions can introduce further placeholders, so replacements may amplify.
+fn replace_field(message: String, placeholder: &str, text: &str, tracker: &ResourceTracker) -> RunResult<String> {
+    let Some((before, after)) = message.split_once(placeholder) else {
+        return Ok(message);
+    };
+    let mut out = StringBuilder::new(tracker);
+    out.push_str(before)?;
+    for (index, part) in after.split(placeholder).enumerate() {
+        tracker.check_time_every(index)?;
+        out.push_str_parts([text, part])?;
+    }
+    out.finish_raw()
+}
+
 /// A numeric constraint such as `gt`, kept as the number the schema gave.
 pub(crate) type Number = MontyObject;
 
@@ -412,6 +438,11 @@ pub(crate) trait CtxField: Sized {
 
     /// The value as `errors()` reports it.
     fn to_context(&self) -> MontyObject;
+
+    /// Text bytes that will be copied while rendering the field.
+    fn text_size(&self) -> usize {
+        0
+    }
 
     /// The value as the message shows it.
     fn display(&self) -> String {
@@ -443,13 +474,43 @@ fn find_context<'a>(ctx: &'a [(Value, Value)], field: &str, variant: &str, vm: &
 
 impl CtxField for String {
     fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "String", vm, |value, vm| {
-            value.as_str(vm).map(str::to_owned)
-        })
+        let text = find_context(ctx, field, variant, vm)?
+            .as_str(vm)
+            .ok_or_else(|| ExcType::type_error(format!("{variant}: '{field}' context value must be a String")))?;
+        if text.len() >= LARGE_RESULT_THRESHOLD {
+            vm.heap.tracker().check_allocation(text.len())?;
+        }
+        Ok(text.to_owned())
     }
 
     fn to_context(&self) -> MontyObject {
         MontyObject::string(self.clone())
+    }
+
+    fn text_size(&self) -> usize {
+        self.len()
+    }
+
+    fn display(&self) -> String {
+        self.clone()
+    }
+}
+
+impl CtxField for Rc<String> {
+    fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
+        String::from_context(ctx, field, variant, vm).map(Self::new)
+    }
+
+    fn to_context(&self) -> MontyObject {
+        self.as_ref().to_context()
+    }
+
+    fn text_size(&self) -> usize {
+        self.len()
+    }
+
+    fn display(&self) -> String {
+        self.as_ref().clone()
     }
 }
 
@@ -537,6 +598,10 @@ impl CtxField for MontyObject {
     fn to_context(&self) -> MontyObject {
         self.clone()
     }
+
+    fn text_size(&self) -> usize {
+        self.as_ref().as_str().map_or(0, str::len)
+    }
 }
 
 /// The `error` of `value_error` and `assertion_error`: any object, which the
@@ -558,6 +623,10 @@ impl CtxField for ErrorValue {
 
     fn to_context(&self) -> MontyObject {
         self.object.clone()
+    }
+
+    fn text_size(&self) -> usize {
+        self.text.len()
     }
 
     fn display(&self) -> String {

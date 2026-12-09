@@ -7,6 +7,10 @@
 //! (literal choices, dataclass defaults, class objects) are reference-counted
 //! and cycle-collected with it, and the whole arena persists in dumps.
 
+use std::{cell::RefCell, rc::Rc, slice};
+
+use ahash::AHashMap;
+use monty_types::{ResourceError, ResourceTracker};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -14,6 +18,8 @@ use crate::{
     exception_private::RunResult,
     heap::{ContainsHeap, DropWithContext, HeapId},
     intern::StringId,
+    modules::pydantic::MAX_NATIVE_DEPTH,
+    string_builder::StringBuilder,
     value::Value,
 };
 
@@ -70,7 +76,7 @@ pub(crate) struct LiteralValidator {
     /// The choices in declaration order; OWNED references.
     pub(crate) choices: Vec<Value>,
     /// `'a' or 'b'`: the `expected` context of a `literal_error`.
-    pub(crate) expected: String,
+    pub(crate) expected: Rc<String>,
     /// `literal['a','b']`: the validator's name.
     pub(crate) name: String,
 }
@@ -122,6 +128,8 @@ pub(crate) struct NamedTupleValidator {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Arena {
     validators: Vec<Validator>,
+    #[serde(skip)]
+    union_member_names: RefCell<AHashMap<ValidatorId, Rc<String>>>,
 }
 
 impl Arena {
@@ -158,42 +166,79 @@ impl Arena {
     /// pydantic's name for a validator: the type for a leaf, `list[int]` and
     /// the like for containers, the class name for a dataclass. Names are the
     /// `ValidationError` title and the location of a union member's errors.
-    pub(crate) fn name(&self, id: ValidatorId) -> String {
-        match self.get(id) {
-            Validator::Any => "any".to_owned(),
-            Validator::None => "none".to_owned(),
-            Validator::Bool => "bool".to_owned(),
-            Validator::Int => "int".to_owned(),
-            Validator::Float => "float".to_owned(),
-            Validator::Str => "str".to_owned(),
-            Validator::Bytes => "bytes".to_owned(),
-            Validator::DateTime => "datetime".to_owned(),
-            Validator::Date => "date".to_owned(),
-            Validator::Time => "time".to_owned(),
-            Validator::TimeDelta => "timedelta".to_owned(),
-            Validator::Decimal => "decimal".to_owned(),
-            Validator::List(item) => format!("list[{}]", self.name(*item)),
-            Validator::Set(item) => format!("set[{}]", self.name(*item)),
-            Validator::FrozenSet(item) => format!("frozenset[{}]", self.name(*item)),
-            Validator::Tuple { items, variadic } => {
-                let mut names: Vec<String> = items.iter().map(|item| self.name(*item)).collect();
-                if *variadic {
-                    names.push("...".to_owned());
-                }
-                format!("tuple[{}]", names.join(", "))
-            }
-            Validator::Dict { key, value } => {
-                format!("dict[{},{}]", self.name(*key), self.name(*value))
-            }
-            Validator::Union(choices) => {
-                let names: Vec<String> = choices.iter().map(|choice| self.name(*choice)).collect();
-                format!("union[{}]", names.join(","))
-            }
-            Validator::Nullable(inner) => format!("nullable[{}]", self.name(*inner)),
-            Validator::Literal(literal) => literal.name.clone(),
-            Validator::Dataclass(dataclass) => dataclass.name.clone(),
-            Validator::NamedTuple(named_tuple) => format!("call[{}]", named_tuple.name),
+    pub(crate) fn name(&self, id: ValidatorId, tracker: &ResourceTracker) -> RunResult<String> {
+        let mut out = StringBuilder::new(tracker);
+        self.write_name(id, 1, &mut out)?;
+        out.finish_raw()
+    }
+
+    /// Lazily shares each union location label across failed inputs.
+    pub(crate) fn union_member_name(&self, id: ValidatorId, tracker: &ResourceTracker) -> RunResult<Rc<String>> {
+        let mut names = self.union_member_names.borrow_mut();
+        if let Some(name) = names.get(&id) {
+            Ok(Rc::clone(name))
+        } else {
+            let name = Rc::new(self.name(id, tracker)?);
+            names.insert(id, Rc::clone(&name));
+            Ok(name)
         }
+    }
+
+    /// Writes nested names without allocating a temporary string for each member.
+    fn write_name(&self, id: ValidatorId, depth: usize, out: &mut StringBuilder<'_>) -> RunResult<()> {
+        if depth > MAX_NATIVE_DEPTH {
+            return Err(ResourceError::Recursion {
+                limit: MAX_NATIVE_DEPTH,
+                depth,
+            }
+            .into());
+        }
+        let (prefix, items, sep, variadic): (&str, &[ValidatorId], &str, bool) = match self.get(id) {
+            Validator::List(item) => ("list[", slice::from_ref(item), ",", false),
+            Validator::Set(item) => ("set[", slice::from_ref(item), ",", false),
+            Validator::FrozenSet(item) => ("frozenset[", slice::from_ref(item), ",", false),
+            Validator::Tuple { items, variadic } => ("tuple[", items, ", ", *variadic),
+            Validator::Union(choices) => ("union[", choices, ",", false),
+            Validator::Nullable(inner) => ("nullable[", slice::from_ref(inner), ",", false),
+            Validator::Dict { key, value } => {
+                out.push_str("dict[")?;
+                self.write_name(*key, depth + 1, out)?;
+                out.push(',')?;
+                self.write_name(*value, depth + 1, out)?;
+                return Ok(out.push(']')?);
+            }
+            leaf => {
+                return Ok(out.push_str(match leaf {
+                    Validator::Any => "any",
+                    Validator::None => "none",
+                    Validator::Bool => "bool",
+                    Validator::Int => "int",
+                    Validator::Float => "float",
+                    Validator::Str => "str",
+                    Validator::Bytes => "bytes",
+                    Validator::DateTime => "datetime",
+                    Validator::Date => "date",
+                    Validator::Time => "time",
+                    Validator::TimeDelta => "timedelta",
+                    Validator::Decimal => "decimal",
+                    Validator::Literal(literal) => &literal.name,
+                    Validator::Dataclass(dataclass) => &dataclass.name,
+                    Validator::NamedTuple(named_tuple) => &named_tuple.name,
+                    _ => unreachable!("container names are handled above"),
+                })?);
+            }
+        };
+        out.push_str(prefix)?;
+        for (index, item) in items.iter().enumerate() {
+            if index != 0 {
+                out.push_str(sep)?;
+            }
+            self.write_name(*item, depth + 1, out)?;
+        }
+        if variadic {
+            out.push_str(", ...")?;
+        }
+        Ok(out.push(']')?)
     }
 
     /// Invokes `on_child` for every heap id the arena owns (GC trace hook).
@@ -226,6 +271,7 @@ impl Arena {
                 .iter()
                 .map(|validator| validator.clone_with_heap(vm))
                 .collect(),
+            union_member_names: RefCell::default(),
         })
     }
 }

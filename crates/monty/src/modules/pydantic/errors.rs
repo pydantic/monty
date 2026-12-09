@@ -11,13 +11,14 @@
 
 use std::{
     fmt::{self, Write},
+    rc::Rc,
     sync::Arc,
 };
 
 use jiter::JiterError;
 use monty_types::{
-    ExcData, LocItem, MontyObject, PydanticUserErrorData, ResourceError, ResourceTracker, ValidationErrorData,
-    ValidationInputType, ValidationLineError,
+    ExcData, LARGE_RESULT_THRESHOLD, LocItem, MontyObject, PydanticUserErrorData, ResourceError, ResourceTracker,
+    ValidationErrorData, ValidationInputType, ValidationLineError,
     unstable::{self, MontyNode},
 };
 use num_bigint::Sign;
@@ -44,10 +45,10 @@ use crate::{
 
 /// The documentation link every line error ends with, for the pydantic
 /// version whose messages the catalogue copies.
-pub(crate) const ERROR_URL_PREFIX: &str = "https://errors.pydantic.dev/2.13/v/";
+pub(crate) const ERROR_URL_PREFIX: &str = "https://errors.pydantic.dev/2.14/v/";
 
 /// The documentation link a `PydanticUserError` with a `code` ends with.
-const USER_ERROR_URL_PREFIX: &str = "https://errors.pydantic.dev/2.13/u/";
+const USER_ERROR_URL_PREFIX: &str = "https://errors.pydantic.dev/2.14/u/";
 
 /// The fixed `code` of `PydanticSchemaGenerationError`.
 pub(crate) const SCHEMA_GENERATION_CODE: &str = "schema-for-unknown-type";
@@ -60,8 +61,32 @@ pub(crate) const SCHEMA_GENERATION_CODE: &str = "schema-for-unknown-type";
 #[derive(Debug)]
 pub(crate) struct LineError {
     pub(crate) error_type: ErrorType,
-    loc: Vec<LocItem>,
+    loc: Vec<PendingLoc>,
     input: Value,
+}
+
+/// A location step held while collecting errors. Union labels share their schema text.
+#[derive(Debug)]
+enum PendingLoc {
+    Item(LocItem),
+    UnionMember(Rc<String>),
+}
+
+impl PendingLoc {
+    fn text_len(&self) -> usize {
+        match self {
+            Self::Item(LocItem::Index(_)) => 0,
+            Self::Item(LocItem::Key(key)) => key.len(),
+            Self::UnionMember(name) => name.len(),
+        }
+    }
+
+    fn materialize(&self) -> LocItem {
+        match self {
+            Self::Item(item) => item.clone(),
+            Self::UnionMember(name) => LocItem::Key(name.as_ref().clone()),
+        }
+    }
 }
 
 impl LineError {
@@ -76,8 +101,30 @@ impl LineError {
 
     /// Prefixes the location with the enclosing container's step.
     pub(crate) fn with_outer_loc(mut self, item: LocItem) -> Self {
-        self.loc.push(item);
+        self.loc.push(PendingLoc::Item(item));
         self
+    }
+
+    /// Prefixes the location with a shared union member label.
+    pub(crate) fn with_union_member(mut self, name: &Rc<String>) -> Self {
+        self.loc.push(PendingLoc::UnionMember(Rc::clone(name)));
+        self
+    }
+
+    /// Preflights large copies made before the next batched memory poll.
+    fn check_text_allocation(&self, tracker: &ResourceTracker) -> Result<(), ResourceError> {
+        // Context conversion, message fields and replacement buffers can coexist.
+        let bytes = self
+            .loc
+            .iter()
+            .fold(self.error_type.context_text_size().saturating_mul(4), |sum, item| {
+                sum.saturating_add(item.text_len())
+            });
+        // Keep 64 unchecked lines below the worker's hard-limit headroom.
+        if bytes >= 32 * 1024 {
+            tracker.check_allocation(bytes)?;
+        }
+        Ok(())
     }
 
     /// Replaces the error type, keeping the location and input.
@@ -156,7 +203,7 @@ impl<C: ContainsHeap> DropWithContext<C> for LineError {
 }
 
 /// Builds the `ValidationError` for `lines`, snapshotting each input under one
-/// shared budget. Fails only with a resource error raised while snapshotting.
+/// shared budget and checking bulk allocations before materializing error text.
 fn build(
     title: &str,
     input_type: ValidationInputType,
@@ -166,22 +213,29 @@ fn build(
 ) -> RunResult<SimpleException> {
     defer_drop!(lines, vm);
     let mut snapshotter = Snapshotter::new();
+    vm.heap
+        .tracker()
+        .check_allocation(lines.len().saturating_mul(size_of::<ValidationLineError>()))?;
     let mut line_errors = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(index)?;
+        line.check_text_allocation(vm.heap.tracker())?;
         let error_type = &line.error_type;
         line_errors.push(ValidationLineError {
-            msg: error_type.render_message(input_type),
+            msg: error_type.render_message(input_type, vm.heap.tracker())?,
             ctx: error_type
                 .context()
                 .into_iter()
                 .map(|(key, value)| (key.to_owned(), value))
                 .collect(),
             error_type: error_type.type_str().to_owned(),
-            loc: line.loc.iter().rev().cloned().collect(),
+            loc: line.loc.iter().rev().map(PendingLoc::materialize).collect(),
             input_type_name: type_name(&line.input, vm),
             input: snapshotter.snapshot(&line.input, vm)?,
         });
+    }
+    if title.len() >= LARGE_RESULT_THRESHOLD {
+        vm.heap.tracker().check_allocation(title.len())?;
     }
     let data = ValidationErrorData {
         title: title.to_owned(),
@@ -216,8 +270,22 @@ fn display(data: &ValidationErrorData, hide_input: bool, tracker: &ResourceTrack
 /// line, the message with its type, input and input type, then the URL.
 fn pretty_line(out: &mut impl Write, line: &ValidationLineError, hide_input: bool) {
     if !line.loc.is_empty() {
-        let loc: Vec<String> = line.loc.iter().map(loc_item_display).collect();
-        let _ = out.write_str(&loc.join("."));
+        for (index, item) in line.loc.iter().enumerate() {
+            if index != 0 {
+                let _ = out.write_char('.');
+            }
+            match item {
+                LocItem::Key(key) if key.contains('.') => {
+                    let _ = write!(out, "`{key}`");
+                }
+                LocItem::Key(key) => {
+                    let _ = out.write_str(key);
+                }
+                LocItem::Index(index) => {
+                    let _ = write!(out, "{index}");
+                }
+            }
+        }
         let _ = out.write_char('\n');
     }
     let _ = out.write_str("  ");
@@ -267,15 +335,6 @@ fn shorten_leaf(input: &MontyObject) -> Option<MontyObject> {
             ))
         }
         _ => None,
-    }
-}
-
-/// A location step as the dotted path shows it: a key holding a dot is quoted.
-fn loc_item_display(item: &LocItem) -> String {
-    match item {
-        LocItem::Key(key) if key.contains('.') => format!("`{key}`"),
-        LocItem::Key(key) => key.clone(),
-        LocItem::Index(index) => index.to_string(),
     }
 }
 
@@ -448,7 +507,7 @@ pub(crate) fn json_indent(indent: &Value, vm: &VM<'_>) -> RunResult<Option<usize
         Value::Int(n) => usize::try_from(*n).map(Some).map_err(|_| overflow(*n < 0)),
         other => match other.as_long_int(vm) {
             Some(n) => n.to_usize().map(Some).ok_or_else(|| overflow(n.sign() == Sign::Minus)),
-            None => Err(ExcType::type_error_arg_not_integer("indent", &other.py_type_name(vm))),
+            None => Err(ExcType::type_error_not_integer(&other.py_type_name(vm))),
         },
     }
 }
@@ -459,21 +518,17 @@ fn includes(url: Value, context: Value, input: Value, vm: &mut VM<'_>) -> RunRes
     defer_drop!(context, vm);
     defer_drop!(input, vm);
     Ok(Includes {
-        url: bool_arg("include_url", url, vm)?,
-        context: bool_arg("include_context", context, vm)?,
-        input: bool_arg("include_input", input, vm)?,
+        url: bool_arg(url, vm)?,
+        context: bool_arg(context, vm)?,
+        input: bool_arg(input, vm)?,
     })
 }
 
 /// A `bool` argument as PyO3 extracts one: no truthiness, only `True` or `False`.
-pub(crate) fn bool_arg(name: &str, value: &Value, vm: &VM<'_>) -> RunResult<bool> {
+pub(crate) fn bool_arg(value: &Value, vm: &VM<'_>) -> RunResult<bool> {
     match value {
         Value::Bool(flag) => Ok(*flag),
-        other => Err(ExcType::type_error_arg_not_instance(
-            name,
-            &other.py_type_name(vm),
-            "bool",
-        )),
+        other => Err(ExcType::type_error_not_instance(&other.py_type_name(vm), "bool")),
     }
 }
 
@@ -639,7 +694,7 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
     defer_drop!(input_type, vm);
     defer_drop!(hide_input, vm);
     let entries = list_items(line_errors, vm)
-        .ok_or_else(|| ExcType::type_error_arg_not_instance("line_errors", &line_errors.py_type_name(vm), "list"))?;
+        .ok_or_else(|| ExcType::type_error_not_instance(&line_errors.py_type_name(vm), "list"))?;
     defer_drop!(entries, vm);
     let mode = match input_type {
         None => None,
@@ -647,12 +702,12 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
             value
                 .as_str(vm)
                 .map(str::to_owned)
-                .ok_or_else(|| ExcType::type_error_arg_not_instance("input_type", &value.py_type_name(vm), "str"))?,
+                .ok_or_else(|| ExcType::type_error_not_instance(&value.py_type_name(vm), "str"))?,
         ),
     };
     let hide_input = match hide_input {
         None => false,
-        Some(value) => bool_arg("hide_input", value, vm)?,
+        Some(value) => bool_arg(value, vm)?,
     };
     let title = title
         .as_str(vm)
@@ -726,11 +781,15 @@ fn line_from_dict(entry: &Value, vm: &mut VM<'_>) -> RunResult<LineError> {
 }
 
 /// A `loc` list or tuple as innermost-first steps.
-fn loc_items(loc: &Value, vm: &mut VM<'_>) -> RunResult<Vec<LocItem>> {
+fn loc_items(loc: &Value, vm: &mut VM<'_>) -> RunResult<Vec<PendingLoc>> {
     let items = sequence_items(loc, vm)
         .ok_or_else(|| ExcType::type_error("Location must be a list or tuple of strings and ints"))?;
     defer_drop!(items, vm);
-    items.iter().rev().map(|item| loc_item(item, vm)).collect()
+    items
+        .iter()
+        .rev()
+        .map(|item| loc_item(item, vm).map(PendingLoc::Item))
+        .collect()
 }
 
 /// One location step as pydantic keeps it: a string, an int (a bool as `0` /

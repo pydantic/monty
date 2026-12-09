@@ -1839,6 +1839,16 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "src = b'\\xff' * (11 * 1024 * 1024)\nstr(src, 'latin-1')",
             24 * 1024 * 1024,
         ),
+        // Each line error materializes the shared Literal expectation in its message and context.
+        (
+            "from pydantic import TypeAdapter\nfrom typing import Literal\nexpected = 'x' * (512 * 1024)\nTypeAdapter(list[Literal[expected]]).validate_python([None] * 128)",
+            24 * 1024 * 1024,
+        ),
+        // A union member label also needs a separate copy in every stored error location.
+        (
+            "from pydantic import TypeAdapter\nfrom typing import Literal\nexpected = 'x' * (512 * 1024)\nTypeAdapter(list[list[Literal[expected]] | int]).validate_python([None] * 128)",
+            24 * 1024 * 1024,
+        ),
         // Async cases carry storage the guest never sees: the wait input list,
         // one wait slot per input, fanned-out exception copies and timer
         // storage. Their payload is sized against their own budget so the

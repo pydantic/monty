@@ -1,12 +1,12 @@
 # `pydantic` module
 
-Monty bundles a native subset of [pydantic](https://docs.pydantic.dev/) 2.13: `TypeAdapter`
+Monty bundles a native subset of [pydantic](https://docs.pydantic.dev/) 2.14.4: `TypeAdapter`
 validates sandbox values against type hints with pydantic's own error messages, and
 `ValidationError` reports them as pydantic does.
 Validation runs in Rust and never enters the sandbox except to call a dataclass's `default_factory`
 or `__post_init__`.
 The messages, `errors()` output and `str()` format are copied from pydantic-core, and the
-`url` entries name pydantic 2.13.
+`url` entries name pydantic 2.14.
 
 ## Names defined
 
@@ -48,12 +48,13 @@ The messages, `errors()` output and `str()` format are copied from pydantic-core
 `list[T]`, `set[T]`, `frozenset[T]`, `tuple[A, B]`, `tuple[T, ...]`, `dict[K, V]`, `X | Y`, `Optional[X]`,
 `Literal[...]`, `datetime`, `date`, `time`, `timedelta`, `Decimal`, a stdlib `@dataclass` and a
 `collections.namedtuple` class, and `typing.List`, `Set`, `FrozenSet`, `Tuple`, `Dict` and `Mapping` (bare
-or parameterised, validated as the builtin; `Mapping[K, V]` builds a `dict`), at any nesting, including a dataclass whose fields name the class again.
+or parameterised, validated as the builtin; `Mapping[K, V]` builds a `dict`), including a dataclass whose fields name the class again.
 The bare `list`, `set`, `frozenset`, `tuple` and `dict` take `Any` items.
 For a namedtuple, `validate_json` reads an object as keyword arguments or an array as positional arguments.
 Any other hint raises `PydanticSchemaGenerationError` with pydantic's message, and a generic with the wrong
 number of arguments (`dict[int]`) the `TypeError` pydantic raises. Divergences:
 
+- **Deep type hints raise `RecursionError`.** Building a schema is limited to 64 nested levels or Monty's configured recursion limit, whichever is reached first.
 - **A string hint is not evaluated.** `TypeAdapter('int')` and `TypeAdapter(list['Foo'])` raise
     `PydanticSchemaGenerationError` where pydantic resolves the name in the caller's module.
     A forward reference inside a dataclass field is resolved, through `typing.get_type_hints`.
@@ -90,7 +91,8 @@ Divergences:
     `TzInfo` class; the offsets and comparisons agree, the reprs do not.
 - **Sequences accepted for `list` are `list`, `tuple`, `set`, `frozenset` and `deque`**, plus a namedtuple
     for `tuple`; pydantic also accepts any other non-string iterable (a generator, a `dict_keys` view).
-- **An input mapping must be a `dict`.** pydantic accepts any `Mapping` for `dict[K, V]` and dataclass fields.
+- **An input mapping must be a `dict`.** pydantic accepts other mappings too.
+- **Namedtuple positionals** accept Python lists, tuples, sets, frozensets and deques; pydantic also accepts other non-string iterables.
 - **`__post_init__` and `default_factory` cannot suspend.** They run through the synchronous call path, so an
     external or OS call inside one raises `NotImplementedError` (see [dataclasses.md](dataclasses.md)).
 - **A `ValueError` raised in `__post_init__` propagates as itself**, where pydantic wraps it in a
@@ -105,9 +107,9 @@ Divergences:
     occurrence read when the field was next in declaration order is validated at once, so its nested
     `__post_init__` can run even though a later occurrence replaces it; pydantic validates only the last.
 - **Set results iterate in insertion order**, as Monty's sets do, where CPython's order depends on hashes.
-- **The recursion guard is keyed on identity**: a list that contains itself reports `recursion_loop`,
-    like pydantic, but a deeply nested input hits Monty's recursion limit (`RecursionError`) rather than
-    pydantic's 255-level `recursion_loop` error.
+- **Cycles report `recursion_loop`**, as in pydantic.
+    Deeply nested validation raises `RecursionError` at 64 validator levels or when Monty's configured recursion limit is reached, whichever comes first.
+    Pydantic reports `recursion_depth_exceeded` when it reaches its own depth limit.
 
 ## Serialisation
 
@@ -137,7 +139,7 @@ Divergences:
 
 `str(exc)`, `repr(exc)`, `exc.title`, `exc.error_count()`, `exc.errors(include_url=, include_context=, include_input=)`,
 `exc.json(indent=, include_url=, include_context=, include_input=)` and `ValidationError.from_exception_data(...)`
-match pydantic, including the `For further information visit https://errors.pydantic.dev/2.13/v/...` lines.
+match pydantic, including the `For further information visit https://errors.pydantic.dev/2.14/v/...` lines.
 Divergences:
 
 - **Inputs in `errors()` are snapshots.** The exception stores a copy of each failing input: scalars,
@@ -147,6 +149,7 @@ Divergences:
     Text and number payloads of 1 MiB or more can raise `MemoryError` when snapshotted, where pydantic keeps a reference.
     One exception's snapshots share a budget of about 32,000 nodes and 4 MiB of text and integer payloads.
     Past that budget, Monty cuts off the rest of each container and every later input as the string `'...'`.
+    It also cuts off a nested snapshot after 64 levels or at the configured recursion limit.
 - **`exc.args` is `()`**, as for a `ValidationError` pydantic raises; one built by `from_exception_data` also
     has `()`, where pydantic's is `(title, line_errors, input_type, hide_input)`.
 - **An input's `__repr__` runs when the error is raised**, not when `str(exc)` is first read, because the
@@ -157,6 +160,7 @@ Divergences:
     raises `AttributeError`, and `hasattr` returns `False` (see [builtins.md](builtins.md)).
 - **An empty `ctx` is dropped**: `'ctx': {}` on a type that takes no context is left out of `errors()`, where
     pydantic reports `'ctx': {}`.
+- **Argument extraction errors omit PyO3's exception notes**, such as `while processing 'line_errors'`.
 - **A non-`str` title raises `TypeError`** (`argument 'title': 'int' object is not an instance of 'str'`),
     where pydantic panics.
 - **`ValidationError('msg')` builds a plain exception** with no line errors; its `errors()` raises

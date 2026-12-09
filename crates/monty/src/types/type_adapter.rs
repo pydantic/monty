@@ -9,7 +9,7 @@
 
 use std::{cell::RefCell, fmt::Write, mem, rc::Rc};
 
-use jiter::{Jiter, JiterError, JiterErrorType, JsonErrorType};
+use jiter::Jiter;
 use monty_types::ValidationInputType;
 use serde::{Deserialize, Serialize};
 
@@ -46,7 +46,7 @@ pub(crate) struct TypeAdapter {
     arena: Rc<Arena>,
     root: ValidatorId,
     /// The root validator's name: the `ValidationError` title.
-    title: String,
+    title: Rc<String>,
     /// The hint the adapter was built from, an OWNED reference; `repr()`
     /// displays it on demand, as pydantic's `__repr__` does.
     hint: Value,
@@ -98,8 +98,8 @@ impl TypeAdapter {
         let mut arena = DropGuard::new(Arena::default(), vm);
         let (arena_mut, vm) = arena.as_parts_mut();
         let root = build::build(hint_value, arena_mut, vm)?;
+        let title = Rc::new(arena_mut.name(root, vm.heap.tracker())?);
         let (arena, _) = arena.into_parts();
-        let title = arena.name(root);
         let (hint, vm) = hint.into_parts();
         let adapter = Self {
             arena: Rc::new(arena),
@@ -179,9 +179,9 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
     /// validation can run Python without borrowing the heap entry. The method
     /// call holding `self` keeps the adapter, and so the values its arena
     /// owns, alive while the handle exists.
-    fn arena_handle(&self, vm: &VM<'h>) -> (Rc<Arena>, ValidatorId, String) {
+    fn arena_handle(&self, vm: &VM<'h>) -> (Rc<Arena>, ValidatorId, Rc<String>) {
         let this = self.get(vm.heap);
-        (Rc::clone(&this.arena), this.root, this.title.clone())
+        (Rc::clone(&this.arena), this.root, Rc::clone(&this.title))
     }
 
     /// A new adapter over a copy of this one's validators, for `copy.copy`
@@ -191,7 +191,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
         let adapter = TypeAdapter {
             arena: Rc::new(this.arena.clone_with_heap(vm)?),
             root: this.root,
-            title: this.title.clone(),
+            title: Rc::clone(&this.title),
             hint: this.hint.clone_with_heap(vm.heap),
         };
         Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
@@ -308,26 +308,12 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
         });
         result.map_err(|err| match err {
             ValError::Json(err) => {
-                let description = json_error_description(err, &parser.borrow());
+                let description = err.description(&parser.borrow());
                 json_invalid_error(&title, description, data.clone_with_heap(vm.heap), vm)
             }
             other => into_run_error(other, &title, ValidationInputType::Json, vm),
         })
     }
-}
-
-/// The message of a JSON syntax error, positioned as pydantic-core reports it.
-///
-/// jiter 0.19 points an invalid UTF-8 error at the first bad byte, while the
-/// jiter pydantic-core ships points one byte past it.
-fn json_error_description(mut err: JiterError, parser: &Jiter) -> String {
-    if matches!(
-        err.error_type,
-        JiterErrorType::JsonError(JsonErrorType::InvalidUnicodeCodePoint)
-    ) {
-        err.index += 1;
-    }
-    err.description(parser)
 }
 
 /// The bytes of a `str` or `bytes` document, or `None` for any other value.
@@ -499,18 +485,18 @@ impl DumpCommon {
             }
         }
         if !matches!(by_alias, Value::None) {
-            bool_arg("by_alias", by_alias, vm)?;
+            bool_arg(by_alias, vm)?;
         }
-        bool_arg("round_trip", round_trip, vm)?;
+        bool_arg(round_trip, vm)?;
         check_warnings(warnings, vm)?;
-        let exclude_none = bool_arg("exclude_none", exclude_none, vm)?;
+        let exclude_none = bool_arg(exclude_none, vm)?;
         for (name, value) in [
             ("exclude_unset", exclude_unset),
             ("exclude_defaults", exclude_defaults),
             ("exclude_computed_fields", exclude_computed_fields),
             ("serialize_as_any", serialize_as_any),
         ] {
-            if bool_arg(name, value, vm)? {
+            if bool_arg(value, vm)? {
                 return Err(unsupported_argument(function, name));
             }
         }
@@ -606,7 +592,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
             context,
         };
         let indent = json_indent(indent, vm)?;
-        let ensure_ascii = bool_arg("ensure_ascii", ensure_ascii, vm)?;
+        let ensure_ascii = bool_arg(ensure_ascii, vm)?;
         let options = common.check("TypeAdapter.dump_json", Mode::Json, vm)?;
         let (arena, root, _) = self.arena_handle(vm);
         serialize::dump_json(&arena, root, instance, options, indent, ensure_ascii, vm)
@@ -619,11 +605,7 @@ fn dump_mode(mode: &Value, vm: &VM<'_>) -> RunResult<Mode> {
         (Value::None, _) => Ok(Mode::Python),
         (_, Some("json")) => Ok(Mode::Json),
         (_, Some(_)) => Ok(Mode::Python),
-        (other, None) => Err(ExcType::type_error_arg_not_instance(
-            "mode",
-            &other.py_type_name(vm),
-            "str",
-        )),
+        (other, None) => Err(ExcType::type_error_not_instance(&other.py_type_name(vm), "str")),
     }
 }
 
@@ -644,7 +626,7 @@ fn check_warnings(value: &Value, vm: &VM<'_>) -> RunResult<()> {
         (_, text) => {
             let cause = if text.is_some() { "ValueError" } else { "TypeError" };
             Err(ExcType::type_error(format!(
-                "argument 'warnings': failed to extract enum WarningsArg ('Bool | Literal')\n\
+                "failed to extract enum WarningsArg ('Bool | Literal')\n\
                  - variant Bool (Bool): TypeError: failed to extract field WarningsArg::Bool.0, \
                  caused by TypeError: {} is not an instance of 'bool'\n\
                  - variant Literal (Literal): TypeError: failed to extract field WarningsArg::Literal.0, \
@@ -710,7 +692,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
 fn strict_flag(value: &Value, vm: &VM<'_>) -> RunResult<bool> {
     match value {
         Value::None => Ok(false),
-        other => bool_arg("strict", other, vm),
+        other => bool_arg(other, vm),
     }
 }
 
@@ -725,7 +707,7 @@ fn allow_partial(function: &str, value: &Value, vm: &VM<'_>) -> RunResult<()> {
             Err(unsupported_argument(function, "experimental_allow_partial"))
         }
         (_, Some(_)) => Err(ExcType::value_error(MESSAGE)),
-        _ => Err(ExcType::type_error(format!("argument 'allow_partial': {MESSAGE}"))),
+        _ => Err(ExcType::type_error(MESSAGE)),
     }
 }
 

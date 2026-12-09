@@ -484,7 +484,14 @@ impl Input for PyInput {
     fn arguments_shape(&self, vm: &VM<'_>) -> ArgumentsShape {
         match self.heap_data(vm) {
             Some(HeapData::Dict(_)) => ArgumentsShape::Keywords,
-            Some(HeapData::List(_) | HeapData::Tuple(_) | HeapData::NamedTuple(_)) => ArgumentsShape::Positional,
+            Some(
+                HeapData::List(_)
+                | HeapData::Tuple(_)
+                | HeapData::NamedTuple(_)
+                | HeapData::Set(_)
+                | HeapData::FrozenSet(_)
+                | HeapData::Deque(_),
+            ) => ArgumentsShape::Positional,
             _ => ArgumentsShape::Other,
         }
     }

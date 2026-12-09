@@ -26,6 +26,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, HeapData, HeapId, HeapReadOutput},
+    modules::pydantic::MAX_NATIVE_DEPTH,
     object_bridge::MontyObjectExt,
     types::{PyTrait, date as date_type, datetime as datetime_type, time as time_type, timedelta as timedelta_type},
     value::Value,
@@ -77,7 +78,7 @@ impl Snapshotter {
             return Ok(truncated());
         }
         self.nodes -= 1;
-        let Ok(mut guard) = vm.recursion_guard() else {
+        let Ok(mut guard) = vm.recursion_guard_capped(MAX_NATIVE_DEPTH) else {
             return Ok(truncated());
         };
         let vm = &mut *guard;
@@ -103,8 +104,129 @@ impl Snapshotter {
         self.text = self.text.saturating_sub(len);
     }
 
-    /// The node for `value`, its children snapshotted through `self`.
+    /// The node for `value`, keeping scalar temporaries off the recursive path.
     fn snapshot_node(&mut self, value: &Value, vm: &mut VM<'_>) -> RunResult<MontyObject> {
+        let Value::Ref(id) = value else {
+            return self.snapshot_immediate(value, vm);
+        };
+        Ok(match vm.heap.read(*id) {
+            HeapReadOutput::List(list) => {
+                let items = list.get(vm.heap).items();
+                let (len, children) = (items.len(), items.cloned(vm.heap).take(self.nodes).collect());
+                MontyObject::list(self.snapshot_all(children, len, vm)?)
+            }
+            HeapReadOutput::Tuple(tuple) => {
+                let items = tuple.get(vm.heap).as_slice();
+                let (len, children) = (items.len(), self.clone_prefix(items.iter(), vm.heap));
+                MontyObject::tuple(self.snapshot_all(children, len, vm)?)
+            }
+            HeapReadOutput::Set(set) => {
+                let set = set.get(vm.heap);
+                let (len, children) = (set.len(), self.clone_prefix(set.iter(), vm.heap));
+                MontyObject::set(self.snapshot_all(children, len, vm)?)
+            }
+            HeapReadOutput::FrozenSet(set) => {
+                let set = set.get(vm.heap);
+                let (len, children) = (set.len(), self.clone_prefix(set.storage().iter(), vm.heap));
+                MontyObject::frozenset(self.snapshot_all(children, len, vm)?)
+            }
+            HeapReadOutput::Dict(dict) => {
+                let dict = dict.get(vm.heap);
+                let len = dict.len();
+                let pairs: Vec<(Value, Value)> = dict
+                    .iter()
+                    .take(self.nodes)
+                    .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap)))
+                    .collect();
+                MontyObject::dict(self.snapshot_pairs(pairs, len, vm)?)
+            }
+            HeapReadOutput::NamedTuple(nt) => {
+                let nt = nt.get(vm.heap);
+                let type_name = nt.name(vm.heap, vm.interns).to_owned();
+                let field_names: Vec<String> = nt
+                    .field_names()
+                    .iter()
+                    .map(|name| name.as_str(vm.heap, vm.interns).to_owned())
+                    .collect();
+                self.charge(type_name.len() + field_names.iter().map(String::len).sum::<usize>());
+                let items = nt.items();
+                let (len, children) = (items.len(), self.clone_prefix(items.iter(), vm.heap));
+                let items = self.snapshot_all(children, len, vm)?;
+                if items.len() == field_names.len() {
+                    MontyObject::named_tuple(type_name, field_names, items)
+                } else {
+                    // Cut short, it no longer fits its fields.
+                    MontyObject::tuple(items)
+                }
+            }
+            leaf => return self.snapshot_heap_leaf(leaf, value, vm),
+        })
+    }
+
+    /// Snapshots a heap value that does not descend into children.
+    #[inline(never)]
+    fn snapshot_heap_leaf<'h>(
+        &mut self,
+        leaf: HeapReadOutput<'h>,
+        value: &Value,
+        vm: &mut VM<'h>,
+    ) -> RunResult<MontyObject> {
+        let tracker = vm.heap.tracker();
+        Ok(match leaf {
+            HeapReadOutput::Str(s) => self.string(s.get(vm.heap).as_str(), tracker)?,
+            HeapReadOutput::Bytes(b) => self.bytes(b.get(vm.heap).as_slice(), tracker)?,
+            HeapReadOutput::LongInt(li) => self.bigint(li.get(vm.heap).inner(), tracker)?,
+            HeapReadOutput::Date(d) => MontyObject::date(date_type::to_monty_date(*d.get(vm.heap))),
+            HeapReadOutput::DateTime(dt) => {
+                let dt = dt.get(vm.heap);
+                self.copy_text(dt.timezone_name().map_or(0, str::len), tracker)?;
+                match datetime_type::to_monty_datetime(dt) {
+                    Some(datetime) => MontyObject::datetime(datetime),
+                    None => self.repr(value, vm)?,
+                }
+            }
+            HeapReadOutput::Time(t) => {
+                let t = t.get(vm.heap);
+                if let Some(id) = t.tzinfo_ref()
+                    && let HeapData::TimeZone(tz) = vm.heap.get(id)
+                {
+                    self.copy_text(tz.name.as_ref().map_or(0, String::len), tracker)?;
+                }
+                MontyObject::time(time_type::to_monty_time(t, vm.heap))
+            }
+            HeapReadOutput::TimeDelta(td) => {
+                MontyObject::timedelta(timedelta_type::to_monty_timedelta(td.get(vm.heap)))
+            }
+            HeapReadOutput::Decimal(d) => {
+                let decimal = d.get(vm.heap);
+                let digits = usize::try_from(decimal.digits()).unwrap_or(usize::MAX);
+                // Scientific notation adds at most a sign, point and an i64 exponent.
+                check_large_text(digits.saturating_add(24), tracker)?;
+                let text = decimal.to_sci_string(false, true);
+                self.charge(text.len());
+                MontyObject::decimal(text)
+            }
+            HeapReadOutput::Complex(c) => {
+                let c = c.get(vm.heap);
+                MontyObject::complex(c.real, c.imag)
+            }
+            HeapReadOutput::Exception(exc) => {
+                let exc = exc.get(vm.heap);
+                self.copy_text(exc.arg().map_or(0, String::len), vm.heap.tracker())?;
+                MontyObject::exception(exc.exc_type(), exc.arg().cloned())
+            }
+            HeapReadOutput::Path(path) => {
+                let path = path.get(vm.heap).as_str();
+                self.copy_text(path.len(), vm.heap.tracker())?;
+                MontyObject::path(path)
+            }
+            _ => self.repr(value, vm)?,
+        })
+    }
+
+    /// Snapshots a value that is not stored on the heap.
+    #[inline(never)]
+    fn snapshot_immediate(&mut self, value: &Value, vm: &mut VM<'_>) -> RunResult<MontyObject> {
         let tracker = vm.heap.tracker();
         Ok(match value {
             Value::None => MontyObject::none(),
@@ -115,105 +237,6 @@ impl Snapshotter {
             Value::InlineString(text) => self.string(text.as_str(), tracker)?,
             Value::InternBytes(id) => self.bytes(vm.interns.get_bytes(*id), tracker)?,
             Value::InternLongInt(id) => self.bigint(vm.interns.get_long_int(*id), tracker)?,
-            Value::Ref(id) => match vm.heap.read(*id) {
-                HeapReadOutput::Str(s) => self.string(s.get(vm.heap).as_str(), tracker)?,
-                HeapReadOutput::Bytes(b) => self.bytes(b.get(vm.heap).as_slice(), tracker)?,
-                HeapReadOutput::LongInt(li) => self.bigint(li.get(vm.heap).inner(), tracker)?,
-                HeapReadOutput::List(list) => {
-                    let items = list.get(vm.heap).items();
-                    let (len, children) = (items.len(), items.cloned(vm.heap).take(self.nodes).collect());
-                    MontyObject::list(self.snapshot_all(children, len, vm)?)
-                }
-                HeapReadOutput::Tuple(tuple) => {
-                    let items = tuple.get(vm.heap).as_slice();
-                    let (len, children) = (items.len(), self.clone_prefix(items.iter(), vm.heap));
-                    MontyObject::tuple(self.snapshot_all(children, len, vm)?)
-                }
-                HeapReadOutput::Set(set) => {
-                    let set = set.get(vm.heap);
-                    let (len, children) = (set.len(), self.clone_prefix(set.iter(), vm.heap));
-                    MontyObject::set(self.snapshot_all(children, len, vm)?)
-                }
-                HeapReadOutput::FrozenSet(set) => {
-                    let set = set.get(vm.heap);
-                    let (len, children) = (set.len(), self.clone_prefix(set.storage().iter(), vm.heap));
-                    MontyObject::frozenset(self.snapshot_all(children, len, vm)?)
-                }
-                HeapReadOutput::Dict(dict) => {
-                    let dict = dict.get(vm.heap);
-                    let len = dict.len();
-                    let pairs: Vec<(Value, Value)> = dict
-                        .iter()
-                        .take(self.nodes)
-                        .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap)))
-                        .collect();
-                    MontyObject::dict(self.snapshot_pairs(pairs, len, vm)?)
-                }
-                HeapReadOutput::NamedTuple(nt) => {
-                    let nt = nt.get(vm.heap);
-                    let type_name = nt.name(vm.heap, vm.interns).to_owned();
-                    let field_names: Vec<String> = nt
-                        .field_names()
-                        .iter()
-                        .map(|name| name.as_str(vm.heap, vm.interns).to_owned())
-                        .collect();
-                    self.charge(type_name.len() + field_names.iter().map(String::len).sum::<usize>());
-                    let items = nt.items();
-                    let (len, children) = (items.len(), self.clone_prefix(items.iter(), vm.heap));
-                    let items = self.snapshot_all(children, len, vm)?;
-                    if items.len() == field_names.len() {
-                        MontyObject::named_tuple(type_name, field_names, items)
-                    } else {
-                        // Cut short, it no longer fits its fields.
-                        MontyObject::tuple(items)
-                    }
-                }
-                HeapReadOutput::Date(d) => MontyObject::date(date_type::to_monty_date(*d.get(vm.heap))),
-                HeapReadOutput::DateTime(dt) => {
-                    let dt = dt.get(vm.heap);
-                    self.copy_text(dt.timezone_name().map_or(0, str::len), tracker)?;
-                    match datetime_type::to_monty_datetime(dt) {
-                        Some(datetime) => MontyObject::datetime(datetime),
-                        None => self.repr(value, vm)?,
-                    }
-                }
-                HeapReadOutput::Time(t) => {
-                    let t = t.get(vm.heap);
-                    if let Some(id) = t.tzinfo_ref()
-                        && let HeapData::TimeZone(tz) = vm.heap.get(id)
-                    {
-                        self.copy_text(tz.name.as_ref().map_or(0, String::len), tracker)?;
-                    }
-                    MontyObject::time(time_type::to_monty_time(t, vm.heap))
-                }
-                HeapReadOutput::TimeDelta(td) => {
-                    MontyObject::timedelta(timedelta_type::to_monty_timedelta(td.get(vm.heap)))
-                }
-                HeapReadOutput::Decimal(d) => {
-                    let decimal = d.get(vm.heap);
-                    let digits = usize::try_from(decimal.digits()).unwrap_or(usize::MAX);
-                    // Scientific notation adds at most a sign, point and an i64 exponent.
-                    check_large_text(digits.saturating_add(24), tracker)?;
-                    let text = decimal.to_sci_string(false, true);
-                    self.charge(text.len());
-                    MontyObject::decimal(text)
-                }
-                HeapReadOutput::Complex(c) => {
-                    let c = c.get(vm.heap);
-                    MontyObject::complex(c.real, c.imag)
-                }
-                HeapReadOutput::Exception(exc) => {
-                    let exc = exc.get(vm.heap);
-                    self.copy_text(exc.arg().map_or(0, String::len), vm.heap.tracker())?;
-                    MontyObject::exception(exc.exc_type(), exc.arg().cloned())
-                }
-                HeapReadOutput::Path(path) => {
-                    let path = path.get(vm.heap).as_str();
-                    self.copy_text(path.len(), vm.heap.tracker())?;
-                    MontyObject::path(path)
-                }
-                _ => self.repr(value, vm)?,
-            },
             _ => self.repr(value, vm)?,
         })
     }

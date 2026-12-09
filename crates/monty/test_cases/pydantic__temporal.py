@@ -131,6 +131,33 @@ assert errors(Date, 10**30) == [
 ]
 assert errors(Date, 10**400)[0]['type'] == 'date_type'
 
+# === Year zero is a calendar error, not a failed date/datetime fallback ===
+for adapter, code, message in [
+    (Date, 'date_parsing', 'Input should be a valid date in the format YYYY-MM-DD, year 0 is out of range'),
+    (DateTime, 'datetime_parsing', 'Input should be a valid datetime, year 0 is out of range'),
+]:
+    for raw in ['0000-01-01', '0000-01-01T00:00:00']:
+        expected = [
+            {
+                'type': code,
+                'loc': (),
+                'msg': message,
+                'input': raw,
+                'ctx': {'error': 'year 0 is out of range'},
+                'url': 'https://errors.pydantic.dev/2.14/v/' + code,
+            }
+        ]
+        try:
+            adapter.validate_python(raw)
+            assert False, 'expected a ValidationError'
+        except ValidationError as exc:
+            assert exc.errors() == expected
+        try:
+            adapter.validate_json('"' + raw + '"')
+            assert False, 'expected a ValidationError'
+        except ValidationError as exc:
+            assert exc.errors() == expected
+
 # === time ===
 Time = TypeAdapter(time)
 noon = time(12, 0)

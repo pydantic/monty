@@ -314,9 +314,9 @@ invalid_key = {'type': 'invalid_key', 'msg': 'Keys should be strings'}
 assert errors(Pt, {1: 2, 'a': 3, 'b': 4}) == [invalid_key | {'loc': (1,), 'input': 1}]
 assert errors(Pt, {None: 2, 'c': 3, 'a': 1, 'b': 2}) == [
     invalid_key | {'loc': ('None',), 'input': None},
-    {'type': 'unexpected_keyword_argument', 'loc': ('c',), 'msg': 'Unexpected keyword argument', 'input': 3},
+    {'type': 'extra_forbidden', 'loc': ('c',), 'msg': 'Extra inputs are not permitted', 'input': 3},
 ]
-assert [e['type'] for e in errors(Pt, {1: 2, 'a': 3})] == ['missing_argument', 'invalid_key']
+assert [e['type'] for e in errors(Pt, {1: 2, 'a': 3})] == ['missing', 'invalid_key']
 
 # === Dataclass fields validate in declaration order ===
 # whatever order the input gives them in: nested `__post_init__` hooks and factories run field by field

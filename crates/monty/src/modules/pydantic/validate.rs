@@ -7,34 +7,36 @@
 //! collected rather than raised at the first failure: a list reports every
 //! bad item, a dataclass every bad field.
 
-use std::mem;
+use std::{mem, rc::Rc};
 
 use monty_types::LocItem;
 use smallvec::SmallVec;
 
 use crate::{
     args::ArgValues,
-    bytecode::{CallResult, VM},
+    bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId},
-    intern::StaticStrings,
-    modules::pydantic::{
-        arena::{
-            Arena, DataclassValidator, FieldDefault, FieldValidator, LiteralValidator, NamedTupleValidator, Validator,
-            ValidatorId,
+    modules::{
+        dataclasses::run_post_init,
+        pydantic::{
+            MAX_NATIVE_DEPTH,
+            arena::{
+                Arena, DataclassValidator, FieldDefault, FieldValidator, LiteralValidator, NamedTupleValidator,
+                Validator, ValidatorId,
+            },
+            catalogue::ErrorType,
+            coerce::{YEAR_ZERO_OUT_OF_RANGE, date_at_midnight, datetime_is_midnight},
+            errors::{LineError, ValError, ValResult},
+            input::{ArgumentsShape, Exactness, Input, InputKind, Mapping, SeqKind, Sequence, SharedInput, State},
+            snapshot::repr_string,
         },
-        catalogue::ErrorType,
-        coerce::{date_at_midnight, datetime_is_midnight},
-        errors::{LineError, ValError, ValResult},
-        input::{ArgumentsShape, Exactness, Input, InputKind, Mapping, SeqKind, Sequence, SharedInput, State},
-        snapshot::repr_string,
     },
     types::{
         Dict, Instance, List, NamedTuple, PyTrait, Set, Tuple, date as date_type, datetime as datetime_type,
         decimal::{Decimal, py as py_decimal},
         set::FrozenSet,
-        str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -53,7 +55,7 @@ pub(crate) fn validate<I: Input>(
 ) -> ValResult<Value> {
     // Nesting recurses on the native stack, so a deep input is cut off at the
     // recursion limit rather than overflowing it.
-    let mut guard = vm.recursion_guard()?;
+    let mut guard = vm.recursion_guard_capped(MAX_NATIVE_DEPTH)?;
     let vm = &mut *guard;
     // A smart union re-validates its input once per member, so the walk can
     // fan out far beyond the input's size: the clock is polled by call count.
@@ -136,6 +138,9 @@ fn validate_datetime<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>
                     datetime_errors,
                     lines,
                     |error_type| match error_type {
+                        ErrorType::DateParsing { error } if error == YEAR_ZERO_OUT_OF_RANGE => {
+                            Some(ErrorType::DatetimeParsing { error: error.clone() })
+                        }
                         ErrorType::DateParsing { error } => {
                             Some(ErrorType::DatetimeFromDateParsing { error: error.clone() })
                         }
@@ -158,7 +163,7 @@ fn validate_datetime<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>
 fn validate_date<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>) -> ValResult<Value> {
     match input.validate_date(state.strict, vm) {
         Ok(matched) => Ok(matched.unpack(state)),
-        Err(ValError::Lines(lines)) if !state.strict => {
+        Err(ValError::Lines(lines)) if !state.strict && !lines.iter().any(year_zero_error) => {
             let date_errors = lines;
             state.floor_exactness(Exactness::Lax);
             match input.validate_datetime(false, vm) {
@@ -177,6 +182,9 @@ fn validate_date<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>) ->
                     date_errors,
                     lines,
                     |error_type| match error_type {
+                        ErrorType::DatetimeParsing { error } if error == YEAR_ZERO_OUT_OF_RANGE => {
+                            Some(ErrorType::DateParsing { error: error.clone() })
+                        }
                         ErrorType::DatetimeParsing { error } => {
                             Some(ErrorType::DateFromDatetimeParsing { error: error.clone() })
                         }
@@ -202,8 +210,14 @@ fn is_parsing_error(lines: &[LineError]) -> bool {
         matches!(
             line.error_type,
             ErrorType::DatetimeParsing { .. } | ErrorType::DateParsing { .. }
-        )
+        ) && !year_zero_error(line)
     })
+}
+
+/// Year zero is rejected by the Python calendar, not by the text parser.
+fn year_zero_error(line: &LineError) -> bool {
+    matches!(&line.error_type, ErrorType::DateParsing { error } | ErrorType::DatetimeParsing { error }
+        if error == YEAR_ZERO_OUT_OF_RANGE)
 }
 
 /// The errors of a failed lax temporal fallback: its own `lines`, with each
@@ -616,7 +630,8 @@ fn validate_union<I: Input>(
     let old_exactness = state.exactness;
     let old_fields_set = state.fields_set_count;
     let mut best: Option<(Value, Exactness, Option<usize>)> = None;
-    let mut errors: Vec<LineError> = Vec::new();
+    let mut errors = DropGuard::new(Vec::new(), vm);
+    let (lines_out, vm) = errors.as_parts_mut();
     let kind = input.kind();
     for choice in choices {
         if !might_match(arena, *choice, kind) {
@@ -629,13 +644,12 @@ fn validate_union<I: Input>(
                 Ok(value) => value.drop_with(vm),
                 Err(ValError::Lines(lines)) => {
                     if best.is_none() {
-                        push_choice_errors(&mut errors, arena, *choice, lines);
+                        push_choice_errors(lines_out, arena, *choice, lines, vm)?;
                     } else {
                         lines.drop_with(vm);
                     }
                 }
                 Err(err) => {
-                    errors.drop_with(vm);
                     drop_best(&mut best, vm);
                     return Err(err);
                 }
@@ -652,7 +666,6 @@ fn validate_union<I: Input>(
                 if exactness == Exactness::Exact && fields_set.is_none() {
                     state.exactness = old_exactness;
                     state.fields_set_count = old_fields_set;
-                    errors.drop_with(vm);
                     drop_best(&mut best, vm);
                     return Ok(value);
                 }
@@ -671,7 +684,7 @@ fn validate_union<I: Input>(
             }
             Err(ValError::Lines(lines)) => {
                 if best.is_none() {
-                    push_choice_errors(&mut errors, arena, *choice, lines);
+                    push_choice_errors(lines_out, arena, *choice, lines, vm)?;
                 } else {
                     lines.drop_with(vm);
                 }
@@ -679,7 +692,6 @@ fn validate_union<I: Input>(
             Err(err) => {
                 state.exactness = old_exactness;
                 state.fields_set_count = old_fields_set;
-                errors.drop_with(vm);
                 drop_best(&mut best, vm);
                 return Err(err);
             }
@@ -688,14 +700,13 @@ fn validate_union<I: Input>(
     state.exactness = old_exactness;
     state.fields_set_count = old_fields_set;
     if let Some((value, exactness, fields_set)) = best {
-        errors.drop_with(vm);
         state.floor_exactness(exactness);
         if let Some(count) = fields_set {
             state.add_fields_set(count);
         }
         Ok(value)
     } else {
-        Err(ValError::Lines(errors))
+        Err(ValError::Lines(errors.into_inner()))
     }
 }
 
@@ -724,13 +735,18 @@ fn might_match(arena: &Arena, id: ValidatorId, kind: InputKind) -> bool {
 }
 
 /// Files a failed member's errors under its name.
-fn push_choice_errors(errors: &mut Vec<LineError>, arena: &Arena, choice: ValidatorId, lines: Vec<LineError>) {
-    let name = arena.name(choice);
-    errors.extend(
-        lines
-            .into_iter()
-            .map(|line| line.with_outer_loc(LocItem::Key(name.clone()))),
-    );
+fn push_choice_errors(
+    errors: &mut Vec<LineError>,
+    arena: &Arena,
+    choice: ValidatorId,
+    lines: Vec<LineError>,
+    vm: &mut VM<'_>,
+) -> RunResult<()> {
+    let mut lines = DropGuard::new(lines, vm);
+    let (_, vm) = lines.as_parts();
+    let name = arena.union_member_name(choice, vm.heap.tracker())?;
+    errors.extend(lines.into_inner().into_iter().map(|line| line.with_union_member(&name)));
+    Ok(())
 }
 
 /// `Literal[...]`: the input matched by value and type against the choices,
@@ -760,7 +776,7 @@ fn validate_literal<I: Input>(literal: &LiteralValidator, input: &mut I, vm: &mu
         Some(choice) => Ok(choice.clone_with_heap(vm.heap)),
         None => input.error(
             ErrorType::LiteralError {
-                expected: literal.expected.clone(),
+                expected: Rc::clone(&literal.expected),
             },
             vm,
         ),
@@ -1002,30 +1018,21 @@ fn build_instance(
     }
     let ((attrs, _), vm) = parts.into_parts();
     vm.heap.inc_ref(class_id);
-    let instance = Value::Ref(
-        vm.heap
-            .allocate(HeapData::Instance(Box::new(Instance::new(class_id, attrs)))),
-    );
+    let id = vm
+        .heap
+        .allocate(HeapData::Instance(Box::new(Instance::new(class_id, attrs))));
+    let instance = Value::Ref(id);
     if dataclass.post_init {
         let mut guard = DropGuard::new(instance, vm);
-        {
-            let (instance, vm) = guard.as_parts();
-            let hook = instance.py_getattr(&PyStr::Interned(vm.interns.intern_static(StaticStrings::PostInit)), vm)?;
-            let CallResult::Value(hook) = hook else {
-                unreachable!("an instance attribute lookup yields a value")
-            };
-            defer_drop!(hook, vm);
-            let result = vm.evaluate_function(hook, ArgValues::Empty)?;
-            result.drop_with(vm);
-        }
+        let (_, vm) = guard.as_parts();
+        run_post_init(id, vm)?;
         Ok(guard.into_inner())
     } else {
         Ok(instance)
     }
 }
 
-/// A namedtuple built from positional (list or tuple) or keyword (dict)
-/// arguments, with pydantic's `arguments` errors.
+/// A namedtuple built from a positional sequence or keyword mapping.
 fn validate_named_tuple<I: Input>(
     named_tuple: &NamedTupleValidator,
     input: &mut I,
@@ -1037,12 +1044,20 @@ fn validate_named_tuple<I: Input>(
     let mut collected = DropGuard::new((slots, Vec::<LineError>::new()), vm);
     {
         let ((slots, errors), vm) = collected.as_parts_mut();
-        match input.arguments_shape(vm) {
-            ArgumentsShape::Keywords => read_keyword_arguments(named_tuple, input, state.strict, slots, errors, vm)?,
-            ArgumentsShape::Positional => read_positional_arguments(input, slots, errors, vm)?,
-            ArgumentsShape::Other => return input.error(ErrorType::ArgumentsType {}, vm),
+        let shape = input.arguments_shape(vm);
+        match shape {
+            ArgumentsShape::Keywords => read_keyword_arguments(named_tuple, input, slots, errors, vm)?,
+            ArgumentsShape::Positional => read_positional_arguments(input, slots, vm)?,
+            ArgumentsShape::Other => {
+                return input.error(
+                    ErrorType::NamedTupleType {
+                        class_name: named_tuple.name.clone(),
+                    },
+                    vm,
+                );
+            }
         }
-        fill_missing_arguments(named_tuple, input, slots, errors, vm)?;
+        fill_missing_arguments(named_tuple, shape, input, slots, errors, vm)?;
     }
     let ((slots, errors), vm) = collected.into_parts();
     if errors.is_empty() {
@@ -1072,17 +1087,15 @@ fn validate_named_tuple<I: Input>(
     }
 }
 
-/// Fills `slots` from a dict's entries: a key that names no field (or one
-/// already filled) is `unexpected_keyword_argument`, one that is not a string `invalid_key`.
+/// Fills `slots` from a dict's entries, reporting unknown and non-string keys.
 fn read_keyword_arguments<I: Input>(
     named_tuple: &NamedTupleValidator,
     input: &mut I,
-    strict: bool,
     slots: &mut [Option<Value>],
     errors: &mut Vec<LineError>,
     vm: &mut VM<'_>,
 ) -> ValResult<()> {
-    let map = input.validate_dict(strict, vm)?.value;
+    let map = input.validate_dict(false, vm)?.value;
     defer_drop_mut!(map, vm);
     while let Some((mut key, mut value)) = map.next(vm)? {
         let position = key
@@ -1099,8 +1112,8 @@ fn read_keyword_arguments<I: Input>(
         map.finish_entry(key, value, vm);
         let item = entry?;
         match position {
-            Some(Some(position)) if slots[position].is_none() => slots[position] = Some(item),
-            Some(_) => errors.push(LineError::owned(ErrorType::UnexpectedKeywordArgument {}, item).with_outer_loc(loc)),
+            Some(Some(position)) => slots[position].replace(item).drop_with(vm),
+            Some(None) => errors.push(LineError::owned(ErrorType::ExtraForbidden {}, item).with_outer_loc(loc)),
             None => errors.push(LineError::owned(ErrorType::InvalidKey {}, item).with_outer_loc(loc)),
         }
         // Each key scans every field name, so poll per entry rather than every few hundred.
@@ -1109,38 +1122,41 @@ fn read_keyword_arguments<I: Input>(
     Ok(())
 }
 
-/// Fills `slots` in order from a list or tuple, an item past the last field
-/// becoming an `unexpected_positional_argument` error.
-fn read_positional_arguments<I: Input>(
-    input: &mut I,
-    slots: &mut [Option<Value>],
-    errors: &mut Vec<LineError>,
-    vm: &mut VM<'_>,
-) -> ValResult<()> {
+/// Fills `slots` from a sequence, or reports `too_long` on the whole input.
+fn read_positional_arguments<I: Input>(input: &mut I, slots: &mut [Option<Value>], vm: &mut VM<'_>) -> ValResult<()> {
     let seq = input.validate_sequence(SeqKind::Tuple, false, vm)?.value;
     defer_drop_mut!(seq, vm);
-    let mut index = 0usize;
-    while let Some(mut element) = seq.next(vm)? {
-        let item = element.to_value(vm);
+    for (index, slot) in slots.iter_mut().enumerate() {
+        let Some(mut element) = seq.next(vm)? else {
+            return Ok(());
+        };
+        let value = element.to_value(vm);
         seq.finish_item(element, vm);
-        let item = item?;
-        match slots.get_mut(index) {
-            Some(slot) => *slot = Some(item),
-            None => errors.push(
-                LineError::owned(ErrorType::UnexpectedPositionalArgument {}, item).with_outer_loc(index_loc(index)),
-            ),
-        }
-        index += 1;
-        // Polled once the item is owned by `slots` or `errors`, so an error here leaks nothing.
+        *slot = Some(value?);
         vm.heap.tracker().check_memory_time_every(index)?;
     }
-    Ok(())
+    let actual_length = match seq.len() {
+        Some(len) => len,
+        None => drain_count::<I>(seq, slots.len(), vm)?,
+    };
+    if actual_length > slots.len() {
+        input.error(
+            ErrorType::TooLong {
+                field_type: "NamedTuple".to_owned(),
+                max_length: slots.len(),
+                actual_length: Some(actual_length),
+            },
+            vm,
+        )
+    } else {
+        Ok(())
+    }
 }
 
-/// Gives each empty slot its default, or a `missing_argument` error; the
-/// missing errors go before the unexpected ones, as pydantic orders them.
+/// Gives empty slots their defaults or reports missing fields before extra keys.
 fn fill_missing_arguments<I: Input>(
     named_tuple: &NamedTupleValidator,
+    shape: ArgumentsShape,
     input: &mut I,
     slots: &mut [Option<Value>],
     errors: &mut Vec<LineError>,
@@ -1165,10 +1181,12 @@ fn fill_missing_arguments<I: Input>(
             *slot = Some(class.defaults()[position - defaults_start].clone_with_heap(vm.heap));
         } else {
             let shared = whole.get(input, vm)?;
-            errors.push(
-                LineError::owned(ErrorType::MissingArgument {}, shared)
-                    .with_outer_loc(LocItem::Key(named_tuple.field_names[position].clone())),
-            );
+            let loc = if shape == ArgumentsShape::Positional {
+                index_loc(position)
+            } else {
+                LocItem::Key(named_tuple.field_names[position].clone())
+            };
+            errors.push(LineError::owned(ErrorType::Missing {}, shared).with_outer_loc(loc));
         }
     }
     errors.rotate_left(unexpected);

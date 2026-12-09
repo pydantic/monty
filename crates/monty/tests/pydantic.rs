@@ -1,6 +1,8 @@
+use std::thread;
+
 use insta::assert_snapshot;
 use monty::MontyRun;
-use monty_types::{CompileOptions, ExcType, MontyException, MontyObject, PrintWriter, ResourceTracker};
+use monty_types::{CompileOptions, ExcType, MontyException, MontyObject, PrintWriter, ResourceLimits, ResourceTracker};
 
 #[cfg(target_pointer_width = "64")]
 #[test]
@@ -36,6 +38,63 @@ fn json_integer_width_limit() {
     let error = run(code).unwrap_err();
     assert_eq!(error.exc_type(), ExcType::PydanticSerializationError);
     assert_snapshot!(error.message().unwrap(), @"Error serializing to JSON: integer exceeds 131072-bit limit");
+}
+
+#[test]
+fn pydantic_native_walks_are_bounded() {
+    let code = "\
+from dataclasses import dataclass
+from pydantic import TypeAdapter, ValidationError
+
+hint = int
+for _ in range(1000):
+    hint = list[hint]
+try:
+    TypeAdapter(hint)
+    assert False, 'expected schema depth limit'
+except RecursionError:
+    pass
+
+@dataclass
+class Node:
+    child: 'Node | None'
+
+adapter = TypeAdapter(Node)
+value = None
+for _ in range(1000):
+    value = {'child': value}
+try:
+    adapter.validate_python(value)
+    assert False, 'expected validation depth limit'
+except RecursionError:
+    pass
+
+value = 1
+for _ in range(2000):
+    value = [value]
+try:
+    TypeAdapter(int).validate_python(value)
+    assert False, 'expected ValidationError'
+except ValidationError as exc:
+    snapshot = exc.errors()[0]['input']
+    assert isinstance(snapshot, list), 'the snapshot should keep the outer containers'
+    while isinstance(snapshot, list):
+        snapshot = snapshot[0]
+    assert snapshot == '...'
+TypeAdapter(int).validate_python('42')
+";
+    let value = thread::Builder::new()
+        // WebAssembly workers have a 1 MiB stack.
+        .stack_size(1024 * 1024)
+        .spawn(move || {
+            let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+            let tracker = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(4_000));
+            runner.run(vec![], tracker, PrintWriter::Disabled).unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(value, MontyObject::int(42));
 }
 
 fn run(code: &str) -> Result<MontyObject, MontyException> {

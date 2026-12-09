@@ -62,7 +62,7 @@ except ValidationError as exc:
     assert exc.title == 'Foo'
     assert str(exc) == (
         '1 validation error for Foo\nx\n  Field required [type=missing, input_value={}, input_type=dict]\n'
-        '    For further information visit https://errors.pydantic.dev/2.13/v/missing'
+        '    For further information visit https://errors.pydantic.dev/2.14/v/missing'
     )
 
 # === An instance passes through unchanged ===
@@ -90,6 +90,23 @@ class WithPost:
 
 
 assert TypeAdapter(WithPost).validate_python({'x': 1}).x == 2
+
+
+@dataclass
+class WithPostProperty:
+    x: int
+
+    @property
+    def __post_init__(self):
+        return self.increment
+
+    def increment(self):
+        self.x += 1
+
+
+property_adapter = TypeAdapter(WithPostProperty)
+assert property_adapter.validate_python({'x': 1}).x == 2
+assert property_adapter.validate_json('{"x": 1}').x == 2
 
 
 @dataclass
@@ -294,32 +311,42 @@ assert PointAdapter.validate_python(Point(1, 2)) == Point(1, 2)
 assert type(PointAdapter.validate_python([1, 2])) is Point
 # namedtuple fields are untyped, so values pass through
 assert PointAdapter.validate_python(('a', None)) == Point('a', None)
-assert errors(PointAdapter, (1,)) == [
-    {'type': 'missing_argument', 'loc': ('y',), 'msg': 'Missing required argument', 'input': (1,)}
-]
+assert errors(PointAdapter, (1,)) == [{'type': 'missing', 'loc': (1,), 'msg': 'Field required', 'input': (1,)}]
 assert errors(PointAdapter, (1, 2, 3)) == [
-    {'type': 'unexpected_positional_argument', 'loc': (2,), 'msg': 'Unexpected positional argument', 'input': 3}
+    {
+        'type': 'too_long',
+        'loc': (),
+        'msg': 'NamedTuple should have at most 2 items after validation, not 3',
+        'input': (1, 2, 3),
+        'ctx': {'field_type': 'NamedTuple', 'max_length': 2, 'actual_length': 3},
+    }
 ]
 assert errors(PointAdapter, {'x': 1, 'y': 2, 'z': 3}) == [
-    {'type': 'unexpected_keyword_argument', 'loc': ('z',), 'msg': 'Unexpected keyword argument', 'input': 3}
+    {'type': 'extra_forbidden', 'loc': ('z',), 'msg': 'Extra inputs are not permitted', 'input': 3}
 ]
 assert errors(PointAdapter, {'x': 1}) == [
-    {'type': 'missing_argument', 'loc': ('y',), 'msg': 'Missing required argument', 'input': {'x': 1}}
+    {'type': 'missing', 'loc': ('y',), 'msg': 'Field required', 'input': {'x': 1}}
 ]
-assert errors(PointAdapter, 5) == [
-    {'type': 'arguments_type', 'loc': (), 'msg': 'Arguments must be a tuple, list or a dictionary', 'input': 5}
-]
-# only a list or tuple supplies positional arguments
-for args in [{1, 2}, frozenset({1}), 'ab', b'ab']:
+for args in [5, 'ab', b'ab']:
     assert errors(PointAdapter, args) == [
-        {'type': 'arguments_type', 'loc': (), 'msg': 'Arguments must be a tuple, list or a dictionary', 'input': args}
+        {
+            'type': 'named_tuple_type',
+            'loc': (),
+            'msg': 'Input should be a tuple, list, dictionary or an instance of Point',
+            'input': args,
+            'ctx': {'class_name': 'Point'},
+        }
     ]
-assert [e['type'] for e in errors(PointAdapter, deque([1, 2]))] == ['arguments_type']
+assert set(PointAdapter.validate_python({1, 2}, strict=True)) == {1, 2}
+assert errors(PointAdapter, frozenset({1})) == [
+    {'type': 'missing', 'loc': (1,), 'msg': 'Field required', 'input': frozenset({1})}
+]
+assert PointAdapter.validate_python(deque([1, 2])) == Point(1, 2)
 try:
     PointAdapter.validate_python((1,))
     assert False, 'expected a ValidationError'
 except ValidationError as exc:
-    assert exc.title == 'call[Point]'
+    assert exc.title == 'Point'
 Defaulted = namedtuple('Defaulted', ['a', 'b'], defaults=[2])
 assert TypeAdapter(Defaulted).validate_python((1,)) == Defaulted(1, 2)
 assert TypeAdapter(Defaulted).validate_python({'a': 1}) == Defaulted(1, 2)

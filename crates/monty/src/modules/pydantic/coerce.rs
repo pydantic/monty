@@ -109,14 +109,14 @@ enum DigitsError {
 
 /// Parses an optionally negative run of ASCII digits, as `jiter`'s
 /// `NumberInt::try_from` does: a leading zero is refused first, then a number
-/// over 4300 bytes (sign included), then anything after the digits.
+/// over 4300 digits, then anything after the digits.
 fn parse_digits(text: &str) -> Result<Digits, DigitsError> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let run = digits.bytes().take_while(u8::is_ascii_digit).count();
     if run == 0 || (run > 1 && digits.starts_with('0')) {
         return Err(DigitsError::NotDigits);
     }
-    if text.len() - digits.len() + run > 4300 {
+    if run > 4300 {
         return Err(DigitsError::TooLong);
     }
     if run != digits.len() {
@@ -377,12 +377,16 @@ fn date_value(date: SpeedDate, heap: &Heap) -> Result<Value, ErrorType> {
     date_type::from_ymd(i32::from(date.year), i32::from(date.month), i32::from(date.day))
         .map(|date| Value::Ref(heap.allocate(HeapData::Date(date))))
         .map_err(|_| ErrorType::DateParsing {
-            error: YEAR_OUT_OF_RANGE.to_owned(),
+            error: year_out_of_range(date.year),
         })
 }
 
-/// The wording for a date `speedate` accepts and Python's calendar does not.
-const YEAR_OUT_OF_RANGE: &str = "year is out of range";
+/// The wording when `speedate` accepts year zero but Python's calendar does not.
+pub(crate) const YEAR_ZERO_OUT_OF_RANGE: &str = "year 0 is out of range";
+
+fn year_out_of_range(year: u16) -> String {
+    format!("year {year} is out of range")
+}
 
 /// A `speedate` time as a `datetime.time`, with a fixed-offset zone when it has one.
 pub(crate) fn time_value(time: &SpeedTime, vm: &mut VM<'_>) -> Value {
@@ -410,7 +414,7 @@ pub(crate) fn datetime_value(dt: &SpeedDateTime, vm: &mut VM<'_>) -> Result<Valu
         vm.heap,
     )
     .ok_or_else(|| ErrorType::DatetimeParsing {
-        error: YEAR_OUT_OF_RANGE.to_owned(),
+        error: year_out_of_range(dt.date.year),
     })
 }
 

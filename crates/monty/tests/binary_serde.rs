@@ -421,10 +421,10 @@ observe()
     2 validation errors for list[int]
     1
       Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='a', input_type=str]
-        For further information visit https://errors.pydantic.dev/2.13/v/int_parsing
+        For further information visit https://errors.pydantic.dev/2.14/v/int_parsing
     2
       Input should be a valid integer [type=int_type, input_value=Foo!, input_type=Foo]
-        For further information visit https://errors.pydantic.dev/2.13/v/int_type
+        For further information visit https://errors.pydantic.dev/2.14/v/int_type
     [{'type': 'value_error', 'loc': ('x',), 'msg': 'Value error, boom', 'input': {'k': (1, 2)}, 'ctx': {'error': ValueError('boom')}}]
     ");
 }

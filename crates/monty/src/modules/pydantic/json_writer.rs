@@ -34,7 +34,7 @@ pub(crate) enum InfNan {
 }
 
 /// Nesting of inferred values pydantic's recursion guard allows; the next
-/// level is `Circular reference detected (depth exceeded)`, or `"..."` in
+/// level is `Maximum serialization depth exceeded`, or `"..."` in
 /// `ValidationError.json()`.
 pub(crate) const RECURSION_LIMIT: usize = 255;
 
@@ -395,7 +395,8 @@ impl Surface {
 /// The `UnicodeDecodeError` pydantic raises for bytes that are not UTF-8.
 fn utf8_decode_error(bytes: &[u8], err: str::Utf8Error) -> RunError {
     let start = err.valid_up_to();
-    ExcType::unicode_decode_error("utf-8", bytes, start, start + 1, "invalid utf-8")
+    let end = err.error_len().map_or(bytes.len(), |len| start + len);
+    ExcType::unicode_decode_error("utf-8", bytes, start, end, "invalid utf-8")
 }
 
 /// `true` / `false`, a bool's text as a value and as a key.

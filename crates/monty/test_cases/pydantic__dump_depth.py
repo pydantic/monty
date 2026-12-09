@@ -44,13 +44,13 @@ for _ in range(255):
     inner, original = inner[0], original[0]
 assert inner is original
 assert depth_of(TypeAdapter(list[Any]).dump_python(nested(10_000))) == 10_000
-assert error(lambda: Any_.dump_python(nested(255), mode='json')) == 'Circular reference detected (depth exceeded)'
+assert error(lambda: Any_.dump_python(nested(255), mode='json')) == 'Maximum serialization depth exceeded'
 assert depth_of(Any_.dump_python(nested(254), mode='json')) == 254
 assert error(lambda: Any_.dump_json(nested(300))) == (
-    'Error serializing to JSON: ValueError: Circular reference detected (depth exceeded)'
+    'Error serializing to JSON: ValueError: Maximum serialization depth exceeded'
 )
 # a scalar counts as a level too
 assert error(lambda: Any_.dump_json(nested(254, 1))) == (
-    'Error serializing to JSON: ValueError: Circular reference detected (depth exceeded)'
+    'Error serializing to JSON: ValueError: Maximum serialization depth exceeded'
 )
 assert Any_.dump_json(nested(253, 1)).count(b'[') == 254

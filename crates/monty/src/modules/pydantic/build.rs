@@ -9,7 +9,7 @@
 //! synchronously, which is where a forward reference to an undefined name
 //! fails.
 
-use std::fmt::Write;
+use std::{fmt::Write, rc::Rc};
 
 use ahash::AHashMap;
 
@@ -25,15 +25,17 @@ use crate::{
         ModuleFunctions,
         dataclasses::is_dataclass_class,
         pydantic::{
+            MAX_NATIVE_DEPTH,
             arena::{
                 Arena, DataclassValidator, FieldDefault, FieldValidator, LiteralValidator, NamedTupleValidator,
                 Validator, ValidatorId,
             },
             errors::{SCHEMA_GENERATION_CODE, dict_pairs, user_error},
-            snapshot::{repr_string, type_name},
+            snapshot::{repr_string, try_repr_string, type_name},
         },
         typing::TypingFunctions,
     },
+    string_builder::StringBuilder,
     types::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef,
         generic_alias::AliasOrigin,
@@ -69,7 +71,7 @@ impl Builder<'_> {
     fn walk(&mut self, hint: &Value, vm: &mut VM<'_>) -> RunResult<ValidatorId> {
         self.steps = self.steps.wrapping_add(1);
         vm.heap.tracker().check_memory_time_every(self.steps)?;
-        let mut guard = vm.recursion_guard()?;
+        let mut guard = vm.recursion_guard_capped(MAX_NATIVE_DEPTH)?;
         let vm = &mut *guard;
         match hint {
             Value::None => self.arena.push(Validator::None, vm),
@@ -239,17 +241,28 @@ impl Builder<'_> {
         let mut reprs = Vec::with_capacity(choices.len());
         for (index, choice) in choices.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
-            reprs.push(repr_string(choice, vm));
+            reprs.push(try_repr_string(choice, vm)?);
         }
-        let expected = match reprs.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
-            Some((last, _)) => last.clone(),
-            None => unreachable!("an empty `Literal` was refused above"),
-        };
+        let tracker = vm.heap.tracker();
+        let mut expected = StringBuilder::new(tracker);
+        let mut name = StringBuilder::new(tracker);
+        name.push_str("literal[")?;
+        let last = reprs.len() - 1;
+        for (index, repr) in reprs.iter().enumerate() {
+            if index != 0 {
+                expected.push_str(if index == last { " or " } else { ", " })?;
+                name.push(',')?;
+            }
+            expected.push_str(repr)?;
+            name.push_str(repr)?;
+        }
+        name.push(']')?;
+        let expected = Rc::new(expected.finish_raw()?);
+        let name = name.finish_raw()?;
         let validator = LiteralValidator {
             choices: choices.iter().map(|choice| choice.clone_with_heap(vm.heap)).collect(),
             expected,
-            name: format!("literal[{}]", reprs.join(",")),
+            name,
         };
         self.arena.push(Validator::Literal(validator), vm)
     }
@@ -425,7 +438,7 @@ fn display(
 ) -> RunResult<()> {
     *steps = steps.wrapping_add(1);
     vm.heap.tracker().check_memory_time_every(*steps)?;
-    let mut guard = vm.recursion_guard()?;
+    let mut guard = vm.recursion_guard_capped(MAX_NATIVE_DEPTH)?;
     let vm = &mut *guard;
     match hint {
         Value::Ellipsis => f.write_str("...")?,

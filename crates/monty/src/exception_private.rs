@@ -2994,17 +2994,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, not_instance_msg(type_, expected)).into()
     }
 
-    /// `TypeError: argument 'a': 'X' object cannot be interpreted as an integer`,
-    /// PyO3's wording for a mistyped integer argument such as pydantic's `indent`.
-    #[must_use]
-    fn type_error_arg_not_integer(arg: &str, type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("argument '{arg}': '{type_}' object cannot be interpreted as an integer"),
-        )
-        .into()
-    }
-
     /// `TypeError: integer argument expected, got 'X'` — `BytesIO.readlines(hint)`.
     #[must_use]
     fn type_error_integer_argument_expected(type_: &str) -> RunError {

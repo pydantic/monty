@@ -1,7 +1,7 @@
 # Upstream Pydantic tests
 
 Run `make test-pydantic` to run the [296 pinned cases](nodeids.txt) on stock Pydantic **2.14.4** and on the checkout's
-[native 2.13 subset](../../../../docs/limitations/pydantic.md).
+[native 2.14 subset](../../../../docs/limitations/pydantic.md).
 The 14 `test_type_adapter.py` cases cover container and union validation, repr, JSON inputs and validation errors.
 The 44 `test_datetime.py` cases use the upstream `timedelta_ta` module fixture: seven Python `timedelta` inputs,
 33 duration conversions and four overflow regressions checking both `validate_python` and `validate_json`.

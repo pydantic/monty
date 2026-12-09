@@ -8,7 +8,7 @@ These are separate decisions: the most useful failing test need not be the easie
 
 ## Scope and evidence
 
-This is a triage of [Pydantic v2.14.4's `tests/`][upstream] against Monty's [native 2.13 subset][subset],
+This is a triage of [Pydantic v2.14.4's `tests/`][upstream] against Monty's [native subset][subset],
 with the [296-case inventory](nodeids.txt) at Monty `c9e1f7324` as the baseline.
 The unit of admission is one pristine pytest **node ID**, including its parameter row.
 The ten lifecycle-check items are runner tests, not Pydantic cases.
@@ -77,7 +77,7 @@ Do not assert that Monty's version string equals the reference distribution's ve
 ## Known validation mismatch: dict views
 
 **Failed:** Monty rejects these views before validating their items.
-The unchanged release rows pass on CPython 3.14 with both stock 2.14.4 and stock 2.13.4 (Monty's target).
+The unchanged release rows pass on CPython 3.14 with stock 2.14.4.
 In the table, each suffix is a separate ID under `tests/types/`.
 
 | Selector                                       | `dict.keys()` row  | `dict.values()` row |
@@ -126,15 +126,9 @@ Start with these seven whose expectations agree across both Pydantic versions:
 | `test_namedtuple_defaults`, `test_namedtuple_strict_ignored`                     | Missing positional and keyword arguments take the declared default. Strict mode is checked on tuple, list, dict, instance and JSON inputs.                      |
 | `test_recursive_namedtuple`, `test_namedtuple_as_dict_key_serialization`         | Follow up with recursive field resolution, nested error locations, and the exact JSON key for a named tuple.                                                    |
 
-**Version differences: do not target these three 2.14.4 error assertions for 2.13 compatibility.**
-Running the pristine functions from the same archive against stock 2.13.4 produced these first differences:
-
-- `test_namedtuple_missing_errors`: for `[1]`, 2.13.4 reports `missing_argument` at `('y',)`;
-    the pinned test expects `missing` at `(1,)`.
-- `test_namedtuple_invalid_input_type`: for a Python string, 2.13.4 reports `arguments_type`;
-    the pinned test expects `named_tuple_type` with the class name in `ctx`.
-- `test_namedtuple_inheritance_with_annotations`: 2.13.4 reports `unexpected_keyword_argument` for the extra field;
-    the pinned test expects `extra_forbidden`.
+Monty's [local cases][nt-local] now check the 2.14.4 namedtuple errors for `collections.namedtuple`:
+`missing` at `(1,)` for a missing positional field, `named_tuple_type` for a scalar, and `extra_forbidden` for an extra key.
+The upstream tests of these errors still need `typing.NamedTuple`.
 
 Defer `test_namedtuple_mapping_input` until custom mapping input works as well.
 Tests of `Field` aliases, custom serializers, include/exclude and warning policy are not substitutes for these cases.
@@ -247,7 +241,7 @@ They are neither missing upstream IDs nor a reason to increase the upstream pass
 1. Run `make test-pydantic`. Require the same complete set of passed IDs and the separate lifecycle check;
     no skips, xfails, passing subsets of assertions, or case selection by inventory inside Monty.
 1. If the reference and Monty disagree, record whether collection, the sandbox language, or the Pydantic operation
-    failed first. Compare against stock 2.13 before changing behaviour solely to match a 2.14.4 expectation.
+    failed first. Use the pinned reference to check the expected behaviour.
     Update this triage and the inventory together when a cohort is admitted.
 
 [dc-local]: ../../../monty/test_cases/pydantic__dataclass.py
@@ -257,6 +251,7 @@ They are neither missing upstream IDs nor a reason to increase the upstream pass
 [errors-local]: ../../../monty/test_cases/pydantic__errors.py
 [json-tests]: https://github.com/pydantic/pydantic/blob/1642a816171707dd8c58da6fff8061a59348402c/tests/test_json.py
 [local-tests]: ../../../monty/test_cases/
+[nt-local]: ../../../monty/test_cases/pydantic__dataclass.py
 [nt-tests]: https://github.com/pydantic/pydantic/blob/1642a816171707dd8c58da6fff8061a59348402c/tests/types/test_namedtuple.py
 [python-input]: ../../../monty/src/modules/pydantic/python_input.rs
 [subset]: ../../../../docs/limitations/pydantic.md
