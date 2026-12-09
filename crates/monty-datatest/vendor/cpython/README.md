@@ -25,13 +25,15 @@ Neither package is bundled with the runtime.
 It creates a new instance per method, runs `setUp` and `tearDown`, and drains the cleanup stack in LIFO order even after an error.
 The runner raises the first failure and reports any later teardown or cleanup failures on stderr.
 The Monty runner stops on the first failing method or subtest.
-It does not implement class or module fixtures, runtime skips, or expected failures.
+It skips classes and methods marked by `unittest.skip`, `skipIf` and `skipUnless`, as `TestCase.run` does.
+Monty functions take no attributes, so on Monty `skip()` replaces a skipped method with a callable marker.
+The runner does not implement class or module fixtures, `skipTest()`, or expected failures.
 
 [`skips.toml`](skips.toml) affects Monty only.
 Under `[suites."<file>".exclude]`, list exact `unittest` IDs with reasons.
 If the file cannot even load in Monty, use `skip = "<reason>"` under `[suites."<file>"]` instead of listing methods.
 Stale IDs and enabled suites with no runnable methods are errors.
-Use `--nocapture` to see manifest exclusions and native `unittest` runtime skips.
+Use `--nocapture` to see manifest exclusions and skipped tests on both interpreters.
 
 ## Type checking
 

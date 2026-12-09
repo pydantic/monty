@@ -5,7 +5,10 @@
 //! `\n` becomes on write. Files translate when their content is loaded;
 //! `StringIO` translates as text is written, as CPython's does.
 
-use crate::{heap::Heap, types::Tuple, value::Value};
+use memchr::memchr_iter;
+use monty_types::ResourceTracker;
+
+use crate::{exception_private::RunResult, heap::Heap, string_builder::StringBuilder, types::Tuple, value::Value};
 
 /// The `newline` argument: where lines end on read, whether `\r\n` / `\r` are
 /// translated to `\n`, and what `\n` becomes on write.
@@ -68,18 +71,25 @@ impl Newline {
     /// those modes, every other mode writes `text` as passed. Also returns the
     /// original char count when the payload changed, since `write()` reports
     /// the length of the text it was given rather than what was stored.
-    pub(crate) fn translate_write(self, text: String) -> (String, Option<usize>) {
+    pub(crate) fn translate_write(self, text: String, tracker: &ResourceTracker) -> RunResult<(String, Option<usize>)> {
         let replacement = match self {
             Self::Cr => "\r",
             Self::CrLf => "\r\n",
-            Self::Universal | Self::Passthrough | Self::Lf => return (text, None),
+            Self::Universal | Self::Passthrough | Self::Lf => return Ok((text, None)),
         };
-        if text.contains('\n') {
-            let chars = text.chars().count();
-            (text.replace('\n', replacement), Some(chars))
-        } else {
-            (text, None)
+        let count = bytecount::count(text.as_bytes(), b'\n');
+        if count == 0 {
+            return Ok((text, None));
         }
+        let capacity = text.len().saturating_add(count * (replacement.len() - 1));
+        let mut translated = StringBuilder::with_capacity(capacity, tracker)?;
+        let mut start = 0;
+        for end in memchr_iter(b'\n', text.as_bytes()) {
+            translated.push_str_parts([&text[start..end], replacement])?;
+            start = end + 1;
+        }
+        translated.push_str(&text[start..])?;
+        Ok((translated.finish_raw()?, Some(bytecount::num_chars(text.as_bytes()))))
     }
 }
 
