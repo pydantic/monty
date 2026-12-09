@@ -510,9 +510,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // A namedtuple equals another namedtuple element-wise, and also equals a
-        // plain tuple with the same elements (class name is ignored). Both
-        // directions of the tuple case are covered here, so `Tuple::py_eq_impl`
-        // need not know about namedtuples.
+        // plain tuple with the same elements (class name is ignored).
         match other.read_heap(vm) {
             Some(HeapReadOutput::NamedTuple(other)) => {
                 if self.get(vm.heap).len() != other.get(vm.heap).len() {

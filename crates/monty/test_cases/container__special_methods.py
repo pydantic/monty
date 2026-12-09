@@ -156,6 +156,11 @@ assert (0,).__add__(point) == (0, 1, 2)
 assert tuple.__len__(point) == 2
 assert tuple.__getitem__(point, 0) == 1
 assert tuple.__eq__(point, (1, 2)) is True
+# a named tuple on the right is still a tuple
+assert tuple.__eq__((1, 2), point) is True
+assert (1, 2).__ne__(point) is False
+assert (1, 3).__eq__(point) is False
+assert (1, 2) == point
 assert tuple.__lt__(point, (3,)) is True
 assert tuple.__add__(point, (3,)) == (1, 2, 3)
 assert tuple.__hash__(point) == hash((1, 2))
@@ -405,3 +410,12 @@ assert (2**70).__index__() == 2**70
 assert True.__index__() == 1
 assert int.__index__(False) == 0
 assert type(True.__index__()) is int
+
+# === deque index too large ===
+big = 2**35 * 2**35
+for call in [lambda: queue.__getitem__(big), lambda: queue.__setitem__(big, 1), lambda: queue.__delitem__(big)]:
+    try:
+        call()
+        assert False, 'expected OverflowError'
+    except OverflowError as exc:
+        assert str(exc) == "cannot fit 'int' into an index-sized integer"

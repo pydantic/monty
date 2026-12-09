@@ -989,9 +989,16 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Deque> {
 }
 
 /// Converts a special method's index with `__index__`, consuming the key.
+/// The result is always a `Value::Int`: a larger index is an `OverflowError`, as in CPython's slot wrappers.
 fn slot_index(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(key, vm);
-    key.py_index(vm)
+    let index = key.py_index(vm)?;
+    if matches!(index, Value::Int(_)) {
+        Ok(index)
+    } else {
+        index.drop_with(vm);
+        Err(ExcType::overflow_index_sized_int().into())
+    }
 }
 
 pub(crate) struct PyDequeImpl;

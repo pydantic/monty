@@ -35,7 +35,10 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     hash::HashValue,
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
+    heap::{
+        DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
+        HeapReader,
+    },
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::PyAttrs,
     resource_checks::{check_repeat_size, repeated_len},
@@ -209,6 +212,28 @@ impl<'h> HeapRead<'h, Tuple> {
     /// Clones the item at the given index with proper refcount management.
     pub(crate) fn clone_item(&self, index: usize, vm: &mut VM<'h>) -> Value {
         self.get(vm.heap).items[index].clone_with_heap(vm)
+    }
+
+    /// Compares this tuple's items with those of another tuple or named tuple.
+    fn eq_items(
+        &self,
+        other_len: usize,
+        other_item: impl Fn(usize, &mut VM<'h>) -> Value,
+        vm: &mut VM<'h>,
+    ) -> RunResult<bool> {
+        if self.get(vm.heap).items.len() != other_len {
+            return Ok(false);
+        }
+        let iter = self.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some((i, a)) = iter.next_with_index(vm)? {
+            let b = other_item(i, vm);
+            defer_drop!(b, vm);
+            if !a.py_eq(b, vm)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Clones every item into a plain `Vec`, for the namedtuple orderings in
@@ -402,24 +427,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // A tuple equals another tuple; `tuple == namedtuple` is handled by the
-        // reflected pass via `NamedTuple::py_eq_impl`.
-        let Some(other) = other.read_as::<Tuple>(vm.heap) else {
-            return Ok(None);
-        };
-        if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
-            return Ok(Some(false));
-        }
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some((i, a)) = iter.next_with_index(vm)? {
-            let b = other.clone_item(i, vm);
-            defer_drop!(b, vm);
-            if !a.py_eq(b, vm)? {
-                return Ok(Some(false));
+        // A tuple equals any tuple with the same items, a named tuple included.
+        match other.read_heap(vm) {
+            Some(HeapReadOutput::Tuple(other)) => {
+                let len = other.get(vm.heap).items.len();
+                self.eq_items(len, |i, vm| other.clone_item(i, vm), vm).map(Some)
             }
+            Some(HeapReadOutput::NamedTuple(other)) => {
+                let len = other.get(vm.heap).len();
+                self.eq_items(len, |i, vm| other.clone_item(i, vm), vm).map(Some)
+            }
+            _ => Ok(None),
         }
-        Ok(Some(true))
     }
 
     /// Hashes the tuple as the combined hash of its elements.
