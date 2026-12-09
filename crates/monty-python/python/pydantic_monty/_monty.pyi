@@ -1358,9 +1358,11 @@ class AsyncMontyRemote:
                 `True` means the server never stores it on its own and it gets
                 no `session_id`; `False` asks for it to be stored; `None` takes
                 the server's default. Servers that store nothing ignore it.
-            profile: The name of the server-side profile to run the session
-                under; `None` takes the server's default. Sent to the server
-                as-is; the `monty` worker itself ignores it.
+            profile: The ID of the server-side profile to run the session
+                under, such as the UUID Logfire Agent Sandboxes generates for
+                a profile; it selects the volumes the session mounts. `None`
+                takes the server's default. Sent to the server as-is; the
+                `monty` worker itself ignores it.
         """
 
 @deprecated('`AsyncMontyWebsocket` is the former name of `AsyncMontyRemote`; use that instead.')
