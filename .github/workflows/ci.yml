@@ -60,6 +60,10 @@ jobs:
           save-if: ${{ env.SAVE_CI_CACHE }}
           prefix-key: 'v1-rust'
 
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ env.UV_PYTHON }}
+
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
@@ -162,9 +166,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.15'
-          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version: ${{ env.UV_PYTHON }}
 
       - run: rustc --version --verbose
       - run: python3 -V
@@ -228,9 +230,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.15'
-          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version: ${{ env.UV_PYTHON }}
 
       - run: rustc --version --verbose
       - run: python3 -V
@@ -307,9 +307,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.15'
-          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version: ${{ env.UV_PYTHON }}
 
       - uses: astral-sh/setup-uv@v10.4.0
         with:
@@ -420,6 +418,10 @@ jobs:
           cache-on-failure: true
           cache-workspace-crates: true
           save-if: ${{ env.SAVE_CI_CACHE }}
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ env.UV_PYTHON }}
 
       - uses: astral-sh/setup-uv@v10.4.0
         with:
@@ -533,9 +535,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.15'
-          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version: ${{ env.UV_PYTHON }}
 
       - run: cargo test -p monty --features memory-model-checks
       # monty-fs does host filesystem I/O, so its mount/path-security tests must
@@ -586,9 +586,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.15'
-          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version: ${{ env.UV_PYTHON }}
 
       - run: make dev-bench
 
@@ -772,6 +770,8 @@ jobs:
   # Build source distribution
   build-sdist:
     runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: '3.12'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -779,7 +779,7 @@ jobs:
 
       - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.12'
+          python-version: ${{ env.UV_PYTHON }}
 
       - uses: PyO3/maturin-action@v1.51.0
         with:
@@ -903,18 +903,12 @@ jobs:
           name: pypi_files-python-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux || 'manylinux' }}
           path: crates/monty-python/dist
 
-      - uses: astral-sh/setup-uv@v10.4.0
-        if: matrix.os != 'linux' && matrix.pgo-runtime
-        with:
-          enable-cache: false
-
       - name: prepare host PGO interpreter
         if: matrix.os != 'linux' && matrix.pgo-runtime
         id: pgo-python
-        shell: bash
-        run: |
-          uv python install "$UV_PYTHON"
-          echo "python=$(uv python find --managed-python "$UV_PYTHON")" >> "$GITHUB_OUTPUT"
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ env.UV_PYTHON }}
 
       # The working directory is mounted in the maturin container, so the installer can be verified on the host:
       - name: get uv installer
@@ -936,21 +930,21 @@ jobs:
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'manylinux_2_28' }}
-          # Resolve uv's interpreter inside the container and give Maturin a stable path.
+          # CPython only discovers training cases; Monty runs the pinned suites.
           before-script-linux: |
             if [[ "$PGO_RUNTIME" == 'true' ]]; then
               env UV_UNMANAGED_INSTALL=/usr/local/bin sh uv-installer.sh
               export UV_PYTHON_INSTALL_DIR=/opt/uv-python
-              uv python install "$UV_PYTHON"
-              ln -s "$(uv python find --managed-python "$UV_PYTHON")" /opt/pgo-python
+              uv python install 3.15
+              ln -s "$(uv python find --managed-python 3.15)" /opt/pgo-python
             fi
           args: >-
             --release
-            ${{ matrix.pgo-runtime && format('--pgo -i "{0}"', matrix.os == 'linux' && '/opt/pgo-python' || steps.pgo-python.outputs.python) || '' }}
+            ${{ matrix.pgo-runtime && format('--pgo -i "{0}"', matrix.os == 'linux' && '/opt/pgo-python' || steps.pgo-python.outputs.python-path) || '' }}
             --out dist
           rust-toolchain: stable
           rustup-components: ${{ matrix.pgo-runtime && 'llvm-tools-preview' || '' }}
-          docker-options: -e CI -e UV_PYTHON -e PGO_RUNTIME -e RUSTFLAGS -e CFLAGS_s390x_unknown_linux_gnu
+          docker-options: -e CI -e PGO_RUNTIME -e RUSTFLAGS -e CFLAGS_s390x_unknown_linux_gnu
           working-directory: crates/monty-runtime
         env:
           PGO_RUNTIME: ${{ matrix.pgo-runtime }}
@@ -1091,6 +1085,10 @@ jobs:
           count=$(find dist/ -maxdepth 1 -type f | wc -l)
           echo "Found $count files; expected 100 (7 Python variants × 12 platforms + 12 runtime wheels + 2 sdists + 2 metapackage files)"
           test "$count" -eq 100
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ env.UV_PYTHON }}
 
       - uses: astral-sh/setup-uv@v10.4.0
         with:
