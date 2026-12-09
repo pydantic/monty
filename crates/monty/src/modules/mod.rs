@@ -40,6 +40,7 @@ pub(crate) mod math;
 pub(crate) mod os;
 pub(crate) mod os_path;
 pub(crate) mod pathlib;
+pub(crate) mod pydantic;
 pub(crate) mod random;
 pub(crate) mod re;
 pub(crate) mod statistics;
@@ -122,6 +123,8 @@ pub(crate) enum StandardLib {
     /// The `_io` module, the native half of `io`: `StringIO`, `BytesIO`, the file classes,
     /// `open` and the io exceptions. `io` itself is CPython's vendored `io.py`.
     UnderIo,
+    /// The `pydantic` module: `TypeAdapter` and `ValidationError`.
+    Pydantic,
     /// The `gc` module exposing a single `collect()` for tests. Only present
     /// under the `test-hooks` feature so production sandboxes never see it.
     ///
@@ -164,6 +167,7 @@ impl StandardLib {
             StaticStrings::Annotationlib => Some(Self::Annotationlib),
             StaticStrings::Statistics => Some(Self::Statistics),
             StaticStrings::UnderIo => Some(Self::UnderIo),
+            StaticStrings::Pydantic => Some(Self::Pydantic),
             #[cfg(feature = "test-hooks")]
             StaticStrings::Gc => Some(Self::Gc),
             _ => None,
@@ -213,6 +217,7 @@ impl StandardLib {
             Self::Annotationlib => annotationlib::create_module(vm),
             Self::Statistics => statistics::create_module(vm),
             Self::UnderIo => _io::create_module(vm),
+            Self::Pydantic => pydantic::create_module(vm),
             #[cfg(feature = "test-hooks")]
             Self::Gc => gc::create_module(vm),
         };
@@ -259,7 +264,8 @@ impl StandardLib {
             | Self::Tomllib
             | Self::Fnmatch
             | Self::Annotationlib
-            | Self::Statistics => Some(&[]),
+            | Self::Statistics
+            | Self::Pydantic => Some(&[]),
         }
     }
 }

@@ -79,7 +79,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 ## Standard library
 
-The following modules are present:
+The following modules are present.
+`pydantic` is not part of CPython's standard library: Monty implements a subset of it natively.
 
 | Module          | Divergences                                       |
 | --------------- | ------------------------------------------------- |
@@ -111,6 +112,7 @@ The following modules are present:
 | `os.path`       | [os.md](os.md)                                    |
 | `pathlib`       | [pathlib.md](pathlib.md)                          |
 | `posixpath`     | [os.md](os.md)                                    |
+| `pydantic`      | [pydantic.md](pydantic.md)                        |
 | `random`        | [random.md](random.md)                            |
 | `re`            | [re.md](re.md)                                    |
 | `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |

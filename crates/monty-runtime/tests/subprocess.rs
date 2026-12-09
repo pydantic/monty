@@ -1554,6 +1554,12 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // The JSON encoder preflights each doubling of its output buffer.
         // Center the estimate between the observed Linux and macOS accounting.
         ("import json\njson.dumps(['x' * 1000] * 2000)", 1_105_348),
+        // A validated JSON array is far larger than its text: the output list
+        // preflights each doubling like `List.append`.
+        (
+            "from pydantic import TypeAdapter\nTypeAdapter(list[int]).validate_json('[' + '1,' * 150_000 + '1]')",
+            1_170_450,
+        ),
         // `randbytes` charges its word buffer and the byte buffer it fills.
         ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_249_543),
         // A `range` population can be as long as `i64::MAX` while costing nothing,
