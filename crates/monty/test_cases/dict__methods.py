@@ -218,3 +218,22 @@ try:
 except TypeError as exc:
     assert str(exc) == "cannot use 'list' as a dict key (unhashable type: 'list')"
 assert d == {'a': 1}
+
+# === dict.__contains__() ===
+d = {'a': 1, (1, 2): None}
+contains = d.__contains__
+assert dict.__contains__(d, 'a')
+assert hasattr(d, '__contains__')
+assert contains('a')
+assert contains((1, 2))
+assert not contains('b')
+for call, message in [
+    (lambda: d.__contains__(), 'dict.__contains__() takes exactly one argument (0 given)'),
+    (lambda: d.__contains__(k=1), 'dict.__contains__() takes no keyword arguments'),
+    (lambda: d.__contains__([]), "cannot use 'list' as a dict key (unhashable type: 'list')"),
+]:
+    try:
+        call()
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == message

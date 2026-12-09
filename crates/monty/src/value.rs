@@ -12,11 +12,12 @@ use serde::de::Error as _;
 
 use crate::{
     annotations,
-    builtins::Builtins,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
+    frozen::FrozenFunctions,
     hash::{HashValue, hash_f64, hash_named, hash_one},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput,
@@ -27,6 +28,7 @@ use crate::{
     modules::ModuleFunctions,
     py_attrs::{self, NativeMethod},
     py_value::PyValue,
+    string_builder::StringBuilder,
     types::{
         Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
         TypeRef,
@@ -246,6 +248,24 @@ impl From<bool> for Value {
     }
 }
 
+impl From<Type> for Value {
+    fn from(ty: Type) -> Self {
+        Self::Builtin(Builtins::Type(ty))
+    }
+}
+
+impl From<BuiltinsFunctions> for Value {
+    fn from(function: BuiltinsFunctions) -> Self {
+        Self::Builtin(Builtins::Function(function))
+    }
+}
+
+impl From<FrozenFunctions> for Value {
+    fn from(function: FrozenFunctions) -> Self {
+        Self::ModuleFunction(ModuleFunctions::Frozen(function))
+    }
+}
+
 impl<'h> PyTrait<'h> for Value {
     /// Forwards to the inherent [`Value::py_type_name`], so generic `PyTrait`
     /// callers also see the real class name of a named tuple or host instance.
@@ -456,12 +476,7 @@ impl<'h> PyTrait<'h> for Value {
                 vm.interns.intern_static(StaticStrings::NotImplementedRepr),
             )),
             Self::Int(i) => Ok(Self::from_str(itoa::Buffer::new().format(*i), vm.heap)),
-            _ => {
-                let mut s = String::new();
-                let mut heap_ids = LazyHeapSet::default();
-                self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-                Ok(Self::from_str(s, vm.heap))
-            }
+            _ => Ok(Self::from_str(self.py_repr_string(vm)?, vm.heap)),
         }
     }
 
@@ -985,6 +1000,20 @@ impl Value {
             .unwrap_or_else(|| self.py_type(vm).name(vm.heap, vm.interns))
     }
 
+    /// Borrows even heap-backed names while the caller formats a diagnostic.
+    pub(crate) fn py_type_name_ref<'a>(&self, vm: &'a VM<'_>) -> &'a str {
+        if let Self::Ref(id) = self
+            && let HeapData::NamedTuple(tuple) = vm.heap.get(*id)
+        {
+            return tuple.name_either().as_str(vm.heap, vm.interns);
+        }
+        match self.py_type(vm) {
+            TypeRef::Native(Type::Random) => "Random",
+            TypeRef::Native(ty) => ty.name(),
+            ty @ TypeRef::Class(_) => ty.dunder_name_ref(vm.heap, vm.interns),
+        }
+    }
+
     /// [`py_type_name`](Self::py_type_name) for contexts without a `&VM` —
     /// notably the macro-generated `from_args` bodies, which are passed
     /// `heap` + `interns` instead (mirrors [`py_type_heap`](Self::py_type_heap)).
@@ -1365,12 +1394,38 @@ impl Value {
                     .map(CallResult::Value)
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
+            Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+                "__name__" => {
+                    let full_name: &'static str = (*func).into();
+                    let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
+                    return Ok(CallResult::Value(Self::from_str(name, vm.heap)));
+                }
+                "__qualname__" => {
+                    let full_name: &'static str = (*func).into();
+                    return Ok(CallResult::Value(Self::from_str(full_name, vm.heap)));
+                }
+                "__doc__" => return Ok(CallResult::Value(Self::None)),
+                "__module__" => {
+                    return Ok(CallResult::Value(Self::from_str("builtins", vm.heap)));
+                }
+                _ => {}
+            },
+            Self::ModuleFunction(func) => match attr.as_str(vm) {
+                "__name__" | "__qualname__" => {
+                    return Ok(CallResult::Value(Self::from_str(func.to_string(), vm.heap)));
+                }
+                "__doc__" => return Ok(CallResult::Value(Self::None)),
+                "__module__" => {
+                    return Ok(CallResult::Value(Self::from_str(func.module_name(), vm.heap)));
+                }
+                _ => {}
+            },
             Self::NativeMethod(method) => {
                 if let Some(value) = method.attr(attr.as_str(vm), vm) {
                     return Ok(CallResult::Value(value));
                 }
             }
-            // A plain `def` has its PEP 649 and defaults attributes and nothing else.
+            // A plain `def` has its PEP 649, defaults, and introspection attributes and nothing else.
             Self::DefFunction(func_id) => {
                 if let Some(result) = annotations::function_getattr(*func_id, None, &[], attr, vm) {
                     return result;
@@ -1442,6 +1497,18 @@ impl Value {
             .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
     }
 
+    /// Converts through `__index__` to a platform-sized integer.
+    pub(crate) fn as_ssize_index(&self, vm: &mut VM<'_>) -> RunResult<isize> {
+        let index = self.py_index(vm)?;
+        if let Some(size) = Self::narrow_index_to_i64(index, vm).and_then(|size| isize::try_from(size).ok()) {
+            return Ok(size);
+        }
+        let name = self.py_type_name_ref(vm);
+        let mut message = StringBuilder::new(vm.heap.tracker());
+        message.push_fmt(format_args!("cannot fit '{name}' into an index-sized integer"))?;
+        Err(SimpleException::new(ExcType::OverflowError, Some(message.finish_raw()?)).into())
+    }
+
     /// Converts an index to `i64`, saturating rather than raising on overflow.
     pub(crate) fn saturating_index(&self, vm: &mut VM<'_>) -> RunResult<i64> {
         let index = self.py_index(vm)?;
@@ -1488,7 +1555,7 @@ impl Value {
             // answers which without this arm inspecting the heap.
             _ => {
                 if let Some(index) = self.py_index_impl(vm)? {
-                    Self::narrow_index_to_i64(index, vm, on_overflow)
+                    Self::narrow_index_to_i64(index, vm).ok_or_else(on_overflow)
                 } else {
                     let msg = format!("'{}' object cannot be interpreted as an integer", self.py_type_name(vm));
                     Err(SimpleException::new_msg(ExcType::TypeError, msg).into())
@@ -1515,14 +1582,8 @@ impl Value {
             Self::Int(i) => Ok(*i),
             // Shaped like [`Self::as_int`]'s fallback, differing only in messages.
             _ => match self.py_index_impl(vm)? {
-                Some(index) => {
-                    // Resolved before narrowing because the closure cannot hold
-                    // `vm` while `narrow_index_to_i64` borrows it mutably. CPython
-                    // names the *original* object, so an over-large `__index__`
-                    // result reports the class, not the `int` it returned.
-                    let name = self.py_type_name(vm).into_owned();
-                    Self::narrow_index_to_i64(index, vm, move || ExcType::index_error_cannot_fit(&name))
-                }
+                Some(index) => Self::narrow_index_to_i64(index, vm)
+                    .ok_or_else(|| ExcType::index_error_cannot_fit(&self.py_type_name(vm))),
                 None => Err(ExcType::type_error_indices(container_type, &self.py_type_name(vm))),
             },
         }
@@ -1530,20 +1591,15 @@ impl Value {
 
     /// Narrows an `__index__` result to `i64`, consuming it.
     ///
-    /// Shared by [`Self::as_int`] and [`Self::as_index`], which disagree on the
-    /// overflow message (`OverflowError` vs `IndexError`), hence `on_overflow`.
-    /// The value is already validated as an int by [`PyTrait::py_index_impl`],
-    /// so the non-int arms are unreachable.
-    fn narrow_index_to_i64(index: Self, vm: &mut VM<'_>, on_overflow: impl FnOnce() -> RunError) -> RunResult<i64> {
+    fn narrow_index_to_i64(index: Self, vm: &mut VM<'_>) -> Option<i64> {
         defer_drop!(index, vm);
         match index {
-            Self::Int(i) => Ok(*i),
-            Self::Bool(b) => Ok(i64::from(*b)),
+            Self::Int(i) => Some(*i),
+            Self::Bool(b) => Some(i64::from(*b)),
             _ => index
                 .as_long_int(vm)
                 .expect("py_index_impl validated the result is an int")
-                .to_i64()
-                .ok_or_else(on_overflow),
+                .to_i64(),
         }
     }
 
@@ -1929,9 +1985,7 @@ impl Value {
     /// the count reaches zero. For Closure variants, this decrements ref counts on all
     /// captured cells.
     ///
-    /// Takes `ContainsHeap` to allow directly passing the `VM` in many contexts. Where
-    /// borrow checking creates conflicts, it may be preferred to pass `&mut Heap` directly
-    /// (e.g. as `vm.heap` / `self.heap` etc.).
+    /// Pass `vm.heap` instead of `vm` when cleanup must leave other VM fields borrowed.
     ///
     /// # Important
     /// This method MUST be called before overwriting a namespace slot or discarding

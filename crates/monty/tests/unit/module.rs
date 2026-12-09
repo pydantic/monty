@@ -22,5 +22,10 @@ fn replacing_a_module_attribute_releases_its_old_value() {
         assert_eq!(vm.heap.heap().get_refcount(id), 2);
         module.set_attr(StaticStrings::Argv, Value::None, vm);
         assert_eq!(vm.heap.heap().get_refcount(id), 1);
+
+        module.set_attr_runtime("runtime_attr", value.clone_with_heap(vm), vm);
+        assert_eq!(vm.heap.heap().get_refcount(id), 2);
+        module.set_attr_runtime("runtime_attr", Value::None, vm);
+        assert_eq!(vm.heap.heap().get_refcount(id), 1);
     });
 }

@@ -21,7 +21,6 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
-    modules::ModuleFunctions,
     py_attrs::PyAttrs,
     types::{
         Dict, LazyHeapSet, NamedTuple, PyTrait, Tuple, Type, TypeRef,
@@ -162,7 +161,7 @@ pub(crate) fn call(cache_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         cache.get_mut(vm.heap).misses += 1;
         let kwargs = Dict::allocate_from_pairs(take(keywords), vm)?;
         let args = Tuple::allocate(TupleVec::from_vec(take(positional)), vm.heap);
-        let store = Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::Store));
+        let store = Value::from(FrozenFunctions::Store);
         let function = func.clone_with_heap(vm);
         vm.heap.inc_ref(cache_id);
         let (key, vm) = key_guard.into_parts();

@@ -27,6 +27,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
 | `bisect`        | [bisect.md](bisect.md)                |
+| `builtins`      | [builtins.md](builtins.md)            |
 | `collections`   | [collections.md](collections.md)      |
 | `colorsys`      | [vendored](#vendored-cpython-modules) |
 | `copy`          | [copy.md](copy.md)                    |
@@ -109,11 +110,6 @@ They differ from CPython's modules in how they are loaded:
 - The host is never asked for these names, so neither a host module nor a same-named `.py` file in the working
     directory can shadow them; in CPython a script's directory comes before the standard library on `sys.path`.
 
-Monty patches `keyword.iskeyword` and `keyword.issoftkeyword` to be Python functions, where CPython binds
-`frozenset.__contains__`.
-A wrong argument count raises `TypeError: iskeyword() missing 1 required positional argument: 's'` (CPython:
-`frozenset.__contains__() takes exactly one argument (0 given)`), and their `repr()` differs.
-
 `stat` always uses the pure-Python definitions.
 The type checker resolves `_stat` for the `stat` stub, but the runtime reserves the name: `import _stat` raises
 `ModuleNotFoundError` without consulting the host.
@@ -130,15 +126,11 @@ pure-Python functions accept.
 
 `io` runs over a native `_io`, split on CPython's boundary, but is patched down to `_io`'s re-exports and the
 `SEEK_*` constants.
-Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the
+Monty does not implement `abc.ABCMeta`, so the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the
 `Reader` and `Writer` protocols are dropped, along with the `_io` names Monty lacks (see [io.md](io.md)).
 
 `shlex.shlex()` with `instream=None` (the default) raises `AttributeError` on the first token read because Monty's
 `sys.stdin` is `None` (see [sys.md](sys.md)).
-`shlex.split(f)` and `list(lex)` on an unread file from `open()` raise `NotImplementedError` because `list()` cannot
-suspend on an OS read inside `__next__` (see [iter.md](iter.md)).
-Use `shlex.split(f.read())` to split a file, or iterate an already-configured `shlex.shlex(f, ...)` instance with `for`
-or a comprehension (bare `shlex.shlex(f)` defaults to `posix=False`, `whitespace_split=False` and `commenters='#'`).
 
 `heapq` always uses the pure-Python definitions; CPython replaces them with its `_heapq` C accelerator.
 The type checker resolves `_heapq` for the `heapq` stub, but the runtime reserves the name: `import _heapq` raises
@@ -218,7 +210,7 @@ Differences from CPython:
 - An unreadable module file is skipped rather than raising `PermissionError`, so the import raises
     `ModuleNotFoundError` when no later candidate exists.
 - Each module the cache lacks costs one `import` call, one suspension against
-    [`max_suspensions`](resource_limits.md#suspensions), however many files the host reads.
+    [`max_suspensions`](../resource-limits.md#suspensions), however many files the host reads.
 - A worker or binding from a release before file imports leaves the search out, so a mixed pairing raises
     `ModuleNotFoundError` for every module file.
 - A file module is cached for the session by its dotted name, but there is no `sys.modules` or `importlib`, so nothing

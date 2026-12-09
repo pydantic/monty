@@ -19,6 +19,8 @@ use super::{
 
 static IMPL_SPAN: LazyLock<Regex> =
     LazyLock::new(|| regex(r"<impl at ([^<>]+?):(\d+):(\d+): (\d+):(\d+)>::(?:r#)?\w+$"));
+static PYATTRS: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"\A#\[(?:monty_macros::)?pyattrs(?:\(\s*pytrait_adapters\([\w,\s]*\)\s*\))?\]\z"));
 static PATH: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:\w+::)*(?:r#)?\w+\z"));
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:r#)?[\p{XID_Start}_]\p{XID_Continue}*\z"));
 static INTO: LazyLock<Regex> = LazyLock::new(|| regex(r"\A<(.+) as (?:std::convert::)?Into<(.+)>>::into\z"));
@@ -335,7 +337,7 @@ pub(super) fn impl_identity(
             parts.push(&last[..offset(last, end_column)]);
             Cow::Owned(parts.join(" "))
         };
-        let pyattrs = matches!(header.as_ref(), "#[pyattrs]" | "#[monty_macros::pyattrs]");
+        let pyattrs = PYATTRS.is_match(&header);
         let header = if pyattrs { lines.get(end + 1)?.trim() } else { &header };
         if !header.starts_with("impl ") && !header.starts_with("impl<") {
             return None;

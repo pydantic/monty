@@ -197,9 +197,9 @@ test-cases: ## Run Monty's test cases on both interpreters
 .PHONY: test-cpython
 test-cpython: prepare-cpython-tests ## Type-check and run the enabled upstream CPython suites
 	# Avoid CPU contention with the type checker while Monty's wall-clock watchdog is active.
-	cargo run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
-	cargo run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
-	cargo run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
 
 .PHONY: prepare-cpython-tests
 prepare-cpython-tests: ## Fetch the pinned CPython archive if needed and prepare the upstream test tree
@@ -266,13 +266,13 @@ testcov: ## Run Rust tests with coverage, print table, and generate HTML report
 	cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
 	cargo llvm-cov run --no-report -p monty-datatest
 	echo "coverage for `make test-memory-model-checks`"
-	cargo llvm-cov --no-report -p monty --features memory-model-checks
+	cargo llvm-cov --no-report -p monty --features memory-model-checks,test-hooks
 	cargo llvm-cov run --no-report -p monty-datatest --features memory-model-checks
 	echo "coverage for `make test-ref-count-return`"
 	cargo llvm-cov --no-report -p monty --features ref-count-return
 	cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
-	echo "coverage for `make test-type-checking`"
-	cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed
+	echo "coverage for the type checker and proc macros"
+	cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed -p monty-macros
 	echo "Generating reports:"
 	cargo llvm-cov report --ignore-filename-regex '(tests/|test_cases/|/tests\.rs$$)'
 	cargo llvm-cov report --html --ignore-filename-regex '(tests/|test_cases/|/tests\.rs$$)'

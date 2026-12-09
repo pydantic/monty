@@ -6,10 +6,12 @@ use monty_types::{ResourceError, ResourceTracker};
 use super::{PyTrait, iter::checked_preallocation_hint};
 use crate::{
     args::{ArgPosIter, ArgValues},
+    builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
+    frozen::FrozenFunction,
     hash::HashValue,
     heap::{
         BorrowedHeapRead, BorrowedHeapReadMut, ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem,
@@ -105,6 +107,15 @@ impl SetStorage {
         self.table.live()
     }
 
+    /// XORs the members' stored hashes: a frozenset's hash, which a `set` key also takes for lookups.
+    fn members_hash(&self, vm: &VM<'_>) -> RunResult<HashValue> {
+        let mut hash = 0;
+        // Polls per physical slot, so a set's tombstones cannot delay the execution deadline.
+        self.table
+            .for_each_copy_entry(vm.heap.tracker(), |entry| hash ^= entry.hash)?;
+        Ok(HashValue::new(hash))
+    }
+
     /// Returns the number of elements in the set.
     pub(super) fn len(&self) -> usize {
         self.table.len()
@@ -172,13 +183,29 @@ impl SetStorage {
     }
 }
 
+/// Hashes the key of `in`, `set.remove()` or `set.discard()`.
+///
+/// Like CPython's `set_contains_key` and `set_discard_key`, a `set` key that fails to hash is looked up as the
+/// equal `frozenset`, so `{1} in {frozenset({1})}` is `True`. Other set operations hash their items strictly.
+fn lookup_hash(value: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
+    match set_element_hash(value, vm) {
+        Err(RunError::Exc(_))
+            if let Value::Ref(id) = value
+                && let PyValue::Set(set) = PyValue::from_heap(*id, vm.heap) =>
+        {
+            set.get(vm.heap).storage().members_hash(vm).map(HashValue::raw)
+        }
+        result => result,
+    }
+}
+
 impl<'h> HeapReadMut<'h, SetStorage> {
     /// Removes an element from the set.
     ///
     /// Returns `Ok(true)` if the element was removed, `Ok(false)` if not found.
     /// Returns `Err` if the key is unhashable.
     fn remove(&self, value: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        let hash = set_element_hash(value, vm)?;
+        let hash = lookup_hash(value, vm)?;
         self.remove_with_hash(value, hash, vm)
     }
 
@@ -322,7 +349,7 @@ impl<'h> HeapRead<'h, SetStorage> {
 
     /// Checks if the set contains a value.
     pub fn contains(&self, value: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        let hash = set_element_hash(value, vm)?;
+        let hash = lookup_hash(value, vm)?;
         self.contains_with_hash(value, hash, vm)
     }
 
@@ -830,6 +857,12 @@ impl<'h> HeapRead<'h, Set> {
     }
 }
 
+/// Inserts each item before advancing the source again.
+pub(crate) const SET_SOURCE: &str = r"
+def __monty_set(object):
+    return {item for item in object}
+";
+
 impl Set {
     /// Returns the internal storage (for set operations between Set and FrozenSet).
     pub(crate) fn storage(&self) -> &SetStorage {
@@ -849,13 +882,35 @@ impl Set {
     ///
     /// - `set()` with no args returns an empty set
     /// - `set(iterable)` creates a set from any iterable (list, tuple, set, dict, range, str, bytes)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("set", vm.heap)?;
-        let set = match value {
-            None => Self::new(),
-            Some(v) => Self::from_iterable(v, vm)?,
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just set()
+        let Some(source) = args.get_zero_one_arg("set", vm.heap)? else {
+            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };
-        Ok(Value::allocate(set, vm.heap))
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        // Hash each item before advancing the iterator again.
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(FrozenFunction::Set, [source])
+    }
+
+    /// Runs synchronously when iteration needs no Python execution or suspension.
+    /// `Ok(None)` leaves the source for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
+        if source.py_type(vm).is_sync_iterable() {
+            let source = mem::replace(source, Value::Undefined);
+            let set = Self::from_iterable(source, vm)?;
+            return Ok(Some(Value::allocate(set, vm.heap)));
+        }
+        Ok(None)
     }
 
     /// Creates a set from an iterable value, adding and hashing items incrementally.
@@ -1011,7 +1066,9 @@ impl<'h> HeapObjectRead<'h, Set> {
         let mut iter = iter.read(vm);
         while let Some(item) = iter.py_next(vm)? {
             defer_drop!(item, vm);
-            self.storage_mut().discard(item, vm)?;
+            // Unlike `discard`, CPython's difference does not look up a `set` item as a `frozenset`.
+            let hash = set_element_hash(item, vm)?;
+            self.storage_mut().remove_with_hash(item, hash, vm)?;
         }
         Ok(())
     }
@@ -1431,6 +1488,12 @@ impl FrozenSet {
     }
 }
 
+/// Builds immutable storage after inserting all items.
+pub(crate) const FROZENSET_SOURCE: &str = r"
+def __monty_frozenset(object, frozen_type):
+    return frozen_type({item for item in object})
+";
+
 impl FrozenSet {
     /// Creates a frozenset from a Set, consuming the Set's storage.
     ///
@@ -1444,19 +1507,43 @@ impl FrozenSet {
     ///
     /// - `frozenset()` with no args returns an empty frozenset
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("frozenset", vm.heap)?;
-        match value {
-            // An exact frozenset already has the required immutable storage.
-            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::FrozenSet(_)) => Ok(v),
-            value => {
-                let frozenset = match value {
-                    None => Self::new(),
-                    Some(v) => Self::from_set(Set::from_iterable(v, vm)?),
-                };
-                Ok(Value::allocate(frozenset, vm.heap))
-            }
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just frozenset()
+        let Some(source) = args.get_zero_one_arg("frozenset", vm.heap)? else {
+            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
         }
+
+        // Suspendable path
+        // Build a temporary set before converting it to a frozenset.
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(
+            FrozenFunction::FrozenSet,
+            [source, Value::Builtin(Builtins::Type(Type::FrozenSet))],
+        )
+    }
+
+    /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
+    ///
+    /// - A frozenset, returned as-is.
+    /// - An iterable that needs no Python execution or suspension.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
+        if source.get_as::<Self>(vm.heap).is_some() {
+            return Ok(Some(mem::replace(source, Value::Undefined)));
+        }
+        if source.py_type(vm).is_sync_iterable() {
+            let source = mem::replace(source, Value::Undefined);
+            let set = Set::from_iterable(source, vm)?;
+            return Ok(Some(Value::allocate(Self::from_set(set), vm.heap)));
+        }
+        Ok(None)
     }
 }
 
@@ -1512,13 +1599,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         if let Some(cached) = frozenset.cached_hash.get() {
             return Ok(Some(cached));
         }
-        let mut hash = 0;
-        for (i, entry) in frozenset.storage.live().enumerate() {
-            // A large frozenset must not delay the execution deadline.
-            vm.heap.tracker().check_time_every(i)?;
-            hash ^= entry.hash;
-        }
-        let hash = HashValue::new(hash);
+        let hash = frozenset.storage.members_hash(vm)?;
         frozenset.cached_hash.set(Some(hash));
         Ok(Some(hash))
     }
@@ -1799,6 +1880,17 @@ pub(crate) struct PyFrozenSetImpl;
 impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
     type Receiver = HeapObjectRead<'heap, FrozenSet>;
 
+    #[pymethod(DunderContains)]
+    fn __contains__<'h>(
+        this: &mut HeapObjectRead<'h, FrozenSet>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let value = args.get_one_arg("frozenset.__contains__", vm.heap)?;
+        defer_drop!(value, vm);
+        Ok(Value::Bool(this.contains(value, vm)?))
+    }
+
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("frozenset.copy", vm.heap)?;
@@ -1876,6 +1968,13 @@ pub(crate) struct PySetImpl;
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PySetImpl {
     type Receiver = HeapObjectRead<'heap, Set>;
+
+    #[pymethod(DunderContains)]
+    fn __contains__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("set.__contains__", vm.heap)?;
+        defer_drop!(value, vm);
+        Ok(Value::Bool(this.contains(value, vm)?))
+    }
 
     #[pymethod(Add)]
     fn add<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

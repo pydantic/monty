@@ -10,6 +10,7 @@ assert b'12345678\t9'.expandtabs() == b'12345678        9'
 assert b'a\tb\tc'.expandtabs(4) == b'a   b   c'
 assert b'a\tb\tc'.expandtabs(tabsize=4) == b'a   b   c'
 assert b'a\tb\tc'.expandtabs(1) == b'a b c'
+assert b'a\tb\tc'.expandtabs(10_000) == b'a' + b' ' * 9_999 + b'b' + b' ' * 9_999 + b'c'
 assert b'a\tb\tc'.expandtabs(True) == b'a b c'
 assert b'a\tb\tc'.expandtabs(False) == b'abc'
 

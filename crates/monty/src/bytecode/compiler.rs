@@ -717,12 +717,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.emit_unpack_store(targets, *targets_position)?;
             }
             Node::OpAssign { target, op, value } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        target.position,
-                    ));
-                };
+                let opcode = operator_to_inplace_opcode(op);
                 self.compile_name(target)?;
                 self.compile_expr(value)?;
                 self.code.emit(opcode)?;
@@ -735,12 +730,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 value,
                 target_position,
             } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        *target_position,
-                    ));
-                };
+                let opcode = operator_to_inplace_opcode(op);
                 self.compile_expr(target)?;
                 self.compile_expr(index)?;
                 self.code.emit(Opcode::Dup2)?;
@@ -768,12 +758,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 value,
                 target_position,
             } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        *target_position,
-                    ));
-                };
+                let opcode = operator_to_inplace_opcode(op);
                 let name_id = *attr;
                 let name_idx = check_name_index_u16(name_id, *target_position)?;
                 // Stack: compile object, dup for later store, load attr, apply op, rotate, store
@@ -1079,8 +1064,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// to a synthetic zero-arg function (via
     /// [`emit_make_class_body`](Self::emit_make_class_body)) that runs the class
     /// statements in its own scope and returns the namespace `Dict`. We evaluate
-    /// decorator expressions, evaluate kwargs and bases, call the class body
-    /// function, build the `Class` object, invoke `__init_subclass__`, apply
+    /// decorator expressions, bases and class keywords, select the metaclass, run
+    /// the class body, build the `Class` object, invoke `__init_subclass__`, apply
     /// decorators, and bind the result to the class name.
     #[expect(clippy::too_many_arguments)]
     fn compile_class_def(
@@ -1099,59 +1084,72 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.compile_expr(decorator)?;
         }
 
-        if keywords.is_empty() {
-            // Fast path: Arguments for type(name, bases, dict):
-            let class_name_const = self.code.add_const(Value::InternString(name.name_id))?;
-            self.code.emit_u16(Opcode::LoadConst, class_name_const)?;
+        let name_const = self.code.add_const(Value::InternString(name.name_id))?;
+        let default_header = bases.is_empty() && keywords.is_empty();
+        self.code.emit_u16(Opcode::LoadConst, name_const)?;
+        // Evaluate bases and class keywords in source order in the enclosing scope.
+        self.compile_tuple_sequence(bases, position)?;
 
-            // Evaluate bases in the enclosing scope in source order
-            self.compile_tuple_sequence(bases, position)?;
-
-            // Build the class-body function/closure value on the stack...
-            self.emit_make_class_body(body, members, position)?;
-            // ...call it with zero args — it runs the body and returns the namespace Dict.
-            // Record the class statement as the call site so a traceback from inside
-            // the class body attributes this frame to the `class` statement (like
-            // CPython) rather than falling back to `CodeRange::default()`.
-            self.code.set_location(position, None);
-            self.code.emit_u8(Opcode::CallFunction, 0)?;
-
-            // Call the 3-arg type() builtin, which constructs the Class object.
-            self.code.set_location(position, None);
-            self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
-        } else {
-            // Stack layout for CallFunctionKw: [callable, pos_0, pos_1, pos_2, kw_val_0, kw_val_1, ...]
-            let type_const = self.code.add_const(Value::Builtin(Builtins::Type(Type::Type)))?;
-            self.code.emit_u16(Opcode::LoadConst, type_const)?;
-
-            let class_name_const = self.code.add_const(Value::InternString(name.name_id))?;
-            self.code.emit_u16(Opcode::LoadConst, class_name_const)?;
-
-            self.compile_tuple_sequence(bases, position)?;
-
-            // Evaluate keyword arguments in the enclosing scope in source order before class body
-            let mut kwname_ids = Vec::with_capacity(keywords.len());
-            for kw in keywords {
-                self.compile_expr(&kw.value)?;
-                kwname_ids.push(check_name_index_u16(kw.key.name_id, position)?);
+        // Evaluate `metaclass=` with the other keywords at its position in the header.
+        // Record its position separately so its value can select the constructor and
+        // the remaining keywords can be passed to that constructor in order.
+        let mut kw_names = Vec::with_capacity(keywords.len());
+        let mut metaclass_index = None;
+        for kw in keywords {
+            self.compile_expr(&kw.value)?;
+            if self.interns.get_str(kw.key.name_id) == "metaclass" {
+                metaclass_index = Some(kw_names.len());
+            } else {
+                kw_names.push(check_name_index_u16(kw.key.name_id, position)?);
             }
+        }
+        let kw_count = u8::try_from(kw_names.len())
+            .map_err(|_| CompileError::new("too many keyword arguments in class definition", position))?;
+        self.code.set_location(position, None);
+        if !default_header {
+            if let Some(index) = metaclass_index {
+                // `index` counts the keywords before `metaclass=`, so the difference
+                // is the number of values above it. Lift the metaclass while
+                // preserving the order of those keyword values.
+                let depth = kw_count - u8::try_from(index).expect("index fits keyword count");
+                if depth != 0 {
+                    self.code.emit_u8(Opcode::LiftToTop, depth)?;
+                }
+            } else {
+                // Start with `type`. A base can supply a more derived metaclass.
+                let type_const = self.code.add_const(Value::from(Type::Type))?;
+                self.code.emit_u16(Opcode::LoadConst, type_const)?;
+            }
+            // A metaclass conflict must raise before the class body runs.
+            // Selection also puts the callable below its arguments, leaving
+            // `[metaclass, name, bases, keyword values...]` on the stack.
+            self.code.emit_u8(Opcode::SelectMetaclass, kw_count)?;
+        }
 
-            self.emit_make_class_body(body, members, position)?;
-            self.code.set_location(position, None);
-            self.code.emit_u8(Opcode::CallFunction, 0)?;
-
-            // Move the class namespace dict beneath the keyword arguments on the stack
-            let kw_count = u8::try_from(keywords.len())
-                .map_err(|_| CompileError::new("too many keyword arguments in class definition", position))?;
+        // The zero-argument body call leaves the class header on the stack, even
+        // if the body suspends. When the body returns, it pushes the namespace `dict`.
+        self.emit_make_class_body(body, members, position)?;
+        // Record the class statement as the call site for tracebacks from the body.
+        self.code.set_location(position, None);
+        self.code.emit_u8(Opcode::CallFunction, 0)?;
+        self.code.set_location(position, None);
+        if default_header {
+            // A header without bases or keywords always uses the built-in `type`.
+            // The opcode encodes the callable and consumes just the three arguments.
+            self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
+        } else if kw_names.is_empty() {
+            self.code.emit_u8(Opcode::CallFunction, 3)?;
+        } else {
+            // The body returned the namespace above the keyword values. Move it into
+            // the third positional slot so the call sees
+            // `[metaclass, name, bases, namespace, keyword values...]`.
             self.code.emit_u8(Opcode::SinkTop, kw_count)?;
-
-            self.code.set_location(position, None);
-            self.code.emit_call_function_kw(3, &kwname_ids)?;
+            self.code.emit_call_function_kw(3, &kw_names)?;
         }
 
         // Each call consumes the callable below the current value: `deco(value)`.
-        // Reversed so the bottom-most (last pushed) applies first, and located at
-        // its own decorator so a traceback pins the one that raised, like CPython.
+        // Apply the last decorator in source order first. Record each decorator's
+        // location so a traceback identifies which one raised.
         for decorator in decorators.iter().rev() {
             self.code.set_location(decorator.position, None);
             self.code.emit_u8(Opcode::CallFunction, 1)?;
@@ -3733,9 +3731,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let skip_jump = self.code.emit_jump(Opcode::JumpIfTrue)?;
 
         // Raise AssertionError
-        let exc_idx = self
-            .code
-            .add_const(Value::Builtin(Builtins::Type(Type::AssertionError)))?;
+        let exc_idx = self.code.add_const(Value::from(Type::AssertionError))?;
         self.code.emit_u16(Opcode::LoadConst, exc_idx)?;
 
         if let Some(msg_expr) = msg {
@@ -4363,28 +4359,28 @@ fn operator_to_opcode(op: &Operator) -> Opcode {
 
 /// Maps an `Operator` to its in-place (augmented assignment) `Opcode`.
 ///
-/// Returns `None` for `MatMult`: ordinary `@` supports user slots, but `@=` is
-/// still rejected. Returns `Some(opcode)` for all other valid augmented assignment operators.
+/// `@=` compiles to `BinaryMatMul`: no native type implements `@`, and user
+/// in-place dunders are not dispatched, so it is always the binary operator.
 ///
 /// # Panics
 ///
 /// Panics if called with `And` or `Or` operators, which cannot be used in augmented
 /// assignments (this would be a parser bug).
-fn operator_to_inplace_opcode(op: &Operator) -> Option<Opcode> {
+fn operator_to_inplace_opcode(op: &Operator) -> Opcode {
     match op {
-        Operator::Add => Some(Opcode::InplaceAdd),
-        Operator::Sub => Some(Opcode::InplaceSub),
-        Operator::Mult => Some(Opcode::InplaceMul),
-        Operator::Div => Some(Opcode::InplaceDiv),
-        Operator::FloorDiv => Some(Opcode::InplaceFloorDiv),
-        Operator::Mod => Some(Opcode::InplaceMod),
-        Operator::Pow => Some(Opcode::InplacePow),
-        Operator::BitAnd => Some(Opcode::InplaceAnd),
-        Operator::BitOr => Some(Opcode::InplaceOr),
-        Operator::BitXor => Some(Opcode::InplaceXor),
-        Operator::LShift => Some(Opcode::InplaceLShift),
-        Operator::RShift => Some(Opcode::InplaceRShift),
-        Operator::MatMult => None,
+        Operator::Add => Opcode::InplaceAdd,
+        Operator::Sub => Opcode::InplaceSub,
+        Operator::Mult => Opcode::InplaceMul,
+        Operator::Div => Opcode::InplaceDiv,
+        Operator::FloorDiv => Opcode::InplaceFloorDiv,
+        Operator::Mod => Opcode::InplaceMod,
+        Operator::Pow => Opcode::InplacePow,
+        Operator::BitAnd => Opcode::InplaceAnd,
+        Operator::BitOr => Opcode::InplaceOr,
+        Operator::BitXor => Opcode::InplaceXor,
+        Operator::LShift => Opcode::InplaceLShift,
+        Operator::RShift => Opcode::InplaceRShift,
+        Operator::MatMult => Opcode::BinaryMatMul,
         Operator::And | Operator::Or => {
             unreachable!("And/Or operators cannot be used in augmented assignment")
         }

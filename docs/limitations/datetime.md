@@ -48,8 +48,11 @@ raises `hour must be in 0..23, not 25` there, and
 
 Constructor: `date(year, month, day)`.
 Attributes: `year`, `month`, `day`.
-Methods: `isoformat`, `strftime`, `replace`, `weekday`, `isoweekday`, `toordinal`, `timetuple`.
+Methods: `isoformat`, `strftime`, `ctime`, `replace`, `weekday`, `isoweekday`, `isocalendar`, `toordinal`, `timetuple`.
 `timetuple()` returns a `struct_time`, which has 11 items rather than 9 (see [time.md](time.md)).
+`isocalendar()` returns a named tuple with `year`, `week` and `weekday` fields. It is an internal named
+tuple with no class object, so `type(x).__name__` reports `namedtuple` where CPython reports
+`IsoCalendarDate` (see [namedtuple.md](namedtuple.md)).
 
 Class methods supported: `today()`, `fromisoformat()`, `fromtimestamp()`, `fromordinal()`.
 `fromisocalendar()` is not implemented. `strptime()`, added in CPython 3.14, is not implemented
@@ -68,10 +71,11 @@ accepted and validated
 the stored value: Monty does not track DST-fold disambiguation.
 Attributes: `year`, `month`, `day`, `hour`, `minute`, `second`,
 `microsecond`, `tzinfo`.
-Methods: `isoformat(sep='T', timespec='auto')`, `strftime`, `replace`,
-`weekday`, `isoweekday`, `date`, `time`, `timetz`, `timestamp`, `toordinal`, `astimezone(tz=None)`,
+Methods: `isoformat(sep='T', timespec='auto')`, `strftime`, `ctime`, `replace`,
+`weekday`, `isoweekday`, `isocalendar`, `date`, `time`, `timetz`, `timestamp`, `toordinal`, `astimezone(tz=None)`,
 `utcoffset`, `tzname`, `dst`, `timetuple`.
 `timetuple()` returns an 11-item `struct_time`, as `date.timetuple()` does.
+`isocalendar()` returns the same class-less `IsoCalendarDate` as `date.isocalendar()`.
 
 `astimezone()` and a naive `timestamp()` read the [session zone](#reading-the-clock) where CPython uses the host's;
 as in CPython the `tzinfo` `astimezone()` attaches is a `timezone` carrying the offset and abbreviation at that
@@ -100,8 +104,6 @@ Class methods supported: `today()`, `now(tz=None)`, `fromtimestamp(timestamp, tz
     `strptime('2024', ' %Y')` and `strptime('99', '%Y')` succeed in Monty.
 - `strptime()`'s `%O` locale forms (`%Od`, `%OH`, ...) never match, raising `does not match format`;
     CPython matches them against the locale's alternative digits, which the C locale leaves empty.
-- `time.strptime()` derives `tm_wday` from the parsed date, ignoring a parsed `%a` or `%A`; CPython keeps the parsed
-    weekday.
 - Repeated clock or zone directives in `strptime()` are not rejected when compiling the format.
     For example, `'%H%H'` can parse successfully, whereas CPython raises `re.PatternError` for a duplicate group name.
 - `strptime()`'s `%z` takes a sign, hours and minutes with an optional colon, optional seconds, or a bare `Z`,

@@ -48,6 +48,7 @@ assert repr('it\'s "complex"') == "'it\\'s \"complex\"'"
 assert repr('a\nb') == "'a\\nb'"
 assert repr('a\tb') == "'a\\tb'"
 assert repr('a\\b') == "'a\\\\b'"
+assert repr('é\x00😀\n猫') == "'é\\x00😀\\n猫'"
 
 # === repr of bytes (Value::InternBytes) ===
 assert repr(b'') == "b''"

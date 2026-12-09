@@ -22,9 +22,11 @@ These names are absent from the module namespace rather than stubbed, so they ar
 
 ## Behavioural divergences
 
-- Native iterator adaptors used by `reduce()` retain their [synchronous callback restrictions](iter.md).
+- `reduce()` can suspend while advancing `map()` and `filter()`.
+    An adaptor such as `itertools.starmap()` still runs its callback synchronously when used with `reduce()`.
+    See [iterator suspension](iter.md#suspension).
 
-- **Chains of bound `partial` methods hit [a separate recursion limit](resource_limits.md#recursion).**
+- **Chains of bound `partial` methods hit [a separate recursion limit](../resource-limits.md#recursion).**
     Repeatedly wrapping the previous method in a `partial`, storing it on a class, and reading it from an instance
     builds such a chain.
     Monty raises `RecursionError: maximum recursion depth exceeded` after roughly a dozen levels; CPython can run thousands.

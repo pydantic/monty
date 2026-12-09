@@ -1121,8 +1121,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
     /// `tzinfo_ref` is absent from dumps written before it existed — rebuilds an equal
     /// `timezone` instead of reporting itself naive.
     fn tzinfo_value(&self, vm: &mut VM<'h>) -> Value {
-        // Read both branches' inputs before the borrow ends: the rebuild path
-        // needs `&mut Heap` for `get_timezone_utc` and `allocate`.
+        // Copy the inputs before `get_timezone_utc` mutably borrows the reader.
         let dt = self.get(vm.heap);
         let retained = dt.tzinfo_ref;
         let rebuilt = retained.is_none().then(|| timezone_info(dt)).flatten();
@@ -1246,6 +1245,12 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         let dt = this.get(vm.heap);
         let formatted = format_datetime_strftime(dt, format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
+    }
+
+    #[pymethod(Ctime)]
+    fn ctime<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("datetime.ctime", vm.heap)?;
+        Ok(Value::from_str(date::format_ctime(this.get(vm.heap).naive), vm.heap))
     }
 
     #[pymethod(Replace)]
@@ -1436,6 +1441,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             wall: naive,
             second,
             offset_seconds,
+            ..
         } = strptime::parse(&date_string, &fmt, vm.env.os_policy, heap.tracker())?;
 
         if !year_in_python_range(naive.date().year()) {

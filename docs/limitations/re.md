@@ -26,7 +26,13 @@ with `re.compile(p) is p` and the `cannot process flags argument with a compiled
 signature/type error messages
 match CPython's, with these divergences:
 
-- `re.sub` and `Pattern.sub` do not support callable replacements.
+- A `repl` for `re.sub` that is neither a `str`, `bytes` nor callable raises
+    `decoding to str: need a bytes-like object, <type> found`, as CPython does for most types; CPython raises
+    `unhashable type` for a list.
+- A callable `repl` is called after every match has been found, not as each one is found.
+    Matches never depend on `repl`, but its side effects and errors wait for the whole scan: a scan that exceeds a
+    resource limit or the backtracking limit fails before `repl` is first called, where CPython would already have
+    called it for the earlier matches.
 - A negative or `> 0xFFFF` integer `flags` value raises
     `TypeError: flags must be a non-negative integer`; CPython accepts larger
     int-sized values and handles negative values according to the resulting flag
@@ -52,29 +58,27 @@ check.
 Attributes: `pattern`, `flags`.
 Methods: `search`, `match`, `fullmatch`, `findall`, `sub`, `split`,
 `finditer`.
-The methods must be called directly; reading one as a bound method (`match = p.match`) raises `AttributeError`.
 
 Not implemented: `subn`, `groups` (count), `groupindex` (named-group
-mapping), `scanner`. The `pos` / `endpos` arguments accepted by
-`Pattern.search(string, pos, endpos)` etc. in CPython are **not** supported.
+mapping), `scanner`.
+`search`, `match` and `fullmatch` accept `pos` and `endpos`; `findall`, `finditer` and `split` do not.
+When `pos` is past `endpos` all three return `None`, while CPython's `match` can still return an empty match at `pos`
+for some patterns: `re.compile('').match('abc', 2, 1)` is `<re.Match object; span=(2, 2), match=''>`.
 
 Pattern methods report `expected string, not {type}` for unsupported subject types, rather than CPython's
 `expected string or bytes-like object, got '{type}'`.
 Mixed `str`/`bytes` patterns and subjects raise CPython's mixed-type errors.
 The module-level functions use CPython's wording for unsupported subject types.
 
-Missing arguments to `Pattern.search`, `match`, `fullmatch`, `findall`, and `finditer` use Monty's native arity wording, e.g.
-`Pattern.search() takes exactly one argument (0 given)`, rather than CPython's
-`search() missing required argument 'string' (pos 1)`.
+A search already running in the regex engine cannot be interrupted by a [duration check](../resource-limits.md#time).
 
 ## `re.Match` objects
 
 Attributes: `re`, `string`.
 Methods: `group`, `groups`, `groupdict`, `start`, `end`, `span`.
-`groups()` does not accept CPython's optional `default` argument; unmatched groups always produce `None`.
 
 Not implemented: `lastindex`, `lastgroup`, `expand`, `pos`, `endpos`,
-`regs`. Indexing (`m[0]`, `m["name"]`) is not supported; use `.group()`.
+`regs`.
 
 ## `re.PatternError` / `re.error`
 

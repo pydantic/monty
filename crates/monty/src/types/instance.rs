@@ -6,7 +6,6 @@ use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
-    builtins::Builtins,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -18,7 +17,6 @@ use crate::{
     },
     intern::Interns,
     modules::{
-        ModuleFunctions,
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
@@ -59,7 +57,7 @@ impl Instance {
 
     /// Boundary identity of the instance, generated and stored on first use
     /// so repeated crossings (and dump/restore) observe the same id. Only
-    /// `Heap::boundary_uuid` may call this: it also indexes the new id.
+    /// `HeapReader::boundary_uuid` may call this: it also indexes the new id.
     pub(crate) fn boundary_uuid(&mut self) -> MontyUuid {
         *self.uuid.get_or_insert_with(create_uuid)
     }
@@ -166,11 +164,13 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// `obj.__class__ = cls`: every class shares the instance layout, so any
-    /// class is compatible; the instance takes `value`'s reference to it.
+    /// `obj.__class__ = cls` transfers the class reference when `cls` uses the ordinary instance layout.
+    /// A metaclass requires class-object storage, so assigning it raises a layout error.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
-            Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
+            Value::Ref(id)
+                if matches!(vm.heap.get(id), HeapData::Class(_)) && !TypeRef::Class(id).is_metaclass(vm.heap) =>
+            {
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);
@@ -479,8 +479,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             FrozenFunction::Iter,
             [
                 self.clone_value(vm.heap),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::GetIter)),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::ValidateIterator)),
+                Value::from(FrozenFunctions::GetIter),
+                Value::from(FrozenFunctions::ValidateIterator),
             ],
         )
     }
@@ -538,10 +538,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                     unreachable!("Instance py_exit called with a non-exception heap id");
                 };
                 vm.heap.inc_ref(exc_id);
-                (
-                    Value::Builtin(Builtins::Type(Type::from(e.exc_type()))),
-                    Value::Ref(exc_id),
-                )
+                (Value::from(Type::from(e.exc_type())), Value::Ref(exc_id))
             }
             None => (Value::None, Value::None),
         };

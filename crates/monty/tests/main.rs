@@ -1,4 +1,4 @@
-use std::{ffi::c_long, mem};
+use std::mem;
 
 use insta::assert_snapshot;
 use monty::{Dump, MontyRun, RunProgress, Session, SessionRef, dump};
@@ -56,24 +56,21 @@ fn test_get_interned_string() {
     assert_eq!(int_value, "foobar");
 }
 
-/// `StringIO.truncate` takes a C long even on hosts with a wider `isize`.
 #[test]
-fn string_io_truncate_uses_c_long_range() {
-    let mut runner = MontyRun::new(
-        "from io import StringIO\nStringIO('x').truncate(2**31)".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    )
-    .unwrap();
-
-    let result = runner.run_no_limits(vec![]);
-    if size_of::<c_long>() == 4 {
-        let error = result.unwrap_err();
-        assert_eq!(error.exc_type(), ExcType::OverflowError);
-        assert_snapshot!(error.message().unwrap(), @"Python int too large to convert to C long");
-    } else {
-        assert_eq!(result.unwrap(), MontyObject::int(1 << 31));
+fn memory_io_truncate_uses_index_sized_range() {
+    for code in [
+        "from io import BytesIO\nBytesIO(b'x').truncate(2**31)",
+        "from io import StringIO\nStringIO('x').truncate(2**31)",
+    ] {
+        let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+        let result = runner.run_no_limits(vec![]);
+        if isize::BITS == 32 {
+            let error = result.unwrap_err();
+            assert_eq!(error.exc_type(), ExcType::OverflowError);
+            assert_eq!(error.message(), Some("cannot fit 'int' into an index-sized integer"));
+        } else {
+            assert_eq!(result.unwrap(), MontyObject::int(1 << 31));
+        }
     }
 }
 
@@ -121,28 +118,6 @@ fn class_instance_method_call_in_standard_mode_errors() {
     assert!(
         msg.contains("Method call 'sum' not implemented with standard execution"),
         "Expected NotImplementedError for method call, got: {msg}"
-    );
-}
-
-/// Test that subscript augmented matrix multiplication reports the dedicated
-/// unsupported-operation compile error.
-///
-/// CPython supports `@=` syntax, so the comparative Python test-case suite
-/// cannot cover Monty's current compile-time rejection of this operator. Keep
-/// this as a Rust-side regression test until augmented matrix multiplication
-/// is supported; ordinary `@` already dispatches user slots.
-#[test]
-fn subscript_augassign_matmul_reports_not_supported() {
-    let err = MontyRun::new(
-        "d = {'x': 1}\nd['x'] @= 2".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "Traceback (most recent call last):\n  File \"test.py\", line 2\n    d['x'] @= 2\n    ~~~~~~\nSyntaxError: matrix multiplication augmented assignment (@=) is not yet supported"
     );
 }
 
@@ -412,6 +387,7 @@ fn synchronous_sum_acquisition_has_traceback() {
 
 /// Synchronous consumers reject both direct host calls and calls inside Python frames, without
 /// consuming an outer handler or retaining pending arguments after the rejection.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn synchronous_iteration_rejection_restores_state() {
     let code = r#"
@@ -444,15 +420,15 @@ class DirectNext:
     __next__ = functools.partial(ext_fn, ['owned'])
 
 for _ in range(3):
-    assert list(RecoverIter()) == [1, 2]
-    assert list(RecoverNext()) == []
+    assert list._sync(RecoverIter()) == [1, 2]
+    assert list._sync(RecoverNext()) == []
     try:
-        list(FailIter())
+        list._sync(FailIter())
         assert False, 'expected synchronous acquisition to fail'
     except NotImplementedError as exc:
         assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
     try:
-        list(DirectNext())
+        list._sync(DirectNext())
         assert False, 'expected synchronous advancement to fail'
     except NotImplementedError as exc:
         assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
@@ -461,12 +437,12 @@ for _ in range(3):
             source = iter([['owned'], ['remaining']])
             adapted = constructor(callback, source)
             try:
-                list(adapted)
+                list._sync(adapted)
                 assert False, 'expected synchronous callback to fail'
             except NotImplementedError as exc:
                 assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
             assert next(source) == ['remaining']
-    assert list(RecoverIter()) == [1, 2]
+    assert list._sync(RecoverIter()) == [1, 2]
 42
 "#;
     let mut runner = MontyRun::new(
@@ -485,12 +461,13 @@ for _ in range(3):
 }
 
 /// Rejecting native re-entry after dispatch must pop the unexecuted frame and release its budget.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn synchronous_iteration_reentry_limit_restores_state() {
     let code = r"
 class Recursive:
     def __iter__(self):
-        list(self)
+        list._sync(self)
         return iter([])
 
 class Ordinary:
@@ -499,11 +476,11 @@ class Ordinary:
 
 for _ in range(3):
     try:
-        list(Recursive())
+        list._sync(Recursive())
         assert False, 'expected the native re-entry limit'
     except RecursionError as exc:
         assert str(exc) == 'maximum recursion depth exceeded'
-    assert list(Ordinary()) == [1, 2]
+    assert list._sync(Ordinary()) == [1, 2]
 42
 ";
     let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
@@ -680,7 +657,7 @@ fn class_with_native_base_raises_type_error() {
             Some(
                 format!(
                     "Monty does not support subclassing '{base}': classes can only inherit from classes defined in \
-                     Python and object"
+                     Python, object and type"
                 )
                 .as_str()
             )
@@ -1003,4 +980,25 @@ p = functools.partial(len, Mutator())
         ex.run_no_limits(vec![]).unwrap().py_repr(),
         "[[[1, 2, 3]], Repr('functools.partial(<built-in function len>, m)'), Holder(x=[9])]"
     );
+}
+
+#[test]
+fn function_introspection_attributes() {
+    let code = r"
+def outer():
+    x = 10
+    def inner():
+        return x
+    return inner
+
+fn = outer()
+class C:
+    def meth(self):
+        pass
+c = C()
+(fn.__name__, fn.__qualname__, fn.__doc__, fn.__module__, c.meth.__name__, c.meth.__qualname__)
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let res = ex.run_no_limits(vec![]).unwrap();
+    assert_eq!(res.py_repr(), "('inner', 'inner', None, '__main__', 'meth', 'meth')");
 }

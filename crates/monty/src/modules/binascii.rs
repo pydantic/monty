@@ -15,7 +15,6 @@ use monty_types::ResourceTracker;
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -83,14 +82,10 @@ const BINASCII_FUNCTIONS: &[(StaticStrings, BinasciiFunctions)] = &[
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Binascii, vm.interns);
 
-    module.set_attr(
-        StaticStrings::ErrorClass,
-        Value::Builtin(Builtins::Type(Type::BinasciiError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ErrorClass, Value::from(Type::BinasciiError), vm);
     module.set_attr(
         StaticStrings::IncompleteClass,
-        Value::Builtin(Builtins::Type(Type::BinasciiIncomplete)),
+        Value::from(Type::BinasciiIncomplete),
         vm,
     );
     for (name, func) in BINASCII_FUNCTIONS {
@@ -422,10 +417,6 @@ struct A2bQpArgs {
 /// wraps modulo 2**32 rather than rejecting a value out of range — so a
 /// negative or huge `crc` seed is accepted, as CPython accepts it.
 fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
-    // A user-defined __index__ can re-enter dispatch with a fresh checkpoint countdown.
-    if value.is_instance(vm.heap) {
-        vm.heap.tracker().check_time()?;
-    }
     let index = value.py_index(vm)?;
     defer_drop!(index, vm);
     Ok(match index.py_value(vm) {

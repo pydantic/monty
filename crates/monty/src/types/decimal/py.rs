@@ -23,7 +23,6 @@ use super::{
 };
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -804,7 +803,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::DunderReduce => {
                 let text = Value::from_str(d.to_sci_string(false, true), vm.heap);
                 let args = Tuple::one(text, vm.heap);
-                Tuple::two([Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
+                Tuple::two([Value::from(Type::Decimal), args], vm.heap)
             }
             DecimalMethod::DunderComplex => {
                 let real = d.to_f64()?;

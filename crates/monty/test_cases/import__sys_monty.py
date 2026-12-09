@@ -20,31 +20,31 @@ for stream in (sys.stdout, sys.stderr):
         assert False, 'expected write to raise AttributeError'
 
 # === sys.version ===
-assert sys.version == '3.15.2 (Monty)', f'version should be 3.15.2 (Monty), got {sys.version!r}'
+assert sys.version == '3.15.3 (Monty)', f'version should be 3.15.3 (Monty), got {sys.version!r}'
 
 # === sys.version_info exact values ===
 assert sys.version_info[0] == 3
 assert sys.version_info[1] == 15
-assert sys.version_info[2] == 2
+assert sys.version_info[2] == 3
 assert sys.version_info[3] == 'final'
 assert sys.version_info[4] == 0
 
 # === sys.version_info named attributes ===
 assert sys.version_info.major == 3
 assert sys.version_info.minor == 15
-assert sys.version_info.micro == 2
+assert sys.version_info.micro == 3
 assert sys.version_info.releaselevel == 'final'
 assert sys.version_info.serial == 0
 
 # === sys.version_info tuple equality ===
 # This works because NamedTuple equality compares only by elements, not type_name
-assert sys.version_info == (3, 15, 2, 'final', 0)
+assert sys.version_info == (3, 15, 3, 'final', 0)
 
 # === sys.platform ===
 assert sys.platform == 'monty', f'platform should be monty, got {sys.platform!r}'
 
 # === sys.hexversion ===
-assert sys.hexversion == 0x030F02F0
+assert sys.hexversion == 0x030F03F0
 
 # === sys.copyright ===
 assert sys.copyright == 'Copyright (c) Pydantic Services Inc. 2026 to present'
@@ -73,6 +73,7 @@ assert tuple(name for name in sys.builtin_module_names if name != 'gc') == (
     'base64',
     'binascii',
     'bisect',
+    'builtins',
     'collections',
     'copy',
     'csv',

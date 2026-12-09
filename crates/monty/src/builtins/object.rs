@@ -32,22 +32,22 @@ impl<'h> PyAttrs<'h> for Object {
 
     #[pyvalue(DunderSetattr)]
     fn __setattr__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectSetattr))
+        Value::from(BuiltinsFunctions::ObjectSetattr)
     }
 
     #[pyvalue(DunderNew)]
     fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectNew))
+        Value::from(BuiltinsFunctions::ObjectNew)
     }
 
     #[pyvalue(DunderInit)]
     fn __init__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit))
+        Value::from(BuiltinsFunctions::ObjectInit)
     }
 
     #[pyvalue(DunderInitSubclass)]
     fn __init_subclass__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass))
+        Value::from(BuiltinsFunctions::ObjectInitSubclass)
     }
 }
 
@@ -65,7 +65,7 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
 
 impl<'h> HeapObjectRead<'h, Object> {
     fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        let class = Value::Builtin(Builtins::Type(Type::Object));
+        let class = Value::from(Type::Object);
         if attr.as_str(vm) == "__class__" {
             return Some(class);
         }
@@ -81,6 +81,7 @@ impl<'h> HeapObjectRead<'h, Object> {
             }
             value => value,
         })
+        // drop-lint: ignore 2 drop value::Value -- The unused class is the immediate builtin type object.
     }
 }
 
@@ -162,12 +163,15 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             let name = ty.dunder_name();
             return Err(ExcType::type_error_unsafe_object_new(name, name));
         }
-        Some(TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) => id,
+        Some(ty @ TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_metaclass(vm.heap) => {
+            id
+        }
         Some(ty @ TypeRef::Class(id)) => {
+            // Metaclasses, named tuple classes and host classes require their own allocators.
             let name = ty.dunder_name(vm.heap, vm.interns);
             let base = match vm.heap.get(id) {
-                // Opaque host classes name their own constructor.
-                HeapData::HostClassType(_) => name.as_ref(),
+                // Metaclasses and opaque host classes name their own constructor.
+                HeapData::Class(_) | HeapData::HostClassType(_) => name.as_ref(),
                 // For named tuples, the native base owns the instance layout.
                 _ => ty
                     .mro(vm.heap)

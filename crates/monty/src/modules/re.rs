@@ -38,10 +38,10 @@ use monty_types::ResourceTracker;
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::FrozenFunction,
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -53,6 +53,24 @@ use crate::{
     },
     value::Value,
 };
+
+/// The loop behind `re.sub` and `Pattern.sub` with a callable `repl`: `parts` alternates the text
+/// between matches with the matches, and `repl` returning `None` adds nothing, as in CPython.
+/// `parts[0][:0]` is an empty `str` or `bytes`, matching the subject.
+pub(crate) const SUB_SOURCE: &str = r"
+def __monty_re_sub(repl, parts):
+    pieces = []
+    is_match = False
+    for part in parts:
+        if is_match:
+            part = repl(part)
+            if part is not None:
+                pieces.append(part)
+        elif part:
+            pieces.append(part)
+        is_match = not is_match
+    return parts[0][:0].join(pieces)
+";
 
 /// Python regex flag: no flag being applied.
 pub(crate) const NOFLAG: u16 = 0;
@@ -160,29 +178,13 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     module.set_attr(StaticStrings::AsciiA, Value::Int(i64::from(ASCII)), vm);
 
     // Exception types
-    module.set_attr(
-        StaticStrings::PatternError,
-        Value::Builtin(Builtins::Type(Type::RePatternError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::PatternError, Value::from(Type::RePatternError), vm);
     // `re.error` is the historical alias for `re.PatternError` (still widely used)
-    module.set_attr(
-        StaticStrings::Error,
-        Value::Builtin(Builtins::Type(Type::RePatternError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Error, Value::from(Type::RePatternError), vm);
 
     // Constructed types
-    module.set_attr(
-        StaticStrings::PatternClass,
-        Value::Builtin(Builtins::Type(Type::RePattern)),
-        vm,
-    );
-    module.set_attr(
-        StaticStrings::MatchClass,
-        Value::Builtin(Builtins::Type(Type::ReMatch)),
-        vm,
-    );
+    module.set_attr(StaticStrings::PatternClass, Value::from(Type::RePattern), vm);
+    module.set_attr(StaticStrings::MatchClass, Value::from(Type::ReMatch), vm);
 
     module
 }
@@ -196,7 +198,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: ReFunctions, args: ArgValues) -> R
         ReFunctions::Match => call_match(vm, args).map(CallResult::Value),
         ReFunctions::Fullmatch => call_fullmatch(vm, args).map(CallResult::Value),
         ReFunctions::Findall => call_findall(vm, args).map(CallResult::Value),
-        ReFunctions::Sub => call_sub(vm, args).map(CallResult::Value),
+        ReFunctions::Sub => call_sub(vm, args),
         ReFunctions::Split => call_split(vm, args).map(CallResult::Value),
         ReFunctions::Finditer => call_finditer(vm, args).map(CallResult::Value),
         ReFunctions::Escape => call_escape(vm, args).map(CallResult::Value),
@@ -268,7 +270,7 @@ fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The pattern resolves *before* `count` is validated, so a bad pattern (or flags
 /// with a compiled pattern) wins over a bad count — as in CPython, where `_compile`
 /// runs before `Pattern.sub` parses its arguments.
-fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let ReSubArgs {
         pattern,
         repl,
@@ -285,9 +287,34 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(resolved, vm);
 
     let count = extract_count(count.take(), vm)?;
-    resolved
-        .get(vm.heap)
-        .sub(repl, string, count, vm, || subject_type_error(string, vm))
+    let pattern = resolved.get(vm.heap);
+    let step = pattern.sub_step(repl, string, count, vm, || subject_type_error(string, vm))?;
+    finish_sub(step, repl, string, vm)
+}
+
+/// Whether `re.sub` calls `repl` on each match rather than expanding it as a template.
+pub(crate) fn is_callable_repl(repl: &Value, vm: &VM<'_>) -> bool {
+    ReInput::from_value(repl, vm).is_none() && repl.is_callable(vm)
+}
+
+/// What [`RePattern::sub_step`] leaves for [`finish_sub`].
+pub(crate) enum SubStep {
+    /// The result of expanding a template `repl`.
+    Done(Value),
+    /// The parts from `RePattern::sub_parts` for a callable `repl`, or `None` for a negative count.
+    CallRepl(Option<Value>),
+}
+
+/// Ends `re.sub` or `Pattern.sub`, calling a callable `repl` on each match in a frozen frame so it can suspend;
+/// a negative count returns `subject` unchanged without calling `repl`.
+pub(crate) fn finish_sub(step: SubStep, repl: &Value, subject: &Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    match step {
+        SubStep::Done(result) => Ok(CallResult::Value(result)),
+        SubStep::CallRepl(Some(parts)) => {
+            vm.call_frozen_exact(FrozenFunction::ReSub, [repl.clone_with_heap(vm.heap), parts])
+        }
+        SubStep::CallRepl(None) => Ok(CallResult::Value(subject.clone_with_heap(vm.heap))),
+    }
 }
 
 /// `re.split(pattern, string, maxsplit=0, flags=0)` — split on pattern occurrences.

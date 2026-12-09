@@ -330,6 +330,58 @@ fn branch(_1: Option<Owner>, _2: Option<Owner>) -> () {
 }
 
 #[test]
+fn resolves_pyattrs_handlers_without_waiving_drops_in_their_bodies() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("handlers.rs");
+    for (attribute, trait_name, resolves) in [
+        ("#[pyattrs]", "PyAttrs", true),
+        (
+            "#[pyattrs(pytrait_adapters(\n    __len__,\n    __iter__\n))]",
+            "PyAttrs",
+            true,
+        ),
+        ("#[monty_macros::pyattrs(pytrait_adapters(__len__))]", "PyAttrs", true),
+        ("#[other::pyattrs(pytrait_adapters(__len__))]", "PyAttrs", false),
+        ("#[pyattrs(pytrait_adapters(__len__))]", "OtherTrait", false),
+    ] {
+        fs::write(&path, format!("{attribute}\nimpl {trait_name} for Methods {{\n}}\n")).unwrap();
+        let end_line = attribute.lines().count();
+        let end_col = attribute.lines().last().unwrap().len() + 1;
+        let handler = format!("<impl at {}:1:1: {end_line}:{end_col}>::handle", path.display());
+        let text = format!(
+            "fn {handler}(_1: &Receiver, _2: ArgValues) -> () {{
+    bb0: {{
+        drop(_2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}
+fn dispatch(_1: &Receiver, _2: ArgValues) -> () {{
+    let mut _0: ();
+    bb0: {{
+        _0 = Methods::handle(copy _1, move _2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+        );
+        let mir = Mir::parse(&text).unwrap();
+        let findings = scan(&mir, "owned = ['ArgValues']", ScanMode::WholeCrate, false).unwrap();
+        let sites: Vec<_> = findings
+            .iter()
+            .map(|f| (f.function.as_str(), f.operation.as_str()))
+            .collect();
+        let mut expected = vec![(handler.as_str(), "drop")];
+        if !resolves {
+            expected.push(("dispatch", "unmodeled call Methods::handle"));
+        }
+        assert_eq!(sites, expected, "{attribute} on {trait_name}");
+    }
+}
+
+#[test]
 fn emitted_callee_handoff_requires_a_tracked_formal_parameter() {
     let text = "\
 fn Owner::drop_with(_1: Owner) -> () {

@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM, unpack_exact},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -110,11 +109,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     for (name, function) in RANDOM_FUNCTIONS {
         module.set_attr(*name, Value::ModuleFunction(ModuleFunctions::Random(*function)), vm);
     }
-    module.set_attr(
-        StaticStrings::RandomClass,
-        Value::Builtin(Builtins::Type(Type::Random)),
-        vm,
-    );
+    module.set_attr(StaticStrings::RandomClass, Value::from(Type::Random), vm);
     module
 }
 

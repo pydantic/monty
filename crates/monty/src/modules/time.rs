@@ -459,6 +459,9 @@ fn strptime_result(data_string: &Value, format: &Value, vm: &mut VM<'_>) -> RunR
     // A `%z` offset is parsed but dropped, so the zone half stays unset; CPython
     // records it in `tm_gmtoff` (see `limitations/time.md`).
     let mut fields = TimeFields::naive(parsed.wall);
+    if let Some(weekday) = parsed.weekday {
+        fields.weekday = i64::from(weekday.to_monday_zero_offset());
+    }
     fields.second = i64::from(parsed.second);
     Ok(struct_time_value(&fields, vm))
 }
@@ -539,12 +542,8 @@ impl TimeFields {
     /// CPython's fixed 24-character `asctime` form, built from the stored
     /// weekday rather than the date's own.
     fn asctime(&self) -> String {
-        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        const MONTHS: [&str; 12] = [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ];
-        let day = DAYS[self.weekday_index()];
-        let month = MONTHS[usize::try_from(self.wall.month() - 1).expect("month in 1..=12")];
+        let day = date::WEEKDAY_ABBREVIATIONS[self.weekday_index()];
+        let month = date::MONTH_ABBREVIATIONS[usize::try_from(self.wall.month() - 1).expect("month in 1..=12")];
         format!(
             "{day} {month} {:2} {:02}:{:02}:{:02} {}",
             self.wall.day(),

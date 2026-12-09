@@ -18,7 +18,6 @@ use num_traits::{One, Signed, Zero};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -73,11 +72,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Statistics(function)), vm);
     }
-    module.set_attr(
-        StaticStrings::StatisticsError,
-        Value::Builtin(Builtins::Type(Type::StatisticsError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::StatisticsError, Value::from(Type::StatisticsError), vm);
     module
 }
 
@@ -566,7 +561,7 @@ fn mode(vm: &mut VM<'_>, args: ArgValues, all: bool) -> RunResult<Value> {
     };
     // CPython counts `iter(data)`, so a mapping contributes its keys rather than being read as counts.
     let iterator = data.into_py_iter(vm)?.require_synchronous(vm)?;
-    let counter = counter_init(vm, ArgValues::One(iterator))?;
+    let counter = counter_init(vm, ArgValues::One(iterator))?.require_synchronous(vm)?;
     defer_drop!(counter, vm);
     let Value::Ref(id) = counter else {
         unreachable!("Counter is a heap value");

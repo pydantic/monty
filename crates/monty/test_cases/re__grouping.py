@@ -289,6 +289,28 @@ try:
 except TypeError as e:
     assert str(e) == 'groupdict() takes at most 1 argument (2 given)', f'dup: {e}'
 
+# === m.groups(default) ===
+m = re.search(r'(\w+)?@(\w+)(!)?', '@host')
+assert m is not None
+assert m.groups() == (None, 'host', None)
+assert m.groups('N/A') == ('N/A', 'host', 'N/A')
+assert m.groups(default=0) == (0, 'host', 0)
+assert m.groups(None) == (None, 'host', None)
+fill = []
+assert m.groups(fill)[0] is fill
+assert re.match(r'(a)', 'a').groups('N/A') == ('a',)
+
+for call, message in [
+    (lambda: m.groups(wrong='N/A'), "groups() got an unexpected keyword argument 'wrong'"),
+    (lambda: m.groups('N/A', default='N/A'), 'groups() takes at most 1 argument (2 given)'),
+    (lambda: m.groups(1, 2), 'groups() takes at most 1 argument (2 given)'),
+]:
+    try:
+        call()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == message
+
 # === Named group repeated zero times ===
 # fancy-regex before 0.19.2 panicked building a match for this pattern
 p = re.compile('(?P<n>a){0}')

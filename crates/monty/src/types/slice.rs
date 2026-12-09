@@ -12,12 +12,12 @@ use std::{
 
 use super::LazyHeapSet;
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
-    heap::{HeapId, HeapItem, HeapObjectRead},
+    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
     value::Value,
@@ -148,6 +148,31 @@ pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<O
             None => Err(ExcType::type_error_slice_indices()),
         },
     }
+}
+
+/// Positional arguments shared by `list.index` and `tuple.index`.
+#[derive(FromArgs)]
+#[from_args(name = "index", style = unpack)]
+struct SequenceIndexArgs {
+    #[from_args(pos_only)]
+    value: Value,
+    #[from_args(pos_only, default = Value::Int(0))]
+    start: Value,
+    #[from_args(pos_only, default = Value::Int(i64::MAX))]
+    stop: Value,
+}
+
+/// Returns the search value and coerced bounds before the caller reads the sequence length.
+pub(crate) fn sequence_index_args(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<(Value, i64, i64)> {
+    let SequenceIndexArgs { value, start, stop } =
+        SequenceIndexArgs::from_args(args.reject_kwargs(name, vm.heap)?, vm)?;
+    let bounds = (start, stop);
+    defer_drop!(bounds, vm);
+    let mut value = DropGuard::new(value, vm);
+    let vm = value.ctx();
+    let start = value_to_i64_bound(&bounds.0, vm)?;
+    let stop = value_to_i64_bound(&bounds.1, vm)?;
+    Ok((value.into_inner(), start, stop))
 }
 
 /// Converts a bound for searches that do not accept `None`, such as `list.index`.

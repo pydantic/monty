@@ -110,6 +110,19 @@ for compute, message in [
     (lambda: datetime.datetime(9999, 12, 31, 23, tzinfo=datetime.timezone.utc) + day, 'date value out of range'),
     (lambda: datetime.timedelta.max + tick, 'days=1000000000; must have magnitude <= 999999999'),
     (lambda: datetime.timedelta.min - tick, 'days=-1000000000; must have magnitude <= 999999999'),
+    # A day count that still fits a C int reports the timedelta range check...
+    (lambda: day * (2**31 - 1), 'days=2147483647; must have magnitude <= 999999999'),
+    (lambda: day * -(2**31), 'days=-2147483648; must have magnitude <= 999999999'),
+    (lambda: datetime.timedelta(days=2**31 - 1), 'days=2147483647; must have magnitude <= 999999999'),
+    # ...and one past it fails CPython's conversion to C int first.
+    (lambda: day * 2**31, 'Python int too large to convert to C int'),
+    (lambda: day * -(2**31 + 1), 'Python int too large to convert to C int'),
+    (lambda: day * 10**10, 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta.max * 2**62, 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(days=2**31), 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(days=-(2**31) - 1), 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(seconds=86400 * 2**31), 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(weeks=2**40), 'Python int too large to convert to C int'),
 ]:
     try:
         compute()
@@ -515,6 +528,26 @@ assert datetime.date(2024, 6, 10).weekday() == 0
 assert datetime.date(2024, 6, 10).isoweekday() == 1
 assert datetime.datetime(2024, 6, 15, 12, 0).weekday() == 5
 
+# === date.ctime / datetime.ctime ===
+assert datetime.date(2024, 1, 1).ctime() == 'Mon Jan  1 00:00:00 2024'
+assert datetime.date(2024, 6, 15).ctime() == 'Sat Jun 15 00:00:00 2024'
+assert datetime.date(1, 1, 1).ctime() == 'Mon Jan  1 00:00:00 0001'
+assert datetime.datetime(2024, 12, 25, 5, 6, 7, 999999).ctime() == 'Wed Dec 25 05:06:07 2024'
+# The zone is ignored, and `date.ctime` reads only the date of a datetime.
+_plus_five = datetime.timezone(datetime.timedelta(hours=5))
+assert datetime.datetime(2024, 3, 10, 23, 59, 59, tzinfo=_plus_five).ctime() == 'Sun Mar 10 23:59:59 2024'
+assert datetime.date.ctime(datetime.datetime(2024, 1, 1, 5, 6, 7)) == 'Mon Jan  1 00:00:00 2024'
+for compute, message in [
+    (lambda: datetime.date(2024, 1, 1).ctime(1), 'date.ctime() takes no arguments (1 given)'),
+    (lambda: datetime.datetime(2024, 1, 1).ctime(1), 'datetime.ctime() takes no arguments (1 given)'),
+    (lambda: datetime.date(2024, 1, 1).ctime(x=1), 'date.ctime() takes no keyword arguments'),
+]:
+    try:
+        compute()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == message
+
 # === date.timetuple / datetime.timetuple ===
 
 tt = datetime.date(2024, 2, 29).timetuple()
@@ -565,6 +598,57 @@ assert abs(datetime.timedelta(days=5)) == datetime.timedelta(days=5)
 assert datetime.timedelta(days=1) // 2 == datetime.timedelta(hours=12)
 assert datetime.timedelta(days=1) / 2 == datetime.timedelta(hours=12)
 assert datetime.timedelta(microseconds=3) / 2 == datetime.timedelta(microseconds=2)
+
+# === timedelta * float and timedelta / float ===
+# The microsecond total is scaled by the float's exact ratio and rounded half to even.
+assert datetime.timedelta(hours=1) * 1.5 == datetime.timedelta(minutes=90)
+assert 1.5 * datetime.timedelta(hours=1) == datetime.timedelta(minutes=90)
+assert datetime.timedelta(hours=1) / 1.5 == datetime.timedelta(minutes=40)
+assert datetime.timedelta(seconds=1) / 3.0 == datetime.timedelta(microseconds=333333)
+assert datetime.timedelta(days=1) * 1e-6 == datetime.timedelta(microseconds=86400)
+assert datetime.timedelta(microseconds=3) * 0.5 == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(microseconds=5) * 0.5 == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(microseconds=-5) * 0.5 == datetime.timedelta(microseconds=-2)
+assert datetime.timedelta(microseconds=-7) / 2.0 == datetime.timedelta(microseconds=-4)
+assert datetime.timedelta(seconds=-1) * 0.3333333 == datetime.timedelta(microseconds=-333333)
+assert datetime.timedelta(hours=1) * -2.0 == datetime.timedelta(hours=-2)
+assert datetime.timedelta(days=1) * -0.0 == datetime.timedelta(0)
+assert datetime.timedelta(seconds=1) * 1e-7 == datetime.timedelta(0)
+assert datetime.timedelta(microseconds=1) * 5e-324 == datetime.timedelta(0)
+assert datetime.timedelta.max * 1.0 == datetime.timedelta.max
+assert datetime.timedelta.min / 1.0 == datetime.timedelta.min
+for compute, exc_type, message in [
+    (lambda: datetime.timedelta(hours=1) * float('inf'), OverflowError, 'cannot convert Infinity to integer ratio'),
+    (lambda: datetime.timedelta(0) * float('-inf'), OverflowError, 'cannot convert Infinity to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) * float('nan'), ValueError, 'cannot convert NaN to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) / float('nan'), ValueError, 'cannot convert NaN to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) / 0.0, ZeroDivisionError, 'division by zero'),
+    (lambda: datetime.timedelta(0) / -0.0, ZeroDivisionError, 'division by zero'),
+    (lambda: datetime.timedelta.max / 0.5, OverflowError, 'days=1999999999; must have magnitude <= 999999999'),
+    (
+        lambda: datetime.timedelta.min * 1.0000000001,
+        OverflowError,
+        'days=-1000000000; must have magnitude <= 999999999',
+    ),
+    (lambda: datetime.timedelta(days=1) * 1e300, OverflowError, 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(days=1) / 5e-324, OverflowError, 'Python int too large to convert to C int'),
+]:
+    try:
+        compute()
+        assert False, 'expected an exception'
+    except exc_type as e:
+        assert str(e) == message
+# Floor division and modulo by a float are not defined.
+for compute, message in [
+    (lambda: datetime.timedelta(days=1) // 2.0, "unsupported operand type(s) for //: 'datetime.timedelta' and 'float'"),
+    (lambda: datetime.timedelta(days=1) % 2.0, "unsupported operand type(s) for %: 'datetime.timedelta' and 'float'"),
+    (lambda: 2.0 / datetime.timedelta(days=1), "unsupported operand type(s) for /: 'float' and 'datetime.timedelta'"),
+]:
+    try:
+        compute()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == message
 
 # === date.fromisoformat ===
 
@@ -1903,3 +1987,27 @@ try:
     assert False, 'expected TypeError'
 except TypeError as exc:
     assert str(exc) == "timezone() argument 'offset' must be datetime.timedelta, not list"
+
+# === isocalendar ===
+_iso_calendar = datetime.date(2024, 5, 6).isocalendar()
+assert _iso_calendar == (2024, 19, 1)
+assert (_iso_calendar.year, _iso_calendar.week, _iso_calendar.weekday) == (2024, 19, 1)
+assert repr(_iso_calendar) == 'datetime.IsoCalendarDate(year=2024, week=19, weekday=1)'
+assert datetime.datetime(2024, 5, 6, 12, 30).isocalendar() == _iso_calendar
+
+# ISO week years can differ from the calendar year.
+assert datetime.date(2020, 12, 31).isocalendar() == (2020, 53, 4)
+assert datetime.date(2021, 1, 1).isocalendar() == (2020, 53, 5)
+assert datetime.date(2019, 12, 30).isocalendar() == (2020, 1, 1)
+assert datetime.date(1, 1, 1).isocalendar() == (1, 1, 1)
+assert datetime.date(9999, 12, 31).isocalendar() == (9999, 52, 5)
+
+for _date in (
+    datetime.date(2024, 5, 6),
+    datetime.datetime(2024, 5, 6, 23, 59),
+):
+    try:
+        _date.isocalendar(1)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == 'date.isocalendar() takes no arguments (1 given)'

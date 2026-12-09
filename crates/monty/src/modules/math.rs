@@ -806,10 +806,6 @@ fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         return Ok(Value::Float(libm::nextafter(x, y)));
     }
 
-    // A user-defined `__index__` can re-enter dispatch with a fresh checkpoint countdown.
-    if steps.is_instance(vm.heap) {
-        vm.heap.tracker().check_time()?;
-    }
     let index = steps.py_index(vm)?;
     defer_drop!(index, vm);
     // Read a long int by reference rather than cloning it, and saturate:

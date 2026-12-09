@@ -3,7 +3,7 @@
 use ahash::AHashSet;
 use jiff::{
     Span,
-    civil::{Date as CivilDate, DateTime as CivilDateTime, Time as CivilTime},
+    civil::{Date as CivilDate, DateTime as CivilDateTime, Time as CivilTime, Weekday},
     fmt::strtime::BrokenDownTime,
 };
 use monty_types::{OsPolicy, ResourceTracker};
@@ -17,6 +17,8 @@ use crate::{
 /// `wall` caps those seconds at 59; datetime callers must reject them instead.
 pub(crate) struct ParsedTime {
     pub wall: CivilDateTime,
+    /// Weekday supplied by a format directive, if any.
+    pub weekday: Option<Weekday>,
     pub second: i8,
     pub offset_seconds: Option<i32>,
 }
@@ -66,8 +68,10 @@ pub(crate) fn parse(input: &str, format: &str, policy: &OsPolicy, tracker: &Reso
         matched.nanosecond.or(parsed.subsec_nanosecond()).unwrap_or(0),
     )
     .expect("parser validates clock components");
+    let weekday = parsed.weekday();
     Ok(ParsedTime {
         wall: parsed_date(parsed).ok_or_else(mismatch)??.to_datetime(time),
+        weekday,
         second,
         offset_seconds: matched.offset_seconds,
     })
