@@ -1058,6 +1058,24 @@ try:
 except TypeError as e:
     assert str(e) == 'binascii.crc32() takes no keyword arguments'
 
+# === Positional-only methods reject keywords before checking arity ===
+d = {}
+items = []
+
+for method, name in (
+    (d.get, 'dict.get'),
+    (d.pop, 'dict.pop'),
+    (d.setdefault, 'dict.setdefault'),
+    (items.insert, 'list.insert'),
+    (items.pop, 'list.pop'),
+):
+    try:
+        method(1, 2, 3, unexpected=[])
+    except TypeError as exc:
+        assert str(exc) == f'{name}() takes no keyword arguments'
+    else:
+        raise AssertionError(f'{name} accepted a keyword argument')
+
 # === check_zero_args: keywords are reported before the positional count ===
 # CPython's `PyArg_NoKeywords` runs first, so a lone keyword never reports
 # `(0 given)`, and a keyword alongside positionals still wins.
