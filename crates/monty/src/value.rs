@@ -1071,6 +1071,7 @@ impl Value {
                 #[cfg(feature = "memory-model-checks")]
                 {
                     // Mark the value as dereferenced to prevent double-free
+                    // drop-lint: allow std::mem::forget value::Value -- The caller owns the returned HeapId.
                     mem::forget(self);
                 }
                 Some(id)
@@ -1952,6 +1953,7 @@ impl Value {
         let old = mem::replace(&mut self, Self::Dereferenced);
         if let Self::Ref(id) = &old {
             heap.dec_ref(*id);
+            // drop-lint: allow std::mem::forget value::Value -- The heap reference has already been decremented.
             mem::forget(old);
         }
     }
@@ -1962,6 +1964,7 @@ impl Value {
     #[cfg(feature = "memory-model-checks")]
     pub fn dec_ref_forget(&mut self) {
         let old = mem::replace(self, Self::Dereferenced);
+        // drop-lint: allow std::mem::forget value::Value -- The iterative cleanup stack owns the HeapId.
         mem::forget(old);
     }
 

@@ -143,8 +143,6 @@ struct Policy {
     #[serde(default)]
     discovery_non_owners: BTreeSet<String>,
     #[serde(default)]
-    advisory_aggregate_owners: Vec<String>,
-    #[serde(default)]
     guards: HashSet<String>,
     #[serde(default)]
     calls: Vec<String>,
@@ -173,7 +171,7 @@ struct BlockFacts<'a> {
     borrowing: HashMap<&'a str, &'a str>,
 }
 
-/// Produce findings before applying discard exceptions and source ignores.
+/// Produce findings before applying source annotations.
 pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -> Result<Vec<Finding>, String> {
     scan_with_options(
         mir,
@@ -225,9 +223,6 @@ pub fn scan_with_options(
         policy
             .owned
             .extend(discovered.difference(&policy.discovery_non_owners).cloned());
-        if mode != ScanMode::ExplicitDiscards {
-            policy.owned.append(&mut policy.advisory_aggregate_owners);
-        }
         let owners = Owners::new(policy.owned.iter().cloned(), HashSet::new());
         policy.owned.extend(
             enum_owners(mir, &owners)

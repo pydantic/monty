@@ -141,6 +141,7 @@ impl VM<'_> {
 
         // drop-lint: ignore drop value::Value — Both matched stack operands are immediate.
         self.stack[len - 2] = Value::Bool(result);
+        // drop-lint: allow Vec::truncate value::Value -- The matched right operand is an immediate int or float.
         self.stack.truncate(len - 1);
         true
     }

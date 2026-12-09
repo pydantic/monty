@@ -858,6 +858,8 @@ impl<'h> VM<'h> {
                     let awaiters = &mut task.get_mut(self.heap).awaiters;
                     let before = awaiters.len();
 
+                    // drop-lint: allow Vec::retain Awaiter -- Each removed slot owns the same wait ID;
+                    // the removal count determines how many references to release after the borrow ends.
                     awaiters.retain(|awaiter| !matches!(awaiter, Awaiter::WaitSlot { wait, .. } if *wait == wait_id));
                     before - awaiters.len()
                 }

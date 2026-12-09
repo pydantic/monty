@@ -54,18 +54,19 @@ impl fmt::Display for AuditError {
 
 impl Error for AuditError {}
 
-/// Apply audited discard exceptions and source annotations.
-/// No whole-crate ignore can waive an explicit discard. This does not discover findings.
+/// Match source annotations against existing findings, including explicit discard allowances.
 pub fn audit_findings(
     mir: &Mir<'_>,
     findings: &[Finding],
     policy: &str,
     source_root: &Path,
 ) -> Result<Audit, AuditError> {
-    let policy = FindingPolicy::parse(policy)?;
-    let mut ignores = IgnorePolicy::load(source_root)?;
-    let mut findings = filter_discard_exceptions(findings, &policy.discard_exceptions)?;
-    findings.retain(|finding| !finding.detached || explicit_discard(&finding.operation));
+    FindingPolicy::parse(policy)?;
+    let mut ignores = IgnorePolicy::load(source_root, true)?;
+    let findings: Vec<_> = findings
+        .iter()
+        .filter(|f| !f.detached || explicit_discard(&f.operation))
+        .collect();
     let indices = ignores.match_findings(mir, &findings);
     let entries = indices
         .into_iter()
@@ -100,17 +101,12 @@ pub fn report_findings(
     check_discards: bool,
     mut reports: Reports<'_>,
 ) -> Result<bool, Box<dyn Error>> {
-    let policy = FindingPolicy::parse(policy_text.unwrap_or(""))?;
-    let mut ignores = reports
-        .ignored
-        .is_some()
-        .then(|| IgnorePolicy::load(reports.source_root))
+    FindingPolicy::parse(policy_text.unwrap_or(""))?;
+    let include_ignores = reports.ignored.is_some();
+    let mut ignores = (include_ignores || check_discards && policy_text.is_some())
+        .then(|| IgnorePolicy::load(reports.source_root, include_ignores))
         .transpose()?;
-    let findings = if check_discards {
-        filter_discard_exceptions(findings, &policy.discard_exceptions)?
-    } else {
-        findings.iter().collect()
-    };
+    let findings: Vec<_> = findings.iter().collect();
     let indices = ignores.as_mut().map(|ignores| ignores.match_findings(mir, &findings));
     let mut found = false;
     let mut sources = HashMap::new();
@@ -147,10 +143,11 @@ pub fn report_findings(
         );
         if let Some(ignores) = &ignores
             && let Some(indices) = &indices
-            && let Some(report) = reports.ignored.as_deref_mut()
             && let Some(reason) = ignores.reason(indices[index])
         {
-            writeln!(report, "{text} [{reason}]")?;
+            if let Some(report) = reports.ignored.as_deref_mut() {
+                writeln!(report, "{text} [{reason}]")?;
+            }
             continue;
         }
         if snapshot && let Some(report) = reports.detached.as_deref_mut() {
@@ -279,8 +276,7 @@ fn write_diagnostic<'a>(
 #[derive(Deserialize)]
 struct FindingPolicy {
     finding_ignores: Option<toml::Value>,
-    #[serde(default)]
-    discard_exceptions: Vec<PolicyDiscard>,
+    discard_exceptions: Option<toml::Value>,
 }
 
 impl FindingPolicy {
@@ -290,60 +286,14 @@ impl FindingPolicy {
             Err(AuditError(
                 "TOML finding_ignores are no longer supported; audit findings in Rust source".to_owned(),
             ))
+        } else if policy.discard_exceptions.is_some() {
+            Err(AuditError(
+                "use source `drop-lint: allow` annotations instead of TOML discard_exceptions".to_owned(),
+            ))
         } else {
             Ok(policy)
         }
     }
-}
-
-#[derive(Deserialize)]
-struct PolicyDiscard {
-    function: String,
-    operation: String,
-    #[serde(rename = "type")]
-    ty: String,
-    reason: String,
-}
-
-fn filter_discard_exceptions<'a>(
-    findings: &'a [Finding],
-    exceptions: &[PolicyDiscard],
-) -> Result<Vec<&'a Finding>, AuditError> {
-    let compile = |pattern| Regex::new(&format!(r"\A(?:{pattern})\z")).map_err(|error| AuditError(error.to_string()));
-    let matchers: Vec<_> = exceptions
-        .iter()
-        .map(|entry| {
-            if !explicit_discard(&entry.operation) || entry.reason.trim().is_empty() {
-                return Err(AuditError(format!("invalid discard exception for {}", entry.function)));
-            }
-            Ok((entry.operation.as_str(), compile(&entry.function)?, compile(&entry.ty)?))
-        })
-        .collect::<Result<_, _>>()?;
-    let mut matched = vec![false; exceptions.len()];
-    let mut remaining = Vec::with_capacity(findings.len());
-    for finding in findings {
-        let mut matches = matchers.iter().enumerate().filter(|(_, (operation, function, ty))| {
-            *operation == finding.operation && function.is_match(&finding.function) && ty.is_match(&finding.ty)
-        });
-        if let Some((index, _)) = matches.next() {
-            if matched[index] || matches.next().is_some() {
-                return Err(AuditError(format!(
-                    "ambiguous discard exception for {}:{}",
-                    finding.function, finding.line
-                )));
-            }
-            matched[index] = true;
-        } else {
-            remaining.push(finding);
-        }
-    }
-    if let Some((exception, _)) = exceptions.iter().zip(matched).find(|(_, matched)| !matched) {
-        return Err(AuditError(format!(
-            "unused discard exception for {}: {}",
-            exception.function, exception.reason
-        )));
-    }
-    Ok(remaining)
 }
 
 struct Ignore {
@@ -362,18 +312,18 @@ struct IgnorePolicy {
 }
 
 impl IgnorePolicy {
-    fn load(root: &Path) -> Result<Self, AuditError> {
+    fn load(root: &Path, include_ignores: bool) -> Result<Self, AuditError> {
         let mut result = Self::default();
         let mut paths = Vec::new();
         source_paths(root, &mut paths).map_err(|error| AuditError(format!("{}: {error}", root.display())))?;
         paths.sort_unstable();
         for path in paths {
-            result.load_source(&path)?;
+            result.load_source(&path, include_ignores)?;
         }
         Ok(result)
     }
 
-    fn load_source(&mut self, path: &Path) -> Result<(), AuditError> {
+    fn load_source(&mut self, path: &Path, include_ignores: bool) -> Result<(), AuditError> {
         let io_error = |error| AuditError(format!("{}: {error}", path.display()));
         let text = fs::read_to_string(path).map_err(io_error)?;
         if !text.contains("// drop-lint:") {
@@ -387,7 +337,7 @@ impl IgnorePolicy {
             if text.starts_with("// drop-lint:") {
                 let location = format!("{}:{line}", path.display());
                 let ((expected, operation, ty), reason) = text
-                    .strip_prefix("// drop-lint: ignore ")
+                    .strip_prefix("// drop-lint: ")
                     .and_then(|directive| {
                         [" -- ", " — "]
                             .into_iter()
@@ -398,10 +348,10 @@ impl IgnorePolicy {
                             })
                             .min_by_key(|(selector, _)| selector.len())
                     })
-                    .and_then(|(selector, reason)| Some((ignore_selector(selector)?, reason)))
+                    .and_then(|(selector, reason)| Some((annotation_selector(selector)?, reason)))
                     .ok_or_else(|| {
                         AuditError(format!(
-                            "{location}: expected `// drop-lint: ignore [count] <drop|call|transfer> <type> -- <reason>`"
+                            "{location}: expected `ignore [count] <drop|call|transfer>` or `allow <explicit discard>` followed by `<type> -- <reason>`"
                         ))
                     })?;
                 let mut reason = reason.trim().to_owned();
@@ -415,6 +365,9 @@ impl IgnorePolicy {
                 }
                 if reason.is_empty() {
                     return Err(AuditError(format!("{location}: missing drop-lint ignore reason")));
+                }
+                if !include_ignores && !explicit_discard(operation) {
+                    continue;
                 }
                 if pending.iter().any(|&index: &usize| {
                     let prior = &self.ignores[index];
@@ -453,9 +406,10 @@ impl IgnorePolicy {
                     "drop" => "drop",
                     "unmodeled ownership transfer" => "transfer",
                     operation if operation.starts_with("unmodeled call ") => "call",
+                    operation if explicit_discard(operation) => operation,
                     _ => return None,
                 };
-                if finding.snapshot && finding.detached {
+                if finding.snapshot && finding.detached && !explicit_discard(operation) {
                     return None;
                 }
                 let span = SourceSpan::parse(mir.source_span(finding.line)?)?;
@@ -505,9 +459,13 @@ impl IgnorePolicy {
     }
 }
 
-/// Parse an exact count (default one), operation, and MIR type.
-fn ignore_selector(selector: &str) -> Option<(usize, &str, &str)> {
-    let (first, rest) = selector.split_once(' ')?;
+/// Discards require a single exact match; ordinary ignores may specify a count.
+fn annotation_selector(selector: &str) -> Option<(usize, &str, &str)> {
+    if let Some(discard) = selector.strip_prefix("allow ") {
+        let (operation, ty) = discard.split_once(' ')?;
+        return (explicit_discard(operation) && !ty.trim().is_empty()).then_some((1, operation, ty));
+    }
+    let (first, rest) = selector.strip_prefix("ignore ")?.split_once(' ')?;
     let (expected, operation, ty) = if first.starts_with(|ch: char| ch.is_ascii_digit()) {
         let (operation, ty) = rest.split_once(' ')?;
         (first.parse().ok()?, operation, ty)

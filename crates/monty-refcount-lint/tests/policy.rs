@@ -216,35 +216,47 @@ fn rejects_duplicate_and_legacy_ignores() {
 }
 
 #[test]
-fn discard_exceptions_require_one_exact_site() {
-    let mir = Mir::parse(OWNER).unwrap();
+fn allow_requires_one_discard_of_the_named_operation_and_type() {
     let root = tempdir().unwrap();
-    let policy = "[[discard_exceptions]]\nfunction = 'owner'\noperation = 'Option::filter'\ntype = 'Value'\nreason = 'audited'\n";
-    let findings = [
-        finding(3, "owner", "Option::filter"),
-        finding(3, "another_owner", "drop"),
-    ];
-    let audit = audit_findings(&mir, &findings, policy, root.path()).unwrap();
-    assert_eq!(audit.entries.len(), 1);
-    assert!(audit.entries[0].ignore_reason.is_none());
-    let unused = audit_findings(&mir, &[finding(3, "not_owner", "Option::filter")], policy, root.path());
-    assert_eq!(
-        unused.unwrap_err().to_string(),
-        "unused discard exception for owner: audited"
-    );
-    let duplicate = audit_findings(
-        &mir,
-        &[
-            finding(3, "owner", "Option::filter"),
-            finding(3, "owner", "Option::filter"),
-        ],
-        policy,
-        root.path(),
-    );
-    assert_eq!(
-        duplicate.unwrap_err().to_string(),
-        "ambiguous discard exception for owner:3"
-    );
+    let source = root.path().join("owner.rs");
+    fs::write(
+        &source,
+        "// drop-lint: allow Option::filter Value -- audited\ndiscard(value);\n",
+    )
+    .unwrap();
+    let text = annotated(&source, 2);
+    let mir = Mir::parse(&text).unwrap();
+    let discard = || finding(3, "owner", "Option::filter");
+    let audit = audit_findings(&mir, &[discard(), finding(3, "owner", "drop")], "", root.path()).unwrap();
+    assert!(audit.validation_error.is_none());
+    assert_eq!(audit.entries[0].ignore_reason.as_deref(), Some("audited"));
+    assert!(audit.entries[1].ignore_reason.is_none());
+
+    for findings in [
+        vec![],
+        vec![discard(), discard()],
+        vec![finding(3, "owner", "std::mem::drop")],
+        vec![Finding {
+            ty: "Other".into(),
+            ..discard()
+        }],
+    ] {
+        let audit = audit_findings(&mir, &findings, "", root.path()).unwrap();
+        assert!(audit.validation_error.is_some());
+        assert!(audit.entries.iter().all(|entry| entry.ignore_reason.is_none()));
+    }
+    for selector in [
+        "allow drop Value",
+        "allow 2 Option::filter Value",
+        "ignore Option::filter Value",
+    ] {
+        fs::write(
+            &source,
+            format!("// drop-lint: {selector} -- audited\ndiscard(value);\n"),
+        )
+        .unwrap();
+        assert!(audit_findings(&mir, &[discard()], "", root.path()).is_err());
+    }
 }
 
 #[test]

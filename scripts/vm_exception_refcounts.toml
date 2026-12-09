@@ -2,25 +2,9 @@
 discovery_non_owners = ['OsFunctionCall']
 guards = ['heap_traits::DropGuard']
 
-# Records with owned fields that are released by the enclosing state or by the
-# consumer, rather than an independent DropWithContext impl.
-advisory_aggregate_owners = [
-    'heap::UnsafeHeapData',                                  # HeapEntry payload
-    'bytecode::vm::generator::SavedFrame',                   # GeneratorState
-    'bytecode::vm::scheduler::SerializedTaskFrame',          # Task frames
-    'asyncio::AwaitedGather',                               # GatherState
-    'asyncio::UnawaitedWait',                               # WaitFutureState
-    'bytecode::vm::async_exec::GatherSuccess',               # completion delivery
-    'bytecode::vm::call::FunctionParts',                     # call setup
-    'modules::typing::AnnotationSource',                     # collect_hints
-    'types::dir_scan::WalkSetup',                            # ScanEffect
-    'types::dir_scan::WalkIterator',                         # heap iterator state
-]
-
 calls = [
     # The contextual destructor takes responsibility for cleanup. The scan still checks its body.
     '''<.+ as DropWithContext<.+>>::drop_with''',
-    '''value::Value::drop_with::<.+>''',
     # Construction defers cleanup, accessors lend, and into_* transfers ownership back to the caller.
     '''heap_traits::DropGuard::<.+>::(?:new|as_parts|as_parts_mut|ctx|into_inner|into_parts)''',
     # These standard-library operations return the input owner, either wrapped or removed from its slot.
@@ -30,17 +14,11 @@ calls = [
     '''<.+ as (?:args::(?:from_value::)?)?FromValue>::(?:extract|from_value|report_extract_fail)''',
     # These extracted owners override ordinary drop; Option delegates to its payload.
     '''<(?:value::Value|StrArg|(?:std::option::)?Option<(?:value::Value|StrArg)>) as FromValue>::drop_extracted::<.+>''',
-    # Arity and keyword checks transfer the input on success and release it on failure.
-    '''(?:args::)?ArgValues::(?:check_zero_args|get_one_arg|get_two_args|get_one_two_args|get_zero_one_arg|reject_kwargs|into_pos_only|into_parts|unexpected_kwargs_error)''',
     # The ExcTypeExt implementation uses the default method, which releases the rejected args.
     '''<ExcType as ExcTypeExt>::attribute_error_method::<native::Type>''',
     # Allocation moves the payload into owning heap storage.
     '''value::Value::allocate::<.+>''',
     '''(?:heap::stable_heap::)?StableHeap::<heap::HeapEntry>::allocate(?:_with_slot)?''',
-    # Contextual drop or transfer to the completed native-call result.
-    '''(?:bytecode::vm::call::)?CallResult::require_synchronous''',
-    # Exact frozen calls guard the input array until stack installation.
-    '''call::<impl VM<'_>>::call_frozen_exact::<\d+>''',
     # The iterators transfer their next element, or are exhausted into Vec.
     '''<(?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?Iterator>::collect::<std::vec::Vec<.+>>''',
     '''<&mut (?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?IntoIterator>::into_iter''',
@@ -72,8 +50,6 @@ storage_calls = [
     '''(?:ahash::)?AHashMap::<TaskId, Task>::insert''',
     # The typed argument slot takes the converted value; overwrites release the old one.
     '''<.+ as (?:args::(?:from_value::)?)?FromValue>::extract_into''',
-    # Module assignment replaces and releases the old value.
-    '''(?:types::)?module::Module::set_attr''',
     # Insertion stores the entry; replacement returns the displaced entry to the caller.
     '''(?:types::hash_table::)?PyHashTable::<.+>::(?:push|replace)''',
     # List extension stores all of the concrete collection's items.
@@ -83,89 +59,7 @@ storage_calls = [
 ]
 
 [aggregate_storage]
-# Arena entries take custody of the payload; refcount/GC removal uses its heap hook.
-'heap::HeapEntry' = { __struct__ = ['data'] }
-# Frame cleanup releases the namespace and generator role; serialized frames
-# transfer them back on restore or release them in VMSnapshot::abandon.
+# Frame cleanup releases the namespace and generator role.
 'bytecode::vm::CallFrame' = { __struct__ = ['namespace', 'generator'] }
-'bytecode::vm::SerializedFrame' = { __struct__ = ['namespace', 'generator'] }
-# VM::drop, VMSnapshot::abandon and the restore path own these slots.
+# The VM owns these slots until teardown or transfer to a snapshot.
 'bytecode::vm::VM' = { __struct__ = ['stack', 'exception_stack', 'json_string_cache', 'pending_lookup_effect'] }
-'bytecode::vm::VMSnapshot' = { __struct__ = ['stack', 'exception_stack', 'pending_lookup_effect'] }
-# The suspended execution is split back into its owners by the run/resume path.
-'bytecode::vm::snapshot_dump::SuspendedExecution' = { __struct__ = ['state'] }
-# Pending effects either replay the work or release these operands on cancellation.
-'os_dispatch::PendingEffect' = { Scan = ['0'] }
-'os_dispatch::PostConversionEffect' = { SleepResult = ['result', 'destination'], LoadThenCall = ['callable', 'args'], SeedRandom = ['retry'] }
-# Init plans release each InitField's captured default/factory in their cleanup.
-'modules::dataclasses::method::InitField' = { __struct__ = ['init'] }
-# JsonStringCache::drop_all releases occupied slots of these entries.
-'modules::json::string_cache::CacheInner' = { __struct__ = ['entries'] }
-# MontyRepl::drop releases its ExecutionState before dropping its heap.
-'repl::MontyRepl' = { __struct__ = ['state'] }
-
-[[discard_exceptions]]
-function = 'intern_host_class_type'
-operation = 'bool::then_some'
-type = '''types::dict::Dict'''
-reason = 'The false branch drops an empty plain Dict created by Dict::from_pairs, with no entries or factory to release.'
-
-[[discard_exceptions]]
-function = '''list::<impl at crates/monty/src/types/list\.rs:[^>]+>::delitem_slice'''
-operation = 'std::mem::drop'
-type = "std::vec::Drain<'_, value::Value>"
-reason = 'The drained contiguous range has already been replaced with Undefined and released.'
-
-[[discard_exceptions]]
-function = '''value::<impl at crates/monty/src/value\.rs:[^>]+>::into_ref_id'''
-operation = 'std::mem::forget'
-type = '''value::Value'''
-reason = 'The reference is transferred to the caller as an owned HeapId.'
-
-[[discard_exceptions]]
-function = '''value::<impl at crates/monty/src/value\.rs:[^>]+>::drop_with'''
-operation = 'std::mem::forget'
-type = '''value::Value'''
-reason = 'The heap reference has already been decremented.'
-
-[[discard_exceptions]]
-function = '''value::<impl at crates/monty/src/value\.rs:[^>]+>::dec_ref_forget'''
-operation = 'std::mem::forget'
-type = '''value::Value'''
-reason = 'The heap ID has been handed to the iterative cleanup stack.'
-
-[[discard_exceptions]]
-function = '''binary::<impl at crates/monty/src/bytecode/vm/binary\.rs:[^>]+>::binary_numeric'''
-operation = 'Vec::truncate'
-type = 'value::Value'
-reason = 'The matched stack operand being truncated is an immediate int or float.'
-
-[[discard_exceptions]]
-function = '''binary::<impl at crates/monty/src/bytecode/vm/binary\.rs:[^>]+>::binary_numeric_division'''
-operation = 'Vec::truncate'
-type = 'value::Value'
-reason = 'The matched divisor being truncated is an immediate int or float.'
-
-[[discard_exceptions]]
-function = '''compare::<impl at crates/monty/src/bytecode/vm/compare\.rs:[^>]+>::compare_numeric'''
-operation = 'Vec::truncate'
-type = 'value::Value'
-reason = 'The matched right operand being truncated is an immediate int or float.'
-
-[[discard_exceptions]]
-function = '''list::<impl at crates/monty/src/types/list\.rs:[^>]+>::delitem_slice'''
-operation = 'Vec::truncate'
-type = 'value::Value'
-reason = 'Compaction moves only Undefined placeholders, substituted during contextual cleanup, into the truncated suffix.'
-
-[[discard_exceptions]]
-function = '''async_exec::<impl at crates/monty/src/bytecode/vm/async_exec\.rs:[^>]+>::detach_wait_slots'''
-operation = 'Vec::retain'
-type = 'Awaiter'
-reason = 'Only slots holding the known wait ID are removed; each removal is counted and releases one reference after the task borrow ends.'
-
-# Put `// drop-lint: ignore [count] <drop|call|transfer> <type> -- <reason>`
-# directly above the reported source line. The reason can continue on adjacent `//` lines.
-# The count is exact and defaults to one.
-# TODO annotations defer rollout findings pending audit; new ignores need an audited reason.
-# Source annotations cannot waive explicit discards.

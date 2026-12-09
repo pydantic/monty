@@ -231,6 +231,8 @@ impl<'h> HeapReadMut<'h, List> {
             if step.unsigned_abs() == 1 {
                 let end = if step > 0 { stop } else { start + 1 };
                 let end = usize::try_from(end).expect("slice end is non-negative");
+                // drop-lint: allow std::mem::drop std::vec::Drain<'_, value::Value> --
+                // The removed values have been released and replaced with Undefined.
                 drop(items.drain(first..end));
             } else {
                 let mut write = first;
@@ -240,6 +242,7 @@ impl<'h> HeapReadMut<'h, List> {
                         write += 1;
                     }
                 }
+                // drop-lint: allow Vec::truncate value::Value -- Compaction leaves only Undefined in the suffix.
                 items.truncate(write);
             }
         }

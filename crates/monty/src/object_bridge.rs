@@ -1216,6 +1216,8 @@ fn intern_host_class_type(
             let HeapReadOutput::HostClassType(ty) = vm.heap.read(class_id) else {
                 unreachable!("host_type_index points at a non-host-class-type entry");
             };
+            // drop-lint: allow bool::then_some types::dict::Dict -- On the false branch attrs is empty
+            // and has no default factory: it was built by Dict::from_pairs.
             let replaced = (!attrs.is_empty()).then_some(attrs);
             let old_attrs = ty.update_from_wire(name, is_dataclass, replaced, vm.heap);
             old_attrs.drop_with(vm);
