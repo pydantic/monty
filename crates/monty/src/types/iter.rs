@@ -2,6 +2,7 @@
 //!
 //! Concrete iterator state lives beside its iterable type.
 
+use monty_macros::pyattrs;
 use monty_types::{ResourceError, ResourceTracker};
 
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
 
 pub(crate) struct IteratorMethods;
 
-#[monty_macros::pyattrs(pytrait_adapters(__iter__, __next__))]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'h> PyAttrs<'h> for IteratorMethods {
     type Receiver = PyValue<'h>;
 }
