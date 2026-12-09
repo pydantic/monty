@@ -461,8 +461,9 @@ every construction request. Divergences:
     indexing is unaffected: `[1, 2, 3][10**30]` raises `IndexError` as CPython
     does.
 - `__contains__` cannot suspend on an external or OS call; it raises `NotImplementedError` inside the method.
-    `__iter__` and `__next__` have the same restriction in collection constructors and synchronous native iterator
-    adaptors, but not in `for`, comprehensions, direct `iter()`/`next()`, or `functools.reduce()` calls.
+    `__iter__` and `__next__` have the same restriction in synchronous native iterator consumers such as `sorted()`.
+    These methods can suspend in collection constructors, `for` loops, comprehensions, direct `iter()` and `next()` calls,
+    and `functools.reduce()`.
     See [iter.md](iter.md) for other iteration restrictions.
     Two related protocols are still not dispatched:
     - the legacy `__getitem__`-only fallback: CPython iterates a class defining

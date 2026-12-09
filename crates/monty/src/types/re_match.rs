@@ -224,8 +224,8 @@ impl<'h> HeapRead<'h, ReMatch> {
         Dict::allocate_from_pairs(pairs, vm)
     }
 
-    /// Returns all captures, with `None` for unmatched groups.
-    fn get_groups(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+    /// Returns all captures, with `default` for unmatched groups.
+    fn get_groups(&self, default: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         let mut elements_guard = DropGuard::new(smallvec![], vm);
         let (elements, vm) = elements_guard.as_parts_mut();
         let this = self.get(vm.heap);
@@ -233,7 +233,7 @@ impl<'h> HeapRead<'h, ReMatch> {
         for &span in &this.group_spans {
             elements.push(match span {
                 Some(span) => this.capture_value(subject, span, vm.heap)?,
-                None => Value::None,
+                None => default.clone_with_heap(vm),
             });
         }
         let (elements, vm) = elements_guard.into_parts();
@@ -422,8 +422,16 @@ fn group_index(n: i64) -> usize {
     (n - 1) as usize
 }
 
-/// Argument shape for `re.Match.groupdict(default=None)` — one optional
+/// Argument shape for `re.Match.groups(default=None)` — one optional
 /// pos-or-keyword `default` value used to fill groups that didn't match.
+#[derive(FromArgs)]
+#[from_args(name = "groups", at_most_total)]
+struct GroupsArgs {
+    #[from_args(default)]
+    default: Option<Value>,
+}
+
+/// Argument shape for `re.Match.groupdict(default=None)`, as for [`GroupsArgs`].
 #[derive(FromArgs)]
 #[from_args(name = "groupdict", at_most_total)]
 struct GroupdictArgs {
@@ -467,8 +475,10 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
 
     #[pymethod(Groups)]
     fn groups<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("re.Match.groups", vm.heap)?;
-        m.get_groups(vm)
+        let GroupsArgs { default } = GroupsArgs::from_args(args, vm)?;
+        let default = default.unwrap_or(Value::None);
+        defer_drop!(default, vm);
+        m.get_groups(default, vm)
     }
 
     #[pymethod(Groupdict)]

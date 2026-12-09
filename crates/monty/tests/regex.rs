@@ -175,12 +175,7 @@ except (TypeError, ValueError) as exc:
 else:
     assert False, 'expected argument error'
 assert pattern.search('a').group() == 'a'
-try:
-    re.search('(a)', 'a').groups([1])
-except TypeError as exc:
-    assert str(exc) == 're.Match.groups() takes no arguments (1 given)'
-else:
-    assert False, 'Match.groups does not implement default'
+assert re.search('(a)|(b)', 'a').groups([1]) == ('a', [1])
 assert re.search('(a)', 'a').groups() == ('a',)
 'ok'
 
