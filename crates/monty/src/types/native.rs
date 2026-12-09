@@ -1336,20 +1336,36 @@ native_types! {
     /// `statistics.StatisticsError`, raised for empty or too-small data sets.
     StatisticsError("statistics.StatisticsError", ValueError)
         .exc(ExcType::StatisticsError),
-    Map("map").builtin().iterator()
-        .attrs(IteratorMethods::TABLE).ctor(Constructor::Call(builtin_map)),
-    Filter("filter").builtin().iterator()
-        .attrs(IteratorMethods::TABLE).ctor(Constructor::Call(builtin_filter)),
+    Map("map")
+        .builtin()
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .ctor(Constructor::Call(builtin_map)),
+    Filter("filter")
+        .builtin()
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .ctor(Constructor::Call(builtin_filter)),
     /// `asyncio.Task`, whose `tp_name` is `_asyncio.Task`. Monty builds tasks only
     /// through `create_task`; calling the class directly is unsupported.
     Task("_asyncio.Task"),
     /// `asyncio.InvalidStateError`, raised by `Task.result()` / `Task.exception()` on a pending task.
     InvalidStateError("asyncio.exceptions.InvalidStateError", Exception)
         .exc(ExcType::InvalidStateError),
-    ClassMethod("classmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
-    StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
-    MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
-    Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
+    ClassMethod("classmethod")
+        .builtin()
+        .basetype()
+        .ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
+    StaticMethod("staticmethod")
+        .builtin()
+        .basetype()
+        .ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
+    MethodDescriptor("method_descriptor")
+        .attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
+    Super("super")
+        .builtin()
+        .basetype()
+        .ctor(Constructor::Value(super_new)),
     /// `pydantic_core.ValidationError`, carrying its line errors as plain data.
     ValidationError("pydantic_core._pydantic_core.ValidationError", ValueError)
         .exc(ExcType::ValidationError)
