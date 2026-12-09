@@ -8,17 +8,18 @@ tableOfContents:
 # Remote Client
 
 A pool of remote `monty` workers reached over gRPC instead of local subprocesses — the intended peer is
-`monty-server`.
+[Agent Sandboxes](../../server.md).
 The pool holds one HTTP/2 connection to the server and each checkout opens one `MontySession.Session` stream on it;
 a stream is never reused.
-See [Agent Sandboxes](../../server.md) and the [remote-worker trust boundary](../../security.md#remote-workers).
+See the [remote-worker trust boundary](../../security.md#remote-workers).
 A remote peer may be CPython rather than a Monty sandbox; the transport does not provide isolation.
 [`AsyncMontyWebsocket`][pydantic_monty.AsyncMontyRemote] is the same class under its deprecated former name, and a `ws://` or
 `wss://` URL is read as `http://` or `https://`.
 
 `checkout(profile='...')` names a server-side profile to run the session under; `None` takes the server's default.
-The client sends the name to the server unchecked; what a profile means is the server's choice, and the `monty` worker
+The client sends it to the server unchecked; what a profile means is the server's choice, and the `monty` worker
 ignores it.
+Agent Sandboxes takes the UUID Logfire generates for a profile, which selects the volumes the session mounts.
 
 ## Pre-warmed sessions
 
@@ -109,8 +110,8 @@ The session's configuration normally travels with its first request, so called b
 `get_session_id()` sends the configuration on its own and waits for the reply, which costs one round trip.
 The `session_id` property is deprecated: it is `None` until the server has accepted the configuration, whose reply
 comes back with the first request's, even when that request fails.
-`monty-server` run without a store also refuses `dump()`, `load_session()` and `load_snapshot()` with
-`MontyRuntimeError`, and the session carries on; the development relay in `scripts/grpc_relay.py` instead passes
+Agent Sandboxes always stores sessions; a server without a store refuses `dump()`, `load_session()` and
+`load_snapshot()` with `MontyRuntimeError`, and the session carries on; the development relay in `scripts/grpc_relay.py` instead passes
 them to its worker, which dumps and loads bytes as a local session does.
 Against a storing server [`dump()`][pydantic_monty.AsyncMontySession.dump] writes the session's current state to a
 record that never changes and returns that record's ID; the session continues under its own ID.
@@ -145,7 +146,7 @@ the resume fail.
 If the server ended the stream with a gRPC status, `status_code` holds its canonical name (`DEADLINE_EXCEEDED`,
 `RESOURCE_EXHAUSTED`, `UNAVAILABLE`, ...), or `OK` when the server simply finished the stream, and `status_message` its
 message.
-A `monty-server` names why in `cause`: `idle_timeout`, `session_timeout`, `turn_timeout`, `out_of_memory`,
+Agent Sandboxes names why in `cause`: `idle_timeout`, `session_timeout`, `turn_timeout`, `out_of_memory`,
 `server_shutdown`, `capacity`, `caller_cap`, `unauthenticated`, `permission_denied`, `worker_unavailable` or
 `protocol_violation`.
 An `out_of_memory` cause is raised as the same `MemoryError` a local out-of-memory kill raises, and a

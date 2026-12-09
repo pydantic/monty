@@ -1358,9 +1358,9 @@ class AsyncMontyRemote:
                 `True` means the server never stores it on its own and it gets
                 no `session_id`; `False` asks for it to be stored; `None` takes
                 the server's default. Servers that store nothing ignore it.
-            profile: The ID of the server-side profile to run the session
-                under, such as the UUID Logfire Agent Sandboxes generates for
-                a profile; it selects the volumes the session mounts. `None`
+            profile: The server-defined profile to run the session under;
+                Logfire Agent Sandboxes takes the UUID it generates for a
+                profile, which selects the volumes the session mounts. `None`
                 takes the server's default. Sent to the server as-is; the
                 `monty` worker itself ignores it.
         """

@@ -28,23 +28,23 @@ It comes in two forms: **OSS Monty**, the MIT licensed Python 3.15 sandbox you i
 | Sandbox            | New sandbox¹ | Agent run² | Combined³ | Execution env⁴ |
 | ------------------ | ------------ | ---------- | --------- | -------------- |
 | OSS Monty          | 0.80 ms      | 0.40 ms    | 1.20 ms   | local          |
-| Commercial Support | 1.70 ms      | 4.90 ms    | 6.60 ms   | remote         |
+| Agent Sandboxes    | 24 ms        | 125 ms     | 150 ms    | remote         |
 | WASI / wasmtime    | 16 ms        | 180 ms     | 200 ms    | local          |
 | local Docker       | 195 ms       | 700 ms     | 900 ms    | local          |
 | Sandboxing service | 1500 ms      | 400 ms     | 1900 ms   | remote         |
 | Pyodide in Deno    | 2700 ms      | 35 ms      | 2700 ms   | local          |
 
 1. **New sandbox**: the time to get a fresh sandbox and run `1 + 1` in it.
-    For OSS Monty and Commercial Support that is a checkout from a pool the application already created.
+    For OSS Monty and Agent Sandboxes that is a checkout from a pool the application already created.
     The others have no pool, so each new sandbox starts from nothing.
 1. **Agent run**: 10 commands run in a REPL against a sandbox that already exists, as you might expect from a simple
     agent with code mode.
-    OSS Monty and Commercial Support keep the session, so each command is one feed; the others have no persistent interpreter,
+    OSS Monty and Agent Sandboxes keep the session, so each command is one feed; the others have no persistent interpreter,
     so command *n* re-runs commands 1 to *n*.
 1. **Combined**: the time to create the sandbox and perform the agent run: the two columns added together.
 1. **Execution env**: OSS Monty, WASI, local Docker and Pyodide run the code on the same machine as the application
     calling them.
-    Commercial Support and sandboxing services run it remotely, which reduces the blast radius of an escape and lets the
+    Agent Sandboxes and sandboxing services run it remotely, which reduces the blast radius of an escape and lets the
     sandboxes scale independently of the hosts calling them.
 
 Learn more in the [comparison to alternatives](alternatives.md).

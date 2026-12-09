@@ -21,7 +21,7 @@ Monty avoids the latency, complexity and cost of a container based sandbox for r
 It comes in two forms: **OSS Monty**, the MIT licensed Python 3.15 sandbox you install as a package, and
 [**Agent Sandboxes**](https://pydantic.dev/logfire/agent-sandboxes), the same sandbox hosted in Pydantic Logfire.
 
-A new OSS Monty sandbox takes under **1ms** from a running pool (Commercial Support: about **2ms**)
+A new OSS Monty sandbox takes under **1ms** from a running pool (Agent Sandboxes: about **20ms**, over the network)
 [compared to](https://pydantic.dev/docs/monty/reference/alternatives/) around **1500ms** for a sandbox service.
 
 Filesystem, environment variables and network do not exist inside the sandbox: it reaches the host only through the

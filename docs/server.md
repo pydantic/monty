@@ -16,10 +16,10 @@ The difference is who runs the workers.
 |                 | OSS Monty                                                    | Agent Sandboxes                                                                                                                                             |
 | --------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Workers         | a pool of worker processes on your machines                  | a dedicated sandbox in Logfire Cloud for each checkout, over one HTTP/2 connection                                                                          |
-| Resource limits | set by you (see [Resource Limits](resource-limits.md))       | fixed: 50 ms processing time per run, 20 MiB memory per session, 1,000 host function calls per session                                                      |
-| Saved sessions  | `dump()` returns the session's bytes, which you store        | Logfire stores the session for 7 days, and `dump()` returns its ID                                                                                          |
+| Resource limits | set by you (see [Resource Limits](resource-limits.md))       | fixed: 50 ms processing time per run (not counting time waiting on host functions), 20 MiB memory per session, 1,000 host function calls per session        |
+| Saved sessions  | `dump()` returns the session's bytes, which you store        | Logfire stores the session for 7 days, unless it is ephemeral, and `dump()` returns its ID                                                                  |
 | Files           | host directories you mount, read and written on your machine | hosted volumes that Logfire stores, mounted through a profile                                                                                               |
-| Tracing         | you instrument it, for example `logfire.instrument_monty()`  | each session and run is a span in your Logfire project, joined to the calling trace                                                                         |
+| Tracing         | you instrument it, for example `logfire.instrument_monty()`  | each session and run is a span in your Logfire project, joined to the caller's current trace, if any                                                        |
 | Cost            | free, MIT licensed                                           | billed per invocation (one `feed_run()` or `feed_start()`), with free invocations on every Logfire plan; see [pricing](https://pydantic.dev/pricing#addons) |
 
 Sandboxed code runs in Logfire Cloud, not in your application's processes.
@@ -115,9 +115,22 @@ Sessions checked out with that profile, by passing the UUID Logfire generated fo
 profile's menu) as `pool.checkout(profile=...)`, see the files at that path:
 
 ```python test="skip"
-from pathlib import Path
+import asyncio
 
-Path('/data/report.txt').write_text('shared between sessions')
+import logfire
+
+PROFILE_ID = '...'  # from Copy profile ID
+
+
+async def main() -> None:
+    async with logfire.agent_sandboxes() as pool:
+        async with pool.checkout(profile=PROFILE_ID) as session:
+            await session.feed_run(
+                "from pathlib import Path\nPath('/data/report.txt').write_text('shared between sessions')"
+            )
+
+
+asyncio.run(main())
 ```
 
 Restoring a snapshot does not roll volume files back: a snapshot saves Python state, and the files keep their current
