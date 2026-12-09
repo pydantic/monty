@@ -226,9 +226,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.15'
-          # resolve the newest 3.15 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version-file: .python-version
 
       - run: rustc --version --verbose
       - run: python3 -V

@@ -11,9 +11,9 @@
 # commit, so moving the tag cannot change them. Update the tag, commit and archive digest together.
 # `gh api repos/python/cpython/commits/<tag> --jq .sha` gives the commit.
 # Hash the gzip archive from https://codeload.github.com/python/cpython/tar.gz/<commit>.
-tag = "v3.15.2"
-commit = "5e58eaad7c58df58dfa8ea549c87996e01dd1077"
-archive_sha256 = "fc989aa3348b9ee321f9228e84e840bec390aae60c3fa31384537a24b54981c7"
+tag = "v3.15.3"
+commit = "3c3c05ec04b647b404a16fc93ec6ab8bd2e1e2d3"
+archive_sha256 = "0b5aa12cf0166e778fb3968137d6232ab888371ba84384fa384e75aaa9d0c456"
 
 # Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
 files = [

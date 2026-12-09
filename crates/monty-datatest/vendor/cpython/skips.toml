@@ -2,6 +2,7 @@
 [suites."test_augassign.py".exclude]
 "test.test_augassign.AugAssignTest.testCustomMethods1" = "Monty does not dispatch user-defined in-place arithmetic methods."
 "test.test_augassign.AugAssignTest.testCustomMethods2" = "Monty does not dispatch user-defined in-place arithmetic methods or support matrix multiplication."
+"test.test_augassign.AugAssignTest.testSequenceRepeatRightOperand" = "Monty does not support subclassing int."
 "test.test_augassign.AugAssignTest.test_with_unpacking" = "Monty does not implement compile()."
 
 [suites."test_base64.py".exclude]
@@ -329,6 +330,7 @@
 "test.test_bool.BoolTest.test_fileclosed" = "Requires CPython os_helper and a writable fixture directory."
 "test.test_bool.BoolTest.test_from_bytes" = "Monty does not expose bool.from_bytes."
 "test.test_bool.BoolTest.test_invert_warnings" = "Monty does not emit DeprecationWarning for bool inversion."
+"test.test_bool.BoolTest.test_len_when_bool_raises_attributeerror" = "Monty does not fall back to __len__ when the __bool__ descriptor raises AttributeError."
 "test.test_bool.BoolTest.test_marshal" = "Monty does not provide marshal."
 "test.test_bool.BoolTest.test_operator" = "Monty does not provide operator."
 "test.test_bool.BoolTest.test_pickle" = "Monty does not provide pickle."
@@ -535,8 +537,10 @@
 "test.test_json.test_indent.TestPyIndent.test_indent0" = "Duplicates the C case on Monty."
 
 [suites."test_json/test_separators.py".exclude]
+"test.test_json.test_separators.TestCSeparators.test_str_subclass_separators" = "Monty does not support subclassing str."
 "test.test_json.test_separators.TestPySeparators.test_illegal_separators" = "Duplicates the C case on Monty."
 "test.test_json.test_separators.TestPySeparators.test_separators" = "Duplicates the C case on Monty."
+"test.test_json.test_separators.TestPySeparators.test_str_subclass_separators" = "Monty does not support subclassing str."
 
 [suites."test_json/test_unicode.py".exclude]
 "test.test_json.test_unicode.TestCUnicode.test_ascii_non_printable_decode" = "Monty does not expose structured JSONDecodeError attributes or accept strict."
@@ -611,6 +615,7 @@
 "test.test_io.test_memoryio.CStringIOTest.test_getstate" = "Monty has no __getstate__/__setstate__ on the streams (see limitations/io.md)."
 "test.test_io.test_memoryio.CStringIOTest.test_instance_dict_leak" = "Monty's streams have no instance __dict__ (see limitations/io.md)."
 "test.test_io.test_memoryio.CStringIOTest.test_iterator" = "StringIO supports iteration but does not expose __iter__ as an attribute."
+"test.test_io.test_memoryio.CStringIOTest.test_memory_error_consistent_state" = "Requires CPython allocator fault injection."
 "test.test_io.test_memoryio.CStringIOTest.test_pickling" = "Monty has no pickle."
 "test.test_io.test_memoryio.CStringIOTest.test_setstate" = "Monty has no __getstate__/__setstate__ on the streams (see limitations/io.md)."
 "test.test_io.test_memoryio.CStringIOTest.test_subclassing" = "Monty cannot subclass StringIO or BytesIO (see limitations/io.md)."

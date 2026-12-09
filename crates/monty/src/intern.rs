@@ -2359,7 +2359,7 @@ pub enum StaticStrings {
     #[strum(serialize = "Copyright (c) Pydantic Services Inc. 2026 to present")]
     MontyCopyright,
     /// Value of `sys.version`.
-    #[strum(serialize = "3.15.2 (Monty)")]
+    #[strum(serialize = "3.15.3 (Monty)")]
     MontyVersionString,
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]

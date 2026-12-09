@@ -1,0 +1,13 @@
+Allow type checking the CPython-only allocator fault-injection test.
+
+--- a/test/test_io/test_memoryio.py
++++ b/test/test_io/test_memoryio.py
+@@ -1127,7 +1127,7 @@
+                     memio.seek(0)
+                     method = getattr(memio, name)
+                     try:
+-                        with support.inject_memory_error_cm(n, n + 1):
++                        with support.inject_memory_error_cm(n, n + 1):  # ty: ignore[missing-attribute]
+                             method(*args)
+                     except MemoryError:
+                         pass
