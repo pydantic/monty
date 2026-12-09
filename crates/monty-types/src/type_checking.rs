@@ -245,12 +245,14 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "shlex",
     "stat",
     "statistics",
+    "string",
     "sys",
     "textwrap",
     "this",
     "time",
     "token",
     "tomllib",
+    "types",
     "typing",
     "unicodedata",
 ];
@@ -267,6 +269,5 @@ pub const CHECKER_MODULE_NAMES: &[&str] = &[
     "enum",
     "genericpath",
     "ty_extensions",
-    "types",
     "typing_extensions",
 ];
