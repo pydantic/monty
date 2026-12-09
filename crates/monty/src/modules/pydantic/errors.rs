@@ -714,9 +714,10 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
         .ok_or_else(|| ExcType::type_error_arg_not_instance("title", &title.py_type_name(vm), "str"))?;
     let mut lines = DropGuard::new(Vec::with_capacity(entries.len()), vm);
     let (lines_mut, vm) = lines.as_parts_mut();
+    let mut loc_text_since_check = 0;
     for (index, entry) in entries.iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(index)?;
-        lines_mut.push(line_from_dict(entry, vm)?);
+        lines_mut.push(line_from_dict(entry, &mut loc_text_since_check, vm)?);
     }
     let input_type = match mode.as_deref() {
         None | Some("python") => ValidationInputType::Python,
@@ -740,7 +741,7 @@ fn list_items(value: &Value, vm: &VM<'_>) -> Option<Vec<Value>> {
 }
 
 /// One `from_exception_data` entry: a dict with `type`, `loc`, `input` and an optional `ctx`.
-fn line_from_dict(entry: &Value, vm: &mut VM<'_>) -> RunResult<LineError> {
+fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'_>) -> RunResult<LineError> {
     if !matches!(entry, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
         return Err(ExcType::type_error_not_instance(&entry.py_type_name(vm), "dict"));
     }
@@ -769,7 +770,7 @@ fn line_from_dict(entry: &Value, vm: &mut VM<'_>) -> RunResult<LineError> {
         None => Vec::new(),
         Some(loc) => {
             defer_drop!(loc, vm);
-            loc_items(loc, vm)?
+            loc_items(loc, loc_text_since_check, vm)?
         }
     };
     Ok(LineError {
@@ -779,13 +780,21 @@ fn line_from_dict(entry: &Value, vm: &mut VM<'_>) -> RunResult<LineError> {
     })
 }
 
-/// A `loc` list or tuple as innermost-first steps.
-fn loc_items(loc: &Value, vm: &mut VM<'_>) -> RunResult<Vec<PendingLoc>> {
+/// A `loc` list or tuple as innermost-first steps, batching text checks across lines.
+fn loc_items(loc: &Value, text_since_check: &mut usize, vm: &mut VM<'_>) -> RunResult<Vec<PendingLoc>> {
     let items = snapshot_loc_items(loc, vm)?;
     defer_drop!(items, vm);
     let mut steps = Vec::with_capacity(items.len());
     for item in items.iter().rev() {
-        steps.push(PendingLoc::Item(loc_item(item, vm)?));
+        let step = loc_item(item, vm)?;
+        if let LocItem::Key(key) = &step {
+            *text_since_check = text_since_check.saturating_add(key.len());
+            if *text_since_check >= LARGE_RESULT_THRESHOLD {
+                vm.heap.tracker().check_memory_time()?;
+                *text_since_check = 0;
+            }
+        }
+        steps.push(PendingLoc::Item(step));
     }
     Ok(steps)
 }
@@ -797,7 +806,12 @@ fn loc_item(item: &Value, vm: &mut VM<'_>) -> RunResult<LocItem> {
         Value::Int(index) => LocItem::Index(*index),
         Value::Bool(b) => LocItem::Index(i64::from(*b)),
         other => match other.as_str(vm) {
-            Some(key) => LocItem::Key(key.to_owned()),
+            Some(key) => {
+                if key.len() >= LARGE_RESULT_THRESHOLD {
+                    vm.heap.tracker().check_allocation(key.len())?;
+                }
+                LocItem::Key(key.to_owned())
+            }
             None => LocItem::Key(try_repr_string(other, vm)?),
         },
     })

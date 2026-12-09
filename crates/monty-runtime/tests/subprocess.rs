@@ -1854,6 +1854,26 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "from pydantic import ValidationError\nloc = [0] * 1_000_000\ntry:\n    ValidationError.from_exception_data('T', [{'type': 'missing', 'loc': loc}])\nexcept ValidationError:\n    pass",
             55 * 1024 * 1024,
         ),
+        // Location parsing copies text before the final error is built.
+        (
+            "from pydantic import ValidationError\nkey = 'x' * (11 * 1024 * 1024)\nValidationError.from_exception_data('T', [{'type': 'missing', 'loc': [key]}])",
+            17 * 1024 * 1024,
+        ),
+        (
+            "from pydantic import ValidationError\nkey = 'x' * (16 * 1024)\nValidationError.from_exception_data('T', [{'type': 'missing', 'loc': [key] * 2048}])",
+            17 * 1024 * 1024,
+        ),
+        (
+            r"from pydantic import ValidationError
+key = 'x' * (16 * 1024)
+
+class Key:
+    def __repr__(self):
+        return key
+
+ValidationError.from_exception_data('T', [{'type': 'missing', 'loc': [Key()] * 2048}])",
+            17 * 1024 * 1024,
+        ),
         // Async cases carry storage the guest never sees: the wait input list,
         // one wait slot per input, fanned-out exception copies and timer
         // storage. Their payload is sized against their own budget so the
