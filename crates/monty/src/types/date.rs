@@ -316,21 +316,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
 }
 
 /// `date - date` returns a timedelta with the difference in days.
-pub(crate) fn py_sub_date(a: Date, b: Date, heap: &mut Heap) -> Option<Value> {
+pub(crate) fn py_sub_date(a: Date, b: Date, heap: &Heap) -> Option<Value> {
     let diff_days = i64::from(to_ordinal(a)) - i64::from(to_ordinal(b));
     let delta = timedelta::from_total_microseconds(i128::from(diff_days) * MICROSECONDS_PER_DAY).ok()?;
     Some(Value::allocate(delta, heap))
 }
 
 /// `date + timedelta` helper.
-pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
     let value = offset_days(date, days)?;
     Ok(Value::allocate(value, heap))
 }
 
 /// `date - timedelta` helper.
-pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
     let value = offset_days(date, -days)?;
     Ok(Value::allocate(value, heap))

@@ -1121,8 +1121,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
     /// `tzinfo_ref` is absent from dumps written before it existed — rebuilds an equal
     /// `timezone` instead of reporting itself naive.
     fn tzinfo_value(&self, vm: &mut VM<'h>) -> Value {
-        // Read both branches' inputs before the borrow ends: the rebuild path
-        // needs `&mut Heap` for `get_timezone_utc` and `allocate`.
+        // Copy the inputs before `get_timezone_utc` mutably borrows the reader.
         let dt = self.get(vm.heap);
         let retained = dt.tzinfo_ref;
         let rebuilt = retained.is_none().then(|| timezone_info(dt)).flatten();

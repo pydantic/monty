@@ -207,6 +207,8 @@ unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(codspeed)',
     'cfg(heap_reader_compile_fail_tests)',
+    'cfg(heap_reader_compile_fail_test_mutable_heap_field)',
+    'cfg(heap_reader_compile_fail_test_mutable_heap_deref)',
     'cfg(heap_reader_compile_fail_test_dec_ref_while_reading)',
     'cfg(heap_reader_compile_fail_test_smuggle_heap_read)',
     'cfg(heap_reader_compile_fail_test_double_get_mut)',
