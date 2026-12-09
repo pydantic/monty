@@ -31,15 +31,16 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
     let mut names = HashSet::new();
     let mut entries = Vec::new();
     let mut arms = Vec::new();
+    let mut indices = Vec::new();
 
-    let mut register = |name: &syn::Ident, definition: TokenStream| -> syn::Result<()> {
+    let mut register = |name: &syn::Ident, definition: TokenStream, cfg: TokenStream| -> syn::Result<()> {
         if !names.insert(name.to_string()) {
             return Err(syn::Error::new_spanned(name, "duplicate Python attribute name"));
         }
         let key = quote!(crate::intern::StaticStrings::#name);
-        let index = entries.len();
-        entries.push(quote!((#key, #definition)));
-        arms.push(quote!(#key => Some(Self::TABLE.entries[#index].1)));
+        indices.push(quote!(#cfg #name));
+        entries.push(quote!(#cfg (#key, #definition)));
+        arms.push(quote!(#cfg #key => Some(Self::TABLE.entries[AttrIndex::#name as usize].1)));
         Ok(())
     };
     let method_entry = |name: &syn::Ident, call: TokenStream| {
@@ -59,7 +60,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         }
         for adapter in options.parse_args_with(Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)? {
             let (name, call) = trait_adapter(&adapter)?;
-            register(&name, method_entry(&name, call))?;
+            register(&name, method_entry(&name, call), TokenStream::new())?;
         }
     }
 
@@ -94,14 +95,10 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                 let Some((kind, name)) = annotation else {
                     continue;
                 };
-                if method
-                    .attrs
-                    .iter()
-                    .any(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
-                {
+                if method.attrs.iter().any(|attr| attr.path().is_ident("cfg_attr")) {
                     return Err(syn::Error::new_spanned(
                         method,
-                        "conditional Python attributes are not supported",
+                        "use #[cfg] for conditional Python attributes",
                     ));
                 }
                 let handler = &method.sig.ident;
@@ -113,7 +110,8 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                     },
                     Kind::Value => quote!(crate::py_attrs::AttrDef::Value(<#owner>::#handler)),
                 };
-                register(&name, definition)?;
+                let cfg = method.attrs.iter().filter(|attr| attr.path().is_ident("cfg"));
+                register(&name, definition, quote!(#(#cfg)*))?;
             }
             _ => {
                 return Err(syn::Error::new_spanned(
@@ -124,13 +122,19 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         }
     }
     input.items.retain(|item| matches!(item, ImplItem::Fn(_)));
+    // Cfg-gated enum variants keep lookup indices aligned with the filtered entries.
     table_impl.items.push(syn::parse_quote! {
-        const TABLE: crate::py_attrs::AttrTable = crate::py_attrs::AttrTable {
-            entries: &[#(#entries,)*],
-            lookup: |name| match name {
-                #(#arms,)*
-                _ => None,
-            },
+        const TABLE: crate::py_attrs::AttrTable = {
+            enum AttrIndex {
+                #(#indices,)*
+            }
+            crate::py_attrs::AttrTable {
+                entries: &[#(#entries,)*],
+                lookup: |name| match name {
+                    #(#arms,)*
+                    _ => None,
+                },
+            }
         };
     });
     Ok(quote!(#input #table_impl))
@@ -286,4 +290,82 @@ fn inferred_lifetimes(mut owner: Type) -> Type {
         }
     }
     owner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand;
+
+    #[test]
+    fn rejects_invalid_attribute_declarations() {
+        for (members, expected) in [
+            ("", "declare type Receiver"),
+            ("type Receiver = &bool;", "expected a named receiver type"),
+            ("type Receiver = i32;", "unsupported native receiver type"),
+            ("type Receiver = HeapRead;", "expected a heap payload type"),
+            ("type Receiver = HeapRead<'h>;", "expected a heap payload type"),
+            (
+                "type Receiver = bool; const KEY: u8 = 0;",
+                "#[pyattrs] supports Receiver and associated functions only",
+            ),
+            (
+                "type Receiver = bool; #[pymethod()] fn first() {}",
+                "expected a StaticStrings key",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A, B)] fn first() {}",
+                "expected one StaticStrings key",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] #[pyvalue(B)] fn first() {}",
+                "use one Python attribute annotation per function",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] #[cfg_attr(test, cfg(any()))] fn first() {}",
+                "use #[cfg] for conditional Python attributes",
+            ),
+            (
+                "type Receiver = bool; #[pymethod(A)] fn first() {} #[pyvalue(A)] fn second() {}",
+                "duplicate Python attribute name",
+            ),
+        ] {
+            let input = syn::parse_str(&format!("impl PyAttrs for Methods {{ {members} }}")).unwrap();
+            assert_eq!(
+                expand(quote::quote!(), input).unwrap_err().to_string(),
+                expected,
+                "{members}"
+            );
+        }
+
+        let inherent = syn::parse_quote!(impl Methods {});
+        assert_eq!(
+            expand(quote::quote!(), inherent).unwrap_err().to_string(),
+            "#[pyattrs] requires a trait implementation"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_pytrait_adapters() {
+        for (options, members, expected) in [
+            ("other(__iter__)", "", "expected pytrait_adapters(...)"),
+            ("pytrait_adapters(__missing__)", "", "unknown PyTrait adapter"),
+            (
+                "pytrait_adapters(__iter__, __iter__)",
+                "",
+                "duplicate Python attribute name",
+            ),
+            (
+                "pytrait_adapters(__eq__)",
+                "#[pymethod(DunderEq)] fn equal() {}",
+                "duplicate Python attribute name",
+            ),
+        ] {
+            let input = syn::parse_str(&format!(
+                "impl PyAttrs for Methods {{ type Receiver = PyInt<'h>; {members} }}"
+            ))
+            .unwrap();
+            let error = expand(options.parse().unwrap(), input).unwrap_err();
+            assert_eq!(error.to_string(), expected, "{options}");
+        }
+    }
 }

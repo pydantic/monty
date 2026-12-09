@@ -187,7 +187,7 @@ jobs:
 
       - name: Test with memory model checks
         run: |
-          cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty --features memory-model-checks
+          cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty --features memory-model-checks,test-hooks
           cargo ${{ runner.os == 'Linux' && 'llvm-cov run --no-report' || 'run' }} -p monty-datatest --features memory-model-checks
 
       - name: Test with reference-count return checks
@@ -257,8 +257,8 @@ jobs:
       - run: cargo llvm-cov clean --workspace
         if: runner.os == 'Linux'
 
-      - name: Test the type checker
-        run: cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty-type-checking -p monty-typeshed
+      - name: Test the type checker and proc macros
+        run: cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty-type-checking -p monty-typeshed -p monty-macros
 
       - name: Restore the pinned CPython test archive
         uses: actions/cache/restore@v6.1.0

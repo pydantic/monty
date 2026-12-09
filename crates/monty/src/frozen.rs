@@ -14,11 +14,14 @@ use crate::{
     bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
-    modules::{functools, re, typing},
+    modules::{collections, functools, re, typing},
     name_map::NameMap,
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
-    types::{descriptor, forward_ref, generic_alias, iter, lru_cache, map_filter},
+    types::{
+        bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list, lru_cache, map_filter,
+        set, tuple,
+    },
 };
 
 /// Identifies an internal implementation with one authoritative source definition.
@@ -28,6 +31,33 @@ pub(crate) enum FrozenFunction {
     /// Suspendable fold loop behind `functools.reduce`.
     #[serde(rename = "functools.reduce")]
     FunctoolsReduce,
+    /// Collect an iterable using suspendable iteration.
+    #[serde(rename = "builtins.list")]
+    List,
+    /// Collect an iterable into a tuple using suspendable iteration.
+    #[serde(rename = "builtins.tuple")]
+    Tuple,
+    /// Build a set from a suspendable iterator.
+    #[serde(rename = "builtins.set")]
+    Set,
+    /// Build a frozenset from a suspendable iterator.
+    #[serde(rename = "builtins.frozenset")]
+    FrozenSet,
+    /// Build a deque from a suspendable iterator.
+    #[serde(rename = "collections.deque")]
+    Deque,
+    /// Build a dict from a suspendable sequence of pairs.
+    #[serde(rename = "builtins.dict")]
+    Dict,
+    /// Build bytes from a suspendable iterator.
+    #[serde(rename = "builtins.bytes")]
+    Bytes,
+    /// Count items from a suspendable iterator.
+    #[serde(rename = "collections.Counter")]
+    Counter,
+    /// Initialise a defaultdict from a suspendable pair iterator.
+    #[serde(rename = "collections.defaultdict")]
+    DefaultDict,
     /// Validate the result of a suspendable user `__iter__` method.
     #[serde(rename = "builtins.iter")]
     Iter,
@@ -118,6 +148,15 @@ impl FrozenFunction {
             }
             Self::FunctoolsReduce => functools::REDUCE_SOURCE,
             Self::Iter => iter::ITER_SOURCE,
+            Self::List => list::LIST_SOURCE,
+            Self::Tuple => tuple::TUPLE_SOURCE,
+            Self::Set => set::SET_SOURCE,
+            Self::Deque => deque::DEQUE_SOURCE,
+            Self::Dict => dict::DICT_SOURCE,
+            Self::Bytes => bytes::BYTES_SOURCE,
+            Self::Counter => collections::COUNTER_SOURCE,
+            Self::DefaultDict => collections::DEFAULTDICT_SOURCE,
+            Self::FrozenSet => set::FROZENSET_SOURCE,
             Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
             Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,
@@ -163,7 +202,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x4e3d_0cad_4a9e_408f)]
+#[monty_macros::explicit_discriminants(checksum = 0xe23b_9507_d751_9b03)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -201,11 +240,14 @@ pub(crate) enum FrozenFunctions {
     MatchClassNames = 15,
     /// Run __init_subclass__ after descriptor name hooks.
     InitSubclass = 16,
+    /// Append an integer to the buffer used by the bytes constructor.
+    AppendByte = 17,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
 pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     match function {
+        FrozenFunctions::AppendByte => bytes_io::append_byte(args, vm).map(CallResult::Value),
         FrozenFunctions::AliasWith => generic_alias::call_alias_with(args, vm).map(CallResult::Value),
         FrozenFunctions::CacheClassAnnotations => {
             annotations::cache_class_annotations_helper(args, vm).map(CallResult::Value)
