@@ -18,7 +18,7 @@ Project goals:
 - **Simplicity**: Clean, understandable implementation focused on a Python subset
 - **Snapshotting and iteration**: Plan is to allow code to be iteratively executed and snapshotted at each function call
 - **Cross-platform**: Runs on Linux, macOS, and Windows (and any other OS that can run Rust)
-- Targets the latest stable version of Python, currently Python 3.14
+- Targets the latest stable version of Python, currently Python 3.15
 
 ## `monty-types` — shared boundary types
 
@@ -403,13 +403,9 @@ Changes to this module require careful review of the safety invariants documente
 #### Reading and mutating heap data
 
 ```rust
-// Scoped heap access.
-// The second argument allows for extra data to be
-// passed into the closure, will be rebranded as
-// `&'a mut ...` to match the `'a` lifetime of the
-// `HeapRead` handle, so the closure can have additional
-// context while still having the `for <'a>` safety guarantee.
-HeapReader::with(heap, &mut (), |heap, ()| {
+// The third argument passes extra data to the closure, reborrowed as `&'a mut ...`
+// for the same scope as the branded heap reader.
+HeapReader::with(heap, tracker, &mut (), |heap, ()| {
     let output = heap.read(some_id);  // returns HeapReadOutput<'a>
     match output {
         HeapReadOutput::List(list) => {
@@ -457,7 +453,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
 
 All types that implement `DropWithContext<C>` hold heap (and possibly VM-side) references and **must** be cleaned up correctly on every code path — not just the happy path, but also early returns via `?`, `continue`, conditional branches, etc. A missed `drop_with` on any branch leaks reference counts.
 
-`DropWithContext<C>` is generic over the *cleanup context* `C` — whatever borrow the caller has on hand: a `Heap`, a `HeapReader`, the `VM`, or the json `Encoder`. The bound on each impl states the capability the value needs: heap-only values bound `C` by `ContainsHeap` (one impl then covers all four contexts), while values holding a `RecursionToken` (the container iterators) bound `C` by `ContainsVM` — satisfied only by `VM`/`Encoder`, since the recursion counter is unreachable through a bare heap. The same `drop_with` / `DropGuard` / `defer_drop!` machinery serves both. There are three mechanisms for ensuring cleanup, listed in order of preference:
+`DropWithContext<C>` is generic over the *cleanup context* `C` — whatever borrow the caller has on hand: a `TrackedHeap`, a `HeapReader`, the `VM`, or the json `Encoder`. The bound on each impl states the capability the value needs: heap-only values bound `C` by `ContainsHeap` (one impl then covers all four contexts), while values holding a `RecursionToken` (the container iterators) bound `C` by `ContainsVM` — satisfied only by `VM`/`Encoder`, since the recursion counter is unreachable through a bare heap. The same `drop_with` / `DropGuard` / `defer_drop!` machinery serves both. There are three mechanisms for ensuring cleanup, listed in order of preference:
 
 #### 1. `defer_drop!` macro (preferred)
 
@@ -533,13 +529,13 @@ Any code that builds a `String` whose final size is not already bounded by an ex
 
 ```rust
 // Bounded size known up front (padding to a given width):
-let mut builder = StringBuilder::with_capacity(width * fillchar.len_utf8(), &vm.heap.tracker)?;
+let mut builder = StringBuilder::with_capacity(width * fillchar.len_utf8(), vm.heap.tracker())?;
 builder.push_str(s)?;
 for _ in 0..pad { builder.push(fillchar)?; }
 builder.finish(vm.heap)
 
 // Size not bounded up front (e.g. attacker-controlled multiplier):
-let mut builder = StringBuilder::new(&vm.heap.tracker);
+let mut builder = StringBuilder::new(vm.heap.tracker());
 for c in input.chars() { builder.push(c)?; }
 builder.finish(vm.heap)
 ```
@@ -569,13 +565,8 @@ The mechanisms below apply when a memory check is justified:
 Do not use per-iteration `check_time()` polls for memory accounting.
 For loops allocating per item, a preflight on the result buffer cannot see what the items themselves cost.
 `tracker.check_memory_time_every(i)` is the amortized poll for that, as in
-`parse_json_array` and `re_pattern`'s match and split loops. `*args`, parsed
-JSON arrays, `str`/`bytes` split pieces and `re.findall` with at most one capture
-group are preflighted now — each killed the worker on ordinary code while listed
-as bounded-by-input above. `re.finditer` scans spans under growth and time checks,
-then preflights the whole build pass with a per-match estimate, since it cannot
-stop part way; a wider `findall` allocates per match between the checks and is
-still open. Test each graceful path in
+`parse_json_array`. `re.findall`, `re.finditer` and `re.split` scan spans under growth and time checks,
+then preflight the whole build pass, since it cannot stop part way. Test each graceful path in
 `large_allocations_are_rejected_before_the_hard_limit`
 (`crates/monty-runtime/tests/subprocess.rs`) — the interpreter's own tests
 never arm the allocator, so only subprocess tests exercise `max_memory`.
@@ -921,6 +912,7 @@ Unknown keys, wrong types and malformed blocks are errors, and every key default
 - `mount-fs = true` to mount a fixture directory: `/mnt` for Monty, a real temp dir for CPython, `root` in both;
     modules written there import on both sides (it is first on CPython's `sys.path`; write every file before the first import)
 - `skip-cpython-windows = true` to skip the CPython side on Windows (POSIX path semantics)
+- `cpython-requires-decimal = true` for cases that assert `_decimal` semantics rather than `_pydecimal` fallback behavior
 - `cpython-main-module = true` to set `__name__ = '__main__'` on CPython only
 - `gc-interval = <N>` to override the GC interval
 - `timezone = 'Europe/London'` to run the case in an IANA zone rather than the UTC default:
@@ -1040,7 +1032,7 @@ Container types (`List`, `Tuple`, `Dict`) also have `clone_with_heap()` methods.
 
 Owned `HeapId` fields remain the preferred representation where a structure needs the raw ID, such as `ListIterator::list`. Such fields must be documented as owned and cleaned up exactly once:
 
-- Heap-stored `HeapItem` implementations must push every owned ID from `py_dec_ref_ids`; this is preferred to calling `Heap::dec_ref` directly because destruction uses the heap's iterative cleanup stack.
+- Heap-stored `HeapItem` implementations must push every owned ID from `py_dec_ref_ids`; this is preferred to calling `HeapReader::dec_ref` directly because destruction uses the heap's iterative cleanup stack.
 - Non-`HeapItem` owners should release owned IDs through their `DropWithContext` implementation, where a direct `dec_ref` is acceptable.
 - Direct `dec_ref` in ordinary control flow is discouraged. As with `drop_with`, never scatter cleanup for the same owned reference across branches; use an owning `Value` and a guard instead.
 
@@ -1050,14 +1042,14 @@ Raw ownership is also acceptable when immediately transferred into a documented 
 
 - `clone_with_heap` takes `&impl ContainsHeap` (immutable). The refcount field lives behind interior mutability, so `inc_ref` is `&self` on `Heap`. This means you can call `clone_with_heap` while other immutable borrows of the heap (e.g. a `HeapRead` handle obtained via `.get(heap)`) are still live.
 - `Heap::allocate` is also `&self` because entry storage is behind interior mutability. New heap entries can be created without a `&mut Heap`.
-- `drop_with` takes `&mut C` (the cleanup context — `Heap` / `HeapReader` / `VM` / `Encoder`), because dropping may free entries and run destructors, which mutates the heap.
+- `drop_with` takes `&mut C` (the cleanup context — `TrackedHeap` / `HeapReader` / `VM` / `Encoder`), because dropping may free entries and run destructors, which mutates the heap.
 
 If you find yourself fighting the borrow checker around `clone_with_heap` or `allocate`, the fix is almost never `&mut` — it is more likely that you are passing the wrong receiver (e.g. `vm` instead of `vm.heap`) or holding a `&mut` borrow elsewhere that should be `&`.
 
 ### Cycle collection — Bacon–Rajan trial deletion
 
 Reference counting alone cannot reclaim cycles. Monty uses **Bacon–Rajan trial deletion**
-(`Heap::collect_cycles` in `crates/monty/src/heap/mod.rs`).
+(`HeapReader::collect_cycles` in `crates/monty/src/heap/mod.rs`).
 
 **Resource limits**: When a memory or time limit is exceeded, execution terminates with a `ResourceError`. No guarantees are made about the state of the heap or reference counts after a resource limit is exceeded. The heap may contain orphaned objects with incorrect refcounts. This is acceptable because resource exhaustion is a terminal error - the execution context should be discarded.
 
@@ -1128,8 +1120,7 @@ where they are. Change one and you must change all of them:
     `docs/img/startup-latency.svg`), `docs/index.md`, `docs/alternatives.md`, `README.md`.
     Re-measure with `scripts/startup_performance.py`, then update all four.
 - **Default resource limits** (1000 recursion frames, 1000 suspensions, 10 MiB
-    print collectors, 1s duration grace) — `limitations/resource_limits.md`,
-    `docs/resource-limits.md`, and the binding docstrings.
+    print collectors, 1s duration grace) — `docs/resource-limits.md` and the binding docstrings.
     The per-mount memory default is the exception: its value is stated only in
     `monty_fs::DEFAULT_MEMORY_USAGE_LIMIT`, and everything else refers to that name.
 - **`OsPolicy` defaults** (system clock, UTC zone, host-serviced sleeps capped at 10 s, a zero `process_time`,
@@ -1147,7 +1138,7 @@ where they are. Change one and you must change all of them:
 ### Reviewer Notes
 
 Monty implements a limited subset of CPython.
-Its behaviour should match CPython 3.14 except where documented in `limitations`.
+Its behaviour should match CPython 3.15 except where documented in `limitations`.
 
 The list of stdlib modules in `docs/limitations/index.md` must be updated if a new standard library module is implemented.
 

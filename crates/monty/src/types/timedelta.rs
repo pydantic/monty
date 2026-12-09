@@ -13,8 +13,10 @@ use std::{
 
 use jiff::SignedDuration;
 use monty_macros::pyattrs;
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::{Signed, ToPrimitive, Zero};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail},
@@ -24,8 +26,11 @@ use crate::{
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef, date, datetime, long_int, tuple::allocate_tuple},
-    value::{EitherStr, Value},
+    types::{
+        CmpOrder, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, numeric::float_exact_ratio,
+        str::PyStr,
+    },
+    value::Value,
 };
 
 /// Minimum allowed day magnitude for `timedelta`.
@@ -171,10 +176,40 @@ pub(crate) fn div_microseconds_round_ties_even(total_microseconds: i128, divisor
     if negative { -rounded } else { rounded }
 }
 
+/// Multiplies or divides a timedelta by a float, as CPython does.
+///
+/// The microsecond total is scaled by the float's exact integer ratio and rounded half
+/// to even, so `timedelta(microseconds=5) * 0.5` is two microseconds.
+fn scale_by_float(delta: &TimeDelta, factor: f64, divide: bool) -> RunResult<TimeDelta> {
+    let (ratio_numerator, exponent) = float_exact_ratio(factor)?;
+    let ratio_denominator = BigInt::from(1u8) << exponent;
+    let microseconds = BigInt::from(total_microseconds(delta));
+    let (numerator, denominator) = if divide {
+        (microseconds * ratio_denominator, ratio_numerator)
+    } else {
+        (microseconds * ratio_numerator, ratio_denominator)
+    };
+    if denominator.is_zero() {
+        return Err(ExcType::zero_division().into());
+    }
+    // The floored remainder takes the divisor's sign, so compare magnitudes against half.
+    let (quotient, remainder) = numerator.div_mod_floor(&denominator);
+    let rounded = match (remainder.abs() << 1u8).cmp(&denominator.abs()) {
+        Ordering::Greater => quotient + 1u8,
+        Ordering::Equal if quotient.is_odd() => quotient + 1u8,
+        _ => quotient,
+    };
+    let total = rounded.to_i128().ok_or_else(ExcType::overflow_c_int)?;
+    from_total_microseconds(total)
+}
+
 /// Builds a normalized timedelta from an arbitrary microsecond count.
+///
+/// Like CPython, a day count outside C `int` fails the conversion to `int`
+/// before the `timedelta` range check can report it.
 pub(crate) fn from_total_microseconds(total_microseconds: i128) -> RunResult<TimeDelta> {
-    let days = total_microseconds.div_euclid(DAY_MICROSECONDS);
-    if !(i128::from(MIN_TIMEDELTA_DAYS)..=i128::from(MAX_TIMEDELTA_DAYS)).contains(&days) {
+    let days = i32::try_from(total_microseconds.div_euclid(DAY_MICROSECONDS)).map_err(|_| ExcType::overflow_c_int())?;
+    if !(MIN_TIMEDELTA_DAYS..=MAX_TIMEDELTA_DAYS).contains(&days) {
         return Err(SimpleException::new_msg(
             ExcType::OverflowError,
             format!("days={days}; must have magnitude <= 999999999"),
@@ -478,11 +513,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         let multiplier = match other {
             Value::Int(value) => i128::from(*value),
             Value::Bool(value) => i128::from(*value),
+            Value::Float(factor) => {
+                let result = scale_by_float(self.get(vm.heap), *factor, false)?;
+                return Ok(Some(Value::allocate(result, vm.heap)));
+            }
             _ => return Ok(None),
         };
         let total = total_microseconds(self.get(vm.heap))
             .checked_mul(multiplier)
-            .ok_or_else(|| SimpleException::new_msg(ExcType::OverflowError, "timedelta multiplication overflow"))?;
+            .ok_or_else(ExcType::overflow_c_int)?;
         let result = from_total_microseconds(total)?;
         Ok(Some(Value::allocate(result, vm.heap)))
     }
@@ -501,6 +540,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
             Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
             Value::Int(value) => i128::from(*value),
             Value::Bool(true) => 1,
+            Value::Float(divisor) => {
+                let result = scale_by_float(self.get(vm.heap), *divisor, true)?;
+                return Ok(Some(Value::allocate(result, vm.heap)));
+            }
             _ => return Ok(None),
         };
         let total = total_microseconds(self.get(vm.heap));
@@ -547,12 +590,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         let (quotient, remainder) = floor_div_rem(total_microseconds(self.get(vm.heap)), rhs);
         let quotient = int_from_microseconds(quotient, vm.heap);
         let remainder = allocate_micros(remainder, vm.heap);
-        Ok(Some(allocate_tuple(smallvec![quotient, remainder], vm.heap)))
+        Ok(Some(Tuple::two([quotient, remainder], vm.heap)))
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let (days, seconds, microseconds) = components(self.get(vm.heap));
-        match attr.static_string(vm.interns) {
+        match attr.static_string(vm) {
             Some(StaticStrings::Days) => Ok(Some(CallResult::Value(Value::Int(i64::from(days))))),
             Some(StaticStrings::Seconds) => Ok(Some(CallResult::Value(Value::Int(i64::from(seconds))))),
             Some(StaticStrings::Microseconds) => Ok(Some(CallResult::Value(Value::Int(i64::from(microseconds))))),

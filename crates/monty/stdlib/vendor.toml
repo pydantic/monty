@@ -8,14 +8,17 @@
 # Run `make stdlib-candidates` to see which modules Monty can load, and what blocks the rest.
 
 # The CPython release the files below are copied from, and the commit its tag points to. Files are fetched by
-# commit, so moving the tag cannot change them; update both together
-# (`gh api repos/python/cpython/commits/<tag> --jq .sha` gives the commit).
-tag = "v3.14.10"
-commit = "b703b2c5e704341d61e367b9b940b77ed11dded0"
+# commit, so moving the tag cannot change them. Update the tag, commit and archive digest together.
+# `gh api repos/python/cpython/commits/<tag> --jq .sha` gives the commit.
+# Hash the gzip archive from https://codeload.github.com/python/cpython/tar.gz/<commit>.
+tag = "v3.15.3"
+commit = "3c3c05ec04b647b404a16fc93ec6ab8bd2e1e2d3"
+archive_sha256 = "0b5aa12cf0166e778fb3968137d6232ab888371ba84384fa384e75aaa9d0c456"
 
 # Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
 files = [
     "colorsys.py",
+    "heapq.py",
     "io.py",
     "keyword.py",
     "shlex.py",
@@ -23,6 +26,7 @@ files = [
     "string/__init__.py",
     "textwrap.py",
     "this.py",
+    "token.py",
     "types.py",
 ]
 
@@ -31,24 +35,35 @@ files = [
 [tests]
 suites = [
     "test_augassign.py",
+    "test_base64.py",
+    "test_binascii.py",
     "test_bisect.py",
+    "test_bool.py",
     "test_colorsys.py",
     "test_contains.py",
+    "test_copy.py",
     "test_decorators.py",
+    "test_defaultdict.py",
     "test_dictcomps.py",
     "test_dictviews.py",
     "test_errno.py",
     "test_fnmatch.py",
     "test_generator_stop.py",
+    "test_heapq.py",
     "test_int_literal.py",
+    "test_io/test_memoryio.py",
+    "test_json/test_decode.py",
+    "test_json/test_dump.py",
     "test_json/test_float.py",
     "test_json/test_indent.py",
     "test_json/test_separators.py",
+    "test_json/test_unicode.py",
     "test_keyword.py",
     "test_keywordonlyarg.py",
-    "test_memoryio.py",
+    "test_named_expressions.py",
     "test_positional_only_arg.py",
     "test_pow.py",
+    "test_range.py",
     "test_shlex.py",
     "test_strftime.py",
     "test_string/test_string.py",

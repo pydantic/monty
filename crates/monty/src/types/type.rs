@@ -13,20 +13,22 @@ use super::native::Constructor;
 pub use super::native::Type;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, Heap},
-    intern::{Interns, StaticStrings},
+    intern::StaticStrings,
     modules::collections,
     py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple, bytes::bytes_repr,
-        long_int::INT_MAX_STR_DIGITS, str::StringRepr,
+        BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
+        bytes::bytes_repr,
+        long_int::INT_MAX_STR_DIGITS,
+        str::{PyStr, StringRepr},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 impl Type {
@@ -87,6 +89,13 @@ impl Type {
         self.def().iterator
     }
 
+    /// Whether this native iterable can be drained without running Python or suspending.
+    /// Suspendable constructors use a frame for other types, including iterators that wrap callbacks or files.
+    #[must_use]
+    pub(crate) fn is_sync_iterable(self) -> bool {
+        self.def().sync_iterable
+    }
+
     /// Converts a callable type to a u8 for the `CallBuiltinType` opcode.
     ///
     /// The values are bytecode operands persisted in dumps, so this is an
@@ -107,8 +116,8 @@ impl Type {
 
     /// Returns the first definition in the MRO and the native namespace that owns it.
     /// The owner validates descriptors; class methods bind to the accessing class.
-    pub(crate) fn lookup_attr(self, attr: &EitherStr, interns: &Interns) -> Option<(Self, AttrDef)> {
-        self.lookup_static_attr(attr.static_string(interns)?)
+    pub(crate) fn lookup_attr<'h>(self, attr: &PyStr<'h>, vm: &VM<'h>) -> Option<(Self, AttrDef)> {
+        self.lookup_static_attr(attr.static_string(vm)?)
     }
 
     pub(crate) fn lookup_static_attr(self, name: StaticStrings) -> Option<(Self, AttrDef)> {
@@ -120,11 +129,11 @@ impl Type {
     pub(crate) fn call_attr<'h>(
         self,
         obj: &mut PyValue<'h>,
-        attr: &EitherStr,
+        attr: &PyStr<'h>,
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        match self.lookup_attr(attr, vm.interns) {
+        match self.lookup_attr(attr, vm) {
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
@@ -139,8 +148,8 @@ impl Type {
     /// Instance methods take the receiver from the first positional argument.
     /// Class methods receive this class. Other attributes are read and then called.
     /// Generic classes also support a direct call to `__class_getitem__`.
-    pub(crate) fn call_on_class(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        match self.lookup_attr(attr, vm.interns) {
+    pub(crate) fn call_on_class<'h>(self, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        match self.lookup_attr(attr, vm) {
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
             }
@@ -152,7 +161,7 @@ impl Type {
             }
             _ => {}
         }
-        if self.has_class_getitem() && attr.static_string(vm.interns) == Some(StaticStrings::ClassGetitem) {
+        if self.has_class_getitem() && attr.static_string(vm) == Some(StaticStrings::ClassGetitem) {
             // `list.__class_getitem__(int)` is `list[int]`; the error names the
             // bare type as CPython does (`deque.__class_getitem__()`).
             let name = format!("{}.__class_getitem__", self.dunder_name());
@@ -170,23 +179,18 @@ impl Type {
     /// Resolves an attribute read on a type object itself — `list.__name__`,
     /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
     /// there is no such member so the caller raises [`Self::attribute_error`].
-    pub(crate) fn class_getattr(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-        let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
-        Some(match attr.as_str(vm.interns) {
+    pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
+        Some(match attr.as_str(vm) {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
-            "__bases__" => allocate_tuple(self.def().bases.iter().copied().map(type_value).collect(), vm.heap),
-            "__mro__" => allocate_tuple(self.mro().map(type_value).collect(), vm.heap),
+            "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(Value::from).collect(), vm.heap),
+            "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
-            "__class__" => type_value(Self::Type),
-            "mro" if self == Self::Type => Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
-            "mro" => BoundMethod::allocate(
-                type_value(self),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
-                vm.heap,
-            ),
-            "__init_subclass__" => bind_init_subclass(type_value(self), self.class_constant(attr, vm)?, vm.heap),
+            "__class__" => Value::from(Self::Type),
+            "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
+            "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
+            "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
             _ => py_attrs::read_member(self, attr, None, vm)?,
         })
     }
@@ -197,8 +201,8 @@ impl Type {
     ///
     /// Every lookup allocates a fresh object, so `date.min is date.min` is
     /// `False` where CPython caches (see limitations/datetime.md).
-    pub(crate) fn class_constant(self, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-        match self.lookup_attr(attr, vm.interns) {
+    pub(crate) fn class_constant<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
+        match self.lookup_attr(attr, vm) {
             Some((_, AttrDef::Value(get))) => Some(get(vm)),
             _ => None,
         }
@@ -208,8 +212,8 @@ impl Type {
     ///
     /// CPython names the class rather than the metaclass here:
     /// `type object 'list' has no attribute 'nonexistent'`.
-    pub(crate) fn attribute_error(self, attr: &EitherStr, vm: &VM<'_>) -> RunError {
-        ExcType::attribute_error_type(self.name(), attr.as_str(vm.interns))
+    pub(crate) fn attribute_error<'h>(self, attr: &PyStr<'h>, vm: &VM<'h>) -> RunError {
+        ExcType::attribute_error_type(self.name(), attr.as_str(vm))
     }
 
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).
@@ -275,7 +279,7 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `bool(x=False, /)`: the truth value of `x`.
 pub(crate) fn bool_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let Some(v) = args.get_zero_one_arg("bool", vm.heap)? else {
+    let Some(v) = args.reject_kwargs("bool", vm.heap)?.get_zero_one_arg("bool", vm.heap)? else {
         return Ok(Value::Bool(false));
     };
     defer_drop!(v, vm);

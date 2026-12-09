@@ -11,7 +11,6 @@
 use std::{fmt::Write, iter};
 
 use monty_macros::pyattrs;
-use smallvec::smallvec;
 
 use super::{
     context::{Conditions, DecContext, MAX_EMAX, MAX_PREC, MIN_EMIN, Rounding, Signal},
@@ -26,8 +25,8 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, List, PyTrait, Type, TypeRef, iter::collect_iterable, tuple::allocate_tuple},
-    value::{EitherStr, Value},
+    types::{Dict, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, iter::collect_iterable, str::PyStr},
+    value::Value,
 };
 
 /// The heap slots holding the session's decimal contexts (see `Heap::decimal_context`).
@@ -231,7 +230,7 @@ pub(crate) fn localcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 
 /// Arguments of `decimal.Context(...)`.
 #[derive(FromArgs)]
-#[from_args(name = "Context", style = c)]
+#[from_args(name = "Context", style = c_named)]
 struct ContextArgs {
     #[from_args(default = Value::None)]
     prec: Value,
@@ -520,8 +519,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
         Ok(self.get(vm.heap).write_repr(f)?)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let Some(field) = ContextField::from_name(attr.as_str(vm.interns)) else {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let Some(field) = ContextField::from_name(attr.as_str(vm)) else {
             return Ok(None);
         };
         let value = match field {
@@ -538,10 +537,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
         Ok(Some(CallResult::Value(value)))
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         defer_drop!(value, vm);
-        let Some(field) = ContextField::from_name(name.as_str(vm.interns)) else {
-            return Err(ExcType::attribute_error(Type::DecimalContext, name.as_str(vm.interns)));
+        let Some(field) = ContextField::from_name(name.as_str(vm)) else {
+            return Err(ExcType::attribute_error(Type::DecimalContext, name.as_str(vm)));
         };
         let mut settings = *self.get(vm.heap);
         match field {
@@ -588,7 +587,7 @@ impl HeapItem for SignalDict {
 fn signal_keys() -> impl Iterator<Item = (Signal, Value)> {
     Signal::ALL
         .into_iter()
-        .map(|signal| (signal, Value::Builtin(Builtins::Type(Type::from(signal.exc_type())))))
+        .map(|signal| (signal, Value::from(Type::from(signal.exc_type()))))
 }
 
 impl<'h> HeapObjectRead<'h, SignalDict> {
@@ -664,11 +663,11 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                 match part {
                     SignalDictPart::Keys => key,
                     SignalDictPart::Values => flag,
-                    SignalDictPart::Items => allocate_tuple(smallvec![key, flag], vm.heap),
+                    SignalDictPart::Items => Tuple::two([key, flag], vm.heap),
                 }
             })
             .collect();
-        Value::allocate(List::new(items), vm.heap)
+        List::allocate(items, vm.heap)
     }
 }
 
@@ -685,8 +684,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
         Type::DecimalSignalDict.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        Some(Signal::ALL.len())
+    fn py_len(&self, _vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(Signal::ALL.len()))
     }
 
     /// Equal to another signal dict, or to a dict holding all nine signals, with the

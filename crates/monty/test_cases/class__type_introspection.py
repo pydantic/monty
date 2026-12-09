@@ -16,6 +16,7 @@ import pathlib
 import random
 import re
 import statistics
+import sys
 import textwrap
 import tomllib
 import typing
@@ -65,6 +66,8 @@ class SampleDataclass:
     x: int
 
 
+uses_pydecimal = sys.platform != 'monty' and type(decimal.Decimal.__new__).__name__ == 'function'
+signal_type, signal_module = ('dict', 'builtins') if uses_pydecimal else ('SignalDict', 'abc')
 for stdlib_ty, qualname, modname in [
     (datetime.date, 'date', 'datetime'),
     (datetime.datetime, 'datetime', 'datetime'),
@@ -79,7 +82,7 @@ for stdlib_ty, qualname, modname in [
     (re.PatternError, 'PatternError', 're'),
     (decimal.Decimal, 'Decimal', 'decimal'),
     (decimal.Context, 'Context', 'decimal'),
-    (type(decimal.getcontext().flags), 'SignalDict', 'abc'),
+    (type(decimal.getcontext().flags), signal_type, signal_module),
     (functools.partial, 'partial', 'functools'),
     (itertools.chain, 'chain', 'itertools'),
     (itertools.count, 'count', 'itertools'),
@@ -236,6 +239,15 @@ assert Dyn.__qualname__ == 'Dyn'
 assert Dyn.__module__ == '__main__'
 assert Dyn.__doc__ is None
 assert Dyn().__module__ == '__main__'
+
+heap_name = ''.join(['DynamicHeap', 'ClassName'])
+DynRetained = type(heap_name, (), {})
+assert DynRetained.__name__ is heap_name
+assert DynRetained.__qualname__ is heap_name
+heap_qualname = ''.join(['OuterLongDynamic.', 'HeapClassName'])
+DynRetained.__qualname__ = heap_qualname
+assert DynRetained.__qualname__ is heap_qualname
+assert DynRetained.__name__ is heap_name
 
 DynCustom = type(
     'DynCustom',

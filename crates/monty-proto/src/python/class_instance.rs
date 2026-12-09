@@ -525,10 +525,8 @@ fn hash_uuid(uuid: &MontyUuid) -> u64 {
     hasher.finish()
 }
 
-/// Read-only proxy for a host class the store has no class object for: one
-/// returned (as a value, or as `type(x)`) after the session was restored into
-/// a fresh session. Keeps the wire id, so passing it back into the sandbox
-/// re-enters as the same type object.
+/// Read-only proxy for a sandbox-defined class or an unregistered host class.
+/// Passing it back resolves the class by id.
 #[pyclass(name = "MontyClassTypeProxy", module = "pydantic_monty", frozen)]
 pub struct PyMontyClassTypeProxy {
     /// The class as it crossed the wire (name, id, dataclass-ness).

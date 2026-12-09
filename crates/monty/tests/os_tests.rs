@@ -94,9 +94,10 @@ fn mock_oscall_result(call: &OsFunctionCall) -> MontyObject {
         | OsFunctionCall::AsyncSleep(_)
         | OsFunctionCall::AsyncSystemSleep(_) => MontyObject::none(),
         // never mocked: these tests import nothing the sandbox lacks and ask no host for hints
-        OsFunctionCall::Import(_) | OsFunctionCall::ImportStubs(_) | OsFunctionCall::GetTypeHints(_) => {
-            MontyObject::dict([])
-        }
+        OsFunctionCall::Import(_)
+        | OsFunctionCall::ImportStubs(_)
+        | OsFunctionCall::ImportTypeFile(_)
+        | OsFunctionCall::GetTypeHints(_) => MontyObject::dict([]),
         OsFunctionCall::DateTimeNow(_) => MontyObject::datetime(MontyDateTime {
             year: 2023,
             month: 11,
@@ -581,15 +582,17 @@ fn repl_keeps_the_directory_across_snippets() {
     let mut repl = MontyRepl::new("repl.py", ResourceTracker::default(), CompileOptions::default());
     repl.set_cwd("/data");
     let ReplProgress::OsCall(call) = repl
-        .feed_start("import os\nos.chdir('sub')", vec![], PrintWriter::Stdout)
+        .feed_start("import os\nos.chdir('sub')\nhost_call()", vec![], PrintWriter::Stdout)
         .unwrap()
     else {
-        panic!("expected OsCall");
+        panic!("expected chdir");
     };
-    let ReplProgress::Complete { repl, .. } = call.resume(dir_stat(0o755, 0.0), PrintWriter::Stdout).unwrap() else {
-        panic!("expected Complete");
+    let suspended = call.resume(dir_stat(0o755, 0.0), PrintWriter::Stdout).unwrap();
+    let bytes = dump("repl.py", None, &[], SessionRef::Suspended(&suspended)).unwrap();
+    let Session::Suspended(loaded) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected suspended session");
     };
-    let mut repl = repl;
+    let mut repl = loaded.into_repl();
     assert_eq!(
         repl.feed_run("os.getcwd()", vec![], PrintWriter::Stdout).unwrap(),
         MontyObject::string("/data/sub".to_owned())
@@ -1274,17 +1277,15 @@ fn os_open_fds_are_closed_in_the_sandbox() {
     }
 }
 
+#[cfg(feature = "test-hooks")]
 #[test]
 fn os_listdir_rejected_in_sync_context_leaves_no_stale_effect() {
-    // Regression: `map()` evaluates its function in a synchronous context
-    // that cannot suspend, so the listdir OsCall is rejected and dropped
-    // undispatched. The `ListdirNames` effect must travel with the dropped
-    // call — if it leaked onto the VM, the next OS call's result (getenv
-    // here) would be mangled by the name reduction.
+    // `list._sync()` rejects the map's listdir call. Its `ListdirNames` effect
+    // must be discarded with the call so it does not reshape the getenv result.
     let code = r"
 import os
 try:
-    list(map(os.listdir, ['/mnt']))
+    list._sync(map(os.listdir, ['/mnt']))
 except NotImplementedError:
     pass
 os.getenv('PROBE')

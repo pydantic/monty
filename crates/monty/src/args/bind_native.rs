@@ -1,7 +1,7 @@
 //! Runtime argument binder for *native* (Rust-implemented) callables,
 //! driving `#[derive(FromArgs)]`.
 //!
-//! The derive macro emits a `static` [`ParamSpec`] describing the signature
+//! The derive macro emits a [`ParamSpec`] describing the signature
 //! and calls [`bind`], which does *all* of the dispatch work — arity
 //! pre-checks, positional slot filling, kwarg matching, duplicate/conflict
 //! detection, unknown-kwarg handling, `*args` / `**kwargs` collection, and
@@ -36,11 +36,12 @@ use std::{mem, ptr};
 use crate::{
     args::{ArgPosIter, ArgValues, KwargsValues, KwargsValuesIter},
     bytecode::VM,
-    defer_drop_mut,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropWithContext},
-    intern::{Interns, StaticStrings},
-    value::{EitherStr, Value},
+    intern::StaticStrings,
+    types::str::PyStr,
+    value::Value,
 };
 
 /// Bind positional and keyword arguments into `bound`'s raw [`Value`] slots
@@ -66,8 +67,8 @@ use crate::{
 /// while `bind_slow` stays outlined.
 #[inline]
 pub(crate) fn bind<const N: usize>(
-    spec: &'static ParamSpec,
-    bound: &mut Bound<N>,
+    spec: &ParamSpec,
+    bound: &mut Bound<'_, N>,
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
@@ -96,8 +97,8 @@ pub(crate) fn bind<const N: usize>(
 /// The general binding path: iterators, a cleanup guard, kwarg dispatch, and
 /// every family pre-check. See [`bind`] for the contract.
 fn bind_slow<const N: usize>(
-    spec: &'static ParamSpec,
-    bound: &mut Bound<N>,
+    spec: &ParamSpec,
+    bound: &mut Bound<'_, N>,
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
@@ -175,12 +176,16 @@ fn bind_slow<const N: usize>(
 
     let is_def = matches!(spec.family, ErrorFamily::Def);
     while let Some((key, value)) = state.kwargs.next() {
-        let Some(key_str) = key.as_either_str(vm.heap) else {
-            (key, value).drop_with(vm);
-            return Err(ExcType::type_error_kwargs_nonstring_key());
+        let matched = {
+            let Some(key_str) = PyStr::from_value(&key, vm) else {
+                (key, value).drop_with(vm);
+                return Err(ExcType::type_error_kwargs_nonstring_key());
+            };
+            key_str
+                .static_string(vm)
+                .and_then(|name| find_param(spec, name))
+                .filter(|(_, param)| !is_def || !matches!(param.kind, ParamKind::PosOnly))
         };
-        let matched = find_param(spec, &key_str, vm.interns)
-            .filter(|(_, param)| !is_def || !matches!(param.kind, ParamKind::PosOnly));
         match matched {
             Some((_, param)) if matches!(param.kind, ParamKind::PosOnly) => {
                 (key, value).drop_with(vm);
@@ -209,29 +214,26 @@ fn bind_slow<const N: usize>(
                 }
             }
             None if spec.varkwargs => {
-                // The key is already known to be a string (`as_either_str`
-                // succeeded above) — keep it as a `Value` so runtime-built
-                // heap strings (e.g. `dict(**{k: 1})`) work, not just
-                // interned ids.
+                // Transfer the validated string identity, including runtime-built keys.
                 bound.varkwargs.push((key, value));
             }
             None if spec.family.defers_unknown_kwarg() => {
                 // C families raise unknown-kwarg *last* (after every missing,
                 // conversion, and conflict error); stash the first for `finish`.
-                value.drop_with(vm);
                 if bound.deferred.as_ref().is_none_or(|d| d.unknown.is_none()) {
-                    let name = key_str.into_string(vm.interns);
+                    let key_str = key.as_str(vm).expect("keyword validated above");
                     let err = match spec.family {
-                        ErrorFamily::C { .. } => ExcType::type_error_c_unexpected_keyword(&name),
-                        _ => ExcType::type_error_unexpected_keyword(spec.func_name, &name),
+                        ErrorFamily::C { .. } => ExcType::type_error_c_unexpected_keyword(key_str),
+                        _ => ExcType::type_error_unexpected_keyword(spec.func_name, key_str),
                     };
                     bound.deferred_mut().unknown = Some(err);
                 }
-                key.drop_with(vm);
+                (key, value).drop_with(vm);
             }
             None => {
-                (key, value).drop_with(vm);
-                let name = key_str.as_str(vm.interns);
+                let keyword = (key, value);
+                defer_drop!(keyword, vm);
+                let name = keyword.0.as_str(vm).expect("keyword validated above");
                 if is_def {
                     let pos_only = spec
                         .params
@@ -287,8 +289,8 @@ fn bind_slow<const N: usize>(
     Ok(())
 }
 
-/// Compile-time description of one `FromArgs` signature, generated as a
-/// `static` by the derive and interpreted by [`bind`].
+/// Description of one `FromArgs` signature, generated by the derive and
+/// interpreted by [`bind`].
 #[expect(clippy::struct_excessive_bools, reason = "mirrors independent signature axes")]
 pub(crate) struct ParamSpec {
     /// Function name embedded in error messages (the `{name}()` prefix).
@@ -437,8 +439,8 @@ impl ErrorFamily {
 /// [`take_varargs`](Self::take_varargs) / [`take_varkwargs`](Self::take_varkwargs))
 /// or the whole value dropped with the heap. Generated code embeds it in the
 /// guarded slots struct so both happen automatically.
-pub(crate) struct Bound<const N: usize> {
-    spec: &'static ParamSpec,
+pub(crate) struct Bound<'s, const N: usize> {
+    spec: &'s ParamSpec,
     slots: [Option<Value>; N],
     varargs: Vec<Value>,
     varkwargs: Vec<(Value, Value)>,
@@ -460,11 +462,11 @@ struct DeferredLeftovers {
     unknown: Option<RunError>,
 }
 
-impl<const N: usize> Bound<N> {
+impl<'s, const N: usize> Bound<'s, N> {
     /// Empty slots for `spec`, ready for [`bind`]. Called by generated code
     /// when building its guarded slots struct; `N` must equal
     /// `spec.params.len()` (the derive guarantees this).
-    pub(crate) fn new(spec: &'static ParamSpec) -> Self {
+    pub(crate) fn new(spec: &'s ParamSpec) -> Self {
         debug_assert_eq!(N, spec.params.len(), "slot count must match spec params");
         Self {
             spec,
@@ -555,7 +557,7 @@ impl<const N: usize> Bound<N> {
     }
 }
 
-impl<C: ContainsHeap, const N: usize> DropWithContext<C> for Bound<N> {
+impl<C: ContainsHeap, const N: usize> DropWithContext<C> for Bound<'_, N> {
     fn drop_with(self, heap: &mut C) {
         for slot in self.slots {
             slot.drop_with(heap);
@@ -586,8 +588,7 @@ impl<C: ContainsHeap> DropWithContext<C> for IterState {
 /// Finds the parameter named by a keyword in declaration order.
 ///
 /// Plain positional-only parameters have no keyword identity and do not match.
-fn find_param<'s>(spec: &'s ParamSpec, key: &EitherStr, interns: &Interns) -> Option<(usize, &'s Param)> {
-    let name = key.static_string(interns)?;
+fn find_param(spec: &ParamSpec, name: StaticStrings) -> Option<(usize, &Param)> {
     spec.params
         .iter()
         .enumerate()

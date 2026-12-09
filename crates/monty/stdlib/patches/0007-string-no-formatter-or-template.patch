@@ -13,9 +13,9 @@ Do not import _string or export Formatter and Template until Monty supports thei
  
  # Some strings for ctype-style character classification
  whitespace = ' \t\n\r\v\f'
-@@ -330,3 +328,6 @@
+@@ -321,3 +319,6 @@
+             else:
                  obj = obj[i]
- 
          return obj, first
 +
 +

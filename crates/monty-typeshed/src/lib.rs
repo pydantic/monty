@@ -42,6 +42,24 @@ mod tests {
         assert!(builtins_source.contains("class int:"));
     }
 
+    // The `zip` crate's `time` feature makes `SimpleFileOptions::default()` use
+    // the current time; run this case with `--features zip/time` to cover it.
+    #[test]
+    fn typeshed_zip_entries_have_fixed_timestamp() {
+        let mut typeshed_zip_archive = zip::ZipArchive::new(io::Cursor::new(TYPESHED_ZIP_BYTES)).unwrap();
+        let expected = zip::DateTime::default();
+
+        for index in 0..typeshed_zip_archive.len() {
+            let entry = typeshed_zip_archive.by_index(index).unwrap();
+            assert_eq!(
+                entry.last_modified(),
+                Some(expected),
+                "entry {:?} has a build-time timestamp",
+                entry.name().unwrap()
+            );
+        }
+    }
+
     #[test]
     fn typeshed_versions_file_exists() {
         let mut typeshed_zip_archive = zip::ZipArchive::new(io::Cursor::new(TYPESHED_ZIP_BYTES)).unwrap();

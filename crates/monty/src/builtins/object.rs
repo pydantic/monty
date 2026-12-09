@@ -15,8 +15,11 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
-    types::{BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, r#type::bind_init_subclass},
-    value::{EitherStr, Value},
+    types::{
+        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, str::PyStr,
+        r#type::bind_init_subclass,
+    },
+    value::Value,
 };
 
 /// An `object()` instance stores only its heap identity.
@@ -29,22 +32,22 @@ impl<'h> PyAttrs<'h> for Object {
 
     #[pyvalue(DunderSetattr)]
     fn __setattr__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectSetattr))
+        Value::from(BuiltinsFunctions::ObjectSetattr)
     }
 
     #[pyvalue(DunderNew)]
     fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectNew))
+        Value::from(BuiltinsFunctions::ObjectNew)
     }
 
     #[pyvalue(DunderInit)]
     fn __init__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit))
+        Value::from(BuiltinsFunctions::ObjectInit)
     }
 
     #[pyvalue(DunderInitSubclass)]
     fn __init_subclass__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass))
+        Value::from(BuiltinsFunctions::ObjectInitSubclass)
     }
 }
 
@@ -61,9 +64,9 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
 }
 
 impl<'h> HeapObjectRead<'h, Object> {
-    fn get_attr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<Value> {
-        let class = Value::Builtin(Builtins::Type(Type::Object));
-        if attr.as_str(vm.interns) == "__class__" {
+    fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
+        let class = Value::from(Type::Object);
+        if attr.as_str(vm) == "__class__" {
             return Some(class);
         }
 
@@ -86,10 +89,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
         Type::Object.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     /// Uses the persisted heap ID so dict and set keys keep their hash after restore.
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
@@ -100,17 +99,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
         Ok(matches!(other, Value::Ref(id) if *id == self.id()).then_some(true))
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(self.get_attr(attr, vm).map(CallResult::Value))
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         if let Some(value) = self.get_attr(attr, vm) {
             defer_drop!(value, vm);
             vm.call_function(value, args)
         } else {
             args.drop_with(vm);
-            Err(ExcType::attribute_error("object", attr.as_str(vm.interns)))
+            Err(ExcType::attribute_error("object", attr.as_str(vm)))
         }
     }
 }
@@ -163,12 +162,15 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             let name = ty.dunder_name();
             return Err(ExcType::type_error_unsafe_object_new(name, name));
         }
-        Some(TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) => id,
+        Some(ty @ TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_metaclass(vm.heap) => {
+            id
+        }
         Some(ty @ TypeRef::Class(id)) => {
+            // Metaclasses, named tuple classes and host classes require their own allocators.
             let name = ty.dunder_name(vm.heap, vm.interns);
             let base = match vm.heap.get(id) {
-                // Opaque host classes name their own constructor.
-                HeapData::HostClassType(_) => name.as_ref(),
+                // Metaclasses and opaque host classes name their own constructor.
+                HeapData::Class(_) | HeapData::HostClassType(_) => name.as_ref(),
                 // For named tuples, the native base owns the instance layout.
                 _ => ty
                     .mro(vm.heap)

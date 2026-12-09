@@ -61,6 +61,12 @@ pub(crate) fn optional_size(arg: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
     Ok(Some(size))
 }
 
+/// Converts a stream's explicit truncate size before checking its sign.
+fn truncate_size(value: &Value, name: &str, vm: &mut VM<'_>) -> RunResult<usize> {
+    let size = value.as_ssize_index(vm)?;
+    usize::try_from(size).map_err(|_| ExcType::value_error(format!("negative {name} value {size}")))
+}
+
 /// The `OverflowError` CPython's `PyNumber_AsSsize_t(obj, OverflowError)` raises.
 fn overflow_index_sized() -> RunError {
     ExcType::overflow_index_sized_int().into()

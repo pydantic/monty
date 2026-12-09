@@ -1,17 +1,17 @@
 //! Runs vendored suites with native discovery but without shipping `unittest` in Monty.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     error::Error,
-    fmt::Write,
     fs,
     path::{Path, PathBuf},
     sync::{LazyLock, PoisonError},
 };
 
+use monty::type_check_nesting_exception;
 use monty_fs::{MountMode, MountTable};
-use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker};
-use monty_types::{ModuleStub, TypeCheckingConfig};
+use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
+use monty_types::{ModuleStub, SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_type_file};
 use pyo3::prelude::*;
 use serde::Deserialize;
 
@@ -22,6 +22,9 @@ use crate::{
 
 pub(crate) const STDLIB_TESTS_DIR: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/cpython/work/generated/Lib/test");
+
+/// Virtual import root for the prepared CPython `Lib` tree.
+const SUITE_MOUNT: &str = "/mnt";
 
 #[derive(Deserialize)]
 struct VendorManifest {
@@ -59,31 +62,6 @@ pub(crate) fn suite_pattern() -> String {
     }
     format!("^(?:{})$", patterns.join("|"))
 }
-
-/// Run per-method fixtures and drain the cleanup stack even if setup or cleanup fails.
-const MONTY_RUNNER: &str = r"
-
-def _monty_run_unittest(cls, method):
-    case = cls(method)
-    try:
-        case.setUp()
-        try:
-            getattr(case, method)()
-        finally:
-            case.tearDown()
-    finally:
-        cleanup_error = None
-        while case._cleanups:
-            function, args, kwargs = case._cleanups.pop()
-            try:
-                function(*args, **kwargs)
-            except BaseException as exc:
-                if cleanup_error is None:
-                    cleanup_error = exc
-        if cleanup_error is not None:
-            raise cleanup_error
-
-";
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -160,18 +138,13 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     let suite = Suite::new(path)?;
     let manifest = MANIFEST.as_ref().map_err(String::as_str)?;
     let policy = manifest.suites.get(&suite.file);
-    let cases: Vec<(String, String, String)> = suite.with_cpython(|runner, path, module| {
+    let code: String = suite.with_cpython(|runner, path, module| {
+        let exclude = policy.map(|policy| &policy.exclude);
         runner
-            .call_method1("discover", (STDLIB_TESTS_DIR, path, module))?
+            .call_method1("monty_source", (STDLIB_TESTS_DIR, path, module, exclude))?
             .extract()
     })?;
-    let calls = monty_test_calls(&suite.module, &cases, policy)?;
-    let code = format!("import {} as _monty_suite\n{MONTY_RUNNER}{calls}", suite.module);
-    let lib = Path::new(STDLIB_TESTS_DIR)
-        .parent()
-        .expect("test directory is under Lib");
-    let mut mounts = MountTable::new();
-    mounts.mount("/mnt", lib, MountMode::ReadOnly, None)?;
+    let mut mounts = suite_mounts()?;
     run_monty_case(&suite.path, false, move |path| {
         try_run_mounted_test(
             path,
@@ -187,20 +160,46 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
 pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     let suite = Suite::new(path)?;
     let source = fs::read_to_string(&suite.path)?;
-    let module_stubs = [
-        ModuleStub::new("unittest", include_str!("../vendor/cpython/unittest.pyi"))?,
-        ModuleStub::new("test.test_json", include_str!("../vendor/cpython/test_json.pyi"))?,
-    ];
+    let path = format!("test/{}", suite.file);
+    type_check_nesting_exception(&source, &path, SOURCE_SCAN_THRESHOLD)?;
+    let package = if suite.file.ends_with("/__init__.py") {
+        Some(suite.module.as_str())
+    } else {
+        suite.module.rsplit_once('.').map(|(package, _)| package)
+    };
+    let module_stubs = if suite.file.starts_with("test_json/") {
+        vec![ModuleStub::new(
+            "test.test_json",
+            include_str!("../vendor/cpython/test_json.pyi"),
+        )?]
+    } else {
+        Vec::new()
+    };
     let context = TypeCheckContext {
         module_stubs: &module_stubs,
         ..Default::default()
     };
+    let mut mounts = suite_mounts()?;
+    let mut modules = resolve_import_files(
+        &source,
+        package,
+        SUITE_MOUNT,
+        |args| {
+            if module_stubs.iter().any(|stub| stub.module() == args.module) {
+                None
+            } else {
+                find_module_type_file(args, |path| mounts.read_module(path))
+            }
+        },
+        |file| type_check_nesting_exception(&file.source, &file.path, SOURCE_SCAN_THRESHOLD),
+    )?;
+    modules.remove(&suite.module);
     let mut checker = TypeChecker::default();
     let config = TypeCheckingConfig {
         color: false,
         ..Default::default()
     };
-    match checker.run_with(&SourceFile::new(&source, &suite.file), &context, config)? {
+    match checker.run_with_imports(&SourceFile::new(&source, &path), &context, &modules, config)? {
         Some(diagnostics) => {
             eprintln!("Type diagnostics for {}:\n{diagnostics}", suite.file);
             Err("upstream suite did not type-check".into())
@@ -209,36 +208,14 @@ pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Render calls for the selected tests and reject stale exclusions or an empty selection.
-fn monty_test_calls(
-    module: &str,
-    cases: &[(String, String, String)],
-    policy: Option<&SuitePolicy>,
-) -> Result<String, Box<dyn Error>> {
-    let mut discovered = BTreeSet::new();
-    let mut calls = String::new();
-    for (id, class, method) in cases {
-        if !discovered.insert(id) {
-            return Err(format!("{module}: unittest discovered {id} twice").into());
-        }
-        if let Some(reason) = policy.and_then(|policy| policy.exclude.get(id)) {
-            eprintln!("Monty excluded test {id}: {reason}");
-        } else {
-            writeln!(calls, "_monty_run_unittest(_monty_suite.{class}, '{method}')")?;
-        }
-    }
-    if let Some(policy) = policy {
-        for id in policy.exclude.keys() {
-            if !discovered.contains(id) {
-                return Err(format!("skips.toml: {module} did not discover {id}").into());
-            }
-        }
-    }
-    if calls.is_empty() {
-        Err(format!("{module}: no tests selected on Monty").into())
-    } else {
-        Ok(calls)
-    }
+/// Mounts the same prepared `Lib` tree for execution and type checking.
+fn suite_mounts() -> Result<MountTable, Box<dyn Error>> {
+    let lib = Path::new(STDLIB_TESTS_DIR)
+        .parent()
+        .expect("test directory is under Lib");
+    let mut mounts = MountTable::new();
+    mounts.mount(SUITE_MOUNT, lib, MountMode::ReadOnly, None)?;
+    Ok(mounts)
 }
 
 pub(crate) fn run_test_cases_cpython_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {

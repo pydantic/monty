@@ -81,18 +81,18 @@ monty-typeshed = { path = "crates/monty-typeshed", version = "=1.7.0" }
 # TODO: we might wish to remove stacker and have custom protections against
 # stack overflow which don't rely on stack manipulation. (e.g. by limiting
 # parse recursion.)
-ruff_python_parser = { version = "0.0.21", features = ["stacker"] }
-ruff_python_stdlib = "0.0.21"
-ruff_python_ast = "0.0.21"
-ruff_python_codegen = "0.0.21"
-ruff_source_file = "0.0.21"
-ruff_text_size = "0.0.21"
-ruff_db = { version = "0.0.21", features = ["serde"] }
-ty_python_semantic = "0.0.21"
-ty_python_core = "0.0.21"
-ty_module_resolver = "0.0.21"
-# Match the Salsa version used by Ruff and ty.
-salsa = { version = "0.28.5", default-features = false, features = [
+ruff_python_parser = { version = "0.0.23", features = ["stacker"] }
+ruff_python_stdlib = "0.0.23"
+ruff_python_ast = "0.0.23"
+ruff_python_codegen = "0.0.23"
+ruff_source_file = "0.0.23"
+ruff_text_size = "0.0.23"
+ruff_db = { version = "0.0.23", features = ["serde"] }
+ty_python_semantic = "0.0.23"
+ty_python_core = "0.0.23"
+ty_module_resolver = "0.0.23"
+# ty 0.0.23's cycle callbacks do not compile with Salsa 0.28.7.
+salsa = { version = "=0.28.5", default-features = false, features = [
     "compact_str",
     "macros",
     "salsa_unstable",
@@ -106,7 +106,7 @@ unicode-general-category = "1"
 # Linear-time substring search over `[u8]`, which std only provides for `str`.
 # Already linked transitively via ruff/fancy-regex; this just names it directly.
 memchr = "2.7"
-# bigint and related crates
+# jiter and PyO3 expose num-bigint 0.4 types in their APIs.
 num-bigint = { version = "0.4", features = ["serde"] }
 num-traits = "0.2"
 num-integer = "0.1"
@@ -141,7 +141,7 @@ minicbor-serde = { version = "0.7", default-features = false, features = [
 serde_bytes = "0.11"
 # exact pin: prost-build output must be byte-stable across contributors and CI
 # so `make check-proto` (regenerate + git diff) is reproducible
-prost = "=0.14.4"
+prost = "=0.14.6"
 sha2 = { version = "0.11", default-features = false }
 insta = "1.47"
 clap = { version = "4", features = ["derive"] }
@@ -168,7 +168,7 @@ cap-std = "4.0"
 # cap-std's own backend, so this adds no new crate.
 rustix = { version = "1.1", features = ["fs"] }
 # `mkfifo` for the tests behind that guard — rustix gates its own out on Apple.
-nix = { version = "0.31", features = ["fs"] }
+nix = { version = "0.32", features = ["fs"] }
 cpu-time = "1.0"
 # Pulled in only to install a process-level rustls `CryptoProvider` before the
 # first `https://` dial: rustls 0.23 panics on first TLS use when it can't pick a
@@ -207,6 +207,8 @@ unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(codspeed)',
     'cfg(heap_reader_compile_fail_tests)',
+    'cfg(heap_reader_compile_fail_test_mutable_heap_field)',
+    'cfg(heap_reader_compile_fail_test_mutable_heap_deref)',
     'cfg(heap_reader_compile_fail_test_dec_ref_while_reading)',
     'cfg(heap_reader_compile_fail_test_smuggle_heap_read)',
     'cfg(heap_reader_compile_fail_test_double_get_mut)',

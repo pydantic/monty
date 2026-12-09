@@ -104,9 +104,7 @@ assert 'sys' in sys.builtin_module_names
 assert list(sys.builtin_module_names) == sorted(sys.builtin_module_names)
 
 # === sys.flags ===
-# Same 18 fields as CPython 3.14, in the same order
-# CPython keeps three further fields outside the sequence, so 18 is the length
-# on both engines
+# CPython's attribute-only flags do not contribute to the sequence length.
 assert len(sys.flags) == 18
 assert len(tuple(sys.flags)) == 18
 assert sys.flags[0] == sys.flags.debug
@@ -123,7 +121,7 @@ assert sys.flags.bytes_warning == 0
 assert sys.flags.quiet == 0
 assert sys.flags.isolated == 0
 assert sys.flags.dev_mode is False
-assert sys.flags.utf8_mode == 0
+assert sys.flags.utf8_mode == 1
 assert sys.flags.warn_default_encoding == 0
 assert sys.flags.safe_path is False
 assert sys.flags.int_max_str_digits == 4300

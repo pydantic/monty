@@ -751,8 +751,12 @@ pub enum StaticStrings {
     Buffering,
     /// `sys.builtin_module_names` attribute.
     BuiltinModuleNames,
+    /// Module name for `import builtins`.
+    Builtins,
     /// `sys.byteorder` attribute.
     Byteorder,
+    /// `bytes` parameter of `int.from_bytes()`.
+    Bytes,
     /// `io.BytesIO` in-memory binary stream.
     #[strum(serialize = "BytesIO")]
     BytesIo,
@@ -1041,6 +1045,8 @@ pub enum StaticStrings {
     DictWriter,
     /// `set.difference()` method.
     Difference,
+    /// `set.difference_update()` method.
+    DifferenceUpdate,
     /// `sys.float_info.dig` field.
     Dig,
     /// `digest()` method of a hash object.
@@ -1099,6 +1105,8 @@ pub enum StaticStrings {
     Dump,
     /// `json.dumps()` function.
     Dumps,
+    #[strum(serialize = "__add__")]
+    DunderAdd,
     /// `__all__` — the names `from m import *` binds from a module.
     #[strum(serialize = "__all__")]
     DunderAll,
@@ -1133,6 +1141,9 @@ pub enum StaticStrings {
     /// `Decimal.__complex__()`.
     #[strum(serialize = "__complex__")]
     DunderComplex,
+    /// `dict.__contains__()`, `set.__contains__()` and `frozenset.__contains__()`.
+    #[strum(serialize = "__contains__")]
+    DunderContains,
     /// `__context__` of an exception: the one being handled when it was raised.
     #[strum(serialize = "__context__")]
     DunderContext,
@@ -1176,15 +1187,25 @@ pub enum StaticStrings {
     /// `__forward_module__` attribute of `annotationlib.ForwardRef`.
     #[strum(serialize = "__forward_module__")]
     DunderForwardModule,
+    #[strum(serialize = "__ge__")]
+    DunderGe,
     /// Binds a descriptor to its receiver.
     #[strum(serialize = "__get__")]
     DunderGet,
+    #[strum(serialize = "__getitem__")]
+    DunderGetitem,
     /// `__getnewargs__` — the copy/pickle hook on named tuples.
     #[strum(serialize = "__getnewargs__")]
     DunderGetnewargs,
+    #[strum(serialize = "__gt__")]
+    DunderGt,
     /// `__hash__` — written into a class namespace by `@dataclass`, or synthesized for classes with `__eq__`.
     #[strum(serialize = "__hash__")]
     DunderHash,
+    #[strum(serialize = "__iadd__")]
+    DunderIadd,
+    #[strum(serialize = "__imul__")]
+    DunderImul,
     /// `__init__` — written into a class namespace by `@dataclass`.
     #[strum(serialize = "__init__")]
     DunderInit,
@@ -1194,9 +1215,17 @@ pub enum StaticStrings {
     /// `Decimal.__int__()`.
     #[strum(serialize = "__int__")]
     DunderInt,
+    #[strum(serialize = "__iter__")]
+    DunderIter,
+    #[strum(serialize = "__le__")]
+    DunderLe,
+    #[strum(serialize = "__len__")]
+    DunderLen,
     /// `decimal.__libmpdec_version__` attribute.
     #[strum(serialize = "__libmpdec_version__")]
     DunderLibmpdecVersion,
+    #[strum(serialize = "__lt__")]
+    DunderLt,
     /// `__main__`, the `__name__` of the module being run.
     #[strum(serialize = "__main__")]
     DunderMain,
@@ -1206,9 +1235,13 @@ pub enum StaticStrings {
     /// `defaultdict.__missing__` method.
     #[strum(serialize = "__missing__")]
     DunderMissing,
+    #[strum(serialize = "__mod__")]
+    DunderMod,
     /// `__module__` — the defining module name, exposed on namedtuple classes.
     #[strum(serialize = "__module__")]
     DunderModule,
+    #[strum(serialize = "__mul__")]
+    DunderMul,
     /// `__name__` attribute of a type.
     #[strum(serialize = "__name__")]
     DunderName,
@@ -1239,15 +1272,21 @@ pub enum StaticStrings {
     /// `__resolved_str__` attribute of `annotationlib.ForwardRef`.
     #[strum(serialize = "__resolved_str__")]
     DunderResolvedStr,
+    #[strum(serialize = "__rmul__")]
+    DunderRmul,
     /// `Decimal.__round__()`.
     #[strum(serialize = "__round__")]
     DunderRound,
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__setattr__")]
     DunderSetattr,
+    #[strum(serialize = "__setitem__")]
+    DunderSetitem,
     /// `sys.__stdin__` attribute.
     #[strum(serialize = "__stdin__")]
     DunderStdin,
+    #[strum(serialize = "__str__")]
+    DunderStr,
     /// `__suppress_context__` of an exception, set by `raise ... from`.
     #[strum(serialize = "__suppress_context__")]
     DunderSuppressContext,
@@ -1414,6 +1453,8 @@ pub enum StaticStrings {
     Encoding,
     /// `match.end()` method
     End,
+    /// `endpos` parameter of `Pattern.search()`, `match()` and `fullmatch()`.
+    Endpos,
     /// `endswith()` method, shared by `str` and `bytes`.
     Endswith,
     #[strum(serialize = "ENETDOWN")]
@@ -1729,6 +1770,8 @@ pub enum StaticStrings {
     /// The `annotationlib.Format` class.
     #[strum(serialize = "Format")]
     FormatClass,
+    /// `str.format_map()` method.
+    FormatMap,
     /// `annotationlib.ForwardRef`, also exported by `typing`.
     #[strum(serialize = "ForwardRef")]
     ForwardRef,
@@ -1739,6 +1782,8 @@ pub enum StaticStrings {
     Fp,
     /// `math.frexp()` function.
     Frexp,
+    /// `int.from_bytes()` classmethod.
+    FromBytes,
     /// `Decimal.from_float()`.
     FromFloat,
     /// `chain.from_iterable` — the one attribute an `itertools` type carries.
@@ -1947,6 +1992,8 @@ pub enum StaticStrings {
     Interactive,
     /// `set.intersection()` method.
     Intersection,
+    /// `set.intersection_update()` method.
+    IntersectionUpdate,
     /// `decimal.InvalidContext` condition.
     #[strum(serialize = "InvalidContext")]
     InvalidContext,
@@ -2043,6 +2090,11 @@ pub enum StaticStrings {
     Isnan,
     /// `str.isnumeric()` method.
     Isnumeric,
+    /// Named-tuple type name of the `isocalendar()` result.
+    #[strum(serialize = "datetime.IsoCalendarDate")]
+    IsoCalendarDate,
+    /// `date.isocalendar()` / `datetime.isocalendar()` method.
+    Isocalendar,
     /// `date.isoformat()` / `datetime.isoformat()` method.
     Isoformat,
     /// `sys.flags.isolated` field.
@@ -2134,6 +2186,9 @@ pub enum StaticStrings {
     Lineterminator,
     /// `csv.list_dialects()` function.
     ListDialects,
+    /// `list._sync()` under `test-hooks`.
+    #[strum(serialize = "_sync")]
+    ListSync,
     /// `typing.List` marker.
     #[strum(serialize = "List")]
     ListType,
@@ -2342,7 +2397,7 @@ pub enum StaticStrings {
     #[strum(serialize = "Copyright (c) Pydantic Services Inc. 2026 to present")]
     MontyCopyright,
     /// Value of `sys.version`.
-    #[strum(serialize = "3.14.0 (Monty)")]
+    #[strum(serialize = "3.15.3 (Monty)")]
     MontyVersionString,
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]
@@ -2383,9 +2438,6 @@ pub enum StaticStrings {
     NextToward,
     /// `math.nextafter()` function.
     Nextafter,
-    /// `_nil` parameter of `copy.deepcopy()`, CPython's private sentinel.
-    #[strum(serialize = "_nil")]
-    NilSentinel,
     /// `re.NOFLAG` flag
     #[strum(serialize = "NOFLAG")]
     NoFlag,
@@ -2474,6 +2526,8 @@ pub enum StaticStrings {
     /// `pad` parameter of `base64.b85encode()`.
     #[strum(serialize = "pad")]
     Pad,
+    /// `padded=` in the URL-safe Base64 codecs.
+    Padded,
     /// `itertools.pairwise()` function.
     Pairwise,
     /// `os.pardir` constant name.
@@ -2487,6 +2541,8 @@ pub enum StaticStrings {
     Parents,
     /// `random.paretovariate()` function.
     Paretovariate,
+    /// Kwarg name `parse_constant` — `json.loads()`.
+    ParseConstant,
     /// Kwarg name `parse_float` — `json.loads()`.
     ParseFloat,
     /// Kwarg name `parse_int` — `json.loads()`.
@@ -2554,6 +2610,8 @@ pub enum StaticStrings {
     Popleft,
     /// `population` parameter of `random.choices()` and `random.sample()`.
     Population,
+    /// `pos` parameter of `Pattern.search()`, `match()` and `fullmatch()`.
+    Pos,
     /// Value of `os.name`.
     Posix,
     /// Module name for `import posixpath`, and the name `os.path` reports.
@@ -2873,6 +2931,8 @@ pub enum StaticStrings {
     Sigma,
     /// `DecimalTuple.sign` field.
     Sign,
+    /// `signed` parameter of `int.to_bytes()` / `int.from_bytes()`.
+    Signed,
     /// `math.sin()` function.
     Sin,
     /// `math.sinh()` function.
@@ -2966,6 +3026,8 @@ pub enum StaticStrings {
     Stem,
     /// `slice.step` attribute; also the `step` kwarg of `itertools.count()`.
     Step,
+    /// `steps` kwarg of `math.nextafter()`.
+    Steps,
     /// `slice.stop` attribute.
     Stop,
     /// Private cache insertion primitive.
@@ -3012,6 +3074,8 @@ pub enum StaticStrings {
     Swapcase,
     /// `set.symmetric_difference()` method.
     SymmetricDifference,
+    /// `set.symmetric_difference_update()` method.
+    SymmetricDifferenceUpdate,
     /// Module name for `import sys`.
     Sys,
     /// Named-tuple type name of `sys.flags`.
@@ -3103,6 +3167,8 @@ pub enum StaticStrings {
     TmYear,
     /// `struct_time.tm_zone` field.
     TmZone,
+    /// `int.to_bytes()` method.
+    ToBytes,
     /// `Decimal.to_eng_string()` / `Context.to_eng_string()`.
     ToEngString,
     /// `Decimal.to_integral()` / `Context.to_integral()`.
@@ -3283,6 +3349,8 @@ pub enum StaticStrings {
     WarnDefaultEncoding,
     /// `@dataclass(weakref_slot=...)`.
     WeakrefSlot,
+    /// `IsoCalendarDate.week` field.
+    Week,
     /// `date.weekday()` / `datetime.weekday()` method.
     Weekday,
     /// `timedelta(weeks=...)` constructor kwarg.
@@ -3406,13 +3474,8 @@ impl InternedString {
         self.text.value().as_ref()
     }
 
-    /// Recounts when the code-point count does not fit the cache.
-    #[inline]
-    fn char_len(&self) -> usize {
-        self.char_len.map_or_else(
-            || bytecount::num_chars(self.as_str().as_bytes()),
-            |len| len.get() as usize,
-        )
+    fn known_char_len(&self) -> Option<usize> {
+        self.char_len.map(|len| len.get() as usize)
     }
 
     /// Returns the cached Python hash.
@@ -3837,16 +3900,18 @@ impl Interns {
     /// Compares character and byte lengths, using the cached count when available.
     #[inline]
     pub fn str_is_ascii(&self, id: StringId) -> bool {
-        self.str_char_len(id) == self.get_str(id).len()
+        let text = self.get_str(id);
+        self.known_str_char_len(id)
+            .map_or_else(|| text.is_ascii(), |len| len == text.len())
     }
 
-    /// Returns the Unicode code-point count, recounting when it does not fit the cache.
+    /// Returns the Unicode code-point count when cached.
     #[inline]
-    pub fn str_char_len(&self, id: StringId) -> usize {
+    pub fn known_str_char_len(&self, id: StringId) -> Option<usize> {
         if id.index() < RESERVED_STRS.len() {
-            RESERVED_STRS[id.index()].len()
+            Some(RESERVED_STRS[id.index()].len())
         } else {
-            self.strings[id.index() - INTERN_STRING_ID_OFFSET].char_len()
+            self.strings[id.index() - INTERN_STRING_ID_OFFSET].known_char_len()
         }
     }
 

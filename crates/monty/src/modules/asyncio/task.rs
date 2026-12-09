@@ -13,8 +13,8 @@ use crate::{
     heap::{HEAP_ENTRY_SIZE, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     heap_traits::{DropGuard, DropWithContext},
     intern::StaticStrings,
-    types::{PyTrait, Type},
-    value::{EitherStr, Value},
+    types::{PyTrait, Type, str::PyStr},
+    value::Value,
 };
 
 /// Implementation of `asyncio.create_task(coro, *, name=None)`.
@@ -92,14 +92,14 @@ enum TaskStart {
 /// pending access raises CPython's `InvalidStateError`.
 pub(crate) fn task_call_method<'h>(
     task: &HeapObjectRead<'h, TaskFuture>,
-    attr: &EitherStr,
+    attr: &PyStr<'h>,
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let Some(name) = attr.static_string(vm.interns) else {
+    let Some(name) = attr.static_string(vm) else {
         args.drop_with(vm);
 
-        return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm.interns)));
+        return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm)));
     };
 
     let value = match name {
@@ -130,7 +130,7 @@ pub(crate) fn task_call_method<'h>(
         StaticStrings::GetName => {
             args.check_zero_args("Task.get_name", vm.heap)?;
             let name = &task.get(vm.heap).name;
-            if let Err(error) = vm.heap.tracker.check_allocation(name.len()) {
+            if let Err(error) = vm.heap.tracker().check_allocation(name.len()) {
                 return Err(error.into());
             }
             Value::from_str(name.as_str(), vm.heap)
@@ -173,7 +173,7 @@ pub(crate) fn task_call_method<'h>(
                     // are alive together, so preflight both copies and the new
                     // heap entry.
                     vm.heap
-                        .tracker
+                        .tracker()
                         .check_allocation(exception_value_allocation_size(error))?;
                     let error = error.clone();
                     exception_value(&error, vm)
@@ -182,7 +182,7 @@ pub(crate) fn task_call_method<'h>(
         }
         _ => {
             args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm.interns)));
+            return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm)));
         }
     };
     Ok(CallResult::Value(value))
@@ -277,7 +277,7 @@ fn exception_value(error: &RunError, vm: &mut VM<'_>) -> Value {
         RunError::Exc(raise) | RunError::UncatchableExc(raise) => raise.exc.clone(),
         RunError::Internal(message) => SimpleException::new_msg(ExcType::RuntimeError, message),
     };
-    Value::allocate(ExceptionValue::from(exception), vm.heap)
+    ExceptionValue::allocate(exception, vm.heap)
 }
 
 /// Renders a value with `str()` and extracts the resulting text.
@@ -285,6 +285,6 @@ fn value_to_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
     let rendered = value.py_str(vm)?;
     defer_drop!(rendered, vm);
     let text = rendered.as_str(vm).unwrap_or_default();
-    vm.heap.tracker.check_allocation(text.len())?;
+    vm.heap.tracker().check_allocation(text.len())?;
     Ok(text.to_owned())
 }

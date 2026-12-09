@@ -2,12 +2,17 @@
 
 use super::VendoredSource;
 
-/// Every vendored module, copied from CPython v3.14.10 and sorted by file path.
+/// Every vendored module, copied from CPython v3.15.3 and sorted by file path.
 pub(super) const SOURCES: &[VendoredSource] = &[
     VendoredSource {
         name: "colorsys",
         file: "colorsys.py",
         source: include_str!("../../../stdlib/Lib/colorsys.py"),
+    },
+    VendoredSource {
+        name: "heapq",
+        file: "heapq.py",
+        source: include_str!("../../../stdlib/Lib/heapq.py"),
     },
     VendoredSource {
         name: "io",
@@ -43,6 +48,11 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         name: "this",
         file: "this.py",
         source: include_str!("../../../stdlib/Lib/this.py"),
+    },
+    VendoredSource {
+        name: "token",
+        file: "token.py",
+        source: include_str!("../../../stdlib/Lib/token.py"),
     },
     VendoredSource {
         name: "types",

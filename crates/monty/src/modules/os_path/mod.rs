@@ -18,11 +18,10 @@ use monty_types::{
     GetenvArgs, MontyObject, MontyPath, OsFunctionCall, ResourceTracker, normalize_virtual_path,
     unstable::{self, MontyNode},
 };
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
-    builtins::{Builtins, BuiltinsFunctions, candidate_wins},
+    builtins::{BuiltinsFunctions, candidate_wins},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -33,7 +32,7 @@ use crate::{
         os::{PathAccepts, PathArgError, extract_accepted_path, extract_os_path},
     },
     os_dispatch::{PreConversionEffect, Reshaped, bool_reply, invalid_reply, stat_result_field, value_to_owned_string},
-    types::{Bytes, Module, PyTrait, Slice, Type, TypeRef, allocate_tuple, collect_iterable},
+    types::{Bytes, Module, PyTrait, Slice, Tuple, Type, TypeRef, collect_iterable},
     value::Value,
     virtual_path::posix_join,
 };
@@ -191,8 +190,9 @@ pub(super) fn call(vm: &mut VM<'_>, functions: OsPathFunctions, args: ArgValues)
 
 /// `os.path.join(a, *p)` argument shape.
 #[derive(FromArgs)]
-#[from_args(name = "join")]
+#[from_args(name = "join", style = def)]
 struct JoinArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerA")]
     a: Value,
     #[from_args(varargs)]
     p: Vec<Value>,
@@ -226,6 +226,7 @@ fn join(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "split", style = def)]
 struct SplitArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -242,6 +243,7 @@ fn split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "splitext", style = def)]
 struct SplitextArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -258,6 +260,7 @@ fn splitext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "splitdrive", style = def)]
 struct SplitdriveArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -269,35 +272,31 @@ fn splitdrive(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     Ok(text.allocate_pair(b"", &text.bytes, vm.heap))
 }
 
-/// `os.path.splitroot(p)` argument shape — CPython's is the C
-/// `posix._path_splitroot_ex`, whose clinic wording the errors keep.
-#[derive(FromArgs)]
-#[from_args(name = "_path_splitroot_ex", style = c_named, at_most_total)]
-struct SplitrootArgs {
-    p: Value,
-}
-
 /// Implementation of `os.path.splitroot(p)`: `(drive, root, tail)` with an
 /// always-empty drive.
 fn splitroot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let SplitrootArgs { p } = SplitrootArgs::from_args(args, vm)?;
+    let name = "posix._path_splitroot_ex";
+    let p = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?;
     defer_drop!(p, vm);
     let text = PathText::extract(p, vm, |type_name| {
         ExcType::type_error_os_path("_path_splitroot_ex", "path", C_PATH_ACCEPTS, type_name)
     })?;
     let (root, tail) = posix::splitroot(&text.bytes);
-    let items = smallvec![
-        text.allocate(Vec::new(), vm.heap),
-        text.allocate(root.to_vec(), vm.heap),
-        text.allocate(tail.to_vec(), vm.heap),
-    ];
-    Ok(allocate_tuple(items, vm.heap))
+    Ok(Tuple::three(
+        [
+            text.allocate(Vec::new(), vm.heap),
+            text.allocate(root.to_vec(), vm.heap),
+            text.allocate(tail.to_vec(), vm.heap),
+        ],
+        vm.heap,
+    ))
 }
 
 /// `os.path.basename(p)` argument shape.
 #[derive(FromArgs)]
 #[from_args(name = "basename", style = def)]
 struct BasenameArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -313,6 +312,7 @@ fn basename(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "dirname", style = def)]
 struct DirnameArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerP")]
     p: Value,
 }
 
@@ -328,6 +328,7 @@ fn dirname(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "isabs", style = def)]
 struct IsabsArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerS")]
     s: Value,
 }
 
@@ -389,7 +390,7 @@ fn abspath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let AbspathArgs { path } = AbspathArgs::from_args(args, vm)?;
     defer_drop!(path, vm);
     let text = PathText::fspath(path, vm)?;
-    Ok(text.allocate(posix::abspath(vm.env.cwd.as_bytes(), &text.bytes), vm.heap))
+    Ok(text.allocate(posix::abspath(vm.cwd.as_bytes(), &text.bytes), vm.heap))
 }
 
 /// `os.path.relpath(path, start=None)` argument shape.
@@ -423,7 +424,7 @@ fn relpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if start_text.is_bytes != path_text.is_bytes {
         return Err(ExcType::type_error_mixed_path_components());
     }
-    let relative = posix::relpath(vm.env.cwd.as_bytes(), &path_text.bytes, &start_text.bytes);
+    let relative = posix::relpath(vm.cwd.as_bytes(), &path_text.bytes, &start_text.bytes);
     Ok(path_text.allocate(relative, vm.heap))
 }
 
@@ -461,6 +462,7 @@ fn commonpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "commonprefix", style = def)]
 struct CommonprefixArgs {
+    #[from_args(pos_only, static_string = "AsciiLowerM")]
     m: Value,
 }
 
@@ -527,7 +529,7 @@ fn common_leading_slice(s1: &Value, s2: &Value, vm: &mut VM<'_>) -> RunResult<Va
             let a = s1.as_bytes(vm).expect("checked bytes");
             let b = s2.as_bytes(vm).expect("checked bytes");
             Ok(match a.iter().zip(b).position(|(x, y)| x != y) {
-                Some(end) => Value::allocate(Bytes::new(a[..end].to_vec()), vm.heap),
+                Some(end) => Bytes::allocate(a[..end].to_vec(), vm.heap),
                 None => s1.clone_with_heap(vm),
             })
         }
@@ -592,7 +594,9 @@ fn isdevdrive(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "samestat", style = def)]
 struct SamestatArgs {
+    #[from_args(pos_only, static_string = "S1")]
     s1: Value,
+    #[from_args(pos_only, static_string = "S2")]
     s2: Value,
 }
 
@@ -621,7 +625,7 @@ fn attributes_equal(a: &Value, b: &Value, attr: StaticStrings, vm: &mut VM<'_>) 
 /// stat-like object works; a lazy host attribute reads as absent there.
 fn data_attribute(value: &Value, attr: StaticStrings, vm: &mut VM<'_>) -> RunResult<Value> {
     let name = Value::InternString(vm.interns.intern_static(attr));
-    let getattr = Value::Builtin(Builtins::Function(BuiltinsFunctions::Getattr));
+    let getattr = Value::from(BuiltinsFunctions::Getattr);
     vm.evaluate_function(&getattr, ArgValues::Two(value.clone_with_heap(vm), name))
 }
 
@@ -749,7 +753,9 @@ pub(crate) fn lexists_reply(value: &MontyObject, path: String) -> Result<Reshape
 #[derive(FromArgs)]
 #[from_args(name = "samefile", style = def)]
 struct SamefileArgs {
+    #[from_args(pos_only, static_string = "F1")]
     f1: Value,
+    #[from_args(pos_only, static_string = "F2")]
     f2: Value,
 }
 
@@ -859,6 +865,7 @@ fn predicate(
 #[derive(FromArgs)]
 #[from_args(name = "getsize", style = def)]
 struct GetsizeArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
 }
 
@@ -873,6 +880,7 @@ fn getsize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 #[derive(FromArgs)]
 #[from_args(name = "getmtime", style = def)]
 struct GetmtimeArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
 }
 
@@ -887,6 +895,7 @@ fn getmtime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 #[derive(FromArgs)]
 #[from_args(name = "getatime", style = def)]
 struct GetatimeArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
 }
 
@@ -901,6 +910,7 @@ fn getatime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 #[derive(FromArgs)]
 #[from_args(name = "getctime", style = def)]
 struct GetctimeArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
 }
 
@@ -980,6 +990,7 @@ pub(crate) fn stat_field_reply(value: &MontyObject, field: StatField) -> Result<
 #[derive(FromArgs)]
 #[from_args(name = "realpath", style = def)]
 struct RealpathArgs {
+    #[from_args(pos_only, static_string = "Filename")]
     filename: Value,
     #[from_args(kw_only, default = LaxBool::new(false))]
     strict: LaxBool,
@@ -1000,7 +1011,7 @@ fn realpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         return Err(ExcType::type_error_os_path("lstat", "path", accepted, "bytes"));
     }
     if text.bytes.is_empty() {
-        Ok(CallResult::Value(Value::from_str(&*vm.env.cwd, vm.heap)))
+        Ok(CallResult::Value(Value::from_str(vm.cwd.as_ref(), vm.heap)))
     } else {
         let path = String::from_utf8(text.bytes).expect("str input");
         Ok(CallResult::OsCallWithEffect {
@@ -1213,18 +1224,20 @@ impl PathText {
 
     /// A two-tuple of [`Self::allocate`]d results, for `split` and friends.
     fn allocate_pair(&self, first: &[u8], second: &[u8], heap: &Heap) -> Value {
-        let items = smallvec![
-            self.allocate(first.to_vec(), heap),
-            self.allocate(second.to_vec(), heap)
-        ];
-        allocate_tuple(items, heap)
+        Tuple::two(
+            [
+                self.allocate(first.to_vec(), heap),
+                self.allocate(second.to_vec(), heap),
+            ],
+            heap,
+        )
     }
 }
 
 /// `bytes` as a `bytes` value, or as the `str` it was sliced from.
 fn allocate_text(bytes: Vec<u8>, is_bytes: bool, heap: &Heap) -> Value {
     if is_bytes {
-        Value::allocate(Bytes::new(bytes), heap)
+        Bytes::allocate(bytes, heap)
     } else {
         let text = String::from_utf8(bytes).expect("path algorithms split at ASCII separators, preserving UTF-8");
         Value::from_str(text, heap)

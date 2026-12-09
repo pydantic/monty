@@ -899,6 +899,7 @@ fn deep_values_cross_the_wire() {
             cwd: "/work".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })),
         traceparent: None,
     };
@@ -1296,10 +1297,30 @@ fn shutdown_event_round_trips() {
 fn a_stubs_ask_repeating_a_module_is_rejected() {
     let call = pb::os_call::Call::ImportStubs(pb::os_call::ImportStubs {
         modules: ["tools", "other", "tools"].map(str::to_owned).into_iter().collect(),
+        file: None,
     });
     assert_eq!(
         OsFunctionCall::try_from(call).unwrap_err().to_string(),
         "invalid value for ImportStubs.modules: module \"tools\" is asked about twice"
+    );
+}
+
+#[test]
+fn import_stubs_file_form_round_trips_and_cannot_mix_with_host_names() {
+    assert_os_call_round_trip(OsFunctionCall::ImportTypeFile(ImportArgs {
+        module: "pkg.helpers".to_owned(),
+        search_path: vec!["/mnt/pkg".to_owned()],
+    }));
+    let call = pb::os_call::Call::ImportStubs(pb::os_call::ImportStubs {
+        modules: ["tools".to_owned()].into_iter().collect(),
+        file: Some(pb::os_call::Import {
+            module: "pkg.helpers".to_owned(),
+            search_path: ["/mnt/pkg".to_owned()].into_iter().collect(),
+        }),
+    });
+    assert_eq!(
+        OsFunctionCall::try_from(call).unwrap_err().to_string(),
+        "invalid value for ImportStubs.file: file lookup requires a search path and no host module names"
     );
 }
 
