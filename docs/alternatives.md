@@ -51,8 +51,9 @@ An application that runs model-written code asks two questions of its sandbox:
 1. **Agent run**: how long does it take to run a series of commands in that sandbox?
     Measured as ten REPL commands against a sandbox that already exists.
 
-For OSS Monty and Agent Sandboxes a new sandbox is a checkout from a pool the application created when it started: a fresh
-REPL session on a pooled worker process.
+For OSS Monty a new sandbox is a checkout from a pool the application created when it started: a fresh REPL session on
+a pooled worker process.
+For Agent Sandboxes it is a checkout from the client's pool of pre-warmed remote sessions, each on its own stream.
 Creating the pool happens once per application, not once per user, so it is shown separately.
 The others have no pool, so each new sandbox starts from nothing.
 
@@ -137,7 +138,7 @@ Cloud.
     [`AsyncMontyRemote`][pydantic_monty.AsyncMontyRemote], ships in the MIT `pydantic-monty` package.
 - **Setup complexity**: enable Agent Sandboxes on a Logfire project and set an execution key as `LOGFIRE_API_KEY`.
 - **File mounting**: hosted volumes, which Logfire stores and mounts through a profile.
-- **Snapshotting**: as OSS Monty, except Logfire stores the state for 7 days and `dump()` returns its ID.
+- **Snapshotting**: as OSS Monty, except Logfire stores a non-ephemeral session's state for up to 7 days and `dump()` returns its ID.
 
 ### How it was measured
 

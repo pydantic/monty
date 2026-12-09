@@ -110,7 +110,7 @@ The session's configuration normally travels with its first request, so called b
 `get_session_id()` sends the configuration on its own and waits for the reply, which costs one round trip.
 The `session_id` property is deprecated: it is `None` until the server has accepted the configuration, whose reply
 comes back with the first request's, even when that request fails.
-Agent Sandboxes always stores sessions; a server without a store refuses `dump()`, `load_session()` and
+Agent Sandboxes stores every session not checked out with `ephemeral=True`; a server without a store refuses `dump()`, `load_session()` and
 `load_snapshot()` with `MontyRuntimeError`, and the session carries on; the development relay in `scripts/grpc_relay.py` instead passes
 them to its worker, which dumps and loads bytes as a local session does.
 Against a storing server [`dump()`][pydantic_monty.AsyncMontySession.dump] writes the session's current state to a
