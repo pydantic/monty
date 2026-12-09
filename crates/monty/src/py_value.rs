@@ -8,7 +8,6 @@ use std::{
 };
 
 use num_bigint::BigInt;
-use smallvec::smallvec;
 
 use crate::{
     annotations,
@@ -28,10 +27,10 @@ use crate::{
     modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
-        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union, allocate_tuple,
+        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
-        long_int::{PyInt, arithmetic::float_binary, int_from_bytes},
+        long_int::{PyInt, arithmetic::float_binary},
         numeric::{round_digits, round_float},
         py_trait::PyObjectIdentity,
         str::{PyStr, string_repr_fmt},
@@ -341,41 +340,6 @@ impl<'h> PyValue<'h> {
             Self::Module(value) => value.py_call_attr(vm, attr, args),
             Self::Task(value) => task_call_method(value, attr, args, vm),
             Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
-            Self::Bool(value) => {
-                match attr.static_string(vm) {
-                    Some(StaticStrings::BitLength) => {
-                        args.check_zero_args("int.bit_length", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::BitCount) => {
-                        args.check_zero_args("int.bit_count", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::AsIntegerRatio) => {
-                        args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                        Ok(CallResult::Value(allocate_tuple(
-                            smallvec![Value::Int(i64::from(*value)), Value::Int(1)],
-                            vm.heap,
-                        )))
-                    }
-                    Some(StaticStrings::IsInteger) => {
-                        args.check_zero_args("int.is_integer", vm.heap)?;
-                        Ok(CallResult::Value(Value::Bool(true)))
-                    }
-                    Some(StaticStrings::Conjugate) => {
-                        args.check_zero_args("int.conjugate", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::ToBytes) => {
-                        PyInt::Small(i64::from(*value)).to_bytes(args, vm).map(CallResult::Value)
-                    }
-                    Some(StaticStrings::FromBytes) => int_from_bytes(args, true, vm).map(CallResult::Value),
-                    _ => {
-                        args.drop_with(vm);
-                        Err(ExcType::attribute_error("bool", attr.as_str(vm)))
-                    }
-                }
-            }
             Self::DefFunction(func_id) => {
                 match annotations::function_call_attr(*func_id, None, &[], attr, args, vm) {
                     Some(result) => result,
@@ -1080,10 +1044,10 @@ mod tests {
                 Value::None,
                 Value::Bool(true),
                 Value::Float(1.25),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
-                Value::Builtin(Builtins::Type(Type::ValueError)),
-                Value::Builtin(Builtins::Type(Type::List)),
-                Value::Builtin(Builtins::Type(Type::Type)),
+                Value::from(BuiltinsFunctions::Len),
+                Value::from(Type::ValueError),
+                Value::from(Type::List),
+                Value::from(Type::Type),
                 Value::ModuleFunction(ModuleFunctions::Math(MathFunctions::Sqrt)),
                 Value::DefFunction(ids.function),
                 Value::Marker(Marker(StaticStrings::Optional)),
@@ -1095,7 +1059,7 @@ mod tests {
                 Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
                 allocate_string_on_heap("aé🐍b", vm.heap),
                 Value::InternBytes(ids.bytes),
-                Value::allocate(Bytes::new(b"a\0\xff".to_vec()), vm.heap),
+                Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
             ];
             defer_drop!(values, vm);
             for value in values {
@@ -1113,10 +1077,7 @@ mod tests {
             defer_drop!(cell, vm);
             assert_eq!(cell.py_value(vm).py_hash(vm).unwrap(), Some(identity_hash(cell_id)));
 
-            let exception = Value::allocate(
-                ExceptionValue::from(SimpleException::new(ExcType::ValueError, None)),
-                vm.heap,
-            );
+            let exception = ExceptionValue::allocate(SimpleException::new(ExcType::ValueError, None), vm.heap);
             defer_drop!(exception, vm);
             assert_eq!(exception.py_value(vm).py_hash(vm).unwrap(), None);
         });
@@ -1146,7 +1107,7 @@ mod tests {
                 Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
                 allocate_string_on_heap("aé🐍b", vm.heap),
                 Value::InternBytes(ids.bytes),
-                Value::allocate(Bytes::new(b"a\0\xff".to_vec()), vm.heap),
+                Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
             ];
             defer_drop_mut!(values, vm);
             while let Some(value) = values.pop() {

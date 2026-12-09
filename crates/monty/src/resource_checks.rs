@@ -7,6 +7,21 @@ use crate::{
     value::{VALUE_SIZE, Value},
 };
 
+/// Polls before each chunk of an ASCII scan of at least 64 KiB.
+pub(crate) fn check_ascii<E>(bytes: &[u8], check_time: impl Fn() -> Result<(), E>) -> Result<bool, E> {
+    const CHUNK: usize = 64 * 1024;
+    if bytes.len() < CHUNK {
+        return Ok(bytes.is_ascii());
+    }
+    for chunk in bytes.chunks(CHUNK) {
+        check_time()?;
+        if !chunk.is_ascii() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Pre-checks that an operation producing `item_len * count` bytes won't exceed resource limits.
 ///
 /// Used for sequence repeats (`'x' * 999_999_999`), padding operations
@@ -127,65 +142,6 @@ pub fn check_replace_size(
     };
 
     check_estimated_size(estimated, tracker)
-}
-
-/// Collects an iterator into a `Vec`, preflighting each reallocation of the buffer.
-///
-/// For scans bounded only by an attacker-sized input (split pieces), whose
-/// buffer would otherwise double past the allocator's hard headroom before any
-/// checkpoint. Also polls the time limit; see [`push_checked`].
-pub(crate) fn collect_checked<T>(
-    items: impl IntoIterator<Item = T>,
-    tracker: &ResourceTracker,
-) -> Result<Vec<T>, ResourceError> {
-    let mut items = items.into_iter();
-    let Some(first) = items.next() else {
-        return Ok(Vec::new());
-    };
-    // Allocate directly as std's `collect` does: a first push into an empty `Vec`
-    // takes the generic, out-of-line grow path, which dominates a short split.
-    let mut collected = Vec::with_capacity(4);
-    collected.push(first);
-    for item in items {
-        push_checked(&mut collected, item, tracker)?;
-    }
-    Ok(collected)
-}
-
-/// Pushes one item onto a scan buffer after [`ResourceTracker::check_growth`] and an
-/// amortized time poll; the single-push form of [`collect_checked`].
-///
-/// Scan pieces cost a few nanoseconds each, so the hot path is one branch: the growth
-/// check and clock read run only at a capacity boundary or every [`SCAN_CHECK_INTERVAL`] pushes.
-#[inline]
-pub(crate) fn push_checked<T>(buffer: &mut Vec<T>, item: T, tracker: &ResourceTracker) -> Result<(), ResourceError> {
-    let len = buffer.len();
-    if len == buffer.capacity() || len % SCAN_CHECK_INTERVAL == SCAN_CHECK_INTERVAL - 1 {
-        check_scan_buffer(len, buffer.capacity(), size_of::<T>(), tracker)?;
-    }
-    buffer.push(item);
-    Ok(())
-}
-
-/// Pushes between time polls in [`push_checked`]: wider than
-/// `ResourceTracker::LOOP_CHECK_INTERVAL` because a scan push is far cheaper than a
-/// loop iteration that allocates.
-const SCAN_CHECK_INTERVAL: usize = 1024;
-
-/// The cold half of [`push_checked`]: the growth preflight, plus a time poll on every
-/// [`SCAN_CHECK_INTERVAL`]th push, so a short scan never reads the clock.
-#[cold]
-#[inline(never)]
-fn check_scan_buffer(
-    len: usize,
-    capacity: usize,
-    elem_size: usize,
-    tracker: &ResourceTracker,
-) -> Result<(), ResourceError> {
-    if len % SCAN_CHECK_INTERVAL == SCAN_CHECK_INTERVAL - 1 {
-        tracker.check_time()?;
-    }
-    tracker.check_growth(len, capacity, elem_size)
 }
 
 /// Pre-checks the reallocation a push into a full `Value` buffer causes,

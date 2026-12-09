@@ -1,4 +1,4 @@
-"""Discover and run the adapted CPython suites with native unittest."""
+"""Discover CPython unittest cases and run them on either interpreter."""
 
 import io
 import os
@@ -10,6 +10,41 @@ from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
+
+# This runs inside Monty, where the vendored unittest has no runner.
+MONTY_RUNNER = """
+import sys as _monty_sys
+
+
+def _monty_run_unittest(cls, method):
+    case = cls(method)
+    errors = []
+    primary_failed = True
+    try:
+        case.setUp()
+        try:
+            getattr(case, method)()
+        except BaseException:
+            try:
+                case.tearDown()
+            except BaseException as exc:
+                errors.append(('tearDown', exc))
+            raise
+        else:
+            case.tearDown()
+        primary_failed = False
+    finally:
+        while case._cleanups:
+            function, args, kwargs = case._cleanups.pop()
+            try:
+                function(*args, **kwargs)
+            except BaseException as exc:
+                errors.append(('cleanup', exc))
+        for phase, exc in errors[0 if primary_failed else 1:]:
+            print(f'Additional {phase} failure: {exc!r}', file=_monty_sys.stderr)
+        if errors and not primary_failed:
+            raise errors[0][1]
+"""
 
 
 def _load_module(name: str, path: Path) -> ModuleType:
@@ -81,6 +116,29 @@ def discover(root: str, path: str, name: str) -> list[tuple[str, str, str]]:
                 raise RuntimeError(f'{test_id}: Monty requires a module-level TestCase and a named method')
             cases.append((test_id, cls.__name__, method))
         return cases
+
+
+def monty_source(
+    root: str, path: str, name: str, exclude: dict[str, str] | None, *, report_excluded: bool = True
+) -> str:
+    """Generate a Monty snippet for the discovered tests, checking exclusions for stale IDs."""
+    exclude = exclude or {}
+    discovered: set[str] = set()
+    calls: list[str] = []
+    for test_id, cls, method in discover(root, path, name):
+        if test_id in discovered:
+            raise RuntimeError(f'{name}: unittest discovered {test_id} twice')
+        discovered.add(test_id)
+        if test_id in exclude:
+            if report_excluded:
+                print(f'Monty excluded test {test_id}: {exclude[test_id]}', file=sys.stderr)
+        else:
+            calls.append(f'_monty_run_unittest(_monty_suite.{cls}, {method!r})\n')
+    if stale := exclude.keys() - discovered:
+        raise RuntimeError(f'skips.toml: {name} did not discover {", ".join(sorted(stale))}')
+    if not calls:
+        raise RuntimeError(f'{name}: no tests selected on Monty')
+    return f'import {name} as _monty_suite\n{MONTY_RUNNER}\n' + ''.join(calls)
 
 
 def run(root: str, path: str, name: str) -> str:

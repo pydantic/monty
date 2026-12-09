@@ -138,7 +138,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         }
         match name {
             "__func__" => return Ok(Some(CallResult::Value(bound.func.clone_with_heap(vm.heap)))),
-            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" => {}
+            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" | "__name__" | "__qualname__"
+            | "__doc__" | "__module__" => {}
             _ => return Ok(None),
         }
         let func = bound.func.clone_with_heap(vm.heap);

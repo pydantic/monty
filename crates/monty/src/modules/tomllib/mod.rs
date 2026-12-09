@@ -22,7 +22,6 @@ use parser::{TomlError, TomlTable};
 use super::ModuleFunctions;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
@@ -63,11 +62,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         Value::ModuleFunction(ModuleFunctions::Tomllib(TomllibFunctions::Load)),
         vm,
     );
-    module.set_attr(
-        StaticStrings::TomlDecodeError,
-        Value::Builtin(Builtins::Type(Type::TomlDecodeError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::TomlDecodeError, Value::from(Type::TomlDecodeError), vm);
     module
 }
 

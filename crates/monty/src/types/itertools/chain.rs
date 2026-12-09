@@ -152,10 +152,6 @@ impl Chain {
 pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let mut steps = 0usize;
     loop {
-        // Native loop: the VM's dispatch checkpoint is per-`run()`, so a
-        // discarding pass over an infinite source reaches none. Poll the
-        // tracker so the time limits still bite (see `VM::run`'s
-        // `CHECK_INTERVAL`).
         vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let ItertoolsIter::Chain(chain) = iter.get(vm.heap) else {

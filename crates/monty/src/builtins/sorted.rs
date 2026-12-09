@@ -78,5 +78,5 @@ pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     parse_and_sort(items, sort_args, vm)?;
 
     let (items, vm) = items_guard.into_parts();
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }

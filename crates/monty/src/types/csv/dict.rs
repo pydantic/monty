@@ -148,7 +148,7 @@ pub(super) fn reader_fieldnames<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut V
     };
     defer_drop!(reader, vm);
     if unset && let Some(header) = next_row(reader, vm)? {
-        let header = Value::allocate(List::new(header), vm.heap);
+        let header = List::allocate(header, vm.heap);
         if let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) {
             dict_reader.fieldnames = Some(header);
         }
@@ -242,8 +242,7 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
         }
     }
     if name_count < item_count {
-        let extra = List::new(mem::take(items));
-        let extra = Value::allocate(extra, vm.heap);
+        let extra = List::allocate(mem::take(items), vm.heap);
         if let Some(old) = dict.set(restkey.clone_with_heap(vm.heap), extra, vm)? {
             old.drop_with(vm);
         }
@@ -335,10 +334,10 @@ pub(super) fn writer_writerows<'h>(
         let (flattened, vm) = lists_guard.as_parts_mut();
         for rowdict in rows {
             let items = dict_to_list(obj, spec, rowdict, vm)?;
-            flattened.push(Value::allocate(List::new(items), vm.heap));
+            flattened.push(List::allocate(items, vm.heap));
         }
         let (lists, vm) = lists_guard.into_parts();
-        let rows = Value::allocate(List::new(lists), vm.heap);
+        let rows = List::allocate(lists, vm.heap);
         defer_drop!(rows, vm);
         with_writer(writer, vm, |writer_obj, vm| {
             let rows = rows.clone_with_heap(vm.heap);

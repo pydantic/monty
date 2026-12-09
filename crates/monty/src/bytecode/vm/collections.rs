@@ -8,7 +8,7 @@ use crate::{
     intern::StringId,
     resource_checks::check_estimated_size,
     types::{
-        Dict, List, PyTrait, Set, Slice, allocate_tuple, collect_iterable, collect_iterable_bounded,
+        Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
         instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
     },
     value::{VALUE_SIZE, Value},
@@ -18,8 +18,7 @@ impl VM<'_> {
     /// Builds a list from the top n stack values.
     pub(super) fn build_list(&mut self, count: usize) {
         let items = self.pop_n(count);
-        let list = List::new(items);
-        self.push(Value::allocate(list, self.heap));
+        self.push(List::allocate(items, self.heap));
     }
 
     /// Builds a tuple from the top n stack values.
@@ -27,9 +26,10 @@ impl VM<'_> {
     /// Uses the empty tuple singleton when count is 0, and SmallVec
     /// optimization for small tuples (≤2 elements).
     pub(super) fn build_tuple(&mut self, count: usize) {
-        let items = self.pop_n(count);
-        let value = allocate_tuple(items.into(), self.heap);
-        self.push(value);
+        let start = self.stack.len() - count;
+        let mut items = TupleVec::with_capacity(count);
+        items.extend(self.stack.drain(start..));
+        self.push(Tuple::allocate(items, self.heap));
     }
 
     /// Builds a dict from the top 2n stack values (key/value pairs).
@@ -165,8 +165,7 @@ impl VM<'_> {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
         let items = list.items().cloned(this.heap).collect();
-        let value = allocate_tuple(items, this.heap);
-        this.push(value);
+        this.push(Tuple::allocate(items, this.heap));
         Ok(())
     }
 
@@ -531,7 +530,7 @@ impl VM<'_> {
 
         // Middle items as a list (starred target)
         let middle_list: Vec<Value> = items.drain(before..).collect();
-        this.push(Value::allocate(List::new(middle_list), this.heap));
+        this.push(List::allocate(middle_list, this.heap));
 
         // Before items
         for item in items.drain(..).rev() {

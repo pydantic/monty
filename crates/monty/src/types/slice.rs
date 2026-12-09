@@ -10,18 +10,19 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use smallvec::smallvec;
+use monty_macros::pyattrs;
 
-use super::{LazyHeapSet, allocate_tuple};
+use super::LazyHeapSet;
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
-    heap::{HeapId, HeapItem, HeapObjectRead},
+    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    types::{PyTrait, Type, TypeRef, str::PyStr},
+    py_attrs::PyAttrs,
+    types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
     value::Value,
 };
 
@@ -152,6 +153,31 @@ pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<O
     }
 }
 
+/// Positional arguments shared by `list.index` and `tuple.index`.
+#[derive(FromArgs)]
+#[from_args(name = "index", style = unpack)]
+struct SequenceIndexArgs {
+    #[from_args(pos_only)]
+    value: Value,
+    #[from_args(pos_only, default = Value::Int(0))]
+    start: Value,
+    #[from_args(pos_only, default = Value::Int(i64::MAX))]
+    stop: Value,
+}
+
+/// Returns the search value and coerced bounds before the caller reads the sequence length.
+pub(crate) fn sequence_index_args(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<(Value, i64, i64)> {
+    let SequenceIndexArgs { value, start, stop } =
+        SequenceIndexArgs::from_args(args.reject_kwargs(name, vm.heap)?, vm)?;
+    let bounds = (start, stop);
+    defer_drop!(bounds, vm);
+    let mut value = DropGuard::new(value, vm);
+    let vm = value.ctx();
+    let start = value_to_i64_bound(&bounds.0, vm)?;
+    let stop = value_to_i64_bound(&bounds.1, vm)?;
+    Ok((value.into_inner(), start, stop))
+}
+
 /// Converts a bound for searches that do not accept `None`, such as `list.index`.
 pub(crate) fn value_to_i64_bound(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
     saturating_slice_index(value, vm)?.ok_or_else(ExcType::type_error_slice_indices)
@@ -276,28 +302,28 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
             _ => Ok(None),
         }
     }
+}
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm) {
-            Some(StaticStrings::Indices) => {
-                let args = args.reject_kwargs("slice.indices", vm.heap)?;
-                let len_val = args.get_one_arg("slice.indices", vm.heap)?;
-                defer_drop!(len_val, vm);
-                let index = len_val.saturating_index(vm)?;
-                if index < 0 {
-                    return Err(ExcType::value_error("length should not be negative"));
-                }
-                let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
-                let this = self.get(vm.heap);
-                let (start, stop, step) = this.indices(len_usize)?;
-                let tuple = allocate_tuple(
-                    smallvec![Value::Int(start), Value::Int(stop), Value::Int(step)],
-                    vm.heap,
-                );
-                Ok(CallResult::Value(tuple))
-            }
-            _ => Err(ExcType::attribute_error_method(Type::Slice, attr, args, vm)),
+pub(crate) struct PySliceImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PySliceImpl {
+    type Receiver = HeapObjectRead<'heap, Slice>;
+
+    #[pymethod(Indices)]
+    fn indices<'h>(slice: &HeapObjectRead<'h, Slice>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let len_val = args.get_one_arg("slice.indices", vm.heap)?;
+        defer_drop!(len_val, vm);
+        let index = len_val.saturating_index(vm)?;
+        if index < 0 {
+            return Err(ExcType::value_error("length should not be negative"));
         }
+        let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
+        let (start, stop, step) = slice.get(vm.heap).indices(len_usize)?;
+        Ok(Tuple::three(
+            [Value::Int(start), Value::Int(stop), Value::Int(step)],
+            vm.heap,
+        ))
     }
 }
 

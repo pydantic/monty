@@ -13,7 +13,7 @@ use super::native::Constructor;
 pub use super::native::Type;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -23,7 +23,7 @@ use crate::{
     py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
-        BoundMethod, GenericAlias, LongInt, PyTrait, TypeRef, allocate_tuple,
+        BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
         bytes::bytes_repr,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr},
@@ -118,14 +118,6 @@ impl Type {
             .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
     }
 
-    /// The type in the MRO that declares `name` as a call-only method.
-    ///
-    /// These methods have no readable class attribute, but a class call still
-    /// dispatches on the receiver taken from the first argument.
-    pub(crate) fn lookup_call_only(self, name: StaticStrings) -> Option<Self> {
-        self.mro().find(|owner| owner.def().call_only.contains(&name))
-    }
-
     /// Calls registered methods on existing views, binding class methods to the receiver's class.
     pub(crate) fn call_attr<'h>(
         self,
@@ -171,8 +163,6 @@ impl Type {
         } else if let Some(value) = self.class_getattr(attr, vm) {
             defer_drop!(value, vm);
             vm.call_function(value, args)
-        } else if let Some(owner) = attr.static_string(vm).and_then(|name| self.lookup_call_only(name)) {
-            py_attrs::call_unbound_dynamic(owner, attr, args, vm)
         } else {
             args.drop_with(vm.heap);
             Err(self.attribute_error(attr, vm))
@@ -183,22 +173,17 @@ impl Type {
     /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
     /// there is no such member so the caller raises [`Self::attribute_error`].
     pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        let type_value = |ty: Self| Value::Builtin(Builtins::Type(ty));
         Some(match attr.as_str(vm) {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
-            "__bases__" => allocate_tuple(self.def().bases.iter().copied().map(type_value).collect(), vm.heap),
-            "__mro__" => allocate_tuple(self.mro().map(type_value).collect(), vm.heap),
+            "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(Value::from).collect(), vm.heap),
+            "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
-            "__class__" => type_value(Self::Type),
-            "mro" if self == Self::Type => Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
-            "mro" => BoundMethod::allocate(
-                type_value(self),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::TypeMro)),
-                vm.heap,
-            ),
-            "__init_subclass__" => bind_init_subclass(type_value(self), self.class_constant(attr, vm)?, vm.heap),
+            "__class__" => Value::from(Self::Type),
+            "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
+            "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
+            "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
             _ => py_attrs::read_member(self, attr, None, vm)?,
         })
     }

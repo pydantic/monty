@@ -15,7 +15,7 @@ use crate::{
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, allocate_tuple, re_text::ReInput, str::PyStr},
+    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, re_text::ReInput, str::PyStr},
     value::Value,
 };
 
@@ -221,8 +221,7 @@ impl<'h> HeapRead<'h, ReMatch> {
             pairs.push((key, value));
         }
         let (pairs, vm) = pairs_guard.into_parts();
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(Value::allocate(dict, vm.heap))
+        Dict::allocate_from_pairs(pairs, vm)
     }
 
     /// Returns all captures, with `None` for unmatched groups.
@@ -238,7 +237,7 @@ impl<'h> HeapRead<'h, ReMatch> {
             });
         }
         let (elements, vm) = elements_guard.into_parts();
-        Ok(allocate_tuple(elements, vm.heap))
+        Ok(Tuple::allocate(elements, vm.heap))
     }
 }
 
@@ -290,7 +289,7 @@ impl ReMatch {
         match n.cmp(&0) {
             Ordering::Equal => {
                 let (start, end) = self.char_span(vm);
-                Ok(allocate_tuple(smallvec![Value::Int(start), Value::Int(end)], vm.heap))
+                Ok(Tuple::two([Value::Int(start), Value::Int(end)], vm.heap))
             }
             Ordering::Less => Err(ExcType::re_match_group_index_error()),
             Ordering::Greater => {
@@ -302,7 +301,7 @@ impl ReMatch {
                     Some((s, e)) => (self.char_offset(*s, vm), self.char_offset(*e, vm)),
                     None => (-1, -1),
                 };
-                Ok(allocate_tuple(smallvec![Value::Int(s), Value::Int(e)], vm.heap))
+                Ok(Tuple::two([Value::Int(s), Value::Int(e)], vm.heap))
             }
         }
     }
@@ -466,7 +465,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
                     elements.push(resolve_group_arg(m.get(vm.heap), val, vm)?);
                 }
                 let (elements, vm) = elements_guard.into_parts();
-                Ok(allocate_tuple(elements, vm.heap))
+                Ok(Tuple::allocate(elements, vm.heap))
             }
         }
     }

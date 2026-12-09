@@ -10,7 +10,8 @@ use crate::{
     exception_private::RunResult,
     heap::{Heap, HeapReader},
     types::{
-        bytes::{allocate_bytes, bytes_repr_fmt},
+        Bytes,
+        bytes::bytes_repr_fmt,
         str::{InlineStr, string_repr_fmt},
     },
     value::Value,
@@ -95,14 +96,14 @@ impl<'a> ReInput<'a> {
     pub(crate) fn copy_value(self, heap: &Heap) -> Value {
         match self {
             Self::Str(s) => Value::from_str(s, heap),
-            Self::Bytes(b) => allocate_bytes(b.to_vec(), heap),
+            Self::Bytes(b) => Bytes::allocate(b.to_vec(), heap),
         }
     }
 
     /// Gives an output buffer the input's Python type. Text output must be valid UTF-8.
     pub(crate) fn output_value(self, output: Vec<u8>, heap: &Heap) -> Value {
         if self.is_bytes() {
-            allocate_bytes(output, heap)
+            Bytes::allocate(output, heap)
         } else {
             Value::from_str(String::from_utf8(output).expect("text regex output is UTF-8"), heap)
         }

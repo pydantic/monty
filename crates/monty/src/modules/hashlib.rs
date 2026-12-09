@@ -19,7 +19,6 @@ use num_traits::ToPrimitive;
 
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues, LaxBool, StrArg},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -27,8 +26,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{
-        Module, Set, Type,
-        bytes::allocate_bytes,
+        Bytes, Module, Set, Type,
         hashlib::{Blake2Params, Blake2b, Blake2s, DigestBytes, HashAlgorithm, HashObject, hash_input},
     },
     value::Value,
@@ -85,16 +83,8 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     for (name, func) in HASHLIB_FUNCTIONS {
         module.set_attr(*name, Value::ModuleFunction(ModuleFunctions::Hashlib(*func)), vm);
     }
-    module.set_attr(
-        StaticStrings::Blake2b,
-        Value::Builtin(Builtins::Type(Type::Blake2b)),
-        vm,
-    );
-    module.set_attr(
-        StaticStrings::Blake2s,
-        Value::Builtin(Builtins::Type(Type::Blake2s)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Blake2b, Value::from(Type::Blake2b), vm);
+    module.set_attr(StaticStrings::Blake2s, Value::from(Type::Blake2s), vm);
     // Two sets, as in CPython, where mutating one leaves the other alone.
     for name in [StaticStrings::AlgorithmsGuaranteed, StaticStrings::AlgorithmsAvailable] {
         module.set_attr(name, algorithm_names(vm), vm);
@@ -685,7 +675,7 @@ fn call_pbkdf2_hmac(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     vm.heap.tracker().check_allocation(dklen)?;
     let key = pbkdf2(algorithm, password, salt, iterations, dklen, vm.heap.tracker())?;
-    Ok(allocate_bytes(key, vm.heap))
+    Ok(Bytes::allocate(key, vm.heap))
 }
 
 /// PBKDF2 with HMAC-`algorithm` as the pseudorandom function.

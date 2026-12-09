@@ -27,7 +27,7 @@ use crate::{
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
+        CmpOrder, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
         dir_scan::{glob_call, walk_call},
         str::{PyStr, StringRepr},
     },
@@ -60,6 +60,11 @@ impl PartialEq for Path {
 }
 
 impl Path {
+    /// Normalizes the path string and allocates its Python value.
+    pub(crate) fn allocate(path: String, heap: &Heap) -> Value {
+        Value::allocate(Self::new(path), heap)
+    }
+
     /// Creates a new `Path` from a path string.
     ///
     /// The path is normalized:
@@ -349,6 +354,24 @@ fn split_suffix(name: &str) -> (&str, &str) {
     }
 }
 
+/// Declares `PurePath.with_name(name)`, `with_stem(stem)` and `with_suffix(suffix)`.
+macro_rules! path_with_args {
+    ($($args:ident = $name:tt { $field:ident: $string:tt }),* $(,)?) => {$(
+        #[derive(FromArgs)]
+        #[from_args(name = $name, style = def)]
+        struct $args {
+            #[from_args(static_string = $string)]
+            $field: Value,
+        }
+    )*};
+}
+
+path_with_args!(
+    PathWithNameArgs = "PurePath.with_name" { name: "Name" },
+    PathWithStemArgs = "PurePath.with_stem" { stem: "Stem" },
+    PathWithSuffixArgs = "PurePath.with_suffix" { suffix: "Suffix" },
+);
+
 /// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
 #[derive(FromArgs)]
 #[from_args(name = "Path.glob", style = def)]
@@ -452,14 +475,14 @@ fn fold_joinpath(mut path: Path, parts: &[Value], vm: &VM<'_>) -> RunResult<Path
 fn path_div(path: &Path, other: &Value, heap: &Heap, interns: &Interns) -> Option<Value> {
     let other = value_as_path_str(other, heap, interns)?;
     let result = path.joinpath(other);
-    Some(Value::allocate(Path::new(result), heap))
+    Some(Path::allocate(result, heap))
 }
 
 /// Prepends a path-like left operand for `Path.__rtruediv__`.
 fn path_rdiv(path: &Path, other: &Value, heap: &Heap, interns: &Interns) -> Option<Value> {
     let base = value_as_path_str(other, heap, interns)?;
     let result = Path::new(base.to_owned()).joinpath(path.as_str());
-    Some(Value::allocate(Path::new(result), heap))
+    Some(Path::allocate(result, heap))
 }
 
 /// Normalizes a path string to POSIX format, matching CPython's `pathlib.PurePosixPath`.
@@ -540,7 +563,7 @@ impl Path {
                 for suffix in suffixes {
                     items.push(Value::from_str(suffix, heap));
                 }
-                Value::allocate(List::new(items), heap)
+                List::allocate(items, heap)
             }
             StaticStrings::Parts => {
                 let parts = self.parts();
@@ -548,7 +571,7 @@ impl Path {
                 for part in parts {
                     items.push(Value::from_str(part, heap));
                 }
-                allocate_tuple(items, heap)
+                Tuple::allocate(items, heap)
             }
             StaticStrings::Anchor => Value::from_str(self.anchor(), heap),
             StaticStrings::Drive => Value::from_str(self.drive(), heap),
@@ -708,14 +731,14 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithName)]
     fn with_name<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            let name_val = args.get_one_arg("with_name", vm.heap)?;
+            let PathWithNameArgs { name: name_val } = PathWithNameArgs::from_args(args, vm)?;
             defer_drop!(name_val, vm);
             let name = name_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)
                 .with_name(&name)
                 .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-            Ok(Value::allocate(Path::new(result), vm.heap))
+            Ok(Path::allocate(result, vm.heap))
         })
         .map(CallResult::Value)
     }
@@ -723,14 +746,14 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithStem)]
     fn with_stem<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            let stem_val = args.get_one_arg("with_stem", vm.heap)?;
+            let PathWithStemArgs { stem: stem_val } = PathWithStemArgs::from_args(args, vm)?;
             defer_drop!(stem_val, vm);
             let stem = stem_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)
                 .with_stem(&stem)
                 .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-            Ok(Value::allocate(Path::new(result), vm.heap))
+            Ok(Path::allocate(result, vm.heap))
         })
         .map(CallResult::Value)
     }
@@ -738,14 +761,14 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithSuffix)]
     fn with_suffix<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            let suffix_val = args.get_one_arg("with_suffix", vm.heap)?;
+            let PathWithSuffixArgs { suffix: suffix_val } = PathWithSuffixArgs::from_args(args, vm)?;
             defer_drop!(suffix_val, vm);
             let suffix = suffix_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)
                 .with_suffix(&suffix)
                 .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-            Ok(Value::allocate(Path::new(result), vm.heap))
+            Ok(Path::allocate(result, vm.heap))
         })
         .map(CallResult::Value)
     }
@@ -921,7 +944,6 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
                 )),
             });
         }
-        let path = Path::new(vm.cwd.to_string());
-        Ok(CallResult::Value(Value::allocate(path, vm.heap)))
+        Ok(CallResult::Value(Path::allocate(vm.cwd.to_string(), vm.heap)))
     }
 }

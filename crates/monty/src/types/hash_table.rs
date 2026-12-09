@@ -186,7 +186,7 @@ impl<E: TableEntry> PyHashTable<E> {
 
     /// Visits live entries without Python callbacks, polling across physical slots, including tombstones.
     #[inline]
-    fn for_each_copy_entry(&self, tracker: &ResourceTracker, visit: impl FnMut(&E)) -> RunResult<()> {
+    pub(crate) fn for_each_copy_entry(&self, tracker: &ResourceTracker, visit: impl FnMut(&E)) -> RunResult<()> {
         let dense = self.entries.len() == self.len();
         // Dense tables need neither tombstone checks nor a remaining-entry counter.
         match (tracker.has_time_limit(), dense) {
@@ -641,8 +641,7 @@ pub(crate) trait TableProbe<'h>: TableSource<'h> {
     ///
     /// Candidates are snapshotted so `py_eq` can run without the bucket borrow
     /// held, and revalidated either side of it: only one that moved restarts
-    /// the probe, as in CPython's `lookdict`. Restarts poll the limits, since
-    /// each callback restarts the VM's dispatch countdown.
+    /// the probe, as in CPython's `lookdict`. Restarts poll the limits.
     ///
     /// The returned slot is valid only until the next call into the VM.
     fn find_index(&self, key: &Value, hash: u64, vm: &mut VM<'h>) -> RunResult<Option<Slot>>;
@@ -752,10 +751,7 @@ fn probe_after_compare<'h>(
     let mut compared_ids: AHashSet<Identity> = compared.iter().map(Value::id).collect();
 
     loop {
-        // Polled up front so every entry checks the limits at least once:
-        // the comparisons that brought us here ran user code, restarting
-        // the VM dispatch countdown, so no checkpoint fires otherwise —
-        // including on the no-mutation pass that returns `Missing`.
+        // Check before rebuilding the candidate buffers, even on the last pass.
         vm.heap.tracker().check_memory_time()?;
         let (candidate_indices, candidate_keys) = probe_candidates(source, hash, vm);
         defer_drop!(candidate_keys, vm);

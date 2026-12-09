@@ -860,6 +860,11 @@ except (FileExistsError, IsADirectoryError, NotADirectoryError, PermissionError)
     pass
 
 
+# === OSError aliases ===
+assert_type(IOError('read failed'), OSError)
+assert_type(EnvironmentError('access failed'), OSError)
+
+
 # === annotationlib ===
 def annotated(x: int) -> str:
     return str(x)
