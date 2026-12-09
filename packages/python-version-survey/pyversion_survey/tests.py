@@ -32,17 +32,19 @@ def python(version: str) -> str:
 
 
 def run_python(version: str, code: str, timeout: float = 10) -> tuple[bool, str]:
-    """Run code with `python -I` in an empty directory: whether it exited 0, and its stdout and stderr."""
+    """Run code with `python -I`, an empty environment and an empty directory: whether it exited 0, and its output."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'program.py'
         path.write_text(code)
         try:
             p = subprocess.run(
-                [python(version), '-I', path.name], cwd=tmp, capture_output=True, text=True, timeout=timeout
+                [python(version), '-I', path.name], cwd=tmp, env={}, capture_output=True, text=True, timeout=timeout
             )
         except subprocess.TimeoutExpired:
             return False, 'timeout'
-        return p.returncode == 0, p.stdout + p.stderr
+        # drop the random directory from warnings and tracebacks, so output is the same from run to run
+        output = (p.stdout + p.stderr).replace(f'{Path(tmp).resolve()}/', '').replace(f'{tmp}/', '')
+        return p.returncode == 0, output
 
 
 # ---------------------------------------------------------------------------------------------------- 1. survey
@@ -120,7 +122,7 @@ under real CPython 3.14 and 3.15. Return only code in each field, no Markdown fe
 # each feature: the version it arrived in, and a pattern the snippet must contain so it shows it used the feature
 FEATURES: dict[str, tuple[str, str]] = {
     'type_statement': ('3.12', r'^\s*type\s+\w+.*=.*$'),
-    'deprecated_decorator': ('3.13', r'deprecated'),
+    'deprecated_decorator': ('3.13', r'@(\w+\.)*deprecated\b'),
     'type_param_default': ('3.13', r'\[\s*\w+\s*=\s*\w+'),
     'template_string': ('3.14', r'\bt["\']'),
     'except_without_parens': ('3.14', r'except\*?\s+\w+\s*,\s*\w+\s*:'),
@@ -141,8 +143,8 @@ def strip_fences(code: str) -> str:
 
 
 def check_snippet(feature: str, code: str) -> dict[str, object]:
-    """Passes when the snippet uses the feature, runs on the version it arrived in, and (for 3.15 features)
-    fails on 3.14, which shows the snippet needs 3.15."""
+    """Passes when the snippet uses the feature, runs on 3.14 (3.15 for a 3.15 feature), and (for 3.15 features)
+    fails or prints something else on 3.14, which shows the snippet needs 3.15."""
     version, pattern = FEATURES[feature]
     code = strip_fences(code)
     uses = re.search(pattern, code, re.MULTILINE) is not None
@@ -150,8 +152,9 @@ def check_snippet(feature: str, code: str) -> dict[str, object]:
     ok, output = run_python(run_on, code)
     passed = uses and ok
     if version == '3.15' and passed:
-        older_ok, _ = run_python('3.14', code)
-        passed = not older_ok
+        # a snippet that falls back to other code on 3.14 still shows the model knows the 3.15 syntax
+        older_ok, older_output = run_python('3.14', code)
+        passed = not older_ok or older_output != output
     return {'version': version, 'passed': passed, 'uses_feature': uses, 'ran': ok, 'output': output[-1500:]}
 
 

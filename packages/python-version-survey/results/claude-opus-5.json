@@ -96,7 +96,7 @@
       "passed": false,
       "uses_feature": false,
       "ran": false,
-      "output": "  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpppcyuu8w/program.py\", line 4\n    except ValueError, TypeError as e:\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: multiple exception types must be parenthesized when using 'as'\n"
+      "output": "  File \"program.py\", line 4\n    except ValueError, TypeError as e:\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: multiple exception types must be parenthesized when using 'as'\n"
     },
     "deferred_annotations": {
       "code": "import annotationlib\n\ndef make(x: Later) -> Later:\n    return x\n\nclass Later:\n    pass\n\nprint(annotationlib.get_annotations(make, format=annotationlib.Format.VALUE))\nprint(annotationlib.get_annotations(make, format=annotationlib.Format.STRING))",

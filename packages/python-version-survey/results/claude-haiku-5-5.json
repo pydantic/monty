@@ -65,7 +65,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "1\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpqhyz3s24/program.py:5: DeprecationWarning: use g instead\n  print(f())\n"
+      "output": "1\nprogram.py:5: DeprecationWarning: use g instead\n  print(f())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, v: T):\n        self.v = v\nprint(Box.__type_params__[0].__default__, Box(1).v)",

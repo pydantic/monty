@@ -81,7 +81,7 @@ async def run_model(model: str, which: list[str], force: bool, sem: asyncio.Sema
     data = load(model)
     for test in which:
         saved = {} if force or 'error' in data.get(test, {'error': 1}) else data[test]
-        if saved and test != 'explain':
+        if saved and (test != 'explain' or saved.keys() >= tests.cases().keys()):
             continue
         try:
             if test == 'explain':

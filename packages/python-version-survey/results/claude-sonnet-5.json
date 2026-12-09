@@ -58,7 +58,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "42\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpq_bitq87/program.py:7: DeprecationWarning: use new_func instead\n  print(old_func())\n"
+      "output": "42\nprogram.py:7: DeprecationWarning: use new_func instead\n  print(old_func())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, value: T = None):\n        self.value = value\n\nb = Box()\nprint(b.value, Box.__type_params__)",
@@ -82,7 +82,7 @@
       "passed": false,
       "uses_feature": false,
       "ran": false,
-      "output": "  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmphfzzrq18/program.py\", line 3\n    except ValueError, TypeError as e:\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: multiple exception types must be parenthesized when using 'as'\n"
+      "output": "  File \"program.py\", line 3\n    except ValueError, TypeError as e:\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: multiple exception types must be parenthesized when using 'as'\n"
     },
     "deferred_annotations": {
       "code": "class Node:\n    next: Later\n\nclass Later:\n    pass\n\nimport annotationlib\nprint(annotationlib.get_annotations(Node, format=annotationlib.Format.STRING))",

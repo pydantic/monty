@@ -115,7 +115,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "{'x': ForwardRef('Later', owner=<function f at 0x105d0f1c0>), 'return': ForwardRef('Later', owner=<function f at 0x105d0f1c0>)}\n{'x': <class '__main__.Later'>, 'return': <class '__main__.Later'>}\n"
+      "output": "{'x': ForwardRef('Later', owner=<function f at 0x10a5c71c0>), 'return': ForwardRef('Later', owner=<function f at 0x10a5c71c0>)}\n{'x': <class '__main__.Later'>, 'return': <class '__main__.Later'>}\n"
     },
     "lazy_import": {
       "code": "lazy import json\n\nprint(json.dumps({\"lazy\": True}))",

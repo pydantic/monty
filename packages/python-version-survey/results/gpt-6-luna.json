@@ -57,7 +57,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "old\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpe944lgcv/program.py:5: DeprecationWarning: use replacement instead\n  print(old_function())\n"
+      "output": "old\nprogram.py:5: DeprecationWarning: use replacement instead\n  print(old_function())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, value: T):\n        self.value = value\nprint(Box(42).value)",

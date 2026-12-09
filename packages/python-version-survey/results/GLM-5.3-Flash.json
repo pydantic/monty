@@ -63,7 +63,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "3\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpqkrncyv2/program.py:10: DeprecationWarning: Use new_api() instead\n  print(old_api(2))\n"
+      "output": "3\nprogram.py:10: DeprecationWarning: Use new_api() instead\n  print(old_api(2))\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, item: T) -> None:\n        self.item = item\n\n    def get(self) -> T:\n        return self.item\n\nprint(Box(3).get(), Box(\"hi\").get())",

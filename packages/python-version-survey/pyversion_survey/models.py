@@ -69,7 +69,7 @@ def select(specs: list[str]) -> list[str]:
     every = TIER1 + TIER2
     chosen: list[str] = []
     for spec in specs:
-        found = SETS.get(spec) or tuple(m for m in every if spec in m) or (spec,)
+        found = SETS.get(spec) or ((spec,) if spec in every else tuple(m for m in every if spec in m)) or (spec,)
         chosen.extend(m for m in found if m not in chosen)
     return chosen
 

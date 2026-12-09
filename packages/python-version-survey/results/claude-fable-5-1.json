@@ -124,7 +124,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "[1, 2, 3, 4, 5, 6]\n{'a', 'c', 'b'}\n"
+      "output": "[1, 2, 3, 4, 5, 6]\n{'c', 'b', 'a'}\n"
     },
     "frozendict": {
       "code": "fd = frozendict({\"a\": 1, \"b\": 2})\nprint(fd[\"a\"], len(fd), sorted(fd))\nprint(hash(fd) == hash(frozendict({\"b\": 2, \"a\": 1})))\ntry:\n    fd[\"c\"] = 3\nexcept TypeError as e:\n    print(\"immutable:\", e)\nprint({fd: \"used as key\"}[fd])",

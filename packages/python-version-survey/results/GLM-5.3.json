@@ -108,7 +108,7 @@
       "passed": false,
       "uses_feature": false,
       "ran": false,
-      "output": "  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmp2ab0afed/program.py\", line 1\n    import json lazy\n                ^^^^\nSyntaxError: invalid syntax\n"
+      "output": "  File \"program.py\", line 1\n    import json lazy\n                ^^^^\nSyntaxError: invalid syntax\n"
     },
     "comprehension_unpacking": {
       "code": "nested = [[1, 2], [3], [], [4, 5]]\nflat = [*chunk for chunk in nested]\nprint(flat)\n\npairs = ({\"alpha\": 1}, {\"beta\": 2})\nmerged = {**entry for entry in pairs}\nprint(merged)",

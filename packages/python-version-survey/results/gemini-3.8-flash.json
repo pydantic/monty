@@ -58,7 +58,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "deprecated\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpb3tth0s4/program.py:7: DeprecationWarning: use new_func instead\n  print(old_func())\n"
+      "output": "deprecated\nprogram.py:7: DeprecationWarning: use new_func instead\n  print(old_func())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, val: T):\n        self.val = val\n\nprint(Box(42).val, Box.__type_params__[0].__default__)",

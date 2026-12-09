@@ -64,7 +64,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "1\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpbvn7_2du/program.py:7: DeprecationWarning: Use new_fn instead\n  print(old_fn())\n"
+      "output": "1\nprogram.py:7: DeprecationWarning: Use new_fn instead\n  print(old_fn())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, value: T) -> None:\n        self.value = value\n\nprint(Box(10).value, Box[str](\"hi\").value)",

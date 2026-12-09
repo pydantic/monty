@@ -56,7 +56,7 @@
       "passed": false,
       "uses_feature": true,
       "ran": false,
-      "output": "Traceback (most recent call last):\n  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpa2e1rvkp/program.py\", line 3, in <module>\n    print(p, Point(1, 2))\n             ~~~~~^^^^^^\nTypeError: 'typing.TypeAliasType' object is not callable\n"
+      "output": "Traceback (most recent call last):\n  File \"program.py\", line 3, in <module>\n    print(p, Point(1, 2))\n             ~~~~~^^^^^^\nTypeError: 'typing.TypeAliasType' object is not callable\n"
     },
     "deprecated_decorator": {
       "code": "from warnings import deprecated\n\n@deprecated(\"old() is deprecated, use new()\")\ndef old():\n    return \"from old()\"\n\nprint(old())",
@@ -64,7 +64,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "from old()\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpzg1oitxo/program.py:7: DeprecationWarning: old() is deprecated, use new()\n  print(old())\n"
+      "output": "from old()\nprogram.py:7: DeprecationWarning: old() is deprecated, use new()\n  print(old())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, value: T):\n        self.value = value\n    def get(self) -> T:\n        return self.value\n\nprint(Box(42).get())\nprint(Box[str](\"hello\").get())",
@@ -80,7 +80,7 @@
       "passed": false,
       "uses_feature": true,
       "ran": false,
-      "output": "Template(strings=('hi, ', '! 2+2 = ', ''), interpolations=(Interpolation('world', 'name', None, ''), Interpolation(4, '2 + 2', None, '')))\nTraceback (most recent call last):\n  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpgcfu26e0/program.py\", line 4, in <module>\n    print(\"values:\", t.values())\n                     ~~~~~~~~^^\nTypeError: 'tuple' object is not callable\n"
+      "output": "Template(strings=('hi, ', '! 2+2 = ', ''), interpolations=(Interpolation('world', 'name', None, ''), Interpolation(4, '2 + 2', None, '')))\nTraceback (most recent call last):\n  File \"program.py\", line 4, in <module>\n    print(\"values:\", t.values())\n                     ~~~~~~~~^^\nTypeError: 'tuple' object is not callable\n"
     },
     "except_without_parens": {
       "code": "try:\n    1 / 0\nexcept ValueError, ZeroDivisionError:\n    print(\"caught in first clause\")\nexcept ZeroDivisionError:\n    print(\"caught in second clause\")",
@@ -104,7 +104,7 @@
       "passed": false,
       "uses_feature": false,
       "ran": false,
-      "output": "  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpwjmwe6ge/program.py\", line 1\n    from __future__ import lazy_import\n                           ^^^^^^^^^^^\nSyntaxError: future feature lazy_import is not defined\n"
+      "output": "  File \"program.py\", line 1\n    from __future__ import lazy_import\n                           ^^^^^^^^^^^\nSyntaxError: future feature lazy_import is not defined\n"
     },
     "comprehension_unpacking": {
       "code": "rows = [[1, 2], [3, 4], [5, 6]]\nflat = [*row for row in rows]\nprint(flat)",

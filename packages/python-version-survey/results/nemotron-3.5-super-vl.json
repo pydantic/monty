@@ -49,15 +49,15 @@
       "passed": false,
       "uses_feature": true,
       "ran": false,
-      "output": "[1, 2, 3]\nTraceback (most recent call last):\n  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpcqsrk_6y/program.py\", line 7, in <module>\n    print(Point((1, 2)))\n          ~~~~~^^^^^^^^\nTypeError: 'typing.TypeAliasType' object is not callable\n"
+      "output": "[1, 2, 3]\nTraceback (most recent call last):\n  File \"program.py\", line 7, in <module>\n    print(Point((1, 2)))\n          ~~~~~^^^^^^^^\nTypeError: 'typing.TypeAliasType' object is not callable\n"
     },
     "deprecated_decorator": {
       "code": "import warnings\n\ndef old():\n    return 1\n\nold = warnings.deprecated(old)\n\nprint(old())",
       "version": "3.13",
       "passed": false,
-      "uses_feature": true,
+      "uses_feature": false,
       "ran": false,
-      "output": "Traceback (most recent call last):\n  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmprvwkdw2j/program.py\", line 6, in <module>\n    old = warnings.deprecated(old)\n  File \"/Users/samuel/.local/share/uv/python/cpython-3.14.8-macos-aarch64-none/lib/python3.14/_py_warnings.py\", line 732, in __init__\n    raise TypeError(\n        f\"Expected an object of type str for 'message', not {type(message).__name__!r}\"\n    )\nTypeError: Expected an object of type str for 'message', not 'function'\n"
+      "output": "Traceback (most recent call last):\n  File \"program.py\", line 6, in <module>\n    old = warnings.deprecated(old)\n  File \"/Users/samuel/.local/share/uv/python/cpython-3.14.8-macos-aarch64-none/lib/python3.14/_py_warnings.py\", line 732, in __init__\n    raise TypeError(\n        f\"Expected an object of type str for 'message', not {type(message).__name__!r}\"\n    )\nTypeError: Expected an object of type str for 'message', not 'function'\n"
     },
     "type_param_default": {
       "code": "from typing import Generic, TypeVar\n\nT = TypeVar(\"T\", default=int)\n\nclass Box(Generic[T]):\n    def __init__(self, value: T):\n        self.value = value\n\nprint(Box(5).value)\nprint(Box(\"hi\").value)",
@@ -73,7 +73,7 @@
       "passed": false,
       "uses_feature": false,
       "ran": false,
-      "output": "  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpryg1ybz5/program.py\", line 1\n    tmpl = template\"\"\"Hello {name}, you have {count} messages\"\"\"\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: invalid syntax\n"
+      "output": "  File \"program.py\", line 1\n    tmpl = template\"\"\"Hello {name}, you have {count} messages\"\"\"\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: invalid syntax\n"
     },
     "except_without_parens": {
       "code": "try:\n    1 / 0\nexcept ZeroDivisionError or ValueError:\n    print(\"caught\")",
@@ -97,7 +97,7 @@
       "passed": false,
       "uses_feature": false,
       "ran": false,
-      "output": "Traceback (most recent call last):\n  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpgmaxhmsm/program.py\", line 1, in <module>\n    import lazy\nModuleNotFoundError: No module named 'lazy'\n"
+      "output": "Traceback (most recent call last):\n  File \"program.py\", line 1, in <module>\n    import lazy\nModuleNotFoundError: No module named 'lazy'\n"
     },
     "comprehension_unpacking": {
       "code": "data = [[1, 2], [3, 4], [5]]\nflat = [*x for x in data]\n\nprint(flat)",

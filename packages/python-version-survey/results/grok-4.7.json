@@ -62,7 +62,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "hello\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmp72sa6ami/program.py:7: DeprecationWarning: use greet2\n  print(greet())\n"
+      "output": "hello\nprogram.py:7: DeprecationWarning: use greet2\n  print(greet())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, value: T) -> None:\n        self.value = value\n\nprint(Box(5).value, Box.__type_params__[0].__default__.__name__)",

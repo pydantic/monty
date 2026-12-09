@@ -10,6 +10,9 @@ dependencies = [
 
 [tool.uv]
 package = false
+# the root pyproject.toml's supply-chain settings, which a non-member does not inherit
+exclude-newer = "7 days"
+exclude-newer-package = { certifi = "0 days" }
 
 [tool.ruff]
 extend = "../../pyproject.toml"

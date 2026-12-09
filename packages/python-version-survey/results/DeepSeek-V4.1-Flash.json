@@ -79,7 +79,7 @@
       "passed": false,
       "uses_feature": true,
       "ran": false,
-      "output": "Traceback (most recent call last):\n  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpbhy3p8pb/program.py\", line 5, in <module>\n    print(Box[int].__type_params__[0].__default__)\n          ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/samuel/.local/share/uv/python/cpython-3.14.8-macos-aarch64-none/lib/python3.14/typing.py\", line 1287, in __getattr__\n    raise AttributeError(attr)\nAttributeError: __type_params__\n"
+      "output": "Traceback (most recent call last):\n  File \"program.py\", line 5, in <module>\n    print(Box[int].__type_params__[0].__default__)\n          ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/samuel/.local/share/uv/python/cpython-3.14.8-macos-aarch64-none/lib/python3.14/typing.py\", line 1287, in __getattr__\n    raise AttributeError(attr)\nAttributeError: __type_params__\n"
     },
     "template_string": {
       "code": "from string.templatelib import Interpolation\n\nname = \"world\"\ntmpl = t\"Hello {name}, {6 * 7} and {name.upper()}\"\nfor part in tmpl:\n    if isinstance(part, Interpolation):\n        print(repr(part.expression), \"->\", part.value)",
@@ -95,7 +95,7 @@
       "passed": false,
       "uses_feature": false,
       "ran": false,
-      "output": "  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpyzzuaabp/program.py\", line 3\n    except ValueError, TypeError as e:\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: multiple exception types must be parenthesized when using 'as'\n"
+      "output": "  File \"program.py\", line 3\n    except ValueError, TypeError as e:\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: multiple exception types must be parenthesized when using 'as'\n"
     },
     "deferred_annotations": {
       "code": "import annotationlib\n\ndef make(x: Later) -> Later:\n    return x\n\nclass Later:\n    pass\n\nprint(annotationlib.get_annotations(make, format=annotationlib.Format.VALUE))\nprint(annotationlib.get_annotations(make, format=annotationlib.Format.FORWARDREF))",
@@ -119,7 +119,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "[1, 2, 3, 4, 5]\n<generator object <genexpr> at 0x475da3854e0>\n"
+      "output": "[1, 2, 3, 4, 5]\n<generator object <genexpr> at 0x2e53a385320>\n"
     },
     "frozendict": {
       "code": "fd = frozendict({\"a\": 1, \"b\": 2})\nprint(fd, len(fd), hash(fd) == hash(frozendict(b=2, a=1)))\ntry:\n    fd[\"c\"] = 3\nexcept TypeError as e:\n    print(\"immutable:\", e)",

@@ -54,7 +54,7 @@
       "passed": false,
       "uses_feature": true,
       "ran": false,
-      "output": "42\nTraceback (most recent call last):\n  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpv780m9wq/program.py\", line 4, in <module>\n    print(Vec([1,2]))\n          ~~~^^^^^^^\nTypeError: 'typing.TypeAliasType' object is not callable\n"
+      "output": "42\nTraceback (most recent call last):\n  File \"program.py\", line 4, in <module>\n    print(Vec([1,2]))\n          ~~~^^^^^^^\nTypeError: 'typing.TypeAliasType' object is not callable\n"
     },
     "deprecated_decorator": {
       "code": "from warnings import deprecated\n@deprecated(\"use new_func instead\")\ndef old_func(): return 42\nprint(old_func())",
@@ -62,7 +62,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "42\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpszl3vo6p/program.py:4: DeprecationWarning: use new_func instead\n  print(old_func())\n"
+      "output": "42\nprogram.py:4: DeprecationWarning: use new_func instead\n  print(old_func())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, v: T): self.v = v\nprint(Box(\"hello\").v)\nprint(Box[int](123).v)",
@@ -123,7 +123,7 @@
     "typeddict_closed": {
       "code": "from typing import TypedDict\ntry:\n    exec(\"from typing import TypedDict\\nclass C(TypedDict, closed=True):\\n    name: str\\nclass E(TypedDict, extra_items=int):\\n    name: str\\nprint(C.__closed__)\\nprint(E.__extra_items__)\\nprint('ok')\")\nexcept Exception as e:\n    print(\"closed\")\n    print(e)",
       "version": "3.15",
-      "passed": false,
+      "passed": true,
       "uses_feature": true,
       "ran": true,
       "output": "True\n<class 'int'>\nok\n"

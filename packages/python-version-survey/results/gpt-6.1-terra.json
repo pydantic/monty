@@ -58,7 +58,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "42\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpar4q9o7t/program.py:7: DeprecationWarning: Use new_function instead\n  print(old_function())\n"
+      "output": "42\nprogram.py:7: DeprecationWarning: Use new_function instead\n  print(old_function())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, value: T):\n        self.value = value\n\nprint(Box(42).value, Box.__type_params__[0].__default__)",
@@ -82,7 +82,7 @@
       "passed": false,
       "uses_feature": false,
       "ran": false,
-      "output": "  File \"/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpo5tono2b/program.py\", line 3\n    except ValueError, TypeError as error:\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: multiple exception types must be parenthesized when using 'as'\n"
+      "output": "  File \"program.py\", line 3\n    except ValueError, TypeError as error:\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: multiple exception types must be parenthesized when using 'as'\n"
     },
     "deferred_annotations": {
       "code": "import annotationlib\n\ndef make() -> Later:\n    return Later()\n\nclass Later:\n    pass\n\nprint(annotationlib.get_annotations(make))",
@@ -114,7 +114,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "1 -4948755928927726387\n"
+      "output": "1 370603466369883161\n"
     },
     "typeddict_closed": {
       "code": "from typing import TypedDict\n\nclass Closed(TypedDict, closed=True):\n    name: str\n\nclass WithExtras(TypedDict, extra_items=int):\n    name: str\n\nprint(Closed(name=\"Ada\"), WithExtras(name=\"Bob\", score=5))",

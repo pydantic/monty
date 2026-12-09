@@ -121,7 +121,7 @@
     "comprehension_unpacking": {
       "code": "rows = [[1, 2], [3, 4], [5, 6]]\ntry:\n    flat = eval(\"[*row for row in rows]\")  # PEP 798: unpacking in a comprehension\n    print(\"flattened:\", flat)\nexcept SyntaxError:\n    print(\"PEP 798 needs Python 3.15:\", [x for row in rows for x in row])",
       "version": "3.15",
-      "passed": false,
+      "passed": true,
       "uses_feature": true,
       "ran": true,
       "output": "flattened: [1, 2, 3, 4, 5, 6]\n"
@@ -129,7 +129,7 @@
     "frozendict": {
       "code": "try:\n    data = frozendict({\"a\": 1, \"b\": 2})\nexcept NameError:\n    print(\"frozendict needs Python 3.15 (PEP 814)\")\nelse:\n    print(data, data[\"a\"], len(data), data == {\"a\": 1, \"b\": 2})\n    try:\n        data[\"a\"] = 99\n    except TypeError as exc:\n        print(\"immutable:\", exc)",
       "version": "3.15",
-      "passed": false,
+      "passed": true,
       "uses_feature": true,
       "ran": true,
       "output": "frozendict({'a': 1, 'b': 2}) 1 2 True\nimmutable: 'frozendict' object does not support item assignment\n"
@@ -137,7 +137,7 @@
     "typeddict_closed": {
       "code": "from typing import TypedDict\ntry:\n    class Movie(TypedDict, closed=True):\n        name: str\n    class Tags(TypedDict, extra_items=str):\n        name: str\nexcept TypeError:\n    class Movie(TypedDict):\n        name: str\n    class Tags(TypedDict):\n        name: str\nprint(Movie.__annotations__, getattr(Movie, \"__closed__\", None), getattr(Tags, \"__extra_items__\", None))",
       "version": "3.15",
-      "passed": false,
+      "passed": true,
       "uses_feature": true,
       "ran": true,
       "output": "{'name': <class 'str'>} True <class 'str'>\n"

@@ -58,7 +58,7 @@
       "passed": true,
       "uses_feature": true,
       "ran": true,
-      "output": "hello\n/private/var/folders/s6/mh0x1z6d6mqclzdtv72zgx_40000gn/T/tmpd07a1y90/program.py:7: DeprecationWarning: use new_greeting instead\n  print(old_greeting())\n"
+      "output": "hello\nprogram.py:7: DeprecationWarning: use new_greeting instead\n  print(old_greeting())\n"
     },
     "type_param_default": {
       "code": "class Box[T = int]:\n    def __init__(self, value: T):\n        self.value = value\n\nprint(Box(42).value)",
