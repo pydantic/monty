@@ -1984,9 +1984,7 @@ impl Value {
     /// the count reaches zero. For Closure variants, this decrements ref counts on all
     /// captured cells.
     ///
-    /// Takes `ContainsHeap` to allow directly passing the `VM` in many contexts. Where
-    /// borrow checking creates conflicts, it may be preferred to pass `&mut Heap` directly
-    /// (e.g. as `vm.heap` / `self.heap` etc.).
+    /// Pass `vm.heap` instead of `vm` when cleanup must leave other VM fields borrowed.
     ///
     /// # Important
     /// This method MUST be called before overwriting a namespace slot or discarding
