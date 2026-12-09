@@ -999,6 +999,20 @@ impl Value {
             .unwrap_or_else(|| self.py_type(vm).name(vm.heap, vm.interns))
     }
 
+    /// Borrows even heap-backed names while the caller formats a diagnostic.
+    pub(crate) fn py_type_name_ref<'a>(&self, vm: &'a VM<'_>) -> &'a str {
+        if let Self::Ref(id) = self
+            && let HeapData::NamedTuple(tuple) = vm.heap.get(*id)
+        {
+            return tuple.name_either().as_str(vm.heap, vm.interns);
+        }
+        match self.py_type(vm) {
+            TypeRef::Native(Type::Random) => "Random",
+            TypeRef::Native(ty) => ty.name(),
+            ty @ TypeRef::Class(_) => ty.dunder_name_ref(vm.heap, vm.interns),
+        }
+    }
+
     /// [`py_type_name`](Self::py_type_name) for contexts without a `&VM` —
     /// notably the macro-generated `from_args` bodies, which are passed
     /// `heap` + `interns` instead (mirrors [`py_type_heap`](Self::py_type_heap)).
