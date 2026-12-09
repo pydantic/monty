@@ -200,6 +200,19 @@ check(
 )
 check(TypeError, 'BytesIO.truncate() takes no keyword arguments', lambda: BytesIO().truncate(size=1))
 
+
+b = BytesIO(b'abc')
+
+
+class ClosingTruncateIndex:
+    def __index__(self):
+        b.close()
+        return 0
+
+
+check(ValueError, 'I/O operation on closed file.', lambda: b.truncate(ClosingTruncateIndex()))
+assert b.closed
+
 # === attributes and capability checks ===
 b = BytesIO()
 assert b.readable() is True

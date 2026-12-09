@@ -6,6 +6,9 @@ It extracts `Lib/test`, the license, and the listed support files into `work/gen
 Both directories are gitignored.
 `make test-cases` does not need these files.
 
+Use the CPython release in [`.github/cpython-test-version`](../../../../.github/cpython-test-version) for both test commands.
+Set `PYO3_PYTHON` to that interpreter's executable if your shell uses a different Python.
+
 To run a single suite, run `make prepare-cpython-tests` first, then use:
 
 ```sh

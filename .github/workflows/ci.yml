@@ -162,7 +162,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version-file: .python-version
+          python-version-file: .github/cpython-test-version
 
       - run: rustc --version --verbose
       - run: python3 -V
@@ -226,7 +226,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version-file: .python-version
+          python-version-file: .github/cpython-test-version
 
       - run: rustc --version --verbose
       - run: python3 -V
@@ -529,7 +529,7 @@ jobs:
       - name: set up python
         uses: actions/setup-python@v7.1.0
         with:
-          python-version-file: .python-version
+          python-version-file: .github/cpython-test-version
 
       - run: cargo test -p monty --features memory-model-checks
       # monty-fs does host filesystem I/O, so its mount/path-security tests must

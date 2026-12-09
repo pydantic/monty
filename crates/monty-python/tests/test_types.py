@@ -830,7 +830,7 @@ def test_namedtuple_keeps_type_name_back_into_sandbox(monty_run: RunMonty):
     p = monty_run('import sys\nsys.version_info')
     assert monty_run('import sys\n(repr(p), p.major, p == sys.version_info)', inputs={'p': p}) == snapshot(
         (
-            "sys.version_info(major=3, minor=15, micro=2, releaselevel='final', serial=0)",
+            "sys.version_info(major=3, minor=15, micro=3, releaselevel='final', serial=0)",
             3,
             True,
         )

@@ -9,7 +9,9 @@ use std::{fmt::Write, ops::Range};
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
-use super::{buffer_growth, non_negative, optional_size, position_value, seek_args, unsupported_no_args};
+use super::{
+    buffer_growth, non_negative, optional_size, position_value, seek_args, truncate_size, unsupported_no_args,
+};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
@@ -447,10 +449,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
         ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => self.get(vm.heap).pos,
-            Some(size) => {
-                let size = size.as_ssize_index(vm)?;
-                usize::try_from(size).map_err(|_| ExcType::value_error(format!("negative size value {size}")))?
-            }
+            Some(size) => truncate_size(size, "size", vm)?,
         };
         let stream = self.get_mut(vm.heap);
         ensure_open(stream)?;

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     buffer_growth,
     newline::{Newline, SeenNewlines, translate_newlines},
-    non_negative, optional_size, position_value, seek_args, stream_position, unsupported_no_args,
+    non_negative, optional_size, position_value, seek_args, stream_position, truncate_size, unsupported_no_args,
 };
 use crate::{
     args::{ArgValues, FromArgs},
@@ -635,10 +635,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => self.get(vm.heap).pos,
-            Some(size) => {
-                let size = size.as_ssize_index(vm)?;
-                usize::try_from(size).map_err(|_| ExcType::value_error(format!("negative pos value {size}")))?
-            }
+            Some(size) => truncate_size(size, "pos", vm)?,
         };
         let stream = self.get_mut(vm.heap);
         ensure_open(stream)?;
