@@ -468,6 +468,14 @@ impl<'h> VM<'h> {
         this.call_function(callable, args)?.finish_synchronously(this)
     }
 
+    /// Reserves native stack depth before a synchronous call that may recurse during dispatch.
+    pub(crate) fn evaluate_call(&mut self, call: impl FnOnce(&mut Self) -> RunResult<CallResult>) -> RunResult<Value> {
+        self.enter_run_reentry()?;
+        let mut guard = RunReentryGuard::new(self);
+        let vm = &mut *guard;
+        call(vm)?.finish_synchronously(vm)
+    }
+
     /// Converts a direct call suspension into a specific synchronous-context error.
     #[cold]
     pub(super) fn unsupported_call_result(&mut self, result: CallResult) -> RunError {

@@ -19,6 +19,7 @@ use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     builtins::open::builtin_open,
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
@@ -27,7 +28,7 @@ use crate::{
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
+        LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
         dir_scan::{glob_call, walk_call},
         str::{PyStr, StringRepr},
     },
@@ -595,9 +596,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     /// Orders by `/`-separated parts, as CPython does, so `/a/b` sorts before `/a-b`.
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        let (a, b) = (self.get(vm.heap).as_str(), other.get(vm.heap).as_str());
-        Ok(CmpOrder::Ordered(a.split('/').cmp(b.split('/'))))
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else if let Some(other) = other.get_as::<Path>(vm.heap) {
+            let (a, b) = (self.get(vm.heap).as_str(), other.as_str());
+            Ok(op.apply(Some(a.split('/').cmp(b.split('/')))))
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

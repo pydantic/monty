@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     cell::Cell,
-    cmp::Ordering,
     collections::hash_map::DefaultHasher,
     fmt::Write,
     hash::{Hash, Hasher},
@@ -28,11 +27,12 @@ use monty_macros::pyattrs;
 ///
 /// This type is used for `sys.version_info` and similar structured tuples where
 /// named access improves usability and readability.
-use super::{CmpOrder, PyTrait, tuple::TupleIterator};
+use super::{PyTrait, tuple::TupleIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     builtins::{BuiltinsFunctions, type_::builtin_type_mro},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
+    comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -256,6 +256,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         self.get(vm.heap).items[index].clone_with_heap(vm)
     }
 
+    /// Clones the items into owned storage after preflighting the allocation.
     pub(crate) fn cloned_items<Items: Extend<Value>>(
         &self,
         vm: &VM<'h>,
@@ -301,6 +302,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         if self.get(vm.heap).len() != other.get(vm.heap).as_slice().len() {
             return Ok(false);
         }
+        vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
@@ -311,6 +313,32 @@ impl<'h> HeapRead<'h, NamedTuple> {
             }
         }
         Ok(true)
+    }
+
+    /// Orders tuple-like values without copying either sequence up front.
+    fn compare_items(
+        &self,
+        other_len: usize,
+        clone_other: impl Fn(usize, &mut VM<'h>) -> Value,
+        op: RichCompareOp,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let len = self.get(vm.heap).len();
+        let shared_len = len.min(other_len);
+        vm.heap.tracker().check_time()?;
+        let iter = self.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some((i, a)) = iter.next_with_index(vm)? {
+            if i >= shared_len {
+                break;
+            }
+            let b = clone_other(i, vm);
+            defer_drop!(b, vm);
+            if !a.py_eq_for_ordering(b, vm)? {
+                return a.py_richcompare(b, op, vm);
+            }
+        }
+        Ok(op.apply(Some(len.cmp(&other_len))))
     }
 }
 
@@ -512,6 +540,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
                 if self.get(vm.heap).len() != other.get(vm.heap).len() {
                     return Ok(Some(false));
                 }
+                vm.heap.tracker().check_time()?;
                 let iter = self.iter(vm)?;
                 defer_drop_mut!(iter, vm);
                 while let Some((i, a)) = iter.next_with_index(vm)? {
@@ -525,6 +554,24 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             }
             Some(HeapReadOutput::Tuple(other)) => Ok(Some(self.eq_tuple(&other, vm)?)),
             _ => Ok(None),
+        }
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
+        }
+        match other.read_heap(vm) {
+            Some(HeapReadOutput::NamedTuple(other)) => {
+                self.compare_items(other.get(vm.heap).len(), |i, vm| other.clone_item(i, vm), op, vm)
+            }
+            Some(HeapReadOutput::Tuple(other)) => self.compare_items(
+                other.get(vm.heap).as_slice().len(),
+                |i, vm| other.clone_item(i, vm),
+                op,
+                vm,
+            ),
+            _ => Ok(Value::NotImplemented),
         }
     }
 
@@ -1032,80 +1079,6 @@ impl HeapItem for NamedTupleClass {
 // ============================================================================
 // Construction and shared helpers.
 // ============================================================================
-
-/// Lexicographic ordering between two cloned item sequences.
-///
-/// A namedtuple is a tuple subclass, so it orders element-wise against another
-/// namedtuple *or* a plain tuple, with the shorter sequence sorting first when
-/// it is a prefix of the longer. The class and field names take no part, so two
-/// different namedtuple classes compare purely by value (matching CPython).
-///
-/// Takes both sides already cloned — the comparison needs `&mut VM`, which the
-/// caller cannot hold alongside two live `HeapRead`s. Both vectors are consumed
-/// and their items dropped.
-///
-/// Element-level results propagate exactly as in [`Tuple::py_cmp`]: a `NaN`
-/// yields [`CmpOrder::Unordered`] rather than an error, while a genuinely
-/// type-mismatched pair yields [`CmpOrder::Incomparable`].
-///
-/// Charges one recursion level: unlike equality/repr, ordering does not walk a
-/// token-bearing `NamedTupleIter` (it compares detached item vecs), so nested
-/// namedtuples (`a < b` where each wraps the last) would otherwise recurse
-/// through here per level and overflow the host stack instead of raising
-/// `RecursionError`. A [`RecursionToken`] rather than a `recursion_guard()` is
-/// used because both vecs are still owned on the failure path — the token does
-/// not borrow the VM, so they can be dropped before returning the error.
-pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> RunResult<CmpOrder> {
-    let token = match vm.recursion_token() {
-        Ok(token) => token,
-        Err(err) => {
-            a.drop_with(vm);
-            b.drop_with(vm);
-            return Err(err.into());
-        }
-    };
-
-    let (a_len, b_len) = (a.len(), b.len());
-    let mut result = None;
-    for (av, bv) in a.iter().zip(b.iter()) {
-        match av.py_cmp(bv, vm) {
-            Ok(CmpOrder::Ordered(Ordering::Equal)) => {}
-            Ok(CmpOrder::Ordered(ord)) => {
-                result = Some(Ok(CmpOrder::Ordered(ord)));
-                break;
-            }
-            Ok(CmpOrder::Unordered) => {
-                result = Some(Ok(CmpOrder::Unordered));
-                break;
-            }
-            Ok(CmpOrder::Incomparable) => {
-                // CPython checks `__eq__` first and only orders non-equal pairs,
-                // so equal-but-unorderable elements (e.g. `None == None`) do not
-                // block the comparison.
-                match av.py_eq(bv, vm) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        result = Some(Ok(CmpOrder::Incomparable));
-                        break;
-                    }
-                    Err(e) => {
-                        result = Some(Err(e));
-                        break;
-                    }
-                }
-            }
-            Err(e) => {
-                result = Some(Err(e));
-                break;
-            }
-        }
-    }
-    a.drop_with(vm);
-    b.drop_with(vm);
-    token.drop_with(vm);
-    // All compared pairs were equal, so the shorter sequence sorts first.
-    result.unwrap_or_else(|| Ok(CmpOrder::Ordered(a_len.cmp(&b_len))))
-}
 
 /// Checks and reserves the full result buffer before cloning either operand.
 fn concatenate_tuple_items(

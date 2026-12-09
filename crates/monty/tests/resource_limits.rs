@@ -14,6 +14,7 @@ use std::{
 
 #[cfg(any(unix, windows))]
 use cpu_time::ThreadTime;
+use insta::{allow_duplicates, assert_snapshot};
 use monty::{MontyRepl, MontyRun, RunProgress};
 use monty_types::{
     CompileOptions, ExcType, MontyException, MontyObject, NameLookupResult, PrintWriter, PrintWriterCallback,
@@ -427,6 +428,58 @@ x
         exc.message().is_some_and(|m| m.contains("time limit exceeded")),
         "expected time limit error, got: {exc}"
     );
+}
+
+/// Nested one-entry Counters expand comparisons without reaching an iterator's clock poll.
+#[test]
+fn time_limit_covers_recursive_counter_comparisons() {
+    for op in ["==", "!=", "<", "<=", ">", ">="] {
+        let code =
+            format!("from collections import Counter\nc = 1\nfor _ in range(22):\n    c = Counter(x=c)\nc {op} c");
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+        let start = ThreadTime::now();
+        let error = run
+            .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+            .expect_err("recursive Counter comparison must hit the deadline");
+        let elapsed = start.elapsed();
+        assert_eq!(error.exc_type(), ExcType::TimeoutError, "{op}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "{op}: comparison did not stop promptly"
+        );
+    }
+}
+
+/// Shared children multiply comparison work without reaching any one walk's polling interval.
+#[test]
+fn time_limit_covers_recursive_sequence_comparisons() {
+    for (left, right) in [
+        ("[a, a]", "[b, b]"),
+        ("(a, a)", "(b, b)"),
+        ("Pair(a, a)", "Pair(b, b)"),
+        ("(a, a)", "Pair(b, b)"),
+        ("deque([a, a])", "deque([b, b])"),
+    ] {
+        for op in ["==", "<"] {
+            let code = format!(
+                "from collections import deque, namedtuple\nPair = namedtuple('Pair', 'x y')\n\
+                 a = b = float('nan')\nfor _ in range(24):\n    a, b = {left}, {right}\na {op} b"
+            );
+            let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+            let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+            let start = ThreadTime::now();
+            let error = run
+                .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+                .expect_err("recursive sequence comparison must hit the deadline");
+            let elapsed = start.elapsed();
+            assert_eq!(error.exc_type(), ExcType::TimeoutError, "{left} {op} {right}");
+            assert!(
+                elapsed < Duration::from_millis(500),
+                "{left} {op} {right}: comparison did not stop promptly ({elapsed:?})"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1280,6 +1333,115 @@ impl PrintWriterCallback for CpuConsumingOutput {
     fn stdout_push(&mut self, output: char) -> Result<(), MontyException> {
         self.output.push(output);
         Ok(())
+    }
+}
+
+/// A comparison walk must poll between callbacks, even if the intervening items are all native.
+#[test]
+fn timeout_in_deque_and_namedtuple_walks() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "\
+from collections import deque, namedtuple
+class Begin:
+    def __eq__(self, other):
+        print('entered', end='')
+        return other is None
+
+x = b'x' * 4096
+y = b'x' * 4096
+assert x is not y
+last = b'x' * 4095 + b'y'
+left = [Begin()] + [x] * 128 + [last]
+right = [None] + [y] * 129
+a, b = deque(left), deque(right)
+Wide = namedtuple('Wide', [f'f{i}' for i in range(len(left))])
+p, q = Wide(*left), Wide(*right)
+r = tuple(right)
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    let budget = Duration::from_millis(50);
+    repl.tracker_mut().set_max_feed_duration(budget);
+    for expr in [
+        "a == b",
+        "a < b",
+        "p < q",
+        "p < r",
+        "last in a",
+        "a.index(last)",
+        "a.count(last)",
+        "a.remove(last)",
+    ] {
+        let mut printed = CpuConsumingOutput {
+            output: String::new(),
+            burn: Some(budget * 2),
+        };
+        let exc = repl
+            .feed_run(
+                &format!("{expr}\nprint('missed', end='')"),
+                vec![],
+                PrintWriter::Callback(&mut printed),
+            )
+            .expect_err("the walk must stop before returning to Python");
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}: {exc}");
+        assert_eq!(printed.output, "entered", "{expr}: expected timeout between callbacks");
+    }
+}
+
+#[test]
+fn timeout_on_entry_to_native_deque_copy_and_comparison() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+from collections import deque
+from copy import deepcopy
+
+class Begin:
+    def __deepcopy__(self, memo):
+        print('entered', end='')
+        return None
+
+    def __lt__(self, other):
+        print('entered', end='')
+        return False
+
+    def __iter__(self):
+        print('missed', end='')
+        return iter([1])
+
+class End:
+    def __deepcopy__(self, memo):
+        print('missed', end='')
+        return None
+
+class Native:
+    __lt__ = min
+
+begin = Begin()
+d = deque([begin, deque([None] * 62 + [End()])])
+xs = [begin, begin, Native()]
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    let budget = Duration::from_millis(50);
+    repl.tracker_mut().set_max_feed_duration(budget);
+    for expr in ["deepcopy(d)", "min(xs)"] {
+        let mut printed = CpuConsumingOutput {
+            output: String::new(),
+            burn: Some(budget * 2),
+        };
+        let exc = repl
+            .feed_run(expr, vec![], PrintWriter::Callback(&mut printed))
+            .unwrap_err();
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}");
+        assert_eq!(printed.output, "entered", "{expr}");
     }
 }
 
@@ -2266,11 +2428,7 @@ next(source)
     );
 }
 
-/// Ordering deeply nested namedtuples must raise `RecursionError`, not overflow
-/// the native stack. Ordering compares detached item vecs via `cmp_item_seqs`
-/// rather than a token-bearing iterator, so it charges its own recursion level;
-/// without it, nested namedtuples aborted the process. Covers both the
-/// namedtuple-vs-namedtuple and mixed namedtuple-vs-tuple dispatch paths.
+/// Ordering deeply nested namedtuples must raise `RecursionError` in both tuple pairings.
 #[test]
 fn nested_namedtuple_ordering_is_bounded_by_the_recursion_limit() {
     for build in [
@@ -2293,6 +2451,53 @@ a < b
         let exc = result.expect_err("nested namedtuple ordering should exceed the recursion limit");
         assert_eq!(exc.exc_type(), ExcType::RecursionError, "build: {build}");
     }
+}
+
+/// Rich-comparison callbacks must charge re-entry before recursively invoking themselves.
+#[test]
+fn recursive_rich_comparisons_are_bounded() {
+    for (method, op) in [
+        ("__eq__", "=="),
+        ("__ne__", "!="),
+        ("__lt__", "<"),
+        ("__le__", "<="),
+        ("__gt__", ">"),
+        ("__ge__", ">="),
+    ] {
+        let code = format!(
+            "class Recursive:\n    def {method}(self, other):\n        return self {op} other\nRecursive() {op} Recursive()"
+        );
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let limits = ResourceLimits::default().max_recursion_depth(10);
+        let exc = run
+            .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+            .unwrap_err();
+        assert_eq!(exc.exc_type(), ExcType::RecursionError, "operator {op}");
+        allow_duplicates! {
+            assert_snapshot!(exc.message().unwrap(), @"maximum recursion depth exceeded");
+        }
+    }
+}
+
+/// Comparison methods can recurse without pushing a Python frame.
+#[test]
+fn recursive_native_comparisons_are_bounded() {
+    let code = r"
+class Native:
+    __lt__ = min
+    __gt__ = min
+
+x = Native()
+items = [0, 1]
+for _ in range(14):
+    items = [items, x]
+min(items)
+";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let exc = run
+        .run(vec![], ResourceTracker::default(), PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::RecursionError);
 }
 
 /// Every `itertools` adaptor whose `next` can loop natively without yielding.
@@ -2519,33 +2724,22 @@ fn namedtuple_concatenation_checks_combined_allocation() {
     );
 }
 
-/// A refused second comparison snapshot releases the first one's heap references.
+/// Ordering a named tuple needs only the current pair, even for a large operand.
 #[test]
-fn refused_namedtuple_comparison_releases_cloned_operand() {
+fn namedtuple_ordering_does_not_allocate_operand_copies() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
-        "from collections import namedtuple\nLarge = namedtuple('Large', ['f' + str(i) for i in range(32)])\nSmall = namedtuple('Small', ['x'])\nlarge = Large(*([None] * 32))\nsmall = Small([])\nlarge_tuple = tuple(large)\nsmall_tuple = ([],)",
+        "from collections import namedtuple\nLarge = namedtuple('Large', ['f' + str(i) for i in range(32)])\nSmall = namedtuple('Small', ['x'])\nlarge = Large([], *([None] * 31))\nsmall = Small([])\nlarge_tuple = tuple(large)\nsmall_tuple = ([],)",
         vec![],
         PrintWriter::Disabled,
     )
     .unwrap();
 
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(128));
     for expression in ["small < large", "small < large_tuple", "small_tuple < large"] {
-        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(128));
-        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
-        assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+        let result = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap();
+        assert_eq!(result, MontyObject::bool(true), "{expression}");
     }
-
-    *repl.tracker_mut() = ResourceTracker::default();
-    assert_eq!(
-        repl.feed_run(
-            "small[0] == [] and small_tuple[0] == [] and large[0] is None and large_tuple[0] is None",
-            vec![],
-            PrintWriter::Disabled,
-        )
-        .unwrap(),
-        MontyObject::bool(true)
-    );
 }
 
 // ---------------------------------------------------------------------------

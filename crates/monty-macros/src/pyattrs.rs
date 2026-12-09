@@ -140,6 +140,13 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
 fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)> {
     let ops = quote!(crate::py_attrs::pytrait_adapters);
     let py_trait = quote!(crate::types::PyTrait);
+    let compare = |key, op: TokenStream| {
+        (
+            key,
+            1,
+            quote!(#py_trait::py_richcompare_impl(receiver, other, crate::comparison::RichCompareOp::#op, vm)),
+        )
+    };
     let (key, arity, call): (_, usize, _) = match adapter.to_string().as_str() {
         "__len__" => ("DunderLen", 0, quote!(#ops::length(receiver, vm))),
         "__iter__" => ("DunderIter", 0, quote!(#py_trait::py_iter(receiver, vm))),
@@ -148,27 +155,11 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
         "__hash__" => ("DunderHash", 0, quote!(#ops::hash(receiver, vm))),
         "__getitem__" => ("DunderGetitem", 1, quote!(#py_trait::py_getitem(receiver, other, vm))),
         "__contains__" => ("DunderContains", 1, quote!(#ops::contains(receiver, other, vm))),
-        "__eq__" => ("DunderEq", 1, quote!(#ops::equal(receiver, other, vm))),
-        "__lt__" => (
-            "DunderLt",
-            1,
-            quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::Lt, vm)),
-        ),
-        "__le__" => (
-            "DunderLe",
-            1,
-            quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::LtE, vm)),
-        ),
-        "__gt__" => (
-            "DunderGt",
-            1,
-            quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::Gt, vm)),
-        ),
-        "__ge__" => (
-            "DunderGe",
-            1,
-            quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::GtE, vm)),
-        ),
+        "__eq__" => compare("DunderEq", quote!(Eq)),
+        "__lt__" => compare("DunderLt", quote!(Lt)),
+        "__le__" => compare("DunderLe", quote!(Le)),
+        "__gt__" => compare("DunderGt", quote!(Gt)),
+        "__ge__" => compare("DunderGe", quote!(Ge)),
         "__add__" => ("DunderAdd", 1, quote!(#ops::add(receiver, other, vm))),
         "__mul__" => (
             "DunderMul",

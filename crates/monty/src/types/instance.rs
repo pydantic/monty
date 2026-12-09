@@ -7,6 +7,7 @@ use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
     bytecode::{CallResult, RunReentryGuard, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
@@ -412,10 +413,37 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         Ok(())
     }
 
-    /// Returns `NotImplemented`; comparisons dispatch at the `Value` level because
-    /// user and synthesized dataclass equality require the instance's `HeapId`.
+    /// Instances use rich comparison directly rather than the builtin equality adapter.
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        let result = if op == RichCompareOp::Eq {
+            instance_user_eq(self.id(), other, vm)?
+        } else {
+            call_comparison_dunder(self.id(), op.dunder(), other, vm)?
+        };
+        if let Some(result) = result {
+            Ok(result)
+        } else if op == RichCompareOp::Ne {
+            // object.__ne__ delegates to __eq__, but must preserve NotImplemented.
+            let equal = self.py_richcompare_impl(other, RichCompareOp::Eq, vm)?;
+            defer_drop!(equal, vm);
+            if equal.is_not_implemented() {
+                Ok(Value::NotImplemented)
+            } else {
+                Ok(Value::Bool(!equal.py_bool(vm)?))
+            }
+        } else if op == RichCompareOp::Eq {
+            if matches!(other, Value::Ref(id) if *id == self.id()) {
+                Ok(Value::Bool(true))
+            } else {
+                Ok(Value::NotImplemented)
+            }
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     /// Hashes an instance, following CPython's precedence: the class's
@@ -923,17 +951,32 @@ fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
 /// The user's value is preserved so direct equality can return it unchanged;
 /// callers interpret `NotImplemented` according to their comparison mode. A
 /// `@dataclass`-generated `__eq__` runs natively rather than through a call.
-pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    if !matches!(vm.heap.get(self_id), HeapData::Instance(_)) {
-        return Ok(None);
-    }
+fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let class_id = instance_class(self_id, vm);
     if let Some(field_names) = dataclasses::generated_fields(class_id, "__eq__", vm) {
         let equal = dataclasses::dataclass_eq(self_id, &field_names, other, vm)?;
         Ok(Some(equal.map_or(Value::NotImplemented, Value::Bool)))
-    } else if class_defines(class_id, "__eq__", vm) {
-        let other = other.clone_with_heap(vm.heap);
-        instance_call_dunder_sync(self_id, "__eq__", Some(other), vm)
+    } else {
+        call_comparison_dunder(self_id, "__eq__", other, vm)
+    }
+}
+
+/// Calls a comparison slot under a stack guard even if its callable never pushes a frame.
+fn call_comparison_dunder(
+    self_id: HeapId,
+    dunder: &'static str,
+    other: &Value,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    let class_id = instance_class(self_id, vm);
+    if let Some(member) = class_member(class_id, dunder, vm) {
+        defer_drop!(member, vm);
+        vm.heap.tracker().check_time()?;
+        vm.evaluate_call(|vm| {
+            let args = ArgValues::One(other.clone_with_heap(vm.heap));
+            call_member_bound(member, self_id, args, vm)
+        })
+        .map(Some)
     } else {
         Ok(None)
     }
