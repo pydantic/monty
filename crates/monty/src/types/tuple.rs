@@ -29,9 +29,11 @@ use smallvec::{SmallVec, smallvec};
 use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
 use crate::{
     args::ArgValues,
+    builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::FrozenFunction,
     hash::HashValue,
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
@@ -92,6 +94,12 @@ pub(crate) struct Tuple {
     cached_hash: Cell<Option<HashValue>>,
 }
 
+/// Collects before converting to a tuple, so iteration can suspend.
+pub(crate) const TUPLE_SOURCE: &str = r"
+def __monty_tuple(object, tuple_type):
+    return tuple_type([item for item in object])
+";
+
 impl Tuple {
     /// Returns the heap's shared empty tuple.
     pub(crate) fn empty(heap: &Heap) -> Value {
@@ -145,21 +153,43 @@ impl Tuple {
         self.contains_refs
     }
 
-    /// Creates a tuple from the `tuple()` constructor call.
-    ///
-    /// - `tuple()` with no args returns an empty tuple (singleton)
-    /// - `tuple(iterable)` creates a tuple from any iterable (list, tuple, range, str, bytes, dict)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("tuple", vm.heap)?;
-        match value {
-            None => Ok(Self::empty(vm.heap)),
-            // Named tuples still need conversion to a plain tuple.
-            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
-            Some(v) => {
-                let items = collect_owned_iterable(v, vm)?;
-                Ok(Self::allocate(items, vm.heap))
-            }
+    /// Returns the empty tuple singleton when called without an argument.
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just tuple()
+        let Some(source) = args.get_zero_one_arg("tuple", vm.heap)? else {
+            return Ok(CallResult::Value(Self::empty(vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
         }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(
+            FrozenFunction::Tuple,
+            [source, Value::Builtin(Builtins::Type(Type::Tuple))],
+        )
+    }
+
+    /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
+    ///
+    /// - A plain tuple, returned as-is.
+    /// - An iterable that needs no Python execution or suspension.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
+        if source.get_as::<Self>(vm.heap).is_some() {
+            return Ok(Some(mem::replace(source, Value::Undefined)));
+        }
+        if source.py_type(vm).is_sync_iterable() {
+            let source = mem::replace(source, Value::Undefined);
+            let items = collect_owned_iterable(source, vm)?;
+            return Ok(Some(Self::allocate(items, vm.heap)));
+        }
+        Ok(None)
     }
 }
 

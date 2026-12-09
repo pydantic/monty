@@ -1342,9 +1342,7 @@ fn compute_slice_text<'h>(
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
     let newline = file.get(vm.heap).newline;
-    // Phase 1: read the buffer through an immutable heap borrow, compute the
-    // slice, and allocate the result. `update_file_state` needs `&mut Heap`,
-    // so we cannot call it until this scope ends and the borrow is released.
+    // Release the buffer borrow before `update_file_state` mutably borrows the reader.
     let (value, new_position, new_byte_position, eof) = {
         let buffer = match vm.heap.get(buffer_id) {
             HeapData::Str(s) => s.as_str(),

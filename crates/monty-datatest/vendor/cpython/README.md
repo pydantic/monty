@@ -1,9 +1,13 @@
 # CPython stdlib tests
 
 `make test-cpython` type-checks the suites enabled in [`vendor.toml`](../../../monty/stdlib/vendor.toml) and runs them on Monty and CPython.
-It fetches the pinned CPython archive into `work/cache/` on the first run, then extracts `Lib/test`, the license, and the listed support files into `work/generated/` and applies the test patches.
+It fetches the pinned CPython archive into `work/cache/` on the first run and verifies its SHA-256 before each extraction.
+It extracts `Lib/test`, the license, and the listed support files into `work/generated/` and applies the test patches.
 Both directories are gitignored.
 `make test-cases` does not need these files.
+
+Use the CPython release in [`.python-version`](../../../../.python-version) for both test commands.
+Set `PYO3_PYTHON` to that interpreter's executable if your shell uses a different Python.
 
 To run a single suite, run `make prepare-cpython-tests` first, then use:
 
@@ -19,14 +23,17 @@ The patched [`test.support` package](patches/0016-test-support.patch) loads port
 both interpreters, but does not initialize CPython-only helpers on Monty.
 Neither package is bundled with the runtime.
 It creates a new instance per method, runs `setUp` and `tearDown`, and drains the cleanup stack in LIFO order even after an error.
+The runner raises the first failure and reports any later teardown or cleanup failures on stderr.
 The Monty runner stops on the first failing method or subtest.
-It does not implement class or module fixtures, runtime skips, or expected failures.
+It skips classes and methods marked by `unittest.skip`, `skipIf` and `skipUnless`, as `TestCase.run` does.
+Monty functions take no attributes, so on Monty `skip()` replaces a skipped method with a callable marker.
+The runner does not implement class or module fixtures, `skipTest()`, or expected failures.
 
 [`skips.toml`](skips.toml) affects Monty only.
 Under `[suites."<file>".exclude]`, list exact `unittest` IDs with reasons.
 If the file cannot even load in Monty, use `skip = "<reason>"` under `[suites."<file>"]` instead of listing methods.
 Stale IDs and enabled suites with no runnable methods are errors.
-Use `--nocapture` to see manifest exclusions and native `unittest` runtime skips.
+Use `--nocapture` to see manifest exclusions and skipped tests on both interpreters.
 
 ## Type checking
 

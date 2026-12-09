@@ -1480,9 +1480,10 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             1_097_607,
         ),
         ("s = 'x' * 200\ng = list[(s,) * 5_000]\nlen(repr(g))", 1_813_070),
+        // The suspendable tuple constructor retains its compiled helper in the session.
         (
             "import typing\ns = 'x' * 600\nu = typing.Union[tuple(list[i, s] for i in range(2_000))]\nlen(repr(u))",
-            1_107_899,
+            1_109_803,
         ),
         // `dict | dict` snapshots the left pairs and builds the merged dict
         // while that snapshot is live, so both are preflighted together.
@@ -1728,6 +1729,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
     }
 
     for (code, max_memory) in [
+        ("(0).to_bytes(64 * 1024 * 1024)", 24 * 1024 * 1024),
         ("s = 'x' * (16 * 1024 * 1024)\n'%s' % s", 24 * 1024 * 1024),
         ("s = b'x' * (16 * 1024 * 1024)\nb'%s' % s", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na *= 2", 24 * 1024 * 1024),
