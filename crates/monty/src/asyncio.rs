@@ -261,7 +261,7 @@ impl Awaiter {
 impl<C: ContainsHeap> DropWithContext<C> for Awaiter {
     fn drop_with(self, heap: &mut C) {
         if let Some(id) = self.heap_ref() {
-            heap.heap_mut().dec_ref(id);
+            heap.dec_ref(id);
         }
     }
 }

@@ -27,6 +27,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
 | `bisect`        | [bisect.md](bisect.md)                |
+| `builtins`      | [builtins.md](builtins.md)            |
 | `collections`   | [collections.md](collections.md)      |
 | `colorsys`      | [vendored](#vendored-cpython-modules) |
 | `copy`          | [copy.md](copy.md)                    |
@@ -95,7 +96,7 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.14's own `Lib/*.py`,
+`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run CPython 3.15's own `Lib/*.py`,
 copied from the release pinned in `crates/monty/stdlib/vendor.toml`, so they match CPython wherever the language features
 they use do.
 They differ from CPython's modules in how they are loaded:
@@ -108,11 +109,6 @@ They differ from CPython's modules in how they are loaded:
     `__builtins__` and `__doc__` are not defined.
 - The host is never asked for these names, so neither a host module nor a same-named `.py` file in the working
     directory can shadow them; in CPython a script's directory comes before the standard library on `sys.path`.
-
-Monty patches `keyword.iskeyword` and `keyword.issoftkeyword` to be Python functions, where CPython binds
-`frozenset.__contains__`.
-A wrong argument count raises `TypeError: iskeyword() missing 1 required positional argument: 's'` (CPython:
-`frozenset.__contains__() takes exactly one argument (0 given)`), and their `repr()` differs.
 
 `stat` always uses the pure-Python definitions.
 The type checker resolves `_stat` for the `stat` stub, but the runtime reserves the name: `import _stat` raises
@@ -130,7 +126,7 @@ pure-Python functions accept.
 
 `io` runs over a native `_io`, split on CPython's boundary, but is patched down to `_io`'s re-exports and the
 `SEEK_*` constants.
-Monty has no metaclasses or `abc`, so the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the
+Monty does not implement `abc.ABCMeta`, so the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the
 `Reader` and `Writer` protocols are dropped, along with the `_io` names Monty lacks (see [io.md](io.md)).
 
 `shlex.shlex()` with `instream=None` (the default) raises `AttributeError` on the first token read because Monty's
@@ -218,7 +214,7 @@ Differences from CPython:
 - An unreadable module file is skipped rather than raising `PermissionError`, so the import raises
     `ModuleNotFoundError` when no later candidate exists.
 - Each module the cache lacks costs one `import` call, one suspension against
-    [`max_suspensions`](resource_limits.md#suspensions), however many files the host reads.
+    [`max_suspensions`](../resource-limits.md#suspensions), however many files the host reads.
 - A worker or binding from a release before file imports leaves the search out, so a mixed pairing raises
     `ModuleNotFoundError` for every module file.
 - A file module is cached for the session by its dotted name, but there is no `sys.modules` or `importlib`, so nothing
@@ -241,7 +237,9 @@ Differences from CPython:
     `(name.py, line N)` suffix.
 - No bytecode is cached: each session compiles every module it imports.
     The source of an imported module stays allocated for the rest of the session, counted against `max_memory`.
-- The type checker does not read module files, so a type-checked feed that imports a file module fails with
-    `import-not-found`.
-    [Module stubs](../type-checking.md) come only with host modules, which would shadow the file; feed such code with
-    `skip_type_check=True`.
+- [Type checking file imports](../type-checking.md#imports-from-mounted-files) uses the working directory at the start
+    of the feed and the directory containing each package's `__init__.py` or `__init__.pyi`.
+    It checks local stubs, not PEP 561 `-stubs` packages or installed-package metadata.
+    It does not follow changes made by `os.chdir()` or assignments to `__path__` in the feed, or discover imports in
+    dynamically compiled code.
+    A script named `main.py` cannot type-check a mounted `import main` that resolves to `main.py`; use a different script name.

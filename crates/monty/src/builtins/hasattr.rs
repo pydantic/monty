@@ -4,14 +4,13 @@ use monty_types::ExcType;
 
 use crate::{
     args::ArgValues,
-    builtins::Builtins,
     bytecode::{CallResult, PendingLookupEffect, VM},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     heap::DropWithContext,
     types::{
-        descriptor,
+        Type, descriptor,
         instance::{FastAttributeLookupResult, lookup_attribute_fast},
         str::PyStr,
     },
@@ -68,7 +67,7 @@ pub fn builtin_hasattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
                     descriptor::attribute_helper(),
                     object.clone_with_heap(vm.heap),
                     name,
-                    Value::Builtin(Builtins::Type(ExcType::AttributeError.into())),
+                    Value::from(Type::AttributeError),
                 ],
             );
         }

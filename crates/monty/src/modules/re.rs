@@ -10,15 +10,15 @@
 //! - `re.match(pattern, string, flags=0)` → `re.Match` or `None`
 //! - `re.fullmatch(pattern, string, flags=0)` → `re.Match` or `None`
 //! - `re.findall(pattern, string, flags=0)` → `list`
-//! - `re.sub(pattern, repl, string, count=0, flags=0)` → `str`
+//! - `re.sub(pattern, repl, string, count=0, flags=0)` → `str` or `bytes`
 //! - `re.split(pattern, string, maxsplit=0, flags=0)` → `list`
 //! - `re.finditer(pattern, string, flags=0)` → `list` of `re.Match` (CPython: an iterator)
-//! - `re.escape(pattern)` → `str`
+//! - `re.escape(pattern)` → `str` or `bytes`
 //!
 //! Like CPython's pure-Python `re` functions, all arguments are accepted
-//! positionally or by keyword, and `pattern` may be a `str` or an
-//! already-compiled `re.Pattern` (in which case non-zero `flags` raise
-//! `ValueError`). Signature errors use `#[from_args(style = def)]` so their
+//! positionally or by keyword. `pattern` may be a `str`, `bytes`, or (except for
+//! `escape`) an already-compiled `re.Pattern`, for which non-zero `flags` raise `ValueError`.
+//! Signature errors use `#[from_args(style = def)]` so their
 //! wording matches CPython's `def` binding exactly.
 //!
 //! # Module attributes
@@ -34,23 +34,43 @@
 use std::rc::Rc;
 
 use ahash::RandomState;
+use monty_types::ResourceTracker;
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{ContainsHeap, DropWithContext, Heap},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::FrozenFunction,
+    heap::{ContainsHeap, DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::ModuleFunctions,
-    resource_checks::check_estimated_size,
+    string_builder::BytesBuilder,
     types::{
         BoundedCompileError, Module, RePattern, Type,
-        re_pattern::{extract_count, extract_maxsplit, translate_replacement},
+        re_pattern::{extract_count, extract_maxsplit},
+        re_text::{ReInput, ReText},
     },
     value::Value,
 };
+
+/// The loop behind `re.sub` and `Pattern.sub` with a callable `repl`: `parts` alternates the text
+/// between matches with the matches, and `repl` returning `None` adds nothing, as in CPython.
+/// `parts[0][:0]` is an empty `str` or `bytes`, matching the subject.
+pub(crate) const SUB_SOURCE: &str = r"
+def __monty_re_sub(repl, parts):
+    pieces = []
+    is_match = False
+    for part in parts:
+        if is_match:
+            part = repl(part)
+            if part is not None:
+                pieces.append(part)
+        elif part:
+            pieces.append(part)
+        is_match = not is_match
+    return parts[0][:0].join(pieces)
+";
 
 /// Python regex flag: no flag being applied.
 pub(crate) const NOFLAG: u16 = 0;
@@ -66,7 +86,7 @@ pub(crate) const VERBOSE: u16 = 64;
 pub(crate) const ASCII: u16 = 256;
 
 /// Module-level `re` functions (`re.search(pattern, string)`, …), as opposed to the
-/// methods on a compiled `re.Pattern`. String patterns go through
+/// methods on a compiled `re.Pattern`. Uncompiled patterns go through
 /// [`RePatternCache`], so repeated calls usually avoid recompiling.
 #[monty_macros::explicit_discriminants(checksum = 0xc297_04ae_1a6d_8963)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
@@ -158,29 +178,13 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     module.set_attr(StaticStrings::AsciiA, Value::Int(i64::from(ASCII)), vm);
 
     // Exception types
-    module.set_attr(
-        StaticStrings::PatternError,
-        Value::Builtin(Builtins::Type(Type::RePatternError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::PatternError, Value::from(Type::RePatternError), vm);
     // `re.error` is the historical alias for `re.PatternError` (still widely used)
-    module.set_attr(
-        StaticStrings::Error,
-        Value::Builtin(Builtins::Type(Type::RePatternError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Error, Value::from(Type::RePatternError), vm);
 
     // Constructed types
-    module.set_attr(
-        StaticStrings::PatternClass,
-        Value::Builtin(Builtins::Type(Type::RePattern)),
-        vm,
-    );
-    module.set_attr(
-        StaticStrings::MatchClass,
-        Value::Builtin(Builtins::Type(Type::ReMatch)),
-        vm,
-    );
+    module.set_attr(StaticStrings::PatternClass, Value::from(Type::RePattern), vm);
+    module.set_attr(StaticStrings::MatchClass, Value::from(Type::ReMatch), vm);
 
     module
 }
@@ -194,7 +198,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: ReFunctions, args: ArgValues) -> R
         ReFunctions::Match => call_match(vm, args).map(CallResult::Value),
         ReFunctions::Fullmatch => call_fullmatch(vm, args).map(CallResult::Value),
         ReFunctions::Findall => call_findall(vm, args).map(CallResult::Value),
-        ReFunctions::Sub => call_sub(vm, args).map(CallResult::Value),
+        ReFunctions::Sub => call_sub(vm, args),
         ReFunctions::Split => call_split(vm, args).map(CallResult::Value),
         ReFunctions::Finditer => call_finditer(vm, args).map(CallResult::Value),
         ReFunctions::Escape => call_escape(vm, args).map(CallResult::Value),
@@ -207,9 +211,9 @@ pub(super) fn call(vm: &mut VM<'_>, function: ReFunctions, args: ArgValues) -> R
 fn call_compile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReCompileArgs { pattern, flags } = ReCompileArgs::from_args(args, vm)?;
     match resolve_pattern(pattern, flags, vm)? {
-        // Clone out of the shared cache entry: the returned `re.Pattern` is the
-        // user's own object, independent of the cache.
-        ResolvedPattern::Cached(compiled) => Ok(Value::allocate((*compiled).clone(), vm.heap)),
+        ResolvedPattern::Cached(compiled) => {
+            Ok(Value::allocate(compiled.clone_for_python(vm.heap.tracker())?, vm.heap))
+        }
         // Ownership of the extracted value transfers straight to the caller,
         // so the refcount taken at argument extraction is the caller's.
         ResolvedPattern::Heap(value) => Ok(value),
@@ -223,7 +227,8 @@ fn call_search(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
-    resolved.get(vm.heap).search(string, subject_str(string, vm)?, vm.heap)
+    let pattern = resolved.get(vm.heap);
+    pattern.search(string, subject_input(pattern, string, vm)?, vm.heap)
 }
 
 /// `re.match(pattern, string, flags=0)` — match anchored at position 0, returning a
@@ -233,9 +238,8 @@ fn call_match(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
-    resolved
-        .get(vm.heap)
-        .match_start(string, subject_str(string, vm)?, vm.heap)
+    let pattern = resolved.get(vm.heap);
+    pattern.match_start(string, subject_input(pattern, string, vm)?, vm.heap)
 }
 
 /// `re.fullmatch(pattern, string, flags=0)` — match the whole string, returning a
@@ -245,9 +249,8 @@ fn call_fullmatch(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
-    resolved
-        .get(vm.heap)
-        .fullmatch(string, subject_str(string, vm)?, vm.heap)
+    let pattern = resolved.get(vm.heap);
+    pattern.fullmatch(string, subject_input(pattern, string, vm)?, vm.heap)
 }
 
 /// `re.findall(pattern, string, flags=0)` — all non-overlapping matches, as a list of
@@ -257,7 +260,8 @@ fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
-    resolved.get(vm.heap).findall(subject_str(string, vm)?, vm.heap)
+    let pattern = resolved.get(vm.heap);
+    pattern.findall(subject_input(pattern, string, vm)?, vm.heap)
 }
 
 /// `re.sub(pattern, repl, string, count=0, flags=0)` — replace matches; `count=0`
@@ -266,7 +270,7 @@ fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The pattern resolves *before* `count` is validated, so a bad pattern (or flags
 /// with a compiled pattern) wins over a bad count — as in CPython, where `_compile`
 /// runs before `Pattern.sub` parses its arguments.
-fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let ReSubArgs {
         pattern,
         repl,
@@ -283,30 +287,34 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(resolved, vm);
 
     let count = extract_count(count.take(), vm)?;
+    let pattern = resolved.get(vm.heap);
+    let step = pattern.sub_step(repl, string, count, vm, || subject_type_error(string, vm))?;
+    finish_sub(step, repl, string, vm)
+}
 
-    // CPython parses the replacement template before its match loop, so a bad
-    // replacement raises even when a negative count skips matching.
-    let Some(repl) = repl.as_str(vm) else {
-        return Err(ExcType::type_error(
-            "callable replacement is not yet supported in re.sub()",
-        ));
-    };
+/// Whether `re.sub` calls `repl` on each match rather than expanding it as a template.
+pub(crate) fn is_callable_repl(repl: &Value, vm: &VM<'_>) -> bool {
+    ReInput::from_value(repl, vm).is_none() && repl.is_callable(vm)
+}
 
-    let Some(count) = count else {
-        // Reject out-of-range octal escapes even when the negative count skips matching.
-        translate_replacement(repl)?;
-        // Negative count — re.sub returns the input string unchanged.
-        // CPython still type-checks the subject before its (empty) match
-        // loop, so validate first, then just bump the refcount; no need to
-        // re-allocate (the guard drops the extraction's reference, the
-        // clone is the caller's).
-        let _ = subject_str(string, vm)?;
-        return Ok(string.clone_with_heap(vm.heap));
-    };
+/// What [`RePattern::sub_step`] leaves for [`finish_sub`].
+pub(crate) enum SubStep {
+    /// The result of expanding a template `repl`.
+    Done(Value),
+    /// The parts from `RePattern::sub_parts` for a callable `repl`, or `None` for a negative count.
+    CallRepl(Option<Value>),
+}
 
-    resolved
-        .get(vm.heap)
-        .sub(repl, subject_str(string, vm)?, count, vm.heap)
+/// Ends `re.sub` or `Pattern.sub`, calling a callable `repl` on each match in a frozen frame so it can suspend;
+/// a negative count returns `subject` unchanged without calling `repl`.
+pub(crate) fn finish_sub(step: SubStep, repl: &Value, subject: &Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    match step {
+        SubStep::Done(result) => Ok(CallResult::Value(result)),
+        SubStep::CallRepl(Some(parts)) => {
+            vm.call_frozen_exact(FrozenFunction::ReSub, [repl.clone_with_heap(vm.heap), parts])
+        }
+        SubStep::CallRepl(None) => Ok(CallResult::Value(subject.clone_with_heap(vm.heap))),
+    }
 }
 
 /// `re.split(pattern, string, maxsplit=0, flags=0)` — split on pattern occurrences.
@@ -326,7 +334,8 @@ fn call_split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(resolved, vm);
 
     let maxsplit = extract_maxsplit(maxsplit.take(), vm)?;
-    resolved.get(vm.heap).split(subject_str(string, vm)?, maxsplit, vm.heap)
+    let pattern = resolved.get(vm.heap);
+    pattern.split(subject_input(pattern, string, vm)?, maxsplit, vm.heap)
 }
 
 /// Argument shape for `re.sub(pattern, repl, string, count=0, flags=0)`.
@@ -453,41 +462,28 @@ struct ReFinditerArgs {
     flags: Value,
 }
 
-/// Validates the `string` subject and borrows its text from the heap, zero-copy.
-///
-/// Runs *after* binding and pattern/flags resolution — CPython's `def` binds without
-/// type checks and only the C match machinery rejects a bad subject — so arity,
-/// pattern, and flags errors always win. Monty has no bytes matching: a bytes subject
-/// gets CPython's mixed-types message, anything else the `sre` wording.
-fn subject_str<'a>(value: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
-    if let Some(text) = value.as_str(vm) {
-        Ok(text)
-    } else if value.py_type_heap(vm.heap) == Type::Bytes {
-        // Monty patterns are always str, so a bytes subject is always
-        // CPython's string-pattern/bytes-subject mismatch.
-        Err(ExcType::type_error(
-            "cannot use a string pattern on a bytes-like object",
-        ))
-    } else {
-        // sre reports `type(x).__name__`, so `None` reads 'NoneType'.
-        Err(ExcType::type_error(format!(
-            "expected string or bytes-like object, got '{}'",
-            value.py_type_name(vm)
-        )))
-    }
+/// Borrows a subject once compilation has succeeded and the pattern's kind is known.
+fn subject_input<'a>(pattern: &RePattern, value: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
+    pattern.subject_input(value, vm, || subject_type_error(value, vm))
 }
 
-/// The `pattern` argument for module-level `re` functions: an owned pattern string,
-/// or a live compiled `re.Pattern` that CPython's `_compile` passes through. Anything
-/// else — including `bytes`, as Monty has no bytes patterns — gets CPython's
-/// `first argument must be …` error.
+/// CPython's subject type error, using `type(value).__name__`.
+fn subject_type_error(value: &Value, vm: &VM<'_>) -> RunError {
+    ExcType::type_error(format!(
+        "expected string or bytes-like object, got '{}'",
+        value.py_type_name(vm)
+    ))
+}
+
+/// The `pattern` argument for module-level `re` functions: an owned source,
+/// or a compiled `re.Pattern` that CPython's `_compile` passes through.
 ///
 /// Coerced in the function body (via [`resolve_pattern`]), not as a `FromArgs` field
 /// type: CPython's `def` never type-checks, so failing at extraction would wrongly
 /// preempt arity errors (`re.search(123)` must report the missing `string`).
 pub(crate) enum PatternArg {
-    /// A `str` pattern, copied out because compilation stores it.
-    Str(String),
+    /// A source pattern, copied out because compilation stores it.
+    Source(ReText),
     /// An already-compiled `re.Pattern` heap value (ownership transferred in;
     /// dropped by [`resolve_pattern`]'s error path, `drop_with`, or the
     /// eventual consumer).
@@ -498,14 +494,18 @@ impl PatternArg {
     /// Coerces the raw `pattern` value, consuming it on every path (the
     /// `Compiled` variant transfers ownership in rather than dropping).
     fn extract(value: Value, vm: &mut VM<'_>) -> RunResult<Self> {
-        if let Some(text) = value.as_str(vm) {
-            let pattern = text.to_owned();
-            value.drop_with(vm);
-            Ok(Self::Str(pattern))
+        let mut guard = DropGuard::new(value, vm);
+        let (value, vm) = guard.as_parts();
+        if let Some(input) = ReInput::from_value(value, vm) {
+            vm.heap.tracker().check_allocation(input.len())?;
+            let pattern = match input {
+                ReInput::Str(s) => ReText::Str(s.to_owned()),
+                ReInput::Bytes(b) => ReText::Bytes(b.to_vec()),
+            };
+            Ok(Self::Source(pattern))
         } else if value.py_type_heap(vm.heap) == Type::RePattern {
-            Ok(Self::Compiled(value))
+            Ok(Self::Compiled(guard.into_inner()))
         } else {
-            value.drop_with(vm);
             Err(ExcType::type_error("first argument must be string or compiled pattern"))
         }
     }
@@ -558,7 +558,7 @@ impl ReFlags {
 /// A pattern ready to run: shared out of the [`RePatternCache`], or a still-live
 /// `re.Pattern` heap value (which callers keep alive with `defer_drop!`).
 enum ResolvedPattern {
-    /// Compiled from a `str` pattern and shared (`Rc`) with the pattern cache
+    /// Compiled from source and shared (`Rc`) with the pattern cache
     /// (or uncached when its compiled form exceeds [`CACHED_SIZE_LIMIT`]).
     Cached(Rc<RePattern>),
     /// A live `re.Pattern` heap value (always a `Value::Ref` to
@@ -592,29 +592,20 @@ impl<C: ContainsHeap> DropWithContext<C> for ResolvedPattern {
 /// hash hit rechecks via [`RePattern::is_compiled_from`] instead of a second copy.
 type ReCacheEntry = Option<(u64, Rc<RePattern>)>;
 
-/// Slot count of [`RePatternCache`] — power of two so the index modulo is a mask;
-/// 256 (vs CPython's 512 `re._MAXCACHE`) to halve the untracked worst-case retained
-/// memory of `CACHE_CAPACITY × (CACHED_SIZE_LIMIT + CACHED_PATTERN_LIMIT)`.
+/// Number of cache slots. A power of two lets the hash modulo compile to a mask.
 const CACHE_CAPACITY: usize = 256;
 
-/// `delegate_size_limit` for compiles retained in the cache. The cache is invisible
-/// to the resource tracker, so this caps retained *compiled* size at
-/// ~`CACHE_CAPACITY × CACHED_SIZE_LIMIT`. Patterns compiling bigger still work —
-/// recompiled per call at default limits, never retained.
+/// Approximate compile-size limit per delegated regex in a retained engine, not
+/// a total per entry. Search, match and fullmatch engines can each have multiple delegates.
 const CACHED_SIZE_LIMIT: usize = 64 * 1024;
 
-/// Longest *source* pattern retained — the text-side counterpart of
-/// [`CACHED_SIZE_LIMIT`], and small because an entry holds the text once per
-/// `fancy_regex` engine it compiles. Source length says nothing about compiled size
-/// (`(?x)a#…` comments compile to nothing), so without it a run could pin
-/// `CACHE_CAPACITY` huge patterns under its own memory limit; longer ones stay uncached.
+/// Maximum cached source length. Each compiled variant retains its own pattern text.
 const CACHED_PATTERN_LIMIT: usize = 4 * 1024;
 
 /// Per-run cache of compiled patterns for module-level `re.*` calls, keyed on
-/// `(pattern, flags)` — so `re.split(r'\s+', text)` in a loop compiles once. Mirrors
-/// CPython's `re._cache`; not snapshotted (rebuilt on demand). Direct-mapped with
-/// 5-slot linear probing and LRU-on-collision (jiter's `py_string_cache` design),
-/// bounding retained memory by [`CACHED_SIZE_LIMIT`] and [`CACHED_PATTERN_LIMIT`].
+/// `(pattern, flags)`. A non-empty retry after an empty match stays local to the scan.
+/// The cache uses 5-slot linear probing, evicts the home slot when the probe is full,
+/// and is not snapshotted.
 ///
 /// The backing store is allocated lazily on first use: every VM builds a
 /// `RePatternCache` but few touch `re`, and zeroing it eagerly measurably regressed
@@ -627,18 +618,19 @@ impl RePatternCache {
     /// a miss. Nothing is retained for a compile error, or for a pattern over
     /// [`CACHED_PATTERN_LIMIT`] / [`CACHED_SIZE_LIMIT`] — those compile uncached. The
     /// backing store is allocated here, on the first cacheable call.
-    fn get_or_compile(&mut self, pattern: &str, flags: u16) -> RunResult<Rc<RePattern>> {
+    fn get_or_compile(&mut self, pattern: ReText, flags: u16, tracker: &ResourceTracker) -> RunResult<Rc<RePattern>> {
+        let source = pattern.as_input();
         // Checked before the store is touched, so a run that only ever uses
         // oversized patterns never allocates the slots at all.
-        if pattern.len() > CACHED_PATTERN_LIMIT {
-            return Ok(Rc::new(RePattern::compile(pattern.to_owned(), flags)?));
+        if source.len() > CACHED_PATTERN_LIMIT {
+            return Ok(Rc::new(RePattern::compile(pattern, flags, tracker)?));
         }
 
         let (entries, hash_builder) = self
             .0
             .get_or_insert_with(|| (vec![None; CACHE_CAPACITY].into_boxed_slice(), RandomState::default()));
 
-        let hash = hash_builder.hash_one((pattern, flags));
+        let hash = hash_builder.hash_one((source, flags));
         // `hash % CACHE_CAPACITY` is < CACHE_CAPACITY, so it always fits usize.
         let hash_index = usize::try_from(hash % CACHE_CAPACITY as u64).expect("index < CACHE_CAPACITY");
 
@@ -648,7 +640,7 @@ impl RePatternCache {
         for index in hash_index..hash_index + 5 {
             match entries.get(index) {
                 Some(Some((entry_hash, compiled))) => {
-                    if *entry_hash == hash && compiled.is_compiled_from(pattern, flags) {
+                    if *entry_hash == hash && compiled.is_compiled_from(source, flags) {
                         return Ok(Rc::clone(compiled));
                     }
                 }
@@ -662,14 +654,12 @@ impl RePatternCache {
             }
         }
 
-        // Miss: compile size-bounded so a retained entry can never pin a huge
-        // compiled regex. A valid pattern that compiles past the cap is
-        // recompiled at default limits and returned uncached — it still works,
-        // just recompiled per call.
-        let compiled = match RePattern::compile_bounded(pattern.to_owned(), flags, CACHED_SIZE_LIMIT) {
+        // A pattern that exceeds the delegate limit still works at the engine's defaults,
+        // but it does not enter the cache.
+        let compiled = match RePattern::compile_bounded(pattern.clone(), flags, CACHED_SIZE_LIMIT, tracker) {
             Ok(compiled) => compiled,
             Err(BoundedCompileError::TooBig) => {
-                return Ok(Rc::new(RePattern::compile(pattern.to_owned(), flags)?));
+                return Ok(Rc::new(RePattern::compile(pattern, flags, tracker)?));
             }
             Err(BoundedCompileError::Invalid(err)) => return Err(err),
         };
@@ -707,9 +697,11 @@ fn resolve_pattern(pattern: Value, flags: Value, vm: &mut VM<'_>) -> RunResult<R
         }
     };
     match pattern {
-        PatternArg::Str(pattern) => Ok(ResolvedPattern::Cached(
-            vm.re_pattern_cache.get_or_compile(&pattern, flags.get())?,
-        )),
+        PatternArg::Source(pattern) => Ok(ResolvedPattern::Cached(vm.re_pattern_cache.get_or_compile(
+            pattern,
+            flags.get(),
+            vm.heap.tracker(),
+        )?)),
         PatternArg::Compiled(value) => {
             if flags.get() == 0 {
                 Ok(ResolvedPattern::Heap(value))
@@ -733,9 +725,8 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
-    resolved
-        .get(vm.heap)
-        .finditer(string, subject_str(string, vm)?, vm.heap)
+    let pattern = resolved.get(vm.heap);
+    pattern.finditer(string, subject_input(pattern, string, vm)?, vm.heap)
 }
 
 /// `re.escape(pattern)` — backslash-escape regex metacharacters and whitespace,
@@ -743,59 +734,26 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_escape(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReEscapeArgs { pattern } = ReEscapeArgs::from_args(args, vm)?;
     defer_drop!(pattern, vm);
-    let Some(text) = pattern.as_str(vm) else {
-        // CPython's escape() falls back to `str(pattern, 'latin1')` for
-        // non-str input, so this is the (incidental) message it raises.
-        let t = pattern.py_type_name(vm);
-        return Err(ExcType::type_error(format!(
-            "decoding to str: need a bytes-like object, {t} found"
-        )));
-    };
-
-    // At most one backslash per char, so the reservation is the result's upper bound.
-    let capacity = text.len().saturating_mul(2);
-    check_estimated_size(capacity, &vm.heap.tracker)?;
-    let mut result = String::with_capacity(capacity);
-    for c in text.chars() {
-        if should_escape(c) {
-            result.push('\\');
-        }
-        result.push(c);
+    let input = ReInput::from_value(pattern, vm)
+        .ok_or_else(|| ExcType::type_error_decoding_need_bytes(pattern.py_type_name(vm)))?;
+    let bytes = input.as_bytes();
+    let escapes = bytes.iter().filter(|&&b| should_escape(b)).count();
+    if escapes == 0 {
+        return Ok(pattern.clone_with_heap(vm.heap));
     }
-
-    Ok(Value::from_str(result, vm.heap))
+    let mut result = BytesBuilder::with_capacity(bytes.len().saturating_add(escapes), vm.heap.tracker())?;
+    for &b in bytes {
+        if should_escape(b) {
+            result.push_slice(b"\\")?;
+        }
+        result.push_slice(&[b])?;
+    }
+    Ok(input.output_value(result.finish(), vm.heap))
 }
 
-/// Returns whether a character should be escaped by `re.escape()`.
-///
-/// Matches CPython's `_special_chars_map` — only regex metacharacters and whitespace.
-fn should_escape(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n'
-            | '\x0b'
-            | '\x0c'
-            | '\r'
-            | ' '
-            | '#'
-            | '$'
-            | '&'
-            | '('
-            | ')'
-            | '*'
-            | '+'
-            | '-'
-            | '.'
-            | '?'
-            | '['
-            | '\\'
-            | ']'
-            | '^'
-            | '{'
-            | '|'
-            | '}'
-            | '~'
-    )
+/// CPython's `_special_chars_map`; all escaped characters are ASCII.
+fn should_escape(b: u8) -> bool {
+    b"\t\n\x0b\x0c\r #$&()*+-.?[\\]^{|}~".contains(&b)
 }
 
 #[cfg(test)]
@@ -810,11 +768,15 @@ mod tests {
             .map_or(0, |(entries, _)| entries.iter().filter(|e| e.is_some()).count())
     }
 
+    fn compile_text(cache: &mut RePatternCache, pattern: &str, flags: u16) -> RunResult<Rc<RePattern>> {
+        cache.get_or_compile(ReText::Str(pattern.to_owned()), flags, &ResourceTracker::default())
+    }
+
     #[test]
     fn hit_shares_one_entry() {
         let mut cache = RePatternCache::default();
-        let first = cache.get_or_compile(r"\s+", 0).unwrap();
-        let second = cache.get_or_compile(r"\s+", 0).unwrap();
+        let first = compile_text(&mut cache, r"\s+", 0).unwrap();
+        let second = compile_text(&mut cache, r"\s+", 0).unwrap();
         // A hit returns the *same* compiled pattern, not a recompile.
         assert!(Rc::ptr_eq(&first, &second));
         assert_eq!(occupied(&cache), 1);
@@ -823,8 +785,8 @@ mod tests {
     #[test]
     fn flags_key_the_entry() {
         let mut cache = RePatternCache::default();
-        let plain = cache.get_or_compile("abc", 0).unwrap();
-        let ignorecase = cache.get_or_compile("abc", IGNORECASE).unwrap();
+        let plain = compile_text(&mut cache, "abc", 0).unwrap();
+        let ignorecase = compile_text(&mut cache, "abc", IGNORECASE).unwrap();
         // Same pattern text but different flags are distinct entries.
         assert!(!Rc::ptr_eq(&plain, &ignorecase));
         assert_eq!(occupied(&cache), 2);
@@ -834,7 +796,7 @@ mod tests {
     fn compile_error_caches_nothing() {
         let mut cache = RePatternCache::default();
         // Unbalanced parenthesis fails to compile.
-        assert!(cache.get_or_compile("(", 0).is_err());
+        assert!(compile_text(&mut cache, "(", 0).is_err());
         assert_eq!(occupied(&cache), 0);
     }
 
@@ -845,8 +807,8 @@ mod tests {
     #[test]
     fn oversize_pattern_compiles_but_is_not_retained() {
         let mut cache = RePatternCache::default();
-        let first = cache.get_or_compile(OVERSIZE_PATTERN, 0).unwrap();
-        let second = cache.get_or_compile(OVERSIZE_PATTERN, 0).unwrap();
+        let first = compile_text(&mut cache, OVERSIZE_PATTERN, 0).unwrap();
+        let second = compile_text(&mut cache, OVERSIZE_PATTERN, 0).unwrap();
         // Both calls succeed but nothing is retained: each call recompiles.
         assert!(!Rc::ptr_eq(&first, &second));
         assert_eq!(occupied(&cache), 0);
@@ -855,9 +817,9 @@ mod tests {
     #[test]
     fn oversize_pattern_does_not_disturb_cached_entries() {
         let mut cache = RePatternCache::default();
-        let small = cache.get_or_compile("abc", 0).unwrap();
-        cache.get_or_compile(OVERSIZE_PATTERN, 0).unwrap();
-        let again = cache.get_or_compile("abc", 0).unwrap();
+        let small = compile_text(&mut cache, "abc", 0).unwrap();
+        compile_text(&mut cache, OVERSIZE_PATTERN, 0).unwrap();
+        let again = compile_text(&mut cache, "abc", 0).unwrap();
         // The small pattern's entry survives the uncached oversize compile.
         assert!(Rc::ptr_eq(&small, &again));
         assert_eq!(occupied(&cache), 1);
@@ -874,8 +836,8 @@ mod tests {
     fn long_source_pattern_compiles_but_is_not_retained() {
         let mut cache = RePatternCache::default();
         let pattern = long_source_pattern();
-        let first = cache.get_or_compile(&pattern, 0).unwrap();
-        let second = cache.get_or_compile(&pattern, 0).unwrap();
+        let first = compile_text(&mut cache, &pattern, 0).unwrap();
+        let second = compile_text(&mut cache, &pattern, 0).unwrap();
         // Both calls succeed but nothing is retained: each call recompiles.
         assert!(!Rc::ptr_eq(&first, &second));
         assert_eq!(occupied(&cache), 0);
@@ -884,9 +846,9 @@ mod tests {
     #[test]
     fn long_source_pattern_does_not_disturb_cached_entries() {
         let mut cache = RePatternCache::default();
-        let small = cache.get_or_compile("abc", 0).unwrap();
-        cache.get_or_compile(&long_source_pattern(), 0).unwrap();
-        let again = cache.get_or_compile("abc", 0).unwrap();
+        let small = compile_text(&mut cache, "abc", 0).unwrap();
+        compile_text(&mut cache, &long_source_pattern(), 0).unwrap();
+        let again = compile_text(&mut cache, "abc", 0).unwrap();
         // The small pattern's entry survives the uncached long-source compile.
         assert!(Rc::ptr_eq(&small, &again));
         assert_eq!(occupied(&cache), 1);
@@ -898,7 +860,7 @@ mod tests {
         // Far more distinct patterns than slots: LRU-on-collision must keep
         // the occupied count hard-bounded rather than growing unboundedly.
         for i in 0..CACHE_CAPACITY * 4 {
-            cache.get_or_compile(&format!("pat{i}"), 0).unwrap();
+            compile_text(&mut cache, &format!("pat{i}"), 0).unwrap();
         }
         assert!(occupied(&cache) <= CACHE_CAPACITY);
     }

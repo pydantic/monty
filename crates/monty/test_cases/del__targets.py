@@ -1,5 +1,6 @@
+import sys
 from collections import Counter, defaultdict, deque
-from decimal import InvalidOperation, getcontext
+from decimal import Decimal, InvalidOperation, localcontext
 
 # === Names and groups ===
 a, b, c = [], {}, [1, 2]
@@ -198,11 +199,16 @@ except RuntimeError as exc:
 del queue[Index()]
 assert list(queue) == [[1]]
 
-try:
-    del getcontext().flags[InvalidOperation]
-    assert False, 'expected ValueError'
-except ValueError as exc:
-    assert str(exc) == 'signal keys cannot be deleted'
+with localcontext() as ctx:
+    if sys.platform != 'monty' and type(Decimal.__new__).__name__ == 'function':
+        del ctx.flags[InvalidOperation]
+        assert InvalidOperation not in ctx.flags, 'the fallback uses a regular dict'
+    else:
+        try:
+            del ctx.flags[InvalidOperation]
+            assert False, 'expected ValueError'
+        except ValueError as exc:
+            assert str(exc) == 'signal keys cannot be deleted'
 
 # === User item/attribute hooks and evaluation order ===
 log = []

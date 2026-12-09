@@ -751,6 +751,8 @@ pub enum StaticStrings {
     Buffering,
     /// `sys.builtin_module_names` attribute.
     BuiltinModuleNames,
+    /// Module name for `import builtins`.
+    Builtins,
     /// `sys.byteorder` attribute.
     Byteorder,
     /// `bytes` parameter of `int.from_bytes()`.
@@ -1103,6 +1105,8 @@ pub enum StaticStrings {
     Dump,
     /// `json.dumps()` function.
     Dumps,
+    #[strum(serialize = "__add__")]
+    DunderAdd,
     /// `__all__` — the names `from m import *` binds from a module.
     #[strum(serialize = "__all__")]
     DunderAll,
@@ -1137,6 +1141,9 @@ pub enum StaticStrings {
     /// `Decimal.__complex__()`.
     #[strum(serialize = "__complex__")]
     DunderComplex,
+    /// `dict.__contains__()`, `set.__contains__()` and `frozenset.__contains__()`.
+    #[strum(serialize = "__contains__")]
+    DunderContains,
     /// `__context__` of an exception: the one being handled when it was raised.
     #[strum(serialize = "__context__")]
     DunderContext,
@@ -1180,15 +1187,25 @@ pub enum StaticStrings {
     /// `__forward_module__` attribute of `annotationlib.ForwardRef`.
     #[strum(serialize = "__forward_module__")]
     DunderForwardModule,
+    #[strum(serialize = "__ge__")]
+    DunderGe,
     /// Binds a descriptor to its receiver.
     #[strum(serialize = "__get__")]
     DunderGet,
+    #[strum(serialize = "__getitem__")]
+    DunderGetitem,
     /// `__getnewargs__` — the copy/pickle hook on named tuples.
     #[strum(serialize = "__getnewargs__")]
     DunderGetnewargs,
+    #[strum(serialize = "__gt__")]
+    DunderGt,
     /// `__hash__` — written into a class namespace by `@dataclass`, or synthesized for classes with `__eq__`.
     #[strum(serialize = "__hash__")]
     DunderHash,
+    #[strum(serialize = "__iadd__")]
+    DunderIadd,
+    #[strum(serialize = "__imul__")]
+    DunderImul,
     /// `__init__` — written into a class namespace by `@dataclass`.
     #[strum(serialize = "__init__")]
     DunderInit,
@@ -1198,9 +1215,17 @@ pub enum StaticStrings {
     /// `Decimal.__int__()`.
     #[strum(serialize = "__int__")]
     DunderInt,
+    #[strum(serialize = "__iter__")]
+    DunderIter,
+    #[strum(serialize = "__le__")]
+    DunderLe,
+    #[strum(serialize = "__len__")]
+    DunderLen,
     /// `decimal.__libmpdec_version__` attribute.
     #[strum(serialize = "__libmpdec_version__")]
     DunderLibmpdecVersion,
+    #[strum(serialize = "__lt__")]
+    DunderLt,
     /// `__main__`, the `__name__` of the module being run.
     #[strum(serialize = "__main__")]
     DunderMain,
@@ -1210,9 +1235,13 @@ pub enum StaticStrings {
     /// `defaultdict.__missing__` method.
     #[strum(serialize = "__missing__")]
     DunderMissing,
+    #[strum(serialize = "__mod__")]
+    DunderMod,
     /// `__module__` — the defining module name, exposed on namedtuple classes.
     #[strum(serialize = "__module__")]
     DunderModule,
+    #[strum(serialize = "__mul__")]
+    DunderMul,
     /// `__name__` attribute of a type.
     #[strum(serialize = "__name__")]
     DunderName,
@@ -1243,15 +1272,21 @@ pub enum StaticStrings {
     /// `__resolved_str__` attribute of `annotationlib.ForwardRef`.
     #[strum(serialize = "__resolved_str__")]
     DunderResolvedStr,
+    #[strum(serialize = "__rmul__")]
+    DunderRmul,
     /// `Decimal.__round__()`.
     #[strum(serialize = "__round__")]
     DunderRound,
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__setattr__")]
     DunderSetattr,
+    #[strum(serialize = "__setitem__")]
+    DunderSetitem,
     /// `sys.__stdin__` attribute.
     #[strum(serialize = "__stdin__")]
     DunderStdin,
+    #[strum(serialize = "__str__")]
+    DunderStr,
     /// `__suppress_context__` of an exception, set by `raise ... from`.
     #[strum(serialize = "__suppress_context__")]
     DunderSuppressContext,
@@ -1418,6 +1453,8 @@ pub enum StaticStrings {
     Encoding,
     /// `match.end()` method
     End,
+    /// `endpos` parameter of `Pattern.search()`, `match()` and `fullmatch()`.
+    Endpos,
     /// `endswith()` method, shared by `str` and `bytes`.
     Endswith,
     #[strum(serialize = "ENETDOWN")]
@@ -2357,7 +2394,7 @@ pub enum StaticStrings {
     #[strum(serialize = "Copyright (c) Pydantic Services Inc. 2026 to present")]
     MontyCopyright,
     /// Value of `sys.version`.
-    #[strum(serialize = "3.14.0 (Monty)")]
+    #[strum(serialize = "3.15.3 (Monty)")]
     MontyVersionString,
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]
@@ -2398,9 +2435,6 @@ pub enum StaticStrings {
     NextToward,
     /// `math.nextafter()` function.
     Nextafter,
-    /// `_nil` parameter of `copy.deepcopy()`, CPython's private sentinel.
-    #[strum(serialize = "_nil")]
-    NilSentinel,
     /// `re.NOFLAG` flag
     #[strum(serialize = "NOFLAG")]
     NoFlag,
@@ -2489,6 +2523,8 @@ pub enum StaticStrings {
     /// `pad` parameter of `base64.b85encode()`.
     #[strum(serialize = "pad")]
     Pad,
+    /// `padded=` in the URL-safe Base64 codecs.
+    Padded,
     /// `itertools.pairwise()` function.
     Pairwise,
     /// `os.pardir` constant name.
@@ -2571,6 +2607,8 @@ pub enum StaticStrings {
     Popleft,
     /// `population` parameter of `random.choices()` and `random.sample()`.
     Population,
+    /// `pos` parameter of `Pattern.search()`, `match()` and `fullmatch()`.
+    Pos,
     /// Value of `os.name`.
     Posix,
     /// Module name for `import posixpath`, and the name `os.path` reports.
@@ -2985,6 +3023,8 @@ pub enum StaticStrings {
     Stem,
     /// `slice.step` attribute; also the `step` kwarg of `itertools.count()`.
     Step,
+    /// `steps` kwarg of `math.nextafter()`.
+    Steps,
     /// `slice.stop` attribute.
     Stop,
     /// Private cache insertion primitive.

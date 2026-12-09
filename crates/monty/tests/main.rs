@@ -56,6 +56,24 @@ fn test_get_interned_string() {
     assert_eq!(int_value, "foobar");
 }
 
+#[test]
+fn memory_io_truncate_uses_index_sized_range() {
+    for code in [
+        "from io import BytesIO\nBytesIO(b'x').truncate(2**31)",
+        "from io import StringIO\nStringIO('x').truncate(2**31)",
+    ] {
+        let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+        let result = runner.run_no_limits(vec![]);
+        if isize::BITS == 32 {
+            let error = result.unwrap_err();
+            assert_eq!(error.exc_type(), ExcType::OverflowError);
+            assert_eq!(error.message(), Some("cannot fit 'int' into an index-sized integer"));
+        } else {
+            assert_eq!(result.unwrap(), MontyObject::int(1 << 31));
+        }
+    }
+}
+
 /// Replacement fields are synchronous, so an OS-backed attribute cannot yield
 /// to the host and must fail before the call escapes the formatter.
 #[test]
@@ -100,28 +118,6 @@ fn class_instance_method_call_in_standard_mode_errors() {
     assert!(
         msg.contains("Method call 'sum' not implemented with standard execution"),
         "Expected NotImplementedError for method call, got: {msg}"
-    );
-}
-
-/// Test that subscript augmented matrix multiplication reports the dedicated
-/// unsupported-operation compile error.
-///
-/// CPython supports `@=` syntax, so the comparative Python test-case suite
-/// cannot cover Monty's current compile-time rejection of this operator. Keep
-/// this as a Rust-side regression test until augmented matrix multiplication
-/// is supported; ordinary `@` already dispatches user slots.
-#[test]
-fn subscript_augassign_matmul_reports_not_supported() {
-    let err = MontyRun::new(
-        "d = {'x': 1}\nd['x'] @= 2".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "Traceback (most recent call last):\n  File \"test.py\", line 2\n    d['x'] @= 2\n    ~~~~~~\nSyntaxError: matrix multiplication augmented assignment (@=) is not yet supported"
     );
 }
 
@@ -659,7 +655,7 @@ fn class_with_native_base_raises_type_error() {
             Some(
                 format!(
                     "Monty does not support subclassing '{base}': classes can only inherit from classes defined in \
-                     Python and object"
+                     Python, object and type"
                 )
                 .as_str()
             )
@@ -782,6 +778,27 @@ d";
         result,
         MontyObject::list([evil_instance(), MontyObject::int(1), MontyObject::int(2)])
     );
+}
+
+/// A sandbox class exports as a `ClassType` node, never its repr, and shares
+/// that node with its instances whichever of the two is reached first.
+/// The class is named `Evil` only so [`evil_instance`] builds its instance.
+#[test]
+fn output_sandbox_class_shares_node_with_instances() {
+    let class = || MontyObject::class_type("Evil", MontyUuid::from_u128(0xE0), false, false, []);
+    for (code, expected) in [
+        ("Evil", class()),
+        ("(Evil, Evil())", MontyObject::tuple([class(), evil_instance()])),
+        ("(Evil(), Evil)", MontyObject::tuple([evil_instance(), class()])),
+    ] {
+        let code = format!("class Evil:\n    pass\n\n{code}");
+        let mut ex = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let mut result = ex.run_no_limits(vec![]).unwrap();
+        normalize_instance_uuids(&mut result);
+        assert_eq!(result, expected);
+        // Equality is structural, so only the node count shows the class node is shared.
+        assert_eq!(class_rules(result).len(), 1);
+    }
 }
 
 /// Each exported class carries the `==` / `hash` rule the sandbox applies to
@@ -961,4 +978,25 @@ p = functools.partial(len, Mutator())
         ex.run_no_limits(vec![]).unwrap().py_repr(),
         "[[[1, 2, 3]], Repr('functools.partial(<built-in function len>, m)'), Holder(x=[9])]"
     );
+}
+
+#[test]
+fn function_introspection_attributes() {
+    let code = r"
+def outer():
+    x = 10
+    def inner():
+        return x
+    return inner
+
+fn = outer()
+class C:
+    def meth(self):
+        pass
+c = C()
+(fn.__name__, fn.__qualname__, fn.__doc__, fn.__module__, c.meth.__name__, c.meth.__qualname__)
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let res = ex.run_no_limits(vec![]).unwrap();
+    assert_eq!(res.py_repr(), "('inner', 'inner', None, '__main__', 'meth', 'meth')");
 }

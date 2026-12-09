@@ -8,5 +8,5 @@
     reason a non-string name in `filter()` reaches the matcher and raises
     `TypeError: expected string or bytes-like object, got 'int'`, as CPython does on POSIX; Windows CPython raises
     `os.fspath`'s `expected str, bytes or os.PathLike object, not int` first.
-- **The module has no `__all__`**, and its functions carry no attributes, as on every built-in module
+- **The functions carry none of the attributes CPython's Python functions have**, as on other native modules
     (see [modules.md](modules.md)).

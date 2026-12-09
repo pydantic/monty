@@ -89,6 +89,22 @@ fn async_generator_expression_body_is_rejected() {
 }
 
 #[test]
+fn python_315_syntax_outside_the_subset_is_rejected() {
+    insta::allow_duplicates! {
+        for code in ["lazy import sys", "lazy from sys import version"] {
+            let err = get_parse_err(code);
+            assert_eq!(err.exc_type(), ExcType::NotImplementedError);
+            assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support lazy imports");
+        }
+        for code in ["[*x for x in []]", "{*x for x in []}", "{**x for x in []}", "(*x for x in [])"] {
+            let err = get_parse_err(code);
+            assert_eq!(err.exc_type(), ExcType::NotImplementedError);
+            assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support unpacking in comprehensions");
+        }
+    }
+}
+
+#[test]
 fn comprehension_walrus_checks() {
     let rebind = get_parse_err("((x := 1) for x in [0])");
     assert_eq!(rebind.exc_type(), ExcType::SyntaxError);
@@ -143,16 +159,6 @@ fn simple_classes_compile_successfully() {
         CompileOptions::default(),
     );
     assert!(result.is_ok(), "a simple class should compile");
-}
-
-#[test]
-fn class_metaclass_returns_not_implemented_error() {
-    let err = get_parse_err("class Foo(metaclass=Meta): pass");
-    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-    assert_snapshot!(
-        err.message().unwrap(),
-        @"The monty syntax parser does not yet support metaclasses"
-    );
 }
 
 #[test]
@@ -735,14 +741,6 @@ fn deeply_nested_boolean_or_exceed_limit() {
 }
 
 #[test]
-fn matrix_multiplication_augmented_assignment_returns_syntax_error() {
-    // The @= operator (augmented matrix multiplication) is not supported at compile time
-    let err = get_parse_err("a = 1\na @= 2");
-    assert_eq!(err.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(err.message().unwrap(), @"matrix multiplication augmented assignment (@=) is not yet supported");
-}
-
-#[test]
 fn delete_debug_is_a_syntax_error() {
     allow_duplicates! {
         for source in ["del __debug__", "del obj.__debug__"] {
@@ -765,7 +763,7 @@ fn invalid_delete_targets_return_syntax_error() {
 }
 
 #[test]
-fn duplicate_positional_parameter_returns_syntax_error() {
+fn duplicate_parameter_returns_syntax_error() {
     // https://github.com/pydantic/monty/issues/377
     //
     // Ruff's parser accepts `def f(x, x)` though CPython rejects it at compile time.
@@ -773,54 +771,21 @@ fn duplicate_positional_parameter_returns_syntax_error() {
     // the unique-name count (HashMap::len) while resolving the duplicate to a
     // positional NamespaceId that points past the allocated stack region, panicking
     // `load_local` at call time.
-    let result = MontyRun::new(
-        "def f(x, x): return x\nf(1, 2)".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    );
-    let exc = result.expect_err("expected compile error");
-    assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert_eq!(exc.message(), Some("duplicate argument 'x' in function definition"));
-}
-
-#[test]
-fn duplicate_keyword_only_parameter_returns_syntax_error() {
-    let result = MontyRun::new(
-        "def f(*, x, x): return x".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    );
-    let exc = result.expect_err("expected compile error");
-    assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert_eq!(exc.message(), Some("duplicate argument 'x' in function definition"));
-}
-
-#[test]
-fn duplicate_mixed_positional_and_keyword_only_parameter_returns_syntax_error() {
-    let result = MontyRun::new(
-        "def f(x, *, x=1): return x".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    );
-    let exc = result.expect_err("expected compile error");
-    assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert_eq!(exc.message(), Some("duplicate argument 'x' in function definition"));
-}
-
-#[test]
-fn duplicate_lambda_parameter_returns_syntax_error() {
-    let result = MontyRun::new(
-        "f = lambda x, x: x".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    );
-    let exc = result.expect_err("expected compile error");
-    assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert_eq!(exc.message(), Some("duplicate argument 'x' in function definition"));
+    for code in [
+        "def f(x, x): return x\nf(1, 2)",
+        "def f(*, x, x): return x",
+        "def f(x, *, x=1): return x",
+        "f = lambda x, x: x",
+    ] {
+        let exc = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+            .expect_err("expected compile error");
+        assert_eq!(exc.exc_type(), ExcType::SyntaxError, "{code}");
+        assert_eq!(
+            exc.message(),
+            Some("duplicate parameter 'x' in function definition"),
+            "{code}"
+        );
+    }
 }
 
 #[test]

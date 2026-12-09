@@ -104,7 +104,7 @@ fn render(
     let mut steps = 0;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         match bytes[index] {
             b'{' => {
@@ -234,7 +234,7 @@ fn find_field_end(template: &str, start: usize, vm: &VM<'_>) -> RunResult<(usize
     let mut in_item = false;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         match bytes[index] {
             b'[' if !in_item => in_item = true,
             b']' if in_item => in_item = false,
@@ -255,7 +255,7 @@ fn find_spec_end(template: &str, start: usize, vm: &VM<'_>) -> RunResult<(usize,
     let mut needs_expansion = false;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         match bytes[index] {
             b'{' => {
                 nesting += 1;
@@ -288,7 +288,7 @@ fn resolve_field(
     let mut access_index = 0;
 
     while cursor < field.len() {
-        value.ctx().heap.tracker.check_time_every(access_index)?;
+        value.ctx().heap.tracker().check_time_every(access_index)?;
         access_index += 1;
         match field.as_bytes()[cursor] {
             b'.' => {
@@ -396,7 +396,7 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>)
     match arguments {
         FormatArguments::Call { keywords, .. } => {
             for (index, (key, value)) in keywords.iter().enumerate() {
-                vm.heap.tracker.check_time_every(index)?;
+                vm.heap.tracker().check_time_every(index)?;
                 if key.as_str(vm).expect("keyword names are validated by the binder") == name {
                     return Ok(value.clone_with_heap(vm.heap));
                 }
@@ -456,7 +456,7 @@ fn item_key(item: &str, vm: &VM<'_>) -> RunResult<Value> {
 fn decimal_index(field: &str, vm: &VM<'_>) -> RunResult<Option<usize>> {
     let mut index = 0usize;
     for (offset, character) in field.chars().enumerate() {
-        vm.heap.tracker.check_time_every(offset)?;
+        vm.heap.tracker().check_time_every(offset)?;
         let Some(digit) = decimal_digit_value(character) else {
             return Ok(None);
         };
@@ -471,7 +471,7 @@ fn decimal_index(field: &str, vm: &VM<'_>) -> RunResult<Option<usize>> {
 
 /// Appends a fragment while preserving `StringBuilder` resource accounting.
 pub(crate) fn push_tracked(output: String, text: &str, vm: &VM<'_>) -> RunResult<String> {
-    let mut builder = StringBuilder::from_existing(output, &vm.heap.tracker);
+    let mut builder = StringBuilder::from_existing(output, vm.heap.tracker());
     builder.push_str(text)?;
     builder.finish_raw()
 }

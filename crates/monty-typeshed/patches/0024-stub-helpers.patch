@@ -1,16 +1,37 @@
-Keep stub-only return types out of the public csv, functools and hashlib modules.
+Keep stub-only return types out of Monty's public module namespaces.
 
 --- /dev/null
 +++ b/_typeshed/_monty.pyi
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,85 @@
 +"""Return types not exposed as attributes of Monty's runtime modules."""
 +
-+from collections.abc import Callable, Iterable
++from collections.abc import Callable, Iterable, Iterator
 +from csv import Dialect
++from os import stat_result
++from types import TracebackType
 +from typing import Any, Generic, ParamSpec, Self, TypeVar, final
 +
 +_T = TypeVar('_T')
 +_P = ParamSpec('_P')
++
++@final
++class _DirEntry:
++    @property
++    def name(self) -> str: ...
++    @property
++    def path(self) -> str: ...
++    def is_dir(self, *, follow_symlinks: bool = True) -> bool: ...
++    def is_file(self, *, follow_symlinks: bool = True) -> bool: ...
++    def is_symlink(self) -> bool: ...
++    def is_junction(self) -> bool: ...
++    def stat(self, *, follow_symlinks: bool = True) -> stat_result: ...
++    def __fspath__(self) -> str: ...
++
++@final
++class _ScandirIterator(Iterator[_DirEntry]):
++    def close(self) -> None: ...
++    def __enter__(self) -> Self: ...
++    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None, /) -> None: ...
 +
 +class _CsvReader:
 +    @property

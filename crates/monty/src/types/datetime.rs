@@ -24,7 +24,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
     modules::time as time_module,
     py_attrs::PyAttrs,
@@ -102,30 +102,26 @@ pub(crate) fn from_components(
     microsecond: i32,
     tzinfo: Option<TimeZone>,
     tzinfo_ref: Option<HeapId>,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
 ) -> RunResult<DateTime> {
-    if !(0..=23).contains(&hour) {
-        return Err(SimpleException::new_msg(ExcType::ValueError, format!("hour must be in 0..23, not {hour}")).into());
-    }
-    if !(0..=59).contains(&minute) {
-        return Err(
-            SimpleException::new_msg(ExcType::ValueError, format!("minute must be in 0..59, not {minute}")).into(),
-        );
-    }
-    if !(0..=59).contains(&second) {
-        return Err(ExcType::second_out_of_range(second));
-    }
-    if !(0..=999_999).contains(&microsecond) {
-        return Err(SimpleException::new_msg(
-            ExcType::ValueError,
-            format!("microsecond must be in 0..999999, not {microsecond}"),
-        )
-        .into());
-    }
+    let naive = civil_datetime(year, month, day, hour, minute, second, microsecond, 0)?;
+    datetime_with_zone(naive, tzinfo, tzinfo_ref, heap)
+}
 
-    // Delegate all date-component validation to `date::from_ymd` so date and datetime
-    // constructors stay in lockstep on CPython-compatible error behavior.
+/// Validates the constructor's date and time fields in CPython's order.
+#[expect(clippy::too_many_arguments)]
+fn civil_datetime(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+    microsecond: i32,
+    fold: i32,
+) -> RunResult<CivilDateTime> {
     let date_value = date::from_ymd(year, month, day)?;
+    time::check_time_args(hour, minute, second, microsecond, fold)?;
     let time = CivilTime::new(
         i8::try_from(hour).expect("validated hour"),
         i8::try_from(minute).expect("validated minute"),
@@ -133,7 +129,16 @@ pub(crate) fn from_components(
         microsecond * 1_000,
     )
     .expect("validated time components");
+    Ok(date_value.0.to_datetime(time))
+}
 
+/// Attaches the optional fixed-offset zone to a validated civil datetime.
+fn datetime_with_zone(
+    naive: CivilDateTime,
+    tzinfo: Option<TimeZone>,
+    tzinfo_ref: Option<HeapId>,
+    heap: &mut HeapReader<'_>,
+) -> RunResult<DateTime> {
     let (offset_seconds, timezone_name) = match tzinfo {
         Some(tz) => (Some(tz.offset_seconds), tz.name),
         None => (None, None),
@@ -145,7 +150,7 @@ pub(crate) fn from_components(
     }
 
     let mut datetime = DateTime {
-        naive: date_value.0.to_datetime(time),
+        naive,
         offset_seconds,
         timezone_name,
         tzinfo_ref: None,
@@ -158,9 +163,8 @@ pub(crate) fn from_components(
 /// Allocates a naive `datetime` from already-in-range components.
 ///
 /// For the `datetime.min` / `datetime.max` class constants; anything derived
-/// from user input must go through [`from_components`] to be validated. Takes
-/// `&mut Heap`, unlike its siblings, because that shared path may allocate a
-/// timezone.
+/// from user input must go through [`from_components`] to be validated.
+/// The mutable [`HeapReader`] is required by that constructor's timezone handling.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn allocate_naive(
     year: i32,
@@ -170,7 +174,7 @@ pub(crate) fn allocate_naive(
     minute: i32,
     second: i32,
     microsecond: i32,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
 ) -> Value {
     let datetime = from_components(year, month, day, hour, minute, second, microsecond, None, None, heap)
         .expect("caller guarantees in-range datetime components");
@@ -247,19 +251,21 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         tzinfo,
         fold,
     } = DatetimeInitArgs::from_args(args, vm)?;
-    // `tzinfo` owns the input ref; keep it alive across `tzinfo_from_value` and
-    // `from_components` so the heap-allocated TimeZone (if any) is not freed
-    // before `attach_or_allocate_tzinfo_ref` takes its own reference.
-    defer_drop_mut!(tzinfo, vm);
+    let fields = [year, month, day, hour, minute, second, microsecond, tzinfo, fold];
+    defer_drop!(fields, vm);
+    let [year, month, day, hour, minute, second, microsecond, tzinfo, fold] = fields;
+    let year = date::c_int(year, vm)?;
+    let month = date::c_int(month, vm)?;
+    let day = date::c_int(day, vm)?;
+    let hour = date::c_int(hour, vm)?;
+    let minute = date::c_int(minute, vm)?;
+    let second = date::c_int(second, vm)?;
+    let microsecond = date::c_int(microsecond, vm)?;
+    let fold = date::c_int(fold, vm)?;
 
-    if fold != 0 && fold != 1 {
-        return Err(
-            SimpleException::new_msg(ExcType::ValueError, format!("fold must be either 0 or 1, not {fold}")).into(),
-        );
-    }
-
+    let naive = civil_datetime(year, month, day, hour, minute, second, microsecond, fold)?;
     let (tz, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
-    let dt = from_components(year, month, day, hour, minute, second, microsecond, tz, tz_ref, vm.heap)?;
+    let dt = datetime_with_zone(naive, tz, tz_ref, vm.heap)?;
     Ok(Value::allocate(dt, vm.heap))
 }
 
@@ -268,32 +274,32 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 ///
 /// CPython emits two distinct wordings for over-arity: when the overflow
 /// could still fit in the keyword-only tail (`actual <= 9`) the message is
-/// "function takes at most 8 *positional* arguments"; once it exceeds the
-/// total slot count it switches to "function takes at most 9 arguments".
-/// The derive turns the pivot on automatically for `style = c` structs with
+/// "datetime() takes at most 8 *positional* arguments"; once it exceeds the
+/// total slot count it switches to "datetime() takes at most 9 arguments".
+/// The derive turns the pivot on automatically for `style = c_named` structs with
 /// keyword-only fields — the trailing kw-only `fold` slot is what bumps
 /// `max_total` to 9.
 ///
 /// `fold` itself is accepted for CPython parity but currently has no effect
 /// on the stored datetime — Monty does not track DST-fold disambiguation.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "datetime", style = c_named)]
 struct DatetimeInitArgs {
-    year: i32,
-    month: i32,
-    day: i32,
-    #[from_args(default = 0)]
-    hour: i32,
-    #[from_args(default = 0)]
-    minute: i32,
-    #[from_args(default = 0)]
-    second: i32,
-    #[from_args(default = 0)]
-    microsecond: i32,
+    year: Value,
+    month: Value,
+    day: Value,
+    #[from_args(default = Value::Int(0))]
+    hour: Value,
+    #[from_args(default = Value::Int(0))]
+    minute: Value,
+    #[from_args(default = Value::Int(0))]
+    second: Value,
+    #[from_args(default = Value::Int(0))]
+    microsecond: Value,
     #[from_args(default = Value::None)]
     tzinfo: Value,
-    #[from_args(kw_only, default = 0)]
-    fold: i32,
+    #[from_args(kw_only, default = Value::Int(0))]
+    fold: Value,
 }
 
 /// Reads `datetime.now(tz=None)` from the session clock, preserving `tz` identity.
@@ -393,7 +399,7 @@ fn civil_year(seconds: i64) -> i64 {
 
 /// Whole seconds and microseconds of a timestamp argument, as CPython's
 /// `_PyTime_ObjectToTimeval` / `_PyTime_ObjectToTime_t` read it; shared with the
-/// `time` module. `None` when it is not a number and has no `__index__`.
+/// `time` module. `None` when the value has neither `__index__` nor `__float__`.
 pub(crate) fn timestamp_parts(
     value: &Value,
     rounding: TimestampRounding,
@@ -411,7 +417,10 @@ pub(crate) fn timestamp_parts(
                 defer_drop!(index, vm);
                 timestamp_parts(index, rounding, vm)
             }
-            None => Ok(None),
+            None => value
+                .py_float_impl(vm)?
+                .map(|value| split_float_timestamp(value, rounding))
+                .transpose(),
         },
     }
 }
@@ -459,11 +468,6 @@ pub(crate) fn wall_clock_at(utc: CivilDateTime, offset_seconds: i32) -> RunResul
 /// Elapsed time from the Unix epoch, without the narrower bounds of a Jiff timestamp.
 pub(crate) fn epoch_duration(datetime: CivilDateTime) -> SignedDuration {
     datetime.duration_since(civil::date(1970, 1, 1).at(0, 0, 0, 0))
-}
-
-#[cold]
-fn timestamp_not_a_number(value: &Value, vm: &VM<'_>) -> RunError {
-    ExcType::type_error(format!("argument must be int or float, not {}", value.py_type_name(vm)))
 }
 
 /// `datetime.astimezone(tz=None)`: the same instant in `tz`, or in the sandbox
@@ -591,9 +595,9 @@ fn combine_date_part(date: &Value, vm: &mut VM<'_>) -> RunResult<(i32, i32, i32)
         _ => None,
     };
     let naive = naive.ok_or_else(|| {
-        ExcType::type_error_bad_arg_pos(
+        ExcType::type_error_bad_arg_named(
             "combine",
-            1,
+            "date",
             "datetime.date",
             date.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.interns),
         )
@@ -616,11 +620,11 @@ fn combine_time_part(time: &Value, vm: &mut VM<'_>) -> RunResult<Time> {
         .ok_or_else(|| combine_bad_time_arg(time, vm))
 }
 
-/// The `combine() argument 2 must be datetime.time, not X` error.
+/// Rejects a non-time argument to `datetime.combine`.
 fn combine_bad_time_arg(time: &Value, vm: &VM<'_>) -> RunError {
-    ExcType::type_error_bad_arg_pos(
+    ExcType::type_error_bad_arg_named(
         "combine",
-        2,
+        "time",
         "datetime.time",
         time.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.interns),
     )
@@ -631,7 +635,7 @@ fn combine_bad_time_arg(time: &Value, vm: &VM<'_>) -> RunError {
 /// Uses speedate's RFC 3339 parser for Python-compatible ISO 8601 parsing (the
 /// same parser used by pydantic). Falls back to date-only parsing for bare
 /// `YYYY-MM-DD` inputs.
-fn parse_iso_datetime(s: &str, heap: &mut Heap) -> Option<DateTime> {
+fn parse_iso_datetime(s: &str, heap: &mut HeapReader<'_>) -> Option<DateTime> {
     let bytes = s.as_bytes();
 
     // Try full datetime first, then fall back to date-only (defaults to midnight)
@@ -675,18 +679,18 @@ fn parse_iso_datetime(s: &str, heap: &mut Heap) -> Option<DateTime> {
 }
 
 /// `datetime + timedelta`, raising CPython's `OverflowError` outside years 1 to 9999.
-pub(crate) fn py_add(datetime: &DateTime, delta: &TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_add(datetime: &DateTime, delta: &TimeDelta, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     offset_datetime(datetime, timedelta::signed_duration(delta), heap)
 }
 
 /// `datetime - timedelta`, raising CPython's `OverflowError` outside years 1 to 9999.
-pub(crate) fn py_sub_timedelta(datetime: &DateTime, delta: &TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_sub_timedelta(datetime: &DateTime, delta: &TimeDelta, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     // Negate the duration, not the Python timedelta, which overflows for timedelta.max.
     offset_datetime(datetime, -timedelta::signed_duration(delta), heap)
 }
 
 /// The datetime `delta` after `datetime`, or CPython's `OverflowError` outside years 1 to 9999.
-fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut Heap) -> RunResult<Value> {
+fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     // Anchor at the epoch: Jiff bounds a duration's day count as an epoch day,
     // which would otherwise reject a valid shift from year 1 to year 9999.
     let naive = epoch_duration(datetime.naive)
@@ -708,7 +712,7 @@ fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut Heap) 
 /// `datetime - datetime` returns a timedelta with the difference.
 ///
 /// Both datetimes must be either aware or naive; mixing returns `None`.
-pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut Heap) -> Option<Value> {
+pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut HeapReader<'_>) -> Option<Value> {
     if is_aware(a) != is_aware(b) {
         return None;
     }
@@ -747,7 +751,11 @@ pub(crate) fn tzinfo_from_value(
 /// If `preferred_tzinfo_ref` is provided, it is retained and reused so identity
 /// semantics (`is`) match the input timezone object. Otherwise we allocate (or
 /// canonicalize to the UTC singleton) a timezone object once and reuse it.
-fn attach_or_allocate_tzinfo_ref(datetime: &mut DateTime, preferred_tzinfo_ref: Option<HeapId>, heap: &mut Heap) {
+fn attach_or_allocate_tzinfo_ref(
+    datetime: &mut DateTime,
+    preferred_tzinfo_ref: Option<HeapId>,
+    heap: &mut HeapReader<'_>,
+) {
     let Some(offset_seconds) = datetime.offset_seconds else {
         datetime.tzinfo_ref = None;
         return;
@@ -767,7 +775,11 @@ fn attach_or_allocate_tzinfo_ref(datetime: &mut DateTime, preferred_tzinfo_ref: 
 ///
 /// Returns an *owned* reference, so the caller must hand it to a field that
 /// releases it (`DateTime::tzinfo_ref`, `Time::tzinfo_ref`).
-pub(crate) fn allocate_tzinfo_ref(offset_seconds: i32, timezone_name: Option<String>, heap: &mut Heap) -> HeapId {
+pub(crate) fn allocate_tzinfo_ref(
+    offset_seconds: i32,
+    timezone_name: Option<String>,
+    heap: &mut HeapReader<'_>,
+) -> HeapId {
     if offset_seconds == 0 && timezone_name.is_none() {
         let utc = heap.get_timezone_utc();
         defer_drop!(utc, heap);
@@ -884,9 +896,9 @@ fn format_isoformat(dt: &DateTime, sep: char, spec: TimeSpec) -> String {
 /// `sep` stays a raw [`Value`] because CPython's `C` converter has wording no
 /// `FromValue` impl produces — it reports the *length* of a rejected string
 /// (`not a string of length 2`) — so [`isoformat_separator`] checks it in the
-/// body. `bad_arg` still covers `timespec`.
+/// body.
 #[derive(FromArgs)]
-#[from_args(name = "isoformat", style = c_named, at_most_total, bad_arg)]
+#[from_args(name = "isoformat", style = c_named, at_most_total, bad_arg_named)]
 struct IsoformatArgs {
     #[from_args(default)]
     sep: Option<Value>,
@@ -905,15 +917,13 @@ fn isoformat_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<char> {
     // only its success is used and the rejection is reworded here.
     match sep.try_as_str_heap(vm.heap, vm.interns).ok() {
         Some(s) if s.chars().count() == 1 => Ok(s.chars().next().expect("just counted one char")),
-        Some(s) => Err(ExcType::type_error_bad_arg_pos(
+        Some(s) => Err(ExcType::type_error(format!(
+            "isoformat(): argument 'sep' must be a unicode character, not a string of length {}",
+            s.chars().count()
+        ))),
+        None => Err(ExcType::type_error_bad_arg_named(
             "isoformat",
-            1,
-            "a unicode character",
-            format_args!("a string of length {}", s.chars().count()),
-        )),
-        None => Err(ExcType::type_error_bad_arg_pos(
-            "isoformat",
-            1,
+            "sep",
             "a unicode character",
             sep.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.interns),
         )),
@@ -1234,8 +1244,14 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
         defer_drop!(format, vm);
         let dt = this.get(vm.heap);
-        let formatted = format_datetime_strftime(dt, format.as_str(vm), &vm.heap.tracker)?;
+        let formatted = format_datetime_strftime(dt, format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
+    }
+
+    #[pymethod(Ctime)]
+    fn ctime<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("datetime.ctime", vm.heap)?;
+        Ok(Value::from_str(date::format_ctime(this.get(vm.heap).naive), vm.heap))
     }
 
     #[pymethod(Replace)]
@@ -1356,7 +1372,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
 
     #[pyclassmethod(Fromordinal)]
     fn fromordinal(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let date::FromOrdinalArgs { ordinal } = date::FromOrdinalArgs::from_args(args, vm)?;
+        let ordinal = date::ordinal(args, "datetime.fromordinal", vm)?;
         let date = date::date_from_ordinal(ordinal)?;
         let naive = date.0.at(0, 0, 0, 0);
         let dt = DateTime {
@@ -1375,7 +1391,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         defer_drop!(tz, vm);
         let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
         let (seconds, micros) = timestamp_parts(timestamp, TimestampRounding::HalfEven, vm)?
-            .ok_or_else(|| timestamp_not_a_number(timestamp, vm))?;
+            .ok_or_else(|| ExcType::type_error_not_real_number(&timestamp.py_type_name(vm)))?;
         let mut dt = if let Some(tz) = tz {
             // CPython builds the UTC value first, so its year error comes first, and a
             // shifted result that leaves the range is `fromutc()`'s overflow.
@@ -1426,7 +1442,8 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             wall: naive,
             second,
             offset_seconds,
-        } = strptime::parse(&date_string, &fmt, vm.env.os_policy, &heap.tracker)?;
+            ..
+        } = strptime::parse(&date_string, &fmt, vm.env.os_policy, heap.tracker())?;
 
         if !year_in_python_range(naive.date().year()) {
             return Err(SimpleException::new_msg(ExcType::ValueError, "year is out of range").into());

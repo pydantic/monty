@@ -2,10 +2,10 @@ Type-check test_memoryio against the stdlib stubs.
 Under TYPE_CHECKING, base the mixins on TestCase with the fixture attributes their subclasses set.
 Suppress missing API diagnostics in methods excluded from Monty runtime execution (bytearray, memoryview, BufferError, pickle, gc, weakref, array, sys.getrefcount, test.support helpers and the CPython-only setstate APIs).
 
---- a/test/test_memoryio.py
-+++ b/test/test_memoryio.py
-@@ -20,6 +20,17 @@
-     from test import support
+--- a/test/test_io/test_memoryio.py
++++ b/test/test_io/test_memoryio.py
+@@ -13,6 +13,17 @@
+ else:
      import _pyio as pyio
  
 +from typing import TYPE_CHECKING, Any
@@ -22,7 +22,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  class IntLike:
      def __init__(self, num):
          self._num = num
-@@ -27,7 +38,7 @@
+@@ -20,7 +31,7 @@
          return self._num
      __int__ = __index__
  
@@ -31,7 +31,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
      def testInit(self):
          buf = self.buftype("1234567890")
-@@ -78,7 +89,7 @@
+@@ -71,7 +82,7 @@
          self.assertEqual(10000, bytesIo.tell())
  
  
@@ -40,7 +40,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
      def test_detach(self):
          buf = self.ioclass()
-@@ -428,7 +439,7 @@
+@@ -414,7 +425,7 @@
          # little hack to allow the PickleTestMemIO class to derive from
          # self.ioclass without having to define all combinations explicitly on
          # the module-level.
@@ -49,7 +49,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          PickleTestMemIO.__module__ = '__main__'
          PickleTestMemIO.__qualname__ = PickleTestMemIO.__name__
          __main__.PickleTestMemIO = PickleTestMemIO
-@@ -437,7 +448,7 @@
+@@ -423,7 +434,7 @@
  
          # We only support pickle protocol 2 and onward since we use extended
          # __reduce__ API of PEP 307 to provide pickling support.
@@ -58,7 +58,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          for proto in range(2, pickle.HIGHEST_PROTOCOL + 1):
              for obj in (memio, submemio):
                  obj2 = pickle.loads(pickle.dumps(obj, protocol=proto))
-@@ -470,9 +481,9 @@
+@@ -456,9 +467,9 @@
          self.assertEqual(bytes(buf), b"1234567890")
          # Trying to change the size of the BytesIO while a buffer is exported
          # raises a BufferError.
@@ -71,16 +71,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          self.assertFalse(memio.closed)
          # Mutating the buffer updates the BytesIO
          buf[3:6] = b"abc"
-@@ -481,7 +492,7 @@
-         # After the buffer gets released, we can resize and close the BytesIO
-         # again
-         del buf
--        support.gc_collect()
-+        support.gc_collect()  # ty: ignore[missing-attribute]
-         memio.truncate()
-         memio.close()
-         self.assertRaises(ValueError, memio.getbuffer)
-@@ -492,17 +503,17 @@
+@@ -478,17 +489,17 @@
          self.assertEqual(bytes(buf), b"")
          # Trying to change the size of the BytesIO while a buffer is exported
          # raises a BufferError.
@@ -103,22 +94,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
          memio = self.ioclass(b"1234567890")
          buf = memio.getbuffer()
-@@ -512,12 +523,12 @@
-         a = [buf]
-         a.append(a)
-         # The Python implementation emits an unraisable exception.
--        with support.catch_unraisable_exception():
-+        with support.catch_unraisable_exception():  # ty: ignore[missing-attribute]
-             del memio
-         del buf
-         del a
-         # The C implementation emits an unraisable exception.
--        with support.catch_unraisable_exception():
-+        with support.catch_unraisable_exception():  # ty: ignore[missing-attribute]
-             gc.collect()
-         self.assertIsNone(memiowr())
-         self.assertIsNone(bufwr())
-@@ -531,23 +542,23 @@
+@@ -517,23 +528,23 @@
          buf = self.buftype("1234567890")
          memio = self.ioclass(buf)
  
@@ -146,7 +122,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          a = array.array('b', b"hello world")
          memio = self.ioclass(buf)
          memio.readinto(a)
-@@ -555,7 +566,7 @@
+@@ -541,7 +552,7 @@
          memio.close()
          self.assertRaises(ValueError, memio.readinto, b)
          memio = self.ioclass(b"123")
@@ -155,7 +131,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          memio.seek(42)
          memio.readinto(b)
          self.assertEqual(b, b"")
-@@ -581,7 +592,7 @@
+@@ -567,7 +578,7 @@
          # Seek allows PY_SSIZE_T_MAX, read should handle that.
          # Past end of buffer read should always return 0 (EOF).
          self.assertEqual(sys.maxsize, memio.seek(sys.maxsize))
@@ -164,7 +140,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          self.assertEqual(0, memio.readinto(buf))
  
      def test_unicode(self):
-@@ -593,7 +604,7 @@
+@@ -579,7 +590,7 @@
  
      def test_bytes_array(self):
          buf = b"1234567890"
@@ -173,7 +149,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          a = array.array('b', list(buf))
          memio = self.ioclass(a)
          self.assertEqual(memio.getvalue(), buf)
-@@ -609,7 +620,7 @@
+@@ -595,7 +606,7 @@
          class B:
              def __buffer__(self, flags):
                  memio.close()
@@ -182,7 +158,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
          memio = self.ioclass()
          self.assertRaises(ValueError, memio.write, B())
-@@ -622,7 +633,7 @@
+@@ -608,7 +619,7 @@
          class B:
              def __buffer__(self, flags):
                  memio.close()
@@ -191,7 +167,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
          memio = self.ioclass()
          self.assertRaises(ValueError, memio.writelines, [B()])
-@@ -632,20 +643,20 @@
+@@ -618,20 +629,20 @@
              buf = None
              def __buffer__(self, flags):
                  self.buf = memio.getbuffer()
@@ -220,7 +196,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
      def test_write_mutating_buffer(self):
          # Test that buffer is exported only once during write().
-@@ -655,9 +666,9 @@
+@@ -641,9 +652,9 @@
              def __buffer__(self, flags):
                  self.count += 1
                  if self.count == 1:
@@ -233,21 +209,6 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          memio = self.ioclass(b'0123456789')
          memio.seek(2)
 @@ -678,7 +689,7 @@
-         stream.write(self.buftype('abc'))
-         data = self.buftype('def')
-         with self.assertRaises(MemoryError):
--            with support.inject_memory_error_cm():
-+            with support.inject_memory_error_cm():  # ty: ignore[missing-attribute]
-                 stream.write(data)
-         stream.write(self.buftype('123'))
-         self.assertEqual(stream.getvalue(), self.buftype('abc123'))
-@@ -688,12 +699,12 @@
-         stream = self.ioclass()
-         stream.write(data)
-         with self.assertRaises(MemoryError):
--            with support.inject_memory_error_cm():
-+            with support.inject_memory_error_cm():  # ty: ignore[missing-attribute]
-                 stream.truncate(5)
          self.assertEqual(stream.getvalue(), data)
  
  
@@ -256,7 +217,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
  
      def test_newlines_property(self):
          memio = self.ioclass(newline=None)
-@@ -868,7 +879,7 @@
+@@ -853,7 +864,7 @@
      EOF = ""
  
      def ioclass(self, *args, **kwargs):
@@ -265,7 +226,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          return pickle.loads(pickle.dumps(pyio.StringIO(*args, **kwargs)))
  
  
-@@ -895,7 +906,7 @@
+@@ -880,7 +891,7 @@
          with self.ioclass(b'abc') as stream:
              size = Size(stream.getbuffer)
              try:
@@ -292,24 +253,21 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          memio.__setstate__((b"no error", 0, {'spam': 3}))
          self.assertRaises(ValueError, memio.__setstate__, (b"", -1, None))
          self.assertRaises(TypeError, memio.__setstate__, ("unicode", 0, None))
-@@ -938,26 +949,26 @@
+@@ -938,7 +949,7 @@
  
      @support.cpython_only
      def test_sizeof(self):
 -        if support.Py_GIL_DISABLED:
--            basesize = support.calcobjsize('P2n2Pni')
 +        if support.Py_GIL_DISABLED:  # ty: ignore[missing-attribute]
-+            basesize = support.calcobjsize('P2n2Pni')  # ty: ignore[missing-attribute]
+             basesize = support.calcobjsize('P2n2Pni')
          else:
--            basesize = support.calcobjsize('P2n2Pn')
-+            basesize = support.calcobjsize('P2n2Pn')  # ty: ignore[missing-attribute]
-         check = self.check_sizeof
+             basesize = support.calcobjsize('P2n2Pn')
+@@ -946,18 +957,18 @@
          self.assertEqual(object.__sizeof__(io.BytesIO()), basesize)
--        check(io.BytesIO(), basesize )
-+        check(io.BytesIO(), basesize )  # ty: ignore[not-callable]
+         check(io.BytesIO(), basesize )
          n = 1000  # use a variable to prevent constant folding
 -        check(io.BytesIO(b'a' * n), basesize + sys.getsizeof(b'a' * n))
-+        check(io.BytesIO(b'a' * n), basesize + sys.getsizeof(b'a' * n))  # ty: ignore[not-callable, missing-attribute]
++        check(io.BytesIO(b'a' * n), basesize + sys.getsizeof(b'a' * n))  # ty: ignore[missing-attribute]
  
      # Various tests of copy-on-write behaviour for BytesIO.
  
@@ -348,7 +306,7 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
              self.assertEqual(memio.tell(), 2)
              self.assertEqual(memio.getvalue(), b"abcd")
              self.assertEqual(bytes(view), b"abcd")
-@@ -1076,7 +1087,7 @@
+@@ -1128,7 +1139,7 @@
      UnsupportedOperation = io.UnsupportedOperation
  
      def ioclass(self, *args, **kwargs):

@@ -1,6 +1,6 @@
 # String formatting
 
-Monty implements CPython 3.14's format mini-language for f-string
+Monty implements CPython's format mini-language for f-string
 interpolations, `str.format()` replacement fields and the `format()`
 builtin. `str.format()` supports
 positional and keyword fields, automatic and manual numbering, attribute and
@@ -74,8 +74,7 @@ This can happen when a code point's category differs between [Unicode versions](
     `SyntaxError: Invalid format specifier '...': width or precision overflows usize` in a literal f-string spec.
     Runtime specs, including `str.format()` and `format()`, raise `ValueError`
     instead, with an additional `for object of type '...'` suffix.
-- Very large widths/precisions are additionally bounded by the resource
-    tracker; see [resource_limits.md](resource_limits.md).
+- Very large widths or precisions can exceed the session's [memory limit](../resource-limits.md#memory).
 
 ## When spec errors are raised
 

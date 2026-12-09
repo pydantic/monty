@@ -67,7 +67,7 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     from the arguments its internals use (`_tee([1, 2])` gives a working
     iterator). They are only ever handed out by `groupby` and `tee` here.
 - **`groupby` never releases its source.** This matches CPython, but note that
-    the [resource limits](resource_limits.md) apply to the skip between groups:
+    the [execution-time limits](../resource-limits.md#time) apply to the skip between groups:
     a source whose key never changes (`groupby(repeat(1))`) makes the second
     `next()` scan forever, and is stopped by a duration limit rather than
     running to completion.

@@ -21,7 +21,6 @@ pub(crate) use string_cache::JsonStringCache;
 use super::ModuleFunctions;
 use crate::{
     args::ArgValues,
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     exception_private::RunResult,
     intern::StaticStrings,
@@ -64,11 +63,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Json(function)), vm);
     }
-    module.set_attr(
-        StaticStrings::JsonDecodeError,
-        Value::Builtin(Builtins::Type(Type::JsonDecodeError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::JsonDecodeError, Value::from(Type::JsonDecodeError), vm);
     module
 }
 

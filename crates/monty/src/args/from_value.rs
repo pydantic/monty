@@ -217,6 +217,33 @@ impl FromValue for i32 {
     }
 }
 
+/// C `int` converted through `PyLong_AsInt` rather than `PyArg_Parse`'s `i` format.
+#[derive(Default)]
+pub(crate) struct CInt(pub(crate) i32);
+
+impl FromValue for CInt {
+    const EXPECTED_TYPE_NAME: Option<&'static str> = Some("int");
+
+    fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        let value = resolve_index_dunder(value, vm)?;
+        match value {
+            Value::Bool(b) => Ok(Self(i32::from(b))),
+            Value::Int(i) => i32::try_from(i)
+                .map(Self)
+                .map_err(|_| FromValueFail::Raise(ExcType::overflow_c_int())),
+            _ if value.as_long_int(vm).is_some() => {
+                value.drop_with(vm);
+                Err(FromValueFail::Raise(ExcType::overflow_c_int()))
+            }
+            other => Err(FromValueFail::WrongType(other)),
+        }
+    }
+
+    fn type_error(got: &str) -> RunError {
+        ExcType::type_error_not_integer(got)
+    }
+}
+
 impl FromValue for i64 {
     const EXPECTED_TYPE_NAME: Option<&'static str> = Some("int");
 

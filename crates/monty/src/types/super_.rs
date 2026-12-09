@@ -147,7 +147,7 @@ impl<'h> HeapRead<'h, Super> {
         let name = attr.as_str(vm);
         // CPython always reads the proxy's own `__class__`, not the receiver's.
         if name == "__class__" {
-            return Some(Member::Value(TypeRef::Native(Type::Super).to_value(vm.heap)));
+            return Some(Member::Value(Value::from(Type::Super)));
         }
         let proxy = self.get(vm.heap);
         if let Some(receiver_type) = proxy.receiver_type.map(OwnedTypeRef::borrow) {

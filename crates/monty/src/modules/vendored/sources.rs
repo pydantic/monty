@@ -2,7 +2,7 @@
 
 use super::VendoredSource;
 
-/// Every vendored module, copied from CPython v3.14.10 and sorted by file path.
+/// Every vendored module, copied from CPython v3.15.3 and sorted by file path.
 pub(super) const SOURCES: &[VendoredSource] = &[
     VendoredSource {
         name: "colorsys",

@@ -26,16 +26,41 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `bytearray`, `memoryview`.
+- **Construction / coercion**: `bytearray`, `frozendict`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
+
+## The `builtins` module
+
+`import builtins` gives a module whose attributes are the builtins above, the exception classes Monty exposes as
+builtin names (see [exceptions.md](exceptions.md)), and the constants `True`, `False`, `None`, `Ellipsis`, `NotImplemented` and
+`__debug__`.
+It differs from CPython's:
+
+- **Read-only.** Assigning an attribute raises
+    `AttributeError: 'module' object has no attribute 'len' and no __dict__ for setting new attributes`;
+    deleting one raises `AttributeError: 'module' object has no attribute 'len'`.
+    In CPython `builtins.len = f` succeeds and changes what the bare name `len` means in every module;
+    Monty resolves bare builtin names from a fixed table, so no write can change them.
+- **Only implemented builtins.** The names listed as not implemented above, the exception classes Monty lacks
+    (such as `ExceptionGroup` and `StopAsyncIteration`), `__import__` and `__build_class__` raise `AttributeError`.
+    So do module dunders such as `__name__`, `__doc__`, `__spec__` and `__dict__`.
+- **Not shared.** Each `import builtins` builds a new module object, as for other native modules
+    (see [modules.md](modules.md)).
+- **`repr()`** is `<module 'builtins'>`, without CPython's `(built-in)`.
 
 ## Behavioural divergences
 
+- **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
+    CPython 3.15's specialized `str` and `bytes` repetition sometimes reports `Python int too large to convert to C ssize_t` instead.
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
     when reading `__class__`. Use `type(x)`.
 - **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
     even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
+    Direct calls to registered special methods include `list.__getitem__(items, 0)` and `str.__format__('x', '>5')`.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
+    `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
+    defines it too; use `item in x`.
 - **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
     (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
@@ -126,8 +151,9 @@ These raise `NameError`:
     or a tuple of those. Passing a host-supplied dataclass / namedtuple as the
     second argument raises `TypeError`.
 - **`iter()`** — see [iter.md](iter.md) for iterator and `iter(callable, sentinel)` divergences.
-- **`pow(base, exp)` with integer operands** raises `OverflowError` if the result cannot be materialized
-    (see [resource_limits.md](resource_limits.md)).
+- **`pow(base, exp)` and `base ** exp` with integer operands** raise `OverflowError: exponent too large` for positive exponents above `2**64 - 1`, except for bases 0, 1 and -1.
+    Within that range, an oversized result can still exceed the [memory budget](../resource-limits.md#memory).
+- **`pow(base, exp, mod)`** with large operands can run past the [execution-time budget](../resource-limits.md#time) before Monty stops it.
 - **`pow(base, exp)` and `**` with float operands and a real result** — overflow raises
     `OverflowError` like CPython, always worded
     `(34, 'Numerical result out of range')` (glibc's `strerror(ERANGE)`; CPython

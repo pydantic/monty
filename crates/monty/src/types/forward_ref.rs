@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, FrameGlobals, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
@@ -29,7 +29,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    modules::{ModuleFunctions, StandardLib, typing},
+    modules::{StandardLib, typing},
     py_attrs::PyAttrs,
     types::{
         Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
@@ -255,7 +255,7 @@ impl ForwardRef {
 impl<C: ContainsHeap> DropWithContext<C> for ForwardRef {
     fn drop_with(self, ctx: &mut C) {
         if let Some(id) = self.globals_dict() {
-            ctx.heap_mut().dec_ref(id);
+            ctx.dec_ref(id);
         }
         self.arg.drop_with(ctx);
         self.module.drop_with(ctx);
@@ -457,11 +457,11 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
                 owner.clone_with_heap(vm),
                 Value::Bool(is_class),
                 Value::Bool(forwardref),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EvalHint)),
-                Value::Builtin(Builtins::Type(Type::ForwardRef)),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Isinstance)),
-                Value::Builtin(Builtins::Type(Type::Exception)),
-                Value::Builtin(Builtins::Type(Type::SyntaxError)),
+                Value::from(FrozenFunctions::EvalHint),
+                Value::from(Type::ForwardRef),
+                Value::from(BuiltinsFunctions::Isinstance),
+                Value::from(Type::Exception),
+                Value::from(Type::SyntaxError),
             ],
         )
     }
@@ -504,8 +504,7 @@ fn bundled_module_dict(bundled: StandardLib, vm: &mut VM<'_>) -> RunResult<Value
         .iter()
         .map(|(name, value)| (name.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)))
         .collect();
-    let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::allocate(dict, vm.heap))
+    Dict::allocate_from_pairs(pairs, vm)
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
@@ -784,7 +783,7 @@ fn write_call(text: &mut String, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
     text.push('(');
     render_items(positional, vm, text)?;
     for (index, (name, value)) in keywords.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(index)?;
+        vm.heap.tracker().check_memory_time_every(index)?;
         if index > 0 || !positional.is_empty() {
             text.push_str(", ");
         }
@@ -801,7 +800,7 @@ fn write_call(text: &mut String, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
 /// container is checked (see `repr_sequence_fmt`).
 fn render_items(items: &[Value], vm: &mut VM<'_>, text: &mut String) -> RunResult<()> {
     for (index, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(index)?;
+        vm.heap.tracker().check_memory_time_every(index)?;
         if index > 0 {
             text.push_str(", ");
         }
@@ -833,14 +832,14 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
             HeapData::Set(set) => {
                 let items: Vec<&Value> = set.iter().collect();
                 vm.heap
-                    .tracker
+                    .tracker()
                     .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
                 Container::Set(items.into_iter().map(|item| item.clone_with_heap(vm.heap)).collect())
             }
             HeapData::Dict(dict) => {
                 let pairs: Vec<(&Value, &Value)> = dict.iter().collect();
                 vm.heap
-                    .tracker
+                    .tracker()
                     .check_allocation(pairs.len().saturating_mul(2 * VALUE_SIZE))?;
                 Container::Dict(
                     pairs
@@ -877,7 +876,7 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
         Container::Dict(pairs) => {
             text.push('{');
             for (index, (key, value)) in pairs.iter().enumerate() {
-                vm.heap.tracker.check_memory_time_every(index)?;
+                vm.heap.tracker().check_memory_time_every(index)?;
                 if index > 0 {
                     text.push_str(", ");
                 }
