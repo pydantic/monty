@@ -1,7 +1,8 @@
 # CPython stdlib tests
 
 `make test-cpython` type-checks the suites enabled in [`vendor.toml`](../../../monty/stdlib/vendor.toml) and runs them on Monty and CPython.
-It fetches the pinned CPython archive into `work/cache/` on the first run, then extracts `Lib/test`, the license, and the listed support files into `work/generated/` and applies the test patches.
+It fetches the pinned CPython archive into `work/cache/` on the first run and verifies its SHA-256 before each extraction.
+It extracts `Lib/test`, the license, and the listed support files into `work/generated/` and applies the test patches.
 Both directories are gitignored.
 `make test-cases` does not need these files.
 
@@ -19,6 +20,7 @@ The patched [`test.support` package](patches/0016-test-support.patch) loads port
 both interpreters, but does not initialize CPython-only helpers on Monty.
 Neither package is bundled with the runtime.
 It creates a new instance per method, runs `setUp` and `tearDown`, and drains the cleanup stack in LIFO order even after an error.
+The runner raises the first failure and reports any later teardown or cleanup failures on stderr.
 The Monty runner stops on the first failing method or subtest.
 It does not implement class or module fixtures, runtime skips, or expected failures.
 
