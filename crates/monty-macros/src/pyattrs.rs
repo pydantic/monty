@@ -140,73 +140,101 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
     Ok(quote!(#input #table_impl))
 }
 
-/// Binds positional operands before calling the native receiver. Only assignment takes ownership of them.
+/// Binds positional operands before calling the native receiver. Only assignment and deletion take ownership of them.
 fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)> {
     let ops = quote!(crate::py_attrs::pytrait_adapters);
     let py_trait = quote!(crate::types::PyTrait);
-    let (key, arity, call): (_, usize, _) = match adapter.to_string().as_str() {
-        "__len__" => ("DunderLen", 0, quote!(#ops::length(receiver, vm))),
-        "__iter__" => ("DunderIter", 0, quote!(#py_trait::py_iter(receiver, vm))),
-        "__repr__" => ("DunderRepr", 0, quote!(#ops::repr(this, vm))),
-        "__str__" => ("DunderStr", 0, quote!(#py_trait::py_str(receiver, vm))),
-        "__hash__" => ("DunderHash", 0, quote!(#ops::hash(receiver, vm))),
-        "__getitem__" => ("DunderGetitem", 1, quote!(#py_trait::py_getitem(receiver, other, vm))),
-        "__contains__" => ("DunderContains", 1, quote!(#ops::contains(receiver, other, vm))),
-        "__eq__" => ("DunderEq", 1, quote!(#ops::equal(receiver, other, vm))),
+    let (key, operands, call): (_, Operands, _) = match adapter.to_string().as_str() {
+        "__len__" => ("DunderLen", Operands::Zero, quote!(#ops::length(receiver, vm))),
+        "__iter__" => ("DunderIter", Operands::Zero, quote!(#py_trait::py_iter(receiver, vm))),
+        "__repr__" => ("DunderRepr", Operands::Zero, quote!(#ops::repr(this, vm))),
+        "__str__" => ("DunderStr", Operands::Zero, quote!(#py_trait::py_str(receiver, vm))),
+        "__index__" => ("DunderIndex", Operands::Zero, quote!(#ops::index(receiver, vm))),
+        "__hash__" => ("DunderHash", Operands::Zero, quote!(#ops::hash(this, vm))),
+        "__getitem__" => (
+            "DunderGetitem",
+            Operands::Borrowed,
+            quote!(#py_trait::py_getitem(receiver, other, vm)),
+        ),
+        "__contains__" => (
+            "DunderContains",
+            Operands::Borrowed,
+            quote!(#ops::contains(receiver, other, vm)),
+        ),
+        "__eq__" => ("DunderEq", Operands::Borrowed, quote!(#ops::equal(receiver, other, vm))),
+        "__ne__" => (
+            "DunderNe",
+            Operands::Borrowed,
+            quote!(#ops::not_equal(receiver, other, vm)),
+        ),
         "__lt__" => (
             "DunderLt",
-            1,
+            Operands::Borrowed,
             quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::Lt, vm)),
         ),
         "__le__" => (
             "DunderLe",
-            1,
+            Operands::Borrowed,
             quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::LtE, vm)),
         ),
         "__gt__" => (
             "DunderGt",
-            1,
+            Operands::Borrowed,
             quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::Gt, vm)),
         ),
         "__ge__" => (
             "DunderGe",
-            1,
+            Operands::Borrowed,
             quote!(#ops::order(receiver, other, crate::expressions::CmpOperator::GtE, vm)),
         ),
-        "__add__" => ("DunderAdd", 1, quote!(#ops::add(receiver, other, vm))),
+        "__add__" => ("DunderAdd", Operands::Borrowed, quote!(#ops::add(receiver, other, vm))),
         "__mul__" => (
             "DunderMul",
-            1,
+            Operands::Borrowed,
             quote!(#ops::repeat(#py_trait::py_mul_impl(receiver, other, vm)?, other, vm)),
         ),
         "__rmul__" => (
             "DunderRmul",
-            1,
+            Operands::Borrowed,
             quote!(#ops::repeat(#py_trait::py_rmul_impl(receiver, other, vm)?, other, vm)),
         ),
         "__mod__" => (
             "DunderMod",
-            1,
+            Operands::Borrowed,
             quote!(
                 #py_trait::py_mod_impl(receiver, other, vm)
                     .map(|result| result.unwrap_or(crate::value::Value::NotImplemented))
             ),
         ),
-        "__iadd__" => ("DunderIadd", 1, quote!(#ops::inplace_add(receiver, other, vm))),
-        "__imul__" => ("DunderImul", 1, quote!(#ops::inplace_repeat(receiver, other, vm))),
+        "__iadd__" => (
+            "DunderIadd",
+            Operands::Borrowed,
+            quote!(#ops::inplace_add(receiver, other, vm)),
+        ),
+        "__imul__" => (
+            "DunderImul",
+            Operands::Borrowed,
+            quote!(#ops::inplace_repeat(receiver, other, vm)),
+        ),
         "__setitem__" => (
             "DunderSetitem",
-            2,
+            Operands::OwnedPair,
             quote!(#py_trait::py_setitem(receiver, key, value, vm).map(|()| crate::value::Value::None)),
+        ),
+        "__delitem__" => (
+            "DunderDelitem",
+            Operands::Owned,
+            quote!(#py_trait::py_delitem(receiver, other, vm).map(|()| crate::value::Value::None)),
         ),
         _ => return Err(syn::Error::new_spanned(adapter, "unknown PyTrait adapter")),
     };
-    let (pattern, guard) = match arity {
-        0 => (quote!(Empty), quote!()),
-        1 => (quote!(One(other)), quote!(crate::defer_drop!(other, vm);)),
-        2 => (quote!(Two(key, value)), quote!()),
-        _ => unreachable!(),
+    let (pattern, guard) = match operands {
+        Operands::Zero => (quote!(Empty), quote!()),
+        Operands::Borrowed => (quote!(One(other)), quote!(crate::defer_drop!(other, vm);)),
+        Operands::Owned => (quote!(One(other)), quote!()),
+        Operands::OwnedPair => (quote!(Two(key, value)), quote!()),
     };
+    let arity = operands.count();
     let key = syn::Ident::new(key, adapter.span());
     let call = quote! {{
         let crate::args::ArgValues::#pattern = args else {
@@ -216,6 +244,25 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
         #call
     }};
     Ok((key, call))
+}
+
+/// The positional operands an adapter binds, and whether the native call takes ownership of them.
+#[derive(Clone, Copy)]
+enum Operands {
+    Zero,
+    Borrowed,
+    Owned,
+    OwnedPair,
+}
+
+impl Operands {
+    fn count(self) -> usize {
+        match self {
+            Self::Zero => 0,
+            Self::Borrowed | Self::Owned => 1,
+            Self::OwnedPair => 2,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

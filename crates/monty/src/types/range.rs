@@ -348,7 +348,7 @@ impl HeapItem for Range {
 
 pub(crate) struct PyRangeImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__len__, __getitem__, __contains__, __hash__, __eq__, __ne__, __repr__))]
 impl<'heap> PyAttrs<'heap> for PyRangeImpl {
     type Receiver = HeapObjectRead<'heap, Range>;
 

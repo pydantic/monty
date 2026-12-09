@@ -2201,8 +2201,13 @@ pub(crate) trait ExcTypeExt: Sized {
             // CPython hardcodes the bare "deque" here even though tp_name is the
             // qualified "collections.deque", so this can't share the branch below.
             format!("can only concatenate deque (not \"{rhs_name}\") to deque")
-        } else if (op == "+" || op == "+=") && matches!(lhs_type.native(), Some(Type::Str | Type::List)) {
+        } else if (op == "+" || op == "+=") && matches!(lhs_type.native(), Some(Type::Str | Type::List | Type::Tuple)) {
             format!("can only concatenate {lhs_name} (not \"{rhs_name}\") to {lhs_name}")
+        } else if (op == "+" || op == "+=") && lhs_type == Type::NamedTuple {
+            // A named tuple concatenates through `tuple`'s slot, which names the base type.
+            format!("can only concatenate tuple (not \"{rhs_name}\") to tuple")
+        } else if (op == "+" || op == "+=") && lhs_type == Type::Bytes {
+            format!("can't concat {rhs_name} to {lhs_name}")
         } else {
             format!("unsupported operand type(s) for {op}: '{lhs_name}' and '{rhs_name}'")
         };

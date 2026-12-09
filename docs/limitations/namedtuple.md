@@ -21,9 +21,6 @@ exposes none of these APIs.
 
 ## Divergences
 
-- **Concatenating with a `list`** reports `TypeError: unsupported operand type(s) for +: 'namedtuple' and 'list'` where
-    CPython says `can only concatenate tuple (not "list") to tuple`. Monty's plain tuples word it the
-    same way, so this is not namedtuple-specific.
 - **Subclassing** is unsupported (see [classes.md](classes.md)).
 - **Subscripting the class** (`Point[int]`) raises `TypeError: type 'Point' is not subscriptable`; CPython
     builds a `types.GenericAlias` through the inherited `tuple.__class_getitem__` (see [typing.md](typing.md)).

@@ -16,7 +16,7 @@ use crate::{
     },
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
-    py_attrs::PyAttrs,
+    py_attrs::{PyAttrs, pytrait_adapters::wrong_args},
     py_value::PyValue,
     resource_checks::{
         check_estimated_size, check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity,
@@ -988,11 +988,65 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Deque> {
     }
 }
 
+/// Converts a special method's index with `__index__`, consuming the key.
+fn slot_index(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    defer_drop!(key, vm);
+    key.py_index(vm)
+}
+
 pub(crate) struct PyDequeImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __contains__,
+    __eq__,
+    __ne__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __iadd__,
+    __imul__,
+    __repr__
+))]
 impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     type Receiver = HeapObjectRead<'heap, Deque>;
+
+    /// The item methods convert the index first, as CPython's sequence slot wrappers do.
+    #[pymethod(DunderGetitem)]
+    fn __getitem__<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let ArgValues::One(key) = args else {
+            return Err(wrong_args(&*this, "__getitem__", 1, args, vm));
+        };
+        let index = slot_index(key, vm)?;
+        this.py_getitem(&index, vm)
+    }
+
+    #[pymethod(DunderSetitem)]
+    fn __setitem__<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let ArgValues::Two(key, value) = args else {
+            return Err(wrong_args(&*this, "__setitem__", 2, args, vm));
+        };
+        let mut pending = DropGuard::new(value, vm);
+        let (_, vm) = pending.as_parts_mut();
+        let index = slot_index(key, vm)?;
+        let (value, vm) = pending.into_parts();
+        this.py_setitem(index, value, vm)?;
+        Ok(Value::None)
+    }
+
+    #[pymethod(DunderDelitem)]
+    fn __delitem__<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let ArgValues::One(key) = args else {
+            return Err(wrong_args(&*this, "__delitem__", 1, args, vm));
+        };
+        let index = slot_index(key, vm)?;
+        this.py_delitem(index, vm)?;
+        Ok(Value::None)
+    }
 
     #[pymethod(Append)]
     fn append<'h>(this: &mut HeapObjectRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

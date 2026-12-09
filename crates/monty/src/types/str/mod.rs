@@ -712,6 +712,7 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     __getitem__,
     __contains__,
     __eq__,
+    __ne__,
     __lt__,
     __le__,
     __gt__,

@@ -35,7 +35,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     hash::HashValue,
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::PyAttrs,
     resource_checks::{check_repeat_size, repeated_len},
@@ -530,33 +530,39 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        let len = self.get(vm.heap).as_slice().len();
-
-        if len == 1 {
-            // Special case for single-element tuples: include the trailing comma
-            //
-            // Match `repr_sequence_fmt`'s depth handling so nested one-element
-            // tuples can't bypass `max_recursion_depth` and overflow the stack.
-            let Ok(mut guard) = vm.recursion_guard() else {
-                return Ok(f.write_str("...")?);
-            };
-            let vm = &mut *guard;
-            write!(f, "(")?;
-            let item = self.clone_item(0, vm);
-            defer_drop!(item, vm);
-            item.py_repr_fmt(f, vm, heap_ids)?;
-            write!(f, ",)")?;
-            return Ok(());
-        }
-
-        repr_sequence_fmt(
-            '(',
-            ')',
+        repr_tuple_fmt(
+            self.get(vm.heap).as_slice().len(),
             |heap, i| self.get(heap).as_slice().get(i).map(|item| item.clone_with_heap(heap)),
             f,
             vm,
             heap_ids,
         )
+    }
+}
+
+/// Writes the repr of a tuple's items, shared by `tuple` and `tuple.__repr__` on a named tuple.
+pub(crate) fn repr_tuple_fmt<'h>(
+    len: usize,
+    get_item: impl Fn(&HeapReader<'h>, usize) -> Option<Value>,
+    f: &mut impl Write,
+    vm: &mut VM<'h>,
+    heap_ids: &mut LazyHeapSet,
+) -> RunResult<()> {
+    if len == 1 {
+        // A one-item tuple takes a trailing comma. Match `repr_sequence_fmt`'s depth handling so
+        // nested one-item tuples can't bypass `max_recursion_depth` and overflow the stack.
+        let Ok(mut guard) = vm.recursion_guard() else {
+            return Ok(f.write_str("...")?);
+        };
+        let vm = &mut *guard;
+        f.write_char('(')?;
+        if let Some(item) = get_item(vm.heap, 0) {
+            defer_drop!(item, vm);
+            item.py_repr_fmt(f, vm, heap_ids)?;
+        }
+        Ok(f.write_str(",)")?)
+    } else {
+        repr_sequence_fmt('(', ')', get_item, f, vm, heap_ids)
     }
 }
 
@@ -718,9 +724,24 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
 
 pub(crate) struct PyTupleImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __getitem__,
+    __contains__,
+    __hash__,
+    __eq__,
+    __ne__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __repr__
+))]
 impl<'heap> PyAttrs<'heap> for PyTupleImpl {
-    type Receiver = HeapRead<'heap, Tuple>;
+    type Receiver = HeapObjectRead<'heap, Tuple>;
 
     /// Implements Python's `tuple.index(value[, start[, end]])` method.
     ///

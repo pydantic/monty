@@ -1875,20 +1875,20 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, FrozenSet> {
 
 pub(crate) struct PyFrozenSetImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __contains__,
+    __eq__,
+    __ne__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __hash__,
+    __repr__
+))]
 impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
     type Receiver = HeapObjectRead<'heap, FrozenSet>;
-
-    #[pymethod(DunderContains)]
-    fn __contains__<'h>(
-        this: &mut HeapObjectRead<'h, FrozenSet>,
-        args: ArgValues,
-        vm: &mut VM<'h>,
-    ) -> RunResult<Value> {
-        let value = args.get_one_arg("frozenset.__contains__", vm.heap)?;
-        defer_drop!(value, vm);
-        Ok(Value::Bool(this.contains(value, vm)?))
-    }
 
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -1964,16 +1964,9 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
 pub(crate) struct PySetImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__len__, __contains__, __eq__, __ne__, __lt__, __le__, __gt__, __ge__, __repr__))]
 impl<'heap> PyAttrs<'heap> for PySetImpl {
     type Receiver = HeapObjectRead<'heap, Set>;
-
-    #[pymethod(DunderContains)]
-    fn __contains__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("set.__contains__", vm.heap)?;
-        defer_drop!(value, vm);
-        Ok(Value::Bool(this.contains(value, vm)?))
-    }
 
     #[pymethod(Add)]
     fn add<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

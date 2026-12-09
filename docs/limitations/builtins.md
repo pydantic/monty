@@ -58,9 +58,22 @@ It differs from CPython's:
     even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
     Direct calls to registered special methods include `list.__getitem__(items, 0)` and `str.__format__('x', '>5')`.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
-- **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
-    `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
-    defines it too; use `item in x`.
+- **Special methods on builtin containers.** `list`, `tuple`, named tuples, `str`, `bytes`, `dict`, `set`,
+    `frozenset`, `range`, `collections.deque` and the dict views define their item, membership, equality, ordering,
+    concatenation, repetition and `__repr__` special methods (`__len__`, `__getitem__`, `__contains__`, `__eq__`,
+    `__lt__`, `__add__`, `__mul__`, ...); `int` defines only `__index__`.
+    The mutable containers have no `__hash__`, where CPython sets it to `None`.
+    Calling one through the wrong type, as in `tuple.__len__([])`, raises
+    `TypeError: descriptor '__len__' for 'tuple' objects doesn't apply to a 'list' object`
+    (CPython: `descriptor '__len__' requires a 'tuple' object but received a 'list'`).
+    These are still missing:
+    - `__iter__` on every type but `list` and `str`, and `__reversed__` on all of them;
+    - the set operators (`__and__`, `__or__`, `__sub__`, `__xor__` and their reflected and in-place forms) on
+        sets and the dict key and item views, and `dict`'s `__or__`, `__ror__` and `__ior__`;
+    - `__rmod__` on `str` and `bytes`, `range.__bool__`, and `__getnewargs__` on `tuple`, `str` and `bytes`;
+    - every special method of `int` other than `__index__`, such as `__add__`, `__eq__`, `__lt__` and `__hash__`;
+    - the methods CPython inherits from `object`, such as `__sizeof__`, `__eq__` and `__hash__` on `dict_values`,
+        and the ordering methods on `dict`, `range` and the dict views.
 - **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
     (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
