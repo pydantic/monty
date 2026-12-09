@@ -193,6 +193,17 @@ test-cpython: prepare-cpython-tests ## Type-check and run the enabled upstream C
 prepare-cpython-tests: ## Fetch the pinned CPython archive if needed and prepare the upstream test tree
 	uv run --no-project scripts/vendor_stdlib.py --prepare-tests
 
+PYDANTIC_SUITE := crates/monty-datatest/vendor/pydantic
+
+.PHONY: prepare-pydantic-tests
+prepare-pydantic-tests: ## Prepare the pinned Pydantic reference and patched Monty test trees
+	uv run --no-project scripts/vendor_pytest.py
+
+.PHONY: test-pydantic
+test-pydantic: prepare-pydantic-tests ## Run the enabled upstream Pydantic cases on Monty and stock pytest
+	cargo run --locked -p monty-runtime -- --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/site::/suite::ro" --max-feed-duration 5 --max-memory 64MB $(PYDANTIC_SUITE)/run_monty.py
+	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run --isolated --no-project --python 3.14 --with pytest==9.0.3 --with pydantic==2.14.4 python -I -B $(PYDANTIC_SUITE)/run_reference.py
+
 .PHONY: miri
 miri: ## Run library inline tests under miri (particularly relevant for heap.rs)
 	cargo +nightly miri test -p monty --lib

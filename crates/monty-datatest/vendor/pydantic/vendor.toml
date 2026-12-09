@@ -1,0 +1,13 @@
+# The release tags are for readers; SHA-256 pins the actual bytes used by the experiment.
+[projects.pytest]
+url = "https://files.pythonhosted.org/packages/d4/24/a372aaf5c9b7208e7112038812994107bc65a84cd00e0354a88c2c77a617/pytest-9.0.3-py3-none-any.whl"
+sha256 = "2c5efc453d45394fdd706ade797c0a81091eccd1d6e4bccfcd476e2b8e0ab5d9"
+prefix = ""
+include = ["pytest/*.py", "_pytest/*.py", "pytest-9.0.3.dist-info/licenses/*"]
+
+# Pydantic v2.14.4 (peeled commit). Stage the tests, NOT pydantic or pydantic-core.
+[projects.pydantic-tests]
+url = "https://codeload.github.com/pydantic/pydantic/tar.gz/1642a816171707dd8c58da6fff8061a59348402c"
+sha256 = "b6b83142eb901d31435b4140f49a0ba85ecfd377e5ea387c18a53576bb7cace1"
+prefix = "pydantic-1642a816171707dd8c58da6fff8061a59348402c/"
+include = ["tests/__init__.py", "tests/test_type_adapter.py", "LICENSE"]

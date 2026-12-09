@@ -96,7 +96,7 @@ jobs:
         run: make check-proto
 
       - name: Test the vendoring tools
-        run: uv run python -m unittest discover -s scripts -p 'test_vendor_*.py'
+        run: uv run pytest scripts/test_vendor_*.py
 
       - name: Check vendored typeshed stubs are in sync
         run: make check-typeshed
@@ -254,6 +254,8 @@ jobs:
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
+      # Embedded CPython in monty-datatest initializes the dev site-packages path.
+      - run: uv sync --all-packages --only-dev
       - name: Restore the pinned CPython test archive
         uses: actions/cache/restore@v6.1.0
         id: cpython-test-cache
@@ -262,6 +264,8 @@ jobs:
           key: cpython-tests-${{ hashFiles('crates/monty/stdlib/vendor.toml') }}
       - name: Run the enabled upstream CPython suites
         run: make test-cpython
+      - name: Run the enabled upstream Pydantic cases on both interpreters
+        run: make test-pydantic
       - uses: actions/cache/save@v6.1.0
         if: env.SAVE_CI_CACHE == 'true' && steps.cpython-test-cache.outputs.cache-hit != 'true'
         with:

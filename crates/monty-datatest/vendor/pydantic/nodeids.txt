@@ -1,0 +1,14 @@
+tests/test_type_adapter.py::test_types[list-val4-expected4]
+tests/test_type_adapter.py::test_types[tuple-val5-expected5]
+tests/test_type_adapter.py::test_types[tuple-val6-expected6]
+tests/test_type_adapter.py::test_types[tuple-val7-expected7]
+tests/test_type_adapter.py::test_types[dict-val8-expected8]
+tests/test_type_adapter.py::test_types[Union-1-1]
+tests/test_type_adapter.py::test_types[Union-2-2]
+tests/test_type_adapter.py::test_ta_repr[int-int]
+tests/test_type_adapter.py::test_ta_repr[list-list[int]]
+tests/test_type_adapter.py::test_ta_repr[SimpleDataclass-SimpleDataclass]
+tests/test_type_adapter.py::test_validate_json_input_types[[1, 2, 3]_str]
+tests/test_type_adapter.py::test_validate_json_input_types[[1, 2, 3]_bytes]
+tests/test_type_adapter.py::test_validate_json_input_type_invalid
+tests/test_type_adapter.py::test_validate_json_invalid_json
