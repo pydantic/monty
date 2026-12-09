@@ -134,11 +134,17 @@ jobs:
 
       - run: cargo test -p monty-apidoc
 
-  # The interpreter itself, under every feature config. Each `--features` flag
-  # forces a full rebuild of `monty`, so the three configs are kept together
-  # here; the crates layered on top run in parallel in `test-rust-crates`.
+  # Keep the interpreter's feature builds separate from the default-feature crate tests.
   test-rust:
-    runs-on: ubuntu-latest
+    name: test interpreter on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -149,7 +155,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
-          components: llvm-tools
+          components: ${{ runner.os == 'Linux' && 'llvm-tools' || '' }}
 
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -158,50 +164,67 @@ jobs:
           cache-on-failure: true
 
       - uses: taiki-e/install-action@v2.90.8
+        if: runner.os == 'Linux'
         with:
           tool: cargo-llvm-cov
 
-      - name: set up python
-        uses: actions/setup-python@v7.1.0
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version-file: .python-version
 
       - run: rustc --version --verbose
-      - run: python3 -V
+      - run: python -V
       - run: cargo llvm-cov clean --workspace
+        if: runner.os == 'Linux'
 
-      # coverage for `make test-no-features`
-      # `test-rust-os` has no Linux entry, so this is the only Linux run of
-      # monty-fs: its race soaks are enabled here or they never run on Linux.
-      # It is also the only run of monty-types' Linux-only CPU clock tests: `monty`
-      # enables `monty-types/cpu-clock` for the whole build.
-      - run: cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
+      - name: Test default features
+        if: runner.os == 'Linux'
         env:
           MONTY_FS_SOAK: '1'
-      - run: cargo llvm-cov run --no-report -p monty-datatest
-      # coverage for `make test-memory-model-checks`
-      - run: cargo llvm-cov --no-report -p monty --features memory-model-checks
-      - run: cargo llvm-cov run --no-report -p monty-datatest --features memory-model-checks
-      # coverage for `make test-ref-count-return`
-      - run: cargo llvm-cov --no-report -p monty --features ref-count-return
-      - run: cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
-      # Generating text report:
-      - run: cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
-      # Generate LCOV report (use `report` subcommand to avoid recompilation)
-      - run: cargo llvm-cov report --lcov --output-path=rust-coverage.info --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+        run: |
+          cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
+          cargo llvm-cov run --no-report -p monty-datatest
+
+      - name: Test with memory model checks
+        run: |
+          cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty --features memory-model-checks
+          cargo ${{ runner.os == 'Linux' && 'llvm-cov run --no-report' || 'run' }} -p monty-datatest --features memory-model-checks
+
+      - name: Test with reference-count return checks
+        if: runner.os == 'Linux'
+        run: |
+          cargo llvm-cov --no-report -p monty --features ref-count-return
+          cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
+
+      - name: Test filesystem and shared types on macOS and Windows
+        if: runner.os != 'Linux'
+        run: |
+          cargo test -p monty-fs -p monty-types
+          MONTY_FS_SOAK=1 cargo test -p monty-fs --test mount_confinement
+
+      - name: Generate interpreter coverage reports
+        if: runner.os == 'Linux'
+        run: |
+          cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+          cargo llvm-cov report --lcov --output-path=rust-coverage.info --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: runner.os == 'Linux'
         with:
           name: rust-coverage-report
           path: rust-coverage.info
           if-no-files-found: error
 
-  # The crates layered on top of the interpreter: the type checker (which does
-  # not depend on `monty` at all), the subprocess stack and the docs harness.
-  # They build `monty` only with default features, so this job pays no
-  # feature-flag rebuilds and runs in parallel with `test-rust`.
   test-rust-crates:
-    runs-on: ubuntu-latest
+    name: test downstream crates on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -212,7 +235,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
-          components: llvm-tools
+          components: ${{ runner.os == 'Linux' && 'llvm-tools' || '' }}
 
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -221,57 +244,65 @@ jobs:
           cache-on-failure: true
 
       - uses: taiki-e/install-action@v2.90.8
+        if: runner.os == 'Linux'
         with:
           tool: cargo-llvm-cov
 
-      - name: set up python
-        uses: actions/setup-python@v7.1.0
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version-file: .python-version
 
       - run: rustc --version --verbose
-      - run: python3 -V
+      - run: python -V
       - run: cargo llvm-cov clean --workspace
+        if: runner.os == 'Linux'
 
-      # coverage for `make test-type-checking`
-      - run: cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed
-      # subprocess protocol + worker mode + worker pool. The pool tests spawn a
-      # real `monty` binary: build it plainly first (outside the llvm-cov
-      # target dir) and point the tests at it explicitly.
-      - run: cargo build -p monty-runtime
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
-          save-cache: ${{ env.SAVE_CI_CACHE }}
+      - name: Test the type checker
+        run: cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty-type-checking -p monty-typeshed
+
       - name: Restore the pinned CPython test archive
         uses: actions/cache/restore@v6.1.0
         id: cpython-test-cache
         with:
           path: crates/monty-datatest/vendor/cpython/work/cache
-          key: cpython-tests-${{ hashFiles('crates/monty/stdlib/vendor.toml') }}
-      - name: Run the enabled upstream CPython suites
-        run: make test-cpython
+          key: cpython-tests-${{ runner.os }}-${{ hashFiles('crates/monty/stdlib/vendor.toml') }}
+      - name: Prepare the pinned CPython test tree
+        run: python scripts/vendor_stdlib.py --prepare-tests
+      - name: Run the upstream suites on Monty and CPython
+        run: |
+          cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
+          cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
+      - name: Type-check the upstream suites
+        if: runner.os == 'Linux'
+        run: cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
       - uses: actions/cache/save@v6.1.0
         if: env.SAVE_CI_CACHE == 'true' && steps.cpython-test-cache.outputs.cache-hit != 'true'
         with:
           path: crates/monty-datatest/vendor/cpython/work/cache
           key: ${{ steps.cpython-test-cache.outputs.cache-primary-key }}
-      # a vendored CPython module whose test case passes unpatched no longer needs its patches;
-      # this rebuilds only `monty` (with the unpatched source embedded) and the datatest harness
       - name: Check every vendored CPython stdlib patch is still needed
-        run: python3 scripts/vendor_stdlib.py --check-patches
+        if: runner.os == 'Linux'
+        run: python scripts/vendor_stdlib.py --check-patches
+
+      # Build the worker the pool tests spawn outside the coverage target dir.
+      - run: cargo build -p monty-runtime
       - run: cargo build -p monty-pool --example cpu-test-worker --target-dir target/llvm-cov-target
-      - run: cargo llvm-cov --no-report -p monty-proto -p monty-runtime -p monty-pool -p monty-pgo --features monty-pool/telemetry
+        if: runner.os == 'Linux'
+      - name: Test the subprocess stack
+        run: cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty-proto -p monty-runtime -p monty-pool -p monty-pgo --features monty-pool/telemetry
         env:
-          MONTY_TEST_BIN: ${{ github.workspace }}/target/debug/monty
-      - name: Compile Rust documentation examples
+          MONTY_TEST_BIN: ${{ github.workspace }}/target/debug/monty${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Test Rust documentation examples
         run: cargo test --doc -p monty-doctest
-      # Generating text report:
-      - run: cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
-      # Generate LCOV report (use `report` subcommand to avoid recompilation)
-      - run: cargo llvm-cov report --lcov --output-path=rust-crates-coverage.info --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+
+      - name: Generate crate coverage reports
+        if: runner.os == 'Linux'
+        run: |
+          cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+          cargo llvm-cov report --lcov --output-path=rust-crates-coverage.info --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: runner.os == 'Linux'
         with:
           name: rust-crates-coverage-report
           path: rust-crates-coverage.info
@@ -502,65 +533,6 @@ jobs:
         # test uv run exercise script
       - run: uv run --no-sync crates/monty-python/exercise.py
 
-  test-rust-os:
-    name: test rust on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-          - os: windows-latest
-
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
-          cache-on-failure: true
-          save-if: ${{ env.SAVE_CI_CACHE }}
-
-      - name: set up python
-        uses: actions/setup-python@v7.1.0
-        with:
-          python-version-file: .python-version
-
-      - run: cargo test -p monty --features memory-model-checks
-      # monty-fs does host filesystem I/O, so its mount/path-security tests must
-      # pass on all three OSes (it has no memory-model-checks feature — the
-      # mount table never touches the interpreter heap).
-      - run: cargo test -p monty-fs
-      # monty-types holds the resource tracker, including the snapshot-restore limit caps.
-      - run: cargo test -p monty-types
-      # The two race soaks are opt-in so a local `cargo test -p monty-fs` does
-      # not pay ~5s for them, but they are regression guards on the
-      # descriptor-relative open and the FIFO re-check, so CI must run them.
-      - name: Test monty-fs race soaks
-        run: cargo test -p monty-fs --test mount_confinement
-        env:
-          MONTY_FS_SOAK: '1'
-      - run: cargo run -p monty-datatest --features memory-model-checks
-      - run: cargo build -p monty-runtime
-      - name: Test subprocess crates (Unix)
-        if: runner.os != 'Windows'
-        run: cargo test -p monty-proto -p monty-runtime -p monty-pool --features monty-pool/telemetry
-        env:
-          MONTY_TEST_BIN: ${{ github.workspace }}/target/debug/monty
-      - name: Test subprocess crates (Windows)
-        if: runner.os == 'Windows'
-        run: cargo test -p monty-proto -p monty-runtime -p monty-pool --features monty-pool/telemetry
-        env:
-          MONTY_TEST_BIN: ${{ github.workspace }}\target\debug\monty.exe
-
   bench-test:
     runs-on: ubuntu-latest
 
@@ -659,7 +631,6 @@ jobs:
       - test-rust-crates
       - test-python-coverage
       - coverage-upload
-      - test-rust-os
       - test-python
       - build-python-worker
       - test-js
