@@ -559,8 +559,7 @@ impl HeapItem for Instance {
 
 /// Call the selected value, binding native methods without allocating a bound method.
 fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    let name = attr.as_str(vm);
-    match descriptor::resolve_instance(id, name, vm) {
+    match resolve_instance_attr(id, attr, vm) {
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
@@ -589,7 +588,7 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
 
 /// Read the shared resolver's selection; getters run through ordinary suspendable frames.
 pub(crate) fn instance_getattr<'h>(id: HeapId, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+    match resolve_instance_attr(id, attr, vm) {
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
@@ -621,7 +620,7 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
 
     match vm.heap.get(*id) {
         HeapData::HostClass(_) | HeapData::HostClassType(_) => FastAttributeLookupResult::HostLookup,
-        HeapData::Instance(_) => match descriptor::resolve_instance(*id, attr.as_str(vm), vm) {
+        HeapData::Instance(_) => match resolve_instance_attr(*id, attr, vm) {
             descriptor::AttributeResolution::Getter(_) => FastAttributeLookupResult::Inconclusive,
             resolution => match resolution.into_value(vm) {
                 Some(value) => FastAttributeLookupResult::Found(value),
@@ -629,6 +628,15 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
             },
         },
         _ => FastAttributeLookupResult::Inconclusive,
+    }
+}
+
+/// Bytecode attribute names are interned, so their cached hash can be reused.
+fn resolve_instance_attr<'a, 'h>(id: HeapId, attr: &PyStr<'h>, vm: &'a VM<'h>) -> descriptor::AttributeResolution<'a> {
+    let name = attr.as_str(vm);
+    match attr {
+        PyStr::Interned(name_id) => descriptor::resolve_instance_hashed(id, name, vm.interns.str_hash(*name_id), vm),
+        _ => descriptor::resolve_instance(id, name, vm),
     }
 }
 

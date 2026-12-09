@@ -1,9 +1,4 @@
-use std::{
-    collections::hash_map::DefaultHasher,
-    fmt::Write,
-    hash::{Hash, Hasher},
-    mem, ptr, vec,
-};
+use std::{fmt::Write, mem, ptr, vec};
 
 use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
@@ -17,6 +12,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
     frozen::FrozenFunction,
+    hash::{HashValue, hash_python_str},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -583,13 +579,21 @@ impl Dict {
     /// This is an O(1) lookup that doesn't require mutable heap access.
     /// Only works for string keys - returns None if the key is not found.
     pub fn get_by_str(&self, key_str: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
-        // Compute hash for the string key
-        let mut hasher = DefaultHasher::new();
-        key_str.hash(&mut hasher);
-        let hash = hasher.finish();
+        self.get_by_str_hashed(key_str, hash_python_str(key_str), heap, interns)
+    }
 
+    /// Looks up a string when its canonical hash is already available.
+    pub(crate) fn get_by_str_hashed(
+        &self,
+        key_str: &str,
+        hash: HashValue,
+        heap: &Heap,
+        interns: &Interns,
+    ) -> Option<&Value> {
         self.table
-            .find(hash, |entry| json_key_equals_str(&entry.key, key_str, heap, interns))
+            .find(hash.raw(), |entry| {
+                json_key_equals_str(&entry.key, key_str, heap, interns)
+            })
             .map(|slot| &self.table.entry(&slot).value)
     }
 
