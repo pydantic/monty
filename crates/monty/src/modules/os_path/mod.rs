@@ -31,7 +31,11 @@ use crate::{
         ModuleFunctions,
         os::{PathAccepts, PathArgError, extract_accepted_path, extract_os_path},
     },
-    os_dispatch::{PreConversionEffect, Reshaped, bool_reply, invalid_reply, stat_result_field, value_to_owned_string},
+    os_dispatch::{
+        PreConversionEffect, Reshaped, bool_reply, invalid_reply, stat_result_field, value_as_path_str,
+        value_to_owned_string,
+    },
+    resource_checks::try_vec_with_capacity,
     types::{Bytes, Module, PyTrait, Slice, Tuple, Type, TypeRef, collect_iterable},
     value::Value,
     virtual_path::posix_join,
@@ -206,20 +210,33 @@ fn join(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let JoinArgs { a, p } = JoinArgs::from_args(args, vm)?;
     defer_drop!(a, vm);
     defer_drop!(p, vm);
-    let first = PathText::fspath(a, vm)?;
-    let mut parts = Vec::with_capacity(p.len() + 1);
+    let (first, is_bytes) = path_component(a, vm).ok_or_else(|| ExcType::type_error_fspath(&a.py_type_name(vm)))?;
+    let tracker = vm.heap.tracker();
+    let count = p.len() + 1;
+    tracker.check_allocation(count.saturating_mul(size_of::<&[u8]>()))?;
+    let mut parts = try_vec_with_capacity(count)?;
     parts.push(first);
     for part in p {
-        match PathText::fspath(part, vm) {
-            Ok(text) if text.is_bytes == parts[0].is_bytes => parts.push(text),
+        match path_component(part, vm) {
+            Some((text, part_is_bytes)) if part_is_bytes == is_bytes => parts.push(text),
             _ => {
-                let kinds = iter::once(parts[0].py_type().into()).chain(p.iter().map(|arg| arg.py_type_heap(vm.heap)));
+                let first_type = if is_bytes { Type::Bytes } else { Type::Str };
+                let kinds = iter::once(first_type.into()).chain(p.iter().map(|arg| arg.py_type_heap(vm.heap)));
                 return Err(check_arg_types("join", kinds, vm));
             }
         }
     }
-    let joined = posix::join(parts.iter().map(|part| part.bytes.as_slice()));
-    Ok(parts[0].allocate(joined, vm.heap))
+    let joined = posix::join(&parts, tracker)?;
+    Ok(allocate_text(joined, is_bytes, vm.heap))
+}
+
+/// Borrows a path component and reports whether it came from `bytes`.
+fn path_component<'a>(value: &'a Value, vm: &'a VM<'_>) -> Option<(&'a [u8], bool)> {
+    if let Some(text) = value_as_path_str(value, vm.heap, vm.interns) {
+        Some((text.as_bytes(), false))
+    } else {
+        value.as_bytes(vm).map(|bytes| (bytes, true))
+    }
 }
 
 /// `os.path.split(p)` argument shape.
@@ -1158,8 +1175,7 @@ pub(crate) fn expand_vars_reply(
         })
         .collect();
     let lookup = |name: &[u8]| environ.get(name).copied();
-    let reserve = |bytes: usize| tracker.check_allocation(bytes).map_err(RunError::from);
-    Ok(text_reply(posix::expandvars(path, lookup, reserve)?, is_bytes))
+    Ok(text_reply(posix::expandvars(path, lookup, tracker)?, is_bytes))
 }
 
 /// Builds an `os.path` reply of the type the argument had. `str` arguments
@@ -1205,11 +1221,6 @@ impl PathText {
     /// [`Self::extract`] with `os.fspath`'s own error wording.
     fn fspath(value: &Value, vm: &VM<'_>) -> RunResult<Self> {
         Self::extract(value, vm, ExcType::type_error_fspath)
-    }
-
-    /// The type `os.fspath` produced, for `check_arg_types`.
-    fn py_type(&self) -> Type {
-        if self.is_bytes { Type::Bytes } else { Type::Str }
     }
 
     /// Allocates `bytes` as the type this argument arrived with.
