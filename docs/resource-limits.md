@@ -80,6 +80,8 @@ The worker can still terminate if memory use rises too quickly to report a soft 
 This can happen while handling large inputs, type checking, or restoring a snapshot into a checkout with a smaller budget.
 Leave room for values crossing to the host: a result or callback argument may need several times its size while it is being transferred.
 
+If `readlines()` exceeds the soft memory limit while building the result, the stream position is unchanged.
+
 A local subprocess worker that exits out of memory reports `MemoryError` and loses the session; WebAssembly reports [`MontyCrashedError`][pydantic_monty.MontyCrashedError].
 An allocation failure can also terminate a worker with no configured memory limit.
 Avoid budgets near 4 GiB on WebAssembly, where they may not be enforced.
@@ -150,7 +152,9 @@ See [sleep modes](limitations/time.md) for behavior visible to sandbox code.
 The default is 1000; sandbox code cannot change it with `sys.setrecursionlimit()`.
 `RecursionError` is catchable and does not invalidate a session.
 
-Synchronous callbacks have a lower, fixed limit, including callbacks passed to `map`, `filter`, `sorted`, `min` and `max`, and recursive `__repr__` and `__str__` calls.
+Synchronous callbacks have a lower, fixed limit.
+It applies when `sorted()` consumes a `map` or `filter`, to key functions passed to `sorted`, `min` and `max`,
+and to recursive `__repr__` and `__str__` calls.
 Descriptor binding and other internal calls also have a separate limit of 1024 active calls per task.
 Deeply nested operations such as comparison, `repr()` and `copy.deepcopy()` can terminate a worker before raising `RecursionError`, especially in WebAssembly.
 Set a lower `max_recursion_depth` to help the recursion check fire first.

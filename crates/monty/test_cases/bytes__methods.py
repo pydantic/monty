@@ -210,6 +210,11 @@ assert b'a  b  c'.split() == [b'a', b'b', b'c']
 assert b'a,b,c'.split(b',', 1) == [b'a', b'b,c']
 assert b''.split() == []
 assert b'hello'.split(b'x') == [b'hello']
+assert b'aaa'.split(b'aa') == [b'', b'a']
+assert b'<>alpha<><>'.split(b'<>', 2) == [b'', b'alpha', b'<>']
+assert b' \talpha  beta \r'.split(maxsplit=0) == [b'alpha  beta \r']
+assert b' \talpha  beta \r'.split(maxsplit=1) == [b'alpha', b'beta \r']
+assert b' \t\r'.split(maxsplit=1) == []
 
 # === bytes.rsplit() ===
 assert b'a,b,c'.rsplit(b',') == [b'a', b'b', b'c']
@@ -217,6 +222,10 @@ assert b'a,b,c'.rsplit(b',', 1) == [b'a,b', b'c']
 assert b'a b c'.rsplit() == [b'a', b'b', b'c']
 # Overlapping separators pair up from the right
 assert b'aaa'.rsplit(b'aa') == [b'a', b'']
+assert b'<><>alpha<>'.rsplit(b'<>', 2) == [b'<>', b'alpha', b'']
+assert b' \talpha  beta \r'.rsplit(maxsplit=0) == [b' \talpha  beta']
+assert b' \talpha  beta \r'.rsplit(maxsplit=1) == [b' \talpha', b'beta']
+assert b' \t\r'.rsplit(maxsplit=1) == []
 assert 'aaa'.rsplit('aa') == ['a', '']
 
 # === bytes.splitlines() ===
@@ -249,6 +258,10 @@ assert b'hello'.replace(b'l', b'L', count=1) == b'heLlo'
 assert b'hello'.replace(b'x', b'y') == b'hello'
 assert b'aaa'.replace(b'a', b'bb') == b'bbbbbb'
 assert b'aaa'.replace(b'aa', b'b') == b'ba'
+assert b'abc'.replace(b'', b'-') == b'-a-b-c-'
+assert b'abc'.replace(b'', b'-', 2) == b'-a-bc'
+assert b'abc'.replace(b'', b'-', 0) == b'abc'
+assert b''.replace(b'', b'-') == b'-'
 
 # === bytes.center() ===
 assert b'hello'.center(10) == b'  hello   '

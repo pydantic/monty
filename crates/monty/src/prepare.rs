@@ -730,30 +730,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     None => None,
                 })),
                 Node::Raise { exc, cause } => {
-                    let exc = match exc {
-                        Some(expr) => {
-                            let prepared = self.prepare_expression(expr)?;
-                            match prepared.expr {
-                                // Handle raising a builtin exception type without instantiation,
-                                // e.g. `raise TypeError`. Transform into `raise TypeError()`
-                                // so the exception is properly instantiated before being raised.
-                                Expr::Builtin(b) => {
-                                    let call_expr = Expr::Call {
-                                        callable: Callable::Builtin(b),
-                                        args: Box::new(ArgExprs::Empty),
-                                    };
-                                    Some(ExprLoc::new(prepared.position, call_expr))
-                                }
-                                _ => Some(prepared),
-                            }
-                        }
-                        None => None,
-                    };
-                    // A bare class as the cause is instantiated at raise time, so it stays as is.
-                    let cause = match cause {
-                        Some(expr) => Some(self.prepare_expression(expr)?),
-                        None => None,
-                    };
+                    let exc = exc.map(|expr| self.prepare_expression(expr)).transpose()?;
+                    let cause = cause.map(|expr| self.prepare_expression(expr)).transpose()?;
                     new_nodes.push(Node::Raise { exc, cause });
                 }
                 Node::Assert { test, msg } => {

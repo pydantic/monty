@@ -1,4 +1,4 @@
-use std::{array, cell::Cell, fmt::Write, ops, str};
+use std::{array, cell::Cell, fmt::Write, iter, mem, ops, str};
 
 use memchr::memmem::{Finder, FinderRev};
 use monty_macros::pyattrs;
@@ -74,28 +74,30 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// - `translate(table[, delete])` - Character translation
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView, heap_read_ref_as_field},
     identity::Identity,
     intern::{BytesId, StaticStrings},
+    modules::ModuleFunctions,
     percent_format::{copy_bytes_template, percent_format_bytes},
     py_attrs::PyAttrs,
     py_value::PyValue,
-    resource_checks::{
-        check_ascii, check_estimated_size, check_repeat_size, check_replace_size, push_checked, repeated_len,
-        try_vec_with_capacity,
-    },
+    resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
+    string_builder::{BytesBuilder, StringBuilder},
     types::{
-        List, Slice, Tuple,
+        Slice, Tuple,
         iter::checked_preallocation_hint,
+        list::ListBuilder,
         py_trait::PyObjectIdentity,
         slice::{SearchRange, search_range, slice_collect_iterator},
     },
-    value::{VALUE_SIZE, Value, eq_bytes},
+    value::{Value, eq_bytes},
 };
 
 // =============================================================================
@@ -148,6 +150,23 @@ impl PartialEq for Bytes {
     }
 }
 
+/// Validates each byte before advancing the source.
+pub(crate) const BYTES_SOURCE: &str = r#"
+def __monty_bytes(object, iter_type, buffer_type, append_byte, type_error, type_type, next_fn, stop_iteration):
+    try:
+        iterator = iter_type(object)
+    except type_error:
+        raise type_error(f"cannot convert '{type_type(object).__name__}' object to bytes")
+    result = buffer_type()
+    while True:
+        try:
+            item = next_fn(iterator)
+        except stop_iteration:
+            break
+        append_byte(result, item)
+    return result.getvalue()
+"#;
+
 impl Bytes {
     /// Takes ownership of the byte buffer and allocates its Python value.
     pub(crate) fn allocate(bytes: Vec<u8>, heap: &Heap) -> Value {
@@ -174,46 +193,95 @@ impl Bytes {
     ///   like CPython, a str source *requires* an encoding
     /// - `bytes(bytes)` returns the existing bytes object
     /// - `bytes(iterable)` builds bytes from an iterable of integers in `0..256`
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let BytesInitArgs {
             source,
             encoding,
             errors,
         } = BytesInitArgs::from_args(args, vm)?;
-        defer_drop!(source, vm);
         defer_drop!(encoding, vm);
         defer_drop!(errors, vm);
 
-        let new_data = match (source.as_ref().map(|v| v.py_value(vm)), encoding, errors) {
-            (None, None, None) => Vec::new(),
-            (Some(PyValue::Str(s)), Some(encoding), errors) => {
-                let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
+        // bytes() with no source
+        let Some(source) = source else {
+            if encoding.is_some() {
+                return Err(ExcType::type_error_encoding_without_string());
+            }
+            if errors.is_some() {
+                return Err(ExcType::type_error_errors_without_string());
+            }
+            return Ok(CallResult::Value(Self::allocate(Vec::new(), vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source, encoding.as_ref(), errors.as_ref())? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(
+            FrozenFunction::Bytes,
+            [
+                source,
+                Value::Builtin(Builtins::Type(Type::Iterator)),
+                Value::Builtin(Builtins::Type(Type::BytesIo)),
+                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AppendByte)),
+                Value::Builtin(Builtins::Type(Type::TypeError)),
+                Value::Builtin(Builtins::Type(Type::Type)),
+                Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+                Value::Builtin(Builtins::Type(Type::StopIteration)),
+            ],
+        )
+    }
+
+    /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
+    ///
+    /// - Existing bytes, returned as-is.
+    /// - Text with an encoding.
+    /// - A size from an integer or `__index__`.
+    /// - An iterable that needs no Python execution or suspension.
+    /// - Invalid encoding arguments or non-iterable input.
+    fn try_init_sync(
+        vm: &mut VM<'_>,
+        source: &mut Value,
+        encoding: Option<&StrArg>,
+        errors: Option<&StrArg>,
+    ) -> RunResult<Option<Value>> {
+        match (source.py_value(vm), encoding, errors) {
+            (PyValue::Str(s), Some(encoding), errors) => {
+                let errors = errors.map_or("strict", |e| e.as_str(vm));
                 let encoding = encoding.as_str(vm);
                 let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-                codec.encode(s.as_str(vm), errors, vm.heap.tracker())?
+                let data = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
+                return Ok(Some(Self::allocate(data, vm.heap)));
             }
-            (Some(PyValue::Bytes(_)), None, None) => return Ok(source.as_ref().unwrap().clone_with_heap(vm.heap)),
-            (Some(PyValue::Str(_)), None, _) => return Err(ExcType::type_error_string_without_encoding()),
+            (PyValue::Bytes(_), None, None) => return Ok(Some(mem::replace(source, Value::Undefined))),
+            (PyValue::Str(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
-            (Some(py_val), None, None) => {
-                drop(py_val);
-                let source_val = source.as_ref().unwrap();
-                if let Some(data) = try_bytes_from_size(source_val, vm)? {
-                    data
-                } else {
-                    let iterator = match source_val.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-                        Ok(iter) => iter,
-                        Err(e) if e.is_catchable(ExcType::TypeError) => {
-                            return Err(ExcType::type_error_bytes_init(&source_val.py_type_name(vm)));
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    collect_bytes_from_iterator(iterator, vm)?
-                }
-            }
-        };
-        Ok(Self::allocate(new_data, vm.heap))
+            (_, None, None) => {}
+        }
+
+        if let Some(data) = try_bytes_from_size(source, vm)? {
+            return Ok(Some(Self::allocate(data, vm.heap)));
+        }
+        if source.py_type(vm).is_sync_iterable() {
+            return Self::init_sync(vm, source).map(Some);
+        }
+        if !source.py_is_iterable(vm) {
+            return Err(ExcType::type_error_bytes_init(&source.py_type_name(vm)));
+        }
+        Ok(None)
+    }
+
+    fn init_sync(vm: &mut VM<'_>, source: &Value) -> RunResult<Value> {
+        let iterator = source.py_iter(vm)?.require_synchronous(vm)?;
+        let data = collect_bytes_from_iterator(iterator, vm)?;
+        Ok(Self::allocate(data, vm.heap))
     }
 }
 
@@ -265,30 +333,34 @@ fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<
 pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     defer_drop!(iterator, vm);
     let mut iterator = iterator.read(vm);
-    let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, vm.heap.tracker())?;
-    let mut bytes = Vec::with_capacity(preallocation_hint);
+    let tracker = vm.heap.tracker();
+    let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, tracker)?;
+    let mut bytes = BytesBuilder::with_capacity(hint, tracker)?;
 
     while let Some(item) = iterator.py_next(vm)? {
         let byte = {
             defer_drop!(item, vm);
-            let index_val = item.py_index(vm)?;
-            defer_drop!(index_val, vm);
-            match index_val {
-                Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range())?,
-                Value::Bool(b) => u8::from(*b),
-                _ => index_val
-                    .as_long_int(vm)
-                    .and_then(ToPrimitive::to_u8)
-                    .ok_or_else(ExcType::value_error_bytes_range)?,
-            }
+            index_byte(item, vm)?
         };
-        vm.heap.tracker().check_growth(bytes.len(), bytes.capacity(), 1)?;
-        bytes.push(byte);
-        check_estimated_size(bytes.len(), vm.heap.tracker())
-            .and_then(|()| vm.heap.tracker().check_time_every(bytes.len()))?;
+        bytes.push_slice(&[byte])?;
+        tracker.check_memory_time_every(bytes.len())?;
     }
 
-    Ok(bytes)
+    Ok(bytes.finish())
+}
+
+/// Converts one item from an iterable passed to `bytes()`.
+pub(crate) fn index_byte(item: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
+    let index = item.py_index(vm)?;
+    defer_drop!(index, vm);
+    match index {
+        Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range()),
+        Value::Bool(b) => Ok(u8::from(*b)),
+        _ => index
+            .as_long_int(vm)
+            .and_then(ToPrimitive::to_u8)
+            .ok_or_else(ExcType::value_error_bytes_range),
+    }
 }
 
 /// Argument shape for `bytes(source=..., encoding=..., errors=...)`, all
@@ -588,6 +660,15 @@ struct BytesDecodeArgs {
 
 /// Bytes scanned between `check_time()` polls.
 const SCAN_CHUNK: usize = 64 * 1024;
+
+/// UTF-8 strings and bytes have identical substring boundaries for a valid UTF-8 needle in a UTF-8 haystack.
+pub(super) fn contains_subsequence(
+    haystack: &[u8],
+    needle: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<bool, ResourceError> {
+    Ok(needle.is_empty() || find_subsequence(haystack, needle, tracker)?.is_some())
+}
 
 /// Finds the first occurrence of `needle` in `haystack`.
 ///
@@ -905,17 +986,15 @@ fn extract_single_bytes_for_prefix_suffix(value: &Value, vm: &VM<'_>) -> RunResu
 /// CPython raises `TypeError: a bytes-like object is required, not 'str'` when
 /// a str is passed to bytes methods like find, count, index, startswith, endswith.
 fn extract_bytes_only<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
-    match value {
-        Value::InternBytes(id) => Ok(vm.interns.get_bytes(*id)),
-        Value::InternString(_) | Value::InlineString(_) => {
-            Err(ExcType::type_error("a bytes-like object is required, not 'str'"))
-        }
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Bytes(b) => Ok(b.as_slice()),
-            HeapData::Str(_) => Err(ExcType::type_error("a bytes-like object is required, not 'str'")),
-            _ => Err(ExcType::type_error("a bytes-like object is required")),
-        },
-        _ => Err(ExcType::type_error("a bytes-like object is required")),
+    value.as_bytes(vm).ok_or_else(|| bytes_only_error(value, vm))
+}
+
+/// The bytes-only argument error used by the native bytes methods.
+fn bytes_only_error(value: &Value, vm: &VM<'_>) -> RunError {
+    if value.is_str(vm.heap) {
+        ExcType::type_error("a bytes-like object is required, not 'str'")
+    } else {
+        ExcType::type_error("a bytes-like object is required")
     }
 }
 
@@ -1138,44 +1217,7 @@ fn bytes_split<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
     let BytesSplitArgs { sep, maxsplit } = BytesSplitArgs::from_args(args, vm)?;
     let (sep, maxsplit) = coerce_bytes_split_args(sep, maxsplit, vm)?;
 
-    // Guarded before the subject borrow, so a limit error mid-loop releases the pieces built so far.
-    let mut items_guard = DropGuard::new(Vec::new(), vm);
-    let (list_items, vm) = items_guard.as_parts_mut();
-    let bytes = bytes.get(vm.heap);
-    let parts: Vec<&[u8]> = match &sep {
-        Some(sep) => {
-            if sep.is_empty() {
-                return Err(ExcType::value_error_empty_separator());
-            }
-            if maxsplit < 0 {
-                bytes_split_by_seq(bytes, sep, vm.heap.tracker())?
-            } else {
-                let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_splitn_by_seq(bytes, sep, max + 1, vm.heap.tracker())?
-            }
-        }
-        None => {
-            if maxsplit < 0 {
-                bytes_split_whitespace(bytes, vm.heap.tracker())?
-            } else {
-                let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_splitn_whitespace(bytes, max, vm.heap.tracker())?
-            }
-        }
-    };
-
-    vm.heap
-        .tracker()
-        .check_allocation(parts.len().saturating_mul(VALUE_SIZE))?;
-    // `with_capacity` allocates directly; `reserve` on the empty guarded `Vec` takes the grow path.
-    *list_items = Vec::with_capacity(parts.len());
-    for (i, part) in parts.into_iter().enumerate() {
-        vm.heap.tracker().check_memory_time_every(i)?;
-        list_items.push(Bytes::allocate(part.to_vec(), vm.heap));
-    }
-
-    let (list_items, vm) = items_guard.into_parts();
-    Ok(List::allocate(list_items, vm.heap))
+    split_bytes(bytes, sep.as_deref(), maxsplit, false, vm)
 }
 
 /// Implements Python's `bytes.rsplit([sep[, maxsplit]])` method.
@@ -1185,45 +1227,7 @@ fn bytes_rsplit<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
     let BytesRsplitArgs { sep, maxsplit } = BytesRsplitArgs::from_args(args, vm)?;
     let (sep, maxsplit) = coerce_bytes_split_args(sep, maxsplit, vm)?;
 
-    // Guarded before the subject borrow, so a limit error mid-loop releases the pieces built so far.
-    let mut items_guard = DropGuard::new(Vec::new(), vm);
-    let (list_items, vm) = items_guard.as_parts_mut();
-    let bytes = bytes.get(vm.heap);
-    let parts: Vec<&[u8]> = match &sep {
-        Some(sep) => {
-            if sep.is_empty() {
-                return Err(ExcType::value_error_empty_separator());
-            }
-            if maxsplit < 0 {
-                // From the right even when unlimited: overlapping matches pair up differently.
-                bytes_rsplitn_by_seq(bytes, sep, usize::MAX, vm.heap.tracker())?
-            } else {
-                let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_rsplitn_by_seq(bytes, sep, max + 1, vm.heap.tracker())?
-            }
-        }
-        None => {
-            if maxsplit < 0 {
-                bytes_split_whitespace(bytes, vm.heap.tracker())?
-            } else {
-                let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                bytes_rsplitn_whitespace(bytes, max, vm.heap.tracker())?
-            }
-        }
-    };
-
-    vm.heap
-        .tracker()
-        .check_allocation(parts.len().saturating_mul(VALUE_SIZE))?;
-    // `with_capacity` allocates directly; `reserve` on the empty guarded `Vec` takes the grow path.
-    *list_items = Vec::with_capacity(parts.len());
-    for (i, part) in parts.into_iter().enumerate() {
-        vm.heap.tracker().check_memory_time_every(i)?;
-        list_items.push(Bytes::allocate(part.to_vec(), vm.heap));
-    }
-
-    let (list_items, vm) = items_guard.into_parts();
-    Ok(List::allocate(list_items, vm.heap))
+    split_bytes(bytes, sep.as_deref(), maxsplit, true, vm)
 }
 
 /// Coerces extracted `sep` / `maxsplit` `Value`s into the runtime shape used
@@ -1266,184 +1270,119 @@ struct BytesRsplitArgs {
     maxsplit: Value,
 }
 
-/// Splits bytes by a separator sequence.
-fn bytes_split_by_seq<'a>(
-    bytes: &'a [u8],
-    sep: &[u8],
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    let Some(finder) = finder_for(sep, bytes) else {
-        return Ok(vec![bytes]);
-    };
-    let mut parts = Vec::new();
-    let mut start = 0;
-
-    while let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
-        push_checked(&mut parts, &bytes[start..start + pos], tracker)?;
-        start = start + pos + sep.len();
+/// Builds the result without staging borrowed slices.
+fn split_bytes<'h>(
+    bytes: &impl HeapView<'h, [u8]>,
+    sep: Option<&[u8]>,
+    maxsplit: i64,
+    reverse: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let mut parts_guard = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
+    let (parts, vm) = parts_guard.as_parts_mut();
+    let bytes = bytes.get(vm.heap);
+    let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
+    match sep {
+        Some([]) => return Err(ExcType::value_error_empty_separator()),
+        Some(sep) => {
+            split_bytes_on_sep(bytes, sep, max, reverse, parts, vm.heap)?;
+            if reverse {
+                parts.reverse();
+            }
+        }
+        None if maxsplit < 0 => {
+            for part in bytes.split(|&b| is_py_whitespace(b)).filter(|part| !part.is_empty()) {
+                push_bytes_part(parts, part, vm.heap)?;
+            }
+        }
+        None => {
+            split_bytes_on_whitespace(bytes, max, reverse, parts, vm.heap)?;
+            if reverse {
+                parts.reverse();
+            }
+        }
     }
-    push_checked(&mut parts, &bytes[start..], tracker)?;
-
-    Ok(parts)
+    let (parts, vm) = parts_guard.into_parts();
+    Ok(parts.finish(vm.heap))
 }
 
-/// Splits bytes by a separator sequence, returning at most n parts.
-fn bytes_splitn_by_seq<'a>(
-    bytes: &'a [u8],
+/// Reuses one finder per split; rightmost matches matter when the separator overlaps itself.
+fn split_bytes_on_sep(
+    mut rest: &[u8],
     sep: &[u8],
-    n: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    // `maxsplit=0` (`n == 1`) permits no splits, so return before `finder_for`
-    // preprocesses the separator — that runs ahead of any `check_time()`.
-    if n <= 1 {
-        return Ok(vec![bytes]);
+    maxsplit: usize,
+    reverse: bool,
+    parts: &mut ListBuilder<'_>,
+    heap: &HeapReader<'_>,
+) -> RunResult<()> {
+    // Avoid preprocessing a separator that cannot be used.
+    if maxsplit > 0 {
+        let tracker = heap.tracker();
+        if reverse {
+            if let Some(finder) = rfinder_for(sep, rest) {
+                for _ in 0..maxsplit {
+                    let Some(pos) = rfind_with(&finder, rest, tracker)? else {
+                        break;
+                    };
+                    push_bytes_part(parts, &rest[pos + sep.len()..], heap)?;
+                    rest = &rest[..pos];
+                }
+            }
+        } else if let Some(finder) = finder_for(sep, rest) {
+            for _ in 0..maxsplit {
+                let Some(pos) = find_with(&finder, rest, tracker)? else {
+                    break;
+                };
+                push_bytes_part(parts, &rest[..pos], heap)?;
+                rest = &rest[pos + sep.len()..];
+            }
+        }
     }
-    let Some(finder) = finder_for(sep, bytes) else {
-        return Ok(vec![bytes]);
-    };
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut count = 0;
+    push_bytes_part(parts, rest, heap)
+}
 
-    while count + 1 < n {
-        if let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
-            push_checked(&mut parts, &bytes[start..start + pos], tracker)?;
-            start = start + pos + sep.len();
-            count += 1;
+/// Leaves the unsplit remainder intact once `maxsplit` is reached.
+fn split_bytes_on_whitespace(
+    mut rest: &[u8],
+    maxsplit: usize,
+    reverse: bool,
+    parts: &mut ListBuilder<'_>,
+    heap: &HeapReader<'_>,
+) -> RunResult<()> {
+    for count in 0..=maxsplit {
+        rest = if reverse {
+            bytes_strip_whitespace_end(rest)
         } else {
+            bytes_strip_whitespace_start(rest)
+        };
+        if rest.is_empty() {
             break;
         }
-    }
-    push_checked(&mut parts, &bytes[start..], tracker)?;
-
-    Ok(parts)
-}
-
-/// Splits bytes by a separator sequence from the right, returning at most n parts.
-fn bytes_rsplitn_by_seq<'a>(
-    bytes: &'a [u8],
-    sep: &[u8],
-    n: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    // `maxsplit=0` (`n == 1`) permits no splits, so return before `rfinder_for`
-    // preprocesses the separator — that runs ahead of any `check_time()`.
-    if n <= 1 {
-        return Ok(vec![bytes]);
-    }
-    let Some(finder) = rfinder_for(sep, bytes) else {
-        return Ok(vec![bytes]);
-    };
-    let mut parts = Vec::new();
-    let mut end = bytes.len();
-    let mut count = 0;
-
-    while count + 1 < n {
-        if let Some(pos) = rfind_with(&finder, &bytes[..end], tracker)? {
-            push_checked(&mut parts, &bytes[pos + sep.len()..end], tracker)?;
-            end = pos;
-            count += 1;
-        } else {
-            break;
-        }
-    }
-    push_checked(&mut parts, &bytes[..end], tracker)?;
-    parts.reverse();
-
-    Ok(parts)
-}
-
-/// Splits bytes by ASCII whitespace, filtering empty parts.
-fn bytes_split_whitespace<'a>(bytes: &'a [u8], tracker: &ResourceTracker) -> Result<Vec<&'a [u8]>, ResourceError> {
-    let mut parts = Vec::new();
-    let mut start = None;
-
-    for (i, &b) in bytes.iter().enumerate() {
-        if is_py_whitespace(b) {
-            if let Some(s) = start {
-                push_checked(&mut parts, &bytes[s..i], tracker)?;
-                start = None;
+        if count < maxsplit {
+            if reverse {
+                if let Some(pos) = rest.iter().rposition(|&b| is_py_whitespace(b)) {
+                    push_bytes_part(parts, &rest[pos + 1..], heap)?;
+                    rest = &rest[..pos];
+                    continue;
+                }
+            } else if let Some(pos) = rest.iter().position(|&b| is_py_whitespace(b)) {
+                push_bytes_part(parts, &rest[..pos], heap)?;
+                rest = &rest[pos + 1..];
+                continue;
             }
-        } else if start.is_none() {
-            start = Some(i);
         }
+        push_bytes_part(parts, rest, heap)?;
+        break;
     }
-
-    if let Some(s) = start {
-        push_checked(&mut parts, &bytes[s..], tracker)?;
-    }
-
-    Ok(parts)
+    Ok(())
 }
 
-/// Splits bytes by ASCII whitespace, returning at most maxsplit+1 parts.
-fn bytes_splitn_whitespace<'a>(
-    bytes: &'a [u8],
-    maxsplit: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    let mut parts = Vec::new();
-    let mut start = None;
-    let mut count = 0;
-
-    let trimmed = bytes_strip_whitespace_start(bytes);
-    let offset = bytes.len() - trimmed.len();
-
-    for (i, &b) in trimmed.iter().enumerate() {
-        if is_py_whitespace(b) {
-            if let Some(s) = start
-                && count < maxsplit
-            {
-                push_checked(&mut parts, &bytes[offset + s..offset + i], tracker)?;
-                count += 1;
-                start = None;
-            }
-        } else if start.is_none() {
-            start = Some(i);
-        }
-    }
-
-    if let Some(s) = start {
-        push_checked(&mut parts, &bytes[offset + s..], tracker)?;
-    }
-
-    Ok(parts)
-}
-
-/// Splits bytes by ASCII whitespace from the right, returning at most maxsplit+1 parts.
-fn bytes_rsplitn_whitespace<'a>(
-    bytes: &'a [u8],
-    maxsplit: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a [u8]>, ResourceError> {
-    let mut parts = Vec::new();
-    let mut end = None;
-    let mut count = 0;
-
-    let trimmed = bytes_strip_whitespace_end(bytes);
-
-    for i in (0..trimmed.len()).rev() {
-        let b = trimmed[i];
-        if is_py_whitespace(b) {
-            if let Some(e) = end
-                && count < maxsplit
-            {
-                push_checked(&mut parts, &trimmed[i + 1..e], tracker)?;
-                count += 1;
-                end = None;
-            }
-        } else if end.is_none() {
-            end = Some(i + 1);
-        }
-    }
-
-    if let Some(e) = end {
-        push_checked(&mut parts, &trimmed[..e], tracker)?;
-    }
-
-    parts.reverse();
-    Ok(parts)
+fn push_bytes_part(parts: &mut ListBuilder<'_>, part: &[u8], heap: &HeapReader<'_>) -> RunResult<()> {
+    heap.tracker().check_memory_time_every(parts.len())?;
+    parts.push_with(|| {
+        check_estimated_size(part.len(), heap.tracker())?;
+        Ok(Bytes::allocate(part.to_vec(), heap))
+    })
 }
 
 /// Implements Python's `bytes.splitlines([keepends])` method.
@@ -1452,8 +1391,7 @@ fn bytes_rsplitn_whitespace<'a>(
 fn bytes_splitlines<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
     let keepends = parse_bytes_splitlines_args(args, vm)?;
 
-    let lines = Vec::new();
-    let mut lines_guard = DropGuard::new(lines, vm);
+    let mut lines_guard = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
     let (lines, vm) = lines_guard.as_parts_mut();
     let mut start = 0;
     let bytes = bytes.get(vm.heap);
@@ -1492,12 +1430,12 @@ fn bytes_splitlines<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
         } else {
             &bytes[start..line_end]
         };
-        lines.push(Bytes::allocate(line.to_vec(), vm.heap));
+        lines.push_with(|| Ok(Bytes::allocate(line.to_vec(), vm.heap)))?;
         start = end;
     }
 
     let (lines, vm) = lines_guard.into_parts();
-    Ok(List::allocate(lines, vm.heap))
+    Ok(lines.finish(vm.heap))
 }
 
 /// Parses arguments for bytes.splitlines method.
@@ -1581,34 +1519,41 @@ fn bytes_rpartition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
 ///
 /// Returns a copy with all occurrences of old replaced by new.
 fn bytes_replace<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let (old, new, count) = parse_bytes_replace_args("bytes.replace", args, vm)?;
-
-    let bytes = bytes.get(vm.heap);
-
-    let tracker = vm.heap.tracker();
-    check_replace_size(bytes.len(), old.len(), new.len(), count, tracker)?;
-
-    let result = if count < 0 {
-        bytes_replace_all(bytes, &old, &new, tracker)?
-    } else {
-        let n = usize::try_from(count).unwrap_or(usize::MAX);
-        bytes_replace_n(bytes, &old, &new, n, tracker)?
-    };
-
-    Ok(Bytes::allocate(result, vm.heap))
-}
-
-/// Parses arguments for bytes.replace method.
-fn parse_bytes_replace_args(_method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Vec<u8>, Vec<u8>, i64)> {
     let BytesReplaceArgs { old, new, count } = BytesReplaceArgs::from_args(args, vm)?;
     defer_drop!(old, vm);
     defer_drop!(new, vm);
     defer_drop!(count, vm);
+    let old = PyBytes::from_value(old, vm).ok_or_else(|| bytes_only_error(old, vm))?;
+    let new = PyBytes::from_value(new, vm).ok_or_else(|| bytes_only_error(new, vm))?;
+    let limit = usize::try_from(count.as_int(vm)?).unwrap_or(usize::MAX);
 
-    let old_b = extract_bytes_only(old, vm)?.to_owned();
-    let new_b = extract_bytes_only(new, vm)?.to_owned();
-    let count_i = count.as_int(vm)?;
-    Ok((old_b, new_b, count_i))
+    let old = old.as_slice(vm);
+    let new = new.as_slice(vm);
+    let bytes = bytes.get(vm.heap);
+    let tracker = vm.heap.tracker();
+    let result = if old.is_empty() {
+        insert_between_bytes(bytes, new, limit, tracker)?
+    } else {
+        let mut result = BytesBuilder::new(tracker);
+        let mut tail = bytes;
+        tracker.check_time()?;
+        if limit != 0
+            && let Some(finder) = finder_for(old, tail)
+        {
+            for index in 0..limit {
+                tracker.check_time_every(index)?;
+                let Some(pos) = find_with(&finder, tail, tracker)? else {
+                    break;
+                };
+                result.push_slice(&tail[..pos])?;
+                result.push_slice(new)?;
+                tail = &tail[pos + old.len()..];
+            }
+        }
+        result.push_slice(tail)?;
+        result.finish()
+    };
+    Ok(Bytes::allocate(result, vm.heap))
 }
 
 /// Argument shape for `bytes.replace(old, new, count=-1)`.
@@ -1623,106 +1568,27 @@ struct BytesReplaceArgs {
     count: Value,
 }
 
-/// Replaces all occurrences of `old` with `new` in bytes.
-///
-/// Checks the time limits periodically during potentially long replacement
-/// operations on large byte sequences.
-fn bytes_replace_all(
-    bytes: &[u8],
-    old: &[u8],
-    new: &[u8],
-    tracker: &ResourceTracker,
-) -> Result<Vec<u8>, ResourceError> {
-    if old.is_empty() {
-        // Empty pattern: insert new before each byte and at the end
-        let mut result = Vec::with_capacity(bytes.len() + new.len() * (bytes.len() + 1));
-        for (i, &b) in bytes.iter().enumerate() {
-            tracker.check_memory_time_every(i)?;
-            result.extend_from_slice(new);
-            result.push(b);
-        }
-        result.extend_from_slice(new);
-        Ok(result)
-    } else if let Some(finder) = finder_for(old, bytes) {
-        let mut result = Vec::new();
-        let mut start = 0;
-        let mut matches = 0usize;
-        while let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
-            tracker.check_memory_time_every(matches)?;
-            matches += 1;
-            result.extend_from_slice(&bytes[start..start + pos]);
-            result.extend_from_slice(new);
-            start = start + pos + old.len();
-        }
-        result.extend_from_slice(&bytes[start..]);
-        Ok(result)
-    } else {
-        replace_nothing(bytes, tracker)
-    }
-}
-
-/// Copies `bytes` unchanged, for a `replace` that cannot match anything.
-///
-/// Polls before copying: the callers reaching here skip the scan loop, and
-/// with it the `check_time()` it would have run first, so without this a
-/// no-match `replace` over a large input would never touch the clock.
-fn replace_nothing(bytes: &[u8], tracker: &ResourceTracker) -> Result<Vec<u8>, ResourceError> {
+/// Replaces an empty pattern, including the boundary after the last byte.
+fn insert_between_bytes(bytes: &[u8], new: &[u8], limit: usize, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
     tracker.check_time()?;
-    Ok(bytes.to_vec())
-}
-
-/// Replaces at most n occurrences of `old` with `new` in bytes.
-///
-/// Checks the time limits periodically during potentially long replacement
-/// operations on large byte sequences.
-fn bytes_replace_n(
-    bytes: &[u8],
-    old: &[u8],
-    new: &[u8],
-    n: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<u8>, ResourceError> {
-    // `count=0` permits no replacements, so return before `finder_for`
-    // preprocesses `old` — that runs ahead of any `check_time()`.
-    if n == 0 {
-        return replace_nothing(bytes, tracker);
-    }
-    if old.is_empty() {
-        // Empty pattern: insert new before each byte (up to n times)
-        let mut result = Vec::new();
-        let mut count = 0;
-        for (i, &b) in bytes.iter().enumerate() {
-            tracker.check_memory_time_every(i)?;
-            if count < n {
-                result.extend_from_slice(new);
-                count += 1;
-            }
-            result.push(b);
-        }
-        if count < n {
-            result.extend_from_slice(new);
-        }
-        Ok(result)
-    } else if let Some(finder) = finder_for(old, bytes) {
-        let mut result = Vec::new();
-        let mut start = 0;
-        let mut count = 0;
-        while count < n {
-            tracker.check_memory_time_every(count)?;
-            if let Some(pos) = find_with(&finder, &bytes[start..], tracker)? {
-                result.extend_from_slice(&bytes[start..start + pos]);
-                result.extend_from_slice(new);
-                start = start + pos + old.len();
-                count += 1;
-            } else {
-                break;
-            }
-        }
-        result.extend_from_slice(&bytes[start..]);
-        Ok(result)
+    let count = limit.min(bytes.len() + 1);
+    let capacity = bytes.len().saturating_add(count.saturating_mul(new.len()));
+    let mut result = BytesBuilder::with_capacity(capacity, tracker)?;
+    if new.is_empty() {
+        result.push_slice(bytes)?;
     } else {
-        replace_nothing(bytes, tracker)
+        let (head, tail) = bytes.split_at(count.min(bytes.len()));
+        for (index, &byte) in head.iter().enumerate() {
+            tracker.check_time_every(index)?;
+            result.push_slice(new)?;
+            result.push_slice(&[byte])?;
+        }
+        if count > bytes.len() {
+            result.push_slice(new)?;
+        }
+        result.push_slice(tail)?;
     }
+    Ok(result.finish())
 }
 
 /// Implements Python's `bytes.center(width[, fillbyte])` method.
@@ -1914,21 +1780,20 @@ fn bytes_expandtabs<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
     };
 
     let src = bytes.get(vm.heap);
-    let mut result = Vec::new();
+    let tracker = vm.heap.tracker();
+    let mut result = BytesBuilder::new(tracker);
     let mut column: usize = 0;
 
     for (i, &b) in src.iter().enumerate() {
-        vm.heap.tracker().check_time_every(i)?;
+        tracker.check_time_every(i)?;
         if b == b'\t' {
             if tabsize > 0 {
                 let spaces = tabsize - (column % tabsize);
-                for _ in 0..spaces {
-                    push_checked(&mut result, b' ', vm.heap.tracker())?;
-                }
+                result.push_repeated(b' ', spaces)?;
                 column = column.saturating_add(spaces);
             }
         } else {
-            push_checked(&mut result, b, vm.heap.tracker())?;
+            result.push_slice(&[b])?;
             if b == b'\n' || b == b'\r' {
                 column = 0;
             } else {
@@ -1937,7 +1802,7 @@ fn bytes_expandtabs<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
         }
     }
 
-    Ok(Bytes::allocate(result, vm.heap))
+    Ok(Bytes::allocate(result.finish(), vm.heap))
 }
 
 // =============================================================================
@@ -1957,36 +1822,22 @@ fn bytes_join<'h>(separator: &impl HeapView<'h, [u8]>, iterable: Value, vm: &mut
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
 
-    let mut result = Vec::new();
+    let mut result = BytesBuilder::new(vm.heap.tracker());
     let mut index = 0usize;
 
     while let Some(item) = iter.py_next(vm)? {
         defer_drop!(item, vm);
-
+        let item = item
+            .as_bytes(vm)
+            .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))?;
         if index > 0 {
-            result.extend_from_slice(separator.get(vm.heap));
+            result.push_slice(separator.get(vm.heap))?;
         }
-
-        // Check item is bytes and extract its content
-        match item {
-            Value::InternBytes(id) => {
-                result.extend_from_slice(vm.interns.get_bytes(*id));
-            }
-            Value::Ref(heap_id) => {
-                if let HeapData::Bytes(b) = vm.heap.get(*heap_id) {
-                    result.extend_from_slice(b.as_slice());
-                } else {
-                    return Err(ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)));
-                }
-            }
-            _ => {
-                return Err(ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)));
-            }
-        }
+        result.push_slice(item)?;
         index += 1;
     }
 
-    Ok(Bytes::allocate(result, vm.heap))
+    Ok(Bytes::allocate(result.finish(), vm.heap))
 }
 
 // =============================================================================
@@ -1996,72 +1847,39 @@ fn bytes_join<'h>(separator: &impl HeapView<'h, [u8]>, iterable: Value, vm: &mut
 ///
 /// Returns a string containing the hexadecimal representation of the bytes.
 fn bytes_hex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
     let (sep, bytes_per_sep) = parse_bytes_hex_args(args, vm)?;
 
     let bytes = bytes.get(vm.heap);
-    let hex_chars: Vec<char> = bytes
-        .iter()
-        .flat_map(|b| {
-            let hi = (b >> 4) & 0xf;
-            let lo = b & 0xf;
-            let hi_char = if hi < 10 {
-                (b'0' + hi) as char
-            } else {
-                (b'a' + hi - 10) as char
-            };
-            let lo_char = if lo < 10 {
-                (b'0' + lo) as char
-            } else {
-                (b'a' + lo - 10) as char
-            };
-            [hi_char, lo_char]
-        })
-        .collect();
-
-    let result = if let Some(sep) = sep {
-        if bytes_per_sep == 0 || bytes.is_empty() {
-            hex_chars.iter().collect()
-        } else {
-            // Insert separator every `bytes_per_sep` bytes (2*bytes_per_sep hex chars).
-            // `saturating_mul` guards against overflow when `bytes_per_sep == i64::MIN`,
-            // whose `unsigned_abs()` is `2^63` and would wrap `* 2` to zero, triggering
-            // a panic in `chunks(0)` below.
-            let chars_per_group = usize::try_from(bytes_per_sep.unsigned_abs())
-                .unwrap_or(usize::MAX)
-                .saturating_mul(2);
-            let mut result = String::new();
-
-            if bytes_per_sep > 0 {
-                // Positive: count from right, so partial group is at the START
-                let total_len = hex_chars.len();
-                let first_chunk_len = total_len % chars_per_group;
-                let first_chunk_len = if first_chunk_len == 0 {
-                    chars_per_group
-                } else {
-                    first_chunk_len
-                };
-
-                result.extend(&hex_chars[..first_chunk_len]);
-                for chunk in hex_chars[first_chunk_len..].chunks(chars_per_group) {
-                    result.push(sep);
-                    result.extend(chunk);
-                }
-            } else {
-                // Negative: count from left, so partial group is at the END
-                for (i, chunk) in hex_chars.chunks(chars_per_group).enumerate() {
-                    if i > 0 {
-                        result.push(sep);
-                    }
-                    result.extend(chunk);
-                }
-            }
-            result
-        }
+    let group = if sep.is_none() || bytes_per_sep == 0 {
+        bytes.len().max(1)
     } else {
-        hex_chars.iter().collect()
+        usize::try_from(bytes_per_sep.unsigned_abs()).unwrap_or(usize::MAX)
     };
+    let separators = bytes.len().div_ceil(group).saturating_sub(1);
+    let capacity = bytes.len().saturating_mul(2).saturating_add(separators);
+    let mut result = StringBuilder::with_capacity(capacity, vm.heap.tracker())?;
 
-    Ok(Value::from_str(result, vm.heap))
+    // Positive grouping counts from the right, leaving a potentially shorter first group.
+    let first_len = if bytes_per_sep > 0 {
+        bytes.len() - separators * group
+    } else {
+        bytes.len().min(group)
+    };
+    let (first, rest) = bytes.split_at(first_len);
+    for (index, chunk) in iter::once(first).chain(rest.chunks(group)).enumerate() {
+        if index > 0
+            && let Some(sep) = sep
+        {
+            result.push(sep)?;
+        }
+        for &byte in chunk {
+            result.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]))?;
+            result.push(char::from(HEX_DIGITS[usize::from(byte & 0xf)]))?;
+        }
+    }
+    result.finish(vm.heap)
 }
 
 /// Parses arguments for bytes.hex method.
@@ -2335,8 +2153,7 @@ pub(crate) fn bytes_contains(container: &[u8], item: &Value, vm: &VM<'_>) -> Run
         // A bytes-like probe is a substring test.
         Value::InternBytes(_) | Value::Ref(_) => {
             let needle = extract_bytes_only(item, vm)?;
-            // An empty needle is in everything, and `find_subsequence` rejects it.
-            return Ok(needle.is_empty() || find_subsequence(container, needle, vm.heap.tracker())?.is_some());
+            return Ok(contains_subsequence(container, needle, vm.heap.tracker())?);
         }
         other => {
             return Err(ExcType::type_error(format!(

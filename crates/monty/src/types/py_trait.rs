@@ -44,6 +44,21 @@ pub(crate) enum CmpOrder {
 }
 
 impl CmpOrder {
+    /// Returns the ordering operator's result, or `None` if the operands cannot be ordered.
+    pub(crate) fn test_order(self, op: CmpOperator) -> Option<bool> {
+        match self {
+            Self::Ordered(ordering) => Some(match op {
+                CmpOperator::Lt => ordering.is_lt(),
+                CmpOperator::LtE => ordering.is_le(),
+                CmpOperator::Gt => ordering.is_gt(),
+                CmpOperator::GtE => ordering.is_ge(),
+                _ => unreachable!("expected an ordering operator"),
+            }),
+            Self::Unordered => Some(false),
+            Self::Incomparable => None,
+        }
+    }
+
     /// Numeric comparisons such as [`bigint_cmp_f64`](super::long_int::bigint_cmp_f64)
     /// return `None` for NaN. Map that case to [`Self::Unordered`].
     pub(crate) fn from_numeric(ordering: Option<Ordering>) -> Self {
@@ -238,10 +253,8 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Returns the Python `repr()` as a resource-tracked Rust string.
     fn py_repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
         let mut out = StringBuilder::new(vm.heap.tracker());
-        let result = self.py_repr_fmt(&mut out, vm, &mut LazyHeapSet::default());
-        let text = out.finish_raw()?;
-        result?;
-        Ok(text)
+        out.push_with(|out| self.py_repr_fmt(out, vm, &mut LazyHeapSet::default()))?;
+        out.finish_raw()
     }
 
     /// Returns the Python `str()` string for this value.

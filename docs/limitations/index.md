@@ -89,6 +89,7 @@ The following modules are present:
 | `base64`        | [base64.md](base64.md)                            |
 | `binascii`      | [base64.md](base64.md)                            |
 | `bisect`        | [bisect.md](bisect.md)                            |
+| `builtins`      | [builtins.md](builtins.md)                        |
 | `collections`   | [collections.md](collections.md)                  |
 | `colorsys`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `copy`          | [copy.md](copy.md)                                |
@@ -115,23 +116,24 @@ The following modules are present:
 | `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `stat`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)                    |
+| `string`        | [string.md](string.md)                            |
 | `sys`           | [sys.md](sys.md)                                  |
 | `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `this`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                                |
 | `token`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
+| `types`         | [types.md](types.md)                              |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run vendored CPython source.
+`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
-The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
-raising `AttributeError` at runtime.
+Absent names raise `AttributeError` at runtime and generally fail type checking too.
 
-Notably absent: `enum`, `contextlib`, `string`, `struct`, `operator`,
+Notably absent: `enum`, `contextlib`, `struct`, `operator`,
 `inspect`, `logging`, `traceback`, `uuid`, `urllib`.
 Some of those are absent by design — `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` would breach
 the sandbox — and others are simply not implemented yet.
@@ -149,8 +151,8 @@ Each links to the page that owns it, which is where the full account lives:
     ([assert.md](assert.md)).
 - **`enumerate`, `zip` and `reversed` are eager**, not lazy.
     So `enumerate(itertools.count())` runs until a resource limit trips ([builtins.md](builtins.md)).
-    `map` and `filter` are lazy, but synchronous consumers such as `list()` cannot suspend in their callbacks
-    ([iter.md](iter.md)).
+    `map` and `filter` are lazy. Their callbacks can suspend when driven by `list()` or `for`.
+    `sorted()` runs those callbacks synchronously ([iter.md](iter.md)).
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
     The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise

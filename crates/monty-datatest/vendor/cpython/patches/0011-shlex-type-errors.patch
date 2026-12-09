@@ -24,8 +24,7 @@ Type-check test_shlex against the stdlib stubs: keep intentional invalid-argumen
          self.assertEqual(list(s), ref)
  
      def testQuote(self):
--        import string
-+        import string  # ty: ignore[import-not-found]
+         import string
  
          safeunquoted = string.ascii_letters + string.digits + '@%_-+=:,./'
          unicode_sample = '\xe9\xe0\xdf'  # e + acute accent, a + grave, sharp s

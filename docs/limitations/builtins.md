@@ -29,6 +29,25 @@ These raise `NameError`:
 - **Construction / coercion**: `bytearray`, `frozendict`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
 
+## The `builtins` module
+
+`import builtins` gives a module whose attributes are the builtins above, the exception classes Monty exposes as
+builtin names (see [exceptions.md](exceptions.md)), and the constants `True`, `False`, `None`, `Ellipsis`, `NotImplemented` and
+`__debug__`.
+It differs from CPython's:
+
+- **Read-only.** Assigning an attribute raises
+    `AttributeError: 'module' object has no attribute 'len' and no __dict__ for setting new attributes`;
+    deleting one raises `AttributeError: 'module' object has no attribute 'len'`.
+    In CPython `builtins.len = f` succeeds and changes what the bare name `len` means in every module;
+    Monty resolves bare builtin names from a fixed table, so no write can change them.
+- **Only implemented builtins.** The names listed as not implemented above, the exception classes Monty lacks
+    (such as `ExceptionGroup` and `StopAsyncIteration`), `__import__` and `__build_class__` raise `AttributeError`.
+    So do module dunders such as `__name__`, `__doc__`, `__spec__` and `__dict__`.
+- **Not shared.** Each `import builtins` builds a new module object, as for other native modules
+    (see [modules.md](modules.md)).
+- **`repr()`** is `<module 'builtins'>`, without CPython's `(built-in)`.
+
 ## Behavioural divergences
 
 - **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
@@ -37,6 +56,7 @@ These raise `NameError`:
     when reading `__class__`. Use `type(x)`.
 - **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
     even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
+    Direct calls to registered special methods include `list.__getitem__(items, 0)` and `str.__format__('x', '>5')`.
     Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
 - **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
     `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
@@ -106,8 +126,8 @@ These raise `NameError`:
     report mutation during iteration through these builtins.
     `zip` stops at the shortest input, so pairing an infinite iterable with a finite or empty one stays bounded.
     See [itertools.md](itertools.md).
-- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `list(map(f, xs))`.
-    Use a comprehension or explicit `next()` when the callback needs to call the host.
+- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `sorted(map(f, xs))`.
+    Use `list()`, a comprehension or explicit `next()` when the callback needs to call the host.
     Their iterator attributes have the restrictions listed in [iter.md](iter.md).
 - **Arity-error wording for some str/bytes methods** — a handful of
     keyword-accepting methods (e.g. `str.split`, `str.rsplit` and the `bytes`

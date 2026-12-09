@@ -1,9 +1,8 @@
 //! Runs vendored suites with native discovery but without shipping `unittest` in Monty.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     error::Error,
-    fmt::Write,
     fs,
     path::{Path, PathBuf},
     sync::{LazyLock, PoisonError},
@@ -64,31 +63,6 @@ pub(crate) fn suite_pattern() -> String {
     format!("^(?:{})$", patterns.join("|"))
 }
 
-/// Run per-method fixtures and drain the cleanup stack even if setup or cleanup fails.
-const MONTY_RUNNER: &str = r"
-
-def _monty_run_unittest(cls, method):
-    case = cls(method)
-    try:
-        case.setUp()
-        try:
-            getattr(case, method)()
-        finally:
-            case.tearDown()
-    finally:
-        cleanup_error = None
-        while case._cleanups:
-            function, args, kwargs = case._cleanups.pop()
-            try:
-                function(*args, **kwargs)
-            except BaseException as exc:
-                if cleanup_error is None:
-                    cleanup_error = exc
-        if cleanup_error is not None:
-            raise cleanup_error
-
-";
-
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Manifest {
@@ -98,8 +72,6 @@ struct Manifest {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SuitePolicy {
-    /// Use this instead of method exclusions if Monty cannot load the suite.
-    skip: Option<String>,
     exclude: BTreeMap<String, String>,
 }
 
@@ -110,15 +82,7 @@ static MANIFEST: LazyLock<Result<Manifest, String>> = LazyLock::new(|| {
         if !SUITES.contains(file) {
             return Err(format!("skips.toml: suite {file} is not enabled in vendor.toml"));
         }
-        if policy.skip.is_some() && !policy.exclude.is_empty() {
-            return Err(format!("skips.toml: {file} cannot combine 'skip' with 'exclude'"));
-        }
-        if policy
-            .skip
-            .iter()
-            .chain(policy.exclude.values())
-            .any(|reason| reason.trim().is_empty())
-        {
+        if policy.exclude.values().any(|reason| reason.trim().is_empty()) {
             return Err(format!("skips.toml: {file} has an exclusion without a reason"));
         }
     }
@@ -174,18 +138,12 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     let suite = Suite::new(path)?;
     let manifest = MANIFEST.as_ref().map_err(String::as_str)?;
     let policy = manifest.suites.get(&suite.file);
-    if let Some(reason) = policy.and_then(|policy| policy.skip.as_ref()) {
-        eprintln!("Monty excluded suite {}: {reason}", suite.module);
-        return Ok(());
-    }
-
-    let cases: Vec<(String, String, String)> = suite.with_cpython(|runner, path, module| {
+    let code: String = suite.with_cpython(|runner, path, module| {
+        let exclude = policy.map(|policy| &policy.exclude);
         runner
-            .call_method1("discover", (STDLIB_TESTS_DIR, path, module))?
+            .call_method1("monty_source", (STDLIB_TESTS_DIR, path, module, exclude))?
             .extract()
     })?;
-    let calls = monty_test_calls(&suite.module, &cases, policy)?;
-    let code = format!("import {} as _monty_suite\n{MONTY_RUNNER}{calls}", suite.module);
     let mut mounts = suite_mounts()?;
     run_monty_case(&suite.path, false, move |path| {
         try_run_mounted_test(
@@ -258,38 +216,6 @@ fn suite_mounts() -> Result<MountTable, Box<dyn Error>> {
     let mut mounts = MountTable::new();
     mounts.mount(SUITE_MOUNT, lib, MountMode::ReadOnly, None)?;
     Ok(mounts)
-}
-
-/// Render calls for the selected tests and reject stale exclusions or an empty selection.
-fn monty_test_calls(
-    module: &str,
-    cases: &[(String, String, String)],
-    policy: Option<&SuitePolicy>,
-) -> Result<String, Box<dyn Error>> {
-    let mut discovered = BTreeSet::new();
-    let mut calls = String::new();
-    for (id, class, method) in cases {
-        if !discovered.insert(id) {
-            return Err(format!("{module}: unittest discovered {id} twice").into());
-        }
-        if let Some(reason) = policy.and_then(|policy| policy.exclude.get(id)) {
-            eprintln!("Monty excluded test {id}: {reason}");
-        } else {
-            writeln!(calls, "_monty_run_unittest(_monty_suite.{class}, '{method}')")?;
-        }
-    }
-    if let Some(policy) = policy {
-        for id in policy.exclude.keys() {
-            if !discovered.contains(id) {
-                return Err(format!("skips.toml: {module} did not discover {id}").into());
-            }
-        }
-    }
-    if calls.is_empty() {
-        Err(format!("{module}: no tests selected on Monty").into())
-    } else {
-        Ok(calls)
-    }
 }
 
 pub(crate) fn run_test_cases_cpython_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
